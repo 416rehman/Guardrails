@@ -114,10 +114,10 @@ fn apply_unix_child_containment(
     {
         apply_linux_parent_death_signal(expected_parent_pid)?;
         if limits.unshare_network {
-            // Best-effort isolated network namespace; AF_UNIX pathname IPC still works across namespaces.
-            // Unprivileged containers with userns disabled rely on Landlock TCP + seccomp instead.
             // SAFETY: unshare with scalar namespace flag in freshly forked child process.
-            let _ = unsafe { libc::unshare(libc::CLONE_NEWNET) };
+            if unsafe { libc::unshare(libc::CLONE_NEWNET) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -186,6 +186,47 @@ mod tests {
         assert!(status.success(), "child status: {status}");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn install_child_containment_unshare_network_isolates_or_fails_explicitly() {
+        let parent_ns = std::fs::read_link("/proc/self/ns/net").expect("read parent netns");
+        let mut cmd = Command::new("readlink");
+        cmd.arg("/proc/self/ns/net");
+        install_child_containment(
+            &mut cmd,
+            ChildProcessLimits {
+                memory_bytes: 536_870_912,
+                cpu_secs: 60,
+                nofile: 256,
+                nproc: 256,
+                unshare_network: true,
+            },
+        )
+        .expect("arm child containment with unshare_network");
+        match cmd.output() {
+            Ok(out) if out.status.success() => {
+                let child_ns = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                assert_ne!(
+                    child_ns,
+                    parent_ns.display().to_string(),
+                    "unshare_network: true must isolate child from parent netns"
+                );
+            }
+            Ok(out) => panic!(
+                "expected either new netns or explicit spawn error, got child exit {:?} stderr={}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+            Err(err) => assert!(
+                matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+                ),
+                "unshare_network failure must surface PermissionDenied/Unsupported explicitly, got: {err}"
+            ),
+        }
+    }
+
     #[test]
     fn install_child_containment_prepares_bounded_command() {
         #[cfg(windows)]
@@ -210,6 +251,47 @@ mod tests {
         .expect("arm child containment");
         let status = cmd.status().expect("spawn child after containment");
         assert!(status.success(), "child status: {status}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn install_child_containment_unshare_network_isolates_or_fails_explicitly() {
+        let parent_ns = std::fs::read_link("/proc/self/ns/net").expect("read parent netns");
+        let mut cmd = Command::new("readlink");
+        cmd.arg("/proc/self/ns/net");
+        install_child_containment(
+            &mut cmd,
+            ChildProcessLimits {
+                memory_bytes: 536_870_912,
+                cpu_secs: 60,
+                nofile: 256,
+                nproc: 256,
+                unshare_network: true,
+            },
+        )
+        .expect("arm child containment with unshare_network");
+        match cmd.output() {
+            Ok(out) if out.status.success() => {
+                let child_ns = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                assert_ne!(
+                    child_ns,
+                    parent_ns.display().to_string(),
+                    "unshare_network: true must isolate child from parent netns"
+                );
+            }
+            Ok(out) => panic!(
+                "expected either new netns or explicit spawn error, got child exit {:?} stderr={}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+            Err(err) => assert!(
+                matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+                ),
+                "unshare_network failure must surface PermissionDenied/Unsupported explicitly, got: {err}"
+            ),
+        }
     }
 
     #[cfg(target_os = "linux")]

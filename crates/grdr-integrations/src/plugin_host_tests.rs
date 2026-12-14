@@ -530,7 +530,7 @@ async fn startup_serialization_cancel_raii_kill_and_restart_attempt_budget() {
         "exceeding max attempts without healthy work must reach Failing"
     );
 
-    // 4. Health RPC failure degrades both inner.state and status_snapshot consistently.
+    // 4. Health RPC failure degrades both inner.state and status_snapshot AND kills live child immediately.
     let plat4 = MockPlatform::new(
         "siem-plug",
         MockBehavior {
@@ -538,8 +538,9 @@ async fn startup_serialization_cancel_raii_kill_and_restart_attempt_budget() {
             ..Default::default()
         },
     );
-    let host4 = host_with_fast_limits(base_host_config(loopback_policy()), plat4, 3);
+    let host4 = host_with_fast_limits(base_host_config(loopback_policy()), Arc::clone(&plat4), 3);
     host4.start_or_recover().await.expect("start host4");
+    assert_eq!(plat4.last_child_running(), Some(true));
     let health = host4.health().await.expect("degraded status returned");
     assert_eq!(health.state, ConnectorHealth::Degraded);
     assert_eq!(host4.snapshot_health().state, ConnectorHealth::Degraded);
@@ -547,6 +548,27 @@ async fn startup_serialization_cancel_raii_kill_and_restart_attempt_budget() {
         host4.lifecycle_state().await,
         PluginLifecycleState::DegradedRestarting { .. }
     ));
+    assert_eq!(
+        plat4.last_child_running(),
+        Some(false),
+        "DegradedRestarting transition from health RPC error must kill live runtime immediately"
+    );
+
+    // 5. Recovery transition into Misconfigured must leave no live child behind.
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    if let Ok(mut b) = plat4.handler.behavior.lock() {
+        b.reject_configure = true;
+    }
+    let rec_err = host4
+        .start_or_recover()
+        .await
+        .expect_err("reject_configure recovery must fail");
+    assert!(matches!(rec_err, IntegrationError::InvalidManifest(_)));
+    assert!(matches!(
+        host4.lifecycle_state().await,
+        PluginLifecycleState::Misconfigured { .. }
+    ));
+    assert_eq!(plat4.last_child_running(), Some(false));
 }
 
 #[tokio::test]
@@ -994,4 +1016,113 @@ fn backoff_jitter_bounds_and_binary_verification_fail_closed() {
     let _ = PluginBinaryPolicy::DetachedEd25519 {
         expected_pubkey_b64: String::new(),
     };
+}
+
+#[tokio::test]
+async fn prelaunch_rejects_disjoint_egress_constraints_blocking_all_hosts() {
+    let blocked_egress = EgressPolicy::for_org(&OrgEgressSettings::default())
+        .expect("default policy")
+        .with_host_constraints(vec!["siem-a.example.test".to_owned()])
+        .with_host_constraints(vec!["siem-b.example.test".to_owned()]);
+    assert!(blocked_egress.host_constraints().is_empty());
+    assert!(blocked_egress.host_constraints_blocked());
+
+    let plat = MockPlatform::new("siem-plug", MockBehavior::default());
+    let mut cfg = base_host_config(blocked_egress);
+    cfg.registration.allowed_egress_hosts = Vec::new();
+    let host = host_with_fast_limits(cfg, Arc::clone(&plat), 3);
+    let err = host
+        .start_or_recover()
+        .await
+        .expect_err("disjoint egress constraints must fail closed before configuring");
+    assert!(matches!(err, IntegrationError::PluginBinaryUntrusted(_)));
+    assert!(matches!(
+        host.lifecycle_state().await,
+        PluginLifecycleState::Misconfigured { .. }
+    ));
+    assert_eq!(plat.last_child_running(), Some(false));
+}
+
+#[tokio::test]
+async fn ensure_client_credential_refresh_failure_records_error_in_host_health() {
+    use crate::adapter::{AdapterDeliverRequest, AdapterDeliveryItem, IntegrationAdapter};
+
+    let calls = Arc::new(AtomicU32::new(0));
+    let calls_ref = Arc::clone(&calls);
+    let app = Router::new().route(
+        "/token",
+        post(move || {
+            let n = calls_ref.fetch_add(1, Ordering::AcqRel);
+            async move {
+                if n == 0 {
+                    (
+                        axum::http::StatusCode::OK,
+                        axum::Json(json!({
+                            "access_token": "tok-short",
+                            "token_type": "Bearer",
+                            "expires_in": 1
+                        })),
+                    )
+                } else {
+                    (
+                        axum::http::StatusCode::OK,
+                        axum::Json(json!({
+                            "access_token": "",
+                            "token_type": "Bearer",
+                            "expires_in": 1
+                        })),
+                    )
+                }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let plat = MockPlatform::new("siem-plug", MockBehavior::default());
+    let mut cfg = base_host_config(loopback_policy());
+    cfg.registration.allowed_egress_hosts = vec!["127.0.0.1".to_owned()];
+    cfg.credential_ttl_secs = 60;
+    cfg.root_credential = Some(PluginRootCredential::OAuthClientCredentials {
+        token_endpoint: format!("http://{addr}/token"),
+        client_id: "cid".to_owned(),
+        client_secret: Zeroizing::new("secret".to_owned()),
+        scope: None,
+    });
+    let host = host_with_fast_limits(cfg, Arc::clone(&plat), 3);
+    host.start_or_recover().await.expect("initial startup");
+    assert_eq!(host.snapshot_health().error_total, 0);
+
+    let err = host
+        .deliver(&AdapterDeliverRequest {
+            instance_id: "inst-1".to_owned(),
+            organisation_id: "org-1".to_owned(),
+            items: vec![AdapterDeliveryItem {
+                dedup_key: "k-1".to_owned(),
+                stream: "audit".to_owned(),
+                record_id: "r-1".to_owned(),
+                revision: 1,
+                emitted_at: Timestamp::now(),
+                payload_json: br#"{}"#.to_vec(),
+                export_record: None,
+            }],
+        })
+        .await
+        .expect_err("refresh failure must propagate");
+    assert!(matches!(err, IntegrationError::PluginCredentialExchange(_)));
+    let snap = host.snapshot_health();
+    assert!(
+        snap.error_total >= 1,
+        "ensure_client refresh error must increment error_total, got {}",
+        snap.error_total
+    );
+    assert!(
+        snap.detail.contains("access_token") || snap.detail.contains("token"),
+        "expected credential refresh detail in snapshot: {}",
+        snap.detail
+    );
+    let _ = host.stop().await;
 }

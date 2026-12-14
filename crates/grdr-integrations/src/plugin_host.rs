@@ -9,10 +9,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use grdr_egress::EgressPolicy;
-use grdr_proto::canonical::plugin::{
-    ConfigEntry, ConfigureRequest, DescribeRequest, DescribeResponse,
-    PluginHealthState as ProtoHealthState,
-};
+use grdr_proto::canonical::plugin::{DescribeResponse, PluginHealthState as ProtoHealthState};
 use grdr_schema::limits::{ServerIntegrationsLimits, load_embedded_limits};
 use jiff::Timestamp;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -25,12 +22,16 @@ pub use crate::plugin_binary::{
     PinnedPluginBinary, PluginBinaryPolicy, detached_sig_path, parse_binary_policy,
     verify_plugin_binary_file,
 };
-use crate::plugin_creds::{
-    MintedShortLivedCredential, PluginRegistration, PluginRootCredential,
-    exchange_short_lived_plugin_credential,
+use crate::plugin_creds::{PluginRegistration, PluginRootCredential};
+use crate::plugin_grpc::GrpcPluginClient;
+pub use crate::plugin_host_adapter::lifecycle_to_connector_health;
+pub use crate::plugin_host_state::PluginLifecycleState;
+#[cfg(test)]
+pub(crate) use crate::plugin_host_state::apply_backoff_jitter;
+use crate::plugin_host_state::{
+    HostInner, StartingCancelGuard, build_status_snapshot, kill_runtime, record_error_locked,
+    transition_to_restart,
 };
-use crate::plugin_grpc::{GrpcPluginClient, sanitize_plugin_text};
-pub use crate::plugin_host_adapter::{lifecycle_to_connector_health, validate_describe_response};
 
 pub trait AsyncReadWrite: AsyncRead + AsyncWrite + Unpin + Send {}
 
@@ -61,24 +62,6 @@ pub trait PluginPlatform: Send + Sync {
     ) -> AdapterFuture<'_, SpawnedPluginProcess>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PluginLifecycleState {
-    Stopped,
-    Starting,
-    Healthy,
-    DegradedRestarting {
-        attempt: u32,
-        next_retry_at: Instant,
-        reason: String,
-    },
-    Failing {
-        reason: String,
-    },
-    Misconfigured {
-        reason: String,
-    },
-}
-
 #[derive(Clone)]
 pub struct GrpcPluginConfig {
     pub instance_id: String,
@@ -93,37 +76,10 @@ pub struct GrpcPluginConfig {
     pub extra_args: Vec<String>,
 }
 
-struct ActiveRuntime {
-    process: Box<dyn PluginProcessHandle>,
-    client: Arc<GrpcPluginClient>,
-    describe: DescribeResponse,
-    active_credential: Option<MintedShortLivedCredential>,
-    generation: u64,
-}
-
-struct HostInner {
-    state: PluginLifecycleState,
-    restart_attempts: u32,
-    generation: u64,
-    runtime: Option<ActiveRuntime>,
-    last_detail: String,
-    delivered_total: u64,
-    error_total: u64,
-    started_at: Option<Instant>,
-}
-
-struct ChildKillGuard(Option<Box<dyn PluginProcessHandle>>);
-
-struct StartingCancelGuard<'a> {
-    host: &'a GrpcPluginHost,
-    generation: u64,
-    armed: bool,
-}
-
 pub struct GrpcPluginHost {
-    config: GrpcPluginConfig,
-    limits: ServerIntegrationsLimits,
-    platform: Arc<dyn PluginPlatform>,
+    pub(crate) config: GrpcPluginConfig,
+    pub(crate) limits: ServerIntegrationsLimits,
+    pub(crate) platform: Arc<dyn PluginPlatform>,
     inner: StdMutex<HostInner>,
     startup_lock: AsyncMutex<()>,
     credential_lock: AsyncMutex<()>,
@@ -131,43 +87,6 @@ pub struct GrpcPluginHost {
 }
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncReadWrite for T {}
-
-impl ChildKillGuard {
-    fn defuse(&mut self) -> Result<Box<dyn PluginProcessHandle>, IntegrationError> {
-        self.0.take().ok_or_else(|| {
-            IntegrationError::PluginSupervisor("missing spawned process handle".into())
-        })
-    }
-}
-
-impl Drop for ChildKillGuard {
-    fn drop(&mut self) {
-        if let Some(mut process) = self.0.take() {
-            let _ = process.kill();
-        }
-    }
-}
-
-impl Drop for StartingCancelGuard<'_> {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        if let Ok(mut inner) = self.host.inner.lock()
-            && inner.generation == self.generation
-            && inner.state == PluginLifecycleState::Starting
-        {
-            inner.error_total = inner.error_total.saturating_add(1);
-            GrpcPluginHost::transition_to_restart(
-                &mut inner,
-                &self.host.limits,
-                "plugin startup cancelled or timed out",
-                Instant::now(),
-            );
-            self.host.sync_snapshot_from_inner(&inner);
-        }
-    }
-}
 
 impl GrpcPluginConfig {
     pub fn binary_policy(&self) -> Result<PluginBinaryPolicy, IntegrationError> {
@@ -261,6 +180,22 @@ impl GrpcPluginHost {
         self.limits.plugin_error_max_chars.max(32)
     }
 
+    pub(crate) fn abort_cancelled_startup(&self, generation: u64) {
+        if let Ok(mut inner) = self.inner.lock()
+            && inner.generation == generation
+            && inner.state == PluginLifecycleState::Starting
+        {
+            inner.error_total = inner.error_total.saturating_add(1);
+            transition_to_restart(
+                &mut inner,
+                &self.limits,
+                "plugin startup cancelled or timed out",
+                Instant::now(),
+            );
+            self.sync_snapshot_from_inner(&inner);
+        }
+    }
+
     pub(crate) async fn record_deliver_counts(&self, accepted: u32, rejected: u32) {
         if let Ok(mut inner) = self.lock_inner() {
             inner.delivered_total = inner.delivered_total.saturating_add(u64::from(accepted));
@@ -323,15 +258,8 @@ impl GrpcPluginHost {
         if let Some(rt) = inner.runtime.as_mut() {
             let alive = rt.process.is_running().unwrap_or(false) && rt.client.is_alive();
             if !alive {
-                let _ = rt.process.kill();
-                inner.runtime = None;
                 inner.error_total = inner.error_total.saturating_add(1);
-                Self::transition_to_restart(
-                    &mut inner,
-                    &self.limits,
-                    "plugin process crashed",
-                    now,
-                );
+                transition_to_restart(&mut inner, &self.limits, "plugin process crashed", now);
             }
         }
         self.sync_snapshot_from_inner(&inner);
@@ -347,13 +275,7 @@ impl GrpcPluginHost {
     }
 
     fn sync_snapshot_from_inner(&self, inner: &HostInner) {
-        self.update_status_snapshot(AdapterHealthStatus {
-            state: lifecycle_to_connector_health(&inner.state),
-            detail: inner.last_detail.clone(),
-            uptime_secs: inner.started_at.map_or(0, |s| s.elapsed().as_secs()),
-            delivered_total: inner.delivered_total,
-            error_total: inner.error_total,
-        });
+        self.update_status_snapshot(build_status_snapshot(inner));
     }
 
     pub async fn lifecycle_state(&self) -> PluginLifecycleState {
@@ -399,10 +321,10 @@ impl GrpcPluginHost {
             if live_ok && inner.state == PluginLifecycleState::Healthy {
                 return Ok(());
             }
-            if !live_ok && let Some(mut old) = inner.runtime.take() {
-                let _ = old.process.kill();
+            if !live_ok && inner.runtime.is_some() {
+                kill_runtime(&mut inner);
                 inner.error_total = inner.error_total.saturating_add(1);
-                Self::transition_to_restart(
+                transition_to_restart(
                     &mut inner,
                     &self.limits,
                     "plugin process exited unexpectedly",
@@ -411,10 +333,14 @@ impl GrpcPluginHost {
             }
             match &inner.state {
                 PluginLifecycleState::Misconfigured { reason } => {
-                    return Err(IntegrationError::PluginBinaryUntrusted(reason.clone()));
+                    let msg = reason.clone();
+                    kill_runtime(&mut inner);
+                    return Err(IntegrationError::PluginBinaryUntrusted(msg));
                 }
                 PluginLifecycleState::Failing { reason } => {
-                    return Err(IntegrationError::PluginSupervisor(reason.clone()));
+                    let msg = reason.clone();
+                    kill_runtime(&mut inner);
+                    return Err(IntegrationError::PluginSupervisor(msg));
                 }
                 PluginLifecycleState::DegradedRestarting {
                     next_retry_at,
@@ -432,6 +358,7 @@ impl GrpcPluginHost {
                 | PluginLifecycleState::Starting
                 | PluginLifecycleState::Healthy => {}
             }
+            kill_runtime(&mut inner);
             inner.generation = inner.generation.saturating_add(1);
             inner.state = PluginLifecycleState::Starting;
             inner.last_detail = "starting plugin host".to_owned();
@@ -477,13 +404,14 @@ impl GrpcPluginHost {
                         IntegrationError::PluginBinaryUntrusted(_)
                             | IntegrationError::InvalidManifest(_)
                     ) {
+                        kill_runtime(&mut inner);
                         let msg = err.to_string();
                         inner.state = PluginLifecycleState::Misconfigured {
                             reason: msg.clone(),
                         };
                         inner.last_detail = msg;
                     } else {
-                        Self::transition_to_restart(
+                        transition_to_restart(
                             &mut inner,
                             &self.limits,
                             &err.to_string(),
@@ -495,98 +423,6 @@ impl GrpcPluginHost {
                 Err(err)
             }
         }
-    }
-
-    async fn launch_and_initialize(&self) -> Result<ActiveRuntime, IntegrationError> {
-        let pinned = self.platform.verify_binary(
-            &self.config.binary_path,
-            &self.config.registration.binary_sha256,
-            &self.config.registration.signing_identity,
-        )?;
-        let startup_timeout = Duration::from_millis(self.limits.plugin_startup_timeout_ms.max(1));
-        let rpc_timeout = Duration::from_millis(self.limits.plugin_rpc_timeout_ms.max(1));
-        let spawned = self
-            .platform
-            .spawn_and_connect(
-                &pinned,
-                &self.config.registration.unix_socket_path,
-                startup_timeout,
-            )
-            .await?;
-        let mut kill_guard = ChildKillGuard(Some(spawned.process));
-        let client = Arc::new(
-            GrpcPluginClient::connect(
-                spawned.stream,
-                self.limits.plugin_max_message_bytes,
-                rpc_timeout,
-            )
-            .await?,
-        );
-        let describe = client
-            .describe(DescribeRequest {
-                host_version: env!("CARGO_PKG_VERSION").to_owned(),
-            })
-            .await?;
-        validate_describe_response(&describe, &self.config)?;
-
-        let settings = self
-            .config
-            .settings
-            .iter()
-            .map(|(k, v)| ConfigEntry {
-                key: k.clone(),
-                value: v.clone(),
-            })
-            .collect();
-        let cfg_resp = client
-            .configure(ConfigureRequest {
-                instance_id: self.config.instance_id.clone(),
-                organisation_id: self.config.organisation_id.clone(),
-                settings,
-                capture_ceiling: self.config.capture_ceiling.clone(),
-            })
-            .await?;
-        if !cfg_resp.accepted {
-            let reason = sanitize_plugin_text(&cfg_resp.message, self.error_max_chars());
-            return Err(IntegrationError::InvalidManifest(format!(
-                "plugin rejected configuration: {reason}"
-            )));
-        }
-        let initial_cred = self.mint_and_push_credential(&client).await?;
-        let process = kill_guard.defuse()?;
-        Ok(ActiveRuntime {
-            process,
-            client,
-            describe,
-            active_credential: initial_cred,
-            generation: 0,
-        })
-    }
-
-    async fn mint_and_push_credential(
-        &self,
-        client: &GrpcPluginClient,
-    ) -> Result<Option<MintedShortLivedCredential>, IntegrationError> {
-        let Some(root) = &self.config.root_credential else {
-            return Ok(None);
-        };
-        let now = Timestamp::now();
-        let minted = exchange_short_lived_plugin_credential(
-            &self.config.registration,
-            root,
-            self.config.credential_ttl_secs,
-            &self.config.egress,
-            now,
-        )
-        .await?;
-        let cred_resp = client.credential(minted.into_proto_request()).await?;
-        if !cred_resp.accepted {
-            let reason = sanitize_plugin_text(&cred_resp.message, self.error_max_chars());
-            return Err(IntegrationError::PluginCredentialExchange(format!(
-                "plugin rejected short-lived credential: {reason}"
-            )));
-        }
-        Ok(Some(minted))
     }
 
     pub(crate) async fn ensure_client(&self) -> Result<Arc<GrpcPluginClient>, IntegrationError> {
@@ -623,7 +459,13 @@ impl GrpcPluginHost {
             (Arc::clone(&rt.client), rt.generation, needs_mint)
         };
         if needs_mint {
-            let minted = self.mint_and_push_credential(&client).await?;
+            let minted = match self.mint_and_push_credential(&client).await {
+                Ok(minted) => minted,
+                Err(err) => {
+                    self.handle_call_error(&err).await;
+                    return Err(err);
+                }
+            };
             let mut inner = self.lock_inner()?;
             if let Some(rt) = inner.runtime.as_mut()
                 && rt.generation == rt_gen
@@ -636,7 +478,7 @@ impl GrpcPluginHost {
 
     pub(crate) async fn handle_call_error(&self, err: &IntegrationError) {
         if let Ok(mut inner) = self.lock_inner() {
-            Self::record_error_locked(&mut inner, &self.limits, err, false);
+            record_error_locked(&mut inner, &self.limits, err, false);
             self.sync_snapshot_from_inner(&inner);
         }
     }
@@ -651,94 +493,8 @@ impl GrpcPluginHost {
                 error_total: 1,
             };
         };
-        Self::record_error_locked(&mut inner, &self.limits, err, true);
+        record_error_locked(&mut inner, &self.limits, err, true);
         self.sync_snapshot_from_inner(&inner);
         self.snapshot_health()
     }
-
-    fn record_error_locked(
-        inner: &mut HostInner,
-        limits: &ServerIntegrationsLimits,
-        err: &IntegrationError,
-        degrade_on_rpc_error: bool,
-    ) {
-        inner.error_total = inner.error_total.saturating_add(1);
-        let dead = match inner.runtime.as_mut() {
-            Some(rt) => !rt.process.is_running().unwrap_or(false) || !rt.client.is_alive(),
-            None => true,
-        };
-        let reason = sanitize_plugin_text(&err.to_string(), limits.plugin_error_max_chars.max(32));
-        if dead || matches!(err, IntegrationError::PluginTransport(_)) {
-            if let Some(mut rt) = inner.runtime.take() {
-                let _ = rt.process.kill();
-            }
-            Self::transition_to_restart(inner, limits, &reason, Instant::now());
-        } else if degrade_on_rpc_error && inner.state == PluginLifecycleState::Healthy {
-            Self::transition_to_restart(inner, limits, &reason, Instant::now());
-        } else {
-            inner.last_detail = reason;
-        }
-    }
-
-    fn transition_to_restart(
-        inner: &mut HostInner,
-        limits: &ServerIntegrationsLimits,
-        reason: &str,
-        now: Instant,
-    ) {
-        let next_attempt = inner.restart_attempts.saturating_add(1);
-        inner.restart_attempts = next_attempt;
-        if next_attempt > limits.plugin_restart_max_attempts {
-            let msg = format!(
-                "plugin exceeded max restart attempts ({}): {reason}",
-                limits.plugin_restart_max_attempts
-            );
-            inner.state = PluginLifecycleState::Failing {
-                reason: msg.clone(),
-            };
-            inner.last_detail = msg;
-            return;
-        }
-        let exp = next_attempt.saturating_sub(1);
-        let factor = 1_u64.checked_shl(exp).unwrap_or(u64::MAX);
-        let max_backoff = limits.plugin_restart_max_backoff_ms.max(1);
-        let base_ms = limits
-            .plugin_restart_initial_backoff_ms
-            .saturating_mul(factor)
-            .min(max_backoff);
-        let jittered_ms =
-            apply_backoff_jitter(base_ms, limits.plugin_restart_jitter_pct, max_backoff);
-        let next_retry_at = now
-            .checked_add(Duration::from_millis(jittered_ms))
-            .unwrap_or(now);
-        inner.state = PluginLifecycleState::DegradedRestarting {
-            attempt: next_attempt,
-            next_retry_at,
-            reason: reason.to_owned(),
-        };
-        inner.last_detail = format!("degraded (restart {next_attempt} queued): {reason}");
-    }
-}
-
-pub(crate) fn apply_backoff_jitter(base_ms: u64, jitter_pct: u64, max_backoff_ms: u64) -> u64 {
-    let pct = jitter_pct.min(50);
-    let delta = base_ms.saturating_mul(pct) / 100;
-    if delta == 0 {
-        return base_ms.clamp(1, max_backoff_ms);
-    }
-    let span = delta.saturating_mul(2).saturating_add(1);
-    let sample = grdr_crypto::random_bytes_16()
-        .ok()
-        .and_then(|bytes| {
-            bytes
-                .get(..8)
-                .and_then(|s| s.try_into().ok())
-                .map(u64::from_le_bytes)
-        })
-        .unwrap_or(delta);
-    let offset = sample.checked_rem(span).unwrap_or(delta);
-    base_ms
-        .saturating_sub(delta)
-        .saturating_add(offset)
-        .clamp(1, max_backoff_ms)
 }

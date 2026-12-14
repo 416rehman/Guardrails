@@ -3,6 +3,8 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod binary_sig;
+#[cfg(target_os = "macos")]
+mod binary_sig_darwin;
 pub mod decision;
 pub mod fs_open;
 mod fs_open_trust;

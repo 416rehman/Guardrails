@@ -51,6 +51,10 @@ use grdr_ipc_os::endpoint::{TargetOsKind, validate_endpoint_address};
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline};
 use grdr_model::{KeyPurpose, SigningKeypairExt};
 use grdr_peer_os::binary_sig::{BinarySignatureOutcome, verify_platform_binary_signature};
+#[cfg(not(any(windows, target_os = "macos")))]
+use grdr_peer_os::binary_sig::{
+    MAX_OPENPGP_KEYRING_BYTES, resolve_trusted_openpgp_keyring, resolve_trusted_openpgp_sig,
+};
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir,
     open_nofollow_file, verify_open_dir_trust, verify_open_file_trust,
@@ -174,9 +178,61 @@ impl PluginProcessHandle for ChildProcessWrapper {
     }
 }
 
+struct SpawnedChildGuard {
+    child: Option<Child>,
+    #[cfg(windows)]
+    job: Option<grdr_peer_os::win_job::KillOnCloseJob>,
+}
+
+impl SpawnedChildGuard {
+    fn new(child: Child) -> Self {
+        Self {
+            child: Some(child),
+            #[cfg(windows)]
+            job: None,
+        }
+    }
+
+    fn child_mut(&mut self) -> Result<&mut Child, IntegrationError> {
+        self.child
+            .as_mut()
+            .ok_or_else(|| IntegrationError::PluginSupervisor("spawned child missing".into()))
+    }
+
+    fn disarm(mut self) -> Result<(Child, WindowsJobHandle), IntegrationError> {
+        let child = self
+            .child
+            .take()
+            .ok_or_else(|| IntegrationError::PluginSupervisor("spawned child missing".into()))?;
+        #[cfg(windows)]
+        let job = self
+            .job
+            .take()
+            .ok_or_else(|| IntegrationError::PluginSupervisor("windows job missing".into()))?;
+        #[cfg(not(windows))]
+        let job = ();
+        Ok((child, job))
+    }
+}
+
+#[cfg(windows)]
+type WindowsJobHandle = grdr_peer_os::win_job::KillOnCloseJob;
+#[cfg(not(windows))]
+type WindowsJobHandle = ();
+
+impl Drop for SpawnedChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 struct TestOsPlatform {
     plugin_id: String,
     state_file: Option<PathBuf>,
+    pgp_keyring_path: Option<PathBuf>,
     last_pid: Mutex<Option<u32>>,
 }
 
@@ -185,8 +241,15 @@ impl TestOsPlatform {
         Self {
             plugin_id: plugin_id.to_owned(),
             state_file,
+            pgp_keyring_path: None,
             last_pid: Mutex::new(None),
         }
+    }
+
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+    fn with_pgp_keyring(mut self, path: PathBuf) -> Self {
+        self.pgp_keyring_path = Some(path);
+        self
     }
 }
 
@@ -206,8 +269,26 @@ impl PluginPlatform for TestOsPlatform {
         let policy = parse_binary_policy(expected_signing_identity)?;
         let observed_signer = match policy {
             PluginBinaryPolicy::PlatformAttested { .. } => {
-                match verify_platform_binary_signature(path, None, None)
-                    .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
+                #[cfg(not(any(windows, target_os = "macos")))]
+                let (detached_sig, keyring) = (
+                    resolve_trusted_openpgp_sig(path)
+                        .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?,
+                    resolve_trusted_openpgp_keyring(
+                        path,
+                        self.pgp_keyring_path.as_deref(),
+                        MAX_OPENPGP_KEYRING_BYTES,
+                    )
+                    .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?,
+                );
+                #[cfg(any(windows, target_os = "macos"))]
+                let (detached_sig, keyring): (Option<PathBuf>, Option<Vec<u8>>) = (None, None);
+
+                match verify_platform_binary_signature(
+                    path,
+                    detached_sig.as_deref(),
+                    keyring.as_deref(),
+                )
+                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
                 {
                     BinarySignatureOutcome::Verified { signer, .. } => Some(signer),
                     BinarySignatureOutcome::MissingSignature(why)
@@ -258,7 +339,9 @@ impl PluginPlatform for TestOsPlatform {
         let endpoint = ipc_endpoint.to_owned();
         let plugin_id = self.plugin_id.clone();
         let state_file = self.state_file.clone();
+        let pgp_keyring_path = self.pgp_keyring_path.clone();
         Box::pin(async move {
+            let _ = &pgp_keyring_path;
             let limits = load_embedded_limits()
                 .map_err(|e| IntegrationError::PluginSupervisor(e.to_string()))?
                 .server
@@ -288,21 +371,22 @@ impl PluginPlatform for TestOsPlatform {
                     cpu_secs: limits.plugin_rlimit_cpu_secs,
                     nofile: limits.plugin_rlimit_nofile,
                     nproc: limits.plugin_rlimit_nproc,
-                    unshare_network: true,
+                    unshare_network: false,
                 },
             )
             .map_err(|e| IntegrationError::PluginSupervisor(format!("child containment: {e}")))?;
 
-            let mut child = cmd.spawn().map_err(|e| {
+            let child = cmd.spawn().map_err(|e| {
                 IntegrationError::PluginTransport(format!("spawn {}: {e}", bin_path.display()))
             })?;
             let pid = child.id();
+            let mut child_guard = SpawnedChildGuard::new(child);
             if let Ok(mut guard) = self.last_pid.lock() {
                 *guard = Some(pid);
             }
 
             #[cfg(windows)]
-            let job = {
+            {
                 use std::os::windows::io::AsHandle as _;
                 let proc_limit = u32::try_from(limits.plugin_rlimit_nproc).unwrap_or(32);
                 let job = grdr_peer_os::win_job::KillOnCloseJob::create_with_limits(
@@ -310,25 +394,22 @@ impl PluginPlatform for TestOsPlatform {
                     proc_limit,
                 )
                 .map_err(|e| IntegrationError::PluginSupervisor(e.to_string()))?;
-                if let Err(err) = job.assign(child.as_handle()) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(IntegrationError::PluginSupervisor(err.to_string()));
-                }
-                job
+                job.assign(child_guard.child_mut()?.as_handle())
+                    .map_err(|e| IntegrationError::PluginSupervisor(e.to_string()))?;
+                child_guard.job = Some(job);
             };
 
-            let stream: Box<dyn AsyncReadWrite> =
-                match connect_peer_verified_ipc(&mut child, pid, &addr, startup_timeout, &limits)
-                    .await
-                {
-                    Ok(s) => s,
-                    Err(err) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(err);
-                    }
-                };
+            let stream: Box<dyn AsyncReadWrite> = connect_peer_verified_ipc(
+                child_guard.child_mut()?,
+                pid,
+                &addr,
+                startup_timeout,
+                &limits,
+            )
+            .await?;
+            let (child, job) = child_guard.disarm()?;
+            #[cfg(not(windows))]
+            let _ = job;
             Ok(SpawnedPluginProcess {
                 process: Box::new(ChildProcessWrapper {
                     child,
@@ -1412,6 +1493,8 @@ async fn platform_rejects_untrusted_endpoint_and_platform_attester() -> TestRes 
     )?;
 
     let pinned = platform.verify_binary(&bin_path, &sha_hex, &signing_identity)?;
+    verify_positive_platform_attested(dir.path(), &bin_path, &sha_hex)?;
+
     let bad_endpoint = if cfg!(windows) {
         r"C:\not-a-named-pipe".to_owned()
     } else {
@@ -1426,11 +1509,276 @@ async fn platform_rejects_untrusted_endpoint_and_platform_attester() -> TestRes 
         matches!(ep_err, IntegrationError::PluginTransport(_)),
         &format!("expected PluginTransport for invalid ipc_endpoint, got: {ep_err}"),
     )?;
+    drop(pinned);
+    verify_spawn_and_connect_cancel_kills_child().await?;
+    Ok(())
+}
+
+fn verify_positive_platform_attested(dir: &Path, bin_path: &Path, sha_hex: &str) -> TestRes {
+    #[cfg(windows)]
+    {
+        let _ = (bin_path, sha_hex);
+        let candidates = [
+            r"C:\Program Files\Git\cmd\git.exe",
+            r"C:\Program Files\nodejs\node.exe",
+        ];
+        if let Some(src) = candidates.iter().map(Path::new).find(|p| p.is_file()) {
+            use std::io::Write as _;
+            use std::os::windows::io::AsHandle as _;
+            let dst = dir.join("signed-host.exe");
+            let bytes = std::fs::read(src)?;
+            {
+                let mut f = open_nofollow_file(&dst, OpenNofollowAccess::TruncateCreate, 0o700)?;
+                f.write_all(&bytes)?;
+                f.flush()?;
+                grdr_peer_os::win_peer::restrict_windows_file_handle_dacl(f.as_handle())?;
+                f.sync_all()?;
+            }
+            let actual_sha = sha256_hex(&bytes);
+            let signer = match verify_platform_binary_signature(&dst, None, None)? {
+                BinarySignatureOutcome::Verified { signer, .. } => signer,
+                other => {
+                    return Err(format!("expected verified Authenticode signer: {other:?}").into());
+                }
+            };
+            check(
+                signer.starts_with("authenticode:sha256:"),
+                &format!("unexpected Authenticode signer identity: {signer}"),
+            )?;
+            let platform = TestOsPlatform::new("reference-siem", None);
+            let pinned = platform.verify_binary(&dst, &actual_sha, &signer)?;
+            check(pinned.sha256_hex == actual_sha, "digest mismatch")?;
+            let path_identity = dst.display().to_string();
+            let path_rejected = platform.verify_binary(&dst, &actual_sha, &path_identity);
+            check(
+                matches!(
+                    path_rejected,
+                    Err(IntegrationError::PluginBinaryUntrusted(_))
+                ),
+                "file path passed as signing_identity must be rejected",
+            )?;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (bin_path, sha_hex);
+        let src = Path::new("/usr/bin/true");
+        if src.is_file() {
+            use std::io::Write as _;
+            use std::os::unix::fs::PermissionsExt as _;
+            let dst = dir.join("signed-macos-bin");
+            let bytes = std::fs::read(src)?;
+            {
+                let mut f = open_nofollow_file(&dst, OpenNofollowAccess::TruncateCreate, 0o700)?;
+                f.write_all(&bytes)?;
+                f.flush()?;
+                f.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+                f.sync_all()?;
+            }
+            let actual_sha = sha256_hex(&bytes);
+            let signer = match verify_platform_binary_signature(&dst, None, None)? {
+                BinarySignatureOutcome::Verified { signer, .. } => signer,
+                other => return Err(format!("expected verified macOS signer: {other:?}").into()),
+            };
+            check(
+                signer.starts_with("apple-team:") || signer.starts_with("codesign:sha256:"),
+                &format!("unexpected macOS signer identity: {signer}"),
+            )?;
+            let platform = TestOsPlatform::new("reference-siem", None);
+            let _ = platform.verify_binary(&dst, &actual_sha, &signer)?;
+            let path_rejected =
+                platform.verify_binary(&dst, &actual_sha, &dst.display().to_string());
+            check(
+                matches!(
+                    path_rejected,
+                    Err(IntegrationError::PluginBinaryUntrusted(_))
+                ),
+                "file path passed as signing_identity must be rejected",
+            )?;
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let kp = SigningKeypair::generate()?;
+        let payload = std::fs::read(bin_path)?;
+        let pub_pkt = build_test_openpgp_pubkey(&kp);
+        let sig_pkt = build_test_openpgp_detached_sig(&kp, &payload)?;
+        let sig_path = dir.join("linux-attested.sig");
+        let kr_path = dir.join("linux-attested.pgp");
+        let bin_copy = dir.join("linux-attested.bin");
+        let bin_sig = detached_sig_path(&bin_copy);
+        for (p, data, mode) in [
+            (&bin_copy, &payload, 0o700u32),
+            (&bin_sig, &sig_pkt, 0o600u32),
+            (&sig_path, &sig_pkt, 0o600u32),
+            (&kr_path, &pub_pkt, 0o600u32),
+        ] {
+            let mut f = open_nofollow_file(p, OpenNofollowAccess::TruncateCreate, mode)?;
+            f.write_all(data)?;
+            f.flush()?;
+            f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            f.sync_all()?;
+        }
+        let pub_hex: String = kp
+            .public_key_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let expected = format!("openpgp:{pub_hex}");
+        let platform = TestOsPlatform::new("reference-siem", None).with_pgp_keyring(kr_path);
+        let pinned = platform.verify_binary(&bin_copy, sha_hex, &expected)?;
+        check(pinned.sha256_hex == sha_hex, "digest mismatch")?;
+        let wrong_id = platform.verify_binary(&bin_copy, sha_hex, &bin_copy.display().to_string());
+        check(
+            matches!(wrong_id, Err(IntegrationError::PluginBinaryUntrusted(_))),
+            "file path passed as signing_identity must be rejected on Linux",
+        )?;
+        let _ = sig_path;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn build_test_openpgp_pubkey(kp: &SigningKeypair) -> Vec<u8> {
+    let curve_oid: [u8; 9] = [0x2B, 0x06, 0x01, 0x04, 0x01, 0xDA, 0x47, 0x0F, 0x01];
+    let mut body = vec![4, 0x67, 0x00, 0x00, 0x00, 22, curve_oid.len() as u8];
+    body.extend_from_slice(&curve_oid);
+    body.extend_from_slice(&263_u16.to_be_bytes());
+    body.push(0x40);
+    body.extend_from_slice(&kp.public_key_bytes());
+    build_test_new_packet(6, &body)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn build_test_openpgp_detached_sig(kp: &SigningKeypair, payload: &[u8]) -> TestRes<Vec<u8>> {
+    let subpackets = [2u8, 2, 0x67, 0x00, 0x00, 0x00];
+    let mut hash_input = Vec::with_capacity(payload.len() + 12 + subpackets.len());
+    hash_input.extend_from_slice(payload);
+    hash_input.extend_from_slice(&[4, 0, 22, 10]);
+    hash_input.extend_from_slice(&(subpackets.len() as u16).to_be_bytes());
+    hash_input.extend_from_slice(&subpackets);
+    let trailer_len = u32::try_from(6usize.saturating_add(subpackets.len()))?;
+    hash_input.extend_from_slice(&[4, 0xff]);
+    hash_input.extend_from_slice(&trailer_len.to_be_bytes());
+    let digest = grdr_crypto::sha512_digest(&hash_input);
+    let sig = kp.sign_ed25519_raw(&digest);
+
+    let mut body = vec![4, 0, 22, 10];
+    body.extend_from_slice(&(subpackets.len() as u16).to_be_bytes());
+    body.extend_from_slice(&subpackets);
+    body.extend_from_slice(&0u16.to_be_bytes());
+    body.push(digest[0]);
+    body.push(digest[1]);
+    for part in [&sig[..32], &sig[32..64]] {
+        let trimmed_start = part.iter().position(|&b| b != 0).unwrap_or(part.len());
+        let trimmed = &part[trimmed_start..];
+        let bits = if trimmed.is_empty() {
+            0_u16
+        } else {
+            let top = 8usize.saturating_sub(trimmed[0].leading_zeros() as usize);
+            u16::try_from(
+                trimmed
+                    .len()
+                    .saturating_sub(1)
+                    .saturating_mul(8)
+                    .saturating_add(top),
+            )?
+        };
+        body.extend_from_slice(&bits.to_be_bytes());
+        body.extend_from_slice(trimmed);
+    }
+    Ok(build_test_new_packet(2, &body))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn build_test_new_packet(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![0xC0 | (tag & 0x3F)];
+    if body.len() < 192 {
+        out.push(body.len() as u8);
+    } else {
+        out.push(255);
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+async fn verify_spawn_and_connect_cancel_kills_child() -> TestRes {
+    let dir = TestTempDir::new("cancel-spawn")?;
+    let (bin_path, sha_hex, _kp, signing_identity) = prepare_signed_test_binary(dir.path())?;
+    let started_marker = dir.path().join("delay-cancel-started.flag");
+    let platform = Arc::new(TestOsPlatform::new(
+        "delay-cancel",
+        Some(started_marker.clone()),
+    ));
+    let pinned = platform.verify_binary(&bin_path, &sha_hex, &signing_identity)?;
+    let endpoint = test_endpoint(dir.path(), "cancel");
+
+    let p_ref = Arc::clone(&platform);
+    let ep_clone = endpoint.clone();
+    let spawn_task = tokio::spawn(async move {
+        p_ref
+            .spawn_and_connect(&pinned, &ep_clone, Duration::from_secs(30))
+            .await
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !started_marker.exists() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    check(
+        started_marker.exists(),
+        "delay-cancel child did not reach started marker before cancellation",
+    )?;
+    spawn_task.abort();
+    let _ = spawn_task.await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let pid = platform
+        .last_pid
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .ok_or("missing spawned child PID")?;
+    #[cfg(unix)]
+    check(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        &format!("cancelled spawn_and_connect leaked unix child PID {pid}"),
+    )?;
+    #[cfg(windows)]
+    {
+        let out = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        check(
+            !stdout.contains(&format!("\"{pid}\"")),
+            &format!("cancelled spawn_and_connect leaked windows child PID {pid}: {stdout}"),
+        )?;
+    }
     Ok(())
 }
 
 fn main() -> ExitCode {
     if std::env::args().any(|a| a == "--serve-plugin") {
+        let mut args = std::env::args().skip(1);
+        let mut plugin_id = String::new();
+        let mut state_file: Option<String> = None;
+        while let Some(arg) = args.next() {
+            if arg == "--plugin-id" {
+                plugin_id = args.next().unwrap_or_default();
+            } else if arg == "--state-file" {
+                state_file = args.next();
+            }
+        }
+        if plugin_id == "delay-cancel" {
+            if let Some(path) = state_file {
+                let _ = std::fs::write(path, b"started");
+            }
+            std::thread::sleep(Duration::from_secs(30));
+            return ExitCode::SUCCESS;
+        }
         return support::run_server_from_args();
     }
     let mut filter: Option<String> = None;

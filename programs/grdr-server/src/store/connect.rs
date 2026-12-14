@@ -300,13 +300,9 @@ impl AppState {
                 .find(|(dest_id, _, _)| dest_id == id)
                 .map(|(_, pid, _)| pid)
         {
-            worker.probe_destination_health(&parsed_org, id).await;
             let health = worker
-                .plugin_hosts
-                .integration_snapshots_for_org(&parsed_org)
-                .into_iter()
-                .find(|(dest_id, _, _)| dest_id == id)
-                .map(|(_, _, h)| h)
+                .probe_plugin_health(&parsed_org, id)
+                .await
                 .ok_or_else(|| {
                     CodedError::new(CODE_CONNECT_NOT_FOUND, "Plugin host missing", "Retry")
                 })?;

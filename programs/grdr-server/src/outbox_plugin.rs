@@ -8,97 +8,37 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use grdr_egress::EgressPolicy;
-use grdr_integrations::IntegrationError;
 use grdr_integrations::adapter::{AdapterDeliverRequest, AdapterHealthStatus, IntegrationAdapter};
-use grdr_integrations::manifest::{ConnectorHealth, SecretRef};
-use grdr_integrations::plugin_creds::{
-    PluginCredentialKind, PluginRegistration, PluginRootCredential,
-};
+use grdr_integrations::manifest::ConnectorHealth;
+use grdr_integrations::plugin_creds::{PluginCredentialKind, PluginRegistration};
 use grdr_integrations::plugin_host::{GrpcPluginConfig, GrpcPluginHost, PluginPlatform};
 use grdr_ports::OrgId;
 use grdr_schema::limits::load_embedded_limits;
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
 
 use super::deliver::DispatchError;
 use super::dispatch::{
     DestinationRuntimeSnapshot, OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind,
 };
+pub use super::plugin_creds::GrpcPluginCredentialSpec;
+use super::plugin_creds::{DeclaredPluginEntry, map_plugin_dispatch_err, undeclared_host_status};
 use super::plugin_payload::{build_delivery_items, build_host_cache_digest, sanitize_error_text};
 use super::plugin_platform::ServerOsPluginPlatform;
 use super::secrets::secret_refs;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "flow", rename_all = "snake_case")]
-pub enum GrpcPluginCredentialSpec {
-    OAuthClientCredentials {
-        token_endpoint: String,
-        client_id: String,
-        client_secret_ref: SecretRef,
-        #[serde(default)]
-        scope: Option<String>,
-        #[serde(default)]
-        ttl_secs: Option<i64>,
-    },
-    EntraClientCredentials {
-        tenant_id: String,
-        #[serde(default)]
-        token_endpoint_override: Option<String>,
-        client_id: String,
-        client_secret_ref: SecretRef,
-        scope: String,
-        #[serde(default)]
-        ttl_secs: Option<i64>,
-    },
-    KafkaOAuthBearer {
-        token_endpoint: String,
-        client_id: String,
-        client_secret_ref: SecretRef,
-        #[serde(default)]
-        scope: Option<String>,
-        #[serde(default)]
-        logical_cluster: Option<String>,
-        #[serde(default)]
-        identity_pool_id: Option<String>,
-        #[serde(default)]
-        ttl_secs: Option<i64>,
-    },
-    AwsStsAssumeRole {
-        sts_endpoint: String,
-        region: String,
-        role_arn: String,
-        role_session_name: String,
-        #[serde(default)]
-        external_id: Option<String>,
-        access_key_id_ref: SecretRef,
-        secret_access_key_ref: SecretRef,
-        #[serde(default)]
-        ttl_secs: Option<i64>,
-    },
-}
-
-#[derive(Clone)]
-struct DeclaredPluginEntry {
-    route_fingerprint: String,
-    plugin_id: String,
-    spec: OutboxDestinationSpec,
-    probe_error: Option<String>,
-}
-
-struct ManagedPluginEntry {
-    cache_digest: String,
-    route_fingerprint: String,
-    plugin_id: String,
-    host: Arc<GrpcPluginHost>,
+pub(super) struct ManagedPluginEntry {
+    pub(super) cache_digest: String,
+    pub(super) route_fingerprint: String,
+    pub(super) plugin_id: String,
+    pub(super) host: Arc<GrpcPluginHost>,
     #[cfg(test)]
-    test_override: bool,
+    pub(super) test_override: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct GrpcPluginManager {
     declared: Mutex<BTreeMap<(OrgId, String), DeclaredPluginEntry>>,
-    entries: Mutex<BTreeMap<(OrgId, String), ManagedPluginEntry>>,
+    pub(super) entries: Mutex<BTreeMap<(OrgId, String), ManagedPluginEntry>>,
 }
 
 impl Drop for GrpcPluginManager {
@@ -115,134 +55,6 @@ impl Drop for GrpcPluginManager {
             .unwrap_or_default();
         for host in hosts {
             let _ = host.stop_sync();
-        }
-    }
-}
-
-impl GrpcPluginCredentialSpec {
-    #[must_use]
-    pub const fn credential_kind(&self) -> PluginCredentialKind {
-        match self {
-            Self::OAuthClientCredentials { .. } => PluginCredentialKind::OAuthAccessToken,
-            Self::EntraClientCredentials { .. } => PluginCredentialKind::EntraToken,
-            Self::KafkaOAuthBearer { .. } => PluginCredentialKind::KafkaSaslOAuthBearer,
-            Self::AwsStsAssumeRole { .. } => PluginCredentialKind::AwsStsSession,
-        }
-    }
-
-    pub fn push_secret_refs<'a>(&'a self, out: &mut Vec<&'a SecretRef>) {
-        match self {
-            Self::OAuthClientCredentials {
-                client_secret_ref, ..
-            }
-            | Self::EntraClientCredentials {
-                client_secret_ref, ..
-            }
-            | Self::KafkaOAuthBearer {
-                client_secret_ref, ..
-            } => out.push(client_secret_ref),
-            Self::AwsStsAssumeRole {
-                access_key_id_ref,
-                secret_access_key_ref,
-                ..
-            } => {
-                out.push(access_key_id_ref);
-                out.push(secret_access_key_ref);
-            }
-        }
-    }
-
-    fn resolve(
-        &self,
-        secrets: &BTreeMap<String, String>,
-    ) -> Result<(PluginRootCredential, i64), DispatchError> {
-        let default_ttl = load_embedded_limits()
-            .map(|l| l.server.integrations.plugin_credential_max_ttl_secs)
-            .map_err(|e| DispatchError::Permanent(e.to_string()))?;
-        let get = |sref: &SecretRef| -> Result<Zeroizing<String>, DispatchError> {
-            secrets
-                .get(&sref.key)
-                .map(|v| Zeroizing::new(v.clone()))
-                .ok_or_else(|| {
-                    DispatchError::SecretUnresolved(format!(
-                        "secret `{}` is not provisioned for plugin credential exchange",
-                        sref.key
-                    ))
-                })
-        };
-        match self {
-            Self::OAuthClientCredentials {
-                token_endpoint,
-                client_id,
-                client_secret_ref,
-                scope,
-                ttl_secs,
-            } => Ok((
-                PluginRootCredential::OAuthClientCredentials {
-                    token_endpoint: token_endpoint.clone(),
-                    client_id: client_id.clone(),
-                    client_secret: get(client_secret_ref)?,
-                    scope: scope.clone(),
-                },
-                ttl_secs.unwrap_or(default_ttl),
-            )),
-            Self::EntraClientCredentials {
-                tenant_id,
-                token_endpoint_override,
-                client_id,
-                client_secret_ref,
-                scope,
-                ttl_secs,
-            } => Ok((
-                PluginRootCredential::EntraClientCredentials {
-                    tenant_id: tenant_id.clone(),
-                    token_endpoint_override: token_endpoint_override.clone(),
-                    client_id: client_id.clone(),
-                    client_secret: get(client_secret_ref)?,
-                    scope: scope.clone(),
-                },
-                ttl_secs.unwrap_or(default_ttl),
-            )),
-            Self::KafkaOAuthBearer {
-                token_endpoint,
-                client_id,
-                client_secret_ref,
-                scope,
-                logical_cluster,
-                identity_pool_id,
-                ttl_secs,
-            } => Ok((
-                PluginRootCredential::KafkaOAuthBearer {
-                    token_endpoint: token_endpoint.clone(),
-                    client_id: client_id.clone(),
-                    client_secret: get(client_secret_ref)?,
-                    scope: scope.clone(),
-                    logical_cluster: logical_cluster.clone(),
-                    identity_pool_id: identity_pool_id.clone(),
-                },
-                ttl_secs.unwrap_or(default_ttl),
-            )),
-            Self::AwsStsAssumeRole {
-                sts_endpoint,
-                region,
-                role_arn,
-                role_session_name,
-                external_id,
-                access_key_id_ref,
-                secret_access_key_ref,
-                ttl_secs,
-            } => Ok((
-                PluginRootCredential::AwsStsAssumeRole {
-                    sts_endpoint: sts_endpoint.clone(),
-                    region: region.clone(),
-                    role_arn: role_arn.clone(),
-                    role_session_name: role_session_name.clone(),
-                    external_id: external_id.clone(),
-                    access_key_id: get(access_key_id_ref)?,
-                    secret_access_key: get(secret_access_key_ref)?,
-                },
-                ttl_secs.unwrap_or(default_ttl),
-            )),
         }
     }
 }
@@ -437,64 +249,6 @@ impl GrpcPluginManager {
             .collect()
     }
 
-    pub(crate) async fn probe_destination_health(
-        &self,
-        org_id: &OrgId,
-        dest_id: &str,
-        dest: Option<&OutboxDestinationSpec>,
-        org_secrets: &BTreeMap<String, String>,
-        egress: Option<&EgressPolicy>,
-    ) -> Option<AdapterHealthStatus> {
-        let key = (org_id.clone(), dest_id.to_owned());
-        let existing_host = self.entries.lock().ok().and_then(|g| {
-            let entry = g.get(&key)?;
-            #[cfg(test)]
-            if entry.test_override {
-                return Some(Arc::clone(&entry.host));
-            }
-            if dest.is_none() || egress.is_none() {
-                return Some(Arc::clone(&entry.host));
-            }
-            None
-        });
-        let host = if let Some(h) = existing_host {
-            h
-        } else if let (Some(spec), Some(policy)) = (dest, egress) {
-            match self.get_or_build_host(org_id, spec, org_secrets, policy) {
-                Ok(h) => {
-                    self.set_declared_probe_error(&key, None);
-                    h
-                }
-                Err(err) => {
-                    let raw = match &err {
-                        DispatchError::Transient(m)
-                        | DispatchError::Permanent(m)
-                        | DispatchError::SecretUnresolved(m) => m.as_str(),
-                    };
-                    let msg = sanitize_error_text(raw);
-                    self.set_declared_probe_error(&key, Some(msg.clone()));
-                    return Some(AdapterHealthStatus {
-                        state: ConnectorHealth::Degraded,
-                        detail: msg,
-                        uptime_secs: 0,
-                        delivered_total: 0,
-                        error_total: 1,
-                    });
-                }
-            }
-        } else {
-            return None;
-        };
-
-        if host.start_or_recover().await.is_err() {
-            return Some(host.snapshot_health());
-        }
-        match host.health().await {
-            Ok(h) => Some(h),
-            Err(_) => Some(host.snapshot_health()),
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn insert_test_host(
         &self,
@@ -562,24 +316,41 @@ impl GrpcPluginManager {
             binary_sha256,
             signing_identity,
             ipc_endpoint,
+            pgp_keyring_path,
             credential_flow,
             settings,
             capture_ceiling,
         } = &dest.sink_kind
         else {
+            self.evict_stale_entry(&key, &cache_digest, &fp);
             return Err(DispatchError::Permanent(
                 "destination is not a gRPC plugin sink".to_owned(),
             ));
         };
 
-        let default_ttl = load_embedded_limits()
-            .map(|l| l.server.integrations.plugin_credential_max_ttl_secs)
-            .map_err(|e| DispatchError::Permanent(e.to_string()))?;
-        let (root_credential, ttl_secs, cred_kind) = match credential_flow {
-            Some(spec) => {
-                let (cred, ttl) = spec.resolve(org_secrets)?;
-                (Some(cred), ttl, spec.credential_kind())
+        if egress.host_constraints_blocked() {
+            self.evict_stale_entry(&key, &cache_digest, &fp);
+            return Err(DispatchError::Permanent(
+                "plugin egress policy blocked all hosts after disjoint constraint intersection"
+                    .to_owned(),
+            ));
+        }
+
+        let default_ttl = match load_embedded_limits() {
+            Ok(l) => l.server.integrations.plugin_credential_max_ttl_secs,
+            Err(e) => {
+                self.evict_stale_entry(&key, &cache_digest, &fp);
+                return Err(DispatchError::Permanent(e.to_string()));
             }
+        };
+        let (root_credential, ttl_secs, cred_kind) = match credential_flow {
+            Some(spec) => match spec.resolve(org_secrets) {
+                Ok((cred, ttl)) => (Some(cred), ttl, spec.credential_kind()),
+                Err(err) => {
+                    self.evict_stale_entry(&key, &cache_digest, &fp);
+                    return Err(err);
+                }
+            },
             None => (None, default_ttl, PluginCredentialKind::OAuthAccessToken),
         };
         let cfg = GrpcPluginConfig {
@@ -603,11 +374,15 @@ impl GrpcPluginManager {
         };
         let platform: Arc<dyn PluginPlatform> = Arc::new(ServerOsPluginPlatform {
             plugin_id: plugin_id.clone(),
+            pgp_keyring_path: pgp_keyring_path.as_deref().map(PathBuf::from),
         });
-        let host = Arc::new(
-            GrpcPluginHost::new(cfg, platform)
-                .map_err(|e| DispatchError::Permanent(e.to_string()))?,
-        );
+        let host = match GrpcPluginHost::new(cfg, platform) {
+            Ok(h) => Arc::new(h),
+            Err(e) => {
+                self.evict_stale_entry(&key, &cache_digest, &fp);
+                return Err(DispatchError::Permanent(e.to_string()));
+            }
+        };
         let mut to_stop = None;
         let selected = if let Ok(mut guard) = self.entries.lock() {
             if let Some(existing) = guard.get(&key) {
@@ -657,40 +432,53 @@ impl GrpcPluginManager {
         Ok(selected)
     }
 
-    fn set_declared_probe_error(&self, key: &(OrgId, String), error: Option<String>) {
+    pub(crate) fn record_probe_error(
+        &self,
+        org_id: &OrgId,
+        dest_id: &str,
+        raw_err: &str,
+    ) -> String {
+        let key = (org_id.clone(), dest_id.to_owned());
+        let msg = sanitize_error_text(raw_err);
+        let removed = self
+            .entries
+            .lock()
+            .ok()
+            .and_then(|mut g| g.remove(&key))
+            .map(|e| e.host);
+        if let Some(host) = removed {
+            let _ = host.stop_sync();
+        }
+        self.set_declared_probe_error(&key, Some(msg.clone()));
+        msg
+    }
+
+    fn evict_stale_entry(&self, key: &(OrgId, String), expected_digest: &str, expected_fp: &str) {
+        let removed = self.entries.lock().ok().and_then(|mut guard| {
+            let existing = guard.get(key)?;
+            let keep = existing.cache_digest == expected_digest;
+            #[cfg(test)]
+            let keep =
+                keep || (existing.test_override && existing.route_fingerprint == expected_fp);
+            #[cfg(not(test))]
+            let _ = expected_fp;
+            if keep {
+                None
+            } else {
+                guard.remove(key).map(|e| e.host)
+            }
+        });
+        if let Some(host) = removed {
+            let _ = host.stop_sync();
+        }
+    }
+
+    pub(super) fn set_declared_probe_error(&self, key: &(OrgId, String), error: Option<String>) {
         if let Ok(mut declared) = self.declared.lock()
             && let Some(entry) = declared.get_mut(key)
         {
             entry.probe_error = error;
         }
-    }
-}
-
-fn undeclared_host_status(entry: &DeclaredPluginEntry) -> AdapterHealthStatus {
-    if entry.spec.paused {
-        return AdapterHealthStatus {
-            state: ConnectorHealth::Paused,
-            detail: "plugin destination is paused".to_owned(),
-            uptime_secs: 0,
-            delivered_total: 0,
-            error_total: 0,
-        };
-    }
-    if let Some(err) = &entry.probe_error {
-        return AdapterHealthStatus {
-            state: ConnectorHealth::Degraded,
-            detail: err.clone(),
-            uptime_secs: 0,
-            delivered_total: 0,
-            error_total: 1,
-        };
-    }
-    AdapterHealthStatus {
-        state: ConnectorHealth::Degraded,
-        detail: "configured; awaiting first health probe or delivery".to_owned(),
-        uptime_secs: 0,
-        delivered_total: 0,
-        error_total: 0,
     }
 }
 
@@ -723,14 +511,4 @@ pub(crate) async fn dispatch_grpc_plugin(
         return Err(DispatchError::Transient(msg));
     }
     Err(DispatchError::Permanent(msg))
-}
-
-fn map_plugin_dispatch_err(err: IntegrationError) -> DispatchError {
-    let msg = sanitize_error_text(&err.to_string());
-    match err {
-        IntegrationError::Transient(_) | IntegrationError::PluginTransport(_) => {
-            DispatchError::Transient(msg)
-        }
-        _ => DispatchError::Permanent(msg),
-    }
 }

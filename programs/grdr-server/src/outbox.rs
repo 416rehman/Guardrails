@@ -46,10 +46,16 @@ mod outbox_tests;
 mod outbox_trust_tests;
 #[path = "outbox_plugin.rs"]
 pub(crate) mod plugin;
+#[path = "outbox_plugin_creds.rs"]
+mod plugin_creds;
+#[path = "outbox_plugin_ipc.rs"]
+mod plugin_ipc;
 #[path = "outbox_plugin_payload.rs"]
 pub(crate) mod plugin_payload;
 #[path = "outbox_plugin_platform.rs"]
-mod plugin_platform;
+pub(crate) mod plugin_platform;
+#[path = "outbox_plugin_probe.rs"]
+mod plugin_probe;
 #[cfg(test)]
 #[path = "outbox_plugin_tests.rs"]
 mod plugin_tests;
@@ -109,7 +115,7 @@ pub struct OutboxWorker {
     pub(crate) journal: Arc<dyn JobPort + Send + Sync>,
     pub(crate) store: Arc<OutboxStore>,
     pub(crate) signing_key: SigningKeypair,
-    engine: Arc<Mutex<OutboxEngineState>>,
+    pub(super) engine: Arc<Mutex<OutboxEngineState>>,
     drain_lock: AsyncMutex<()>,
     pub(crate) mail_ledger: Arc<AddressSuppressionLedger>,
     keystore: Option<Arc<OsKeystore>>,
@@ -514,48 +520,6 @@ impl OutboxWorker {
         self.plugin_hosts.sync_all_destinations(&destinations);
         self.lock_engine()?.refresh_destinations(destinations);
         Ok(())
-    }
-
-    pub(crate) async fn probe_destination_health(
-        &self,
-        org_id: &OrgId,
-        dest_id: &str,
-    ) -> DestinationRuntimeSnapshot {
-        let _ = self.sync_shared_destinations();
-        let (dest, preset_secrets, egress) = self
-            .engine
-            .lock()
-            .ok()
-            .and_then(|g| {
-                let org = g.orgs.get(org_id)?;
-                let spec = org.destinations.get(dest_id)?.clone();
-                let egress = g.egress_policy(org_id, &spec).ok();
-                Some((Some(spec), org.secrets.clone(), egress))
-            })
-            .unwrap_or((None, BTreeMap::new(), None));
-        let org_secrets = match dest.as_ref() {
-            Some(spec) => {
-                secrets::resolve_destination_secrets(
-                    self.secret_stores(),
-                    org_id,
-                    spec,
-                    &preset_secrets,
-                )
-                .await
-            }
-            None => BTreeMap::new(),
-        };
-        let _ = self
-            .plugin_hosts
-            .probe_destination_health(
-                org_id,
-                dest_id,
-                dest.as_ref(),
-                &org_secrets,
-                egress.as_ref(),
-            )
-            .await;
-        self.snapshot_destination(org_id, dest_id)
     }
 
     pub(crate) fn existing_for_state(state: &AppState) -> Option<Arc<Self>> {

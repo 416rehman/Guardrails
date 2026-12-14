@@ -71,6 +71,7 @@ pub(crate) fn validate_grpc_plugin_spec(spec: &OutboxDestinationSpec) -> Result<
         binary_sha256,
         signing_identity,
         ipc_endpoint,
+        pgp_keyring_path,
         credential_flow,
         capture_ceiling,
         ..
@@ -111,23 +112,14 @@ pub(crate) fn validate_grpc_plugin_spec(spec: &OutboxDestinationSpec) -> Result<
             spec.destination_id
         ))
     })?;
-    let bin = binary_path.trim();
-    if bin.is_empty() || bin.chars().any(|c| c == '\0' || c.is_control()) {
-        return Err(invalid(format!(
-            "Destination `{}` binary_path must be non-empty without control characters.",
-            spec.destination_id
-        )));
-    }
-    let path_obj = Path::new(bin);
-    if !path_obj.is_absolute()
-        || path_obj
-            .components()
-            .any(|c| matches!(c, Component::ParentDir))
-    {
-        return Err(invalid(format!(
-            "Destination `{}` binary_path must be an absolute path without `..` segments.",
-            spec.destination_id
-        )));
+    validate_absolute_clean_path(&spec.destination_id, "binary_path", binary_path, &invalid)?;
+    if let Some(keyring_path) = pgp_keyring_path {
+        validate_absolute_clean_path(
+            &spec.destination_id,
+            "pgp_keyring_path",
+            keyring_path,
+            &invalid,
+        )?;
     }
     let addr = if cfg!(windows) {
         LocalEndpointAddress::WindowsPipe {
@@ -155,6 +147,31 @@ pub(crate) fn validate_grpc_plugin_spec(spec: &OutboxDestinationSpec) -> Result<
     }
     if let Some(flow) = credential_flow {
         validate_credential_flow(&spec.destination_id, flow, &invalid)?;
+    }
+    Ok(())
+}
+
+fn validate_absolute_clean_path(
+    dest_id: &str,
+    field: &str,
+    raw: &str,
+    invalid: &impl Fn(String) -> CodedError,
+) -> Result<(), CodedError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c == '\0' || c.is_control()) {
+        return Err(invalid(format!(
+            "Destination `{dest_id}` {field} must be non-empty without control characters."
+        )));
+    }
+    let path_obj = Path::new(trimmed);
+    if !path_obj.is_absolute()
+        || path_obj
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(invalid(format!(
+            "Destination `{dest_id}` {field} must be an absolute path without `..` segments."
+        )));
     }
     Ok(())
 }

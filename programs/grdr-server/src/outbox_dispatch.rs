@@ -68,6 +68,8 @@ pub enum OutboxSinkKind {
         signing_identity: String,
         ipc_endpoint: String,
         #[serde(default)]
+        pgp_keyring_path: Option<String>,
+        #[serde(default)]
         credential_flow: Option<Box<GrpcPluginCredentialSpec>>,
         #[serde(default)]
         settings: BTreeMap<String, String>,

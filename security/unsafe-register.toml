@@ -3031,7 +3031,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_signer.rs"
 symbol = "<top-level>"
-lines = "74-91, 93-119"
+lines = "76-93, 95-121"
 invariant = "Extern system ABI declarations match Win32 wintrust state/chain helpers and crypt32 CertVerifyCertificateChainPolicy/CertGetNameStringW/CertGetEnhancedKeyUsage."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -3040,7 +3040,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_signer.rs"
 symbol = "verify_wvt_microsoft_os_signer"
-lines = "139-203"
+lines = "141-205"
 invariant = "Inspects open WinVerifyTrust state_data prior to WTD_STATEACTION_CLOSE, checks null/zero chain errors, enforces CERT_CHAIN_POLICY_MICROSOFT_ROOT, and validates leaf signer."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -3048,8 +3048,17 @@ verification = ["cargo test -p grdr-peer-os"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_signer.rs"
+symbol = "extract_wvt_leaf_signer_identity"
+lines = "207-244"
+invariant = "Inspects open WinVerifyTrust state_data prior to WTD_STATEACTION_CLOSE, verifies non-test leaf certificate with zero chain error and bounded DER length <= 64 KiB, and hashes leaf DER."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_tcb_signer.rs"
 symbol = "read_cert_simple_name"
-lines = "205-228"
+lines = "246-269"
 invariant = "Calls CertGetNameStringW with bounded 256-WCHAR stack buffer and verifies returned character count <= buffer length."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -3058,7 +3067,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_tcb_signer.rs"
 symbol = "read_cert_ekus"
-lines = "230-274"
+lines = "271-315"
 invariant = "Probes CertGetEnhancedKeyUsage byte size <= MAX_EKU_BUFFER_BYTES into u64-aligned storage, bounds EKU pointer count <= MAX_EKU_COUNT, and skips null OID pointers."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -3130,7 +3139,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/binary_sig.rs"
 symbol = "WvtGuard::drop"
-lines = "199-216"
+lines = "256-273"
 invariant = "Calls WinVerifyTrust with WTD_STATEACTION_CLOSE using valid mutable WinTrustData only when active is true and h_wvt_state_data is non-null, then clears active."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -3139,26 +3148,71 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/binary_sig.rs"
 symbol = "verify_windows_authenticode_cache_only"
-lines = "134-314"
+lines = "191-377"
 invariant = "Opens a non-reparse regular file handle and passes live stack Guid, WinTrustFileInfo, and WinTrustData structures to WinVerifyTrust with WvtGuard closing any state handle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
 [[entry]]
 crate = "grdr-peer-os"
-file = "crates/grdr-peer-os/src/binary_sig.rs"
+file = "crates/grdr-peer-os/src/binary_sig_darwin.rs"
+symbol = "<top-level>"
+lines = "23-49, 51-78"
+invariant = "CoreFoundation and Security.framework C ABI declarations match Apple SDK headers."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/binary_sig_darwin.rs"
 symbol = "CfGuard::drop"
-lines = "358-364"
+lines = "83-89"
 invariant = "Releases a non-null retained CoreFoundation or Security object pointer via CFRelease once on drop."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
 [[entry]]
 crate = "grdr-peer-os"
-file = "crates/grdr-peer-os/src/binary_sig.rs"
+file = "crates/grdr-peer-os/src/binary_sig_darwin.rs"
 symbol = "verify_macos_sec_static_code"
-lines = "316-430"
+lines = "92-151"
 invariant = "Passes validated binary path bytes and non-null CFURL and SecStaticCode handles to CoreFoundation and Security.framework FFI APIs with every retained object owned by CfGuard."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/binary_sig_darwin.rs"
+symbol = "extract_macos_signer_identity"
+lines = "153-200"
+invariant = "Reads retained SecCodeCopySigningInformation dictionary guarded by CfGuard using Apple Security constant CFStringRef keys and rejects ad-hoc binaries."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/binary_sig_darwin.rs"
+symbol = "cfnumber_to_u32"
+lines = "202-224"
+invariant = "Validates borrowed pointer non-null and CFNumberGetTypeID before reading integer into initialized stack i64 storage."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/binary_sig_darwin.rs"
+symbol = "cfstring_to_rust"
+lines = "226-251"
+invariant = "Validates borrowed pointer non-null and CFStringGetTypeID before copying UTF-8 bytes into fixed 256-byte stack buffer."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/binary_sig_darwin.rs"
+symbol = "leaf_cert_sha256"
+lines = "253-295"
+invariant = "Validates CFArrayRef and count > 0 before indexing element 0, wraps SecCertificateCopyData in CfGuard, and bounds DER slice <= MAX_LEAF_CERT_DER_BYTES."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 

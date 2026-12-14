@@ -70,6 +70,21 @@ pub(crate) fn egress_policy_for(settings: &OrgEgressSettings) -> Result<EgressPo
     })
 }
 
+pub(crate) fn egress_policy_for_hosts(
+    settings: &OrgEgressSettings,
+    host_constraints: &[String],
+) -> Result<EgressPolicy, CodedError> {
+    egress_policy_for(settings)?
+        .try_narrow_host_constraints(host_constraints)
+        .map_err(|err| {
+            CodedError::new(
+                CODE_INVALID_INPUT,
+                err.to_string(),
+                "Fix conflicting organisation and destination host_constraints.",
+            )
+        })
+}
+
 pub(crate) fn queue_key_for(dest_id: &str, dedup_key: &str, epoch: u32) -> String {
     format!("{dest_id}:{dedup_key}:e{epoch}")
 }
@@ -377,7 +392,7 @@ impl OutboxEngineState {
             .get(org_id)
             .map(|org| org.egress.clone())
             .unwrap_or_default();
-        Ok(egress_policy_for(&settings)?.with_host_constraints(dest.host_constraints.clone()))
+        egress_policy_for_hosts(&settings, &dest.host_constraints)
     }
 
     pub(crate) fn route_fingerprint(&self, org_id: &OrgId, dest_id: &str) -> String {

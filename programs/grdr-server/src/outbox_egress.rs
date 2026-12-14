@@ -59,7 +59,7 @@ impl OutboxWorker {
             .get(org_id)
             .map(|org| org.egress.clone())
             .unwrap_or_default();
-        Ok(egress_policy_for(&settings)?.with_host_constraints(host_constraints))
+        super::engine::egress_policy_for_hosts(&settings, &host_constraints)
     }
 
     /// The egress settings the destinations file declared when this worker was built.

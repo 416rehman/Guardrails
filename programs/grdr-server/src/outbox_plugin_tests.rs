@@ -305,6 +305,7 @@ fn server_os_platform_refuses_untrusted_digest_and_signing_identity_with_coded_e
 
     let platform = ServerOsPluginPlatform {
         plugin_id: "test-plugin".to_owned(),
+        pgp_keyring_path: None,
     };
     let good_id = format!("ed25519:{}", kp.public_key_b64());
     let pinned = platform
@@ -378,6 +379,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
             binary_sha256: "ab".repeat(32),
             signing_identity: "ed25519:test".to_owned(),
             ipc_endpoint: missing_ep,
+            pgp_keyring_path: None,
             credential_flow: Some(Box::new(GrpcPluginCredentialSpec::OAuthClientCredentials {
                 token_endpoint: "https://idp.example.test/token".to_owned(),
                 client_id: "cid".to_owned(),
@@ -436,6 +438,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
             binary_sha256: "cd".repeat(32),
             signing_identity: "ed25519:test".to_owned(),
             ipc_endpoint: ref_ep.clone(),
+            pgp_keyring_path: None,
             credential_flow: None,
             settings: BTreeMap::from([("mode".to_owned(), "strict".to_owned())]),
             capture_ceiling: "metadata".to_owned(),
@@ -583,6 +586,7 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
             binary_sha256: "ab".repeat(32),
             signing_identity: "ed25519:test".to_owned(),
             ipc_endpoint: ep.to_owned(),
+            pgp_keyring_path: None,
             credential_flow: None,
             settings: BTreeMap::new(),
             capture_ceiling: ceiling.to_owned(),
@@ -992,6 +996,281 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
     assert_eq!(cross_org_resp.status(), StatusCode::NOT_FOUND);
 
     let _ = host_meta.stop().await;
+    drop(worker);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pgp_keyring_path_validation_and_platform_attested_binary_check() {
+    let dir = crate::boot_config::private_test_base_dir()
+        .join(format!("grdr-srv-pgp-{}", uuid::Uuid::now_v7().simple()));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let state = AppState::init(StorageBackend::Disk(dir.join("state")), true).expect("state");
+    let worker = OutboxWorker::for_app_state(&state).expect("worker");
+    let org = OrgId::new("org_pgp").expect("org");
+
+    let bin_path = test_binary_path(&dir, "plug");
+    let ep = test_ipc_endpoint(&dir, "pgp");
+    let make_pgp_spec = |id: &str, kr: Option<&str>| OutboxDestinationSpec {
+        destination_id: id.to_owned(),
+        endpoint_url: "unix://pgp".to_owned(),
+        host_constraints: vec!["127.0.0.1".to_owned()],
+        sink_kind: OutboxSinkKind::GrpcPlugin {
+            plugin_id: "siem".to_owned(),
+            binary_path: bin_path.clone(),
+            binary_sha256: "ab".repeat(32),
+            signing_identity: "ed25519:test".to_owned(),
+            ipc_endpoint: ep.clone(),
+            pgp_keyring_path: kr.map(str::to_owned),
+            credential_flow: None,
+            settings: BTreeMap::new(),
+            capture_ceiling: "metadata".to_owned(),
+        },
+        paused: false,
+        feed: Default::default(),
+    };
+
+    assert!(
+        worker
+            .register_destination(&org, make_pgp_spec("rel", Some("relative/keyring.pgp")))
+            .is_err(),
+        "relative pgp_keyring_path must be rejected"
+    );
+    let dotdot_kr = dir.join("..").join("keyring.pgp").display().to_string();
+    assert!(
+        worker
+            .register_destination(&org, make_pgp_spec("dotdot", Some(&dotdot_kr)))
+            .is_err(),
+        "parent-dir pgp_keyring_path must be rejected"
+    );
+    let clean_kr = dir.join("keyring.pgp").display().to_string();
+    worker
+        .register_destination(&org, make_pgp_spec("ok", Some(&clean_kr)))
+        .expect("clean absolute pgp_keyring_path allowed");
+
+    #[cfg(windows)]
+    {
+        let candidates = [
+            r"C:\Program Files\Git\cmd\git.exe",
+            r"C:\Program Files\nodejs\node.exe",
+        ];
+        if let Some(src) = candidates.iter().map(Path::new).find(|p| p.is_file()) {
+            use std::os::windows::io::AsHandle as _;
+            let dst = dir.join("signed-plugin.exe");
+            let bytes = std::fs::read(src).expect("read signed exe");
+            {
+                let mut f = grdr_peer_os::fs_open::open_nofollow_file(
+                    &dst,
+                    grdr_peer_os::fs_open::OpenNofollowAccess::TruncateCreate,
+                    0o700,
+                )
+                .expect("create signed plugin copy");
+                f.write_all(&bytes).expect("write");
+                f.flush().expect("flush");
+                grdr_peer_os::win_peer::restrict_windows_file_handle_dacl(f.as_handle())
+                    .expect("dacl");
+                f.sync_all().expect("sync");
+            }
+            let mut h = Sha256Hasher::new();
+            h.update(&bytes);
+            let actual_hex = h.finalize_hex();
+            let signer =
+                match grdr_peer_os::binary_sig::verify_platform_binary_signature(&dst, None, None)
+                    .expect("verify signature")
+                {
+                    grdr_peer_os::binary_sig::BinarySignatureOutcome::Verified {
+                        signer, ..
+                    } => signer,
+                    other => panic!("expected Verified outcome, got {other:?}"),
+                };
+            let platform = ServerOsPluginPlatform {
+                plugin_id: "siem".to_owned(),
+                pgp_keyring_path: None,
+            };
+            let pinned = platform
+                .verify_binary(&dst, &actual_hex, &signer)
+                .expect("PlatformAttested with real Authenticode thumbprint passes");
+            assert_eq!(pinned.sha256_hex, actual_hex);
+            let path_identity = dst.display().to_string();
+            let err = platform
+                .verify_binary(&dst, &actual_hex, &path_identity)
+                .expect_err("path as signing_identity must be rejected");
+            assert!(err.to_string().contains(CODE_PLUGIN_BINARY_UNTRUSTED));
+        }
+    }
+
+    let _ = super::plugin_platform::plan_plugin_linux_landlock(&dir.join("plug"), &ep)
+        .expect("landlock planner succeeds cleanly");
+    drop(worker);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn spawned_child_guard_kills_child_process_immediately_on_drop() {
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("ping");
+        c.args(["-n", "30", "127.0.0.1"]);
+        c
+    } else {
+        let mut c = std::process::Command::new("sleep");
+        c.arg("30");
+        c
+    };
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let child = cmd.spawn().expect("spawn test child");
+    let pid = child.id();
+    let mut guard = super::plugin_platform::SpawnedChildGuard::new(child);
+    assert!(
+        guard
+            .child_mut()
+            .expect("child")
+            .try_wait()
+            .expect("try_wait")
+            .is_none(),
+        "child should be running prior to drop"
+    );
+    drop(guard);
+
+    #[cfg(unix)]
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "SpawnedChildGuard drop must kill unix child PID {pid}"
+    );
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .expect("tasklist");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !stdout.contains(&format!("\"{pid}\"")),
+            "SpawnedChildGuard drop must kill windows child PID {pid}: {stdout}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn disjoint_egress_and_secret_removal_evicts_cached_host_and_reports_degraded_readiness() {
+    let err = super::engine::egress_policy_for_hosts(
+        &OrgEgressSettings::default(),
+        &["siem-a.example.test".to_owned()],
+    )
+    .expect("first constraint")
+    .try_narrow_host_constraints(&["siem-b.example.test".to_owned()])
+    .expect_err("disjoint host constraint narrowing must fail closed");
+    assert!(err.to_string().contains("intersect"));
+
+    let dir = crate::boot_config::private_test_base_dir()
+        .join(format!("grdr-srv-evict-{}", uuid::Uuid::now_v7().simple()));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let state = AppState::init(StorageBackend::Disk(dir.join("state")), true).expect("state");
+    let worker = OutboxWorker::for_app_state(&state).expect("worker");
+    let org = OrgId::new("org_cache_evict").expect("org");
+    let bin = test_binary_path(&dir, "evict-plug");
+    let ep = test_ipc_endpoint(&dir, "evict-cache");
+    let spec = OutboxDestinationSpec {
+        destination_id: "rot-plug".to_owned(),
+        endpoint_url: "unix://rot-plug".to_owned(),
+        host_constraints: vec!["idp.example.test".to_owned()],
+        sink_kind: OutboxSinkKind::GrpcPlugin {
+            plugin_id: "rot-siem".to_owned(),
+            binary_path: bin,
+            binary_sha256: "ef".repeat(32),
+            signing_identity: "ed25519:test".to_owned(),
+            ipc_endpoint: ep,
+            pgp_keyring_path: None,
+            credential_flow: Some(Box::new(GrpcPluginCredentialSpec::OAuthClientCredentials {
+                token_endpoint: "https://idp.example.test/token".to_owned(),
+                client_id: "cid".to_owned(),
+                client_secret_ref: SecretRef {
+                    store: "keystore".to_owned(),
+                    key: "rot_secret".to_owned(),
+                },
+                scope: None,
+                ttl_secs: Some(300),
+            })),
+            settings: BTreeMap::new(),
+            capture_ceiling: "metadata".to_owned(),
+        },
+        paused: false,
+        feed: Default::default(),
+    };
+    worker
+        .register_destination(&org, spec.clone())
+        .expect("register destination");
+    let egress = worker
+        .lock_engine()
+        .expect("engine")
+        .egress_policy(&org, &spec)
+        .expect("egress");
+    let _cached = worker
+        .plugin_hosts
+        .get_or_build_host(
+            &org,
+            &spec,
+            &BTreeMap::from([("rot_secret".to_owned(), "v1".to_owned())]),
+            &egress,
+        )
+        .expect("build cached host with v1 secret");
+    let before = worker.plugin_hosts.integration_snapshots_for_org(&org);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].2.detail, "plugin host stopped");
+
+    let blocked = egress
+        .clone()
+        .with_host_constraints(vec!["disjoint.example.test".to_owned()]);
+    assert!(blocked.host_constraints_blocked());
+    let blocked_err = worker
+        .plugin_hosts
+        .get_or_build_host(
+            &org,
+            &spec,
+            &BTreeMap::from([("rot_secret".to_owned(), "v1".to_owned())]),
+            &blocked,
+        )
+        .err()
+        .expect("blocked egress policy must fail closed");
+    assert!(matches!(
+        blocked_err,
+        super::deliver::DispatchError::Permanent(_)
+    ));
+
+    let _cached_again = worker
+        .plugin_hosts
+        .get_or_build_host(
+            &org,
+            &spec,
+            &BTreeMap::from([("rot_secret".to_owned(), "v1".to_owned())]),
+            &egress,
+        )
+        .expect("rebuild cached host");
+
+    // Probe when `rot_secret` is absent must evict stale entry and surface Degraded readiness.
+    let snap = worker.probe_destination_health(&org, "rot-plug").await;
+    assert_eq!(snap.plugin_health, Some(ConnectorHealth::Degraded));
+    assert!(
+        snap.last_error
+            .as_deref()
+            .is_some_and(|m| m.contains("rot_secret")),
+        "expected missing secret error in snapshot: {:?}",
+        snap.last_error
+    );
+    let after = worker.plugin_hosts.integration_snapshots_for_org(&org);
+    assert_eq!(after[0].2.state, ConnectorHealth::Degraded);
+    assert!(after[0].2.detail.contains("rot_secret"));
+
+    let entry = state
+        .check_integration_readiness(org.as_str(), "rot-plug")
+        .await
+        .expect("readiness check");
+    assert_eq!(entry.state, IntegrationHealthState::Degraded);
+    assert!(entry.detail.contains("rot_secret"));
+
     drop(worker);
     drop(state);
     let _ = std::fs::remove_dir_all(&dir);

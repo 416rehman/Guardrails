@@ -9,14 +9,17 @@
 
 use std::fs;
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::PeerError;
 use crate::fs_open::{OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file};
+use crate::fs_open_trust::verify_open_file_trust;
 use crate::openpgp::verify_detached_openpgp;
 
 const MAX_BINARY_SIG_FILE_BYTES: usize = 64 * 1024;
+pub const MAX_OPENPGP_KEYRING_BYTES: usize = 64 * 1024;
 const MAX_SIGNED_BINARY_BYTES: usize = 64 * 1024 * 1024;
+const PLUGIN_PGP_KEYRING_ENV: &str = "GRDR_PLUGIN_PGP_KEYRING";
 
 /// Verification result for a platform-native executable or shared binary.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,7 +52,7 @@ pub fn verify_platform_binary_signature(
     #[cfg(target_os = "macos")]
     {
         let _ = (detached_sig_path, pgp_keyring);
-        verify_macos_sec_static_code(binary_path)
+        crate::binary_sig_darwin::verify_macos_sec_static_code(binary_path)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -97,14 +100,60 @@ pub fn verify_linux_openpgp_binary(
     };
     match verify_detached_openpgp(&payload, &sig_bytes, keyring) {
         Ok(key) => {
-            let fp: String = key.iter().take(8).map(|b| format!("{b:02x}")).collect();
+            let fp: String = key.iter().map(|b| format!("{b:02x}")).collect();
             Ok(BinarySignatureOutcome::Verified {
                 platform: "linux-openpgp".into(),
-                signer: format!("ed25519:{fp}"),
+                signer: format!("openpgp:{fp}"),
             })
         }
         Err(err) => Ok(BinarySignatureOutcome::InvalidSignature(err.to_string())),
     }
+}
+
+/// Resolve and verify an OpenPGP keyring from explicit config, `GRDR_PLUGIN_PGP_KEYRING`, or colocated `.pgp`/`.gpg`.
+pub fn resolve_trusted_openpgp_keyring(
+    binary_path: &Path,
+    explicit_keyring_path: Option<&Path>,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, PeerError> {
+    if let Some(explicit) = explicit_keyring_path {
+        return read_bounded_trusted_nofollow(explicit, max_bytes).map(Some);
+    }
+    if let Some(raw_env) = std::env::var_os(PLUGIN_PGP_KEYRING_ENV) {
+        let trimmed = raw_env.to_string_lossy();
+        let trimmed = trimmed.trim();
+        if !trimmed.is_empty() {
+            return read_bounded_trusted_nofollow(Path::new(trimmed), max_bytes).map(Some);
+        }
+    }
+    for suffix in ["pgp", "gpg"] {
+        let candidate = binary_path.with_extension(append_ext(binary_path, suffix));
+        if fs::symlink_metadata(&candidate).is_ok() {
+            return read_bounded_trusted_nofollow(&candidate, max_bytes).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// Locate a trust-verified colocated detached OpenPGP signature (`<binary>.sig` or `<binary>.asc`).
+pub fn resolve_trusted_openpgp_sig(binary_path: &Path) -> Result<Option<PathBuf>, PeerError> {
+    for suffix in ["sig", "asc"] {
+        let candidate = binary_path.with_extension(append_ext(binary_path, suffix));
+        if fs::symlink_metadata(&candidate).is_ok() {
+            check_no_ancestor_symlinks(&candidate)?;
+            let opened = open_nofollow_file(&candidate, OpenNofollowAccess::ReadOnly, 0o600)?;
+            verify_open_file_trust(&opened, false)?;
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
+
+fn read_bounded_trusted_nofollow(path: &Path, max_bytes: usize) -> Result<Vec<u8>, PeerError> {
+    check_no_ancestor_symlinks(path)?;
+    let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600)?;
+    verify_open_file_trust(&file, false)?;
+    read_bounded_from_file(file, path, max_bytes)
 }
 
 fn append_ext(path: &Path, suffix: &str) -> String {
@@ -116,6 +165,14 @@ fn append_ext(path: &Path, suffix: &str) -> String {
 
 fn read_bounded_nofollow(path: &Path, max_bytes: usize) -> Result<Vec<u8>, PeerError> {
     let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600)?;
+    read_bounded_from_file(file, path, max_bytes)
+}
+
+fn read_bounded_from_file(
+    file: fs::File,
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Vec<u8>, PeerError> {
     let cap = max_bytes.saturating_add(1);
     let mut out = Vec::new();
     file.take(u64::try_from(cap).unwrap_or(u64::MAX))
@@ -293,10 +350,16 @@ fn verify_windows_authenticode_cache_only(
         )
     };
     match status {
-        0 => Ok(BinarySignatureOutcome::Verified {
-            platform: "windows-authenticode".into(),
-            signer: open_dos,
-        }),
+        0 => {
+            match crate::win_tcb_signer::extract_wvt_leaf_signer_identity(wvt.data.h_wvt_state_data)
+            {
+                Ok(signer) => Ok(BinarySignatureOutcome::Verified {
+                    platform: "windows-authenticode".into(),
+                    signer,
+                }),
+                Err(why) => Ok(BinarySignatureOutcome::UntrustedChain(why.to_owned())),
+            }
+        }
         s if s == TRUST_E_NOSIGNATURE => Ok(BinarySignatureOutcome::MissingSignature(format!(
             "binary `{}` has no Windows Authenticode signature",
             binary_path.display()
@@ -309,122 +372,6 @@ fn verify_windows_authenticode_cache_only(
         other => Ok(BinarySignatureOutcome::InvalidSignature(format!(
             "WinVerifyTrust rejected binary `{}` (0x{other:08x})",
             binary_path.display()
-        ))),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn verify_macos_sec_static_code(binary_path: &Path) -> Result<BinarySignatureOutcome, PeerError> {
-    use std::ffi::c_void;
-    use std::os::unix::ffi::OsStrExt;
-    use std::ptr::null_mut;
-
-    const ERR_SEC_CS_UNSIGNED: i32 = -67062;
-    const K_SEC_CS_DEFAULT_FLAGS: u32 = 0;
-
-    #[allow(unsafe_code, reason = "CoreFoundation URL and release ABI bindings")]
-    #[link(name = "CoreFoundation", kind = "framework")]
-    unsafe extern "C" {
-        fn CFURLCreateFromFileSystemRepresentation(
-            allocator: *const c_void,
-            buffer: *const u8,
-            buf_len: isize,
-            is_directory: u8,
-        ) -> *mut c_void;
-        fn CFRelease(cf: *const c_void);
-    }
-
-    #[allow(
-        unsafe_code,
-        reason = "Apple Security.framework SecStaticCode offline validation bindings"
-    )]
-    #[link(name = "Security", kind = "framework")]
-    unsafe extern "C" {
-        fn SecStaticCodeCreateWithPath(
-            path: *const c_void,
-            flags: u32,
-            static_code: *mut *mut c_void,
-        ) -> i32;
-        fn SecCodeCheckValidityWithErrors(
-            code: *const c_void,
-            flags: u32,
-            requirement: *const c_void,
-            errors: *mut *mut c_void,
-        ) -> i32;
-    }
-
-    struct CfGuard(*mut c_void);
-    impl Drop for CfGuard {
-        #[allow(unsafe_code, reason = "Releases CoreFoundation object on drop")]
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: `self.0` was allocated/retained via CoreFoundation/Security APIs.
-                unsafe { CFRelease(self.0) };
-            }
-        }
-    }
-
-    let raw_bytes = binary_path.as_os_str().as_bytes();
-    let len = isize::try_from(raw_bytes.len())
-        .map_err(|_| PeerError::PathUnsafe("macOS path exceeds isize".into()))?;
-    #[allow(
-        unsafe_code,
-        reason = "Creates CFURL from validated non-symlink binary path bytes"
-    )]
-    // SAFETY: `raw_bytes` points to valid path bytes of length `len` for this call.
-    let url = unsafe {
-        CFURLCreateFromFileSystemRepresentation(std::ptr::null(), raw_bytes.as_ptr(), len, 0)
-    };
-    if url.is_null() {
-        return Err(PeerError::Unverifiable(format!(
-            "CFURLCreateFromFileSystemRepresentation failed for `{}`",
-            binary_path.display()
-        )));
-    }
-    let _url_guard = CfGuard(url);
-
-    let mut static_code: *mut c_void = null_mut();
-    #[allow(
-        unsafe_code,
-        reason = "Creates SecStaticCode handle for offline validity verification"
-    )]
-    // SAFETY: `url` is a valid non-null CFURLRef and `static_code` receives the created handle.
-    let create_rc =
-        unsafe { SecStaticCodeCreateWithPath(url, K_SEC_CS_DEFAULT_FLAGS, &mut static_code) };
-    if create_rc != 0 || static_code.is_null() {
-        return Ok(BinarySignatureOutcome::InvalidSignature(format!(
-            "SecStaticCodeCreateWithPath failed with OSStatus {create_rc}"
-        )));
-    }
-    let _code_guard = CfGuard(static_code);
-
-    let mut err_ref: *mut c_void = null_mut();
-    #[allow(
-        unsafe_code,
-        reason = "Verifies SecStaticCode Mach-O signature without online revocation"
-    )]
-    // SAFETY: `static_code` is a valid SecStaticCodeRef and `err_ref` receives any error CFTypeRef.
-    let check_rc = unsafe {
-        SecCodeCheckValidityWithErrors(
-            static_code,
-            K_SEC_CS_DEFAULT_FLAGS,
-            std::ptr::null(),
-            &mut err_ref,
-        )
-    };
-    let _err_guard = CfGuard(err_ref);
-
-    match check_rc {
-        0 => Ok(BinarySignatureOutcome::Verified {
-            platform: "macos-sec-static-code".into(),
-            signer: binary_path.display().to_string(),
-        }),
-        ERR_SEC_CS_UNSIGNED => Ok(BinarySignatureOutcome::MissingSignature(format!(
-            "Mach-O binary `{}` is unsigned",
-            binary_path.display()
-        ))),
-        other => Ok(BinarySignatureOutcome::InvalidSignature(format!(
-            "SecCodeCheckValidity failed with OSStatus {other}"
         ))),
     }
 }
@@ -458,5 +405,123 @@ mod tests {
             BinarySignatureOutcome::MissingSignature(_)
         ));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn linux_openpgp_returns_full_pubkey_identity_and_resolves_trusted_keyring() {
+        use grdr_crypto::SigningKeypair;
+        use std::io::Write as _;
+
+        let dir = std::env::temp_dir().join(format!("grdr-binsig-openpgp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let bin_path = dir.join("plugin.bin");
+        let sig_path = dir.join("plugin.bin.sig");
+        let pgp_path = dir.join("plugin.bin.pgp");
+        let payload = b"guardrails-plugin-image";
+        fs::write(&bin_path, payload).unwrap();
+
+        let kp = SigningKeypair::generate().unwrap();
+        let keyring_bytes = crate::openpgp::tests::build_v4_pubkey_packet(&kp);
+        let sig_bytes = crate::openpgp::tests::build_v4_detached_sig_packet(&kp, payload);
+
+        for (path, bytes) in [(&sig_path, &sig_bytes), (&pgp_path, &keyring_bytes)] {
+            let mut f =
+                open_nofollow_file(path, OpenNofollowAccess::TruncateCreate, 0o600).unwrap();
+            f.write_all(bytes).unwrap();
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsHandle as _;
+                crate::win_peer::restrict_windows_file_handle_dacl(f.as_handle()).unwrap();
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                f.set_permissions(fs::Permissions::from_mode(0o600))
+                    .unwrap();
+            }
+        }
+
+        let resolved_keyring =
+            resolve_trusted_openpgp_keyring(&bin_path, None, MAX_OPENPGP_KEYRING_BYTES)
+                .unwrap()
+                .expect("colocated .pgp keyring resolved");
+        let resolved_sig = resolve_trusted_openpgp_sig(&bin_path)
+            .unwrap()
+            .expect("colocated .sig resolved");
+        let out =
+            verify_linux_openpgp_binary(&bin_path, Some(&resolved_sig), Some(&resolved_keyring))
+                .unwrap();
+        let expected_hex: String = kp
+            .public_key_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            out,
+            BinarySignatureOutcome::Verified {
+                platform: "linux-openpgp".into(),
+                signer: format!("openpgp:{expected_hex}"),
+            }
+        );
+
+        let wrong_kp = SigningKeypair::generate().unwrap();
+        let wrong_ring = crate::openpgp::tests::build_v4_pubkey_packet(&wrong_kp);
+        let wrong_out =
+            verify_linux_openpgp_binary(&bin_path, Some(&resolved_sig), Some(&wrong_ring)).unwrap();
+        assert!(matches!(
+            wrong_out,
+            BinarySignatureOutcome::InvalidSignature(_)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_authenticode_returns_leaf_cert_sha256_not_file_path() {
+        let candidates = [
+            r"C:\Program Files\Git\cmd\git.exe",
+            r"C:\Program Files\nodejs\node.exe",
+        ];
+        let Some(sample) = candidates.iter().map(Path::new).find(|p| p.is_file()) else {
+            return;
+        };
+        let out = verify_platform_binary_signature(sample, None, None).unwrap();
+        match out {
+            BinarySignatureOutcome::Verified { platform, signer } => {
+                assert_eq!(platform, "windows-authenticode");
+                assert_ne!(signer, sample.display().to_string());
+                let thumb = signer
+                    .strip_prefix("authenticode:sha256:")
+                    .expect("authenticode sha256 prefix");
+                assert_eq!(thumb.len(), 64);
+                assert!(thumb.bytes().all(|b| b.is_ascii_hexdigit()));
+            }
+            other => panic!(
+                "expected verified Authenticode signer for {}, got {other:?}",
+                sample.display()
+            ),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_codesign_returns_team_or_cert_thumbprint_not_file_path() {
+        let sample = Path::new("/usr/bin/true");
+        if !sample.is_file() {
+            return;
+        }
+        let out = verify_platform_binary_signature(sample, None, None).unwrap();
+        match out {
+            BinarySignatureOutcome::Verified { platform, signer } => {
+                assert_eq!(platform, "macos-sec-static-code");
+                assert_ne!(signer, sample.display().to_string());
+                assert!(
+                    signer.starts_with("apple-team:") || signer.starts_with("codesign:sha256:"),
+                    "unexpected macOS signer format: {signer}"
+                );
+            }
+            other => panic!("expected verified macOS signer for /usr/bin/true, got {other:?}"),
+        }
     }
 }

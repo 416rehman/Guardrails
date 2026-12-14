@@ -283,6 +283,7 @@ pub fn validate_describe_response(
         &describe.allowed_egress_hosts,
         &config.registration.allowed_egress_hosts,
         config.egress.host_constraints(),
+        config.egress.host_constraints_blocked(),
     )
 }
 
@@ -291,7 +292,13 @@ fn validate_declared_egress_hosts(
     declared: &[String],
     reg_allowed: &[String],
     org_constraints: &[String],
+    org_constraints_blocked: bool,
 ) -> Result<(), IntegrationError> {
+    if org_constraints_blocked {
+        return Err(IntegrationError::PluginBinaryUntrusted(format!(
+            "plugin `{plugin_id}` egress policy blocked all hosts after disjoint constraint intersection"
+        )));
+    }
     for raw_host in declared {
         let trimmed = raw_host.trim();
         let valid_target = trimmed.parse::<IpAddr>().is_ok() || is_valid_dns_suffix(trimmed);
