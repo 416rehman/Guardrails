@@ -172,7 +172,7 @@ pub fn lint_text_against_vocabulary(
                 severity: LintSeverity::Error,
                 target: target_label.into(),
                 message: format!(
-                    "forbidden Guardrails synonym `{}` found; use `{}`",
+                    "forbidden vocabulary synonym `{}` found; use `{}`",
                     forbidden.word, forbidden.replacement
                 ),
             });

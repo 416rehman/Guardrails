@@ -64,6 +64,11 @@ fn every_route_fixture_fails_with_the_fix_it_names() -> TestResult {
         root.join("contracts/limits.toml"),
         temp_root.join("contracts/limits.toml"),
     )?;
+    fs::create_dir_all(temp_root.join("deploy/release"))?;
+    fs::copy(
+        root.join("deploy/release/dist.toml"),
+        temp_root.join("deploy/release/dist.toml"),
+    )?;
     let routes_path = iface.join("routes.toml");
     let original = fs::read_to_string(&routes_path)?;
 

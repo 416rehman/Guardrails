@@ -18,8 +18,8 @@ use crate::win_acl::{
 };
 use crate::win_acl_sddl::{
     SDDL_ACE_FIELDS, ace_grants_write, ace_has_flag, is_broad_sddl_trustee,
-    is_bucket_privileged_trustee_for, is_declared_guardrails_service_sid_for,
-    is_trusted_guardrails_service_principal_for, is_valid_sddl_sid, parse_owner_sddl_token,
+    is_bucket_privileged_trustee_for, is_declared_product_service_sid_for,
+    is_trusted_product_service_principal_for, is_valid_sddl_sid, parse_owner_sddl_token,
     sddl_ace_bodies,
 };
 use crate::win_peer::current_process_sid;
@@ -52,7 +52,7 @@ pub(crate) fn collect_service_sids_for(
         set.insert(svc_sid);
     }
     for sid in extra {
-        if is_declared_guardrails_service_sid_for(sid, identities) {
+        if is_declared_product_service_sid_for(sid, identities) {
             set.insert(sid.clone());
         }
     }
@@ -118,7 +118,7 @@ pub(crate) fn build_dropbox_dir_sddl_for(
         push_full_ace(&mut sddl, "OICI", svc_sid);
     }
     if let Some(sid) = caller_sid
-        && !is_trusted_guardrails_service_principal_for(sid, identities)
+        && !is_trusted_product_service_principal_for(sid, identities)
     {
         push_full_ace(&mut sddl, "OICI", sid);
     }
@@ -160,7 +160,7 @@ pub(crate) fn build_protected_spool_entry_sddl_for(
         }
     }
     if let Some(sid) = caller_sid
-        && !is_trusted_guardrails_service_principal_for(sid, identities)
+        && !is_trusted_product_service_principal_for(sid, identities)
     {
         push_full_ace(&mut sddl, ace_flags, sid);
     }
@@ -195,9 +195,8 @@ fn is_trusted_spool_dir_owner_for(
         return false;
     }
     owner_sid == caller_sid
-        || is_trusted_guardrails_service_principal_for(owner_sid, identities)
-        || owner_token
-            .is_some_and(|tok| is_trusted_guardrails_service_principal_for(tok, identities))
+        || is_trusted_product_service_principal_for(owner_sid, identities)
+        || owner_token.is_some_and(|tok| is_trusted_product_service_principal_for(tok, identities))
 }
 
 fn is_caller_owned_protected_spool_entry_for(
@@ -214,7 +213,7 @@ fn is_caller_owned_protected_spool_entry_for(
         || (caller_is_elevated_admin
             && (matches!(owner_sid, "S-1-5-32-544" | "BA") || matches!(owner_token, Some("BA"))))
         || (identities.is_trusted_service_sid(caller_sid)
-            && is_trusted_guardrails_service_principal_for(owner_sid, identities))
+            && is_trusted_product_service_principal_for(owner_sid, identities))
 }
 
 fn caller_entry_trustee<'a>(
@@ -222,7 +221,7 @@ fn caller_entry_trustee<'a>(
     caller_sid: &'a str,
     identities: &DeclaredWindowsIdentities,
 ) -> Option<&'a str> {
-    (owner_sid == caller_sid && !is_trusted_guardrails_service_principal_for(owner_sid, identities))
+    (owner_sid == caller_sid && !is_trusted_product_service_principal_for(owner_sid, identities))
         .then_some(caller_sid)
 }
 
@@ -411,7 +410,7 @@ pub(crate) fn validate_dropbox_dir_dacl_sddl_for(
         if !matches!(ace_type, "A" | "OA" | "XA" | "ZA") {
             continue;
         }
-        if is_declared_guardrails_service_sid_for(trustee, identities) {
+        if is_declared_product_service_sid_for(trustee, identities) {
             service_sids.insert(trustee.to_owned());
         }
         if !ace_grants_write(rights) {
@@ -430,7 +429,7 @@ pub(crate) fn validate_dropbox_dir_dacl_sddl_for(
                 "broad Windows trustee {trustee} holds unsafe rights on dropbox directory"
             )));
         }
-        let allowed = is_trusted_guardrails_service_principal_for(trustee, identities)
+        let allowed = is_trusted_product_service_principal_for(trustee, identities)
             || (inherit_only && matches!(trustee, "CO" | "CG" | "S-1-3-0" | "S-1-3-1"))
             || (trustee != SID_TRUSTED_INSTALLER
                 && (trustee == owner_sid || caller_sid == Some(trustee)));
@@ -544,7 +543,7 @@ fn validate_dropbox_claim_dacl_sddl_for_with_extra(
                 "broad Windows trustee {trustee} has write access to spool claim file"
             )));
         }
-        let trusted = is_trusted_guardrails_service_principal_for(trustee, identities)
+        let trusted = is_trusted_product_service_principal_for(trustee, identities)
             || (trustee != SID_TRUSTED_INSTALLER
                 && (trustee == owner_sid
                     || owner_sddl_token == Some(trustee)

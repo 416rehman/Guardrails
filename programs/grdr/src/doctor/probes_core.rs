@@ -332,7 +332,10 @@ pub fn probe_hooks(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                 "Hook format tables are unavailable ({}): {}",
                 err.code, err.message
             ),
-            Some("Reinstall Guardrails from a verified package.".to_owned()),
+            Some(format!(
+                "Reinstall {} from a verified package.",
+                crate::brand::brand_short_name()
+            )),
         )
     } else if total == 0 {
         (
@@ -361,8 +364,9 @@ pub fn probe_hooks(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
             DoctorSectionState::Advisory,
             CODE_DOC_HOOKS_NO_FORMAT,
             format!(
-                "{} discovered agent(s) cannot be protected by hooks because Guardrails has no hook format for them ({}).",
+                "{} discovered agent(s) cannot be protected by hooks because {} has no hook format for them ({}).",
                 no_format_ids.len(),
+                crate::brand::brand_short_name(),
                 no_format_ids.join(", ")
             ),
             Some(

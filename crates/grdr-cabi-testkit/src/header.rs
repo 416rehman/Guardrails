@@ -9,15 +9,17 @@ use crate::ctype::{c_declaration, c_type, validate_ident, validate_label};
 use crate::desc::Abi;
 
 const SPDX_ID: &str = concat!("SPDX-", "License-Identifier");
+const SPDX_COPYRIGHT: &str = concat!("SPDX-", "FileCopyrightText");
 
 impl Abi {
     /// Renders the C header file for the declared ABI surface.
     pub fn render_header(&self) -> Result<String, String> {
         validate_label(self.crate_name, "crate_name")?;
         validate_ident(self.guard, "guard")?;
+        let brand = grdr_schema::brand::embedded().map_err(|err| err.to_string())?;
         let mut out = String::new();
         writeln!(out, "// {SPDX_ID}: Apache-2.0").map_err(fmt_err)?;
-        writeln!(out, "// SPDX-FileCopyrightText: The Guardrails ADR Authors").map_err(fmt_err)?;
+        writeln!(out, "// {SPDX_COPYRIGHT}: {}", brand.legal.copyright_holder).map_err(fmt_err)?;
         writeln!(out).map_err(fmt_err)?;
         writeln!(
             out,

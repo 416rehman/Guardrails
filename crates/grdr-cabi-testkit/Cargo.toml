@@ -11,5 +11,8 @@ privilege = "none"
 surface = "internal"
 renders = "none"
 
+[dependencies]
+grdr-schema = { workspace = true }
+
 [lints]
 workspace = true

@@ -3,7 +3,7 @@
 
 import { useEffect, useMemo, useState, type ComponentProps } from "react";
 import { BRAND_NAME, BRAND_SOURCE_URL } from "@grdr/i18n";
-import { GrdrIcon, GuardrailsMark } from "@grdr/ui";
+import { BrandMark, GrdrIcon } from "@grdr/ui";
 import { useI18n } from "fumadocs-ui/contexts/i18n";
 import DefaultSearchDialog, {
   type DefaultSearchDialogProps,
@@ -24,7 +24,7 @@ export function DocsNavTitle({
   return function NavBrand(_props: ComponentProps<"a">) {
     return (
       <span className="inline-flex items-center gap-2 font-semibold text-sm tracking-tight">
-        <GuardrailsMark size={20} ariaLabel={BRAND_NAME} />
+        <BrandMark size={20} ariaLabel={BRAND_NAME} />
         <span>{getSiteTitle(locale)}</span>
       </span>
     );
