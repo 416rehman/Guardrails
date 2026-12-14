@@ -100,7 +100,8 @@ pub enum TicketVendor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncOrigin {
-    Guardrails,
+    /// The change was made in this product.
+    Local,
     ExternalVendor,
 }
 

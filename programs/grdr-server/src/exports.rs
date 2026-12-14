@@ -21,6 +21,23 @@ pub struct OcsfProduct {
     pub version: &'static str,
 }
 
+fn ocsf_product() -> OcsfProduct {
+    let (name, vendor_name) = grdr_schema::brand::embedded().map_or(
+        (grdr_strings::BRAND_NAME, grdr_strings::BRAND_SHORT_NAME),
+        |brand| {
+            (
+                brand.identity.product_name.as_str(),
+                brand.identity.short_name.as_str(),
+            )
+        },
+    );
+    OcsfProduct {
+        name,
+        vendor_name,
+        version: env!("CARGO_PKG_VERSION"),
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct OcsfMetadata {
     pub version: &'static str,
@@ -295,11 +312,7 @@ fn attempt_to_ocsf(attempt: &ActionAttempt, receipt: Option<&DecisionReceipt>) -
             version: OCSF_VERSION,
             uid: attempt.id.clone(),
             event_code: attempt.action_class.as_str().to_string(),
-            product: OcsfProduct {
-                name: "Guardrails ADR",
-                vendor_name: "Guardrails",
-                version: env!("CARGO_PKG_VERSION"),
-            },
+            product: ocsf_product(),
         },
         device: Some(OcsfDevice {
             uid: attempt.device_id.clone(),
@@ -368,11 +381,7 @@ fn finding_to_ocsf(finding: &Finding) -> OcsfEvent {
                 (FindingClass::Other, Some(label)) if !label.trim().is_empty() => label.to_owned(),
                 _ => format!("{:?}", finding.class).to_lowercase(),
             },
-            product: OcsfProduct {
-                name: "Guardrails ADR",
-                vendor_name: "Guardrails",
-                version: env!("CARGO_PKG_VERSION"),
-            },
+            product: ocsf_product(),
         },
         device: Some(OcsfDevice {
             uid: finding.device_id.clone(),
@@ -433,11 +442,7 @@ fn policy_to_ocsf(entry: &AuditEntry, change: &PolicyAuditChange) -> OcsfEvent {
             version: OCSF_VERSION,
             uid: entry.id.clone(),
             event_code: entry.kind.clone(),
-            product: OcsfProduct {
-                name: "Guardrails ADR",
-                vendor_name: "Guardrails",
-                version: env!("CARGO_PKG_VERSION"),
-            },
+            product: ocsf_product(),
         },
         device: None,
         src_endpoint: Some(OcsfEndpoint {

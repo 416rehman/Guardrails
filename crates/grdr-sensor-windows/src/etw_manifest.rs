@@ -138,15 +138,16 @@ impl EtwSessionDescriptor {
                 match_any_keyword,
             });
         }
-        let brand = grdr_schema::load_embedded_brand_windows().map_err(WindowsSensorError::Etw)?;
-        let session_guid = parse_guid_str(&brand.etw_session_guid)?;
+        let brand = grdr_schema::brand::embedded()
+            .map_err(|err| WindowsSensorError::Etw(err.to_string()))?;
+        let session_guid = parse_guid_str(&brand.os_identity.windows_etw_session_guid)?;
         if session_guid == ParsedGuid::NIL {
             return Err(WindowsSensorError::Etw(
                 "ETW session GUID cannot be nil".into(),
             ));
         }
         Ok(Self {
-            session_name: brand.etw_session_name,
+            session_name: brand.os_identity.windows_etw_session_name.clone(),
             session_guid,
             providers: specs.into(),
         })
@@ -235,11 +236,13 @@ pub(crate) mod tests {
     #[test]
     fn every_manifest_provider_has_a_scoped_keyword_mask() {
         let descriptor = default_etw_session_descriptor().expect("embedded manifest");
-        let brand = grdr_schema::load_embedded_brand_windows().expect("brand windows");
-        assert_eq!(descriptor.session_name(), brand.etw_session_name);
+        let brand = &grdr_schema::brand::embedded()
+            .expect("embedded brand")
+            .os_identity;
+        assert_eq!(descriptor.session_name(), brand.windows_etw_session_name);
         assert_eq!(
             descriptor.session_guid(),
-            parse_guid_str(&brand.etw_session_guid).expect("brand etw guid")
+            parse_guid_str(&brand.windows_etw_session_guid).expect("brand etw guid")
         );
         let providers = descriptor.providers();
         assert_eq!(providers.len(), 7);
