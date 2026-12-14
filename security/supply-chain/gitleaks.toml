@@ -55,7 +55,6 @@ condition = "AND"
 regexTarget = "secret"
 regexes = ['''-----BEGIN (?:RSA |OPENSSH |EC |PGP )?PRIVATE KEY(?: BLOCK)?-----''']
 paths = [
-  '''^crates/grdr-export/patterns/secret-markers\.yaml$''',
   '''^packs/credential-locator/lists/secret-markers\.yaml$''',
 ]
 
@@ -65,7 +64,22 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "secret"
 regexes = ['''^grdr\.secret-markers\.v0$''']
-paths = ['''^crates/grdr-export/src/secret_markers_tests\.rs$''']
+paths = [
+  '''^crates/grdr-export/src/secret_markers_tests\.rs$''',
+  '''^crates/grdr-model/src/secret_markers_tests\.rs$''',
+]
+
+# Synthetic event id and MCP token test fixtures in capture_filter_tests.rs branch history.
+[[allowlists]]
+description = "synthetic event id and MCP token test fixtures in capture_filter_tests.rs"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = [
+  '''^evt_0123456789abcdef$''',
+  '''^mcp-secret-value-123$''',
+]
+paths = ['''^crates/grdr-model/src/capture_filter_tests\.rs$''']
 
 # A fixed UUID Idempotency-Key in the API contract tests' history: a random value, not a credential.
 [[allowlists]]

@@ -326,6 +326,7 @@ fn sl12_compare_and_sl13_capture_enforce_rules_cleanly() -> TestRes {
         label: "optional".into(),
         type_name: String::new(),
         oneof_index: None,
+        map_entry: None,
     }];
     let base_enums = vec![EnumValueSnapshot {
         path: "grdr.common.v1alpha1.ActionClass.ACTION_CLASS_EXEC".into(),
@@ -368,6 +369,7 @@ fn sl12_compare_and_sl13_capture_enforce_rules_cleanly() -> TestRes {
         label: "optional".into(),
         type_name: String::new(),
         oneof_index: None,
+        map_entry: None,
     }];
     let valid_reclass = vec![ReclassificationEntry {
         kind: ReclassKind::Field,
@@ -550,6 +552,7 @@ fn sample_field(path: &str, number: i32) -> FieldSnapshot {
         label: "optional".into(),
         type_name: String::new(),
         oneof_index: None,
+        map_entry: None,
     }
 }
 

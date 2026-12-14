@@ -30,6 +30,7 @@ pub struct ResolvedSchemaContext {
     pub method_scope_tag: i32,
     pub method_mcp_tag: i32,
     pub fields: Vec<FieldSnapshot>,
+    pub empty_messages: Vec<String>,
     pub enums: Vec<EnumValueSnapshot>,
 }
 
