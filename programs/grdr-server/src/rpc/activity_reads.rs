@@ -15,8 +15,8 @@ use axum::extract::State;
 use axum::http::Request;
 use axum::response::Response;
 use axum::routing::get;
+use buffa::{Message, MessageName};
 use jiff::Timestamp;
-use prost::Message;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -209,7 +209,7 @@ async fn serve<Req, Resp, F>(
     read: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Serialize + Default,
+    Req: Message + MessageName + DeserializeOwned + Serialize + Default,
     Resp: Message + Serialize + Default,
     Req: Send + 'static,
     Resp: Send + 'static,

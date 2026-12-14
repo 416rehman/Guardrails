@@ -4,8 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use grdr_proto::api::operator as operator_rpc;
-use grdr_proto::api::operator_support;
+use grdr_proto::buffa::{Enumeration as _, Message as _, MessageName as _};
 use grdr_proto::canonical::{
     bootstrap,
     common_types::{
@@ -17,14 +16,17 @@ use grdr_proto::canonical::{
     identity, ingest, inventory, local, operator, provider,
 };
 use grdr_proto::common::{
-    AuditClass, ConfigOption, ConfigSchemaOptions, ConfirmClass, ErrorDetail, ErrorInfo,
-    IdempotencyLevel, PageInfo, RateClass, RevisionMeta, SettingValueSource, all_methods,
+    AuditClass, ConfirmClass, IdempotencyLevel, Mode, RateClass, Verdict, all_methods,
 };
 use grdr_proto::descriptor::{
     DescriptorSet, MessageDescriptor, load_embedded_descriptor_set, read_string_option,
     read_varint_option,
 };
+use grdr_proto::proto3_json::{ProtoJsonError, ProtoJsonOptions, decode_proto3_json_slice};
 use grdr_proto::unknown_fields::KnownFieldTags;
+use grdr_proto::wire_lookup::{
+    enum_from_json_wire_or_proto, enum_from_wire_exact, enum_from_wire_or_proto, enum_to_wire_name,
+};
 
 fn audit_wire_to_rust(raw: u64) -> Result<AuditClass, String> {
     match raw {
@@ -263,13 +265,6 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
     }
 
     let expected_canonical: &[(&str, &[u32])] = &[
-        ("grdr.common.v1alpha1.ErrorInfo", ErrorInfo::KNOWN_TAGS),
-        ("grdr.common.v1alpha1.ErrorDetail", ErrorDetail::KNOWN_TAGS),
-        ("grdr.common.v1alpha1.PageInfo", PageInfo::KNOWN_TAGS),
-        (
-            "grdr.common.v1alpha1.RevisionMeta",
-            RevisionMeta::KNOWN_TAGS,
-        ),
         (
             "grdr.common.v1alpha1.ClockReading",
             ClockReading::KNOWN_TAGS,
@@ -832,194 +827,6 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             "grdr.operator.v1alpha1.ListOperatorAuditResponse",
             operator::ListOperatorAuditResponse::KNOWN_TAGS,
         ),
-        (
-            "grdr.operator.v1alpha1.GetDeploymentHealthRequest",
-            operator_rpc::GetDeploymentHealthRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.GetDeploymentHealthResponse",
-            operator_rpc::GetDeploymentHealthResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ListDeploymentKeysRequest",
-            operator_rpc::ListDeploymentKeysRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ListDeploymentKeysResponse",
-            operator_rpc::ListDeploymentKeysResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.OperatorRuntimeConfig",
-            operator_rpc::OperatorRuntimeConfig::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ConfigDiffEntry",
-            operator_rpc::ConfigDiffEntry::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ConfigRevisionEntry",
-            operator_rpc::ConfigRevisionEntry::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.CompatCheckEntry",
-            operator_rpc::CompatCheckEntry::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.TargetHealthEntry",
-            operator_rpc::TargetHealthEntry::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.BackupDrillRecord",
-            operator_rpc::BackupDrillRecord::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.GetOperatorStateRequest",
-            operator_rpc::GetOperatorStateRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.GetOperatorStateResponse",
-            operator_rpc::GetOperatorStateResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.StageConfigRevisionRequest",
-            operator_rpc::StageConfigRevisionRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.StageConfigRevisionResponse",
-            operator_rpc::StageConfigRevisionResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ApplyConfigRevisionRequest",
-            operator_rpc::ApplyConfigRevisionRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ApplyConfigRevisionResponse",
-            operator_rpc::ApplyConfigRevisionResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.RollbackConfigRevisionRequest",
-            operator_rpc::RollbackConfigRevisionRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.RollbackConfigRevisionResponse",
-            operator_rpc::RollbackConfigRevisionResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.RunUpgradePreflightRequest",
-            operator_rpc::RunUpgradePreflightRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.RunUpgradePreflightResponse",
-            operator_rpc::RunUpgradePreflightResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ResetTargetBreakerRequest",
-            operator_rpc::ResetTargetBreakerRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ResetTargetBreakerResponse",
-            operator_rpc::ResetTargetBreakerResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.RunBackupDrillRequest",
-            operator_rpc::RunBackupDrillRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.RunBackupDrillResponse",
-            operator_rpc::RunBackupDrillResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.RequestSupportAccessRequest",
-            operator_support::RequestSupportAccessRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.RequestSupportAccessResponse",
-            operator_support::RequestSupportAccessResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ApproveBreakGlassRequest",
-            operator_support::ApproveBreakGlassRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ApproveBreakGlassResponse",
-            operator_support::ApproveBreakGlassResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.EndSupportAccessRequest",
-            operator_support::EndSupportAccessRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.EndSupportAccessResponse",
-            operator_support::EndSupportAccessResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.RevokeBreakGlassRequest",
-            operator_support::RevokeBreakGlassRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.RevokeBreakGlassResponse",
-            operator_support::RevokeBreakGlassResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ListSupportGrantsRequest",
-            operator_support::ListSupportGrantsRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ListSupportGrantsResponse",
-            operator_support::ListSupportGrantsResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.GetOrganisationOverviewRequest",
-            operator_support::GetOrganisationOverviewRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.GetOrganisationOverviewResponse",
-            operator_support::GetOrganisationOverviewResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ListOrganisationAuditEventsRequest",
-            operator_support::ListOrganisationAuditEventsRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ListOrganisationAuditEventsResponse",
-            operator_support::ListOrganisationAuditEventsResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ServerCertificateRotation",
-            operator_rpc::ServerCertificateRotation::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.UnconfirmedDevice",
-            operator_rpc::UnconfirmedDevice::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.GetServerCertificateRotationRequest",
-            operator_rpc::GetServerCertificateRotationRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.GetServerCertificateRotationResponse",
-            operator_rpc::GetServerCertificateRotationResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ApproveServerCertificateSwitchRequest",
-            operator_rpc::ApproveServerCertificateSwitchRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ApproveServerCertificateSwitchResponse",
-            operator_rpc::ApproveServerCertificateSwitchResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.common.v1alpha1.ConfigOption",
-            ConfigOption::KNOWN_TAGS,
-        ),
-        (
-            "grdr.common.v1alpha1.SettingValueSource",
-            SettingValueSource::KNOWN_TAGS,
-        ),
-        (
-            "grdr.common.v1alpha1.ConfigSchemaOptions",
-            ConfigSchemaOptions::KNOWN_TAGS,
-        ),
     ];
 
     let mut checked = BTreeSet::new();
@@ -1049,7 +856,10 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
         if full_name.starts_with("grdr.kit.") {
             continue;
         }
-        if full_name.starts_with("grdr.common.v1alpha1.") && !checked.contains(full_name.as_str()) {
+        if (full_name.starts_with("grdr.common.v1alpha1.")
+            || full_name.starts_with("grdr.operator.v1alpha1."))
+            && !checked.contains(full_name.as_str())
+        {
             continue;
         }
         ensure(
@@ -1155,4 +965,256 @@ fn generated_enum_tables_match_embedded_descriptor() -> Result<(), String> {
         )?;
     }
     Ok(())
+}
+
+fn push_varint(out: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            break;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn push_unknown_varint_field(out: &mut Vec<u8>, field_number: u32, value: u64) {
+    push_varint(out, u64::from(field_number) << 3);
+    push_varint(out, value);
+}
+
+fn push_unknown_bytes_field(out: &mut Vec<u8>, field_number: u32, payload: &[u8]) {
+    push_varint(out, (u64::from(field_number) << 3) | 2);
+    push_varint(out, payload.len() as u64);
+    out.extend_from_slice(payload);
+}
+
+#[test]
+fn proto3_json_rejects_unknown_fields_and_control_fails_when_lenient() {
+    let bad = br#"{"id":"ses_1","bogusField":true}"#;
+    let err = decode_proto3_json_slice::<grdr_proto::api::activity::GetSessionRequest>(
+        bad,
+        ProtoJsonOptions::strict(),
+    )
+    .expect_err("strict proto3 JSON must reject unknown field");
+    assert_eq!(
+        err,
+        ProtoJsonError::UnknownField {
+            message: "grdr.api.activity.v1alpha1.GetSessionRequest".into(),
+            field: "bogusField".into(),
+        }
+    );
+
+    let compat_err = decode_proto3_json_slice::<grdr_proto::api::activity::GetSessionRequest>(
+        bad,
+        ProtoJsonOptions::server_pre_941_compat(),
+    )
+    .expect_err("server_pre_941_compat must still reject unknown fields");
+    assert!(matches!(compat_err, ProtoJsonError::UnknownField { .. }));
+
+    // Negative control proving toggling off unknown-field rejection allows the bad payload.
+    let allowed_when_lenient = decode_proto3_json_slice::<
+        grdr_proto::api::activity::GetSessionRequest,
+    >(bad, ProtoJsonOptions::lenient_for_test());
+    assert!(allowed_when_lenient.is_ok());
+}
+
+#[test]
+fn proto3_json_strict_rejects_wire_name_enums_while_pre_941_compat_translates_them() {
+    let legacy_json = br#"{"title":"t","description":"d","mode":"block","reasonTemplate":"r"}"#;
+    let strict_err = decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+        legacy_json,
+        ProtoJsonOptions::strict(),
+    )
+    .expect_err("strict mode must reject lowercase wire enum strings");
+    assert_eq!(
+        strict_err,
+        ProtoJsonError::NonCanonicalEnum {
+            enum_type: "grdr.common.v1alpha1.Mode".into(),
+            field: "mode".into(),
+            value: "block".into(),
+        }
+    );
+
+    let compat_ok = decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+        legacy_json,
+        ProtoJsonOptions::server_pre_941_compat(),
+    )
+    .expect("server_pre_941_compat translates legacy wire enums until #941 lands");
+    assert_eq!(compat_ok.mode, Mode::Block);
+
+    let canonical_ok = decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+        br#"{"title":"t","description":"d","mode":"MODE_BLOCK","reasonTemplate":"r"}"#,
+        ProtoJsonOptions::strict(),
+    )
+    .expect("canonical proto enum name must pass strict mode");
+    assert_eq!(canonical_ok.mode, Mode::Block);
+
+    let integer_ok = decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+        br#"{"title":"t","description":"d","mode":4,"reasonTemplate":"r"}"#,
+        ProtoJsonOptions::strict(),
+    )
+    .expect("proto integer enum must pass strict mode");
+    assert_eq!(integer_ok.mode, Mode::Block);
+
+    assert_eq!(
+        enum_from_wire_or_proto("grdr.common.v1alpha1.Mode", "block"),
+        Some(Mode::Block.to_i32())
+    );
+    assert_eq!(
+        enum_from_wire_or_proto("grdr.common.v1alpha1.Mode", "MODE_BLOCK"),
+        Some(Mode::Block.to_i32())
+    );
+    assert_eq!(
+        enum_from_wire_exact("grdr.common.v1alpha1.Mode", "MODE_BLOCK"),
+        None,
+        "wire_exact must reject non-(wire_name) spelling"
+    );
+    assert_eq!(
+        enum_to_wire_name("grdr.common.v1alpha1.Mode", Mode::Block.to_i32()),
+        Some("block")
+    );
+    assert_eq!(
+        enum_from_json_wire_or_proto::<Verdict>(
+            "grdr.common.v1alpha1.Verdict",
+            &serde_json::json!("allow"),
+        ),
+        Some(Verdict::Allow)
+    );
+    assert_eq!(
+        enum_from_json_wire_or_proto::<Verdict>(
+            "grdr.common.v1alpha1.Verdict",
+            &serde_json::json!(1),
+        ),
+        Some(Verdict::Allow)
+    );
+}
+
+#[test]
+fn proto3_json_accepts_both_snake_case_and_lower_camel_case_identically() {
+    let camel = decode_proto3_json_slice::<grdr_proto::api::activity::ListSessionsRequest>(
+        br#"{"pageSize":25,"pageToken":"tok-9","lens":{"relativeWindow":{"seconds":"3600"},"filter":"verdict = deny"}}"#,
+        ProtoJsonOptions::strict(),
+    )
+    .expect("lowerCamelCase decode");
+    let snake = decode_proto3_json_slice::<grdr_proto::api::activity::ListSessionsRequest>(
+        br#"{"page_size":25,"page_token":"tok-9","lens":{"relative_window":{"seconds":"3600"},"filter":"verdict = deny"}}"#,
+        ProtoJsonOptions::strict(),
+    )
+    .expect("snake_case decode");
+    assert_eq!(camel, snake);
+
+    let approval_camel = decode_proto3_json_slice::<grdr_proto::api::verdict::IngestBatchRequest>(
+        br#"{"deviceId":"dev-1","attempts":[{"sessionId":"ses-9","agentName":"claude"}]}"#,
+        ProtoJsonOptions::strict(),
+    )
+    .expect("nested camel decode");
+    let approval_snake = decode_proto3_json_slice::<grdr_proto::api::verdict::IngestBatchRequest>(
+        br#"{"device_id":"dev-1","attempts":[{"session_id":"ses-9","agent_name":"claude"}]}"#,
+        ProtoJsonOptions::strict(),
+    )
+    .expect("nested snake decode");
+    assert_eq!(approval_camel, approval_snake);
+}
+
+#[test]
+fn generated_api_and_operator_messages_preserve_unknown_binary_wire_fields() {
+    let api_orig = grdr_proto::api::policy::UpdateRuleRequest {
+        id: "rule-7".into(),
+        title: Some("Check unknown preservation".into()),
+        mode: Some(Mode::Block.into()),
+        ..Default::default()
+    };
+    let mut api_wire = api_orig.encode_to_vec();
+    push_unknown_varint_field(&mut api_wire, 777, 12_345);
+    push_unknown_bytes_field(&mut api_wire, 778, b"future-api-extension");
+
+    let api_decoded = grdr_proto::api::policy::UpdateRuleRequest::decode_from_slice(&api_wire)
+        .expect("decode generated api message with unknown wire fields");
+    assert_eq!(api_decoded.id, "rule-7");
+    assert_eq!(api_decoded.mode, Some(Mode::Block.into()));
+    assert_eq!(api_decoded.__buffa_unknown_fields.len(), 2);
+    assert_eq!(api_decoded.encode_to_vec(), api_wire);
+
+    let op_orig = grdr_proto::operator::StageConfigRevisionRequest {
+        capture_level: "metadata-only".into(),
+        privacy_profile: "standard".into(),
+        retention_preset: "default".into(),
+        otlp_enabled: true,
+        release_channel: "canary".into(),
+        summary: "Stage check".into(),
+        ..Default::default()
+    };
+    let mut op_wire = op_orig.encode_to_vec();
+    push_unknown_varint_field(&mut op_wire, 888, 99);
+    push_unknown_bytes_field(&mut op_wire, 889, b"future-op-extension");
+
+    let op_decoded = grdr_proto::operator::StageConfigRevisionRequest::decode_from_slice(&op_wire)
+        .expect("decode generated operator message with unknown wire fields");
+    assert_eq!(op_decoded.capture_level, "metadata-only");
+    assert!(op_decoded.otlp_enabled);
+    assert_eq!(op_decoded.__buffa_unknown_fields.len(), 2);
+    assert_eq!(op_decoded.encode_to_vec(), op_wire);
+}
+
+#[test]
+fn operator_and_api_realms_stay_disjoint_across_descriptors_and_json() {
+    let set = load_embedded_descriptor_set().expect("embedded descriptor set");
+    let mut binpb_messages = BTreeSet::new();
+    for file in &set.files {
+        let mut msgs = BTreeMap::new();
+        collect_messages(&file.package, "", &file.messages, &mut msgs);
+        binpb_messages.extend(msgs.into_keys());
+    }
+
+    let generated_full_names = [
+        grdr_proto::common::ErrorInfo::FULL_NAME,
+        grdr_proto::common::PageInfo::FULL_NAME,
+        grdr_proto::common::RevisionMeta::FULL_NAME,
+        grdr_proto::api::activity::GetSessionRequest::FULL_NAME,
+        grdr_proto::api::inventory::ListDevicesRequest::FULL_NAME,
+        grdr_proto::api::operations::GetOperationRequest::FULL_NAME,
+        grdr_proto::api::overview::GetHealthRequest::FULL_NAME,
+        grdr_proto::api::policy::CreateRuleRequest::FULL_NAME,
+        grdr_proto::api::response::DecideApprovalRequest::FULL_NAME,
+        grdr_proto::api::surfaces::ExplainReceiptRequest::FULL_NAME,
+        grdr_proto::api::tenancy::ListUsersRequest::FULL_NAME,
+        grdr_proto::api::verdict::IngestBatchRequest::FULL_NAME,
+        grdr_proto::operator::GetOperatorStateRequest::FULL_NAME,
+        grdr_proto::operator::StageConfigRevisionRequest::FULL_NAME,
+        grdr_proto::operator::ListOperatorAuditRequest::FULL_NAME,
+        grdr_proto::operator::RequestSupportAccessRequest::FULL_NAME,
+    ];
+    for full in generated_full_names {
+        let trimmed = full.trim_start_matches('.');
+        assert!(
+            binpb_messages.contains(trimmed),
+            "generated Buffa message `{trimmed}` missing from embedded proto.binpb"
+        );
+    }
+
+    assert!(
+        grdr_proto::operator::GetOperatorStateRequest::FULL_NAME
+            .trim_start_matches('.')
+            .starts_with("grdr.operator.v1alpha1.")
+    );
+    for method in all_methods() {
+        let is_operator = method.path.starts_with("/grdr.operator.v1alpha1.");
+        let is_api = method.path.starts_with("/grdr.api.");
+        assert!(
+            is_operator ^ is_api,
+            "method `{}` crossed realm boundary",
+            method.path
+        );
+    }
+
+    let cross_realm = decode_proto3_json_slice::<grdr_proto::api::overview::GetHealthRequest>(
+        br#"{"captureLevel":"metadata-only"}"#,
+        ProtoJsonOptions::strict(),
+    );
+    assert!(matches!(
+        cross_realm,
+        Err(ProtoJsonError::UnknownField { .. })
+    ));
 }

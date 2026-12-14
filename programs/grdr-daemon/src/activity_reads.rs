@@ -52,12 +52,12 @@ mod tests {
 
     use grdr_model::InstallProfile;
     use grdr_proto::api::activity::{
-        GetEventRequest, Lens, RelativeWindow, SearchEventsRequest, SearchEventsResponse,
+        GetEventRequest, Lens, RelativeWindow, SearchEventsRequest, SearchEventsResponse, lens,
     };
+    use grdr_proto::buffa::Message;
     use grdr_wire::messages::{
         DecideRequestFrame, LocalCommandKind, WireActionClass, WireControlPoint, WireVerdict,
     };
-    use prost::Message;
 
     use super::*;
     use crate::decision_outcome::EngineOutcome;
@@ -145,12 +145,14 @@ mod tests {
         decide(&state, "att-bob", &bob);
 
         let search = SearchEventsRequest {
-            lens: Some(Lens {
-                window: Some(grdr_proto::api::activity::LensWindow::RelativeWindow(
-                    RelativeWindow { seconds: 3_600 },
-                )),
+            lens: Lens {
+                window: Some(lens::Window::from(RelativeWindow {
+                    seconds: 3_600,
+                    ..Default::default()
+                })),
                 ..Lens::default()
-            }),
+            }
+            .into(),
             ..SearchEventsRequest::default()
         }
         .encode_to_vec();
@@ -160,7 +162,7 @@ mod tests {
         ] {
             let reply = read(&state, who, "SearchEvents", search.clone());
             assert!(reply.ok, "{}", reply.message);
-            let events = SearchEventsResponse::decode(reply.payload.as_slice())
+            let events = SearchEventsResponse::decode_from_slice(reply.payload.as_slice())
                 .expect("decode")
                 .events;
             assert_eq!(events.len(), 1);

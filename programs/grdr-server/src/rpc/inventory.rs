@@ -48,7 +48,7 @@ use crate::device_auth::{
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{
     CollectionPageSpec, PageParams, page_collection_bound, page_collection_ctx,
-    privacy_page_binding, revision_for_ctx, run_rpc, run_rpc_ctx, run_rpc_descriptor,
+    privacy_page_binding, revision_for_ctx, run_rpc, run_rpc_ctx, run_rpc_descriptor_prost,
 };
 use crate::store::AppState;
 
@@ -112,8 +112,9 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
             Ok((
                 ListDevicesResponse {
                     devices: paged.items.iter().map(device_to_proto).collect(),
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -132,6 +133,8 @@ pub async fn device_checkin(
         state,
         endpoint,
         request,
+        |req| req,
+        |resp| resp,
     )
     .await
 }
@@ -146,8 +149,44 @@ pub async fn enrol_device(
         state,
         endpoint,
         request,
+        enrol_to_checkin_request,
+        checkin_to_enrol_response,
     )
     .await
+}
+
+fn enrol_to_checkin_request(req: EnrolDeviceRequest) -> DeviceCheckinRequest {
+    DeviceCheckinRequest {
+        device_id: req.device_id,
+        hostname: req.hostname,
+        os: req.os,
+        arch: req.arch,
+        install_profile: req.install_profile,
+        daemon_version: req.daemon_version,
+        hook_effective: req.hook_effective,
+        agents: req.agents,
+        mcp_servers: req.mcp_servers,
+        artifacts: req.artifacts,
+        user_id: req.user_id,
+        user_display: req.user_display,
+        device_public_key: req.device_public_key,
+        last_refusal: req.last_refusal,
+        server_tls: req.server_tls,
+        ..Default::default()
+    }
+}
+
+fn checkin_to_enrol_response(resp: DeviceCheckinResponse) -> EnrolDeviceResponse {
+    EnrolDeviceResponse {
+        device: resp.device,
+        packs: resp.packs,
+        grants: resp.grants,
+        kill_switch: resp.kill_switch,
+        server_time: resp.server_time,
+        trusted_keys: resp.trusted_keys,
+        tls_pins: resp.tls_pins,
+        ..Default::default()
+    }
 }
 
 async fn run_device_checkin<Req, Resp>(
@@ -155,28 +194,25 @@ async fn run_device_checkin<Req, Resp>(
     state: AppState,
     endpoint: Arc<EndpointRequest>,
     request: Request<Body>,
+    to_checkin_req: impl FnOnce(Req) -> DeviceCheckinRequest + Send + 'static,
+    from_checkin_resp: impl FnOnce(DeviceCheckinResponse) -> Resp + Send + 'static,
 ) -> Response
 where
-    Req: prost::Message
+    Req: grdr_proto::buffa::Message
+        + grdr_proto::buffa::MessageName
         + DeserializeOwned
         + Serialize
         + Default
-        + Into<DeviceCheckinRequest>
         + Send
         + 'static,
-    Resp: prost::Message
-        + Serialize
-        + Default
-        + From<grdr_proto::api::inventory::DeviceCheckinResponse>
-        + Send
-        + 'static,
+    Resp: grdr_proto::buffa::Message + Serialize + Default + Send + 'static,
 {
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
     let signing_state = state.clone();
     let server_time = Timestamp::now();
     let reply = run_rpc(path, state, request, move |state, req: Req| async move {
         let model_req =
-            super::inventory_checkin::decode_checkin_request(&state.limits, req.into())?;
+            super::inventory_checkin::decode_checkin_request(&state.limits, to_checkin_req(req))?;
         let kind = if endpoint.enrol_token.is_some() {
             "device.enrol_denied"
         } else {
@@ -197,7 +233,7 @@ where
         state.bump_revision(CollectionKind::Artifacts);
         state.bump_revision(CollectionKind::Users);
         state.bump_revision(CollectionKind::Keys);
-        Ok((Resp::from(checkin_reply_to_proto(&res)), None))
+        Ok((from_checkin_resp(checkin_reply_to_proto(&res)), None))
     })
     .await;
     sign_checkin_response(&signing_state, &binding, reply, server_time).await
@@ -237,11 +273,13 @@ pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) 
                         .map(|r| AgentInventoryItem {
                             device_id: r.device_id,
                             device_name: r.device_name,
-                            agent: Some(agent_to_proto(&r.agent)),
+                            agent: Some(agent_to_proto(&r.agent)).into(),
+                            ..Default::default()
                         })
                         .collect(),
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -284,11 +322,13 @@ pub async fn list_mcp_servers(State(state): State<AppState>, request: Request<Bo
                         .map(|r| McpInventoryItem {
                             device_id: r.device_id,
                             device_name: r.device_name,
-                            server: Some(mcp_to_proto(&r.server)),
+                            server: Some(mcp_to_proto(&r.server)).into(),
+                            ..Default::default()
                         })
                         .collect(),
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -329,8 +369,9 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
             Ok((
                 ListArtifactsResponse {
                     artifacts: paged.items.iter().map(artifact_to_proto).collect(),
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -382,8 +423,9 @@ pub async fn create_deployment_key(
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 CreateDeploymentKeyResponse {
-                    key: Some(deployment_key_to_proto(&out.key)),
+                    key: Some(deployment_key_to_proto(&out.key)).into(),
                     plaintext_token: out.plaintext_token,
+                    ..Default::default()
                 },
                 None,
             ))
@@ -407,7 +449,8 @@ pub async fn revoke_deployment_key(
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 RevokeDeploymentKeyResponse {
-                    key: Some(deployment_key_to_proto(&key)),
+                    key: Some(deployment_key_to_proto(&key)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -461,7 +504,8 @@ pub async fn list_integrations(State(state): State<AppState>, request: Request<B
             Ok((
                 ListIntegrationsResponse {
                     integrations,
-                    revision: Some(rev.clone()),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -486,7 +530,8 @@ pub async fn check_integration_readiness(
             state.bump_revision(CollectionKind::ConnectConfig);
             Ok((
                 CheckIntegrationReadinessResponse {
-                    integration: Some(integration_to_proto(&entry)),
+                    integration: Some(integration_to_proto(&entry)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -503,7 +548,7 @@ pub async fn report_update(
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
     let signing_state = state.clone();
     let server_time = Timestamp::now();
-    let reply = run_rpc_descriptor(
+    let reply = run_rpc_descriptor_prost(
         &REPORT_UPDATE_DESC,
         state,
         request,
@@ -540,7 +585,7 @@ pub async fn pending_commands(
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
     let signing_state = state.clone();
     let server_time = Timestamp::now();
-    let reply = run_rpc_descriptor(
+    let reply = run_rpc_descriptor_prost(
         &PENDING_COMMANDS_DESC,
         state,
         request,

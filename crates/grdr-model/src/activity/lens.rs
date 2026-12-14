@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_proto::api::activity::{ActivityScopeKind, Lens, LensWindow};
+use grdr_proto::api::activity::{Lens, activity_scope, lens};
 use grdr_proto::common::Grouping;
 use jiff::Timestamp;
 
@@ -141,7 +141,7 @@ fn resolve_window(
                 .saturating_sub(secs_to_ms(ctx.limits.default_range_secs)),
             end_ms: ctx.now_ms,
         },
-        Some(LensWindow::RelativeWindow(rel)) => {
+        Some(lens::Window::RelativeWindow(rel)) => {
             if rel.seconds == 0 {
                 return Err(ActivityError::invalid(
                     CODE_ACTIVITY_INVALID_LENS,
@@ -154,7 +154,7 @@ fn resolve_window(
                 end_ms: ctx.now_ms,
             }
         }
-        Some(LensWindow::TimeRange(range)) => TimeWindow {
+        Some(lens::Window::TimeRange(range)) => TimeWindow {
             start_ms: parse_time(&range.start_time, "start")?,
             end_ms: parse_time(&range.end_time, "end")?,
         },
@@ -229,18 +229,18 @@ pub fn resolve_lens(
     let reg = registry()?;
     let window = resolve_window(lens, ctx)?;
     let device_id = match lens
-        .and_then(|l| l.scope.as_ref())
+        .and_then(|l| l.scope.as_option())
         .and_then(|s| s.kind.as_ref())
     {
-        Some(ActivityScopeKind::Device(d)) if d.device_id.trim().is_empty() => {
+        Some(activity_scope::Kind::Device(d)) if d.device_id.trim().is_empty() => {
             return Err(ActivityError::invalid(
                 CODE_ACTIVITY_INVALID_LENS,
                 "The device scope names no device.",
                 "Send a device identifier, or scope the read to the organisation.",
             ));
         }
-        Some(ActivityScopeKind::Device(d)) => Some(d.device_id.clone()),
-        Some(ActivityScopeKind::Organisation(_)) | None => None,
+        Some(activity_scope::Kind::Device(d)) => Some(d.device_id.clone()),
+        Some(activity_scope::Kind::Organisation(_)) | None => None,
     };
     let filter = parse_lens_filter(ctx, lens.map_or("", |l| l.filter.as_str()))?;
     let pins_person = device_id.is_some() || filter.as_ref().is_some_and(|f| pins_person(reg, f));

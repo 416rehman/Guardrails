@@ -16,7 +16,8 @@ use grdr_model::{
     UpdateRuleModeInput,
 };
 use grdr_proto::api::policy::{CreateRuleRequest, UpdateRuleRequest};
-use grdr_proto::common::CollectionKind;
+use grdr_proto::common::{CollectionKind, Mode as ProtoMode};
+use grdr_proto::wire_lookup::enum_from_json_wire_or_proto;
 
 use crate::auth::AuthContext;
 use crate::rpc::revision_for_ctx;
@@ -141,7 +142,7 @@ pub async fn create_rule(
     State(state): State<AppState>,
     Extension(gitops): Extension<GitopsStore>,
     Extension(auth): Extension<AuthContext>,
-    Json(req): Json<CreateRuleRequest>,
+    body: axum::body::Bytes,
 ) -> Response {
     if let Err(err) = authorize_rest(
         &auth,
@@ -152,6 +153,10 @@ pub async fn create_rule(
     let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
         Ok(guard) => guard,
         Err(err) => return api_error_json_response(&err),
+    };
+    let req: CreateRuleRequest = match super::decode_rest_proto_json(&body) {
+        Ok(req) => req,
+        Err(resp) => return resp,
     };
     let writer = match PolicyWriter::new(&auth, PolicyAuditSource::Api) {
         Ok(writer) => writer,
@@ -191,7 +196,7 @@ pub async fn update_rule(
     Extension(gitops): Extension<GitopsStore>,
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
-    Json(req): Json<UpdateRuleRequest>,
+    body: axum::body::Bytes,
 ) -> Response {
     if let Err(err) = authorize_rest(
         &auth,
@@ -202,6 +207,10 @@ pub async fn update_rule(
     let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
         Ok(guard) => guard,
         Err(err) => return api_error_json_response(&err),
+    };
+    let req: UpdateRuleRequest = match super::decode_rest_proto_json(&body) {
+        Ok(req) => req,
+        Err(resp) => return resp,
     };
     let writer = match PolicyWriter::new(&auth, PolicyAuditSource::Api) {
         Ok(writer) => writer,
@@ -334,16 +343,9 @@ pub async fn rule_action(
 }
 
 fn parse_mode_value(val: &Value) -> Option<grdr_model::Mode> {
-    if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
-        return proto_to_mode(n);
-    }
-    match val.as_str()?.trim().to_ascii_lowercase().as_str() {
-        "off" | "mode_off" => Some(grdr_model::Mode::Off),
-        "watch" | "mode_watch" => Some(grdr_model::Mode::Watch),
-        "ask" | "mode_ask" => Some(grdr_model::Mode::Ask),
-        "block" | "mode_block" => Some(grdr_model::Mode::Block),
-        _ => None,
-    }
+    enum_from_json_wire_or_proto::<ProtoMode>("grdr.common.v1alpha1.Mode", val)
+        .filter(|&v| v != ProtoMode::Unspecified)
+        .and_then(|v| proto_to_mode(v.into()))
 }
 
 pub(crate) fn bad_arg(msg: &str) -> Response {

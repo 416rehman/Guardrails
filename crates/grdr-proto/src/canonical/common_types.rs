@@ -268,7 +268,7 @@ proto_enum_codec!(GapReason, gap_reason_serde, [
 #[serde(rename_all = "camelCase", default)]
 pub struct Digest {
     #[prost(int32, tag = "1")]
-    #[serde(with = "crate::common::enums_open::hash_algorithm_serde")]
+    #[serde(with = "crate::canonical::prost_enums::hash_algorithm_serde")]
     pub algorithm: i32,
     #[prost(string, optional, tag = "2")]
     pub algorithm_other: Option<String>,
@@ -349,8 +349,8 @@ pub struct Sealed {
     #[prost(bytes = "vec", tag = "3")]
     #[serde(with = "crate::serde_proto::bytes_b64_serde")]
     pub ciphertext: Vec<u8>,
-    #[prost(enumeration = "crate::common::DataClass", tag = "4")]
-    #[serde(with = "crate::common::types::data_class_serde")]
+    #[prost(enumeration = "crate::canonical::prost_enums::DataClass", tag = "4")]
+    #[serde(with = "crate::canonical::prost_enums::data_class_serde")]
     pub inner_class: i32,
 }
 
@@ -368,8 +368,8 @@ pub struct DecimalInput {
 pub struct MessageArg {
     #[prost(string, tag = "1")]
     pub name: String,
-    #[prost(enumeration = "crate::common::DataClass", tag = "2")]
-    #[serde(with = "crate::common::types::data_class_serde")]
+    #[prost(enumeration = "crate::canonical::prost_enums::DataClass", tag = "2")]
+    #[serde(with = "crate::canonical::prost_enums::data_class_serde")]
     pub value_class: i32,
     #[prost(oneof = "message_arg::Value", tags = "3, 4, 5, 6, 7, 8, 9")]
     #[serde(flatten)]

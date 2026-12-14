@@ -42,7 +42,7 @@ pub struct SecondaryActionRef {
     #[prost(string, tag = "1")]
     pub action_id: String,
     #[prost(int32, tag = "2")]
-    #[serde(with = "crate::common::enums::action_class_serde")]
+    #[serde(with = "crate::canonical::prost_enums::action_class_serde")]
     pub action_class: i32,
 }
 
@@ -160,7 +160,7 @@ pub struct Action {
     #[prost(string, tag = "1")]
     pub action_id: String,
     #[prost(int32, tag = "2")]
-    #[serde(with = "crate::common::enums::action_class_serde")]
+    #[serde(with = "crate::canonical::prost_enums::action_class_serde")]
     pub action_class: i32,
     #[prost(int32, tag = "3")]
     #[serde(with = "crate::canonical::common_types::action_phase_serde")]

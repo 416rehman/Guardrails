@@ -12,7 +12,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use grdr_ports::{OperatorKvRepo as _, ProfileKind};
-use grdr_proto::api::operator::{GetOperatorStateRequest, StageConfigRevisionRequest};
+use grdr_proto::operator::{GetOperatorStateRequest, StageConfigRevisionRequest};
 use serde_json::Value;
 use tower::ServiceExt as _;
 
@@ -149,7 +149,7 @@ async fn etag(app: &Router) -> String {
         app,
         STATE_RPC,
         None,
-        serde_json::to_value(GetOperatorStateRequest {}).unwrap(),
+        serde_json::to_value(GetOperatorStateRequest::default()).unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -164,6 +164,7 @@ fn stage(summary: &str) -> Value {
         otlp_enabled: false,
         release_channel: "stable".into(),
         summary: summary.into(),
+        ..Default::default()
     })
     .unwrap()
 }

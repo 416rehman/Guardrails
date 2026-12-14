@@ -142,6 +142,7 @@ pub fn deserialize_vec_enum<'de, E: ProtoEnumCodec, D: Deserializer<'de>>(
 #[macro_export]
 macro_rules! proto_enum_serde_mod {
     ($ty:ty, $mod_name:ident) => {
+        #[allow(dead_code)]
         pub mod $mod_name {
             use super::*;
             use serde::{Deserializer, Serializer};

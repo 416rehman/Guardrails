@@ -143,16 +143,19 @@ impl<M: Message + Default> NestedPreservingEnvelope<M> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
-    use crate::api::activity::{QueryCellKind, QueryCellValue, QueryRow};
+    use crate::api::activity::{QueryRow, query_cell_value};
     use crate::canonical::common_types::TargetRef;
     use crate::canonical::telemetry::event::{
         Action, Envelope, Event, ExecAction, action, event_payload,
     };
     use crate::descriptor::{
-        FieldLabel, FieldType, MessageDescriptor, load_embedded_descriptor_set,
+        FieldLabel, FieldType, FileDescriptor, MessageDescriptor, load_embedded_descriptor_set,
     };
     use crate::unknown_fields::MAX_NESTED_PRESERVE_DEPTH;
+    use buffa::Message as BuffaMessage;
     use prost::encoding::encode_varint;
 
     #[test]
@@ -253,13 +256,111 @@ mod tests {
         assert!(sup.unknown_tree.is_empty());
 
         // Map entries coded out-of-order ("z" then "a") stay bound to their exact map keys after BTreeMap sort.
-        let mut cell_z = QueryCellValue {
-            kind: Some(QueryCellKind::Text("z-txt".into())),
+        #[derive(Clone, PartialEq, prost::Message)]
+        struct TestCell {
+            #[prost(string, tag = "1")]
+            text: String,
+        }
+        #[derive(Clone, PartialEq, prost::Message)]
+        struct TestRow {
+            #[prost(btree_map = "string, message", tag = "1")]
+            columns: BTreeMap<String, TestCell>,
+        }
+        let mut map_set = set.clone();
+        map_set.files.push(FileDescriptor {
+            name: "test/map_order.proto".into(),
+            package: "grdr.test.v1".into(),
+            dependencies: Vec::new(),
+            public_dependencies: Vec::new(),
+            weak_dependencies: Vec::new(),
+            messages: vec![
+                MessageDescriptor {
+                    name: "TestCell".into(),
+                    fields: vec![crate::descriptor::FieldDescriptor {
+                        name: "text".into(),
+                        number: 1,
+                        label: FieldLabel::Optional,
+                        kind: FieldType::String,
+                        type_name: String::new(),
+                        extendee: String::new(),
+                        oneof_index: None,
+                        proto3_optional: false,
+                        raw_options: Vec::new(),
+                    }],
+                    nested_messages: Vec::new(),
+                    nested_enums: Vec::new(),
+                    nested_extensions: Vec::new(),
+                    reserved_ranges: Vec::new(),
+                    oneofs: Vec::new(),
+                    is_map_entry: false,
+                },
+                MessageDescriptor {
+                    name: "TestRow".into(),
+                    fields: vec![crate::descriptor::FieldDescriptor {
+                        name: "columns".into(),
+                        number: 1,
+                        label: FieldLabel::Repeated,
+                        kind: FieldType::Message,
+                        type_name: ".grdr.test.v1.TestRow.ColumnsEntry".into(),
+                        extendee: String::new(),
+                        oneof_index: None,
+                        proto3_optional: false,
+                        raw_options: Vec::new(),
+                    }],
+                    nested_messages: vec![MessageDescriptor {
+                        name: "ColumnsEntry".into(),
+                        fields: vec![
+                            crate::descriptor::FieldDescriptor {
+                                name: "key".into(),
+                                number: 1,
+                                label: FieldLabel::Optional,
+                                kind: FieldType::String,
+                                type_name: String::new(),
+                                extendee: String::new(),
+                                oneof_index: None,
+                                proto3_optional: false,
+                                raw_options: Vec::new(),
+                            },
+                            crate::descriptor::FieldDescriptor {
+                                name: "value".into(),
+                                number: 2,
+                                label: FieldLabel::Optional,
+                                kind: FieldType::Message,
+                                type_name: ".grdr.test.v1.TestCell".into(),
+                                extendee: String::new(),
+                                oneof_index: None,
+                                proto3_optional: false,
+                                raw_options: Vec::new(),
+                            },
+                        ],
+                        nested_messages: Vec::new(),
+                        nested_enums: Vec::new(),
+                        nested_extensions: Vec::new(),
+                        reserved_ranges: Vec::new(),
+                        oneofs: Vec::new(),
+                        is_map_entry: true,
+                    }],
+                    nested_enums: Vec::new(),
+                    nested_extensions: Vec::new(),
+                    reserved_ranges: Vec::new(),
+                    oneofs: Vec::new(),
+                    is_map_entry: false,
+                },
+            ],
+            enums: Vec::new(),
+            services: Vec::new(),
+            extensions: Vec::new(),
+            syntax: "proto3".into(),
+            raw_proto_bytes: Vec::new(),
+        });
+
+        let mut cell_z = TestCell {
+            text: "z-txt".into(),
         }
         .encode_to_vec();
         prost::encoding::bytes::encode(901, &b"seal-z".to_vec(), &mut cell_z);
-        let mut cell_a = QueryCellValue {
-            kind: Some(QueryCellKind::Text("a-txt".into())),
+        let mut cell_a = TestCell {
+            text: "a-txt".into(),
         }
         .encode_to_vec();
         prost::encoding::bytes::encode(902, &b"seal-a".to_vec(), &mut cell_a);
@@ -272,27 +373,53 @@ mod tests {
         let mut row_wire = Vec::new();
         prost::encoding::bytes::encode(1, &map_z, &mut row_wire);
         prost::encoding::bytes::encode(1, &map_a, &mut row_wire);
-        let row_env = NestedPreservingEnvelope::<QueryRow>::decode_with_descriptor(
+        let row_env = NestedPreservingEnvelope::<TestRow>::decode_with_descriptor(
             &row_wire,
-            "grdr.api.activity.v1alpha1.QueryRow",
-            &set,
+            "grdr.test.v1.TestRow",
+            &map_set,
         )
         .unwrap();
         let row_out = row_env
-            .encode_with_descriptor("grdr.api.activity.v1alpha1.QueryRow", &set)
+            .encode_with_descriptor("grdr.test.v1.TestRow", &map_set)
             .unwrap();
-        let row_re = NestedPreservingEnvelope::<QueryRow>::decode_with_descriptor(
+        let row_re = NestedPreservingEnvelope::<TestRow>::decode_with_descriptor(
             &row_out,
-            "grdr.api.activity.v1alpha1.QueryRow",
-            &set,
+            "grdr.test.v1.TestRow",
+            &map_set,
         )
         .unwrap();
-        let key_z = PathSegment::MapEntry {
-            tag: 1,
-            key_wire: row_wire[2..4].to_vec(),
-        };
-        let _ = key_z;
         assert_eq!(row_re.unknown_tree, row_env.unknown_tree);
+
+        // Generated Buffa QueryRow preserves nested unknown wire fields natively.
+        let mut buffa_cell = crate::api::activity::QueryCellValue {
+            kind: Some(query_cell_value::Kind::Text("z-txt".into())),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        prost::encoding::bytes::encode(901, &b"seal-z".to_vec(), &mut buffa_cell);
+        let mut buffa_entry = Vec::new();
+        prost::encoding::string::encode(1, &"z".to_owned(), &mut buffa_entry);
+        prost::encoding::bytes::encode(2, &buffa_cell, &mut buffa_entry);
+        let mut buffa_row_wire = Vec::new();
+        prost::encoding::bytes::encode(1, &buffa_entry, &mut buffa_row_wire);
+        let decoded_row = QueryRow::decode_from_slice(&buffa_row_wire).unwrap();
+        let reencoded = QueryRow::decode_from_slice(&decoded_row.encode_to_vec()).unwrap();
+        assert!(
+            decoded_row
+                .columns
+                .get("z")
+                .is_some_and(|c| !c.__buffa_unknown_fields.is_empty())
+        );
+        assert_eq!(
+            reencoded
+                .columns
+                .get("z")
+                .map(|c| &c.__buffa_unknown_fields),
+            decoded_row
+                .columns
+                .get("z")
+                .map(|c| &c.__buffa_unknown_fields)
+        );
     }
 
     #[test]
@@ -420,7 +547,7 @@ mod tests {
             wire = next;
         }
         assert!(
-            NestedPreservingEnvelope::<crate::common::RevisionMeta>::decode_with_descriptor(
+            NestedPreservingEnvelope::<crate::canonical::common_types::ClockReading>::decode_with_descriptor(
                 &wire, "r.Node", &rec_set
             )
             .is_err()

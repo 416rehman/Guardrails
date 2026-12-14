@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
-use grdr_proto::api::support_access::SupportGrant;
+use grdr_proto::api::tenancy::SupportGrant;
 use grdr_schema::limits::ServerOperatorLimits;
 use grdr_strings::sanitize_untrusted_text;
 use jiff::{SignedDuration, Timestamp};
@@ -199,6 +199,7 @@ impl SupportGrantRecord {
             duration_hours: self.duration_hours,
             read_count,
             last_read_at: last_read_at.map(|at| at.to_string()).unwrap_or_default(),
+            ..Default::default()
         }
     }
 }

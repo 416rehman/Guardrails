@@ -82,7 +82,7 @@ fn valid_id(id: &str) -> Result<&str, ApiError> {
 }
 
 fn visible_to(view: &SavedView, auth: &AuthContext) -> bool {
-    view.owner == auth.principal_id || view.visibility == SavedViewVisibility::Organisation as i32
+    view.owner == auth.principal_id || view.visibility == SavedViewVisibility::Organisation
 }
 
 fn not_found(id: &str) -> ApiError {
@@ -125,7 +125,10 @@ fn checked(state: &AppState, view: Option<SavedView>) -> Result<SavedView, ApiEr
             "Shorten the view.",
         ));
     }
-    if SavedViewVisibility::try_from(view.visibility).unwrap_or(SavedViewVisibility::Unspecified)
+    if view
+        .visibility
+        .as_known()
+        .unwrap_or(SavedViewVisibility::Unspecified)
         == SavedViewVisibility::Unspecified
     {
         return Err(invalid(
@@ -247,8 +250,9 @@ pub async fn list_saved_views(State(state): State<AppState>, request: Request<Bo
             Ok((
                 ListSavedViewsResponse {
                     views: paged.items,
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -264,7 +268,7 @@ pub async fn create_saved_view(State(state): State<AppState>, request: Request<B
         request,
         |state, auth, req: CreateSavedViewRequest| async move {
             let _tenant = super::activity_reads::tenant_ctx(&auth)?;
-            let view = checked(&state, req.view)?;
+            let view = checked(&state, req.view.into_option())?;
             let _gate = state.kv.lock().await;
             let mine = tenant_views(&state, &auth.tenant_id)?
                 .iter()
@@ -291,7 +295,13 @@ pub async fn create_saved_view(State(state): State<AppState>, request: Request<B
                 Ok(state.kv.delete(NAMESPACE, &at)?)
             })
             .await?;
-            Ok((CreateSavedViewResponse { view: Some(stored) }, None))
+            Ok((
+                CreateSavedViewResponse {
+                    view: Some(stored).into(),
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -304,7 +314,7 @@ pub async fn update_saved_view(State(state): State<AppState>, request: Request<B
         request,
         |state, auth, req: UpdateSavedViewRequest| async move {
             let _tenant = super::activity_reads::tenant_ctx(&auth)?;
-            let view = checked(&state, req.view)?;
+            let view = checked(&state, req.view.into_option())?;
             let _gate = state.kv.lock().await;
             let current = owned(&state, &auth, &view.id)?;
             let stored = SavedView {
@@ -331,7 +341,13 @@ pub async fn update_saved_view(State(state): State<AppState>, request: Request<B
                 },
             )
             .await?;
-            Ok((UpdateSavedViewResponse { view: Some(stored) }, None))
+            Ok((
+                UpdateSavedViewResponse {
+                    view: Some(stored).into(),
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -362,7 +378,7 @@ pub async fn delete_saved_view(State(state): State<AppState>, request: Request<B
                 Ok(())
             })
             .await?;
-            Ok((DeleteSavedViewResponse {}, None))
+            Ok((DeleteSavedViewResponse::default(), None))
         },
     )
     .await

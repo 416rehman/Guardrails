@@ -15,7 +15,7 @@ const REDACTED_TARGET_SHAPE: &str = "redacted";
 
 /// One event as every read sees it: the wire event plus its time in milliseconds.
 /// Content fields (`target`, `reason`) leave the engine only through `GetEvent` under a grant.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ActivityRow {
     pub event: ActivityEvent,
     pub observed_ms: i64,
@@ -37,12 +37,12 @@ impl ActivityRow {
         Some(match field {
             "event_id" => RowValue::Text(&e.event_id),
             "observed_time" => RowValue::Text(&e.observed_time),
-            "verdict" => RowValue::Enum(e.verdict),
+            "verdict" => RowValue::Enum(e.verdict.to_i32()),
             "watch_hit" => RowValue::Bool(e.watch_hit),
             "agent_name" => RowValue::Text(&e.agent_name),
-            "action_class" => RowValue::Enum(e.action_class),
-            "control_point" => RowValue::Enum(e.control_point),
-            "mode_applied" => RowValue::Enum(e.mode_applied),
+            "action_class" => RowValue::Enum(e.action_class.to_i32()),
+            "control_point" => RowValue::Enum(e.control_point.to_i32()),
+            "mode_applied" => RowValue::Enum(e.mode_applied.to_i32()),
             "rule_id" => RowValue::Text(&e.rule_id),
             "pack_id" => RowValue::Text(&e.pack_id),
             "target_template" => RowValue::Text(&e.target_template),
@@ -59,7 +59,7 @@ impl ActivityRow {
 
     /// True for Block, Ask and other non-Allow verdicts.
     pub fn is_allow(&self) -> bool {
-        self.event.verdict == PbVerdict::Allow as i32
+        self.event.verdict == PbVerdict::Allow
     }
 
     /// The event without content fields, as every list and aggregate returns it.
@@ -118,7 +118,7 @@ pub fn row_from_receipt(
     let class_wire = super::registry()
         .ok()
         .and_then(|reg| reg.field("action_class"))
-        .and_then(|f| f.enum_values.get(&action_class).cloned())
+        .and_then(|f| f.enum_values.get(&action_class.to_i32()).cloned())
         .unwrap_or_default();
     let raw_target = attempt.map_or(receipt.target.as_str(), |a| a.target.as_str());
     let template = if is_target_fingerprint(raw_target) {
@@ -154,6 +154,7 @@ pub fn row_from_receipt(
                 .unwrap_or_default(),
             target: raw_target.to_owned(),
             reason: receipt.reason.clone(),
+            ..Default::default()
         },
     }
 }

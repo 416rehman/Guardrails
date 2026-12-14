@@ -387,3 +387,18 @@ test("ARCH-009 generic phrases are exempt only as whole phrases", () => {
 test("ARCH-009 refuses a missing literal list", () => {
   assert.throws(() => loadBrandScan(undefined, ALLOW), /brand-literals\.json/);
 });
+
+test("ARCH-017 allows proto doc-comment examples in generated Buffa files while flagging code literals", () => {
+  const reg = { codes: { "GRDR-JOBS-0004": { owner: "grdr-ports", file: "crates/grdr-ports/src/jobs.rs" } } };
+  const docOnly = validateErrorCodes(
+    [{ file: "crates/grdr-proto/src/gen/grdr.api.operations.v1alpha1.operations.rs", pkg: "grdr-proto", content: "/// Example `GRDR-JOBS-0004`.\npub struct OperationError {}\n" }],
+    reg,
+  );
+  assert.deepEqual(docOnly, []);
+  const codeRef = validateErrorCodes(
+    [{ file: "crates/grdr-proto/src/gen/grdr.api.operations.v1alpha1.operations.rs", pkg: "grdr-proto", content: 'pub const CODE: &str = "GRDR-JOBS-0004";\n' }],
+    reg,
+  );
+  assert.equal(codeRef.length, 1);
+  assert.ok(codeRef[0].includes("ARCH-017"));
+});

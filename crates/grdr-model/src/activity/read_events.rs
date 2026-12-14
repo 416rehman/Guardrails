@@ -4,12 +4,12 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+use buffa::Message;
 use grdr_proto::api::activity::{
     EventCursor, GetEventRequest, GetEventResponse, SearchEventsRequest, SearchEventsResponse,
     SuggestValuesRequest, SuggestValuesResponse, TailEventsRequest, TailEventsResponse,
 };
 use grdr_proto::common::{CoverageSource, DecisionReceipt as PbReceipt};
-use prost::Message;
 
 use super::error::{
     ActivityError, ActivityErrorKind, CODE_ACTIVITY_CONTENT_GRANT, CODE_ACTIVITY_INVALID_FIELD,
@@ -31,6 +31,7 @@ pub(super) fn cursor(row: &ActivityRow) -> EventCursor {
     EventCursor {
         observed_time: row.event.observed_time.clone(),
         event_id: row.event.event_id.clone(),
+        ..Default::default()
     }
 }
 
@@ -67,7 +68,7 @@ pub fn search_events(
     ctx: &ActivityContext<'_>,
     req: &SearchEventsRequest,
 ) -> Result<SearchEventsResponse, ActivityError> {
-    let lens = resolve_lens(req.lens.as_ref(), ctx)?;
+    let lens = resolve_lens(req.lens.as_option(), ctx)?;
     let desc = descending(&req.order_by)?;
     let page_size = bounded(
         req.page_size,
@@ -86,7 +87,7 @@ pub fn search_events(
         rows.reverse();
     }
     let total = u64::try_from(rows.len()).unwrap_or(u64::MAX);
-    let start = match &req.after {
+    let start = match req.after.as_option() {
         Some(after) => {
             let (ms, id) = cursor_key(after)?;
             let anchor = (ms, id.as_str());
@@ -119,10 +120,14 @@ pub fn search_events(
     let more = rows.len() > start.saturating_add(page.len());
     Ok(SearchEventsResponse {
         events: page.iter().map(|r| ctx.present(r)).collect(),
-        next: more.then(|| page.last().map(|r| cursor(r))).flatten(),
+        next: more
+            .then(|| page.last().map(|r| cursor(r)))
+            .flatten()
+            .into(),
         total_size_estimate: total,
-        coverage: Some(coverage(ctx, &lens, 1, CoverageSource::Raw)?),
-        revision: Some(revision(ctx, "SearchEvents", &req.encode_to_vec())),
+        coverage: coverage(ctx, &lens, 1, CoverageSource::Raw)?.into(),
+        revision: revision(ctx, "SearchEvents", &req.encode_to_vec()).into(),
+        ..Default::default()
     })
 }
 
@@ -187,11 +192,12 @@ pub fn get_event(
         (ctx.present(&detail.row), receipt)
     };
     Ok(GetEventResponse {
-        event: Some(event),
-        receipt,
+        event: event.into(),
+        receipt: receipt.into(),
         previous_event_id: neighbour(at.and_then(|i| i.checked_sub(1))),
         next_event_id: neighbour(at.and_then(|i| i.checked_add(1))),
-        revision: Some(revision(ctx, "GetEvent", &req.encode_to_vec())),
+        revision: revision(ctx, "GetEvent", &req.encode_to_vec()).into(),
+        ..Default::default()
     })
 }
 
@@ -200,7 +206,7 @@ pub fn tail_events(
     ctx: &ActivityContext<'_>,
     req: &TailEventsRequest,
 ) -> Result<TailEventsResponse, ActivityError> {
-    let lens = resolve_lens(req.lens.as_ref(), ctx)?;
+    let lens = resolve_lens(req.lens.as_option(), ctx)?;
     check_exact(ctx, ctx.source.estimate(&lens.scan(1))?)?;
     let rows: Vec<ActivityRow> = ctx
         .source
@@ -209,7 +215,7 @@ pub fn tail_events(
         .filter(|r| lens.matches(r))
         .collect();
     let head = rows.iter().max_by(|a, b| key(a).cmp(&key(b)));
-    let new_count = match &req.since {
+    let new_count = match req.since.as_option() {
         Some(since) => {
             let (ms, id) = cursor_key(since)?;
             let anchor = (ms, id.as_str());
@@ -218,10 +224,11 @@ pub fn tail_events(
         None => 0,
     };
     Ok(TailEventsResponse {
-        head: head.map(cursor),
+        head: head.map(cursor).into(),
         new_count: u64::try_from(new_count).unwrap_or(u64::MAX),
         min_interval_ms: ctx.limits.tail_min_interval_ms,
-        revision: Some(revision(ctx, "TailEvents", &req.encode_to_vec())),
+        revision: revision(ctx, "TailEvents", &req.encode_to_vec()).into(),
+        ..Default::default()
     })
 }
 
@@ -231,7 +238,7 @@ pub fn suggest_values(
     req: &SuggestValuesRequest,
 ) -> Result<SuggestValuesResponse, ActivityError> {
     let spec = check_field_use(&req.field, FieldUse::Suggest)?;
-    let lens = resolve_lens(req.lens.as_ref(), ctx)?;
+    let lens = resolve_lens(req.lens.as_option(), ctx)?;
     let rate = sample_rate(ctx, ctx.source.estimate(&lens.scan(1))?)?;
     let prefix = req.prefix.to_lowercase();
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
@@ -257,6 +264,7 @@ pub fn suggest_values(
     );
     Ok(SuggestValuesResponse {
         values: ranked.into_iter().take(limit).map(|(v, _)| v).collect(),
-        coverage: Some(coverage(ctx, &lens, rate, CoverageSource::Raw)?),
+        coverage: coverage(ctx, &lens, rate, CoverageSource::Raw)?.into(),
+        ..Default::default()
     })
 }

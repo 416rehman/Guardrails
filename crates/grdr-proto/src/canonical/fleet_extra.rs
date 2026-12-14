@@ -16,7 +16,7 @@ pub mod fleet_defs {
         #[prost(message, repeated, tag = "2")]
         pub contracts: Vec<CompatRange>,
         #[prost(int32, tag = "3")]
-        #[serde(with = "crate::common::enums::install_profile_serde")]
+        #[serde(with = "crate::canonical::prost_enums::install_profile_serde")]
         pub install_profile: i32,
     }
 
@@ -26,10 +26,10 @@ pub mod fleet_defs {
         #[prost(string, tag = "1")]
         pub command_id: String,
         #[prost(int32, tag = "2")]
-        #[serde(with = "crate::common::enums::kill_action_serde")]
+        #[serde(with = "crate::canonical::prost_enums::kill_action_serde")]
         pub action: i32,
         #[prost(int32, tag = "3")]
-        #[serde(with = "crate::common::enums::kill_scope_serde")]
+        #[serde(with = "crate::canonical::prost_enums::kill_scope_serde")]
         pub scope: i32,
         #[prost(message, optional, tag = "4")]
         pub not_after: Option<ProtoTimestamp>,
@@ -185,7 +185,7 @@ pub mod identity_defs {
         #[prost(string, tag = "2")]
         pub agent_instance_id: String,
         #[prost(int32, repeated, tag = "3")]
-        #[serde(with = "crate::common::enums_open::attribution_evidence_kind_serde::vec")]
+        #[serde(with = "crate::canonical::prost_enums::attribution_evidence_kind_serde::vec")]
         pub evidence: Vec<i32>,
         #[prost(int32, tag = "4")]
         #[serde(with = "crate::canonical::common_types::identity_proof_serde")]
@@ -232,7 +232,7 @@ pub mod operator_defs {
 
     use crate::canonical::common_types::ProtoTimestamp;
     use crate::canonical::fleet_ops::operator::{RuntimeConfigRevision, RuntimeSettingEntry};
-    use crate::common::PageInfo;
+    use crate::canonical::prost_enums::ProstPageInfo as PageInfo;
 
     // grdr:allow-s4 proto wire contract operator.proto encodes status as string
     #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

@@ -17,7 +17,11 @@ use grdr_model::{
 };
 use grdr_proto::api::inventory::CreateDeploymentKeyRequest;
 use grdr_proto::api::response::{DecideApprovalRequest, UpdateFindingRequest};
-use grdr_proto::common::CollectionKind;
+use grdr_proto::buffa::Enumeration as _;
+use grdr_proto::common::{
+    CollectionKind, KillAction as ProtoKillAction, KillScope as ProtoKillScope,
+};
+use grdr_proto::wire_lookup::{enum_from_json_wire_or_proto, enum_from_wire_or_proto};
 
 use crate::auth::AuthContext;
 use crate::store::AppState;
@@ -104,7 +108,7 @@ pub async fn update_finding(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
-    Json(req): Json<UpdateFindingRequest>,
+    body: axum::body::Bytes,
 ) -> Response {
     if let Err(err) = authorize_rest(
         &auth,
@@ -112,6 +116,10 @@ pub async fn update_finding(
     ) {
         return api_error_json_response(&err);
     }
+    let req: UpdateFindingRequest = match super::decode_rest_proto_json(&body) {
+        Ok(req) => req,
+        Err(resp) => return resp,
+    };
     let Some(lifecycle) = proto_to_finding_lifecycle(req.lifecycle) else {
         return bad_arg("Invalid finding lifecycle");
     };
@@ -138,7 +146,7 @@ pub async fn decide_approval(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(action_path): Path<String>,
-    Json(req): Json<DecideApprovalRequest>,
+    body: axum::body::Bytes,
 ) -> Response {
     let Some((id, action)) = action_path.split_once(':') else {
         return (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found" }))).into_response();
@@ -152,6 +160,10 @@ pub async fn decide_approval(
     ) {
         return api_error_json_response(&err);
     }
+    let req: DecideApprovalRequest = match super::decode_rest_proto_json(&body) {
+        Ok(req) => req,
+        Err(resp) => return resp,
+    };
     match state
         .decide_approval(
             &auth.tenant_id,
@@ -233,7 +245,7 @@ pub async fn get_deployment_key(
 pub async fn create_deployment_key(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(req): Json<CreateDeploymentKeyRequest>,
+    body: axum::body::Bytes,
 ) -> Response {
     if let Err(err) = authorize_org_rest(
         &auth,
@@ -241,6 +253,10 @@ pub async fn create_deployment_key(
     ) {
         return api_error_json_response(&err);
     }
+    let req: CreateDeploymentKeyRequest = match super::decode_rest_proto_json(&body) {
+        Ok(req) => req,
+        Err(resp) => return resp,
+    };
     match state
         .create_deployment_key(ModelCreateKeyReq {
             label: req.label,
@@ -326,27 +342,24 @@ pub async fn operation_action(
 }
 
 fn parse_kill_action(val: &Value) -> Option<KillAction> {
-    if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
-        return proto_to_kill_action(n);
-    }
-    match val.as_str()?.trim().to_ascii_lowercase().as_str() {
-        "freeze" | "kill_action_freeze" => Some(KillAction::Freeze),
-        "kill" | "kill_action_kill" => Some(KillAction::Kill),
-        "release" | "kill_action_release" => Some(KillAction::Release),
-        _ => None,
-    }
+    enum_from_json_wire_or_proto::<ProtoKillAction>("grdr.common.v1alpha1.KillAction", val)
+        .filter(|&v| v != ProtoKillAction::Unspecified)
+        .and_then(|v| proto_to_kill_action(v.into()))
 }
 
 fn parse_kill_scope(val: &Value) -> Option<KillScope> {
-    if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
-        return proto_to_kill_scope(n);
+    if let Some(scope) =
+        enum_from_json_wire_or_proto::<ProtoKillScope>("grdr.common.v1alpha1.KillScope", val)
+            .filter(|&v| v != ProtoKillScope::Unspecified)
+    {
+        return proto_to_kill_scope(scope.into());
     }
-    match val.as_str()?.trim().to_ascii_lowercase().as_str() {
-        "session" | "kill_scope_session" => Some(KillScope::Session),
-        "device" | "kill_scope_device" => Some(KillScope::Device),
-        "organisation" | "organization" | "kill_scope_organisation" => {
-            Some(KillScope::Organisation)
-        }
-        _ => None,
+    let raw = val.as_str()?.trim();
+    if raw.eq_ignore_ascii_case("organization") {
+        return enum_from_wire_or_proto("grdr.common.v1alpha1.KillScope", "organisation")
+            .and_then(ProtoKillScope::from_i32)
+            .filter(|&v| v != ProtoKillScope::Unspecified)
+            .and_then(|v| proto_to_kill_scope(v.into()));
     }
+    None
 }

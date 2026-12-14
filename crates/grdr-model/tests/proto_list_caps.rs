@@ -120,10 +120,11 @@ fn run_device_caps() -> Result<(), String> {
     )?;
 
     let nested_key_over = pb::Device {
-        public_key: Some(pb::TrustedKeyInfo {
+        public_key: pb::TrustedKeyInfo {
             purposes: vec!["policy-bundle".into(); to_len(limits.key_purposes)?.saturating_add(1)],
             ..Default::default()
-        }),
+        }
+        .into(),
         ..Default::default()
     };
     check_over_limit(proto_to_device(nested_key_over), "key.purposes")
@@ -151,7 +152,7 @@ fn run_rule_match_caps() -> Result<(), String> {
     let over = cap.saturating_add(1);
 
     let ok_classes = pb::RuleMatch {
-        action_classes: vec![pb::ActionClass::Exec as i32; cap],
+        action_classes: vec![pb::ActionClass::Exec.into(); cap],
         ..Default::default()
     };
     check_len(
@@ -161,7 +162,7 @@ fn run_rule_match_caps() -> Result<(), String> {
     )?;
     check_over_limit(
         proto_to_rule_match(pb::RuleMatch {
-            action_classes: vec![pb::ActionClass::Exec as i32; over],
+            action_classes: vec![pb::ActionClass::Exec.into(); over],
             ..Default::default()
         }),
         "rule_match.action_classes",
@@ -215,7 +216,7 @@ fn run_artifact_and_key_caps() -> Result<(), String> {
 
     let flag_cap = to_len(limits.artifact_risk_flags)?;
     let ok_art = pb::ArtifactEntry {
-        risk_flags: vec![pb::ArtifactRiskFlag::HasScripts as i32; flag_cap],
+        risk_flags: vec![pb::ArtifactRiskFlag::HasScripts.into(); flag_cap],
         ..Default::default()
     };
     check_len(
@@ -225,7 +226,7 @@ fn run_artifact_and_key_caps() -> Result<(), String> {
     )?;
     check_over_limit(
         proto_to_artifact(pb::ArtifactEntry {
-            risk_flags: vec![pb::ArtifactRiskFlag::HasScripts as i32; flag_cap.saturating_add(1)],
+            risk_flags: vec![pb::ArtifactRiskFlag::HasScripts.into(); flag_cap.saturating_add(1)],
             ..Default::default()
         }),
         "artifact.risk_flags",

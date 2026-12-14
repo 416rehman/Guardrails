@@ -193,8 +193,10 @@ export function validateErrorCodes(sourceEntries, registryCfg) {
 
   for (const entry of sourceEntries) {
     const lines = stripTestItems(entry.content).prod.split(/\r?\n/);
+    const isGeneratedProto = entry.file.startsWith("crates/grdr-proto/src/gen/");
     for (let idx = 0; idx < lines.length; idx += 1) {
       const line = lines[idx];
+      if (isGeneratedProto && line.trimStart().startsWith("///")) continue;
 
       for (const m of line.matchAll(/\bGRDR-[A-Z0-9]+-\d{4}\b/g)) {
         const code = m[0];

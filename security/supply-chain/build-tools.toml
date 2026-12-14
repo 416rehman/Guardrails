@@ -165,3 +165,40 @@ install = "python3 -I .github/actions/install-tool/install_tool.py bpf-linker --
 [tool.bpf-linker.assets]
 linux-x86_64 = { file = "bpf-linker-x86_64-unknown-linux-musl.tar.zst", size = 27990131, sha256 = "0e9b2b30f68898177f1cb6f0ecbfa909a82479473a49a0ef66529fd088e3e410", member = "bpf-linker", member_size = 104011920, binary = "bpf-linker" }
 linux-arm64 = { file = "bpf-linker-aarch64-unknown-linux-musl.tar.zst", size = 26769853, sha256 = "248e25f5c6a7242b054bd8f705470abb7a5a79b2b7c07df347c5d7049b783452", member = "bpf-linker", member_size = 104100312, binary = "bpf-linker" }
+
+# Run at build time only, as buf's local Rust codegen plugins; never linked, vendored or
+# redistributed (ADR-0058, #937). The release publishes checksums-sha256.txt (cosign .pem/.sig
+# files also exist alongside each asset); pinned here by checksum file and per-platform digest.
+[tool.protoc-gen-buffa]
+version = "v0.9.2"
+licence = "Apache-2.0"
+source = "https://github.com/anthropics/buffa"
+version_flag = "--version"
+checksums = "checksums-sha256.txt"
+checksums_size = 1100
+checksums_sha256 = "1778f77c5cd175e6138ae81c48beba2e917cc61d77d8cb937cd9a81ba69a5a26"
+install = "python3 -I .github/actions/install-tool/install_tool.py protoc-gen-buffa --dest target/tools/bin"
+
+[tool.protoc-gen-buffa.assets]
+linux-x86_64 = { file = "protoc-gen-buffa-v0.9.2-linux-x86_64", size = 4762008, sha256 = "e8d87b0cc34beb5524835888da694901deeeccaefd834fd5c03300375b629688", binary = "protoc-gen-buffa" }
+linux-arm64 = { file = "protoc-gen-buffa-v0.9.2-linux-aarch64", size = 4070624, sha256 = "14f8285cc558f136aaa8a401e802f0e9e7a655e86dbf85ded7841f35fdf62b42", binary = "protoc-gen-buffa" }
+macos-arm64 = { file = "protoc-gen-buffa-v0.9.2-darwin-aarch64", size = 3802464, sha256 = "654f4a5d58212afbdb3dec7475d99d6bc6cba2c10807c3751652cd3806cf5a5d", binary = "protoc-gen-buffa" }
+macos-x86_64 = { file = "protoc-gen-buffa-v0.9.2-darwin-x86_64", size = 4693224, sha256 = "3d63f43f1a72797e2f5f120d09fe33d7b9e8dff59919b649bfe0dbb5d4a96903", binary = "protoc-gen-buffa" }
+windows-x86_64 = { file = "protoc-gen-buffa-v0.9.2-windows-x86_64.exe", size = 5700608, sha256 = "d6346bda11fa0845f46e43935a2c17beb5dcfe56b96db9109a4db88ea0f47814", binary = "protoc-gen-buffa.exe" }
+
+[tool.protoc-gen-buffa-packaging]
+version = "v0.9.2"
+licence = "Apache-2.0"
+source = "https://github.com/anthropics/buffa"
+version_flag = "--version"
+checksums = "checksums-sha256.txt"
+checksums_size = 1100
+checksums_sha256 = "1778f77c5cd175e6138ae81c48beba2e917cc61d77d8cb937cd9a81ba69a5a26"
+install = "python3 -I .github/actions/install-tool/install_tool.py protoc-gen-buffa-packaging --dest target/tools/bin"
+
+[tool.protoc-gen-buffa-packaging.assets]
+linux-x86_64 = { file = "protoc-gen-buffa-packaging-v0.9.2-linux-x86_64", size = 1954824, sha256 = "965e5b7b2ef6847f6597d32565468a093d70ab82ee74c326ff5397b04d419161", binary = "protoc-gen-buffa-packaging" }
+linux-arm64 = { file = "protoc-gen-buffa-packaging-v0.9.2-linux-aarch64", size = 1879136, sha256 = "37a51a9dc9d62db6070f202f12e9a0bd9a8bf37cfa4adbfeb603cfabe0f9ff58", binary = "protoc-gen-buffa-packaging" }
+macos-arm64 = { file = "protoc-gen-buffa-packaging-v0.9.2-darwin-aarch64", size = 1644400, sha256 = "7f2213ebb3de60361b5ef9c91aa76e092f61c70bd9b0cb631302fecf677f78ec", binary = "protoc-gen-buffa-packaging" }
+macos-x86_64 = { file = "protoc-gen-buffa-packaging-v0.9.2-darwin-x86_64", size = 1783448, sha256 = "c2fd8182dd1ae141fcddbdc4f8ed8e4af0f4c28d5fdc0db6c4374e1cefff929a", binary = "protoc-gen-buffa-packaging" }
+windows-x86_64 = { file = "protoc-gen-buffa-packaging-v0.9.2-windows-x86_64.exe", size = 1977856, sha256 = "0db4cdfc67fe8a3b45f3690cc766abdaf2a10f67122c6ce94b46d6c62abd6015", binary = "protoc-gen-buffa-packaging.exe" }

@@ -12,13 +12,15 @@ surface = "public"
 renders = "none"
 
 [dependencies]
+buffa = { workspace = true }
+buffa-types = { workspace = true }
 prost = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 grdr-schema = { workspace = true }
-serde_json = { workspace = true }
 
 [lints]
 workspace = true

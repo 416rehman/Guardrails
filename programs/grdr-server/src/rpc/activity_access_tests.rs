@@ -30,7 +30,7 @@ const OPERATOR: &str = "operator-principal-token";
 const OTHER_ORG: &str = "other-org-token";
 const INVENTORY: &str = "/grdr.api.inventory.v1alpha1.InventoryService/";
 const SESSIONS: &str = "/grdr.api.activity.v1alpha1.SessionService/";
-const WINDOW: &str = r#"{ "window": { "relativeWindow": { "seconds": 3600 } } }"#;
+const WINDOW: &str = r#"{ "relativeWindow": { "seconds": 3600 } }"#;
 
 fn principal(id: &str, plane: AuthPlane, scopes: &[&str]) -> PrincipalIdentity {
     PrincipalIdentity {
@@ -302,7 +302,7 @@ async fn sensitive_reads_are_audited_without_the_filter() {
         &app,
         ALICE,
         &format!("{ACTIVITY}SearchEvents"),
-        &json!({ "lens": { "window": { "relativeWindow": { "seconds": 3600 } }, "filter": "agent_name = \"claude-code\"" } }),
+        &json!({ "lens": { "relativeWindow": { "seconds": 3600 }, "filter": "agent_name = \"claude-code\"" } }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -458,7 +458,7 @@ async fn pseudonymous_organisations_never_show_or_filter_by_person() {
         &app,
         ALICE,
         &format!("{ACTIVITY}SearchEvents"),
-        &json!({ "lens": { "window": { "relativeWindow": { "seconds": 3600 } }, "filter": "user_id = \"usr_1\"" } }),
+        &json!({ "lens": { "relativeWindow": { "seconds": 3600 }, "filter": "user_id = \"usr_1\"" } }),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -553,7 +553,7 @@ async fn receipts_past_the_store_horizon_leave_coverage_incomplete() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let coverage = &body["coverage"]["state"];
+    let coverage = &body["coverage"];
     assert!(coverage.get("complete").is_none(), "{body}");
     assert!(
         coverage.get("partial").is_some() || coverage.get("couldNotLook").is_some(),
@@ -573,7 +573,7 @@ async fn list_sessions_page_tokens_stay_with_their_lens() {
         &app,
         ALICE,
         path,
-        &json!({ "page_size": 1, "lens": { "window": { "relativeWindow": { "seconds": 3600 } } } }),
+        &json!({ "page_size": 1, "lens": { "relativeWindow": { "seconds": 3600 } } }),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{first}");
@@ -588,7 +588,7 @@ async fn list_sessions_page_tokens_stay_with_their_lens() {
         &json!({
             "page_size": 1,
             "page_token": token,
-            "lens": { "window": { "relativeWindow": { "seconds": 3600 } }, "filter": "verdict = deny" },
+            "lens": { "relativeWindow": { "seconds": 3600 }, "filter": "verdict = deny" },
         }),
     )
     .await;
@@ -616,7 +616,7 @@ async fn an_organisation_reads_only_its_own_activity() {
             "CompareEvents",
             json!({
                 "selection": {
-                    "window": { "relativeWindow": { "seconds": 3600 } },
+                    "relativeWindow": { "seconds": 3600 },
                     "filter": "verdict = allow"
                 },
                 "baseline": window(),
@@ -654,8 +654,12 @@ async fn an_organisation_reads_only_its_own_activity() {
         &json!({ "lens": window() }),
     )
     .await;
+    let json_u64 = |v: &Value| {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+    };
     assert_eq!(
-        totals["totals"][0]["values"][0]["value"].as_u64(),
+        json_u64(&totals["totals"][0]["values"][0]["value"]),
         Some(8),
         "{totals}"
     );
@@ -671,9 +675,9 @@ async fn an_organisation_reads_only_its_own_activity() {
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|v| v["count"].as_u64())
+        .filter_map(|v| json_u64(&v["count"]))
         .sum::<u64>()
-        + facet["otherCount"].as_u64().unwrap_or(0);
+        + json_u64(&facet["otherCount"]).unwrap_or(0);
     assert_eq!(counted, 8, "{facets}");
 
     for (method, req) in [
@@ -825,12 +829,16 @@ async fn shared_session_id_does_not_mix_organisations_in_session_service() {
             .iter()
             .find(|s| s["id"] == "ses_0")
             .unwrap_or_else(|| panic!("{label}: missing ses_0 in {mine}"));
+        let json_u64 = |v: &Value| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+        };
         assert_eq!(ses0["deviceId"], "dev_1", "{label}: {ses0}");
         assert_eq!(ses0["agentName"], "claude-code", "{label}: {ses0}");
-        assert_eq!(ses0["totalActions"].as_u64(), Some(8), "{label}: {ses0}");
-        assert_eq!(ses0["blockedCount"].as_u64(), Some(4), "{label}: {ses0}");
+        assert_eq!(json_u64(&ses0["totalActions"]), Some(8), "{label}: {ses0}");
+        assert_eq!(json_u64(&ses0["blockedCount"]), Some(4), "{label}: {ses0}");
         assert_eq!(
-            ses0.get("stepUpCount").and_then(Value::as_u64).unwrap_or(0),
+            ses0.get("stepUpCount").and_then(json_u64).unwrap_or(0),
             0,
             "{label}: {ses0}"
         );
@@ -847,8 +855,8 @@ async fn shared_session_id_does_not_mix_organisations_in_session_service() {
         assert_eq!(ses0["id"], "ses_0", "{label}: {ses0}");
         assert_eq!(ses0["deviceId"], "dev_other", "{label}: {ses0}");
         assert_eq!(ses0["agentName"], "codex", "{label}: {ses0}");
-        assert_eq!(ses0["totalActions"].as_u64(), Some(1), "{label}: {ses0}");
-        assert_eq!(ses0["stepUpCount"].as_u64(), Some(1), "{label}: {ses0}");
+        assert_eq!(json_u64(&ses0["totalActions"]), Some(1), "{label}: {ses0}");
+        assert_eq!(json_u64(&ses0["stepUpCount"]), Some(1), "{label}: {ses0}");
         assert_eq!(ses0["userDisplay"], "prn_other", "{label}: {ses0}");
         assert!(
             !theirs.to_string().contains("usr_"),
@@ -856,10 +864,18 @@ async fn shared_session_id_does_not_mix_organisations_in_session_service() {
         );
     }
 
+    let json_u64 = |v: &Value| {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+    };
     let get_session = format!("{SESSIONS}GetSession");
     let (status, mine) = post_as(&app, ALICE, &get_session, &json!({ "id": "ses_0" })).await;
     assert_eq!(status, StatusCode::OK, "{mine}");
-    assert_eq!(mine["session"]["totalActions"].as_u64(), Some(8), "{mine}");
+    assert_eq!(
+        json_u64(&mine["session"]["totalActions"]),
+        Some(8),
+        "{mine}"
+    );
     assert_eq!(mine["receipts"].as_array().map(Vec::len), Some(8), "{mine}");
     assert!(
         !mine.to_string().contains("dev_other")
@@ -875,7 +891,7 @@ async fn shared_session_id_does_not_mix_organisations_in_session_service() {
         "pseudonymous GetSession leaked usr_ id: {theirs}"
     );
     assert_eq!(
-        theirs["session"]["totalActions"].as_u64(),
+        json_u64(&theirs["session"]["totalActions"]),
         Some(1),
         "{theirs}"
     );

@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use grdr_crypto::{encode_lower_hex, hmac_sha256};
-use grdr_proto::api::activity::{QueryCellKind, QueryCellValue, QueryRow, StringList};
+use grdr_proto::api::activity::{QueryCellValue, QueryRow, StringList, query_cell_value};
 use grdr_proto::canonical::common_types::{
     ActionOutcome, ActionPhase, ActorKind, CaptureLevel as ProtoCaptureLevel, Lane, ProtoTimestamp,
     Redaction, ResolutionKind,
@@ -383,37 +383,45 @@ fn map_fields_preserve_structural_maps_and_withhold_content_maps() {
     assert_eq!(out_err.value["metadata"]["retry_after"], "5s");
     assert!(out_err.withheld_fields.is_empty());
 
-    let mut cols = std::collections::BTreeMap::new();
+    let mut cols = std::collections::HashMap::default();
     cols.insert(
         "prompt".to_owned(),
         QueryCellValue {
-            kind: Some(QueryCellKind::Text(format!(
+            kind: Some(query_cell_value::Kind::Text(format!(
                 "sk-proj-{}",
                 "A1b2C3d4".repeat(4)
             ))),
+            ..Default::default()
         },
     );
     cols.insert(
         "okFlag".to_owned(),
         QueryCellValue {
-            kind: Some(QueryCellKind::Boolean(true)),
+            kind: Some(query_cell_value::Kind::Boolean(true)),
+            ..Default::default()
         },
     );
     cols.insert(
         "count".to_owned(),
         QueryCellValue {
-            kind: Some(QueryCellKind::Number(42)),
+            kind: Some(query_cell_value::Kind::Number(42)),
+            ..Default::default()
         },
     );
     cols.insert(
         "items".to_owned(),
         QueryCellValue {
-            kind: Some(QueryCellKind::List(StringList {
+            kind: Some(query_cell_value::Kind::from(StringList {
                 values: vec![format!("sk-proj-{}", "Z9y8X7w6".repeat(4))],
+                ..Default::default()
             })),
+            ..Default::default()
         },
     );
-    let proto_row = QueryRow { columns: cols };
+    let proto_row = QueryRow {
+        columns: cols,
+        ..Default::default()
+    };
     let serialized_row = serde_json::to_value(&proto_row).expect("serialize QueryRow");
     assert_eq!(
         serialized_row["columns"]["okFlag"],
@@ -453,7 +461,7 @@ fn map_fields_preserve_structural_maps_and_withhold_content_maps() {
         "[[grdr:r:1]]"
     );
     assert_eq!(out_row_args.value["columns"]["okFlag"]["boolean"], true);
-    assert_eq!(out_row_args.value["columns"]["count"]["number"], 42);
+    assert_eq!(out_row_args.value["columns"]["count"]["number"], "42");
     assert_eq!(out_row_args.redaction_count, 2);
 
     // Stage 2 descends into registered map-value messages when a hold withholds a child field.

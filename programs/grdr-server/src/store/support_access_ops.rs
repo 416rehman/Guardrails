@@ -8,8 +8,8 @@
 //! for delayed delivery and reported. Every read verifies the operator audit chain before reading
 //! or counting; once a read of that kind is in both logs, later reads only raise the count.
 
-use grdr_proto::api::operator_support::RequestSupportAccessRequest;
-use grdr_proto::api::support_access::SupportGrant;
+use grdr_proto::api::tenancy::SupportGrant;
+use grdr_proto::operator::RequestSupportAccessRequest;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::auth::{AuthContext, DEFAULT_TENANT};

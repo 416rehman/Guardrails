@@ -20,6 +20,7 @@ export const TEST_ONLY_PATH_RE =
   /(?:^|\/)(?:tests?\/|__tests__\/|e2e\/|.*(?:\.test\.|\.spec\.|_test\.)[^/]+$)/i;
 
 const MARKDOWN_RE = /\.md$/i;
+const GENERATED_RUST_RE = /^crates\/grdr-proto\/src\/gen\//i;
 const ARCH_RE = /^(?:crates\/|programs\/|contracts\/architecture\.toml$|contracts\/plans\.toml$|contracts\/codes\/|security\/trust-core\.paths$)/i;
 const DENY_RE = /^(?:Cargo\.toml$|Cargo\.lock$|fuzz\/Cargo\.(?:toml|lock)$|security\/deny\.toml$|fuzz\/deny\.toml$|crates\/[^/]+\/Cargo\.toml$|programs\/[^/]+\/Cargo\.toml$)/i;
 
@@ -131,7 +132,9 @@ export function classifyLane(changedFiles = [], { cwd = process.cwd(), diffLines
     uiFiles,
     nonUiFiles,
     touchedCrates: discoverTouchedCrates(codeFiles, root),
-    changedRustFiles: normFiles.filter((f) => /\.rs$/i.test(f) && existsSync(resolve(root, f))),
+    changedRustFiles: normFiles.filter(
+      (f) => /\.rs$/i.test(f) && !GENERATED_RUST_RE.test(f) && existsSync(resolve(root, f)),
+    ),
     needsCargoDeny: normFiles.some((f) => DENY_RE.test(f)),
     needsArchCheck: codeFiles.some((f) => ARCH_RE.test(f)),
   };

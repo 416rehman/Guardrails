@@ -10,11 +10,11 @@ use grdr_comply::{
 };
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
-use grdr_proto::api::operator::{
+use grdr_proto::common::RevisionMeta;
+use grdr_proto::operator::{
     ConfigRevisionEntry, GetOperatorStateResponse, OperatorRuntimeConfig,
     StageConfigRevisionRequest,
 };
-use grdr_proto::common::RevisionMeta;
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::AuthContext;
@@ -89,10 +89,10 @@ impl AppState {
         let (gov_version, op) = self.operator_realm.snapshot_governance(&self.operator_kv)?;
         let rev = operator_state_revision(tenant_id, gov_version);
         let mut response = GetOperatorStateResponse {
-            runtime_config: Some(config_to_proto(&op.current)),
+            runtime_config: Some(config_to_proto(&op.current)).into(),
             revisions: op.revisions.iter().map(revision_to_proto).collect(),
-            revision: Some(rev.clone()),
-            config_options: Some(config_options_to_proto(&self.defaults.config.options)),
+            revision: Some(rev.clone()).into(),
+            config_options: Some(config_options_to_proto(&self.defaults.config.options)).into(),
             default_residency_zone: self.defaults.config.install.default_residency_zone.clone(),
             setting_sources: operator_setting_sources_proto(&op.current, &self.defaults),
             ..Default::default()

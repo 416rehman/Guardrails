@@ -1552,7 +1552,7 @@ fn prev_org(r: &ApproverRosterState) -> String {
 #[tokio::test]
 async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
     use grdr_model::{IdentityMode, UpdatePrivacyConfigInput};
-    use grdr_proto::api::surfaces_comply::CompleteFirstRunRequest;
+    use grdr_proto::api::surfaces::CompleteFirstRunRequest;
 
     use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
 
@@ -1616,6 +1616,7 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
             profile: "protected".into(),
             confirm_protection: true,
             step_up_enabled: true,
+            ..Default::default()
         },
         &acme_auth,
     )

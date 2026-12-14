@@ -785,3 +785,86 @@ build_script = "none (`build = false` in Cargo.toml)"
 proc_macro = "none"
 licence = "Unicode-3.0"
 registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission]]
+issue = 937
+crates = ["buffa", "buffa-types"]
+consumers = [
+  { crate = "grdr-proto", kind = "normal", issue = 937 },
+]
+resolver = "cargo update -p grdr-proto (resolver 3), buffa features=[std, fast-utf8, json], buffa-types features=[std, json] (default-features = false)"
+checked = [
+  "cargo deny --locked --all-features --config security/deny.toml check: exit 0",
+  "cargo deny --locked --all-features (Layer 0-2 exclusions) --config security/deny.embedded.toml check: exit 0",
+  "crates.io API, 2026-12-14: buffa 0.9.2 (published 2026-09-03T21:13:47Z), buffa-types 0.9.2 (published 2026-09-03T21:13:55Z), smoothutf8 0.2.3 (published 2026-06-29T22:18:09Z), foldhash 0.1.5 (published 2025-03-15T20:10:19Z) and hashbrown 0.15.5 (published 2025-08-07T23:58:32Z) are unyanked, checksums match Cargo.lock, licences are Apache-2.0 / Zlib / (MIT OR Apache-2.0)",
+  "OSV querybatch, crates.io ecosystem, on 2026-12-14: no advisory for buffa 0.9.2, buffa-types 0.9.2, foldhash 0.1.5, hashbrown 0.15.5, or smoothutf8 0.2.3",
+]
+# Transitive runtime dependencies beyond pre-admitted base64, bytes, jiff, once_cell, rustversion,
+# serde, serde_json, simdutf8, thiserror are smoothutf8 0.2.3 (fast UTF-8 validation under buffa's
+# fast-utf8 feature, matching connectrpc 0.9.1), foldhash 0.1.5 and hashbrown 0.15.5 (required by
+# buffa 0.9.2 HashMap usage alongside pre-existing hashbrown 0.12.3/0.16.1/0.17.2). No crate in
+# this closure runs a build script or proc macro.
+build_scripts = []
+proc_macros = []
+closure = [
+  { name = "buffa", version = "0.9.2", licence = "Apache-2.0", checksum = "a92f2f5df67a9d5ccfc65237bfc954c56328aee40a04a9b92381ecba370be246" },
+  { name = "buffa-types", version = "0.9.2", licence = "Apache-2.0", checksum = "b15b05c8418f1e200e406e5b19df97400dffa833e2450e4392c506896cbc97ac" },
+  { name = "foldhash", version = "0.1.5", licence = "Zlib", checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2" },
+  { name = "hashbrown", version = "0.15.5", licence = "MIT OR Apache-2.0", checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1" },
+  { name = "smoothutf8", version = "0.2.3", licence = "Apache-2.0", checksum = "6b4ec95892483d6d94284caccfddb9b77111a4dcac33ed25d624248def0fa5f1" },
+]
+
+[[admission.justification]]
+crate = "buffa"
+purpose = "generates and serializes grdr.common.v1alpha1, grdr.api.*.v1alpha1 and grdr.operator.v1alpha1 protobuf messages and enums with unknown binary field retention and proto3 JSON (ADR-0058, #937)"
+why_not_std = "std has no protobuf wire or canonical proto3 JSON codec with unknown field retention; prost drops unknown fields"
+maintainers = ["iainmcgin"]
+unsafe = "36 `unsafe` tokens in src/ (size_cache.rs inline storage, types.rs UTF-8 fast-path slice checks, and type/any/extension registry pointers)"
+build_script = "none (`build = false` in Cargo.toml)"
+proc_macro = "none"
+licence = "Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission.justification]]
+crate = "buffa-types"
+purpose = "provides google.protobuf well-known types (Timestamp, Duration, Struct, Value, Any) for buffa-generated grdr-proto messages (#937)"
+why_not_std = "std has no google.protobuf well-known types with proto3 wire and canonical RFC 3339 JSON codecs"
+maintainers = ["iainmcgin"]
+unsafe = "none: 0 `unsafe` tokens in src/"
+build_script = "none (`build = false` in Cargo.toml)"
+proc_macro = "none"
+licence = "Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission.justification]]
+crate = "smoothutf8"
+purpose = "provides SIMD-accelerated slack-buffered UTF-8 string validation required by buffa's `fast-utf8` feature (matching connectrpc 0.9.1)"
+why_not_std = "buffa enables `fast-utf8` with smoothutf8 for validated string wire decoding in protobuf loops"
+maintainers = ["iainmcgin"]
+unsafe = "55 `unsafe` tokens in src/ (unchecked slice indexing after SIMD UTF-8 validation via simdutf8)"
+build_script = "none (`build = false` in Cargo.toml)"
+proc_macro = "none"
+licence = "Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission.justification]]
+crate = "foldhash"
+purpose = "0.1.5 transitive dependency of hashbrown 0.15.5 required by buffa 0.9.2"
+why_not_std = "required by hashbrown 0.15.5 (workspace previously carried foldhash 0.2.0 only)"
+maintainers = ["orlp"]
+unsafe = "3 `unsafe` tokens in src/"
+build_script = "none (`build = false` in Cargo.toml)"
+proc_macro = "none"
+licence = "Zlib"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"
+
+[[admission.justification]]
+crate = "hashbrown"
+purpose = "0.15.5 no_std-compatible hash map transitive dependency of buffa 0.9.2 (`default-hasher` feature)"
+why_not_std = "buffa 0.9.2 supports no_std + alloc environments via hashbrown 0.15 (workspace already carried 0.12.3, 0.16.1, 0.17.2)"
+maintainers = ["rust-lang-owner"]
+unsafe = "324 `unsafe` tokens in src/ (standard Rust raw hash table internals)"
+build_script = "none (`build = false` in Cargo.toml)"
+proc_macro = "none"
+licence = "MIT OR Apache-2.0"
+registry_check = "present in the crates.io index at the recorded checksum, not yanked"

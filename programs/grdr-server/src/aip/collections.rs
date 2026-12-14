@@ -207,9 +207,9 @@ impl FilterRecord for Device {
             "hostname" => Some(FilterValue::Text(self.hostname.clone())),
             "os" => Some(FilterValue::Text(self.os.clone())),
             "arch" => Some(FilterValue::Text(self.arch.clone())),
-            "install_profile" => Some(FilterValue::Enum(install_profile_to_proto(
-                self.install_profile,
-            ))),
+            "install_profile" => Some(FilterValue::Enum(
+                install_profile_to_proto(self.install_profile).to_i32(),
+            )),
             "daemon_version" => Some(FilterValue::Text(self.daemon_version.clone())),
             "online" => Some(FilterValue::Bool(self.online)),
             "hook_effective" => Some(FilterValue::Bool(self.hook_effective)),
@@ -244,9 +244,9 @@ impl FilterRecord for AgentInventoryRow {
             "device_id" => Some(FilterValue::Text(self.device_id.clone())),
             "device_name" => Some(FilterValue::Text(self.device_name.clone())),
             "hook_installed" => Some(FilterValue::Bool(self.agent.hook_installed)),
-            "assurance_level" => Some(FilterValue::Enum(assurance_to_proto(
-                self.agent.assurance_level,
-            ))),
+            "assurance_level" => Some(FilterValue::Enum(
+                assurance_to_proto(self.agent.assurance_level).to_i32(),
+            )),
             "detected_at" => Some(FilterValue::Timestamp(self.agent.detected_at)),
             _ => None,
         }
@@ -266,7 +266,7 @@ impl KeysetItem for AgentInventoryRow {
             }
             "assurance_level" => SortKeyValue::Text(
                 ASSURANCE_LEVEL_VALUES
-                    .to_wire_name(assurance_to_proto(self.agent.assurance_level))
+                    .to_wire_name(assurance_to_proto(self.agent.assurance_level).to_i32())
                     .unwrap_or_default()
                     .to_owned(),
             ),
@@ -309,8 +309,12 @@ impl FilterRecord for ArtifactEntry {
         match field {
             "id" => Some(FilterValue::Text(self.id.clone())),
             "name" => Some(FilterValue::Text(self.name.clone())),
-            "kind" => Some(FilterValue::Enum(artifact_kind_to_proto(self.kind))),
-            "scope" => Some(FilterValue::Enum(artifact_scope_to_proto(self.scope))),
+            "kind" => Some(FilterValue::Enum(
+                artifact_kind_to_proto(self.kind).to_i32(),
+            )),
+            "scope" => Some(FilterValue::Enum(
+                artifact_scope_to_proto(self.scope).to_i32(),
+            )),
             "source_agent" => Some(FilterValue::Text(self.source_agent.clone())),
             "pinned" => Some(FilterValue::Bool(self.pinned)),
             "device_id" => Some(FilterValue::Text(self.device_id.clone())),
@@ -332,7 +336,7 @@ impl KeysetItem for ArtifactEntry {
             "name" => SortKeyValue::Text(self.name.clone()),
             "kind" => SortKeyValue::Text(
                 ARTIFACT_KIND_VALUES
-                    .to_wire_name(artifact_kind_to_proto(self.kind))
+                    .to_wire_name(artifact_kind_to_proto(self.kind).to_i32())
                     .unwrap_or_default()
                     .to_owned(),
             ),

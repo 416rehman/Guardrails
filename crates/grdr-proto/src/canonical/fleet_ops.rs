@@ -32,7 +32,7 @@ pub mod local {
         #[prost(string, tag = "1")]
         pub code: String,
         #[prost(int32, tag = "2")]
-        #[serde(with = "crate::common::enums_ext::finding_severity_serde")]
+        #[serde(with = "crate::canonical::prost_enums::finding_severity_serde")]
         pub severity: i32,
         #[prost(message, optional, tag = "3")]
         pub summary: Option<MessageRef>,
@@ -48,7 +48,7 @@ pub mod local {
         #[prost(bool, tag = "2")]
         pub stale: bool,
         #[prost(int32, tag = "3")]
-        #[serde(with = "crate::common::enums::install_profile_serde")]
+        #[serde(with = "crate::canonical::prost_enums::install_profile_serde")]
         pub install_profile: i32,
         #[prost(string, tag = "4")]
         pub daemon_version: String,

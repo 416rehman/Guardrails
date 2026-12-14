@@ -176,7 +176,6 @@ async fn console_writes_record_principals_content_and_signed_revisions() {
         BOB,
         json!({
             "id": id,
-            "actor": "display-name",
             "title": "Updated plaintext rule",
             "mode": "MODE_ASK",
             "description": "Escalate plaintext traffic to Ask"
@@ -201,7 +200,7 @@ async fn console_writes_record_principals_content_and_signed_revisions() {
         "UpdateRuleMode",
         ALICE,
         json!({
-            "id": id, "actor": BOB, "mode": "MODE_BLOCK", "replayConfirmed": true,
+            "id": id, "mode": "MODE_BLOCK", "replayConfirmed": true,
         }),
     )
     .await;
@@ -299,7 +298,7 @@ async fn console_writes_record_principals_content_and_signed_revisions() {
         history
             .entries
             .iter()
-            .any(|entry| entry.id == updated.id && entry.policy_change.is_some())
+            .any(|entry| entry.id == updated.id && entry.policy_change.is_set())
     );
     let (status, reply) = post(
         &app,

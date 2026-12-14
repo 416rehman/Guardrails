@@ -32,10 +32,10 @@ use std::pin::Pin;
 
 use axum::RequestExt as _;
 use axum::body::{Body, to_bytes};
-use axum::http::Request;
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, Method, Request, Uri};
 use axum::response::Response;
-use prost::Message;
+use buffa::{Message, MessageName};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -45,7 +45,8 @@ use grdr_proto::common::{
 
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT};
 use crate::connect_codec::{
-    decode_connect_request, encode_connect_response, extract_request_id, negotiate_encoding,
+    decode_connect_prost_request, decode_connect_request, encode_connect_prost_response,
+    encode_connect_response, extract_request_id, negotiate_encoding,
 };
 use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, CODE_API_INTERNAL, ConnectCode, WireEncoding,
@@ -107,7 +108,7 @@ pub async fn run_rpc<Req, Resp, F, Fut>(
     handler: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Req: Message + MessageName + DeserializeOwned + Serialize + Default + Send + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
     F: FnOnce(AppState, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
@@ -128,7 +129,7 @@ pub async fn run_rpc_ctx<Req, Resp, F, Fut>(
     handler: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Req: Message + MessageName + DeserializeOwned + Serialize + Default + Send + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
@@ -154,7 +155,7 @@ pub(crate) async fn run_rpc_scoped<Req, Resp, F, Fut>(
     handler: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Req: Message + MessageName + DeserializeOwned + Serialize + Default + Send + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
@@ -179,18 +180,37 @@ where
             }),
         );
     };
-    serve_descriptor_parts(desc, state, parts, body, request_id, encoding, handler).await
+    serve_descriptor_parts(
+        desc,
+        state,
+        parts,
+        body,
+        request_id,
+        encoding,
+        |state, auth, req: BuffaMsg<Req>| async move {
+            let audited = handler(state, auth, req.0).await?;
+            Ok(AuditedResponse {
+                response: BuffaMsg(audited.response),
+                revision: audited.revision,
+                accessed_organisation: audited.accessed_organisation,
+                on_audited: audited.on_audited,
+            })
+        },
+    )
+    .await
 }
 
-pub async fn run_rpc_descriptor<Req, Resp, F, Fut>(
+/// Transitional `#938` entrypoint for canonical `prost::Message` fleet RPCs (`ReportUpdate`,
+/// `PendingCommands`) while sharing the Connect replay, quota, and audit pipeline.
+pub(crate) async fn run_rpc_descriptor_prost<Req, Resp, F, Fut>(
     desc: &'static MethodDescriptor,
     state: AppState,
     request: Request<Body>,
     handler: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
-    Resp: Message + Serialize + Default + Send + 'static,
+    Req: prost::Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Resp: prost::Message + Serialize + Default + Send + 'static,
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
 {
@@ -205,10 +225,10 @@ where
         body,
         request_id,
         encoding,
-        |state, auth, req| async move {
-            let (response, revision) = handler(state, auth, req).await?;
+        |state, auth, req: ProstMsg<Req>| async move {
+            let (response, revision) = handler(state, auth, req.0).await?;
             Ok(AuditedResponse {
-                response,
+                response: ProstMsg(response),
                 revision,
                 accessed_organisation: None,
                 on_audited: None,
@@ -216,6 +236,125 @@ where
         },
     )
     .await
+}
+
+trait WireRequest: Sized + Send + 'static {
+    fn decode_connect(
+        desc: &MethodDescriptor,
+        http_method: &Method,
+        headers: &HeaderMap,
+        uri: &Uri,
+        body: &axum::body::Bytes,
+    ) -> Result<(WireEncoding, Self), ApiError>;
+
+    fn encode_proto(&self) -> Vec<u8>;
+
+    fn audit_json(&self) -> serde_json::Value;
+}
+
+trait WireResponse: Sized + Send + 'static {
+    fn encode_connect(
+        &self,
+        encoding: WireEncoding,
+        http_method: &Method,
+        headers: &HeaderMap,
+        request_id: &str,
+        etag: Option<&str>,
+    ) -> Response;
+
+    fn audit_json(&self) -> serde_json::Value;
+}
+
+struct BuffaMsg<T>(T);
+
+struct ProstMsg<T>(T);
+
+impl<T> WireRequest for BuffaMsg<T>
+where
+    T: Message + MessageName + DeserializeOwned + Serialize + Default + Send + 'static,
+{
+    fn decode_connect(
+        desc: &MethodDescriptor,
+        http_method: &Method,
+        headers: &HeaderMap,
+        uri: &Uri,
+        body: &axum::body::Bytes,
+    ) -> Result<(WireEncoding, Self), ApiError> {
+        decode_connect_request::<T>(desc, http_method, headers, uri, body)
+            .map(|(enc, msg)| (enc, Self(msg)))
+    }
+
+    fn encode_proto(&self) -> Vec<u8> {
+        self.0.encode_to_vec()
+    }
+
+    fn audit_json(&self) -> serde_json::Value {
+        serde_json::to_value(&self.0).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+impl<T> WireResponse for BuffaMsg<T>
+where
+    T: Message + Serialize + Send + 'static,
+{
+    fn encode_connect(
+        &self,
+        encoding: WireEncoding,
+        http_method: &Method,
+        headers: &HeaderMap,
+        request_id: &str,
+        etag: Option<&str>,
+    ) -> Response {
+        encode_connect_response(encoding, http_method, headers, request_id, etag, &self.0)
+    }
+
+    fn audit_json(&self) -> serde_json::Value {
+        serde_json::to_value(&self.0).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+impl<T> WireRequest for ProstMsg<T>
+where
+    T: prost::Message + DeserializeOwned + Serialize + Default + Send + 'static,
+{
+    fn decode_connect(
+        desc: &MethodDescriptor,
+        http_method: &Method,
+        headers: &HeaderMap,
+        uri: &Uri,
+        body: &axum::body::Bytes,
+    ) -> Result<(WireEncoding, Self), ApiError> {
+        decode_connect_prost_request::<T>(desc, http_method, headers, uri, body)
+            .map(|(enc, msg)| (enc, Self(msg)))
+    }
+
+    fn encode_proto(&self) -> Vec<u8> {
+        self.0.encode_to_vec()
+    }
+
+    fn audit_json(&self) -> serde_json::Value {
+        serde_json::to_value(&self.0).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+impl<T> WireResponse for ProstMsg<T>
+where
+    T: prost::Message + Serialize + Send + 'static,
+{
+    fn encode_connect(
+        &self,
+        encoding: WireEncoding,
+        http_method: &Method,
+        headers: &HeaderMap,
+        request_id: &str,
+        etag: Option<&str>,
+    ) -> Response {
+        encode_connect_prost_response(encoding, http_method, headers, request_id, etag, &self.0)
+    }
+
+    fn audit_json(&self) -> serde_json::Value {
+        serde_json::to_value(&self.0).unwrap_or(serde_json::Value::Null)
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -241,8 +380,8 @@ async fn serve_descriptor_parts<Req, Resp, F, Fut>(
     handler: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
-    Resp: Message + Serialize + Default + Send + 'static,
+    Req: WireRequest,
+    Resp: WireResponse,
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
 {
@@ -320,8 +459,8 @@ impl Call {
         handler: F,
     ) -> Response
     where
-        Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
-        Resp: Message + Serialize + Default + Send + 'static,
+        Req: WireRequest,
+        Resp: WireResponse,
         F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
     {
@@ -339,16 +478,12 @@ impl Call {
             }
         };
 
-        let (enc, req_msg) = match decode_connect_request::<Req>(
-            self.desc,
-            &parts.method,
-            &parts.headers,
-            &parts.uri,
-            &bytes,
-        ) {
-            Ok(pair) => pair,
-            Err(err) => return fail(&err),
-        };
+        let (enc, req_msg) =
+            match Req::decode_connect(self.desc, &parts.method, &parts.headers, &parts.uri, &bytes)
+            {
+                Ok(pair) => pair,
+                Err(err) => return fail(&err),
+            };
 
         let mut replay = Replay::Untracked;
         if self.desc.idempotency != IdempotencyLevel::NoSideEffects {
@@ -363,7 +498,7 @@ impl Call {
                     self.desc,
                     &parts.headers,
                     enc,
-                    &req_msg.encode_to_vec(),
+                    &req_msg.encode_proto(),
                 )
                 .await
             {
@@ -407,8 +542,8 @@ impl Call {
         handler: F,
     ) -> Result<(Resp, Option<RevisionMeta>), ApiError>
     where
-        Req: Message + Serialize,
-        Resp: Message + Serialize,
+        Req: WireRequest,
+        Resp: WireResponse,
         F: FnOnce(AppState, AuthContext, Req) -> Fut,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>>,
     {
@@ -430,8 +565,8 @@ impl Call {
         if mutation && !operator_plane {
             contract::check_if_match(state, desc, &self.auth, &parts.headers)?;
         }
-        let audited_request = (desc.audit == AuditClass::SensitiveRead)
-            .then(|| serde_json::to_value(&req_msg).unwrap_or(serde_json::Value::Null));
+        let audited_request =
+            (desc.audit == AuditClass::SensitiveRead).then(|| req_msg.audit_json());
         let done = handler(state.clone(), self.auth.clone(), req_msg).await?;
         if let Some(collection) = writes
             && let Err(err) = state.advance_write_revision(&self.auth.tenant_id, collection)
@@ -439,7 +574,7 @@ impl Call {
             tracing::error!(code = %err.code, method = desc.method, "write revision not advanced");
         }
         let audit_entry = if let Some(request) = audited_request {
-            let response = serde_json::to_value(&done.response).unwrap_or(serde_json::Value::Null);
+            let response = done.response.audit_json();
             let organisation = done
                 .accessed_organisation
                 .as_deref()
@@ -474,8 +609,8 @@ impl Call {
 impl Execution {
     async fn run<Req, Resp, F, Fut>(self, req_msg: Req, handler: F) -> Response
     where
-        Req: Message + Serialize,
-        Resp: Message + Serialize,
+        Req: WireRequest,
+        Resp: WireResponse,
         F: FnOnce(AppState, AuthContext, Req) -> Fut,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>>,
     {
@@ -489,13 +624,12 @@ impl Execution {
         let outcome = call.execute(&state, &parts, req_msg, handler).await;
         let server_failed = outcome.as_ref().is_err_and(ApiError::is_server_fault);
         let response = match outcome {
-            Ok((resp_msg, rev)) => encode_connect_response(
+            Ok((resp_msg, rev)) => resp_msg.encode_connect(
                 enc,
                 &parts.method,
                 &parts.headers,
                 &call.request_id,
                 rev.as_ref().map(|r| r.etag.as_str()),
-                &resp_msg,
             ),
             Err(err) => encode_connect_error(enc, &call.request_id, &err),
         };

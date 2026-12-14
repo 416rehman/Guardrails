@@ -3,8 +3,8 @@
 
 use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
-use grdr_proto::api::operator::{ConfigDiffEntry, ConfigRevisionEntry, OperatorRuntimeConfig};
 use grdr_proto::common::ConfigRevisionLifecycle;
+use grdr_proto::operator::{ConfigDiffEntry, ConfigRevisionEntry, OperatorRuntimeConfig};
 
 use super::surfaces_types::{
     ConfigRevLifecycle, OperatorConfigSnapshot, OperatorDiffRecord, OperatorRevisionRecord,
@@ -99,6 +99,7 @@ pub(crate) fn config_to_proto(c: &OperatorConfigSnapshot) -> OperatorRuntimeConf
         otlp_enabled: c.otlp_enabled,
         release_channel: c.release_channel.clone(),
         summary: c.summary.clone(),
+        ..Default::default()
     }
 }
 
@@ -107,13 +108,13 @@ pub(crate) fn revision_to_proto(r: &OperatorRevisionRecord) -> ConfigRevisionEnt
         revision_id: r.revision_id.clone(),
         version: r.version,
         state: match r.state {
-            ConfigRevLifecycle::Draft => ConfigRevisionLifecycle::Draft as i32,
-            ConfigRevLifecycle::Validated => ConfigRevisionLifecycle::Validated as i32,
-            ConfigRevLifecycle::Applying => ConfigRevisionLifecycle::Applying as i32,
-            ConfigRevLifecycle::Applied => ConfigRevisionLifecycle::Applied as i32,
-            ConfigRevLifecycle::RolledBack => ConfigRevisionLifecycle::RolledBack as i32,
-            ConfigRevLifecycle::Superseded => ConfigRevisionLifecycle::Superseded as i32,
-            ConfigRevLifecycle::Discarded => ConfigRevisionLifecycle::Discarded as i32,
+            ConfigRevLifecycle::Draft => ConfigRevisionLifecycle::Draft.into(),
+            ConfigRevLifecycle::Validated => ConfigRevisionLifecycle::Validated.into(),
+            ConfigRevLifecycle::Applying => ConfigRevisionLifecycle::Applying.into(),
+            ConfigRevLifecycle::Applied => ConfigRevisionLifecycle::Applied.into(),
+            ConfigRevLifecycle::RolledBack => ConfigRevisionLifecycle::RolledBack.into(),
+            ConfigRevLifecycle::Superseded => ConfigRevisionLifecycle::Superseded.into(),
+            ConfigRevLifecycle::Discarded => ConfigRevisionLifecycle::Discarded.into(),
         },
         author: r.author.clone(),
         summary: r.summary.clone(),
@@ -126,9 +127,11 @@ pub(crate) fn revision_to_proto(r: &OperatorRevisionRecord) -> ConfigRevisionEnt
                 field: d.field.clone(),
                 previous: d.previous.clone(),
                 next: d.next.clone(),
+                ..Default::default()
             })
             .collect(),
-        config: Some(config_to_proto(&r.config)),
+        config: Some(config_to_proto(&r.config)).into(),
+        ..Default::default()
     }
 }
 

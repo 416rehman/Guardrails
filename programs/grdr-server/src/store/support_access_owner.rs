@@ -6,7 +6,7 @@
 //! allowed (`console_support_base_v1alpha1.cedar`). Only people decide; agent sessions are
 //! refused.
 
-use grdr_proto::api::support_access::{
+use grdr_proto::api::tenancy::{
     ListActiveSupportAccessResponse, ListSupportAccessResponse, SupportGrant,
 };
 use jiff::Timestamp;
@@ -61,6 +61,7 @@ impl AppState {
             break_glass_allowed: settings(&self.operator_kv, &auth.tenant_id)?
                 .1
                 .break_glass_allowed,
+            ..Default::default()
         })
     }
 
@@ -99,6 +100,7 @@ impl AppState {
         Ok(ListActiveSupportAccessResponse {
             grants,
             pending_support_count,
+            ..Default::default()
         })
     }
 

@@ -60,7 +60,7 @@ pub mod entity {
         #[prost(message, optional, tag = "4")]
         pub principal: Option<Principal>,
         #[prost(int32, repeated, tag = "5")]
-        #[serde(with = "crate::common::enums_ext::session_label_serde::vec")]
+        #[serde(with = "crate::canonical::prost_enums::session_label_serde::vec")]
         pub labels: Vec<i32>,
         #[prost(message, optional, tag = "6")]
         pub workspace: Option<PathRef>,
@@ -90,10 +90,10 @@ pub mod event {
     #[serde(rename_all = "camelCase", default)]
     pub struct Source {
         #[prost(int32, tag = "1")]
-        #[serde(with = "crate::common::enums::control_point_serde")]
+        #[serde(with = "crate::canonical::prost_enums::control_point_serde")]
         pub control_point: i32,
         #[prost(int32, tag = "3")]
-        #[serde(with = "crate::common::enums_open::channel_kind_serde")]
+        #[serde(with = "crate::canonical::prost_enums::channel_kind_serde")]
         pub channel: i32,
         #[prost(string, optional, tag = "4")]
         pub channel_other: Option<String>,
@@ -127,7 +127,7 @@ pub mod event {
     #[serde(rename_all = "camelCase", default)]
     pub struct Attribution {
         #[prost(int32, repeated, tag = "1")]
-        #[serde(with = "crate::common::enums_open::attribution_evidence_kind_serde::vec")]
+        #[serde(with = "crate::canonical::prost_enums::attribution_evidence_kind_serde::vec")]
         pub evidence: Vec<i32>,
         #[prost(string, optional, tag = "2")]
         pub evidence_other: Option<String>,
@@ -248,7 +248,7 @@ pub mod event {
     #[serde(rename_all = "camelCase", default)]
     pub struct ActionRollup {
         #[prost(int32, tag = "1")]
-        #[serde(with = "crate::common::enums::action_class_serde")]
+        #[serde(with = "crate::canonical::prost_enums::action_class_serde")]
         pub action_class: i32,
         #[prost(uint64, tag = "2")]
         pub event_count: u64,
@@ -284,7 +284,7 @@ pub mod event {
         #[prost(string, tag = "1")]
         pub code: String,
         #[prost(int32, tag = "2")]
-        #[serde(with = "crate::common::enums_ext::finding_severity_serde")]
+        #[serde(with = "crate::canonical::prost_enums::finding_severity_serde")]
         pub severity: i32,
         #[prost(int32, optional, tag = "3")]
         #[serde(with = "crate::canonical::common_types::gap_reason_serde::opt")]
@@ -454,7 +454,7 @@ pub mod export {
         #[prost(message, optional, tag = "2")]
         pub cursor: Option<ExportCursor>,
         #[prost(int32, tag = "3")]
-        #[serde(with = "crate::common::enums_open::export_dialect_serde")]
+        #[serde(with = "crate::canonical::prost_enums::export_dialect_serde")]
         pub dialect: i32,
         #[prost(string, optional, tag = "4")]
         pub dialect_other: Option<String>,

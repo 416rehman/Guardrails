@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use super::collections::CollectionKind;
 use super::methods::{IdempotencyLevel, MethodDescriptor};
 use super::methods_surfaces::ext_rpc;
-use super::types::{AuditClass, CollectionKind, ConfirmClass, RateClass};
+use crate::generated::grdr::common::v1alpha1::{AuditClass, ConfirmClass, RateClass};
 
 const OPERATOR_SVC: &str = "grdr.operator.v1alpha1.OperatorService";
 const OPERATOR_PLANE_SVC: &str = "grdr.operator.v1alpha1.OperatorPlaneService";

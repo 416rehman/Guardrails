@@ -7,11 +7,14 @@ use jiff::Timestamp;
 
 use grdr_crypto::sha256_hex;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_UNAUTHORIZED};
+use grdr_model::proto_conv::{mode_to_proto, proto_to_mode};
 use grdr_model::{AuditEntry, CodedError, Mode, UpdateRuleModeInput, Verdict};
 use grdr_proto::api::surfaces::{
     DecideReviewClusterRequest, ListReviewQueueResponse, ReviewCluster,
 };
-use grdr_proto::common::ReviewClusterStatus;
+use grdr_proto::buffa::Enumeration as _;
+use grdr_proto::common::{Mode as ProtoMode, ReviewClusterStatus};
+use grdr_proto::wire_lookup::{enum_from_wire_or_proto, enum_to_wire_name};
 use grdr_review::{ChangeRisk, diff_policy_packs};
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
@@ -87,7 +90,8 @@ impl AppState {
             worth_a_look_count,
             routine_count,
             noise_count,
-            revision: None,
+            revision: None.into(),
+            ..Default::default()
         }
     }
 
@@ -397,9 +401,10 @@ fn build_review_clusters(data: &StoreData, tenant_id: &str, local: bool) -> Vec<
                 current_mode: mode_str(acc.current_mode).to_owned(),
                 suggested_mode: mode_str(acc.suggested_mode).to_owned(),
                 risk_label,
-                status: status_enum as i32,
+                status: status_enum.into(),
                 reason: acc.reason,
                 note: override_entry.map(|o| o.note.clone()).unwrap_or_default(),
+                ..Default::default()
             }
         })
         .collect();
@@ -438,26 +443,21 @@ fn assess_suggestion_risk(
 }
 
 fn parse_mode(raw: &str) -> Result<Mode, CodedError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "off" => Ok(Mode::Off),
-        "watch" => Ok(Mode::Watch),
-        "ask" => Ok(Mode::Ask),
-        "block" => Ok(Mode::Block),
-        _ => Err(CodedError::new(
-            CODE_INVALID_INPUT,
-            format!("Invalid target mode `{raw}`."),
-            "Use off, watch, ask, or block.",
-        )),
-    }
+    enum_from_wire_or_proto("grdr.common.v1alpha1.Mode", raw)
+        .and_then(ProtoMode::from_i32)
+        .filter(|&v| v != ProtoMode::Unspecified)
+        .and_then(|v| proto_to_mode(v.into()))
+        .ok_or_else(|| {
+            CodedError::new(
+                CODE_INVALID_INPUT,
+                format!("Invalid target mode `{raw}`."),
+                "Use off, watch, ask, or block.",
+            )
+        })
 }
 
 fn mode_str(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Off => "off",
-        Mode::Watch => "watch",
-        Mode::Ask => "ask",
-        Mode::Block => "block",
-    }
+    enum_to_wire_name("grdr.common.v1alpha1.Mode", mode_to_proto(mode).to_i32()).unwrap_or("off")
 }
 
 fn sha256_prefix(seed: &str) -> String {

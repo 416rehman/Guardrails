@@ -32,7 +32,8 @@ pub async fn explain_receipt(State(state): State<AppState>, request: Request<Bod
                 .await?;
             Ok((
                 ExplainReceiptResponse {
-                    explanation: Some(exp),
+                    explanation: Some(exp).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -51,7 +52,7 @@ pub async fn list_review_queue(State(state): State<AppState>, request: Request<B
             let mut out = state
                 .list_review_queue(&auth.tenant_id, &req.bucket, &req.search)
                 .await;
-            out.revision = Some(rev.clone());
+            out.revision = Some(rev.clone()).into();
             Ok((out, Some(rev)))
         },
     )
@@ -73,7 +74,8 @@ pub async fn decide_review_cluster(
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 DecideReviewClusterResponse {
-                    cluster: Some(cluster),
+                    cluster: Some(cluster).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -98,7 +100,7 @@ pub async fn get_compliance_workspace(
                 "compliance",
             );
             let mut out = state.get_compliance_workspace(&auth.tenant_id).await;
-            out.revision = Some(rev.clone());
+            out.revision = Some(rev.clone()).into();
             Ok((out, Some(rev)))
         },
     )
@@ -125,8 +127,9 @@ pub async fn update_compliance_policy(
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 UpdateCompliancePolicyResponse {
-                    retention: Some(retention),
+                    retention: Some(retention).into(),
                     setting_sources,
+                    ..Default::default()
                 },
                 None,
             ))
@@ -144,7 +147,13 @@ pub async fn create_legal_hold(State(state): State<AppState>, request: Request<B
             let hold = state.create_legal_hold(req, &auth).await?;
             state.bump_revision(CollectionKind::ComplianceWorkspace);
             state.bump_revision(CollectionKind::AuditEvents);
-            Ok((CreateLegalHoldResponse { hold: Some(hold) }, None))
+            Ok((
+                CreateLegalHoldResponse {
+                    hold: Some(hold).into(),
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -159,7 +168,13 @@ pub async fn approve_legal_hold(State(state): State<AppState>, request: Request<
             let hold = state.approve_legal_hold(req, &auth).await?;
             state.bump_revision(CollectionKind::ComplianceWorkspace);
             state.bump_revision(CollectionKind::AuditEvents);
-            Ok((ApproveLegalHoldResponse { hold: Some(hold) }, None))
+            Ok((
+                ApproveLegalHoldResponse {
+                    hold: Some(hold).into(),
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -210,7 +225,13 @@ pub async fn request_reidentification(
             let out = state.request_reidentification(req, &auth).await?;
             state.bump_revision(CollectionKind::ComplianceWorkspace);
             state.bump_revision(CollectionKind::AuditEvents);
-            Ok((RequestReidentificationResponse { request: Some(out) }, None))
+            Ok((
+                RequestReidentificationResponse {
+                    request: Some(out).into(),
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -228,7 +249,13 @@ pub async fn approve_reidentification(
             let out = state.approve_reidentification(req, &auth).await?;
             state.bump_revision(CollectionKind::ComplianceWorkspace);
             state.bump_revision(CollectionKind::AuditEvents);
-            Ok((ApproveReidentificationResponse { request: Some(out) }, None))
+            Ok((
+                ApproveReidentificationResponse {
+                    request: Some(out).into(),
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -246,7 +273,8 @@ pub async fn complete_first_run(State(state): State<AppState>, request: Request<
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 CompleteFirstRunResponse {
-                    first_run: Some(out),
+                    first_run: Some(out).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -269,7 +297,7 @@ pub async fn get_provider_workspace(
             let mut out = state
                 .get_provider_workspace(req.org_set.as_deref(), &auth)
                 .await;
-            out.revision = Some(rev.clone());
+            out.revision = Some(rev.clone()).into();
             Ok((out, Some(rev)))
         },
     )
@@ -310,7 +338,13 @@ pub async fn advance_provider_ring(
                 .await?;
             state.bump_revision(CollectionKind::ProviderWorkspace);
             state.bump_revision(CollectionKind::AuditEvents);
-            Ok((AdvanceProviderRingResponse { ring: Some(ring) }, None))
+            Ok((
+                AdvanceProviderRingResponse {
+                    ring: Some(ring).into(),
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await

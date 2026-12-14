@@ -206,6 +206,7 @@ pub(crate) fn build_retention_summary(
                     legal_basis: Vec::new(),
                     conflict_note: err.to_string(),
                     capture_level: comp.capture_level.clone(),
+                    ..Default::default()
                 };
             }
         };
@@ -260,6 +261,7 @@ pub(crate) fn build_retention_summary(
             legal_basis: Vec::new(),
             conflict_note: err.to_string(),
             capture_level: comp.capture_level.clone(),
+            ..Default::default()
         },
     }
 }
@@ -289,6 +291,7 @@ pub(crate) fn retention_summary_from_policy(
             .collect(),
         conflict_note: String::new(),
         capture_level: capture_level.to_owned(),
+        ..Default::default()
     }
 }
 
@@ -315,6 +318,7 @@ pub(crate) fn compute_disclosure_metrics(
         total_holds: holds,
         total_erasures: erasures,
         total_exports: exports,
+        ..Default::default()
     }
 }
 
@@ -347,18 +351,21 @@ pub(crate) fn build_first_run_state(
             label: "Read-only agent scan completed".to_owned(),
             done: true,
             detail: format!("{agent_count} local AI harnesses discovered"),
+            ..Default::default()
         },
         SetupStep {
             id: "stage-baseline".to_owned(),
             label: "Essentials protection rules staged".to_owned(),
             done: true,
             detail: format!("{rule_count} rules loaded with tamper locks"),
+            ..Default::default()
         },
         SetupStep {
             id: "signing-ready".to_owned(),
             label: "Local Ed25519 receipt signing ready".to_owned(),
             done: true,
             detail: "Every action writes a signed decision receipt".to_owned(),
+            ..Default::default()
         },
         SetupStep {
             id: "confirm-profile".to_owned(),
@@ -372,18 +379,21 @@ pub(crate) fn build_first_run_state(
                     "User mode"
                 }
             ),
+            ..Default::default()
         },
         SetupStep {
             id: "verify-hooks".to_owned(),
             label: "Prove pre-execution hooks in active session".to_owned(),
             done: fr.confirmed && hook_count > 0,
             detail: format!("{hook_count} of {agent_count} agents guarded by hooks"),
+            ..Default::default()
         },
         SetupStep {
             id: "step-up-biometric".to_owned(),
             label: "Enable OS step-up approval prompt".to_owned(),
             done: fr.step_up_enabled,
             detail: "Touch ID / Windows Hello / polkit verification".to_owned(),
+            ..Default::default()
         },
     ];
 
@@ -392,6 +402,7 @@ pub(crate) fn build_first_run_state(
         confirmed: fr.confirmed,
         step_up_enabled: fr.step_up_enabled,
         steps,
+        ..Default::default()
     }
 }
 
@@ -403,15 +414,16 @@ pub(crate) fn reid_to_proto(r: &ReidentificationRecord) -> ReidentificationReque
         reason: r.reason.clone(),
         legal_basis: r.legal_basis.clone(),
         status: match r.status {
-            ReidLifecycle::PendingQuorum => ReidRequestStatus::PendingQuorum as i32,
-            ReidLifecycle::Approved => ReidRequestStatus::Approved as i32,
-            ReidLifecycle::Denied => ReidRequestStatus::Denied as i32,
+            ReidLifecycle::PendingQuorum => ReidRequestStatus::PendingQuorum.into(),
+            ReidLifecycle::Approved => ReidRequestStatus::Approved.into(),
+            ReidLifecycle::Denied => ReidRequestStatus::Denied.into(),
         },
         approvers: r.approvers.clone(),
         required_approvals: 2,
         resolved_identity: r.resolved_identity.clone(),
         created_at: r.created_at.clone(),
         resolved_at: r.resolved_at.clone(),
+        ..Default::default()
     }
 }
 

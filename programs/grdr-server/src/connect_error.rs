@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD as B64_STD;
-use prost::Message as _;
+use buffa::Message as _;
 use serde::Serialize;
 
 use grdr_model::CodedError;
@@ -360,18 +360,20 @@ pub fn encode_connect_error(encoding: WireEncoding, request_id: &str, err: &ApiE
     let error_info = ErrorInfo {
         reason: err.reason.clone(),
         domain: "grdr.api".into(),
-        metadata: info_meta.clone(),
+        metadata: info_meta.clone().into_iter().collect(),
+        ..Default::default()
     };
     let error_detail = ErrorDetail {
         code: err.grdr_code.clone(),
         reason: err.reason.clone(),
-        class: err.class as i32,
+        class: err.class.into(),
         message: err.message.clone(),
         message_id: err.grdr_code.clone(),
         fix: err.fix.clone(),
         docs_url: format!("https://guardrails.dev/docs/errors#{}", err.grdr_code),
         request_id: request_id.to_string(),
-        metadata: info_meta,
+        metadata: info_meta.into_iter().collect(),
+        ..Default::default()
     };
 
     let envelope = ConnectErrorJson {

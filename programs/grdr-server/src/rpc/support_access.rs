@@ -13,19 +13,19 @@ use axum::response::Response;
 use axum::routing::{get, post};
 
 use grdr_model::proto_conv::{audit_to_proto, organisation_overview_to_proto};
-use grdr_proto::api::operator_support::{
-    ApproveBreakGlassRequest, ApproveBreakGlassResponse, EndSupportAccessRequest,
-    EndSupportAccessResponse, GetOrganisationOverviewRequest, ListOrganisationAuditEventsRequest,
-    ListOrganisationAuditEventsResponse, ListSupportGrantsRequest, RequestSupportAccessRequest,
-    RequestSupportAccessResponse, RevokeBreakGlassRequest, RevokeBreakGlassResponse,
-};
-use grdr_proto::api::support_access::{
+use grdr_proto::api::tenancy::{
     ApproveSupportAccessRequest, ApproveSupportAccessResponse, DenySupportAccessRequest,
     DenySupportAccessResponse, ListActiveSupportAccessRequest, ListSupportAccessRequest,
     RevokeSupportAccessRequest, RevokeSupportAccessResponse, SupportGrant,
     UpdateSupportAccessSettingsRequest, UpdateSupportAccessSettingsResponse,
 };
 use grdr_proto::common::CollectionKind;
+use grdr_proto::operator::{
+    ApproveBreakGlassRequest, ApproveBreakGlassResponse, EndSupportAccessRequest,
+    EndSupportAccessResponse, GetOrganisationOverviewRequest, ListOrganisationAuditEventsRequest,
+    ListOrganisationAuditEventsResponse, ListSupportGrantsRequest, RequestSupportAccessRequest,
+    RequestSupportAccessResponse, RevokeBreakGlassRequest, RevokeBreakGlassResponse,
+};
 
 use crate::aip::collections_ops::{AUDIT_DEFAULT_ORDER, AUDIT_FILTERS, AUDIT_SORT};
 use crate::auth::AuthContext;
@@ -126,7 +126,13 @@ pub async fn approve_support_access(
         move |state, auth, req: ApproveSupportAccessRequest| async move {
             let grant =
                 decide(&state, &auth, caller, &req.grant_id, OwnerDecision::Approve).await?;
-            Ok((ApproveSupportAccessResponse { grant: Some(grant) }, None))
+            Ok((
+                ApproveSupportAccessResponse {
+                    grant: Some(grant).into(),
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -143,7 +149,13 @@ pub async fn deny_support_access(
         request,
         move |state, auth, req: DenySupportAccessRequest| async move {
             let grant = decide(&state, &auth, caller, &req.grant_id, OwnerDecision::Deny).await?;
-            Ok((DenySupportAccessResponse { grant: Some(grant) }, None))
+            Ok((
+                DenySupportAccessResponse {
+                    grant: Some(grant).into(),
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -160,7 +172,13 @@ pub async fn revoke_support_access(
         request,
         move |state, auth, req: RevokeSupportAccessRequest| async move {
             let grant = decide(&state, &auth, caller, &req.grant_id, OwnerDecision::Revoke).await?;
-            Ok((RevokeSupportAccessResponse { grant: Some(grant) }, None))
+            Ok((
+                RevokeSupportAccessResponse {
+                    grant: Some(grant).into(),
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -183,6 +201,7 @@ pub async fn update_support_access_settings(
             Ok((
                 UpdateSupportAccessSettingsResponse {
                     break_glass_allowed,
+                    ..Default::default()
                 },
                 None,
             ))
@@ -206,7 +225,13 @@ pub async fn request_support_access(
                 caller,
             };
             let grant = state.request_support_access(call, &req).await?;
-            Ok((RequestSupportAccessResponse { grant: Some(grant) }, None))
+            Ok((
+                RequestSupportAccessResponse {
+                    grant: Some(grant).into(),
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -227,7 +252,13 @@ pub async fn approve_break_glass(
                 caller,
             };
             let grant = state.approve_break_glass(call, &req.grant_id).await?;
-            Ok((ApproveBreakGlassResponse { grant: Some(grant) }, None))
+            Ok((
+                ApproveBreakGlassResponse {
+                    grant: Some(grant).into(),
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -245,7 +276,13 @@ pub async fn end_support_access(State(state): State<AppState>, request: Request<
                 caller,
             };
             let grant = state.end_support_access(call, &req.grant_id).await?;
-            Ok((EndSupportAccessResponse { grant: Some(grant) }, None))
+            Ok((
+                EndSupportAccessResponse {
+                    grant: Some(grant).into(),
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -263,7 +300,13 @@ pub async fn revoke_break_glass(State(state): State<AppState>, request: Request<
                 caller,
             };
             let grant = state.revoke_break_glass(call, &req.grant_id).await?;
-            Ok((RevokeBreakGlassResponse { grant: Some(grant) }, None))
+            Ok((
+                RevokeBreakGlassResponse {
+                    grant: Some(grant).into(),
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -368,7 +411,8 @@ pub async fn list_organisation_audit_events(
             Ok(AuditedResponse {
                 response: ListOrganisationAuditEventsResponse {
                     entries: paged.items.iter().map(audit_to_proto).collect(),
-                    page_info: Some(paged.page_info),
+                    page_info: Some(paged.page_info).into(),
+                    ..Default::default()
                 },
                 revision: Some(rev),
                 accessed_organisation: Some(org),

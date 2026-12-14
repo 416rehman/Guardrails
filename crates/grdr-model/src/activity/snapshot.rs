@@ -139,8 +139,9 @@ impl ActivitySource for SnapshotSource {
         Ok(vec![CoverageGap {
             start_time: rfc3339(window.start_ms),
             end_time: rfc3339(through.saturating_add(1).min(window.end_ms)),
-            reason: CouldNotLookReason::Retention as i32,
+            reason: CouldNotLookReason::Retention.into(),
             missing_events: 0,
+            ..Default::default()
         }])
     }
 

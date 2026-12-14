@@ -6,7 +6,7 @@ use super::methods_activity::ACTIVITY_METHODS;
 use super::methods_operator::OPERATOR_METHODS;
 use super::methods_support::SUPPORT_ACCESS_METHODS;
 use super::methods_surfaces::SURFACES_METHODS;
-use super::types::{AuditClass, ConfirmClass, RateClass};
+use crate::generated::grdr::common::v1alpha1::{AuditClass, ConfirmClass, RateClass};
 
 const OPERATIONS_SVC: &str = "grdr.api.operations.v1alpha1.OperationsService";
 

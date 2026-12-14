@@ -13,8 +13,11 @@ use grdr_model::proto_conv::{
 };
 use grdr_model::{ActionClass, BatchEventsInput, ControlPoint, DecideInput};
 use grdr_proto::api::verdict::IngestBatchRequest;
-use grdr_proto::common::{ActionClass as ProtoActionClass, CollectionKind};
-use grdr_proto::serde_proto::ProtoEnumCodec;
+use grdr_proto::buffa::Enumeration as _;
+use grdr_proto::common::{
+    ActionClass as ProtoActionClass, CollectionKind, ControlPoint as ProtoControlPoint,
+};
+use grdr_proto::wire_lookup::{enum_from_json_wire_or_proto, enum_from_wire_or_proto};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
@@ -46,7 +49,7 @@ pub async fn post_guard(
     let proto_action = action_val
         .as_i64()
         .and_then(|n| i32::try_from(n).ok())
-        .and_then(proto_to_action_class);
+        .and_then(|n| proto_to_action_class(n.into()));
     let Some(action_class) = proto_action.or_else(|| parse_action_class(action_val)) else {
         return bad_action_class();
     };
@@ -109,10 +112,13 @@ pub async fn post_guard(
 pub async fn post_ingest(
     State(state): State<AppState>,
     Extension(endpoint): Extension<Arc<EndpointRequest>>,
-    Json(req): Json<IngestBatchRequest>,
+    body: axum::body::Bytes,
 ) -> Response {
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
-    let reply = ingest(&state, &endpoint, req).await;
+    let reply = match super::decode_rest_proto_json::<IngestBatchRequest>(&body) {
+        Ok(req) => ingest(&state, &endpoint, req).await,
+        Err(resp) => resp,
+    };
     sign_checkin_response(&state, &binding, reply, Timestamp::now()).await
 }
 
@@ -254,37 +260,23 @@ fn bad_action_class() -> Response {
         .into_response()
 }
 
-fn normalize_enum_token(raw: &str) -> String {
-    raw.trim()
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| !matches!(c, '_' | '.' | '-'))
-        .collect()
-}
-
 fn parse_action_class(val: &Value) -> Option<ActionClass> {
-    if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
-        return proto_to_action_class(n);
-    }
-    ProtoActionClass::from_proto_str(val.as_str()?).and_then(proto_to_action_class)
+    enum_from_json_wire_or_proto::<ProtoActionClass>("grdr.common.v1alpha1.ActionClass", val)
+        .filter(|&v| v != ProtoActionClass::Unspecified)
+        .and_then(|v| proto_to_action_class(v.into()))
 }
 
 fn parse_control_point(val: &Value) -> Option<ControlPoint> {
-    if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
-        return proto_to_control_point(n);
+    if let Some(cp) =
+        enum_from_json_wire_or_proto::<ProtoControlPoint>("grdr.common.v1alpha1.ControlPoint", val)
+            .filter(|&v| v != ProtoControlPoint::Unspecified)
+    {
+        return proto_to_control_point(cp.into());
     }
-    let normalized = normalize_enum_token(val.as_str()?);
-    let key = normalized
-        .strip_prefix("controlpoint")
-        .unwrap_or(&normalized);
-    match key {
-        "hook" => Some(ControlPoint::Hook),
-        "mcpbroker" => Some(ControlPoint::McpBroker),
-        "proxy" => Some(ControlPoint::Proxy),
-        "sandbox" => Some(ControlPoint::Sandbox),
-        "sensor" => Some(ControlPoint::Sensor),
-        "browser" => Some(ControlPoint::Browser),
-        "gateway" => Some(ControlPoint::Gateway),
-        _ => None,
-    }
+    let raw = val.as_str()?.trim();
+    let alt = raw.replace('_', "-");
+    enum_from_wire_or_proto("grdr.common.v1alpha1.ControlPoint", &alt)
+        .and_then(ProtoControlPoint::from_i32)
+        .filter(|&v| v != ProtoControlPoint::Unspecified)
+        .and_then(|v| proto_to_control_point(v.into()))
 }

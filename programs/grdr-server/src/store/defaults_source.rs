@@ -42,6 +42,7 @@ pub(crate) fn option_list_to_proto(options: &[SelectOptionSpec]) -> Vec<ConfigOp
         .map(|opt| ConfigOption {
             value: opt.value.clone(),
             label: opt.label.clone(),
+            ..Default::default()
         })
         .collect()
 }
@@ -56,6 +57,7 @@ pub(crate) fn config_options_to_proto(options: &OptionsCatalog) -> ConfigSchemaO
         release_channels: option_list_to_proto(&options.release_channels),
         residency_zones: option_list_to_proto(&options.residency_zones),
         deployment_key_profiles: option_list_to_proto(&options.deployment_key_profiles),
+        ..Default::default()
     }
 }
 
@@ -194,16 +196,19 @@ pub(crate) fn compliance_setting_sources_proto(
             key: "privacy.profile".to_owned(),
             value: summary.privacy_profile.clone(),
             source: profile_src.as_str().to_owned(),
+            ..Default::default()
         },
         SettingValueSource {
             key: "retention.preset".to_owned(),
             value: active_preset.clone(),
             source: preset_src.as_str().to_owned(),
+            ..Default::default()
         },
         SettingValueSource {
             key: "capture.level".to_owned(),
             value: summary.capture_level.clone(),
             source: capture_src.as_str().to_owned(),
+            ..Default::default()
         },
         SettingValueSource {
             key: "retention.content_days".to_owned(),
@@ -211,6 +216,7 @@ pub(crate) fn compliance_setting_sources_proto(
             source: ret_window_source("retention.content_days")
                 .as_str()
                 .to_owned(),
+            ..Default::default()
         },
         SettingValueSource {
             key: "retention.activity_days".to_owned(),
@@ -218,6 +224,7 @@ pub(crate) fn compliance_setting_sources_proto(
             source: ret_window_source("retention.activity_days")
                 .as_str()
                 .to_owned(),
+            ..Default::default()
         },
         SettingValueSource {
             key: "retention.decision_days".to_owned(),
@@ -225,6 +232,7 @@ pub(crate) fn compliance_setting_sources_proto(
             source: ret_window_source("retention.decision_days")
                 .as_str()
                 .to_owned(),
+            ..Default::default()
         },
         SettingValueSource {
             key: "retention.audit_days".to_owned(),
@@ -232,11 +240,13 @@ pub(crate) fn compliance_setting_sources_proto(
             source: ret_window_source("retention.audit_days")
                 .as_str()
                 .to_owned(),
+            ..Default::default()
         },
         SettingValueSource {
             key: "retention.hot_days".to_owned(),
             value: summary.hot_days.to_string(),
             source: ret_window_source("retention.hot_days").as_str().to_owned(),
+            ..Default::default()
         },
     ]
 }
@@ -255,6 +265,7 @@ pub(crate) fn operator_setting_sources_proto(
             key: key.to_owned(),
             value,
             source: src.as_str().to_owned(),
+            ..Default::default()
         }
     };
     let revised = op.version > 1;
@@ -460,10 +471,10 @@ mod tests {
         assert!(!rt.otlp_enabled);
         assert_eq!(rt.release_channel, "canary");
         assert_eq!(op_state.default_residency_zone, "uk-london");
-        assert!(op_state.config_options.is_some());
+        assert!(op_state.config_options.is_set());
 
         let ws = state.get_compliance_workspace("org-default").await;
-        let ret = ws.retention.expect("retention");
+        let ret = ws.retention.into_option().expect("retention");
         assert_eq!(ret.privacy_profile, "standard");
         assert_eq!(ret.presets, vec!["eu-ai-act-deployer"]);
         assert_eq!(ret.capture_level, "metadata-only");
@@ -473,7 +484,7 @@ mod tests {
             .find(|s| s.key == "retention.preset")
             .expect("preset source");
         assert_eq!(preset_src.source, "distribution");
-        assert!(ws.config_options.is_some());
+        assert!(ws.config_options.is_set());
 
         let connect = state
             .connect_config(crate::auth::DEFAULT_TENANT)
@@ -499,6 +510,7 @@ mod tests {
                     presets: vec!["hipaa".into()],
                     override_legal_basis: Some("45 CFR 164".into()),
                     capture_level: None,
+                    ..Default::default()
                 },
                 &auth,
             )

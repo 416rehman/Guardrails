@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use super::methods::{IdempotencyLevel, MethodDescriptor};
-use super::types::{AuditClass, ConfirmClass, RateClass};
+use crate::generated::grdr::common::v1alpha1::{AuditClass, ConfirmClass, RateClass};
 
 const SUPPORT_SVC: &str = "grdr.api.tenancy.v1alpha1.SupportAccessService";
 const OPERATOR_SVC: &str = "grdr.operator.v1alpha1.OperatorService";

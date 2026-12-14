@@ -121,26 +121,37 @@ fn refuse(detail: &str) -> WireError {
 #[must_use]
 pub fn checkin_reply_to_proto(reply: &DeviceCheckinResponse) -> pb::DeviceCheckinResponse {
     pb::DeviceCheckinResponse {
-        device: Some(device_to_proto(&reply.device)),
+        device: device_to_proto(&reply.device).into(),
         packs: reply.packs.iter().map(pack_to_proto).collect(),
         grants: reply.grants.iter().map(grant_to_proto).collect(),
-        kill_switch: Some(kill_switch_to_proto(&reply.kill_switch)),
+        kill_switch: kill_switch_to_proto(&reply.kill_switch).into(),
         server_time: reply.server_time.to_string(),
         trusted_keys: reply.trusted_keys.iter().map(key_to_proto).collect(),
         tls_pins: reply.tls_pins.clone(),
+        ..Default::default()
     }
 }
 
 /// Decode the Connect JSON bytes of a check-in reply into the device-side model.
 pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse, WireError> {
-    let message: pb::DeviceCheckinResponse = serde_json::from_slice(reply_bytes)
-        .map_err(|e| WireError::Codec(format!("check-in reply is not Connect JSON: {e}")))?;
+    if reply_bytes.is_empty() {
+        return Err(WireError::Codec(
+            "check-in reply is empty Connect JSON".into(),
+        ));
+    }
+    let message: pb::DeviceCheckinResponse = grdr_proto::proto3_json::decode_proto3_json_slice(
+        reply_bytes,
+        grdr_proto::proto3_json::ProtoJsonOptions::strict(),
+    )
+    .map_err(|e| WireError::Codec(format!("check-in reply is not Connect JSON: {e}")))?;
     let codec = |e: String| WireError::Codec(format!("check-in reply field invalid: {e}"));
     let device = message
         .device
+        .into_option()
         .ok_or_else(|| WireError::Codec("check-in reply has no device".into()))?;
     let kill_switch = message
         .kill_switch
+        .into_option()
         .ok_or_else(|| WireError::Codec("check-in reply has no kill switch state".into()))?;
     let server_time = message
         .server_time

@@ -3,13 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use buffa::Message;
 use grdr_proto::api::activity::{
     GetSessionSummaryRequest, GetSessionSummaryResponse, Lens, ListSessionEventsRequest,
-    ListSessionEventsResponse, PageDirection, SessionEventsAnchor, SessionMarker,
-    SessionMarkerKind, TurnIndexEntry, VerdictCount,
+    ListSessionEventsResponse, PageDirection, SessionMarker, SessionMarkerKind, TurnIndexEntry,
+    VerdictCount, list_session_events_request::Anchor,
 };
 use grdr_proto::common::{Coverage, CoverageSource, SessionSummary, Verdict};
-use prost::Message;
 
 use super::error::ActivityError;
 use super::lens::{ResolvedLens, TimeWindow, cursor_time, parse_lens_filter, resolve_lens};
@@ -41,7 +41,7 @@ pub(super) fn session_lens(ctx: &ActivityContext<'_>, rows: &[ActivityRow]) -> R
 }
 
 fn marker_kind(row: &ActivityRow) -> Option<SessionMarkerKind> {
-    let verdict = Verdict::try_from(row.event.verdict).unwrap_or(Verdict::Unspecified);
+    let verdict = row.event.verdict.as_known().unwrap_or(Verdict::Unspecified);
     if verdict == Verdict::Deny {
         Some(SessionMarkerKind::Block)
     } else if verdict == Verdict::StepUp {
@@ -56,7 +56,7 @@ fn marker_kind(row: &ActivityRow) -> Option<SessionMarkerKind> {
 }
 
 fn header(id: &str, rows: &[ActivityRow]) -> SessionSummary {
-    let verdict = |v: Verdict| count(rows.iter().filter(|r| r.event.verdict == v as i32));
+    let verdict = |v: Verdict| count(rows.iter().filter(|r| r.event.verdict == v));
     let turns: BTreeSet<u32> = rows.iter().map(|r| r.event.turn_index).collect();
     SessionSummary {
         id: id.to_owned(),
@@ -106,7 +106,7 @@ pub fn get_session_summary(
             .entry(row.event.turn_index)
             .or_insert_with(|| (row.event.observed_time.clone(), 0));
         turn.1 = turn.1.saturating_add(1);
-        let v = verdicts.entry(row.event.verdict).or_default();
+        let v = verdicts.entry(row.event.verdict.to_i32()).or_default();
         *v = v.saturating_add(1);
     }
     let max_markers = usize::try_from(ctx.limits.session_markers_max).unwrap_or(usize::MAX);
@@ -114,9 +114,10 @@ pub fn get_session_summary(
         .iter()
         .filter_map(|r| {
             marker_kind(r).map(|kind| SessionMarker {
-                kind: kind as i32,
+                kind: kind.into(),
                 time: r.event.observed_time.clone(),
                 event_id: r.event.event_id.clone(),
+                ..Default::default()
             })
         })
         .take(max_markers)
@@ -124,7 +125,7 @@ pub fn get_session_summary(
     Ok(GetSessionSummaryResponse {
         start_time: session.started_at.clone(),
         end_time: session.last_activity.clone(),
-        session: Some(session),
+        session: session.into(),
         turns: turns
             .into_iter()
             .map(
@@ -132,21 +133,22 @@ pub fn get_session_summary(
                     turn_index,
                     first_event_time,
                     event_count,
+                    ..Default::default()
                 },
             )
             .collect(),
         verdicts: verdicts
             .into_iter()
-            .map(|(verdict, count)| VerdictCount { verdict, count })
+            .map(|(verdict, count)| VerdictCount {
+                verdict: verdict.into(),
+                count,
+                ..Default::default()
+            })
             .collect(),
         markers,
-        coverage: Some(coverage(
-            ctx,
-            &session_lens(ctx, &rows),
-            1,
-            CoverageSource::Raw,
-        )?),
-        revision: Some(revision(ctx, "GetSessionSummary", &req.encode_to_vec())),
+        coverage: coverage(ctx, &session_lens(ctx, &rows), 1, CoverageSource::Raw)?.into(),
+        revision: revision(ctx, "GetSessionSummary", &req.encode_to_vec()).into(),
+        ..Default::default()
     })
 }
 
@@ -169,7 +171,7 @@ pub fn list_session_events(
     ctx: &ActivityContext<'_>,
     req: &ListSessionEventsRequest,
 ) -> Result<ListSessionEventsResponse, ActivityError> {
-    let filter = parse_lens_filter(ctx, req.lens.as_ref().map_or("", |l| l.filter.as_str()))?;
+    let filter = parse_lens_filter(ctx, req.lens.as_option().map_or("", |l| l.filter.as_str()))?;
     let all = session_rows(ctx, &req.id)?;
     if all.is_empty() {
         return Err(ActivityError::not_found("session"));
@@ -182,7 +184,7 @@ pub fn list_session_events(
                 .is_none_or(|f| crate::aip_filter::eval_filter(f, *r))
         })
         .collect();
-    let backward = req.direction == PageDirection::Backward as i32;
+    let backward = req.direction == PageDirection::Backward;
     let size = bounded(
         req.page_size,
         ctx.limits.page_size_default,
@@ -195,7 +197,7 @@ pub fn list_session_events(
             rows.len(),
             backward,
         ),
-        Some(SessionEventsAnchor::EventId(id)) => {
+        Some(Anchor::EventId(id)) => {
             let pos = rows
                 .iter()
                 .position(|r| &r.event.event_id == id)
@@ -207,14 +209,14 @@ pub fn list_session_events(
             };
             slice_window(bound, size, rows.len(), backward)
         }
-        Some(SessionEventsAnchor::TurnIndex(turn)) => {
+        Some(Anchor::TurnIndex(turn)) => {
             let bound = rows
                 .iter()
                 .position(|r| r.event.turn_index >= *turn)
                 .unwrap_or(rows.len());
             slice_window(bound, size, rows.len(), backward)
         }
-        Some(SessionEventsAnchor::Time(t)) => {
+        Some(Anchor::Time(t)) => {
             let ms = cursor_time(t)?;
             let bound = rows
                 .iter()
@@ -228,17 +230,15 @@ pub fn list_session_events(
         events: page.iter().map(|r| ctx.present(r)).collect(),
         before: (start > 0)
             .then(|| page.first().map(|r| cursor(r)))
-            .flatten(),
+            .flatten()
+            .into(),
         after: (end < rows.len())
             .then(|| page.last().map(|r| cursor(r)))
-            .flatten(),
-        coverage: Some(coverage(
-            ctx,
-            &session_lens(ctx, &all),
-            1,
-            CoverageSource::Raw,
-        )?),
-        revision: Some(revision(ctx, "ListSessionEvents", &req.encode_to_vec())),
+            .flatten()
+            .into(),
+        coverage: coverage(ctx, &session_lens(ctx, &all), 1, CoverageSource::Raw)?.into(),
+        revision: revision(ctx, "ListSessionEvents", &req.encode_to_vec()).into(),
+        ..Default::default()
     })
 }
 

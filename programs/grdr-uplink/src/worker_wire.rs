@@ -69,6 +69,7 @@ pub(crate) fn build_ingest_batch_request(
         device_id: device_id.to_string(),
         attempts,
         receipts,
+        ..Default::default()
     })
 }
 
@@ -231,9 +232,9 @@ pub(crate) fn append_rpc_path(base: &str, suffix: &str) -> Result<String, Uplink
 
 #[cfg(test)]
 mod tests {
+    use buffa::Message;
     use grdr_model::proto_conv::proto_to_attempt;
     use grdr_model::{ActionClass, ControlPoint, Workload};
-    use prost::Message;
 
     use super::*;
     use crate::lanes::Lane;
@@ -272,7 +273,8 @@ mod tests {
             payload: serde_json::to_vec(&attempt).expect("spool json"),
         };
         let request = build_ingest_batch_request("dev_node", &[spooled]).expect("batch");
-        let wire = IngestBatchRequest::decode(request.encode_to_vec().as_slice()).expect("decode");
+        let wire = IngestBatchRequest::decode_from_slice(request.encode_to_vec().as_slice())
+            .expect("decode");
         let received = wire
             .attempts
             .into_iter()
