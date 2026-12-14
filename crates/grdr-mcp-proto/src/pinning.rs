@@ -37,6 +37,16 @@ pub struct ToolDescriptor {
     pub input_schema: Value,
 }
 
+/// Canonical wire-format `tools/list` entry tolerating null or omitted `description` and `inputSchema`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct WireToolDescriptor {
+    pub name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default_string")]
+    pub description: String,
+    #[serde(alias = "inputSchema", default)]
+    pub input_schema: Value,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolPin {
     pub server_name: String,
@@ -69,6 +79,16 @@ pub struct ToolPoisoningFinding {
     pub detail: String,
 }
 
+impl From<WireToolDescriptor> for ToolDescriptor {
+    fn from(wire: WireToolDescriptor) -> Self {
+        Self {
+            name: wire.name,
+            description: wire.description,
+            input_schema: wire.input_schema,
+        }
+    }
+}
+
 impl ToolPin {
     #[must_use]
     pub fn from_descriptor(server_name: impl Into<String>, desc: &ToolDescriptor) -> Self {
@@ -86,6 +106,29 @@ impl PinVerification {
     pub fn is_safe_to_execute(&self) -> bool {
         !matches!(self, Self::Drifted { .. })
     }
+}
+
+/// Parses a `tools/list` JSON array strictly, failing closed if any element is malformed.
+pub fn parse_wire_tools_strict(tools_val: &Value) -> Result<Vec<ToolDescriptor>, McpProtoError> {
+    let wire_tools: Vec<WireToolDescriptor> = serde_json::from_value(tools_val.clone())
+        .map_err(|e| McpProtoError::InvalidFrame(format!("malformed tools/list payload: {e}")))?;
+    Ok(wire_tools.into_iter().map(ToolDescriptor::from).collect())
+}
+
+/// Parses valid entries from a `tools/list` JSON array without failing on single malformed items.
+#[must_use]
+pub fn parse_wire_tools_tolerant(tools_val: &Value) -> Vec<ToolDescriptor> {
+    let Some(items) = tools_val.as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            serde_json::from_value::<WireToolDescriptor>(item.clone())
+                .ok()
+                .map(ToolDescriptor::from)
+        })
+        .collect()
 }
 
 pub fn try_canonical_tool_digest(desc: &ToolDescriptor) -> Result<String, McpProtoError> {
@@ -182,6 +225,13 @@ pub fn detect_tool_poisoning(desc: &ToolDescriptor) -> Vec<ToolPoisoningFinding>
             detail: details.join("; "),
         }]
     }
+}
+
+fn deserialize_null_default_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 fn canonicalize_json(val: &Value, depth: usize) -> Result<Value, McpProtoError> {

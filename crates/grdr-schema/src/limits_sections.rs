@@ -6,6 +6,7 @@ use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_connector_wasm::{CONNECTOR_WASM_KEYS, CONNECTOR_WASM_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_filter::{FILTER_KEYS, FILTER_SECTION};
+use crate::limits_mcp::{MCP_KEYS, MCP_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
 use crate::limits_sections_server::SERVER_SECTIONS;
@@ -116,6 +117,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (PROXY_MITM_SECTION, PROXY_MITM_KEYS),
+    (MCP_SECTION, MCP_KEYS),
     (EGRESS_DELIVERY_SECTION, EGRESS_DELIVERY_KEYS),
     (
         "packs",

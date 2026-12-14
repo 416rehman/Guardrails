@@ -8,6 +8,8 @@ pub use crate::limits_connector_wasm::WasmComponentLimits;
 pub use crate::limits_docs::DocsLimits;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
+use crate::limits_mcp::parse_mcp;
+pub use crate::limits_mcp::{EndpointMcpLimits, MAX_MCP_FRAME_CEILING_BYTES};
 use crate::limits_model::parse_model;
 pub use crate::limits_model::{ModelLimits, ModelRepeatedItemLimits};
 use crate::limits_parse::{
@@ -164,6 +166,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
         local_identity: crate::limits_local_identity::parse_local_identity(sections)?,
         hook: crate::limits_hook::parse_hook(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,
+        mcp: parse_mcp(sections)?,
     })
 }
 
@@ -470,6 +473,128 @@ mod tests {
         assert!(matches!(
             parse_limits_toml(&missing),
             Err(LimitsError::MissingKey { .. })
+        ));
+    }
+
+    #[test]
+    fn mcp_section_loads_and_is_validated() {
+        let cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        let mcp = &cfg.endpoint.mcp;
+        assert_eq!(mcp.stdio_line_max_bytes, 1_048_576);
+        assert_eq!(mcp.http_body_max_bytes, 1_048_576);
+        assert_eq!(mcp.max_frame_bytes, 33_554_432);
+        assert_eq!(mcp.json_max_depth, 64);
+        assert_eq!(mcp.tracked_tools_per_server, 4_096);
+        assert_eq!(mcp.sse_event_max_bytes, 1_048_576);
+        assert_eq!(mcp.sse_stream_max_bytes, 16_777_216);
+        assert_eq!(mcp.sse_chunk_idle_timeout_s, 30);
+        assert_eq!(mcp.http_request_timeout_s, 30);
+        assert_eq!(mcp.diagnostic_max_chars, 256);
+
+        let all_keys: [(&str, &str, &str); 10] = [
+            (
+                "stdio_line_max_bytes = 1048576",
+                "stdio_line_max_bytes = 0",
+                "stdio_line_max_bytes = 33554433",
+            ),
+            (
+                "http_body_max_bytes = 1048576",
+                "http_body_max_bytes = 0",
+                "http_body_max_bytes = 33554433",
+            ),
+            (
+                "max_frame_bytes = 33554432",
+                "max_frame_bytes = 0",
+                "max_frame_bytes = 268435457",
+            ),
+            (
+                "json_max_depth = 64",
+                "json_max_depth = 0",
+                "json_max_depth = 257",
+            ),
+            (
+                "tracked_tools_per_server = 4096",
+                "tracked_tools_per_server = 0",
+                "tracked_tools_per_server = 65537",
+            ),
+            (
+                "sse_event_max_bytes = 1048576",
+                "sse_event_max_bytes = 0",
+                "sse_event_max_bytes = 16777217",
+            ),
+            (
+                "sse_stream_max_bytes = 16777216",
+                "sse_stream_max_bytes = 0",
+                "sse_stream_max_bytes = 536870913",
+            ),
+            (
+                "sse_chunk_idle_timeout_s = 30",
+                "sse_chunk_idle_timeout_s = 0",
+                "sse_chunk_idle_timeout_s = 3601",
+            ),
+            (
+                "http_request_timeout_s = 30",
+                "http_request_timeout_s = 0",
+                "http_request_timeout_s = 3601",
+            ),
+            (
+                "diagnostic_max_chars = 256",
+                "diagnostic_max_chars = 0",
+                "diagnostic_max_chars = 4097",
+            ),
+        ];
+
+        for (line, zero_line, over_line) in all_keys {
+            let key_name = line.split(" = ").next().expect("key prefix");
+            let full_key = format!("endpoint.mcp.{key_name}");
+
+            let missing_target = format!("{line}\n");
+            let missing_doc = EMBEDDED_LIMITS_TOML.replacen(&missing_target, "", 1);
+            assert!(
+                matches!(
+                    parse_limits_toml(&missing_doc),
+                    Err(LimitsError::MissingKey { ref key }) if key == &full_key
+                ),
+                "expected MissingKey for {full_key}"
+            );
+
+            let zero_doc = EMBEDDED_LIMITS_TOML.replacen(line, zero_line, 1);
+            assert!(
+                matches!(
+                    parse_limits_toml(&zero_doc),
+                    Err(LimitsError::InvalidBound { ref key, .. }) if key == &full_key
+                ),
+                "expected zero InvalidBound for {full_key}"
+            );
+
+            let over_doc = EMBEDDED_LIMITS_TOML.replacen(line, over_line, 1);
+            assert!(
+                matches!(
+                    parse_limits_toml(&over_doc),
+                    Err(LimitsError::InvalidBound { ref key, .. }) if key == &full_key
+                ),
+                "expected over-bound InvalidBound for {full_key}"
+            );
+        }
+
+        let stream_below_event = EMBEDDED_LIMITS_TOML.replacen(
+            "sse_stream_max_bytes = 16777216",
+            "sse_stream_max_bytes = 1048575",
+            1,
+        );
+        assert!(matches!(
+            parse_limits_toml(&stream_below_event),
+            Err(LimitsError::InvalidBound { key, .. }) if key == "endpoint.mcp.sse_event_max_bytes"
+        ));
+
+        let frame_below_body = EMBEDDED_LIMITS_TOML.replacen(
+            "max_frame_bytes = 33554432",
+            "max_frame_bytes = 1048575",
+            1,
+        );
+        assert!(matches!(
+            parse_limits_toml(&frame_below_body),
+            Err(LimitsError::InvalidBound { .. })
         ));
     }
 

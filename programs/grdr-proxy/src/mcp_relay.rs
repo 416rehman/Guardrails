@@ -128,7 +128,7 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
         return denial_403(&err);
     }
 
-    let parsed_req = match parse_mcp_post_req(&method, &inspected_body) {
+    let parsed_req = match parse_mcp_post_req(&method, &inspected_body, &state.mcp_limits) {
         Ok(r) => r,
         Err(err) => return denial_403(&err),
     };
