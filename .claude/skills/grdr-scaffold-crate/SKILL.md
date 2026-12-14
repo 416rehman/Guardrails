@@ -34,7 +34,7 @@ Follow `references/manual-scaffold.md`: `cargo new`, then the manifest, source a
 result has:
 
 - `Cargo.toml` with `[package.metadata.grdr]` holding `layer`, `privilege` and `surface`, and `[lints] workspace = true`.
-- `src/lib.rs` (or `src/main.rs` for a program) with `#![forbid(unsafe_code)]`, unless the crate is an OS adapter crate or `grdr-ffi` (SD-01).
+- `src/lib.rs` (or `src/main.rs` for a program) with `#![forbid(unsafe_code)]`, unless the crate is an OS adapter crate (SD-01).
 - `tests/` for integration tests; unit tests beside the code.
 - The crate `AGENTS.md` from the template of team/06 section 5, under 60 lines, its front block matching `[package.metadata.grdr]`. See step 5: agents may not edit this file.
 
