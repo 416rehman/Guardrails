@@ -79,16 +79,41 @@ fn app() -> (AppState, Router) {
 }
 
 async fn call(app: &Router, token: &str, path: &str, body: Value, extra: &[(&str, &str)]) -> Reply {
+    let auth_header = format!("Bearer {token}");
+    let raw = body.to_string();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth_header),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let has_explicit_confirm = extra.iter().any(|(k, _)| {
+        k.eq_ignore_ascii_case("x-grdr-confirm") || k.eq_ignore_ascii_case("x-grdr-confirm-nonce")
+    });
+    let confirm = if has_explicit_confirm {
+        Vec::new()
+    } else {
+        crate::confirm::test_support::preview_confirm_headers(
+            app,
+            axum::http::Method::POST,
+            path,
+            &src,
+            raw.as_bytes(),
+        )
+        .await
+    };
     let mut builder = Request::post(path)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::AUTHORIZATION, auth_header)
         .header(header::CONTENT_TYPE, "application/json")
         .header("connect-protocol-version", "1");
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
     for (name, value) in extra {
         builder = builder.header(*name, *value);
     }
     let resp = app
         .clone()
-        .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+        .oneshot(builder.body(Body::from(raw)).unwrap())
         .await
         .unwrap();
     let status = resp.status();
@@ -266,10 +291,7 @@ async fn rate_class_quota_refuses_one_organisation_with_retry_metadata() {
 async fn idempotency_key_replays_the_first_response_and_refuses_a_different_payload() {
     let (_state, app) = app();
     let create = json!({"label": "Pilot", "wave": "wave-1", "installProfile": "enforced", "maxUses": 5, "ttlDays": 7});
-    let keyed = [
-        ("idempotency-key", "create-pilot-key"),
-        ("x-grdr-confirm", "confirmed"),
-    ];
+    let keyed = [("idempotency-key", "create-pilot-key")];
 
     let first = call(&app, CONSOLE_TOK, CREATE_KEY, create.clone(), &keyed).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
@@ -1088,17 +1110,43 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     .into_iter()
     .enumerate()
     {
+        let auth_header = format!("Bearer {BETA_TOK}");
+        let raw_bytes = match body {
+            Some(v) => v.to_string().into_bytes(),
+            None => Vec::new(),
+        };
+        let has_body = !raw_bytes.is_empty();
+        let src = if has_body {
+            crate::confirm::test_support::pair_headers(&[
+                ("authorization", &auth_header),
+                ("content-type", "application/json"),
+            ])
+        } else {
+            crate::confirm::test_support::pair_headers(&[("authorization", &auth_header)])
+        };
+        let confirm = crate::confirm::test_support::preview_confirm_headers(
+            &app,
+            method.clone(),
+            &path,
+            &src,
+            &raw_bytes,
+        )
+        .await;
         let mut builder = Request::builder()
             .method(method.clone())
             .uri(&path)
-            .header(header::AUTHORIZATION, format!("Bearer {BETA_TOK}"))
+            .header(header::AUTHORIZATION, &auth_header)
             .header("idempotency-key", format!("neg-beta-{idx}"));
-        let payload = match body {
-            Some(v) => {
-                builder = builder.header(header::CONTENT_TYPE, "application/json");
-                Body::from(v.to_string())
-            }
-            None => Body::empty(),
+        if has_body {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        for (k, v) in confirm {
+            builder = builder.header(k, v);
+        }
+        let payload = if has_body {
+            Body::from(raw_bytes)
+        } else {
+            Body::empty()
         };
         let resp = app
             .clone()
@@ -1351,23 +1399,37 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         beta_foreign_org.body
     );
 
-    let beta_rest_req = Request::builder()
+    let beta_rest_body = json!({
+        "action": "release",
+        "scope": "organisation",
+        "targetId": "*",
+        "reason": "resume org-beta"
+    })
+    .to_string()
+    .into_bytes();
+    let beta_rest_auth = format!("Bearer {BETA_TOK}");
+    let beta_rest_src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &beta_rest_auth),
+        ("content-type", "application/json"),
+    ]);
+    let beta_rest_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &app,
+        axum::http::Method::PUT,
+        "/v1/kill-switch",
+        &beta_rest_src,
+        &beta_rest_body,
+    )
+    .await;
+    let mut beta_rest_builder = Request::builder()
         .method(axum::http::Method::PUT)
         .uri("/v1/kill-switch")
-        .header(header::AUTHORIZATION, format!("Bearer {BETA_TOK}"))
+        .header(header::AUTHORIZATION, &beta_rest_auth)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("x-grdr-confirm", "confirmed")
-        .header("idempotency-key", "idem-beta-wildcard-release")
-        .body(Body::from(
-            json!({
-                "action": "release",
-                "scope": "organisation",
-                "targetId": "*",
-                "reason": "resume org-beta"
-            })
-            .to_string(),
-        ))
-        .unwrap();
+        .header("idempotency-key", "idem-beta-wildcard-release");
+    for (k, v) in beta_rest_confirm {
+        beta_rest_builder = beta_rest_builder.header(k, v);
+    }
+    let beta_rest_req = beta_rest_builder.body(Body::from(beta_rest_body)).unwrap();
     let beta_rest_resp = app.clone().oneshot(beta_rest_req).await.unwrap();
     let beta_rest_status = beta_rest_resp.status();
     let beta_rest_bytes = axum::body::to_bytes(beta_rest_resp.into_body(), usize::MAX)

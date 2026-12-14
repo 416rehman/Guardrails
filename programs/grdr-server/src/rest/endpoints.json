@@ -6,14 +6,18 @@
       "method": "get",
       "path": "/openapi.json",
       "summary": "OpenAPI 3.1 specification document",
-      "planes": ["public"]
+      "planes": [
+        "public"
+      ]
     },
     {
       "operation_id": "get_health",
       "method": "get",
       "path": "/health",
       "summary": "Service health status",
-      "planes": ["public"]
+      "planes": [
+        "public"
+      ]
     },
     {
       "operation_id": "get_overview",
@@ -26,24 +30,32 @@
       "operation_id": "issue_step_up_challenge",
       "method": "post",
       "path": "/step-up:challenge",
-      "planes": ["console", "operator"],
-      "summary": "Issue the calling principal a single-use step-up challenge to sign with its approval key"
+      "planes": [
+        "console",
+        "operator"
+      ],
+      "summary": "Issue the calling principal a single-use step-up challenge to sign with its approval key",
+      "confirm": "none"
     },
     {
       "operation_id": "guard",
       "method": "post",
       "path": "/guard",
       "summary": "Gateway Guardrail decision evaluation",
-      "agent_runtime": true
+      "agent_runtime": true,
+      "confirm": "none"
     },
     {
       "operation_id": "ingest",
       "method": "post",
       "path": "/ingest",
       "summary": "Ingest authenticated device telemetry",
-      "planes": ["device"],
+      "planes": [
+        "device"
+      ],
       "agent_runtime": true,
-      "traffic_class": "ingest"
+      "traffic_class": "ingest",
+      "confirm": "none"
     },
     {
       "operation_id": "list_devices",
@@ -123,7 +135,8 @@
       "path": "/findings/{id}",
       "summary": "Update finding lifecycle",
       "idempotent": true,
-      "etag": "findings"
+      "etag": "findings",
+      "confirm": "none"
     },
     {
       "operation_id": "list_incidents",
@@ -152,7 +165,8 @@
       "idempotent": true,
       "route": "/approvals/{action_path}",
       "handler": "approval_action",
-      "etag": "approvals"
+      "etag": "approvals",
+      "confirm": "consequence"
     },
     {
       "operation_id": "get_kill_switch",
@@ -167,7 +181,8 @@
       "path": "/kill-switch",
       "summary": "Update kill switch state",
       "idempotent": true,
-      "etag": "kill_switch"
+      "etag": "kill_switch",
+      "confirm": "typed"
     },
     {
       "operation_id": "list_audit_events",
@@ -213,14 +228,16 @@
       "path": "/browser-policies/{id}",
       "summary": "Update Browser AI policy",
       "idempotent": true,
-      "etag": "browser_policies"
+      "etag": "browser_policies",
+      "confirm": "consequence"
     },
     {
       "operation_id": "create_rule",
       "method": "post",
       "path": "/rules",
       "summary": "Create a policy rule (GitOps-lock aware)",
-      "idempotent": true
+      "idempotent": true,
+      "confirm": "consequence"
     },
     {
       "operation_id": "update_rule",
@@ -228,7 +245,8 @@
       "path": "/rules/{id}",
       "summary": "Update a policy rule",
       "idempotent": true,
-      "etag": "packs"
+      "etag": "packs",
+      "confirm": "consequence"
     },
     {
       "operation_id": "delete_rule",
@@ -236,7 +254,8 @@
       "path": "/rules/{id}",
       "summary": "Delete a policy rule",
       "idempotent": true,
-      "etag": "packs"
+      "etag": "packs",
+      "confirm": "typed"
     },
     {
       "operation_id": "set_rule_mode",
@@ -246,7 +265,8 @@
       "idempotent": true,
       "route": "/rules/{id}",
       "handler": "rule_action",
-      "etag": "packs"
+      "etag": "packs",
+      "confirm": "consequence"
     },
     {
       "operation_id": "replay_rule",
@@ -254,7 +274,8 @@
       "path": "/rules/{id}:replay",
       "summary": "Replay rule against historical telemetry",
       "route": "/rules/{id}",
-      "handler": "rule_action"
+      "handler": "rule_action",
+      "confirm": "none"
     },
     {
       "operation_id": "list_policy_changes",
@@ -273,7 +294,8 @@
         "resource": "grdr_policy_change",
         "role": "create",
         "id_field": "change.id"
-      }
+      },
+      "confirm": "consequence"
     },
     {
       "operation_id": "get_policy_change",
@@ -291,7 +313,8 @@
       "path": "/policy-changes/{id}:check",
       "summary": "Check Cedar policy compilation and semantic diff",
       "route": "/policy-changes/{id}",
-      "handler": "policy_change_action"
+      "handler": "policy_change_action",
+      "confirm": "none"
     },
     {
       "operation_id": "simulate_policy_change",
@@ -299,7 +322,8 @@
       "path": "/policy-changes/{id}:simulate",
       "summary": "Run 4-bucket historical replay simulation",
       "route": "/policy-changes/{id}",
-      "handler": "policy_change_action"
+      "handler": "policy_change_action",
+      "confirm": "none"
     },
     {
       "operation_id": "apply_policy_change",
@@ -308,7 +332,8 @@
       "summary": "Apply PolicyChange or transition to awaiting approval",
       "idempotent": true,
       "route": "/policy-changes/{id}",
-      "handler": "policy_change_action"
+      "handler": "policy_change_action",
+      "confirm": "consequence"
     },
     {
       "operation_id": "approve_policy_change",
@@ -317,7 +342,8 @@
       "summary": "Human approval of PolicyChange",
       "idempotent": true,
       "route": "/policy-changes/{id}",
-      "handler": "policy_change_action"
+      "handler": "policy_change_action",
+      "confirm": "consequence"
     },
     {
       "operation_id": "deny_policy_change",
@@ -326,7 +352,8 @@
       "summary": "Deny a PolicyChange",
       "idempotent": true,
       "route": "/policy-changes/{id}",
-      "handler": "policy_change_action"
+      "handler": "policy_change_action",
+      "confirm": "consequence"
     },
     {
       "operation_id": "cancel_policy_change",
@@ -335,7 +362,8 @@
       "summary": "Cancel or halt a PolicyChange",
       "idempotent": true,
       "route": "/policy-changes/{id}",
-      "handler": "policy_change_action"
+      "handler": "policy_change_action",
+      "confirm": "consequence"
     },
     {
       "operation_id": "resume_policy_change",
@@ -344,7 +372,8 @@
       "summary": "Resume a halted PolicyChange",
       "idempotent": true,
       "route": "/policy-changes/{id}",
-      "handler": "policy_change_action"
+      "handler": "policy_change_action",
+      "confirm": "consequence"
     },
     {
       "operation_id": "get_gitops_binding",
@@ -367,12 +396,15 @@
       "path": "/gitops-binding",
       "summary": "Bind tenant policy writes to Git or Terraform",
       "idempotent": true,
-      "planes": ["operator"],
+      "planes": [
+        "operator"
+      ],
       "terraform": {
         "resource": "grdr_gitops_binding",
         "role": "create",
         "id_field": "binding.repoUrl"
-      }
+      },
+      "confirm": "consequence"
     },
     {
       "operation_id": "request_edit_anyway",
@@ -380,7 +412,10 @@
       "path": "/gitops-binding:edit-anyway",
       "summary": "Request a policy edit that bypasses the GitOps lock; two operators must prove it",
       "idempotent": true,
-      "planes": ["operator"]
+      "planes": [
+        "operator"
+      ],
+      "confirm": "consequence"
     },
     {
       "operation_id": "reconcile_gitops_binding",
@@ -388,14 +423,19 @@
       "path": "/gitops-binding:reconcile",
       "summary": "Reconcile GitOps bundle commit hash",
       "idempotent": true,
-      "planes": ["operator"]
+      "planes": [
+        "operator"
+      ],
+      "confirm": "consequence"
     },
     {
       "operation_id": "get_operator_gitops_binding",
       "method": "get",
       "path": "/operator/gitops-binding",
       "summary": "Get full operator GitOps repository binding, signers, and drift state",
-      "planes": ["operator"]
+      "planes": [
+        "operator"
+      ]
     },
     {
       "operation_id": "get_gitops_bundle",
@@ -423,7 +463,8 @@
         "resource": "grdr_webhook_endpoint",
         "role": "create",
         "id_field": "endpoint.id"
-      }
+      },
+      "confirm": "none"
     },
     {
       "operation_id": "get_webhook_endpoint",
@@ -444,7 +485,8 @@
       "terraform": {
         "resource": "grdr_webhook_endpoint",
         "role": "update"
-      }
+      },
+      "confirm": "consequence"
     },
     {
       "operation_id": "delete_webhook_endpoint",
@@ -455,7 +497,8 @@
       "terraform": {
         "resource": "grdr_webhook_endpoint",
         "role": "delete"
-      }
+      },
+      "confirm": "consequence"
     },
     {
       "operation_id": "send_test_webhook",
@@ -464,7 +507,8 @@
       "summary": "Send signed Standard Webhooks test delivery",
       "route": "/webhook-endpoints/{id}",
       "handler": "webhook_action",
-      "idempotent": true
+      "idempotent": true,
+      "confirm": "none"
     },
     {
       "operation_id": "rotate_webhook_key",
@@ -473,7 +517,8 @@
       "summary": "Rotate webhook signing key with dual-key grace period",
       "idempotent": true,
       "route": "/webhook-endpoints/{id}",
-      "handler": "webhook_action"
+      "handler": "webhook_action",
+      "confirm": "consequence"
     },
     {
       "operation_id": "list_change_feed",
@@ -496,7 +541,8 @@
       "summary": "Cancel an async operation",
       "idempotent": true,
       "route": "/operations/{id}",
-      "handler": "operation_action"
+      "handler": "operation_action",
+      "confirm": "consequence"
     },
     {
       "operation_id": "list_integrations",
@@ -537,7 +583,8 @@
         "resource": "grdr_deployment_key",
         "role": "create",
         "id_field": "key.id"
-      }
+      },
+      "confirm": "consequence"
     },
     {
       "operation_id": "delete_deployment_key",
@@ -549,35 +596,45 @@
       "terraform": {
         "resource": "grdr_deployment_key",
         "role": "delete"
-      }
+      },
+      "confirm": "typed"
     },
     {
-      "planes": ["operator"],
+      "planes": [
+        "operator"
+      ],
       "idempotent": true,
       "method": "post",
       "operation_id": "request_binding_change",
       "path": "/gitops-binding:change",
-      "summary": "Request replacing or removing the GitOps lock; two operators must prove it"
+      "summary": "Request replacing or removing the GitOps lock; two operators must prove it",
+      "confirm": "consequence"
     },
     {
-      "planes": ["operator"],
+      "planes": [
+        "operator"
+      ],
       "idempotent": true,
       "method": "post",
       "operation_id": "challenge_gitops_operation",
       "path": "/gitops-operations/{id}:challenge",
       "route": "/gitops-operations/{action_path}",
       "handler": "gitops_operation_action",
-      "summary": "Issue the calling operator a one-time challenge for a GitOps operation"
+      "summary": "Issue the calling operator a one-time challenge for a GitOps operation",
+      "confirm": "consequence"
     },
     {
-      "planes": ["operator"],
+      "planes": [
+        "operator"
+      ],
       "idempotent": true,
       "method": "post",
       "operation_id": "attest_gitops_operation",
       "path": "/gitops-operations/{id}:attest",
       "route": "/gitops-operations/{action_path}",
       "handler": "gitops_operation_action",
-      "summary": "Submit an operator's signed proof for a GitOps operation"
+      "summary": "Submit an operator's signed proof for a GitOps operation",
+      "confirm": "consequence"
     }
   ]
 }
