@@ -238,6 +238,7 @@ pub(crate) fn dispatch_with_access(
     let accessible = match kind {
         LocalCommandKind::Ping
         | LocalCommandKind::Status
+        | LocalCommandKind::UpdateStatus
         | LocalCommandKind::QuerySpool
         | LocalCommandKind::ListReceipts
         | LocalCommandKind::ReadActivity => true,
@@ -296,6 +297,15 @@ pub(crate) fn dispatch_with_access(
         LocalCommandKind::QuerySpool => handle_query_spool(req, state),
         LocalCommandKind::SetRuleMode => {
             crate::rule_ops::handle_set_rule_mode(req, state, privileged_caller, caller)
+        }
+        LocalCommandKind::UpdateStatus
+        | LocalCommandKind::UpdateCheck
+        | LocalCommandKind::UpdateApply
+        | LocalCommandKind::UpdateRollback
+        | LocalCommandKind::UpdatePause
+        | LocalCommandKind::UpdateResume
+        | LocalCommandKind::UpdatePin => {
+            crate::update_ops::handle_local_update_command(kind, req, state, privileged_caller)
         }
         LocalCommandKind::Unspecified => {
             local_err(req, "GRDR-DAEM-0004", "unspecified local command kind")
