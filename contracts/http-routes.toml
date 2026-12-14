@@ -1,0 +1,644 @@
+# Inventory of standards-fixed, non-Connect HTTP routes served by grdr-server.
+# Every HTTP route outside `/grdr.*` Connect RPC services (and the temporary `/v1` hand REST
+# endpoints pending removal in #954) MUST be declared here. grdr-server parses this manifest at
+# boot, verifies bidirectional 1:1 parity with owning-module `handler_for` registries, and
+# refuses to start (`GRDR-API-0023`) on missing handlers, orphan handlers, or method mismatches.
+#
+# Qualification (`reason`, closed enum):
+#   - standard: The route path, HTTP methods, and wire shape are mandated by a published open
+#     standard or draft specification (RFC, OpenID Connect Core/Discovery/AuthZEN/SSF, OASIS
+#     SAML 2.0, W3C WebAuthn, MCP). Requires a non-empty `standard` reference with section(s).
+#   - browser_navigation: Same-origin HTTP boundary routes for browser cookie sessions (BFF, D-42)
+#     or loopback local-console token exchange (`/_grdr/console/launch`) that cannot live on RPC.
+#   - vendor_callback: Fixed webhook/evaluation callback contracts defined by external third-party
+#     vendors (Anthropic, Microsoft Copilot Studio, chat platforms). Note: `/v1/adapters/*` paths
+#     remain declared here at their currently mounted paths until the `/adapters/*` migration
+#     completes (#946/#954).
+#   - probe: Unauthenticated health probes (`/livez`, `/readyz`) isolated to the `management`
+#     listener. Management listeners MUST NOT mount anything except `reason = "probe"` routes.
+#
+# How to add an entry:
+#   1. Confirm the route satisfies one of the four `reason` values above (otherwise add a Connect
+#      RPC in `contracts/proto/` instead; see docs/design/23 section 1 and ADR-0058 section 6).
+#   2. Add a `[[route]]` block with unique `id`, `path`, uppercase `methods`, `listener`
+#      (`api` | `operator` | `management`), `plane` (`console` | `operator` | `both`),
+#      `auth` (`public` | `console_session` | `bearer` | `client_auth` | `vendor_signature` |
+#      `device_proof`), optional `condition`, `reason`, `standard` (required for `standard`),
+#      `owner` (module name), optional `openapi` (`scim` | `oauth-oidc`), and `handler`.
+#   3. Register the handler in `<owner>::handler_for(id)` and, if `openapi` is set, update the
+#      matching document under `contracts/openapi/`.
+#   4. Verify with `cargo test --locked -p grdr-server http_routes`.
+
+schema = "grdr.http-routes.v1"
+
+# --- Federation public routes (OIDC, JWKS, OAuth metadata, CIMD, Device/Token grants) ---
+
+[[route]]
+id = "federation.oidc_discovery"
+path = "/.well-known/openid-configuration"
+methods = ["GET"]
+listener = "api"
+plane = "console"
+auth = "public"
+reason = "standard"
+standard = "OpenID Connect Discovery 1.0 section 3; RFC 8414 section 3"
+owner = "federation"
+openapi = "oauth-oidc"
+handler = "oidc_discovery"
+
+[[route]]
+id = "federation.jwks"
+path = "/.well-known/jwks.json"
+methods = ["GET"]
+listener = "api"
+plane = "console"
+auth = "public"
+reason = "standard"
+standard = "RFC 7517 section 5; OpenID Connect Discovery 1.0 section 3"
+owner = "federation"
+openapi = "oauth-oidc"
+handler = "jwks"
+
+[[route]]
+id = "federation.protected_resource"
+path = "/.well-known/oauth-protected-resource"
+methods = ["GET"]
+listener = "api"
+plane = "console"
+auth = "public"
+reason = "standard"
+standard = "RFC 9728 section 3"
+owner = "federation"
+openapi = "oauth-oidc"
+handler = "protected_resource"
+
+[[route]]
+id = "federation.ssf_configuration"
+path = "/.well-known/ssf-configuration"
+methods = ["GET"]
+listener = "api"
+plane = "console"
+auth = "public"
+reason = "standard"
+standard = "OpenID Shared Signals Framework 1.0 section 7"
+owner = "federation"
+handler = "ssf_configuration"
+
+[[route]]
+id = "federation.cimd_mcp_broker"
+path = "/clients/mcp-broker"
+methods = ["GET"]
+listener = "api"
+plane = "console"
+auth = "public"
+reason = "standard"
+standard = "MCP 2026-07-28 Client ID Metadata Document"
+owner = "federation"
+handler = "cimd_mcp_broker"
+
+[[route]]
+id = "federation.oauth_device_authorization"
+path = "/oauth2/device_authorization"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "public"
+reason = "standard"
+standard = "RFC 8628 section 3.1, section 3.2"
+owner = "federation"
+openapi = "oauth-oidc"
+handler = "oauth_device_authorization"
+
+[[route]]
+id = "federation.oauth_token"
+path = "/oauth2/token"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "client_auth"
+reason = "standard"
+standard = "RFC 6749 section 3.2; RFC 8628 section 3.4; RFC 8693; RFC 7523"
+owner = "federation"
+openapi = "oauth-oidc"
+handler = "oauth_token"
+
+# --- Federation protected routes (OAuth, AuthZEN, SCIM 2.0, SSF) ---
+
+[[route]]
+id = "federation.oauth_status_list"
+path = "/oauth2/status-list"
+methods = ["GET"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "draft-ietf-oauth-status-list section 5"
+owner = "federation"
+openapi = "oauth-oidc"
+handler = "oauth_status_list"
+
+[[route]]
+id = "federation.oauth_device_authorize"
+path = "/oauth2/device_authorize"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "RFC 8628 section 3.3"
+owner = "federation"
+handler = "oauth_device_authorize"
+
+[[route]]
+id = "federation.oauth_transaction_token"
+path = "/oauth2/transaction-token"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "draft-ietf-oauth-transaction-tokens section 4"
+owner = "federation"
+openapi = "oauth-oidc"
+handler = "oauth_transaction_token"
+
+[[route]]
+id = "federation.authzen_evaluation"
+path = "/access/v1/evaluation"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "OpenID AuthZEN Authorization API 1.0 section 7"
+owner = "federation"
+handler = "authzen_evaluation"
+
+[[route]]
+id = "scim.users.collection"
+path = "/scim/v2/Users"
+methods = ["GET", "POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "RFC 7643 section 4.1; RFC 7644 section 3.2, section 3.3; RFC 9865"
+owner = "federation"
+openapi = "scim"
+handler = "scim_users_collection"
+
+[[route]]
+id = "scim.users.item"
+path = "/scim/v2/Users/{id}"
+methods = ["GET", "PATCH", "DELETE"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "RFC 7644 section 3.2, section 3.5.2, section 3.6"
+owner = "federation"
+openapi = "scim"
+handler = "scim_users_item"
+
+[[route]]
+id = "scim.groups.collection"
+path = "/scim/v2/Groups"
+methods = ["GET", "POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "RFC 7643 section 4.2; RFC 7644 section 3.2, section 3.3; RFC 9865"
+owner = "federation"
+openapi = "scim"
+handler = "scim_groups_collection"
+
+[[route]]
+id = "scim.agents.collection"
+path = "/scim/v2/Agents"
+methods = ["GET"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "RFC 7643 section 3.3; RFC 7644 section 3.2; RFC 9865"
+owner = "federation"
+openapi = "scim"
+handler = "scim_agents_collection"
+
+[[route]]
+id = "federation.ssf_streams"
+path = "/ssf/streams"
+methods = ["GET", "POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "OpenID Shared Signals Framework 1.0 section 8.1"
+owner = "federation"
+handler = "ssf_streams"
+
+[[route]]
+id = "federation.ssf_poll"
+path = "/ssf/poll"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "RFC 8936 section 2; OpenID Shared Signals Framework 1.0 section 6.2"
+owner = "federation"
+handler = "ssf_poll"
+
+[[route]]
+id = "federation.ssf_events"
+path = "/ssf/events"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "OpenID Shared Signals Framework 1.0; RFC 8417"
+owner = "federation"
+handler = "ssf_events"
+
+# --- Browser BFF session boundary ---
+
+[[route]]
+id = "bff.auth_methods"
+path = "/bff/auth-methods"
+methods = ["GET"]
+listener = "api"
+plane = "both"
+auth = "public"
+condition = "bff"
+reason = "browser_navigation"
+owner = "bff"
+handler = "auth_methods"
+
+[[route]]
+id = "bff.session"
+path = "/bff/session"
+methods = ["GET"]
+listener = "api"
+plane = "both"
+auth = "console_session"
+condition = "bff"
+reason = "browser_navigation"
+owner = "bff"
+handler = "session_info"
+
+[[route]]
+id = "bff.logout"
+path = "/auth/logout"
+methods = ["POST"]
+listener = "api"
+plane = "both"
+auth = "console_session"
+condition = "bff"
+reason = "browser_navigation"
+owner = "bff"
+handler = "logout"
+
+[[route]]
+id = "bff.live"
+path = "/bff/live"
+methods = ["GET"]
+listener = "api"
+plane = "console"
+auth = "console_session"
+condition = "bff"
+reason = "browser_navigation"
+owner = "bff"
+handler = "live"
+
+# --- Browser BFF OIDC ---
+
+[[route]]
+id = "oidc.login"
+path = "/auth/login"
+methods = ["GET"]
+listener = "api"
+plane = "both"
+auth = "public"
+condition = "oidc"
+reason = "standard"
+standard = "OpenID Connect Core 1.0 section 3.1.2; RFC 7636"
+owner = "oidc"
+handler = "login"
+
+[[route]]
+id = "oidc.callback"
+path = "/auth/callback"
+methods = ["GET"]
+listener = "api"
+plane = "both"
+auth = "public"
+condition = "oidc"
+reason = "standard"
+standard = "OpenID Connect Core 1.0 section 3.1.2.5; RFC 7636"
+owner = "oidc"
+handler = "callback"
+
+# --- Browser BFF SAML 2.0 ---
+
+[[route]]
+id = "saml.login"
+path = "/auth/saml/login"
+methods = ["GET"]
+listener = "api"
+plane = "both"
+auth = "public"
+condition = "saml"
+reason = "standard"
+standard = "SAML 2.0 Bindings section 3.4"
+owner = "saml"
+handler = "login"
+
+[[route]]
+id = "saml.acs"
+path = "/auth/saml/acs"
+methods = ["POST"]
+listener = "api"
+plane = "both"
+auth = "public"
+condition = "saml"
+reason = "standard"
+standard = "SAML 2.0 Bindings section 3.5; SAML 2.0 Profiles section 4.1"
+owner = "saml"
+handler = "acs"
+
+[[route]]
+id = "saml.metadata"
+path = "/auth/saml/metadata"
+methods = ["GET"]
+listener = "api"
+plane = "both"
+auth = "public"
+condition = "saml"
+reason = "standard"
+standard = "SAML 2.0 Metadata section 2"
+owner = "saml"
+handler = "metadata"
+
+# --- Browser BFF WebAuthn / Passkeys ---
+
+[[route]]
+id = "passkeys.credentials.list"
+path = "/auth/webauthn/credentials"
+methods = ["GET"]
+listener = "api"
+plane = "both"
+auth = "console_session"
+condition = "passkeys"
+reason = "standard"
+standard = "W3C WebAuthn Level 3"
+owner = "passkeys"
+handler = "list_credentials"
+
+[[route]]
+id = "passkeys.credentials.delete"
+path = "/auth/webauthn/credentials/{id}"
+methods = ["DELETE"]
+listener = "api"
+plane = "both"
+auth = "console_session"
+condition = "passkeys"
+reason = "standard"
+standard = "W3C WebAuthn Level 3"
+owner = "passkeys"
+handler = "delete_credential"
+
+[[route]]
+id = "passkeys.register.start"
+path = "/auth/webauthn/register/start"
+methods = ["POST"]
+listener = "api"
+plane = "both"
+auth = "console_session"
+condition = "passkeys"
+reason = "standard"
+standard = "W3C WebAuthn Level 3 section 5.1"
+owner = "passkeys"
+handler = "register_start"
+
+[[route]]
+id = "passkeys.register.finish"
+path = "/auth/webauthn/register/finish"
+methods = ["POST"]
+listener = "api"
+plane = "both"
+auth = "console_session"
+condition = "passkeys"
+reason = "standard"
+standard = "W3C WebAuthn Level 3 section 7.1"
+owner = "passkeys"
+handler = "register_finish"
+
+[[route]]
+id = "passkeys.step_up.start"
+path = "/auth/webauthn/step-up/start"
+methods = ["POST"]
+listener = "api"
+plane = "both"
+auth = "console_session"
+condition = "passkeys"
+reason = "standard"
+standard = "W3C WebAuthn Level 3 section 5.2"
+owner = "passkeys"
+handler = "step_up_start"
+
+[[route]]
+id = "passkeys.step_up.finish"
+path = "/auth/webauthn/step-up/finish"
+methods = ["POST"]
+listener = "api"
+plane = "both"
+auth = "console_session"
+condition = "passkeys"
+reason = "standard"
+standard = "W3C WebAuthn Level 3 section 7.2"
+owner = "passkeys"
+handler = "step_up_finish"
+
+# --- Operator-only WebAuthn bootstrap & login ---
+
+[[route]]
+id = "bootstrap.operator.enroll_start"
+path = "/auth/operator/bootstrap/start"
+methods = ["POST"]
+listener = "operator"
+plane = "operator"
+auth = "client_auth"
+condition = "operator_bootstrap"
+reason = "standard"
+standard = "W3C WebAuthn Level 3 section 5.1"
+owner = "bootstrap"
+handler = "enroll_start"
+
+[[route]]
+id = "bootstrap.operator.enroll_finish"
+path = "/auth/operator/bootstrap/finish"
+methods = ["POST"]
+listener = "operator"
+plane = "operator"
+auth = "client_auth"
+condition = "operator_bootstrap"
+reason = "standard"
+standard = "W3C WebAuthn Level 3 section 7.1"
+owner = "bootstrap"
+handler = "enroll_finish"
+
+[[route]]
+id = "bootstrap.webauthn.login_start"
+path = "/auth/webauthn/login/start"
+methods = ["POST"]
+listener = "operator"
+plane = "operator"
+auth = "public"
+condition = "operator_bootstrap"
+reason = "standard"
+standard = "W3C WebAuthn Level 3 section 5.2"
+owner = "bootstrap"
+handler = "login_start"
+
+[[route]]
+id = "bootstrap.webauthn.login_finish"
+path = "/auth/webauthn/login/finish"
+methods = ["POST"]
+listener = "operator"
+plane = "operator"
+auth = "public"
+condition = "operator_bootstrap"
+reason = "standard"
+standard = "W3C WebAuthn Level 3 section 7.2"
+owner = "bootstrap"
+handler = "login_finish"
+
+# --- MCP Streamable HTTP & metadata ---
+
+[[route]]
+id = "mcp.protected_resource_metadata"
+path = "/.well-known/oauth-protected-resource/mcp"
+methods = ["GET"]
+listener = "api"
+plane = "console"
+auth = "public"
+reason = "standard"
+standard = "RFC 9728 section 3.1; MCP 2026-07-28"
+owner = "mcp_server"
+handler = "protected_resource_metadata"
+
+[[route]]
+id = "mcp.register"
+path = "/mcp/register"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "public"
+reason = "standard"
+standard = "MCP 2026-07-28; RFC 7591"
+owner = "mcp_server"
+handler = "register"
+
+[[route]]
+id = "mcp.rpc"
+path = "/mcp"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "MCP 2026-07-28 Streamable HTTP"
+owner = "mcp_server"
+handler = "rpc"
+
+# --- Third-party vendor callbacks ---
+
+[[route]]
+id = "vpa.anthropic.inference_hook"
+path = "/v1/adapters/anthropic/inference-hooks/{instance}"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "vendor_signature"
+reason = "vendor_callback"
+standard = "Anthropic Inference Hooks webhook specification"
+owner = "vpa"
+handler = "anthropic_inference_hook"
+
+[[route]]
+id = "vpa.copilot_studio.validate"
+path = "/v1/adapters/copilot-studio/{instance}/validate"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "vendor_signature"
+reason = "vendor_callback"
+standard = "Microsoft Copilot Studio External Security Provider"
+owner = "vpa"
+handler = "copilot_validate"
+
+[[route]]
+id = "vpa.copilot_studio.analyze_tool_execution"
+path = "/v1/adapters/copilot-studio/{instance}/analyze-tool-execution"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "vendor_signature"
+reason = "vendor_callback"
+standard = "Microsoft Copilot Studio External Security Provider"
+owner = "vpa"
+handler = "copilot_analyze"
+
+[[route]]
+id = "chat.callback"
+path = "/v1/adapters/chat/{instance}/callback"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "vendor_signature"
+reason = "vendor_callback"
+standard = "Chat platform interactive callback contract"
+owner = "chat"
+handler = "callback"
+
+# --- Loopback local console launch ---
+
+[[route]]
+id = "console_launch.launch"
+path = "/_grdr/console/launch"
+methods = ["GET", "POST"]
+listener = "api"
+plane = "console"
+auth = "client_auth"
+condition = "console_launch"
+reason = "browser_navigation"
+owner = "console_launch"
+handler = "launch"
+
+# --- Management listener health probes ---
+
+[[route]]
+id = "listeners.livez"
+path = "/livez"
+methods = ["GET"]
+listener = "management"
+plane = "both"
+auth = "public"
+reason = "probe"
+standard = "Kubernetes liveness probe convention"
+owner = "listeners"
+handler = "livez"
+
+[[route]]
+id = "listeners.readyz"
+path = "/readyz"
+methods = ["GET"]
+listener = "management"
+plane = "both"
+auth = "public"
+reason = "probe"
+standard = "Kubernetes readiness probe convention"
+owner = "listeners"
+handler = "readyz"

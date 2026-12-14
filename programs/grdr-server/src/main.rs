@@ -35,6 +35,7 @@ mod feed;
 mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
+mod http_routes;
 mod listeners;
 #[cfg(test)]
 mod operator_ha_pg_tests;
@@ -520,6 +521,10 @@ async fn main() -> ExitCode {
         bff.start_expiry_worker();
     }
     federation.start_prune_worker();
+    if let Err(err) = http_routes::validate_boot_routes() {
+        error!(code = http_routes::CODE_API_ROUTE_TABLE, error = %err, "Invalid HTTP route manifest");
+        return ExitCode::FAILURE;
+    }
     let console_router = routes::build_console_router_with_federation(
         state.clone(),
         boot.api.web_dir.clone(),

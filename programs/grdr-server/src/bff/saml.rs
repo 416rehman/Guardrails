@@ -10,7 +10,7 @@ use axum::Router;
 use axum::extract::{DefaultBodyLimit, Form, FromRequest, Request, State};
 use axum::http::header;
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::MethodRouter;
 use grdr_crypto::sha256_hex;
 use jiff::Timestamp;
 use saml_rs::constants::CertUse;
@@ -23,6 +23,10 @@ use saml_rs::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::http_routes::{
+    ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable, RoutePlane,
+    binding_from_table, ids_from_table, mount_owner_routes, try_path_for,
+};
 use crate::store::kv::{Expect, KvError};
 
 use super::pending::{begin_flow, flow_key, redirect};
@@ -30,10 +34,30 @@ use super::session::add_duration;
 use super::{Account, Bff, Error, SignIn, private_response};
 
 const PROTOCOL: &str = "saml";
-const ACS: &str = "/auth/saml/acs";
-const METADATA: &str = "/auth/saml/metadata";
 const MAX_FORM_BYTES: usize = 512 * 1024;
 pub(super) const REPLAY_PREFIX: &str = "replay/saml/";
+
+const HANDLERS: RouteHandlerTable<(Arc<Bff>, Arc<Service>)> = &[
+    ("login", || RouteBinding::get(login)),
+    ("acs", || {
+        RouteBinding::post(callback)
+            .map_router(|router| router.layer(DefaultBodyLimit::max(MAX_FORM_BYTES)))
+    }),
+    ("metadata", || RouteBinding::get(metadata)),
+];
+
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
+}
+
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<(Arc<Bff>, Arc<Service>)>> {
+    binding_from_table(HANDLERS, id)
+}
+
+#[allow(dead_code)]
+pub(crate) fn handler_for(id: &str) -> Option<MethodRouter<(Arc<Bff>, Arc<Service>)>> {
+    binding_for(id).map(|binding| binding.router)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,7 +68,7 @@ pub(super) struct Config {
     pub(super) accounts: BTreeMap<String, Account>,
 }
 
-pub(super) struct Service {
+pub(crate) struct Service {
     sp: Saml<Sp>,
     idp: IdpDescriptor,
     entity: EntityId,
@@ -72,12 +96,17 @@ pub(super) struct Replay<'a>(pub(super) &'a Bff);
 impl Service {
     pub(super) fn new(bff: &Bff, config: Config) -> Result<Self, Error> {
         super::config::validate_accounts(bff, &config.accounts)?;
+        let acs_path = try_path_for("saml.acs").map_err(|_| Error::Invalid)?;
+        let metadata_path = try_path_for("saml.metadata").map_err(|_| Error::Invalid)?;
         let acs = bff
             .origin()
-            .join(ACS)
+            .join(acs_path)
             .map_err(|_| Error::Invalid)?
             .to_string();
-        let entity = bff.origin().join(METADATA).map_err(|_| Error::Invalid)?;
+        let entity = bff
+            .origin()
+            .join(metadata_path)
+            .map_err(|_| Error::Invalid)?;
         let entity = EntityId::try_new(entity.to_string()).map_err(|_| Error::Invalid)?;
         let endpoint = AcsEndpoint::post(&acs).map_err(|_| Error::Invalid)?;
         let policy = SpValidationPolicy {
@@ -148,15 +177,15 @@ impl ReplayCache for Replay<'_> {
     }
 }
 
-pub(super) fn router(bff: Arc<Bff>, sp: Arc<Service>) -> Router {
-    Router::new()
-        .route("/auth/saml/login", get(login))
-        .route(
-            ACS,
-            post(callback).layer(DefaultBodyLimit::max(MAX_FORM_BYTES)),
-        )
-        .route(METADATA, get(metadata))
-        .with_state((bff, sp))
+pub(super) fn router(bff: Arc<Bff>, sp: Arc<Service>, plane: RoutePlane) -> Router {
+    mount_owner_routes(
+        OwnerModule::Saml,
+        ListenerKind::Api,
+        plane,
+        |spec| matches!(spec.condition, None | Some(RouteCondition::Saml)),
+        binding_for,
+    )
+    .with_state((bff, sp))
 }
 
 async fn metadata(State((_, sp)): State<(Arc<Bff>, Arc<Service>)>) -> Response {

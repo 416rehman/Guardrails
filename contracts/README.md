@@ -15,6 +15,8 @@ Contributors changing behaviour, integrators reading the API, and operators who 
 | [`cedar/`](cedar/) | The Cedar schemas that policies are written against |
 | [`interface/`](interface/) | Words, icons, colours, routes, shortcuts and brand for every screen |
 | [`codes/`](codes/) | The register of every `GRDR-<AREA>-<NNNN>` error code |
+| `http-routes.toml` | Standards-fixed, browser BFF, vendor callback, and probe HTTP routes outside Connect RPC |
+| [`openapi/`](openapi/) | Hand-kept OpenAPI 3.1 specifications for SCIM 2.0 and OAuth 2.0 / OIDC standards routes |
 | `limits.toml` | Time-outs, size limits, memory budgets and retry policies, with sections for the endpoint, the server, the uplink, the broker and packs |
 | `defaults.toml` | Starting defaults for install profile, capture level, retention periods, privacy profile, network mode, baseline rules and deployment keys, plus option catalogues and override layer precedence |
 | `server-boot.toml` | Default server boot configuration keys and their environment variable overrides, shared by `grdr-server`, `grdr server preflight`, and every install shape |

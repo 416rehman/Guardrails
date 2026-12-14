@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::extract::{Request, State};
 use axum::http::header;
 use axum::response::Response;
-use axum::routing::post;
+use axum::routing::MethodRouter;
 use axum::{Json, Router};
 use grdr_crypto::sha256_hex;
 use jiff::Timestamp;
@@ -18,6 +18,10 @@ use webauthn_rs::prelude::*;
 use zeroize::Zeroizing;
 
 use crate::auth::constant_time_eq;
+use crate::http_routes::{
+    ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable, RoutePlane,
+    binding_from_table, ids_from_table, mount_owner_routes,
+};
 use crate::store::kv::{Expect, KvError, Versioned};
 
 pub(super) use super::bootstrap_delivery::{Delivery, Notice};
@@ -71,12 +75,39 @@ struct Registration {
     state: PasskeyRegistration,
 }
 
+const HANDLERS: RouteHandlerTable<Arc<Bff>> = &[
+    ("enroll_start", || RouteBinding::post(enroll_start)),
+    ("enroll_finish", || RouteBinding::post(enroll_finish)),
+    ("login_start", || RouteBinding::post(login_start)),
+    ("login_finish", || RouteBinding::post(login_finish)),
+];
+
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
+}
+
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<Arc<Bff>>> {
+    binding_from_table(HANDLERS, id)
+}
+
+#[allow(dead_code)]
+pub(crate) fn handler_for(id: &str) -> Option<MethodRouter<Arc<Bff>>> {
+    binding_for(id).map(|binding| binding.router)
+}
+
 pub(super) fn router() -> Router<Arc<Bff>> {
-    Router::new()
-        .route("/auth/operator/bootstrap/start", post(enroll_start))
-        .route("/auth/operator/bootstrap/finish", post(enroll_finish))
-        .route("/auth/webauthn/login/start", post(login_start))
-        .route("/auth/webauthn/login/finish", post(login_finish))
+    mount_owner_routes(
+        OwnerModule::Bootstrap,
+        ListenerKind::Operator,
+        RoutePlane::Operator,
+        |spec| {
+            matches!(
+                spec.condition,
+                None | Some(RouteCondition::OperatorBootstrap)
+            )
+        },
+        binding_for,
+    )
 }
 
 pub(crate) fn initialize(bff: &Bff) -> Result<Option<Notice>, Error> {

@@ -16,7 +16,7 @@ use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, ServerSecurityConfig
 use crate::federation::FederationState;
 
 use super::{
-    MCP_PATH, PROTECTED_RESOURCE_METADATA_PATH, canonical_mcp_origins, resolve_request_origin,
+    canonical_mcp_origins, mcp_path, protected_resource_metadata_path, resolve_request_origin,
 };
 
 const AGENT_PRINCIPAL_PREFIX: &str = "agent:";
@@ -34,9 +34,10 @@ pub(super) fn canonical_resources(
     security: Option<&ServerSecurityConfig>,
     public_url: &str,
 ) -> Vec<String> {
+    let path = mcp_path();
     canonical_mcp_origins(security, public_url)
         .into_iter()
-        .map(|origin| format!("{origin}{MCP_PATH}"))
+        .map(|origin| format!("{origin}{path}"))
         .collect()
 }
 
@@ -86,7 +87,8 @@ pub(super) fn unauthorized_challenge(origin: &str, msg: &str) -> Response {
     )
         .into_response();
     let challenge = format!(
-        r#"Bearer error="invalid_token", resource_metadata="{origin}{PROTECTED_RESOURCE_METADATA_PATH}""#
+        r#"Bearer error="invalid_token", resource_metadata="{origin}{}""#,
+        protected_resource_metadata_path()
     );
     if let Ok(hv) = HeaderValue::from_str(&challenge) {
         resp.headers_mut().insert(header::WWW_AUTHENTICATE, hv);

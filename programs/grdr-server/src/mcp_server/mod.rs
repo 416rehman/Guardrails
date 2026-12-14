@@ -17,12 +17,16 @@ use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::MethodRouter;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::auth::{AuthContext, AuthPlane, ServerSecurityConfig};
 use crate::federation::FederationState;
+use crate::http_routes::{
+    ListenerKind, OwnerModule, RouteAuth, RouteBinding, RouteHandlerTable, RoutePlane,
+    binding_from_table, ids_from_table, mount_owner_routes, path_for,
+};
 use crate::routes::rest::json_scan::{JsonBounds, parse_json_bytes};
 use crate::store::AppState;
 
@@ -38,10 +42,43 @@ use tools::{
 pub use proposals::McpProposalStore;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
-pub const MCP_PATH: &str = "/mcp";
-/// RFC 9728 section 3.1 form for a resource with a path, so it never overlaps the issuer-level
-/// `/.well-known/oauth-protected-resource` served by the federation routes.
-pub const PROTECTED_RESOURCE_METADATA_PATH: &str = "/.well-known/oauth-protected-resource/mcp";
+
+const HANDLERS: RouteHandlerTable<AppState> = &[
+    ("protected_resource_metadata", || {
+        RouteBinding::get(get_protected_resource_metadata)
+    }),
+    ("register", || {
+        RouteBinding::post(reject_dynamic_client_registration)
+    }),
+    ("rpc", || {
+        RouteBinding::post(handle_mcp_rpc).map_router(|router| {
+            router
+                .get(reject_stateless_stream)
+                .delete(reject_stateless_stream)
+        })
+    }),
+];
+
+pub(crate) fn mcp_path() -> &'static str {
+    path_for("mcp.rpc")
+}
+
+pub(crate) fn protected_resource_metadata_path() -> &'static str {
+    path_for("mcp.protected_resource_metadata")
+}
+
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
+}
+
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<AppState>> {
+    binding_from_table(HANDLERS, id)
+}
+
+#[allow(dead_code)]
+pub(crate) fn handler_for(id: &str) -> Option<MethodRouter<AppState>> {
+    binding_for(id).map(|binding| binding.router)
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct JsonRpcRequest {
@@ -54,29 +91,30 @@ pub struct JsonRpcRequest {
 }
 
 pub fn mcp_public_router() -> Router<AppState> {
-    Router::new()
-        .route(
-            PROTECTED_RESOURCE_METADATA_PATH,
-            get(get_protected_resource_metadata),
-        )
-        .route("/mcp/register", post(reject_dynamic_client_registration))
+    mount_owner_routes(
+        OwnerModule::McpServer,
+        ListenerKind::Api,
+        RoutePlane::Console,
+        |spec| spec.auth == RouteAuth::Public,
+        binding_for,
+    )
 }
 
 pub fn mcp_router(security: ServerSecurityConfig, federation: FederationState) -> Router<AppState> {
-    Router::new()
-        .route(
-            MCP_PATH,
-            post(handle_mcp_rpc)
-                .get(reject_stateless_stream)
-                .delete(reject_stateless_stream),
-        )
-        .route_layer(middleware::from_fn_with_state(
-            McpAuthState {
-                security,
-                federation,
-            },
-            require_mcp_bearer,
-        ))
+    mount_owner_routes(
+        OwnerModule::McpServer,
+        ListenerKind::Api,
+        RoutePlane::Console,
+        |spec| spec.auth == RouteAuth::Bearer,
+        binding_for,
+    )
+    .route_layer(middleware::from_fn_with_state(
+        McpAuthState {
+            security,
+            federation,
+        },
+        require_mcp_bearer,
+    ))
 }
 
 async fn get_protected_resource_metadata(
@@ -89,7 +127,7 @@ async fn get_protected_resource_metadata(
     let issuer = federation.issuer_url().await;
     let origin = resolve_request_origin(&headers, sec_ref, &issuer);
     Json(json!({
-        "resource": format!("{origin}{MCP_PATH}"),
+        "resource": format!("{origin}{}", mcp_path()),
         "authorization_servers": [issuer],
         "resource_name": format!("{} MCP Server", brand.product_name),
         "scopes_supported": [SCOPE_MCP_READ, SCOPE_MCP_PROPOSE, SCOPE_MCP_API_READ],
@@ -166,7 +204,8 @@ async fn handle_mcp_rpc(
         )
             .into_response();
         let challenge = format!(
-            r#"Bearer error="insufficient_scope", scope="mcp:read mcp:propose", resource_metadata="{origin}{PROTECTED_RESOURCE_METADATA_PATH}""#
+            r#"Bearer error="insufficient_scope", scope="mcp:read mcp:propose", resource_metadata="{origin}{}""#,
+            protected_resource_metadata_path()
         );
         if let Ok(hv) = HeaderValue::from_str(&challenge) {
             resp.headers_mut().insert(header::WWW_AUTHENTICATE, hv);

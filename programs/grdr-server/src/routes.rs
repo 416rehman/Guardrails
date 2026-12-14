@@ -91,7 +91,7 @@ pub fn build_console_router_with_federation(
             PENDING_COMMANDS_PATH,
             post(rpc::inventory::pending_commands),
         )
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_device_proof,
         ));
@@ -370,7 +370,7 @@ pub fn build_console_router_with_federation(
         .merge(rpc::activity_reads::routes())
         .merge(rpc::support_access::console_routes())
         .merge(rpc::operations::routes())
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_console_auth,
         ));
@@ -387,7 +387,7 @@ pub fn build_console_router_with_federation(
     let rpc_contract = rpc::RpcContract::new(&state);
     let launch = security.console_launch.clone();
     let bff = security.bff.clone();
-    let fed_protected = crate::federation::protected_routes(fed_state.clone()).layer(
+    let fed_protected = crate::federation::protected_routes(fed_state.clone()).route_layer(
         middleware::from_fn_with_state(auth_state.clone(), require_console_auth),
     );
 
@@ -490,7 +490,7 @@ pub fn build_operator_router_with_security(
             post(rpc::operator::approve_server_certificate_switch),
         )
         .merge(rpc::support_access::operator_routes())
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_dedicated_operator_auth,
         ));
