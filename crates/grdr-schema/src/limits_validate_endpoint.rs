@@ -24,33 +24,10 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
             "endpoint.memory_mb.total_resident_target",
             mem.total_resident_target,
         ),
-        (
-            "endpoint.latency_ms.shim_hang_max",
-            ep.latency_ms.shim_hang_max,
-        ),
-        (
-            "endpoint.latency_ms.policy_1000_p99",
-            ep.latency_ms.policy_1000_p99,
-        ),
-        (
-            "endpoint.latency_ms.proxy_added_p99",
-            ep.latency_ms.proxy_added_p99,
-        ),
-        (
-            "endpoint.latency_ms.proxy_first_byte_p99",
-            ep.latency_ms.proxy_first_byte_p99,
-        ),
     ] {
         ensure_positive_u64(k, u64::from(v))?;
     }
-    let latency = &ep.latency_ms;
-    let margin = latency.watchdog_margin;
-    if margin == 0 || margin >= latency.shim_hang_max.saturating_sub(margin) {
-        return Err(bound_err(
-            "endpoint.latency_ms.watchdog_margin",
-            "must be positive and leave time for providers after reserving both margins",
-        ));
-    }
+    crate::limits_latency::validate_latency_ms(&ep.latency_ms)?;
     if !(ep.cpu_pct.idle_max.is_finite()
         && ep.cpu_pct.idle_max > 0.0
         && ep.cpu_pct.idle_max <= 100.0)
@@ -74,35 +51,11 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
     ] {
         ensure_le(k, u64::from(v), u64::from(ep.disk_mb.total_cap))?;
     }
-    for (k, low, high) in [
-        (
-            "endpoint.latency_ms.hook_linux_p50",
-            ep.latency_ms.hook_linux_p50,
-            ep.latency_ms.hook_linux_p99,
-        ),
-        (
-            "endpoint.latency_ms.hook_macos_p50",
-            ep.latency_ms.hook_macos_p50,
-            ep.latency_ms.hook_macos_p99,
-        ),
-        (
-            "endpoint.latency_ms.hook_windows_p50",
-            ep.latency_ms.hook_windows_p50,
-            ep.latency_ms.hook_windows_p99,
-        ),
-        (
-            "endpoint.latency_ms.fastpath_cached_us",
-            ep.latency_ms.fastpath_cached_us,
-            ep.latency_ms.fastpath_uncached_us,
-        ),
-        (
-            "endpoint.prompts.median_per_dev_day",
-            ep.prompts.median_per_dev_day,
-            ep.prompts.p95_per_dev_day,
-        ),
-    ] {
-        ensure_le(k, u64::from(low), u64::from(high))?;
-    }
+    ensure_le(
+        "endpoint.prompts.median_per_dev_day",
+        u64::from(ep.prompts.median_per_dev_day),
+        u64::from(ep.prompts.p95_per_dev_day),
+    )?;
     crate::limits_ipc::validate_ipc(&ep.ipc)?;
     for (k, v) in [
         ("endpoint.prompts.arm_default_ms", ep.prompts.arm_default_ms),
