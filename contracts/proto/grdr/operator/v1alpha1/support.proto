@@ -6,7 +6,9 @@ syntax = "proto3";
 
 package grdr.operator.v1alpha1;
 
+import "grdr/api/overview/v1alpha1/overview.proto";
 import "grdr/api/tenancy/v1alpha1/support_access.proto";
+import "grdr/common/v1alpha1/enums.proto";
 import "grdr/common/v1alpha1/options.proto";
 import "grdr/common/v1alpha1/resources.proto";
 import "grdr/common/v1alpha1/types.proto";
@@ -101,6 +103,37 @@ message ListSupportGrantsResponse {
 message GetOrganisationOverviewRequest {
   // Active grant identifier.
   string grant_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// Organisation overview snapshot returned under an active support grant.
+message GetOrganisationOverviewResponse {
+  // Overall server health status.
+  grdr.common.v1alpha1.ServerHealth server_status = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Total enrolled endpoint devices in the organisation.
+  uint64 total_devices = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Currently online endpoint devices in the organisation.
+  uint64 online_devices = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Total discovered AI coding agents in the organisation.
+  uint64 total_agents = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Total discovered MCP servers in the organisation.
+  uint64 total_mcp_servers = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Active monitored sessions in the organisation.
+  uint64 active_sessions = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Pending step-up approvals in the organisation.
+  uint64 pending_approvals = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Open security findings in the organisation.
+  uint64 open_findings = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Open correlated security incidents in the organisation.
+  uint64 open_incidents = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Current emergency kill-switch state.
+  grdr.common.v1alpha1.KillSwitchState kill_switch = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Operational summary insight tiles.
+  repeated grdr.api.overview.v1alpha1.InsightTile tiles = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Onboarding setup checklist steps.
+  repeated grdr.api.overview.v1alpha1.SetupStep setup_steps = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision and ETag metadata.
+  grdr.common.v1alpha1.RevisionMeta revision = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

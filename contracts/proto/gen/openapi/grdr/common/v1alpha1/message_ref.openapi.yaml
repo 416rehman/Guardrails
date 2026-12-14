@@ -1,0 +1,143 @@
+openapi: 3.1.0
+info:
+  title: grdr.common.v1alpha1
+  description: API documentation for grdr.common.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    google.protobuf.Duration:
+      type: string
+      pattern: ^-?[0-9]+(\.[0-9]{1,9})?s$
+      description: A signed duration in seconds, with up to nine fractional digits and an `s` suffix (for example, `3s` or `-0.001s`).
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.common.v1alpha1.DataClass:
+      type: string
+      title: DataClass
+      enum:
+        - DATA_CLASS_UNSPECIFIED
+        - DATA_CLASS_IDENTIFIER
+        - DATA_CLASS_STRUCTURAL
+        - DATA_CLASS_DERIVED
+        - DATA_CLASS_CONTENT
+      description: Sensitivity data classification attached to every schema field (P8, D-51, RFC 0006).
+    grdr.common.v1alpha1.DecimalInput:
+      type: object
+      properties:
+        raw:
+          type: string
+          title: raw
+          description: Canonical decimal ASCII string without lossy floating-point conversion.
+        scale:
+          type: integer
+          title: scale
+          description: Fractional scale digits preserved during rendering.
+      title: DecimalInput
+      additionalProperties: false
+      description: Exact fixed-point decimal string representation passed into MessageFormat2 tokens.
+    grdr.common.v1alpha1.MessageArg:
+      type: object
+      not:
+        allOf:
+          - anyOf:
+              - required:
+                  - textStructural
+              - required:
+                  - textIdentifier
+              - required:
+                  - textContent
+              - required:
+                  - integer
+              - required:
+                  - decimal
+              - required:
+                  - timestamp
+              - required:
+                  - duration
+          - not:
+              oneOf:
+                - required:
+                    - textStructural
+                - required:
+                    - textIdentifier
+                - required:
+                    - textContent
+                - required:
+                    - integer
+                - required:
+                    - decimal
+                - required:
+                    - timestamp
+                - required:
+                    - duration
+      properties:
+        name:
+          type: string
+          title: name
+          description: Placeholder argument name matching the language-token catalogue schema.
+        valueClass:
+          title: value_class
+          description: Data classification inherited by this specific argument value.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.DataClass'
+        textStructural:
+          type: string
+          title: text_structural
+          description: Structural metadata text argument.
+        textIdentifier:
+          type: string
+          title: text_identifier
+          description: Subject or identifier text argument subject to privacy profile masking.
+        textContent:
+          type: string
+          title: text_content
+          description: Content argument gated by capture policy and content grants.
+        integer:
+          type: string
+          title: integer
+          format: int64
+          description: Integer quantity formatted per negotiated locale.
+        decimal:
+          title: decimal
+          description: Exact fixed-point decimal quantity.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.DecimalInput'
+        timestamp:
+          title: timestamp
+          description: Timestamp formatted in caller timezone.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        duration:
+          title: duration
+          description: Bounded duration formatted for human readers.
+          $ref: '#/components/schemas/google.protobuf.Duration'
+      title: MessageArg
+      additionalProperties: false
+      description: |-
+        Single typed placeholder argument supplied to a MessageRef language token.
+
+        At most one of `textStructural`, `textIdentifier`, `textContent`, `integer`, `decimal`, `timestamp`, `duration` may be set.
+    grdr.common.v1alpha1.MessageRef:
+      type: object
+      properties:
+        tokenId:
+          type: string
+          title: token_id
+          description: Registered language-token identifier (for example "verdict.block.headline").
+        args:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.MessageArg'
+          title: args
+          description: Typed named arguments bound to the language token.
+        sourceHash:
+          type: string
+          title: source_hash
+          description: Digest of the token catalogue source from which this reference was constructed.
+      title: MessageRef
+      additionalProperties: false
+      description: Localisable message reference rendered by UI kits without leaking raw English templates.
+security: []
