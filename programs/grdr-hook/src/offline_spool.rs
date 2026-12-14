@@ -5,22 +5,18 @@
 //! Protected-state-dir resolution (never `/tmp`) and the P8-redacted, size-capped offline hook
 //! spool with bounded file locks and `0o600` permissions.
 
-use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use grdr_crypto::{domain_sha256_hex, fill_random};
-use grdr_peer_os::fs_open::{
-    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, sync_parent_dir,
-};
+use grdr_peer_os::fs_open::{OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file};
 use grdr_peer_os::hook_spool_fs::{
     current_spool_principal_key, set_offline_spool_file_mode, verify_open_dropbox_claim_file_trust,
 };
 use grdr_wire::hook_spool::{
-    HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_DROPS_MAX_BYTES, HOOK_OFFLINE_ROTATE_OVERHEAD_BYTES,
-    HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE, lock_spool_within, offline_spool_dir,
-    protected_dropbox_dir_for,
+    HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE,
+    lock_spool_within, offline_spool_dir, protected_dropbox_dir_for,
 };
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
@@ -31,6 +27,7 @@ use crate::offline_spool_bucket::{
     PreparedSpoolDir, prepare_or_fallback_spool_dir, user_pointer_state_dir,
     write_cached_bucket_name,
 };
+use crate::offline_spool_rotate::{SpoolRotateCtx, read_drops_count, rotate_spool_queue};
 
 const MAX_OFFLINE_REASON_LEN: usize = 96;
 
@@ -49,18 +46,6 @@ pub struct OfflineSpoolEntry<'a> {
     pub verdict: &'a str,
     pub reason: &'a str,
     pub ts_unix_ms: i64,
-}
-
-struct SpoolRotateCtx<'a> {
-    protected: bool,
-    spool_dir: &'a Path,
-    dropbox_dir: Option<&'a Path>,
-    cap_bytes: u64,
-    queue_path: &'a Path,
-    drops_path: &'a Path,
-    line: &'a str,
-    line_len: u64,
-    existing_drops: u64,
 }
 
 #[must_use]
@@ -373,98 +358,6 @@ fn user_default_state_dir() -> Option<PathBuf> {
         .filter(|dir| is_safe_non_temp_candidate(dir))
 }
 
-fn rotate_spool_queue(ctx: &SpoolRotateCtx<'_>) -> std::io::Result<OfflineQueueOutcome> {
-    let SpoolRotateCtx {
-        protected,
-        spool_dir,
-        dropbox_dir,
-        cap_bytes,
-        queue_path,
-        drops_path,
-        line,
-        line_len,
-        existing_drops,
-    } = *ctx;
-    let mut retained = Vec::new();
-    let mut dropped = 0u64;
-    if let Ok(existing_file) = open_nofollow_file(queue_path, OpenNofollowAccess::ReadOnly, 0o600) {
-        let mut raw = Vec::new();
-        let read_cap = cap_bytes.saturating_add(HOOK_OFFLINE_ROTATE_OVERHEAD_BYTES);
-        if existing_file
-            .take(read_cap.saturating_add(1))
-            .read_to_end(&mut raw)
-            .is_ok()
-        {
-            let text = String::from_utf8_lossy(&raw);
-            let mut running = 0u64;
-            let keep_budget = cap_bytes.saturating_div(2).saturating_sub(line_len);
-            for old_line in text.lines().rev() {
-                let sz = u64::try_from(old_line.len().saturating_add(1)).unwrap_or(0);
-                if running.saturating_add(sz) <= keep_budget {
-                    running = running.saturating_add(sz);
-                    retained.push(old_line.to_string());
-                } else {
-                    dropped = dropped.saturating_add(1);
-                }
-            }
-            retained.reverse();
-        }
-    }
-
-    let tmp_queue = unique_tmp_path(spool_dir, &format!("{HOOK_OFFLINE_SPOOL_FILE}.tmp"))?;
-    {
-        let mut tmp = open_nofollow_file(&tmp_queue, OpenNofollowAccess::TruncateCreate, 0o600)
-            .map_err(peer_to_io)?;
-        set_offline_spool_file_mode(&tmp, protected, dropbox_dir).map_err(peer_to_io)?;
-        for kept in &retained {
-            writeln!(tmp, "{kept}")?;
-        }
-        tmp.write_all(line.as_bytes())?;
-        tmp.sync_all()?;
-    }
-    fs::rename(&tmp_queue, queue_path)?;
-    sync_parent_dir(spool_dir).map_err(peer_to_io)?;
-
-    let next_drops = existing_drops.saturating_add(dropped.max(1));
-    let tmp_drops = unique_tmp_path(spool_dir, &format!("{HOOK_OFFLINE_DROPS_FILE}.tmp"))?;
-    {
-        let mut tmp = open_nofollow_file(&tmp_drops, OpenNofollowAccess::TruncateCreate, 0o600)
-            .map_err(peer_to_io)?;
-        set_offline_spool_file_mode(&tmp, protected, dropbox_dir).map_err(peer_to_io)?;
-        tmp.write_all(next_drops.to_string().as_bytes())?;
-        tmp.sync_all()?;
-    }
-    fs::rename(&tmp_drops, drops_path)?;
-    sync_parent_dir(spool_dir).map_err(peer_to_io)?;
-
-    let total = open_nofollow_file(queue_path, OpenNofollowAccess::ReadOnly, 0o600)
-        .and_then(|f| {
-            f.metadata()
-                .map_err(|e| grdr_peer_os::PeerError::PathUnsafe(e.to_string()))
-        })
-        .map_or(line_len, |m| m.len());
-    Ok(OfflineQueueOutcome {
-        path: queue_path.to_path_buf(),
-        total_bytes: total,
-        dropped_count: next_drops,
-    })
-}
-
-fn read_drops_count(drops_path: &Path) -> u64 {
-    let Ok(f) = open_nofollow_file(drops_path, OpenNofollowAccess::ReadOnly, 0o600) else {
-        return 0;
-    };
-    let mut s = String::new();
-    if f.take(HOOK_OFFLINE_DROPS_MAX_BYTES)
-        .read_to_string(&mut s)
-        .is_ok()
-    {
-        s.trim().parse::<u64>().unwrap_or(0)
-    } else {
-        0
-    }
-}
-
 pub(crate) fn unique_tmp_path(dir: &Path, prefix: &str) -> std::io::Result<PathBuf> {
     let mut rand = [0u8; 8];
     fill_random(&mut rand)
@@ -578,6 +471,7 @@ pub(crate) mod tests {
     use grdr_wire::hook_spool::{
         HOOK_OFFLINE_BUCKET_POINTER_FILE, HOOK_OFFLINE_DROPBOX_DIR, parse_protected_bucket_name,
     };
+    use std::fs;
 
     static FIXTURE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
