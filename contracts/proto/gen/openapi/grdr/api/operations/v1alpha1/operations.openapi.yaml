@@ -1,0 +1,641 @@
+openapi: 3.1.0
+info:
+  title: grdr.api.operations.v1alpha1
+  description: API documentation for grdr.api.operations.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.api.operations.v1alpha1.OperationsService/CancelOperation:
+    post:
+      tags:
+        - grdr.api.operations.v1alpha1.OperationsService
+      summary: CancelOperation
+      description: Stops an operation that has not finished.
+      operationId: grdr.api.operations.v1alpha1.OperationsService.CancelOperation
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.operations.v1alpha1.CancelOperationRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.operations.v1alpha1.CancelOperationResponse'
+  /grdr.api.operations.v1alpha1.OperationsService/GetOperation:
+    get:
+      tags:
+        - grdr.api.operations.v1alpha1.OperationsService
+      summary: GetOperation
+      description: Returns one operation.
+      operationId: grdr.api.operations.v1alpha1.OperationsService.GetOperation.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.operations.v1alpha1.GetOperationRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.operations.v1alpha1.GetOperationResponse'
+    post:
+      tags:
+        - grdr.api.operations.v1alpha1.OperationsService
+      summary: GetOperation
+      description: Returns one operation.
+      operationId: grdr.api.operations.v1alpha1.OperationsService.GetOperation
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.operations.v1alpha1.GetOperationRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.operations.v1alpha1.GetOperationResponse'
+  /grdr.api.operations.v1alpha1.OperationsService/ListOperations:
+    get:
+      tags:
+        - grdr.api.operations.v1alpha1.OperationsService
+      summary: ListOperations
+      description: Lists the organisation's operations, newest first.
+      operationId: grdr.api.operations.v1alpha1.OperationsService.ListOperations.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.operations.v1alpha1.ListOperationsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.operations.v1alpha1.ListOperationsResponse'
+    post:
+      tags:
+        - grdr.api.operations.v1alpha1.OperationsService
+      summary: ListOperations
+      description: Lists the organisation's operations, newest first.
+      operationId: grdr.api.operations.v1alpha1.OperationsService.ListOperations
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.operations.v1alpha1.ListOperationsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.operations.v1alpha1.ListOperationsResponse'
+  /grdr.api.operations.v1alpha1.OperationsService/WaitOperation:
+    get:
+      tags:
+        - grdr.api.operations.v1alpha1.OperationsService
+      summary: WaitOperation
+      description: Returns the operation once it is done or the timeout passes, whichever comes first.
+      operationId: grdr.api.operations.v1alpha1.OperationsService.WaitOperation.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.operations.v1alpha1.WaitOperationRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.operations.v1alpha1.WaitOperationResponse'
+    post:
+      tags:
+        - grdr.api.operations.v1alpha1.OperationsService
+      summary: WaitOperation
+      description: Returns the operation once it is done or the timeout passes, whichever comes first.
+      operationId: grdr.api.operations.v1alpha1.OperationsService.WaitOperation
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.operations.v1alpha1.WaitOperationRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.operations.v1alpha1.WaitOperationResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    grdr.api.operations.v1alpha1.CancelOperationRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Resource name, `operations/{id}`, or the bare id.
+      title: CancelOperationRequest
+      additionalProperties: false
+      description: Request for CancelOperation.
+    grdr.api.operations.v1alpha1.CancelOperationResponse:
+      type: object
+      properties:
+        operation:
+          title: operation
+          description: The operation as it stands after the cancellation.
+          $ref: '#/components/schemas/grdr.api.operations.v1alpha1.Operation'
+      title: CancelOperationResponse
+      additionalProperties: false
+      description: Response for CancelOperation.
+    grdr.api.operations.v1alpha1.GetOperationRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Resource name, `operations/{id}`, or the bare id.
+      title: GetOperationRequest
+      additionalProperties: false
+      description: Request for GetOperation.
+    grdr.api.operations.v1alpha1.GetOperationResponse:
+      type: object
+      properties:
+        operation:
+          title: operation
+          description: The operation.
+          $ref: '#/components/schemas/grdr.api.operations.v1alpha1.Operation'
+      title: GetOperationResponse
+      additionalProperties: false
+      description: Response for GetOperation.
+    grdr.api.operations.v1alpha1.ListOperationsRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size (default and maximum from limits).
+        pageToken:
+          type: string
+          title: page_token
+          description: AEAD-sealed opaque page cursor token.
+      title: ListOperationsRequest
+      additionalProperties: false
+      description: Request for ListOperations, newest first.
+    grdr.api.operations.v1alpha1.ListOperationsResponse:
+      type: object
+      properties:
+        operations:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.operations.v1alpha1.Operation'
+          title: operations
+          description: Current page of operations, newest first.
+        pageInfo:
+          title: page_info
+          description: AIP-158 cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+      title: ListOperationsResponse
+      additionalProperties: false
+      description: Response for ListOperations.
+    grdr.api.operations.v1alpha1.Operation:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Resource name, `operations/{id}`.
+        kind:
+          type: string
+          title: kind
+          description: What the work does, for example `policy_change.simulate`.
+        state:
+          title: state
+          description: Lifecycle state.
+          $ref: '#/components/schemas/grdr.api.operations.v1alpha1.OperationState'
+        done:
+          type: boolean
+          title: done
+          description: True once the state is succeeded, failed or cancelled.
+        error:
+          title: error
+          description: Set when the state is failed.
+          $ref: '#/components/schemas/grdr.api.operations.v1alpha1.OperationError'
+        notBeforeMs:
+          type: string
+          title: not_before_ms
+          format: int64
+          description: Unix milliseconds before which no worker starts it.
+        finishedAtMs:
+          type: string
+          title: finished_at_ms
+          format: int64
+          description: Unix milliseconds it finished at; 0 until it is done.
+        attempts:
+          type: integer
+          title: attempts
+          description: How many times a worker has picked it up.
+      title: Operation
+      additionalProperties: false
+      description: One piece of long-running server work.
+    grdr.api.operations.v1alpha1.OperationError:
+      type: object
+      properties:
+        code:
+          type: string
+          title: code
+          description: Registry error code, for example `GRDR-JOBS-0004`.
+        message:
+          type: string
+          title: message
+          description: Description of the failure as the job recorded it, with control characters removed.
+      title: OperationError
+      additionalProperties: false
+      description: Why an operation failed.
+    grdr.api.operations.v1alpha1.OperationState:
+      type: string
+      title: OperationState
+      enum:
+        - OPERATION_STATE_UNSPECIFIED
+        - OPERATION_STATE_QUEUED
+        - OPERATION_STATE_RUNNING
+        - OPERATION_STATE_SUCCEEDED
+        - OPERATION_STATE_FAILED
+        - OPERATION_STATE_CANCELLED
+      description: Where an operation is in its lifecycle.
+    grdr.api.operations.v1alpha1.WaitOperationRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Resource name, `operations/{id}`, or the bare id.
+        timeoutMs:
+          type: integer
+          title: timeout_ms
+          description: Longest wait in milliseconds; 0 or more than the server maximum waits the server maximum.
+      title: WaitOperationRequest
+      additionalProperties: false
+      description: Request for WaitOperation.
+    grdr.api.operations.v1alpha1.WaitOperationResponse:
+      type: object
+      properties:
+        operation:
+          title: operation
+          description: The operation, done or still running when the timeout passed.
+          $ref: '#/components/schemas/grdr.api.operations.v1alpha1.Operation'
+      title: WaitOperationResponse
+      additionalProperties: false
+      description: Response for WaitOperation.
+    grdr.common.v1alpha1.PageInfo:
+      type: object
+      properties:
+        nextPageToken:
+          type: string
+          title: next_page_token
+          description: AEAD-sealed opaque cursor token for fetching the next page.
+        prevPageToken:
+          type: string
+          title: prev_page_token
+          description: AEAD-sealed opaque cursor token for returning to the previous page.
+        totalSizeEstimate:
+          type: string
+          title: total_size_estimate
+          format: int64
+          description: Estimated total matching rows from server metadata without full table count.
+        hasMore:
+          type: boolean
+          title: has_more
+          description: True when more matching items remain after the current page.
+      title: PageInfo
+      additionalProperties: false
+      description: AIP-158 cursor pagination metadata returned by all list endpoints.
+security: []
+tags:
+  - name: grdr.api.operations.v1alpha1.OperationsService
+    description: Inspects, waits on and cancels long-running server work (AIP-151).

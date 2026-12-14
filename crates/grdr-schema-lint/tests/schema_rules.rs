@@ -73,7 +73,7 @@ fn live_inputs() -> Result<LiveInputs, Box<dyn Error>> {
 fn descriptor_checks_reject_foreign_sha256_tamper_and_sl08_to_sl11_violations() -> TestRes {
     let (set, disk_paths, foreign_toml, brand_toml, surfaces_toml, _) = live_inputs()?;
 
-    let bad_foreign = foreign_toml.replace("7b591d4f", "00000000");
+    let bad_foreign = foreign_toml.replace("478420cf", "00000000");
     let mut findings = Vec::new();
     check_descriptor_set(
         &set,

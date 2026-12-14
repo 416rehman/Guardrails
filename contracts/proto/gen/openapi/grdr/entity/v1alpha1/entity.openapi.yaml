@@ -1,0 +1,472 @@
+openapi: 3.1.0
+info:
+  title: grdr.entity.v1alpha1
+  description: API documentation for grdr.entity.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.common.v1alpha1.ActorKind:
+      type: string
+      title: ActorKind
+      enum:
+        - ACTOR_KIND_UNSPECIFIED
+        - ACTOR_KIND_HUMAN
+        - ACTOR_KIND_AGENT
+        - ACTOR_KIND_SYSTEM
+        - ACTOR_KIND_EXTERNAL
+        - ACTOR_KIND_UNDETERMINED
+      description: Broad classification of the initiating actor on a telemetry envelope (Design 04 R4).
+    grdr.common.v1alpha1.AgentLifecycle:
+      type: string
+      title: AgentLifecycle
+      enum:
+        - AGENT_LIFECYCLE_UNSPECIFIED
+        - AGENT_LIFECYCLE_DISCOVERED
+        - AGENT_LIFECYCLE_ACTIVE
+        - AGENT_LIFECYCLE_SUSPENDED
+        - AGENT_LIFECYCLE_RETIRED
+      description: Lifecycle status of an agent instance on endpoints and registries (15-29).
+    grdr.common.v1alpha1.ArtifactKind:
+      type: string
+      title: ArtifactKind
+      enum:
+        - ARTIFACT_KIND_UNSPECIFIED
+        - ARTIFACT_KIND_SKILL
+        - ARTIFACT_KIND_RULE
+        - ARTIFACT_KIND_PLUGIN
+        - ARTIFACT_KIND_COMMAND
+        - ARTIFACT_KIND_SUBAGENT
+        - ARTIFACT_KIND_OTHER
+      description: Type of AI coding artifact discovered on an endpoint.
+    grdr.common.v1alpha1.ArtifactScope:
+      type: string
+      title: ArtifactScope
+      enum:
+        - ARTIFACT_SCOPE_UNSPECIFIED
+        - ARTIFACT_SCOPE_USER
+        - ARTIFACT_SCOPE_WORKSPACE
+        - ARTIFACT_SCOPE_MANAGED
+      description: Scope where an artifact is installed on the host.
+    grdr.common.v1alpha1.AssuranceLevel:
+      type: string
+      title: AssuranceLevel
+      enum:
+        - ASSURANCE_LEVEL_UNSPECIFIED
+        - ASSURANCE_LEVEL_AL0
+        - ASSURANCE_LEVEL_AL1
+        - ASSURANCE_LEVEL_AL2
+        - ASSURANCE_LEVEL_AL3
+        - ASSURANCE_LEVEL_AL4
+      description: Composite endpoint/agent assurance level (AL0..AL4).
+    grdr.common.v1alpha1.CaptureLevel:
+      type: string
+      title: CaptureLevel
+      enum:
+        - CAPTURE_LEVEL_UNSPECIFIED
+        - CAPTURE_LEVEL_METADATA
+        - CAPTURE_LEVEL_REDACTED_ARGUMENTS
+        - CAPTURE_LEVEL_REDACTED_CONTENT
+        - CAPTURE_LEVEL_FULL_CONTENT
+      description: Endpoint capture ceiling controlling what field sensitivity classes leave the device (04, D-51).
+    grdr.common.v1alpha1.ContainmentMode:
+      type: string
+      title: ContainmentMode
+      enum:
+        - CONTAINMENT_MODE_UNSPECIFIED
+        - CONTAINMENT_MODE_NONE
+        - CONTAINMENT_MODE_DELEGATE
+        - CONTAINMENT_MODE_WRAP_TOOLS
+        - CONTAINMENT_MODE_WRAP_AGENT
+      description: Session/process sandbox containment enforcement strategy (D-21).
+    grdr.common.v1alpha1.ExecutableRef:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Basename or catalogue executable label.
+        identity:
+          type: string
+          title: identity
+          description: Typed executable identity such as exe_sha256:... digest.
+        signer:
+          type:
+            - string
+            - "null"
+          title: signer
+          description: Signing subject or bundle identifier when verified on the endpoint.
+        executablePath:
+          type:
+            - string
+            - "null"
+          title: executable_path
+          description: Full executable path gated by capture level and sealable under D-35.
+      title: ExecutableRef
+      additionalProperties: false
+      description: Executable identity reference keyed by basename and content/identity digest.
+    grdr.common.v1alpha1.IdentityMode:
+      type: string
+      title: IdentityMode
+      enum:
+        - IDENTITY_MODE_UNSPECIFIED
+        - IDENTITY_MODE_NAMED
+        - IDENTITY_MODE_PSEUDONYMOUS
+      description: Organisation privacy visibility mode for developer identities (P8).
+    grdr.common.v1alpha1.IdentityProof:
+      type: string
+      title: IdentityProof
+      enum:
+        - IDENTITY_PROOF_UNSPECIFIED
+        - IDENTITY_PROOF_OBSERVED
+        - IDENTITY_PROOF_SELF_ASSERTED
+        - IDENTITY_PROOF_IDP_ISSUED
+        - IDENTITY_PROOF_ATTESTED
+      description: Identity proof strength backing a principal or workload identity (D-27, design/15).
+    grdr.common.v1alpha1.InstallProfile:
+      type: string
+      title: InstallProfile
+      enum:
+        - INSTALL_PROFILE_UNSPECIFIED
+        - INSTALL_PROFILE_USER
+        - INSTALL_PROFILE_PROTECTED
+      description: Endpoint daemon installation profile.
+    grdr.common.v1alpha1.PathClass:
+      type: string
+      title: PathClass
+      enum:
+        - PATH_CLASS_UNSPECIFIED
+        - PATH_CLASS_WORKSPACE
+        - PATH_CLASS_HOME
+        - PATH_CLASS_SYSTEM
+        - PATH_CLASS_TEMP
+        - PATH_CLASS_SENSITIVE
+        - PATH_CLASS_EXTERNAL
+      description: Normalised path category preserving structure while hiding local home paths.
+    grdr.common.v1alpha1.PathRef:
+      type: object
+      properties:
+        pathClass:
+          title: path_class
+          description: Path classification (workspace, home, system, temp, sensitive, external).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PathClass'
+        prefixTemplate:
+          type: string
+          title: prefix_template
+          description: Templated path prefix with home/workspace variables rather than user names.
+        pathDigest:
+          type: string
+          title: path_digest
+          description: HMAC-SHA256 digest of the canonicalised full path under the device/org key.
+        displayPath:
+          type:
+            - string
+            - "null"
+          title: display_path
+          description: Clear or redacted target path gated by capture level and sealable under D-35.
+      title: PathRef
+      additionalProperties: false
+      description: Privacy-minimised filesystem path reference with reserved sealed twin slot.
+    grdr.common.v1alpha1.SessionLabel:
+      type: string
+      title: SessionLabel
+      enum:
+        - SESSION_LABEL_UNSPECIFIED
+        - SESSION_LABEL_CREDENTIAL_ACCESSED
+        - SESSION_LABEL_UNTRUSTED_WEB_FETCHED
+        - SESSION_LABEL_REPEATED_DENIALS
+        - SESSION_LABEL_TAINTED_EXFIL_RISK
+      description: Behavioural classification labels attached to a session or incident.
+    grdr.common.v1alpha1.TamperGrade:
+      type: string
+      title: TamperGrade
+      enum:
+        - TAMPER_GRADE_UNSPECIFIED
+        - TAMPER_GRADE_USER
+        - TAMPER_GRADE_ADMIN
+        - TAMPER_GRADE_PLATFORM
+      description: Tamper-resistance grade of the deployed boundary.
+    grdr.entity.v1alpha1.AgentInstance:
+      type: object
+      properties:
+        agentInstanceId:
+          type: string
+          title: agent_instance_id
+          description: Stable device-local or org-wide agent instance identifier (agi_...).
+        agentTypeId:
+          type: string
+          title: agent_type_id
+          description: Owning agent type identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Host device identifier.
+        programIdentity:
+          type: string
+          title: program_identity
+          description: Observed program identity string.
+        lifecycle:
+          title: lifecycle
+          description: Instance lifecycle state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.AgentLifecycle'
+        containmentMode:
+          title: containment_mode
+          description: Effective sandbox containment mode.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentMode'
+        executable:
+          title: executable
+          description: Observed executable reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ExecutableRef'
+      title: AgentInstance
+      additionalProperties: false
+      description: Concrete discovered installation or process instance of an agent on a device.
+    grdr.entity.v1alpha1.AgentType:
+      type: object
+      properties:
+        agentTypeId:
+          type: string
+          title: agent_type_id
+          description: Stable catalogue agent type identifier (agt_...).
+        slug:
+          type: string
+          title: slug
+          description: Canonical human-facing product slug.
+        catalogueTier:
+          type: string
+          title: catalogue_tier
+          description: Catalogue tier (tier_a, tier_b, tier_c, bespoke).
+        sessionExclusive:
+          type: boolean
+          title: session_exclusive
+          description: Whether processes of this agent are dedicated exclusively to agent loops.
+      title: AgentType
+      additionalProperties: false
+      description: Catalogued AI agent family (for example claude-code or codex).
+    grdr.entity.v1alpha1.Artifact:
+      type: object
+      properties:
+        artifactId:
+          type: string
+          title: artifact_id
+          description: Unique artifact identifier.
+        kind:
+          title: kind
+          description: Artifact category from registry.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactKind'
+        kindOther:
+          type:
+            - string
+            - "null"
+          title: kind_other
+          description: Optional open artifact category name.
+        scope:
+          title: scope
+          description: Configuration scope (user, workspace, organisation).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactScope'
+        contentDigest:
+          type: string
+          title: content_digest
+          description: Content digest of artifact payload.
+        location:
+          title: location
+          description: Source location reference without raw user home names.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PathRef'
+      title: Artifact
+      additionalProperties: false
+      description: Discovered agent skill, rule, plugin, command, or subagent configuration artifact.
+    grdr.entity.v1alpha1.Device:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Unique device identifier (dev_...).
+        orgId:
+          type: string
+          title: org_id
+          description: Owning organisation identifier.
+        hostname:
+          type: string
+          title: hostname
+          description: Device hostname redacted under pseudonymous profile rules.
+        os:
+          type: string
+          title: os
+          description: Operating system family (linux, macos, windows).
+        arch:
+          type: string
+          title: arch
+          description: CPU architecture identifier.
+        installProfile:
+          title: install_profile
+          description: Install privilege topology (user or protected).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.InstallProfile'
+        tamper:
+          title: tamper
+          description: Effective device tamper resistance grade.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.TamperGrade'
+        assuranceLevel:
+          title: assurance_level
+          description: Overall endpoint assurance level.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.AssuranceLevel'
+        sensorVersion:
+          type: string
+          title: sensor_version
+          description: Running sensor software version.
+        lastSeenAt:
+          title: last_seen_at
+          description: Timestamp of last check-in or observation.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: Device
+      additionalProperties: false
+      description: Enrolled or standalone endpoint host running the Guardrails sensor.
+    grdr.entity.v1alpha1.McpServer:
+      type: object
+      properties:
+        mcpId:
+          type: string
+          title: mcp_id
+          description: Stable MCP server identifier.
+        name:
+          type: string
+          title: name
+          description: Display name from agent configuration.
+        transport:
+          type: string
+          title: transport
+          description: Transport mechanism (stdio, sse, streamable_http).
+        identityPinned:
+          type: boolean
+          title: identity_pinned
+          description: Whether launch and tool manifest digests are pinned.
+        manifestDigest:
+          type: string
+          title: manifest_digest
+          description: Hash of pinned tool manifest definitions.
+      title: McpServer
+      additionalProperties: false
+      description: Discovered or configured Model Context Protocol server entity.
+    grdr.entity.v1alpha1.Organisation:
+      type: object
+      properties:
+        orgId:
+          type: string
+          title: org_id
+          description: Opaque organisation identifier (org_...).
+        identityMode:
+          title: identity_mode
+          description: Active tenant privacy visibility mode.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.IdentityMode'
+        captureLevel:
+          title: capture_level
+          description: Active default capture level for remote event uploads.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CaptureLevel'
+      title: Organisation
+      additionalProperties: false
+      description: Monitored customer tenant boundary identified by opaque identifier.
+    grdr.entity.v1alpha1.Principal:
+      type: object
+      properties:
+        pseudonym:
+          type: string
+          title: pseudonym
+          description: Stable per-org or per-device pseudonym (prn_...).
+        kind:
+          title: kind
+          description: Coarse principal kind.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActorKind'
+        mapping:
+          type: string
+          title: mapping
+          description: Source mechanism mapping OS user or IdP account to this principal.
+        identityProof:
+          title: identity_proof
+          description: Verification grade of principal identity binding.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.IdentityProof'
+        displayName:
+          type:
+            - string
+            - "null"
+          title: display_name
+          description: Optional named user display label masked under works-council mode.
+        email:
+          type:
+            - string
+            - "null"
+          title: email
+          description: Optional named email address masked under works-council mode.
+      title: Principal
+      additionalProperties: false
+      description: Human or workload principal pseudonymised under P8 privacy profiles.
+    grdr.entity.v1alpha1.Session:
+      type: object
+      properties:
+        sessionId:
+          type: string
+          title: session_id
+          description: Unique session identifier (ses_...).
+        agentInstanceId:
+          type: string
+          title: agent_instance_id
+          description: Owning agent instance identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Host device identifier.
+        principal:
+          title: principal
+          description: Attributed human or workload principal.
+          $ref: '#/components/schemas/grdr.entity.v1alpha1.Principal'
+        labels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SessionLabel'
+          title: labels
+          description: Active behavioural taint labels accumulated during the session.
+        workspace:
+          title: workspace
+          description: Session workspace location reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PathRef'
+        startedAt:
+          title: started_at
+          description: Timestamp when the session opened.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        parentSessionId:
+          type:
+            - string
+            - "null"
+          title: parent_session_id
+          description: Optional parent session identifier for spawned subagents.
+      title: Session
+      additionalProperties: false
+      description: Attributed agent execution session with inherited policy labels.
+    grdr.entity.v1alpha1.ToolCall:
+      type: object
+      properties:
+        toolCallId:
+          type: string
+          title: tool_call_id
+          description: Unique tool call identifier (tc_...).
+        sessionId:
+          type: string
+          title: session_id
+          description: Parent session identifier.
+        nativeTool:
+          type: string
+          title: native_tool
+          description: Harness-native tool name (for example Bash, Read, or MCP tool).
+        startedAt:
+          title: started_at
+          description: Timestamp when the tool call started.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: ToolCall
+      additionalProperties: false
+      description: Distinct tool invocation span within a monitored agent session.
+security: []

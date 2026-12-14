@@ -178,7 +178,7 @@ message PendingCommandsResponse {
 }
 
 // Endpoint outcome report emitted after every update attempt (`D-22`).
-message UpdateReport {
+message ReportUpdateRequest {
   reserved 900 to 999;
   // Reporting device identifier.
   string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
@@ -229,5 +229,5 @@ service FleetService {
   // Fetches queued signed response commands.
   rpc PendingCommands(PendingCommandsRequest) returns (PendingCommandsResponse);
   // Reports an endpoint update outcome (applied, failed, rolled back, or refused).
-  rpc ReportUpdate(UpdateReport) returns (ReportUpdateResponse);
+  rpc ReportUpdate(ReportUpdateRequest) returns (ReportUpdateResponse);
 }
