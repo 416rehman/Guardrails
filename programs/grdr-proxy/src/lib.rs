@@ -91,7 +91,7 @@ pub const CODE_PROXY_TRANSPORT: &str = "GRDR-PROXY-0006";
 pub const CODE_PROXY_DEGRADED: &str = "GRDR-PROXY-0007";
 pub const CODE_PROXY_SNI_MISMATCH: &str = "GRDR-PROXY-0008";
 
-pub const DEFAULT_DECIDE_TIMEOUT_MS: u64 = 1_500;
+pub const DEFAULT_DECIDE_TIMEOUT_MS: u64 = 2_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProxyError {

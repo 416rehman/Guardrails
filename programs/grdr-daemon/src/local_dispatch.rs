@@ -80,7 +80,7 @@ pub fn handle_authenticated_client<S: FrameStream>(
                 let mono = clock
                     .boot_uptime()
                     .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-                let epoch = state.inner.lock().map_or(1, |g| g.epoch);
+                let epoch = state.current_epoch();
                 if let Err(err) = chan.send_frame(WireFrame::with_payload(
                     stream_id,
                     0,
@@ -164,7 +164,7 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
     caller: &CallerPrincipal,
     origin: DecisionOrigin,
 ) {
-    let epoch = state.inner.lock().map_or(1, |g| g.epoch);
+    let epoch = state.current_epoch();
     let accepted_mono = clock
         .boot_uptime()
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -1929,6 +1929,174 @@ mod tests {
         assert_ne!(proxy_verdict.rule_id, "DAEMON-FAIL-CLOSED");
         assert!(!proxy_verdict.reason.contains("GRDR-DAEM-0022"));
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn handle_decide_frame_emits_ack_without_blocking_on_inner_mutex() {
+        use std::collections::VecDeque;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use grdr_wire::frame::{
+            IPC_WIRE_VERSION, IpcFrameError, decode_proto_payload, encode_proto_payload,
+        };
+        use grdr_wire::messages::{ChannelProfileKind, HelloFrame};
+        use grdr_wire::peer_auth::{
+            OsPeerClaims, Profile, ServerIdentityPolicy, UnixPeerClaims, accept,
+        };
+
+        struct ChannelPipe {
+            inbound: VecDeque<Vec<u8>>,
+            tx: mpsc::Sender<Vec<u8>>,
+        }
+
+        impl FrameStream for ChannelPipe {
+            fn send_frame_bytes(&mut self, payload: &[u8]) -> Result<(), IpcFrameError> {
+                self.tx
+                    .send(payload.to_vec())
+                    .map_err(|e| IpcFrameError::Io {
+                        detail: e.to_string(),
+                    })
+            }
+
+            fn recv_frame_bytes(&mut self, _max_bytes: usize) -> Result<Vec<u8>, IpcFrameError> {
+                self.inbound.pop_front().ok_or_else(|| IpcFrameError::Io {
+                    detail: "eof".to_owned(),
+                })
+            }
+        }
+
+        let root = private_ephemeral_base_dir().join(format!(
+            "grdr-ack-lockfree-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::User,
+        )
+        .expect("daemon state");
+        let expected_epoch = state.current_epoch();
+
+        let encode = |frame: WireFrame| encode_proto_payload(&frame, 1_048_576).expect("encode");
+        let hello = encode(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::Hello(HelloFrame {
+                protocol_version: IPC_WIRE_VERSION,
+                service: EndpointServiceKind::Decide as i32,
+                profile: ChannelProfileKind::User as i32,
+                client_nonce: vec![0xCD; 24],
+                pid: 4242,
+                capabilities: vec![],
+            }),
+        ));
+        let hb = encode(WireFrame::with_payload(
+            1,
+            2,
+            WirePayload::Heartbeat(HeartbeatFrame {
+                seq: 7,
+                ..Default::default()
+            }),
+        ));
+        let decide = encode(WireFrame::with_payload(
+            1,
+            3,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "ack-while-locked".to_owned(),
+                session_id: "sess-ack-lock".to_owned(),
+                agent: "codex".to_owned(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::FileRead as i32,
+                target: "/tmp/readme.md".to_owned(),
+                ..Default::default()
+            }),
+        ));
+        let (tx, rx) = mpsc::channel();
+        let pipe = ChannelPipe {
+            inbound: VecDeque::from([hello, hb, decide]),
+            tx,
+        };
+        let policy = ServerIdentityPolicy {
+            profile: Profile::User,
+            allowed_client_uids: vec![1000],
+            allowed_windows_sids: vec![],
+            minimum_integrity_rid: 0x2000,
+            reject_app_container: true,
+            require_start_time_before_connect: true,
+            require_open_as_self_pipe_check: false,
+            require_kernel_peer_token: true,
+        };
+        let claims = OsPeerClaims::Unix(UnixPeerClaims {
+            uid: 1000,
+            gid: 1000,
+            pid: Some(4242),
+            peer_started_at_ticks: Some(777),
+            has_pidfd: true,
+            local_peertoken_verified: false,
+            logon_session: None,
+        });
+        let (chan, _) = accept(pipe, &claims, 1_000, &policy)
+            .expect("accept")
+            .first_frame(
+                EndpointServiceKind::Decide,
+                "sha256:floor",
+                expected_epoch,
+                HandoverStage::Normal,
+                1_048_576,
+            )
+            .expect("handshake");
+        let client = authorize_client(&chan, EndpointServiceKind::Decide, Some(777), None, &state);
+
+        let held_guard = state.inner.lock().expect("hold inner mutex");
+        let worker_state = state.clone();
+        let worker = std::thread::spawn(move || {
+            handle_authenticated_client(
+                chan,
+                EndpointServiceKind::Decide,
+                &worker_state,
+                &AtomicBool::new(false),
+                client,
+            );
+        });
+
+        let ready_raw = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Ready frame");
+        let hb_raw = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Heartbeat reply");
+        let ack_raw = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("DecideAck while mutex held");
+        let ready = decode_proto_payload(&ready_raw, 1_048_576).expect("decode ready");
+        assert!(matches!(ready.payload, Some(WirePayload::Ready(_))));
+        let hb_frame = decode_proto_payload(&hb_raw, 1_048_576).expect("decode hb");
+        match hb_frame.payload {
+            Some(WirePayload::Heartbeat(frame)) => assert_eq!(frame.epoch, expected_epoch),
+            other => panic!("expected Heartbeat, got {other:?}"),
+        }
+        let ack_frame = decode_proto_payload(&ack_raw, 1_048_576).expect("decode ack");
+        match ack_frame.payload {
+            Some(WirePayload::DecideAck(ack)) => {
+                assert_eq!(ack.request_id, "ack-while-locked");
+                assert_eq!(ack.epoch, expected_epoch);
+            }
+            other => panic!("expected DecideAck, got {other:?}"),
+        }
+
+        drop(held_guard);
+        let verdict_raw = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("DecideVerdict after mutex released");
+        let verdict_frame = decode_proto_payload(&verdict_raw, 1_048_576).expect("decode verdict");
+        assert!(matches!(
+            verdict_frame.payload,
+            Some(WirePayload::DecideVerdict(_))
+        ));
+        worker.join().expect("join worker");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

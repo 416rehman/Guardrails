@@ -52,6 +52,7 @@ pub struct DaemonState {
     /// The worker sending the engine a bundle it missed; supervision runs one at a time and
     /// shutdown waits for it.
     pub(crate) bundle_resend: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+    pub(crate) current_epoch: Arc<AtomicU64>,
 }
 
 pub(crate) struct RuleStateBackup {
@@ -103,7 +104,7 @@ impl RuleStateBackup {
         guard.kill_switch = self.kill_switch;
         guard.trusted_keys = self.trusted_keys;
         guard.last_checkin_server_s = self.last_checkin_server_s;
-        guard.epoch = self.epoch;
+        guard.set_epoch(self.epoch);
         guard.prior_floor_rules = self.prior_floor_rules;
         guard.floor = self.floor;
     }
@@ -304,6 +305,7 @@ impl DaemonState {
             require_priv_owner,
         )
         .map_err(|e| format!("write install-mode record: {e}"))?;
+        let current_epoch = Arc::new(AtomicU64::new(epoch));
         let mut data = DaemonData {
             device_id,
             hostname,
@@ -345,6 +347,7 @@ impl DaemonState {
             recorder,
             floor,
             epoch,
+            current_epoch: Arc::clone(&current_epoch),
             receipts_total: u64::try_from(recent_receipts.len()).unwrap_or(0),
             recent_receipts,
             receipt_owners,
@@ -372,7 +375,13 @@ impl DaemonState {
             ),
             bundle_push: Arc::new(Mutex::new(())),
             bundle_resend: Arc::new(Mutex::new(None)),
+            current_epoch,
         })
+    }
+
+    #[must_use]
+    pub fn current_epoch(&self) -> u64 {
+        self.current_epoch.load(Ordering::Acquire)
     }
 
     #[must_use]
@@ -416,10 +425,11 @@ impl DaemonState {
             return Err(reason);
         }
         let now_ts = now_wall_checked()?;
-        guard.epoch = guard
+        let next_epoch = guard
             .local_store
             .advance_epoch()
             .map_err(|e| format!("advance daemon epoch: {e}"))?;
+        guard.set_epoch(next_epoch);
         let next_floor = CompiledFloorCache::compile_and_write(
             &guard.packs,
             &guard.prior_floor_rules,
@@ -846,6 +856,37 @@ mod tests {
             "secondary child fault must never mask recovery reason: {}",
             summary_after_child.degraded_reason
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn current_epoch_tracks_init_advance_and_restore() {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-state-epoch-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::User,
+        )
+        .expect("init state");
+        let initial = state.inner.lock().unwrap().epoch;
+        assert_eq!(state.current_epoch(), initial);
+
+        state.recompile_floor(None).expect("recompile floor");
+        let advanced = state.inner.lock().unwrap().epoch;
+        assert!(advanced > initial);
+        assert_eq!(state.current_epoch(), advanced);
+
+        let err = state
+            .set_rule_mode("nonexistent.rule", grdr_model::Mode::Block, None)
+            .expect_err("unknown rule must fail and restore");
+        assert!(!err.is_empty());
+        assert_eq!(state.inner.lock().unwrap().epoch, advanced);
+        assert_eq!(state.current_epoch(), advanced);
 
         let _ = std::fs::remove_dir_all(&root);
     }

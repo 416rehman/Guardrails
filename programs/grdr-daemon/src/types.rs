@@ -6,6 +6,8 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
@@ -161,6 +163,7 @@ pub struct DaemonData {
     pub recorder: FlightRecorderDb,
     pub floor: CompiledFloorCache,
     pub epoch: u64,
+    pub(crate) current_epoch: Arc<AtomicU64>,
     pub receipts_total: u64,
     pub recent_receipts: Vec<DecisionReceipt>,
     pub(crate) receipt_owners: Vec<ReceiptOwner>,
@@ -170,6 +173,13 @@ pub struct DaemonData {
     pub sensors: Vec<SensorReport>,
     pub recorded_sensor_gaps: Vec<SensorReport>,
     pub endpoint_gaps: Vec<SensorReport>,
+}
+
+impl DaemonData {
+    pub(crate) fn set_epoch(&mut self, epoch: u64) {
+        self.epoch = epoch;
+        self.current_epoch.store(epoch, Ordering::Release);
+    }
 }
 
 impl DaemonLifecycle {

@@ -4039,7 +4039,10 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
         "expected HTTP 403 for unverified mediated proxy LLM request, got: {unverified_resp}"
     );
     assert!(
-        unverified_resp.contains("\"GRDR-PROXY-0003\"") && unverified_resp.contains("\"Deny\""),
+        unverified_resp.contains("\"GRDR-PROXY-0003\"")
+            && unverified_resp.contains("\"Deny\"")
+            && !unverified_resp.contains("GRDR-PROXY-0006")
+            && unverified_resp.contains("unverified LLM tenant blocked by Cedar"),
         "expected Cedar policy denial GRDR-PROXY-0003 before upstream forwarding: {unverified_resp}"
     );
 
