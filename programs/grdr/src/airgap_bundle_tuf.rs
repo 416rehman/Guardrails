@@ -52,6 +52,7 @@ pub fn build_signed_tuf_chain(
                     length: u64::try_from(targets_bytes.len()).unwrap_or(u64::MAX),
                 },
             )]),
+            published_unix_s: None,
         },
         &snapshot_signers,
     )?;

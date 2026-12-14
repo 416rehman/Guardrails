@@ -50,7 +50,6 @@ pub(crate) struct VerifyAndActivateDirective {
     pub(crate) channel: String,
     pub(crate) target_path: String,
     pub(crate) component_name: String,
-    pub(crate) snapshot_published_unix_s: i64,
     #[serde(default)]
     pub(crate) artifact_bytes: Option<Vec<u8>>,
     #[serde(default)]

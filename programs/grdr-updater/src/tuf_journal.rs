@@ -335,6 +335,56 @@ pub(crate) fn reset_persisted_versions(
     }
 }
 
+type RestoredWatermarks = (
+    BTreeMap<TufRootKind, u64>,
+    BTreeMap<TufRootKind, u64>,
+    BTreeMap<(TufRootKind, TufRole), u64>,
+);
+
+fn parse_root_kind_key(key: &str) -> Option<TufRootKind> {
+    match key {
+        "project" => Some(TufRootKind::Project),
+        "deployment" => Some(TufRootKind::Deployment),
+        _ => None,
+    }
+}
+
+fn parse_role_key(role: &str) -> Option<TufRole> {
+    match role {
+        "root" => Some(TufRole::Root),
+        "timestamp" => Some(TufRole::Timestamp),
+        "snapshot" => Some(TufRole::Snapshot),
+        "targets" => Some(TufRole::Targets),
+        "binaries" => Some(TufRole::Binaries),
+        _ => serde_json::from_value::<TufRole>(serde_json::Value::String(role.to_owned())).ok(),
+    }
+}
+
+pub(crate) fn journal_watermarks(state: &TufJournalState) -> RestoredWatermarks {
+    let mut timestamps = BTreeMap::new();
+    let mut snapshots = BTreeMap::new();
+    let mut targets = BTreeMap::new();
+    for (kind, ver) in &state.timestamps {
+        if let Some(root_kind) = parse_root_kind_key(kind) {
+            timestamps.insert(root_kind, *ver);
+        }
+    }
+    for (kind, ver) in &state.snapshots {
+        if let Some(root_kind) = parse_root_kind_key(kind) {
+            snapshots.insert(root_kind, *ver);
+        }
+    }
+    for (composite, ver) in &state.targets {
+        if let Some((kind_str, role_str)) = composite.split_once("::")
+            && let Some(root_kind) = parse_root_kind_key(kind_str)
+            && let Some(role) = parse_role_key(role_str)
+        {
+            targets.insert((root_kind, role), *ver);
+        }
+    }
+    (timestamps, snapshots, targets)
+}
+
 pub(crate) fn collect_chain_resets(
     initial_roles: &BTreeMap<TufRole, RootKeyRole>,
     chain: &[SignedMetadata<RootMetadata>],
@@ -441,6 +491,7 @@ mod tests {
                 expires,
                 keys: BTreeMap::from([(key.key_id().to_owned(), key.public_info())]),
                 roles: BTreeMap::from([(TufRole::Root, role)]),
+                consistent_snapshot: None,
             },
             &[key],
         )
@@ -482,6 +533,7 @@ mod tests {
                     (TufRole::Root, dep_role.clone()),
                     (TufRole::Fleet, dep_role),
                 ]),
+                consistent_snapshot: None,
             },
             &[&key],
         )
@@ -556,11 +608,13 @@ mod tests {
                     threshold: 1,
                 },
             )]),
+            consistent_snapshot: None,
         };
         let snap = SnapshotMetadata {
             version: 1,
             expires: exp,
             meta: BTreeMap::new(),
+            published_unix_s: None,
         };
         let snap_bytes = serde_json::to_vec(&snap).unwrap();
         let stmt = FreshnessStatement {
@@ -611,6 +665,7 @@ mod tests {
                             threshold: 1,
                         },
                     )]),
+                    consistent_snapshot: None,
                 },
                 &[&root_kp],
             )

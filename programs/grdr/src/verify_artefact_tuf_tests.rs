@@ -40,6 +40,7 @@ fn pinned_root(
                 (TufRole::Snapshot, role(online_key)),
                 (TufRole::Targets, role(targets_key)),
             ]),
+            consistent_snapshot: None,
         },
         &[root_key],
     )
@@ -79,6 +80,7 @@ fn chain(key: &SigningKeypair, version: u64) -> Chain {
                 version,
                 expires,
                 meta: BTreeMap::new(),
+                published_unix_s: None,
             },
             &[key],
         )
@@ -435,6 +437,7 @@ fn release_manifest_binding_accepts_schema_compliant_manifest_and_rejects_oidc_d
                 (TufRole::Targets, role(&targets_key)),
                 (TufRole::Binaries, role(&binaries_key)),
             ]),
+            consistent_snapshot: None,
         },
         &[&root_key],
     )
@@ -599,6 +602,7 @@ fn tuf_freshness_verifies_with_deployment_id_and_rejects_mismatched_or_invalid_i
                     },
                 ),
             ]),
+            consistent_snapshot: None,
         },
         &[&dep_key],
     )
@@ -643,6 +647,7 @@ fn tuf_freshness_verifies_with_deployment_id_and_rejects_mismatched_or_invalid_i
                     length: u64::try_from(canonical_targets.len()).unwrap(),
                 },
             )]),
+            published_unix_s: None,
         },
         &[&proj_key],
     )

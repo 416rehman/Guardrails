@@ -541,6 +541,7 @@ mod tests {
                 expires,
                 keys: keys.clone(),
                 roles: roles.clone(),
+                consistent_snapshot: None,
             },
             &[&r1, &r2],
         )
@@ -552,6 +553,7 @@ mod tests {
                 expires,
                 keys,
                 roles,
+                consistent_snapshot: None,
             },
             &[&r1, &r2],
         )
@@ -603,6 +605,7 @@ mod tests {
                     (TufRole::Targets, targets_ref.clone()),
                     (TufRole::Binaries, binaries_ref.clone()),
                 ]),
+                published_unix_s: None,
             },
             &[&snap_k],
         )

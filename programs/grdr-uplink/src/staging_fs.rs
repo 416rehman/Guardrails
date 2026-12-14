@@ -195,8 +195,7 @@ pub(crate) fn ensure_private_staging_dir(dir: &Path) -> Result<(), UplinkError> 
     Ok(())
 }
 
-#[cfg(not(windows))]
-fn create_private_dir_components(dir: &Path) -> Result<(), UplinkError> {
+pub(crate) fn create_private_dir_components(dir: &Path) -> Result<(), UplinkError> {
     let mut acc = std::path::PathBuf::new();
     for comp in dir.components() {
         acc.push(comp.as_os_str());
@@ -208,9 +207,14 @@ fn create_private_dir_components(dir: &Path) -> Result<(), UplinkError> {
         }
         match std::fs::symlink_metadata(&acc) {
             Ok(meta) => {
-                if is_symlink_or_reparse(&meta) && !is_os_root_alias(&acc, &meta) {
+                if (is_symlink_or_reparse(&meta) && !is_os_root_alias(&acc, &meta))
+                    || !meta.is_dir()
+                {
                     return Err(UplinkError::StagingError {
-                        detail: format!("refusing symlink staging component {}", acc.display()),
+                        detail: format!(
+                            "refusing symlink or non-directory staging component {}",
+                            acc.display()
+                        ),
                     });
                 }
             }
