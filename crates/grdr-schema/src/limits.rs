@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use crate::limits_airgap::parse_airgap;
+pub use crate::limits_connector_wasm::WasmComponentLimits;
 pub use crate::limits_docs::DocsLimits;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
