@@ -29,9 +29,14 @@ import {
   resolveKillSwitchBlastRadius,
   type KillSwitchSelection,
 } from "../consoleState";
-import { KillSwitchReleaseDialog, ScopedKillSwitchDialog } from "./KillSwitchDialogs";
+import {
+  isTriggerConfirmed,
+  KillSwitchReleaseDialog,
+  ScopedKillSwitchDialog,
+  type KillSwitchTriggerResult,
+} from "./KillSwitchDialogs";
 
-export type { KillSwitchSelection };
+export type { KillSwitchSelection, KillSwitchTriggerResult };
 
 export type KillSwitchFlow =
   | { kind: "closed"; inlineArmed: boolean }
@@ -56,7 +61,6 @@ export function KillSwitchSection({
   devices,
   sessions,
   savedSelection = EMPTY_KILL_SELECTION,
-  errorMessage,
   scope,
   targetId,
   killReason,
@@ -71,7 +75,6 @@ export function KillSwitchSection({
   devices?: Device[];
   sessions?: SessionSummary[];
   savedSelection?: KillSwitchSelection;
-  errorMessage?: string;
   scope: KillScope;
   targetId: string;
   killReason: string;
@@ -84,7 +87,7 @@ export function KillSwitchSection({
     action: "freeze" | "kill" | "release",
     selection?: KillSwitchSelection,
     typedText?: string,
-  ) => Promise<boolean>;
+  ) => Promise<KillSwitchTriggerResult>;
 }) {
   const workspace = useContext(ConsoleWorkspaceContext);
   const resolvedDevices = devices ?? workspace?.snapshot.devices ?? [];
@@ -283,8 +286,8 @@ export function KillSwitchSection({
                 label="Freeze (60 min)"
                 isDisabled={!inlineArmed || inlinePhrase.trim() === ""}
                 onClick={async () => {
-                  const ok = await onTrigger("freeze", undefined, inlinePhrase.trim());
-                  if (ok) setInlinePhrase("");
+                  const res = await onTrigger("freeze", undefined, inlinePhrase.trim());
+                  if (isTriggerConfirmed(res)) setInlinePhrase("");
                 }}
               />
               <Button
@@ -294,8 +297,8 @@ export function KillSwitchSection({
                 isDisabled={!inlineArmed || inlinePhrase.trim() === ""}
                 data-agent-confirm="Confirm stopping all matching agent sessions immediately"
                 onClick={async () => {
-                  const ok = await onTrigger("kill", undefined, inlinePhrase.trim());
-                  if (ok) setInlinePhrase("");
+                  const res = await onTrigger("kill", undefined, inlinePhrase.trim());
+                  if (isTriggerConfirmed(res)) setInlinePhrase("");
                 }}
               />
               <Button
@@ -327,7 +330,6 @@ export function KillSwitchSection({
         totalSelected={totalSelected}
         blastScope={blastRadius.scope}
         blastSummaryText={blastRadius.summaryText}
-        errorMessage={errorMessage}
         onFlowChange={onFlowChange}
         onUpdateSelections={updateSelections}
         onTriggerKill={(selection, typedText) => onTrigger("kill", selection, typedText)}
@@ -337,7 +339,6 @@ export function KillSwitchSection({
         isOpen={releaseDialog.kind === "open"}
         killSwitch={killSwitch}
         phrase={releaseDialog.kind === "open" ? releaseDialog.phrase : ""}
-        errorMessage={errorMessage}
         onChangePhrase={(phrase) => setReleaseDialog({ kind: "open", phrase })}
         onClose={() => setReleaseDialog({ kind: "closed" })}
         onConfirmRelease={(typedText) => onTrigger("release", undefined, typedText)}
