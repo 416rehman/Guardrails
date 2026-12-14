@@ -222,7 +222,12 @@ async fn poll_registry(
             listed.len()
         );
         ctx.state
-            .record_feed_audit("mcp.registry.synced", &spec.source_id, summary)
+            .record_feed_audit(
+                org.as_str(),
+                "mcp.registry.synced",
+                &spec.source_id,
+                summary,
+            )
             .await?;
     }
     save_cursor(

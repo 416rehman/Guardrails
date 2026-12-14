@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod activity;
+pub mod aip_filter;
 pub mod api;
 pub mod artifacts;
 pub mod browser;
@@ -73,4 +75,4 @@ pub use secret_markers::{
     CODE_SECRET_MARKERS, SecretMarkerError, SecretMarkerPack, SecretSpans, default_secret_markers,
 };
 pub use signing::*;
-pub use trace::receipt_target_fingerprint;
+pub use trace::{is_target_fingerprint, receipt_target_fingerprint};
