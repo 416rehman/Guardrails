@@ -214,6 +214,50 @@ fn query_status_json_and_health_for_daemon(
     Ok((json, health))
 }
 
+fn wait_for_engine_alive_for_daemon(
+    local_ep: &str,
+    daemon: &mut Child,
+    stderr_log: &std::path::Path,
+) -> Result<(), Box<dyn Error>> {
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
+    let (_, initial_health) =
+        query_status_json_and_health_for_daemon(local_ep, 1, Some((daemon, Some(stderr_log))))?;
+    if initial_health.engine_alive {
+        return Ok(());
+    }
+    let mut last_status = format!(
+        "engine_alive=false degraded_reason={}",
+        initial_health.degraded_reason
+    );
+    while std::time::Instant::now() < deadline {
+        if let Ok(Some(exit)) = daemon.try_wait() {
+            return Err(format!(
+                "daemon exited early ({exit}) while waiting for engine readiness; stderr:\n{}",
+                read_log_tail(stderr_log)
+            )
+            .into());
+        }
+        match query_status_json_and_health(local_ep, 1) {
+            Ok((_, health)) if health.engine_alive => return Ok(()),
+            Ok((_, health)) => {
+                last_status = format!(
+                    "engine_alive=false degraded_reason={}",
+                    health.degraded_reason
+                );
+            }
+            Err(err) => {
+                last_status = err.to_string();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(format!(
+        "live grdr-engine did not become ready (last={last_status}); stderr:\n{}",
+        read_log_tail(stderr_log)
+    )
+    .into())
+}
+
 fn start_daemon_and_query_status(
     daemon_exe: &std::path::Path,
     data_dir: &std::path::Path,
@@ -608,17 +652,10 @@ fn run_relative_read_checks(root: &std::path::Path, pid: u32) -> Result<(), Box<
             .stderr(Stdio::from(std::fs::File::create(&stderr_log)?))
             .spawn()?,
     );
-    let local_addr = endpoint_to_addr(&local_ep);
-    let ready = connect_and_open_for_daemon(
-        &local_addr,
-        EndpointServiceKind::Local,
-        Some((&mut daemon.0, Some(&stderr_log))),
-    )
-    .map_err(|err| {
+    wait_for_engine_alive_for_daemon(&local_ep, &mut daemon.0, &stderr_log).map_err(|err| {
         let daemon_stderr = read_log_tail(&stderr_log);
-        format!("connect local: {err}; daemon stderr: {daemon_stderr}")
+        format!("wait engine local: {err}; daemon stderr: {daemon_stderr}")
     })?;
-    drop(ready);
     let read = |id: &str| -> Result<DecideVerdictFrame, Box<dyn Error>> {
         let mut decide =
             connect_and_open(&endpoint_to_addr(&decide_ep), EndpointServiceKind::Decide)?;
@@ -1542,6 +1579,9 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
             .expect("spawn daemon1 with engine"),
     );
 
+    wait_for_engine_alive_for_daemon(&l1, &mut daemon1.0, &stderr_log)
+        .unwrap_or_else(|err| panic!("engine 1 readiness: {err}"));
+
     let mut dchan = connect_and_open_for_daemon(
         &endpoint_to_addr(&d1),
         EndpointServiceKind::Decide,
@@ -1685,6 +1725,8 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
             .spawn()
             .expect("spawn daemon2 with restored snapshot"),
     );
+    wait_for_engine_alive_for_daemon(&l2, &mut _daemon2.0, &stderr_log2)
+        .unwrap_or_else(|err| panic!("engine 2 readiness: {err}"));
     let mut dchan2 = connect_and_open_for_daemon(
         &endpoint_to_addr(&d2),
         EndpointServiceKind::Decide,
@@ -2182,6 +2224,10 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
 
     let decide_addr = endpoint_to_addr(&decide_ep);
     let local_addr = endpoint_to_addr(&local_ep);
+
+    if engine_exe.is_some() {
+        wait_for_engine_alive_for_daemon(&local_ep, &mut _daemon.0, &daemon_stderr_log)?;
+    }
 
     // 1. Live DecideRequest -> DecideAck + DecideVerdict over OS IPC.
     let mut chan = connect_and_open_for_daemon(
@@ -3646,38 +3692,12 @@ fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
             .expect("spawn staged prefix/bin/grdr-daemon"),
     );
 
-    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
-    let mut engine_alive = false;
-    let mut last_status = String::new();
-    while std::time::Instant::now() < deadline {
-        if let Ok(Some(exit)) = daemon.0.try_wait() {
-            last_status = format!("daemon exited early with {exit}");
-            break;
-        }
-        match query_status_json_and_health(&local_ep, 1) {
-            Ok((_, health)) if health.engine_alive => {
-                engine_alive = true;
-                break;
-            }
-            Ok((_, health)) => {
-                last_status = format!(
-                    "engine_alive=false degraded_reason={}",
-                    health.degraded_reason
-                );
-            }
-            Err(err) => {
-                last_status = err.to_string();
-            }
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    if !engine_alive {
-        let stderr = std::fs::read_to_string(&stderr_log).unwrap_or_default();
+    wait_for_engine_alive_for_daemon(&local_ep, &mut daemon.0, &stderr_log).unwrap_or_else(|err| {
         panic!(
             "staged prefix/bin/grdr-daemon must launch grdr-engine from prefix/libexec/grdr \
-             (last={last_status}; stderr={stderr})"
-        );
-    }
+                 ({err})"
+        )
+    });
 }
 
 fn build_spoofed_proxy_decide_request(
@@ -4253,28 +4273,9 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
         (http_port, tunnel_port, daemon)
     };
 
-    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
-    let mut engine_alive = false;
-    while std::time::Instant::now() < deadline {
-        if let Ok(Some(exit)) = daemon.0.try_wait() {
-            panic!(
-                "daemon exited early ({exit}) while waiting for engine readiness; stderr:\n{}",
-                read_log_tail(&stderr_log)
-            );
-        }
-        if let Ok((_, health)) = query_status_json_and_health(&local_ep, 1)
-            && health.engine_alive
-        {
-            engine_alive = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(
-        engine_alive,
-        "live grdr-engine did not become ready alongside supervised grdr-proxy; stderr:\n{}",
-        read_log_tail(&stderr_log)
-    );
+    wait_for_engine_alive_for_daemon(&local_ep, &mut daemon.0, &stderr_log).unwrap_or_else(|err| {
+        panic!("live grdr-engine did not become ready alongside supervised grdr-proxy ({err})")
+    });
 
     let ctrl_addr = endpoint_to_addr(&proxy_ctrl_ep);
     let ctrl_deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
@@ -4563,6 +4564,8 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
         )
         .expect("proxy ready");
         drop(ready_probe);
+        wait_for_engine_alive_for_daemon(&local_ep, &mut daemon.0, &stderr_log)
+            .expect("live engine ready");
         (http_port, tunnel_port, daemon)
     };
 
