@@ -1,0 +1,354 @@
+openapi: 3.1.0
+info:
+  title: grdr.decision.v1alpha1
+  description: API documentation for grdr.decision.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    google.protobuf.Duration:
+      type: string
+      pattern: ^-?[0-9]+(\.[0-9]{1,9})?s$
+      description: A signed duration in seconds, with up to nine fractional digits and an `s` suffix (for example, `3s` or `-0.001s`).
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.common.v1alpha1.ActionClass:
+      type: string
+      title: ActionClass
+      enum:
+        - ACTION_CLASS_UNSPECIFIED
+        - ACTION_CLASS_EXEC
+        - ACTION_CLASS_FILE_READ
+        - ACTION_CLASS_FILE_WRITE
+        - ACTION_CLASS_FILE_DELETE
+        - ACTION_CLASS_NET_CONNECT
+        - ACTION_CLASS_NET_REQUEST
+        - ACTION_CLASS_LLM_REQUEST
+        - ACTION_CLASS_MCP_CONNECT
+        - ACTION_CLASS_MCP_CALL
+        - ACTION_CLASS_CRED_USE
+        - ACTION_CLASS_AGENT_SPAWN
+        - ACTION_CLASS_CONFIG_CHANGE
+        - ACTION_CLASS_ELEVATE
+        - ACTION_CLASS_UI_ACT
+        - ACTION_CLASS_DATA_FLOW
+      description: High-level agent action classification evaluated by policy (closed enum; Design 04 R-1/13).
+    grdr.common.v1alpha1.ApprovalGrade:
+      type: string
+      title: ApprovalGrade
+      enum:
+        - APPROVAL_GRADE_UNSPECIFIED
+        - APPROVAL_GRADE_G0
+        - APPROVAL_GRADE_G1
+        - APPROVAL_GRADE_G2
+        - APPROVAL_GRADE_G3
+      description: Approval grade required to grant an Ask/StepUp request.
+    grdr.common.v1alpha1.GrantScope:
+      type: string
+      title: GrantScope
+      enum:
+        - GRANT_SCOPE_UNSPECIFIED
+        - GRANT_SCOPE_ONCE
+        - GRANT_SCOPE_SESSION
+        - GRANT_SCOPE_ONE_HOUR
+      description: Lifetime scope for an approved temporary grant.
+    grdr.common.v1alpha1.Mode:
+      type: string
+      title: Mode
+      enum:
+        - MODE_UNSPECIFIED
+        - MODE_OFF
+        - MODE_WATCH
+        - MODE_ASK
+        - MODE_BLOCK
+      description: Enforcement mode applied to a rule or pack (Off, Watch, Ask, Block).
+    grdr.common.v1alpha1.SessionLabel:
+      type: string
+      title: SessionLabel
+      enum:
+        - SESSION_LABEL_UNSPECIFIED
+        - SESSION_LABEL_CREDENTIAL_ACCESSED
+        - SESSION_LABEL_UNTRUSTED_WEB_FETCHED
+        - SESSION_LABEL_REPEATED_DENIALS
+        - SESSION_LABEL_TAINTED_EXFIL_RISK
+      description: Behavioural classification labels attached to a session or incident.
+    grdr.common.v1alpha1.TargetRef:
+      type: object
+      properties:
+        targetDigest:
+          type: string
+          title: target_digest
+          description: Domain-separated digest of the canonical target value.
+        classification:
+          type: string
+          title: classification
+          description: Structural host, scheme, or path class safe for metadata tier.
+        value:
+          type:
+            - string
+            - "null"
+          title: value
+          description: Raw or redacted target string gated by capture level and sealable under D-35.
+      title: TargetRef
+      additionalProperties: false
+      description: Policy-safe target locator shared across events, verdicts, and findings.
+    grdr.common.v1alpha1.Verdict:
+      type: string
+      title: Verdict
+      enum:
+        - VERDICT_UNSPECIFIED
+        - VERDICT_ALLOW
+        - VERDICT_MODIFY
+        - VERDICT_STEP_UP
+        - VERDICT_DEFER
+        - VERDICT_DENY
+      description: Enforcement verdict returned by policy evaluation.
+    grdr.decision.v1alpha1.DecisionRecord:
+      type: object
+      properties:
+        decisionId:
+          type: string
+          title: decision_id
+          description: Decision identifier (dec_...).
+        actionId:
+          type: string
+          title: action_id
+          description: Action identifier evaluated.
+        receipt:
+          title: receipt
+          description: Signed decision receipt.
+          $ref: '#/components/schemas/grdr.decision.v1alpha1.Receipt'
+        matchedRules:
+          type: array
+          items:
+            type: string
+          title: matched_rules
+          description: Rule identifiers that matched during evaluation.
+        addedLabels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SessionLabel'
+          title: added_labels
+          description: Session labels added or transitioned by this evaluation.
+        expectation:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.decision.v1alpha1.Expectation'
+            - type: "null"
+          title: expectation
+          description: Optional sensor reconciliation expectation emitted for post-hook enforcement.
+      title: DecisionRecord
+      additionalProperties: false
+      description: Complete decision audit record emitted on the decision lane.
+    grdr.decision.v1alpha1.Expectation:
+      type: object
+      properties:
+        expectationId:
+          type: string
+          title: expectation_id
+          description: Unique expectation identifier.
+        sessionId:
+          type: string
+          title: session_id
+          description: Linked session identifier.
+        toolCallId:
+          type: string
+          title: tool_call_id
+          description: Linked tool call identifier.
+        agentProcessKey:
+          type: string
+          title: agent_process_key
+          description: Observed agent process key.
+        actionClass:
+          title: action_class
+          description: Expected action class.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+        effectDigest:
+          type: string
+          title: effect_digest
+          description: Canonical effect descriptor or command digest expected at the OS sensor.
+        grantId:
+          type:
+            - string
+            - "null"
+          title: grant_id
+          description: Optional grant inherited by child subprocesses.
+        validWindow:
+          title: valid_window
+          description: Maximum time window before expectation becomes unfulfilled.
+          $ref: '#/components/schemas/google.protobuf.Duration'
+        target:
+          title: target
+          description: Target reference used for reconciliation matching.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.TargetRef'
+      title: Expectation
+      additionalProperties: false
+      description: Kernel reconciliation expectation opened when a hook allows or rewrites an effect (07 section 9).
+    grdr.decision.v1alpha1.Grant:
+      type: object
+      properties:
+        grantId:
+          type: string
+          title: grant_id
+          description: Unique grant identifier (grt_...).
+        ruleId:
+          type: string
+          title: rule_id
+          description: Linked rule identifier.
+        sessionId:
+          type: string
+          title: session_id
+          description: Target session identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Target endpoint device identifier.
+        actionClass:
+          title: action_class
+          description: Permitted action class.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+        targetDigest:
+          type: string
+          title: target_digest
+          description: Canonicalised exact target digest (argv, cwd, env delta, script digests).
+        scope:
+          title: scope
+          description: Grant scope bound (exact single-use, session, directory, rule).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.GrantScope'
+        grade:
+          title: grade
+          description: Approver assurance grade recorded at issuance.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalGrade'
+        issuedAt:
+          title: issued_at
+          description: Issuance timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        expiresAt:
+          title: expires_at
+          description: Mandatory expiry timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        remainingUses:
+          type:
+            - integer
+            - "null"
+          title: remaining_uses
+          description: Optional remaining call counter.
+        signature:
+          type: string
+          title: signature
+          description: Signature covering canonical grant payload.
+      title: Grant
+      additionalProperties: false
+      description: Signed capability grant issued by human approval or local time lock (D-31).
+    grdr.decision.v1alpha1.Receipt:
+      type: object
+      properties:
+        receiptId:
+          type: string
+          title: receipt_id
+          description: Unique receipt identifier (rcp_...).
+        decisionId:
+          type: string
+          title: decision_id
+          description: Parent decision identifier (dec_...).
+        attemptId:
+          type: string
+          title: attempt_id
+          description: Evaluated action identifier (act_...).
+        sessionId:
+          type: string
+          title: session_id
+          description: Linked session identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Owning device identifier.
+        actionDigest:
+          type: string
+          title: action_digest
+          description: Action digest bound to this receipt.
+        verdict:
+          title: verdict
+          description: Primary enforced verdict.
+          $ref: '#/components/schemas/grdr.decision.v1alpha1.Verdict'
+        wouldBe:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.decision.v1alpha1.Verdict'
+            - type: "null"
+          title: would_be
+          description: Counterfactual Watch-mode verdict if rule had enforced Block/Ask.
+        grantId:
+          type:
+            - string
+            - "null"
+          title: grant_id
+          description: Consumed grant identifier if an approval grant authorised execution.
+        receiptDigest:
+          type: string
+          title: receipt_digest
+          description: Cryptographic digest over canonical receipt payload.
+        signature:
+          type: string
+          title: signature
+          description: Per-boot or org key signature bytes.
+        signerKeyId:
+          type: string
+          title: signer_key_id
+          description: Signing key identifier.
+        transparency:
+          type:
+            - string
+            - "null"
+          title: transparency
+          format: byte
+          description: Reserved third-party SCITT/transparency receipt seam (design/21 section 14).
+        decidedAt:
+          title: decided_at
+          description: Timestamp when decision completed.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: Receipt
+      additionalProperties: false
+      description: Signed decision receipt linking an action attempt digest to enforced policy outcome.
+    grdr.decision.v1alpha1.Verdict:
+      type: object
+      properties:
+        code:
+          title: code
+          description: Five-value verdict code (ALLOW, MODIFY, STEP_UP, DEFER, DENY).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
+        ruleId:
+          type:
+            - string
+            - "null"
+          title: rule_id
+          description: Matched rule identifier if any rule triggered.
+        packId:
+          type:
+            - string
+            - "null"
+          title: pack_id
+          description: Owning policy pack identifier.
+        modeApplied:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+            - type: "null"
+          title: mode_applied
+          description: Rule mode evaluated (Off, Watch, Ask, Block).
+        reasonCode:
+          type: string
+          title: reason_code
+          description: Registered machine-readable reason code (GRDR-*).
+        minGrade:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalGrade'
+            - type: "null"
+          title: min_grade
+          description: Required approval grade when code is VERDICT_STEP_UP.
+      title: Verdict
+      additionalProperties: false
+      description: Deterministic verdict derived by policy evaluation before control-point degradation.
+security: []
