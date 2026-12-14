@@ -258,10 +258,10 @@ pub fn probe_updates(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                 report.update_authority.as_str(),
                 report.cli_version
             ),
-            Some(
-                "Reinstall Guardrails from a signed release package to restore binary trust."
-                    .to_owned(),
-            ),
+            Some(format!(
+                "Reinstall {} from a signed release package to restore binary trust.",
+                crate::brand::brand_short_name()
+            )),
         )
     } else if report.update_authority != UpdateAuthorityKind::Managed
         && !report.project_root_present
@@ -282,10 +282,10 @@ pub fn probe_updates(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                 report.update_authority.as_str(),
                 report.cli_version
             ),
-            Some(
-                "Install signed `project-root.json` into the Guardrails data or system config directory so update verification can anchor trust."
-                    .to_owned(),
-            ),
+            Some(format!(
+                "Install signed `project-root.json` into the {} data or system config directory so update verification can anchor trust.",
+                crate::brand::brand_short_name()
+            )),
         )
     } else if ctx.requested_profile == InstallProfile::Protected && !missing_core.is_empty() {
         (
@@ -297,7 +297,10 @@ pub fn probe_updates(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                 report.cli_version,
                 missing_core.join(", ")
             ),
-            Some("Repair or reinstall the Guardrails package so all core binaries live alongside `grdr`.".to_owned()),
+            Some(format!(
+                "Repair or reinstall the {} package so all core binaries live alongside `grdr`.",
+                crate::brand::brand_short_name()
+            )),
         )
     } else {
         (

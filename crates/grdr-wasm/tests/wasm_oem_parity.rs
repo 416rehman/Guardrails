@@ -107,7 +107,7 @@ fn wasm_engine_matches_native_grdr_core_byte_for_byte_and_supports_rollback() {
     assert!(!compiled_floor.is_empty());
 
     assert_eq!(
-        WasmEngine::brand_manifest(None).schema,
+        WasmEngine::brand_manifest(None).unwrap().schema,
         "grdr.brand.v1alpha1"
     );
     let _ = Verdict::Deny;

@@ -24,7 +24,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 pub use crate::ipc_transport::{
-    current_os_kind, default_data_dir, detect_hostname, detect_profile, send_local_command,
+    current_os_kind, detect_hostname, detect_profile, send_local_command,
 };
 
 #[derive(Deserialize)]

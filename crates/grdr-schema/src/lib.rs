@@ -3,11 +3,11 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod access;
+#[cfg(feature = "cedar")]
 pub mod access_cedar;
 pub mod brand;
-pub mod brand_dirs;
-mod brand_windows;
 pub mod capture;
+#[cfg(feature = "cedar")]
 pub mod cedar;
 pub mod codes;
 pub mod defaults;
@@ -48,6 +48,7 @@ mod limits_validate_enrolment;
 mod limits_validate_outbox;
 mod limits_validate_seccheck;
 mod limits_validate_windows;
+pub mod privacy;
 pub mod registry;
 pub mod special_actions;
 pub mod tokens;
@@ -60,16 +61,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use brand::{
-    AuditLane, BrandDisplayStrings, BrandIdentity, CommitmentClass, ContentKind, DataClass,
-    FiveWayCommitments, brand_identity, is_valid_brand_domain, is_valid_brand_identity,
-    is_valid_brand_namespace, load_embedded_brand_display, parse_brand_display_toml,
-    parse_brand_identity_toml, schema_base_uri,
+    BrandDataDirs, BrandError, BrandIdentity, BrandManifest, BrandWindowsDisplay,
+    is_valid_brand_domain, is_valid_brand_namespace, schema_base_uri,
 };
-pub use brand_dirs::{BrandDataDirs, brand_data_dirs, parse_brand_data_dirs_toml};
-pub use brand_windows::{
-    BrandWindowsIdentity, WfpRuleNames, WindowsDisplayStrings, load_embedded_brand_windows,
-    parse_brand_windows_toml,
-};
+pub use privacy::{AuditLane, CommitmentClass, ContentKind, DataClass, FiveWayCommitments};
 pub use tokens::{
     is_valid_deployment_id, is_valid_deployment_id_with_max, is_valid_rfc9421_token,
     max_deployment_id_bytes,
@@ -446,9 +441,9 @@ mod tests {
             SchemaValidationError::MissingRequiredField { field } if field == "attempt_id"
         )));
 
-        let brand = brand_identity();
-        assert_eq!(brand.namespace, "grdr");
-        assert_eq!(brand.domain, "guardrailshq.com");
+        let brand = brand::embedded().expect("embedded brand");
+        assert_eq!(brand.identity.namespace, "grdr");
+        assert_eq!(brand.identity.domain, "guardrailshq.com");
         assert_eq!(
             pack_schema.id,
             "https://guardrailshq.com/schemas/v1/policy-pack.json"
@@ -486,11 +481,7 @@ mod tests {
             .is_err()
         );
 
-        let quoted =
-            "[identity]\nnamespace = \"acme\" # tail\ndomain = \"acme.example#frag\" # inline\n";
-        let parsed = parse_brand_identity_toml(quoted);
-        assert_eq!(parsed.namespace, "acme");
-        assert!(!is_valid_brand_domain(&parsed.domain));
+        assert!(!is_valid_brand_domain("acme.example#frag"));
     }
 
     fn default_capture_level_is_metadata() -> bool {

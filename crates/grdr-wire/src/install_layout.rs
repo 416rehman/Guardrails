@@ -8,8 +8,6 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use grdr_schema::{brand_data_dirs, load_embedded_brand_display};
-
 use crate::endpoint::PlatformKind;
 
 const WINDOWS_PROGRAM_FILES: &str = r"C:\Program Files";
@@ -101,12 +99,11 @@ fn is_prefix_bin_dir(platform: PlatformKind, exe_dir: &Path) -> bool {
 
 /// Load brand directory segments from the embedded `brand.toml`.
 pub fn load_brand_install_names() -> Option<BrandInstallNames> {
-    let display = load_embedded_brand_display().ok()?;
-    let data = brand_data_dirs()?;
+    let brand = grdr_schema::brand::embedded().ok()?;
     Some(BrandInstallNames {
-        namespace: data.namespace,
-        windows_program_dir: display.windows_program_dir,
-        windows_data_dir: data.windows_data_dir,
+        namespace: brand.identity.namespace.clone(),
+        windows_program_dir: brand.os_identity.windows_program_dir.clone(),
+        windows_data_dir: brand.os_identity.windows_data_dir.clone(),
     })
 }
 

@@ -161,15 +161,17 @@ impl DeclaredWindowsIdentities {
             .any(|allowed| allowed == normalized)
     }
 
-    /// Returns daemon SCM probe candidates derived from `brand.toml`.
+    /// Returns declared Windows SCM service names derived from `brand.toml` and
+    /// `grdr-services.json`, with the daemon service first.
     #[must_use]
     pub fn scm_daemon_probe_names(&self) -> Vec<String> {
-        let mut names = Vec::new();
+        let mut names = Vec::with_capacity(self.services.len());
         if let Some(d) = self.daemon() {
             push_unique(&mut names, d.service_name.clone());
         }
-        push_unique(&mut names, self.short_name.clone());
-        push_unique(&mut names, format!("{}Handover", self.short_name));
+        for svc in &self.services {
+            push_unique(&mut names, svc.service_name.clone());
+        }
         names
     }
 

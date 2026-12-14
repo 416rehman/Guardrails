@@ -1379,3 +1379,654 @@ async fn acp_v2_downgrade_mcp_validation_hmac_update_and_modify_confinement() {
     assert!(skew_resp.get("error").is_some());
     assert_eq!(update_seen.lock().unwrap().len(), 0);
 }
+
+struct TempPathGuard(std::path::PathBuf);
+
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct RecordingVerdictClient {
+    verdict: Verdict,
+    reason: String,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<(ActionClass, String)>>>,
+}
+
+impl DecisionClient for RecordingVerdictClient {
+    fn decide<'a>(&'a self, attempt: &'a ActionAttempt) -> EvalFuture<'a> {
+        let verdict = self.verdict;
+        let reason = self.reason.clone();
+        let seen = std::sync::Arc::clone(&self.seen);
+        Box::pin(async move {
+            if let Ok(mut list) = seen.lock() {
+                list.push((attempt.action_class, attempt.target.clone()));
+            }
+            let now = attempt.timestamp;
+            let digest = compute_receipt_digest(&ReceiptDigestInput {
+                attempt_id: &attempt.id,
+                session_id: &attempt.session_id,
+                agent_name: &attempt.agent_name,
+                action_class: attempt.action_class,
+                target: &attempt.target,
+                verdict,
+                rule_id: Some("test.record"),
+                decided_at: now,
+            });
+            Ok(DecisionReceipt {
+                receipt_id: "rcp-rec-1".into(),
+                attempt_id: attempt.id.clone(),
+                session_id: attempt.session_id.clone(),
+                device_id: attempt.device_id.clone(),
+                agent_name: attempt.agent_name.clone(),
+                action_class: attempt.action_class,
+                control_point: attempt.control_point,
+                target: attempt.target.clone(),
+                verdict,
+                would_be: None,
+                rule_id: Some("test.record".into()),
+                pack_id: Some("test-pack".into()),
+                mode_applied: None,
+                grant_id: None,
+                reason,
+                next_step: "proceed".into(),
+                receipt_digest: digest,
+                decided_at: now,
+                key_id: None,
+                signature: None,
+                signature_verified: None,
+            })
+        })
+    }
+}
+
+fn strip_win_verbatim_path(path: &std::path::Path) -> std::path::PathBuf {
+    let text = path.to_string_lossy();
+    let stripped = text
+        .strip_prefix(r"\\?\")
+        .or_else(|| text.strip_prefix(r"//?/"))
+        .unwrap_or(&text);
+    std::path::PathBuf::from(stripped)
+}
+
+fn private_floor_test_base() -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        std::path::PathBuf::from(
+            std::env::var_os("LOCALAPPDATA")
+                .unwrap_or_else(|| std::ffi::OsString::from("C:\\Windows\\Temp")),
+        )
+    }
+    #[cfg(unix)]
+    {
+        std::path::PathBuf::from(
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .or_else(|| std::env::var_os("HOME"))
+                .unwrap_or_else(|| std::ffi::OsString::from("/var/tmp")),
+        )
+    }
+}
+
+fn create_canonical_test_dir(prefix: &str) -> Result<(TempPathGuard, std::path::PathBuf), String> {
+    let raw = private_floor_test_base().join(format!("{prefix}-{}", uuid::Uuid::now_v7().simple()));
+    std::fs::create_dir_all(&raw).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&raw, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    let canon = strip_win_verbatim_path(&std::fs::canonicalize(&raw).map_err(|e| e.to_string())?);
+    Ok((TempPathGuard(raw), canon))
+}
+
+async fn run_conductor_lines(
+    client: std::sync::Arc<dyn DecisionClient>,
+    cfg: AcpConductorConfig,
+    lines: &[String],
+) -> Result<Vec<Value>, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct ArcClient(std::sync::Arc<dyn DecisionClient>);
+    impl DecisionClient for ArcClient {
+        fn decide<'a>(&'a self, attempt: &'a ActionAttempt) -> EvalFuture<'a> {
+            self.0.decide(attempt)
+        }
+    }
+
+    let payload = lines.join("\n") + "\n";
+    let (mut in_tx, in_rx) = tokio::io::duplex(16_384);
+    let (out_tx, mut out_rx) = tokio::io::duplex(16_384);
+    let run = tokio::spawn(async move {
+        run_bidirectional_stdio_conductor(
+            std::sync::Arc::new(ArcClient(client)),
+            cfg,
+            in_rx,
+            out_tx,
+        )
+        .await
+        .map_err(|e| format!("conductor failed: {e}"))
+    });
+    in_tx
+        .write_all(payload.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    drop(in_tx);
+    run.await.map_err(|e| e.to_string())??;
+    let mut out_buf = String::new();
+    out_rx
+        .read_to_string(&mut out_buf)
+        .await
+        .map_err(|e| e.to_string())?;
+    out_buf
+        .lines()
+        .map(|l| serde_json::from_str(l).map_err(|e| e.to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn permission_and_claim_handlers_resolve_and_confine_file_paths() {
+    use std::sync::Arc;
+
+    let (_ws_guard, ws_root) = create_canonical_test_dir("grdr-acp-ws-1109").unwrap();
+    let (_outside_guard, outside_root) = create_canonical_test_dir("grdr-acp-out-1109").unwrap();
+    std::fs::create_dir_all(ws_root.join("src")).unwrap();
+    std::fs::write(ws_root.join("src").join("main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(outside_root.join("secret.txt"), "top-secret\n").unwrap();
+
+    let cfg = AcpConductorConfig {
+        workspace_root: ws_root.clone(),
+        ..AcpConductorConfig::default()
+    };
+
+    let expected_main = strip_win_verbatim_path(&ws_root.join("src").join("main.rs"))
+        .to_string_lossy()
+        .into_owned();
+    let expected_new = strip_win_verbatim_path(&ws_root.join("src").join("new_out.rs"))
+        .to_string_lossy()
+        .into_owned();
+    let expected_cfg = strip_win_verbatim_path(&ws_root.join(".grdr").join("config.toml"))
+        .to_string_lossy()
+        .into_owned();
+    let abs_in_ws = expected_main.clone();
+    let abs_outside = outside_root
+        .join("secret.txt")
+        .to_string_lossy()
+        .into_owned();
+
+    // 1. In-workspace relative and absolute file-path targets resolve against workspace_root,
+    //    and non-path classes preserve their targets.
+    let allow_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let allow_client = Arc::new(RecordingVerdictClient {
+        verdict: Verdict::Allow,
+        reason: "ok".into(),
+        seen: Arc::clone(&allow_seen),
+    });
+    let valid_lines = vec![
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "read", "title": "read main", "rawInput": { "path": "src/main.rs" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "write", "title": "write out", "rawInput": { "path": "src/new_out.rs" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "delete", "title": "delete main", "rawInput": { "path": "./src/main.rs" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 4, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "config", "title": "update config", "rawInput": { "path": ".grdr/config.toml" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 5, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "read", "title": "read abs", "rawInput": { "path": abs_in_ws } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 6, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "execute", "title": "run", "rawInput": { "command": "cat ../etc/passwd" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "fetch", "title": "fetch", "rawInput": { "url": "https://example.test/api" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 8, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "mcp_call", "title": "github.search" },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-1", "update": { "sessionUpdate": "tool_call", "toolCallId": "tc-1", "kind": "read", "title": "read main", "rawInput": { "path": "src/main.rs" } } }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-1", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc-2", "kind": "edit", "title": "edit out", "rawInput": { "path": "src/new_out.rs" } } }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-1", "update": { "sessionUpdate": "tool_call", "toolCallId": "tc-3", "kind": "delete", "title": "del main", "rawInput": { "path": "./src/main.rs" } } }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-1", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc-4", "kind": "config_change", "title": "cfg", "rawInput": { "path": ".grdr/config.toml" } } }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-1", "update": { "sessionUpdate": "tool_call", "toolCallId": "tc-5", "kind": "execute", "title": "exec", "rawInput": { "command": "cat ../etc/passwd" } } }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-1", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc-6", "kind": "fetch", "title": "fetch", "rawInput": { "url": "https://example.test/api" } } }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-1", "update": { "sessionUpdate": "tool_call", "toolCallId": "tc-7", "kind": "mcp_call", "title": "github.search" } }
+        }).to_string(),
+    ];
+
+    let valid_resps = run_conductor_lines(allow_client, cfg.clone(), &valid_lines)
+        .await
+        .unwrap();
+    assert_eq!(valid_resps.len(), 8);
+    for id in 1..=8 {
+        let resp = valid_resps.iter().find(|v| v["id"] == id).unwrap();
+        assert_eq!(
+            resp["result"]["outcome"]["optionId"].as_str(),
+            Some("allow_once"),
+            "expected allow_once for id {id}: {resp}"
+        );
+    }
+    let recorded = allow_seen.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 15);
+    for expected in [
+        (ActionClass::FileRead, expected_main.clone()),
+        (ActionClass::FileWrite, expected_new.clone()),
+        (ActionClass::FileDelete, expected_main.clone()),
+        (ActionClass::ConfigChange, expected_cfg.clone()),
+        (ActionClass::Exec, "cat ../etc/passwd".to_string()),
+        (
+            ActionClass::NetRequest,
+            "https://example.test/api".to_string(),
+        ),
+        (ActionClass::McpCall, "github.search".to_string()),
+    ] {
+        assert!(
+            recorded.contains(&expected),
+            "missing recorded call {expected:?} in {recorded:?}"
+        );
+    }
+    let read_matches = recorded
+        .iter()
+        .filter(|(c, t)| *c == ActionClass::FileRead && *t == expected_main)
+        .count();
+    assert_eq!(read_matches, 3);
+
+    // 2. Escaping paths, ADS, DOS devices, and missing rawInput.path fallbacks fail closed
+    //    without invoking DecisionClient.
+    let bad_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let bad_client = Arc::new(RecordingVerdictClient {
+        verdict: Verdict::Allow,
+        reason: "should-not-be-called".into(),
+        seen: Arc::clone(&bad_seen),
+    });
+    let base_bad_lines = vec![
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 101, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "read", "title": "escape rel", "rawInput": { "path": "../etc/passwd" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 102, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "write", "title": "mid traversal", "rawInput": { "path": "src/../outside.txt" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 103, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "read", "title": "escape abs", "rawInput": { "path": abs_outside } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 104, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "write", "title": "ads", "rawInput": { "path": "src/main.rs:hidden" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 105, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "read", "title": "dos device", "rawInput": { "path": "CON" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 106, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "read", "title": "Read secret file", "rawInput": {} },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 107, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "read", "title": "../etc/passwd" },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 108, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "write", "title": "cmd fallback", "rawInput": { "command": "src/main.rs" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 109, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "delete", "title": "url fallback", "rawInput": { "url": "file:///etc/passwd" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 110, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "config" },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 111, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "other", "title": "read_file", "rawInput": { "path": 123 } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 112, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "read", "title": "no reject option", "rawInput": { "path": "../etc/passwd" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-2", "update": { "sessionUpdate": "tool_call", "toolCallId": "tc-b1", "kind": "read", "title": "escape", "rawInput": { "path": "../etc/passwd" } } }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-2", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc-b2", "kind": "write", "title": "escape abs", "rawInput": { "path": abs_outside } } }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-2", "update": { "sessionUpdate": "tool_call", "toolCallId": "tc-b3", "kind": "read", "title": "Read file", "rawInput": {} } }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-2", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc-b4", "kind": "delete", "rawInput": { "command": "src/main.rs" } } }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-2", "update": { "sessionUpdate": "tool_call", "toolCallId": "tc-b5", "kind": "config" } }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-2", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc-b6", "kind": "read", "rawInput": { "path": "" } } }
+        }).to_string(),
+    ];
+
+    #[cfg(unix)]
+    let bad_lines = {
+        let mut lines = base_bad_lines;
+        let link_path = ws_root.join("escape_link");
+        std::os::unix::fs::symlink(outside_root.join("secret.txt"), &link_path).unwrap();
+        lines.push(
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 113, "method": "session/request_permission",
+                "params": {
+                    "toolCall": { "kind": "read", "title": "symlink escape", "rawInput": { "path": "escape_link" } },
+                    "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+                }
+            }).to_string(),
+        );
+        lines.push(
+            serde_json::json!({
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": { "sessionId": "s-2", "update": { "sessionUpdate": "tool_call", "toolCallId": "tc-b7", "kind": "read", "rawInput": { "path": "escape_link" } } }
+            }).to_string(),
+        );
+        lines
+    };
+    #[cfg(not(unix))]
+    let bad_lines = base_bad_lines;
+
+    let bad_resps = run_conductor_lines(bad_client, cfg, &bad_lines)
+        .await
+        .unwrap();
+    for id in 101..=111 {
+        let resp = bad_resps.iter().find(|v| v["id"] == id).unwrap();
+        assert_eq!(
+            resp["result"]["outcome"]["outcome"].as_str(),
+            Some("selected"),
+            "expected selected reject for id {id}: {resp}"
+        );
+        assert_eq!(
+            resp["result"]["outcome"]["optionId"].as_str(),
+            Some("reject_once"),
+            "expected reject_once for id {id}: {resp}"
+        );
+    }
+    let no_reject = bad_resps.iter().find(|v| v["id"] == 112).unwrap();
+    assert_eq!(
+        no_reject["result"]["outcome"]["outcome"].as_str(),
+        Some("cancelled")
+    );
+    #[cfg(unix)]
+    {
+        let sym_resp = bad_resps.iter().find(|v| v["id"] == 113).unwrap();
+        assert_eq!(
+            sym_resp["result"]["outcome"]["optionId"].as_str(),
+            Some("reject_once")
+        );
+    }
+    assert!(
+        bad_seen.lock().unwrap().is_empty(),
+        "invalid/escaping targets must fail closed without calling DecisionClient: {:?}",
+        bad_seen.lock().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn permission_and_claim_paths_enforce_offline_signed_floor_against_workspace_root() {
+    use grdr_fastpath::{FastActionClass, FastVerdict};
+    use grdr_wire::floor_bin::{
+        FloorMatchKind, FloorRuleRecord, FloorTableDocument, encode_signed_floor_table,
+    };
+    use std::sync::Arc;
+
+    let (_ws_guard, ws_root) = create_canonical_test_dir("grdr-acp-floor-ws-1109").unwrap();
+    let (_floor_guard, floor_dir) = create_canonical_test_dir("grdr-acp-floor-state-1109").unwrap();
+    std::fs::create_dir_all(ws_root.join("src")).unwrap();
+    std::fs::create_dir_all(ws_root.join("secrets")).unwrap();
+    std::fs::write(ws_root.join("src").join("main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(ws_root.join("secrets").join("api.key"), "key\n").unwrap();
+
+    let ws_norm = ws_root.to_string_lossy().replace('\\', "/");
+    let secrets_prefix = format!("{}/secrets/", ws_norm.trim_end_matches('/'));
+    let grdr_prefix = format!("{}/.grdr/", ws_norm.trim_end_matches('/'));
+
+    let keypair = SigningKeypair::generate().unwrap();
+    let doc = FloorTableDocument {
+        epoch: 1,
+        expires_at_unix_s: Timestamp::now().as_second() + 3600,
+        signer_key_id: keypair.key_id().to_string(),
+        rules: vec![
+            FloorRuleRecord {
+                action_class: FastActionClass::FileRead,
+                verdict: FastVerdict::Allow,
+                match_kind: FloorMatchKind::Any,
+                rule_id: "floor.allow-read".into(),
+                pattern: String::new(),
+                agents: vec![],
+            },
+            FloorRuleRecord {
+                action_class: FastActionClass::FileRead,
+                verdict: FastVerdict::Deny,
+                match_kind: FloorMatchKind::Prefix,
+                rule_id: "floor.deny-ws-secrets".into(),
+                pattern: secrets_prefix,
+                agents: vec![],
+            },
+            FloorRuleRecord {
+                action_class: FastActionClass::FileWrite,
+                verdict: FastVerdict::Deny,
+                match_kind: FloorMatchKind::Prefix,
+                rule_id: "floor.deny-ws-grdr".into(),
+                pattern: grdr_prefix,
+                agents: vec![],
+            },
+            FloorRuleRecord {
+                action_class: FastActionClass::Exec,
+                verdict: FastVerdict::Deny,
+                match_kind: FloorMatchKind::Contains,
+                rule_id: "floor.deny-rm".into(),
+                pattern: "rm -rf".into(),
+                agents: vec![],
+            },
+        ],
+    };
+    let floor_bytes = encode_signed_floor_table(&doc, &keypair).unwrap();
+    std::fs::write(floor_dir.join("floor.bin"), floor_bytes).unwrap();
+    std::fs::write(
+        floor_dir.join("floor.pub"),
+        format!("{}:{}", keypair.key_id(), keypair.public_key_b64()),
+    )
+    .unwrap();
+
+    let offline_endpoint = if cfg!(windows) {
+        format!(
+            r"\\.\pipe\grdr-test-offline-1109-{}",
+            uuid::Uuid::now_v7().simple()
+        )
+    } else {
+        floor_dir
+            .join("missing.sock")
+            .to_string_lossy()
+            .into_owned()
+    };
+    let offline_client = Arc::new(
+        PeerDaemonClient::new(
+            grdr_wire::peer_auth::Profile::User,
+            Some(offline_endpoint),
+            Some(floor_dir.clone()),
+            300,
+        )
+        .unwrap(),
+    );
+    let cfg = AcpConductorConfig {
+        workspace_root: ws_root,
+        ..AcpConductorConfig::default()
+    };
+
+    let lines = vec![
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "read", "title": "read secret", "rawInput": { "path": "secrets/api.key" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "read", "title": "read src", "rawInput": { "path": "src/main.rs" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "read", "title": "escape", "rawInput": { "path": "../etc/passwd" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 4, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "write", "title": "write grdr cfg", "rawInput": { "path": ".grdr/config.toml" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 5, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "kind": "execute", "title": "rm", "rawInput": { "command": "rm -rf /tmp/x" } },
+                "options": [{ "kind": "allow_once", "optionId": "allow_once" }, { "kind": "reject_once", "optionId": "reject_once" }]
+            }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-floor", "update": { "sessionUpdate": "tool_call", "toolCallId": "tc-f1", "kind": "read", "rawInput": { "path": "secrets/api.key" } } }
+        }).to_string(),
+        serde_json::json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "s-floor", "update": { "sessionUpdate": "tool_call_update", "toolCallId": "tc-f2", "kind": "read", "rawInput": { "path": "../etc/passwd" } } }
+        }).to_string(),
+    ];
+
+    let resps = run_conductor_lines(offline_client, cfg, &lines)
+        .await
+        .unwrap();
+    assert_eq!(resps.len(), 5);
+    assert_eq!(
+        resps.iter().find(|v| v["id"] == 1).unwrap()["result"]["outcome"]["optionId"],
+        "reject_once"
+    );
+    assert_eq!(
+        resps.iter().find(|v| v["id"] == 2).unwrap()["result"]["outcome"]["optionId"],
+        "allow_once"
+    );
+    assert_eq!(
+        resps.iter().find(|v| v["id"] == 3).unwrap()["result"]["outcome"]["optionId"],
+        "reject_once"
+    );
+    assert_eq!(
+        resps.iter().find(|v| v["id"] == 4).unwrap()["result"]["outcome"]["optionId"],
+        "reject_once"
+    );
+    assert_eq!(
+        resps.iter().find(|v| v["id"] == 5).unwrap()["result"]["outcome"]["optionId"],
+        "reject_once"
+    );
+}

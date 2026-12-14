@@ -6,6 +6,9 @@ schema = "grdr.release-components.v1alpha1"
 [brand]
 contract = "contracts/interface/brand/brand.toml"
 
+[dist]
+contract = "deploy/release/dist.toml"
+
 [fips]
 feature = "fips"
 asset_suffix = "-fips"

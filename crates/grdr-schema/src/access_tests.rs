@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use super::*;
+#[cfg(feature = "cedar")]
 use crate::access_cedar::{realm_policy_set, realm_schema};
+#[cfg(feature = "cedar")]
 use crate::cedar::CedarPlane;
 
 const ONE_PERMISSION: &str = r#"
@@ -20,6 +22,7 @@ fn roles(body: &str) -> String {
     format!("schema = \"grdr.access.roles.v1alpha1\"\n{body}")
 }
 
+#[cfg(feature = "cedar")]
 #[test]
 fn the_embedded_catalogue_parses_and_every_realm_compiles_to_cedar() {
     let catalogue = catalogue().unwrap();
@@ -33,21 +36,24 @@ fn the_embedded_catalogue_parses_and_every_realm_compiles_to_cedar() {
 
 #[test]
 fn the_operator_realm_can_name_no_organisation_resource() {
-    let schema = realm_schema(CedarPlane::Operator).unwrap();
-    let types: Vec<String> = schema.entity_types().map(ToString::to_string).collect();
-    for tenant_content in [
-        "Session",
-        "Finding",
-        "Reidentification",
-        "PolicyChange",
-        "AuditLog",
-    ] {
-        assert!(
-            !types
-                .iter()
-                .any(|t| t.ends_with(&format!("::{tenant_content}"))),
-            "the Operator schema declares `{tenant_content}`"
-        );
+    #[cfg(feature = "cedar")]
+    {
+        let schema = realm_schema(CedarPlane::Operator).unwrap();
+        let types: Vec<String> = schema.entity_types().map(ToString::to_string).collect();
+        for tenant_content in [
+            "Session",
+            "Finding",
+            "Reidentification",
+            "PolicyChange",
+            "AuditLog",
+        ] {
+            assert!(
+                !types
+                    .iter()
+                    .any(|t| t.ends_with(&format!("::{tenant_content}"))),
+                "the Operator schema declares `{tenant_content}`"
+            );
+        }
     }
     let catalogue = catalogue().unwrap();
     for p in catalogue.realm_permissions(Realm::Operator) {
@@ -131,6 +137,7 @@ fn repeated_or_malformed_ids_are_refused() {
     assert!(!is_role_id("-author"));
 }
 
+#[cfg(feature = "cedar")]
 #[test]
 fn every_base_forbid_tells_the_caller_why_and_what_to_do() {
     let policies = realm_policy_set(CedarPlane::Console).unwrap();
