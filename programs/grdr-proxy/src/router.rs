@@ -142,7 +142,7 @@ impl<C: ProxyDecisionClient> ProxyGatewayState<C> {
             trusted_a2a_keys: Mutex::new(BTreeMap::new()),
             allowed_route_tools: Mutex::new(BTreeMap::new()),
             mcp_limits: limits.endpoint.mcp.clone(),
-            mcp_relay: Mutex::new(McpRelayState::with_limits(limits.endpoint.mcp)),
+            mcp_relay: Mutex::new(McpRelayState::new()),
             controls: Mutex::new(controls),
             mitm_ca: Mutex::new(None),
             pinning_cache: PinningFailureCache::default(),
