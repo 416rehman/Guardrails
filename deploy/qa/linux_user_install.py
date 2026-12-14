@@ -22,6 +22,7 @@ import tempfile
 import time
 import tomllib
 from typing import Any
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 _RELEASE_DIR = str(ROOT / "deploy" / "release")
@@ -496,6 +497,18 @@ def _pack_zstd_archive(
         shutil.move(str(out_tmp), str(zst_path))
 
 
+def _dist_repository_uri(dist_orig: dict[str, Any], oidc: dict[str, str]) -> str:
+    repo_slug = oidc["repository"].strip("/")
+    if "://" in repo_slug:
+        return repo_slug
+    origin_parsed = urlsplit(str(dist_orig["endpoints"]["release_origin"]).strip())
+    if not origin_parsed.scheme or not origin_parsed.netloc:
+        raise ValueError(
+            f"dist.toml endpoints.release_origin missing scheme or host: {dist_orig['endpoints']['release_origin']!r}"
+        )
+    return f"{origin_parsed.scheme}://{origin_parsed.netloc}/{repo_slug}"
+
+
 def _prepare_release_staging(
     work_dir: Path,
     runtime: str,
@@ -565,9 +578,9 @@ def _prepare_release_staging(
         _pack_zstd_archive(runtime, tar_tmp, archive_path, helper_image)
         tar_tmp.unlink(missing_ok=True)
 
-        dist_orig = tomllib.loads((ROOT / "deploy" / "release" / "dist.toml").read_text("utf-8"))
+        dist_orig = ct.load_dist_contract(ROOT)
         oidc = rt._extract_dist_oidc(dist_orig, root=ROOT)
-        repo_uri = str(brand["links"]["source"])
+        repo_uri = _dist_repository_uri(dist_orig, oidc)
 
         bundle_doc, trusted_root_doc = _sign_archive_synthetic_bundle(archive_path, oidc, repo_uri)
         (valid_dir / bundle_name).write_bytes((json.dumps(bundle_doc, indent=2) + "\n").encode("utf-8"))

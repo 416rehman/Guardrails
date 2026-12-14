@@ -7,9 +7,8 @@ use grdr_core::compile::compile_floor_table;
 use grdr_core::policy::evaluate_with_session;
 use grdr_core::session::SessionRuleState;
 use grdr_fastpath::{
-    AssuranceVerdict, FLOOR_FORMAT_VERSION, FastpathBrandManifest, HostProfile,
-    HostRuleRequirements, REQ_COMMAND_PARSER, REQ_NET_EGRESS_SENSOR, REQ_OS_FILE_SENSOR,
-    REQ_SESSION_STORE, REQ_USER_IDENTITY,
+    AssuranceVerdict, FLOOR_FORMAT_VERSION, HostProfile, HostRuleRequirements, REQ_COMMAND_PARSER,
+    REQ_NET_EGRESS_SENSOR, REQ_OS_FILE_SENSOR, REQ_SESSION_STORE, REQ_USER_IDENTITY,
 };
 use grdr_model::{
     ActionAttempt, ActionClass, CodedError, CompiledFloorTable, Grant, KillSwitchState, Mode,
@@ -282,20 +281,32 @@ impl FfiEngine {
         Ok(compile_floor_table(&self.packs, compiled_at))
     }
 
-    pub fn brand_manifest(custom_toml: Option<&str>) -> BrandManifestDto {
-        let parsed = match custom_toml {
-            Some(raw) => FastpathBrandManifest::from_toml(raw),
-            None => FastpathBrandManifest::embedded(),
+    /// The built-in brand, or `custom_toml` when the host passes a complete replacement
+    /// manifest (it must keep the built-in wire namespace).
+    pub fn brand_manifest(custom_toml: Option<&str>) -> Result<BrandManifestDto, CodedError> {
+        let custom;
+        let brand = match custom_toml {
+            Some(raw) => {
+                custom = grdr_schema::BrandManifest::parse(raw).map_err(|e| {
+                    invalid_input(
+                        e.to_string(),
+                        "Pass a complete brand.toml that keeps the built-in namespace.",
+                    )
+                })?;
+                &custom
+            }
+            None => grdr_schema::brand::embedded()
+                .map_err(|e| invalid_input(e.to_string(), "Rebuild with a valid brand.toml."))?,
         };
-        BrandManifestDto {
-            schema: parsed.schema.to_owned(),
-            namespace: parsed.namespace.to_owned(),
-            product_name: parsed.product_name.to_owned(),
-            short_name: parsed.short_name.to_owned(),
-            publisher: parsed.publisher.to_owned(),
-            domain: parsed.domain.to_owned(),
-            copyright_holder: parsed.copyright_holder.to_owned(),
-        }
+        Ok(BrandManifestDto {
+            schema: brand.schema.clone(),
+            namespace: brand.identity.namespace.clone(),
+            product_name: brand.identity.product_name.clone(),
+            short_name: brand.identity.short_name.clone(),
+            publisher: brand.identity.publisher.clone(),
+            domain: brand.identity.domain.clone(),
+            copyright_holder: brand.legal.copyright_holder.clone(),
+        })
     }
 }
 
