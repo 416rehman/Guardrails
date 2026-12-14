@@ -91,6 +91,24 @@ fn protect_with_no_source_exits_nonzero_with_coded_error_and_changes_no_file()
     Ok(())
 }
 
+fn expect_eq<T: PartialEq + std::fmt::Debug>(
+    actual: T,
+    expected: T,
+    context: &str,
+) -> Result<(), Box<dyn Error>> {
+    if actual != expected {
+        return Err(format!("{context}: expected {expected:?}, got {actual:?}").into());
+    }
+    Ok(())
+}
+
+fn expect_cond(cond: bool, context: &str) -> Result<(), Box<dyn Error>> {
+    if !cond {
+        return Err(context.into());
+    }
+    Ok(())
+}
+
 #[test]
 fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_hint()
 -> Result<(), Box<dyn Error>> {
@@ -109,19 +127,36 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
         ])
         .env("GRDR_STATE_DIR", &state_dir)
         .output()?;
-    assert_eq!(
+    expect_eq(
         usage_out.status.code(),
         Some(2),
-        "conflicting --package/--from must exit 2: {}",
-        String::from_utf8_lossy(&usage_out.stdout)
-    );
+        &format!(
+            "conflicting --package/--from must exit 2: {}",
+            String::from_utf8_lossy(&usage_out.stdout)
+        ),
+    )?;
     let usage_doc: serde_json::Value = serde_json::from_slice(&usage_out.stdout)?;
-    assert_eq!(usage_doc["type"], "enrol.protect.error");
-    assert_eq!(usage_doc["error"]["code"], "GRDR-ENROL-0001");
-    assert_eq!(usage_doc["error"]["class"], "INVALID_ARGUMENT");
-    assert!(usage_doc["error"]["reason"].as_str().is_some());
-    assert!(usage_doc["error"]["fix"].as_str().is_some());
-    assert!(usage_doc["meta"].is_object());
+    expect_eq(
+        usage_doc["type"].as_str(),
+        Some("enrol.protect.error"),
+        "usage envelope type",
+    )?;
+    expect_eq(
+        usage_doc["error"]["code"].as_str(),
+        Some("GRDR-ENROL-0001"),
+        "usage error code",
+    )?;
+    expect_eq(
+        usage_doc["error"]["class"].as_str(),
+        Some("INVALID_ARGUMENT"),
+        "usage error class",
+    )?;
+    expect_cond(
+        usage_doc["error"]["reason"].as_str().is_some(),
+        "usage reason",
+    )?;
+    expect_cond(usage_doc["error"]["fix"].as_str().is_some(), "usage fix")?;
+    expect_cond(usage_doc["meta"].is_object(), "usage meta")?;
 
     let isolated_state = dir.join("isolated-state");
     fs::create_dir_all(&isolated_state)?;
@@ -137,16 +172,26 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
             "--json",
         ])
         .output()?;
-    assert_eq!(
+    expect_eq(
         isolated_out.status.code(),
         Some(4),
-        "install.toml network.mode=isolated blocking external origin must exit 4: {}",
-        String::from_utf8_lossy(&isolated_out.stdout)
-    );
+        &format!(
+            "install.toml network.mode=isolated blocking external origin must exit 4: {}",
+            String::from_utf8_lossy(&isolated_out.stdout)
+        ),
+    )?;
     let isolated_doc: serde_json::Value = serde_json::from_slice(&isolated_out.stdout)?;
-    assert_eq!(isolated_doc["error"]["code"], "GRDR-ENROL-0007");
-    assert_eq!(isolated_doc["error"]["class"], "PERMISSION_DENIED");
-    assert!(isolated_doc["meta"].is_object());
+    expect_eq(
+        isolated_doc["error"]["code"].as_str(),
+        Some("GRDR-ENROL-0007"),
+        "isolated error code",
+    )?;
+    expect_eq(
+        isolated_doc["error"]["class"].as_str(),
+        Some("PERMISSION_DENIED"),
+        "isolated error class",
+    )?;
+    expect_cond(isolated_doc["meta"].is_object(), "isolated meta")?;
 
     let baseline = Command::new(grdr_bin())
         .args(["doctor", "env", "--json"])
@@ -173,10 +218,11 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
             ])
             .output()?;
         let spoofed_doc: serde_json::Value = serde_json::from_slice(&spoofed.stdout)?;
-        assert_eq!(
-            spoofed_doc["data"]["install_profile"], service_profile,
-            "install.toml [install] profile={bogus} must not override doctor profile"
-        );
+        expect_eq(
+            spoofed_doc["data"]["install_profile"].as_str(),
+            Some(service_profile),
+            &format!("install.toml [install] profile={bogus} must not override doctor profile"),
+        )?;
     }
 
     if service_profile == "user" {
@@ -215,16 +261,26 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
             ])
             .env("GRDR_STATE_DIR", &default_state)
             .output()?;
-        assert_eq!(conflict_out.status.code(), Some(1));
+        expect_eq(
+            conflict_out.status.code(),
+            Some(1),
+            "pin conflict exit code",
+        )?;
         let conflict_doc: serde_json::Value = serde_json::from_slice(&conflict_out.stdout)?;
-        assert_eq!(conflict_doc["error"]["code"], "GRDR-ENROL-0007");
-        assert!(
+        expect_eq(
+            conflict_doc["error"]["code"].as_str(),
+            Some("GRDR-ENROL-0007"),
+            "pin conflict error code",
+        )?;
+        expect_cond(
             conflict_doc["error"]["message"]
                 .as_str()
                 .is_some_and(|m| m.contains("conflict")),
-            "default state_dir without --state-dir must enforce enrolled pin conflict: {}",
-            String::from_utf8_lossy(&conflict_out.stdout)
-        );
+            &format!(
+                "default state_dir without --state-dir must enforce enrolled pin conflict: {}",
+                String::from_utf8_lossy(&conflict_out.stdout)
+            ),
+        )?;
     }
 
     let _ = fs::remove_dir_all(&dir);

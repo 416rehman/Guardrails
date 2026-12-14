@@ -386,14 +386,15 @@ fn resolve_initial_tuf_root(
 
     if let Some(pin) = expected_fp {
         if constant_time_eq(embedded_fp.as_bytes(), pin.as_bytes()) {
-            if let Some((ref meta, ref fp, _)) = origin_root
-                && meta.signed.version <= embedded_meta.signed.version
-                && !constant_time_eq(fp.as_bytes(), pin.as_bytes())
+            if let Some(ref root) = origin_root
+                && root.meta.signed.version <= embedded_meta.signed.version
+                && !constant_time_eq(root.fingerprint.as_bytes(), pin.as_bytes())
             {
                 return Err(EnrolCliError::ProtectRefused {
                     code: CODE_ENROL_PROTECT_VERIFY,
                     detail: format!(
-                        "TUF root fingerprint mismatch on `tuf/root.json`: expected {pin}, got {fp}"
+                        "TUF root fingerprint mismatch on `tuf/root.json`: expected {pin}, got {}",
+                        root.fingerprint
                     ),
                 });
             }
@@ -403,31 +404,33 @@ fn resolve_initial_tuf_root(
                 fingerprint: embedded_fp,
             });
         }
-        let Some((meta, fp, raw)) = origin_root else {
+        let Some(root) = origin_root else {
             return Err(verify_err(format!(
                 "TUF root fingerprint mismatch: embedded root `{embedded_fp}` != expected `{pin}` and {} provides no `tuf/root.json`",
                 origin.origin_label()
             )));
         };
-        if !constant_time_eq(fp.as_bytes(), pin.as_bytes()) {
+        if !constant_time_eq(root.fingerprint.as_bytes(), pin.as_bytes()) {
             return Err(verify_err(format!(
-                "TUF root fingerprint mismatch on {} `tuf/root.json`: expected {pin}, got {fp}",
-                origin.origin_label()
+                "TUF root fingerprint mismatch on {} `tuf/root.json`: expected {pin}, got {}",
+                origin.origin_label(),
+                root.fingerprint
             )));
         }
         return Ok(PinnedTufRoot {
-            metadata: meta,
-            file_sha256: canonical_sha256(&raw),
-            fingerprint: fp,
+            metadata: root.meta,
+            file_sha256: canonical_sha256(&root.raw),
+            fingerprint: root.fingerprint,
         });
     }
 
-    if let Some((meta, fp, _)) = origin_root
-        && meta.signed.version <= embedded_meta.signed.version
-        && !constant_time_eq(fp.as_bytes(), embedded_fp.as_bytes())
+    if let Some(root) = origin_root
+        && root.meta.signed.version <= embedded_meta.signed.version
+        && !constant_time_eq(root.fingerprint.as_bytes(), embedded_fp.as_bytes())
     {
         return Err(verify_err(format!(
-            "unpinned `tuf/root.json` ({fp}) differs from embedded TUF root ({embedded_fp}); pass `--expected-fingerprint`"
+            "unpinned `tuf/root.json` ({}) differs from embedded TUF root ({embedded_fp}); pass `--expected-fingerprint`",
+            root.fingerprint
         )));
     }
     Ok(PinnedTufRoot {
@@ -437,16 +440,26 @@ fn resolve_initial_tuf_root(
     })
 }
 
+struct ParsedRootMetadata {
+    meta: SignedMetadata<RootMetadata>,
+    fingerprint: String,
+    raw: Vec<u8>,
+}
+
 fn parse_optional_root(
     bytes: Option<Vec<u8>>,
-) -> Result<Option<(SignedMetadata<RootMetadata>, String, Vec<u8>)>, EnrolCliError> {
+) -> Result<Option<ParsedRootMetadata>, EnrolCliError> {
     let Some(raw) = bytes else {
         return Ok(None);
     };
     let meta: SignedMetadata<RootMetadata> = serde_json::from_slice(&raw)
         .map_err(|e| verify_err(format!("parse `tuf/root.json`: {e}")))?;
-    let fp = root_fingerprint(&meta.signed).map_err(verify_err)?;
-    Ok(Some((meta, fp, raw)))
+    let fingerprint = root_fingerprint(&meta.signed).map_err(verify_err)?;
+    Ok(Some(ParsedRootMetadata {
+        meta,
+        fingerprint,
+        raw,
+    }))
 }
 
 #[cfg(test)]
@@ -479,7 +492,7 @@ mod tests {
             let found = self::origin::read_metadata_with_fallbacks(
                 rel_path,
                 |probe| Ok(self.files.get(probe).cloned()),
-                || self.read_root_json_opt(max_bytes).map_err(Into::into),
+                || self.read_root_json_opt(max_bytes),
             )?;
             if let Some(ref bytes) = found {
                 if self::origin::is_timestamp_rel(rel_path) {
