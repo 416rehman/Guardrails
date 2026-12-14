@@ -29,7 +29,7 @@ mod integrity;
 mod integrity_tests;
 pub(crate) mod kv;
 pub(crate) mod operations;
-mod operator_ceiling;
+pub(crate) mod operator_ceiling;
 mod operator_realm;
 mod overview;
 mod persistence;
@@ -163,7 +163,9 @@ use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
 pub(crate) use connect::CODE_CONNECT_NOT_FOUND;
-pub(crate) use operator_realm::{CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditRecord};
+pub(crate) use operator_realm::{
+    AuditHistory, CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditRecord, SERVER_ACTOR,
+};
 pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
 #[cfg(test)]
 pub use profile::{
@@ -387,12 +389,11 @@ impl AppState {
         let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
             &operator_kv,
             &signing_key,
-            limits.server.operator.max_audit_entries,
+            &limits.server.operator,
             &defaults,
         )?);
-        let (_, governance) = operator_realm.snapshot_governance(&operator_kv)?;
-        data.operator_ceiling =
-            operator_ceiling::OperatorCeiling::from_snapshot(&governance.current);
+        let (version, governance) = operator_realm.snapshot_governance(&operator_kv)?;
+        data.held_ceiling = operator_ceiling::HeldCeiling::current(version, &governance.current);
         let identity_dir = match &backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
             StorageBackend::Ha { state_dir, .. }

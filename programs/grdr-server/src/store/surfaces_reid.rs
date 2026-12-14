@@ -92,7 +92,7 @@ impl AppState {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
-        let ceiling = guard.operator_ceiling;
+        let ceiling = guard.operator_ceiling();
 
         let directory_clone =
             tenant_evidence_for_org(&guard, &auth.tenant_id, local).user_directory;

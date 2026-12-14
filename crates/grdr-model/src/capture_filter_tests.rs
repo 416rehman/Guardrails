@@ -554,6 +554,7 @@ fn map_fields_preserve_structural_maps_and_withhold_content_maps() {
         policy_readable: false,
         sealable: false,
         type_name: Some("grdr.unknown.v1.Unregistered"),
+        scalar_type: None,
         repeated: true,
         map_entry: None,
     };
@@ -847,7 +848,7 @@ fn encoded_secrets_and_withheld_subtrees_and_holds_are_enforced() {
             "target".into(),
             json!({
                 "targetDigest": "td_1",
-                "classification": 1,
+                "classification": "path",
                 "value": format!("token={} literal [[grdr:r:7]]", sample_mcp_secret()),
             }),
         );
@@ -1037,7 +1038,7 @@ fn make_sample_field_value(
         return Value::Object(map);
     }
     let elem = match spec.type_name {
-        None => Value::String(token.to_owned()),
+        None => sample_scalar_value(spec.scalar_type, token),
         Some(tn) => {
             let flat_msg = format!("{parent_msg}.{}", spec.field);
             let target_msg = if REGISTERED_EMPTY_MESSAGES.contains(&tn)
@@ -1082,7 +1083,7 @@ fn make_sample_field_value(
             } else if spec.repeated {
                 return Value::Array(vec![]);
             } else {
-                Value::String(token.to_owned())
+                Value::Object(Map::new())
             }
         }
     };
@@ -1126,11 +1127,17 @@ fn make_map_entry_sample(
         }
         return Value::Object(child);
     }
-    match map_spec.value_type {
-        "bool" => Value::Bool(true),
-        "int32" | "sint32" | "sfixed32" | "int64" | "sint64" | "sfixed64" | "uint32"
-        | "fixed32" | "uint64" | "fixed64" => json!(1),
-        "float" | "double" => json!(1.0),
+    sample_scalar_value(Some(map_spec.value_type), token)
+}
+
+fn sample_scalar_value(scalar_type: Option<&str>, token: &str) -> Value {
+    match scalar_type {
+        Some("bool") => Value::Bool(true),
+        Some(
+            "int32" | "sint32" | "sfixed32" | "int64" | "sint64" | "sfixed64" | "uint32"
+            | "fixed32" | "uint64" | "fixed64",
+        ) => json!(1),
+        Some("float" | "double") => json!(1.0),
         _ => Value::String(token.to_owned()),
     }
 }
@@ -1151,4 +1158,311 @@ fn snake_to_camel_test(snake: &str) -> String {
         }
     }
     out
+}
+
+#[test]
+fn r17b_lattice_meet_converges_incompatible_dispositions_to_withheld() {
+    let keys = test_keys(0x71);
+
+    // Level hold: Pseudonymous (metadata:identifier) meet Redacted -> Withheld
+    let id_redacted_hold = [PendingReclassificationHold {
+        kind: ReclassHoldKind::Level,
+        rfc: "0100",
+        target: "metadata:identifier",
+        successor: None,
+        from_disposition: "redacted",
+        to_disposition: "pseudonymous",
+        from_sealable: None,
+    }];
+    let out_id_red = apply_capture_with_holds(
+        EVENT_MSG,
+        &sample_mcp_event(),
+        level_spec("metadata"),
+        &keys,
+        None,
+        &id_redacted_hold,
+    )
+    .expect("metadata:identifier + redacted hold");
+    assert!(
+        out_id_red
+            .withheld_classes
+            .contains(&"identifier".to_owned())
+    );
+    assert!(out_id_red.value["envelope"].get("eventId").is_none());
+
+    // Level hold: Redacted (redacted_arguments:content.argument) meet DigestOnly / Pseudonymous -> Withheld
+    for held in ["digest_only", "pseudonymous"] {
+        let arg_hold = [PendingReclassificationHold {
+            kind: ReclassHoldKind::Level,
+            rfc: "0101",
+            target: "redacted_arguments:content.argument",
+            successor: None,
+            from_disposition: held,
+            to_disposition: "redacted",
+            from_sealable: None,
+        }];
+        let out_arg = apply_capture_with_holds(
+            EVENT_MSG,
+            &sample_mcp_event(),
+            level_spec("redacted_arguments"),
+            &keys,
+            None,
+            &arg_hold,
+        )
+        .expect("redacted_arguments:content.argument hold");
+        assert!(
+            out_arg
+                .withheld_classes
+                .contains(&"content.argument".to_owned()),
+            "expected content.argument Withheld when meeting Redacted with {held}"
+        );
+        assert!(
+            out_arg.value["action"]["mcp"]
+                .get("argumentsPreview")
+                .is_none(),
+            "expected argumentsPreview omitted when meeting Redacted with {held}"
+        );
+    }
+
+    // Level hold: Pseudonymous (metadata:identifier) meet DigestOnly -> Withheld
+    let id_digest_hold = [PendingReclassificationHold {
+        kind: ReclassHoldKind::Level,
+        rfc: "0102",
+        target: "metadata:identifier",
+        successor: None,
+        from_disposition: "digest_only",
+        to_disposition: "pseudonymous",
+        from_sealable: None,
+    }];
+    let out_id_dig = apply_capture_with_holds(
+        EVENT_MSG,
+        &sample_mcp_event(),
+        level_spec("metadata"),
+        &keys,
+        None,
+        &id_digest_hold,
+    )
+    .expect("metadata:identifier + digest_only hold");
+    assert!(
+        out_id_dig
+            .withheld_classes
+            .contains(&"identifier".to_owned())
+    );
+    assert!(out_id_dig.value["envelope"].get("eventId").is_none());
+
+    // Field holds combining incompatible dispositions also converge to Withheld.
+    for from_disp in ["redacted", "digest_only"] {
+        let field_id_hold = [PendingReclassificationHold {
+            kind: ReclassHoldKind::Field,
+            rfc: "0103",
+            target: "grdr.event.v1alpha1.Envelope.event_id",
+            successor: None,
+            from_disposition: from_disp,
+            to_disposition: "pseudonymous",
+            from_sealable: None,
+        }];
+        let out = apply_capture_with_holds(
+            EVENT_MSG,
+            &sample_mcp_event(),
+            level_spec("metadata"),
+            &keys,
+            None,
+            &field_id_hold,
+        )
+        .expect("field hold on event_id");
+        assert!(
+            out.value["envelope"].get("eventId").is_none(),
+            "eventId must be withheld when combining Pseudonymous with {from_disp}"
+        );
+        assert!(
+            out.withheld_fields
+                .contains(&"grdr.event.v1alpha1.Envelope.event_id".to_owned())
+        );
+    }
+
+    for from_disp in ["digest_only", "pseudonymous"] {
+        let field_arg_hold = [PendingReclassificationHold {
+            kind: ReclassHoldKind::Field,
+            rfc: "0104",
+            target: "grdr.event.v1alpha1.McpAction.arguments_preview",
+            successor: None,
+            from_disposition: from_disp,
+            to_disposition: "redacted",
+            from_sealable: None,
+        }];
+        let out = apply_capture_with_holds(
+            EVENT_MSG,
+            &sample_mcp_event(),
+            level_spec("redacted_arguments"),
+            &keys,
+            None,
+            &field_arg_hold,
+        )
+        .expect("field hold on arguments_preview");
+        assert!(
+            out.value["action"]["mcp"].get("argumentsPreview").is_none(),
+            "argumentsPreview must be withheld when combining Redacted with {from_disp}"
+        );
+        assert!(
+            out.withheld_fields
+                .contains(&"grdr.event.v1alpha1.McpAction.arguments_preview".to_owned())
+        );
+    }
+
+    // Dual level holds on Full (full_content:identifier) combining Redacted + Pseudonymous -> Withheld
+    let dual_holds = [
+        PendingReclassificationHold {
+            kind: ReclassHoldKind::Level,
+            rfc: "0105",
+            target: "full_content:identifier",
+            successor: None,
+            from_disposition: "pseudonymous",
+            to_disposition: "full",
+            from_sealable: None,
+        },
+        PendingReclassificationHold {
+            kind: ReclassHoldKind::Level,
+            rfc: "0106",
+            target: "full_content:identifier",
+            successor: None,
+            from_disposition: "redacted",
+            to_disposition: "full",
+            from_sealable: None,
+        },
+    ];
+    let out_dual = apply_capture_with_holds(
+        EVENT_MSG,
+        &sample_mcp_event(),
+        level_spec("full_content"),
+        &keys,
+        None,
+        &dual_holds,
+    )
+    .expect("dual conflicting holds at full_content");
+    assert!(out_dual.withheld_classes.contains(&"identifier".to_owned()));
+    assert!(out_dual.value["envelope"].get("eventId").is_none());
+}
+
+#[test]
+fn non_string_json_primitives_fail_closed_on_string_identifier_and_content_fields() {
+    let keys = test_keys(0x72);
+
+    let mut bad_event_id = sample_mcp_event();
+    bad_event_id["envelope"]["eventId"] = json!(12345);
+    let err = apply_capture(EVENT_MSG, &bad_event_id, level_spec("metadata"), &keys)
+        .expect_err("numeric eventId must fail closed");
+    assert_eq!(err.code(), CODE_CAPTURE_UNCLASSIFIED);
+
+    let mut bad_email = sample_mcp_event();
+    bad_email["envelope"]["principal"]["email"] = json!(true);
+    let err = apply_capture(EVENT_MSG, &bad_email, level_spec("metadata"), &keys)
+        .expect_err("boolean principal.email must fail closed");
+    assert_eq!(err.code(), CODE_CAPTURE_UNCLASSIFIED);
+
+    let mut bad_arg_num = sample_mcp_event();
+    bad_arg_num["action"]["mcp"]["argumentsPreview"] = json!(9876);
+    let err = apply_capture(
+        EVENT_MSG,
+        &bad_arg_num,
+        level_spec("redacted_arguments"),
+        &keys,
+    )
+    .expect_err("numeric argumentsPreview must fail closed");
+    assert_eq!(err.code(), CODE_CAPTURE_UNCLASSIFIED);
+
+    let mut bad_arg_bool = sample_mcp_event();
+    bad_arg_bool["action"]["mcp"]["argumentsPreview"] = json!(false);
+    let err = apply_capture(EVENT_MSG, &bad_arg_bool, level_spec("full_content"), &keys)
+        .expect_err("bool argumentsPreview must fail closed at full_content too");
+    assert_eq!(err.code(), CODE_CAPTURE_UNCLASSIFIED);
+
+    // TargetRef.classification is proto string (structural)
+    let mut bad_target_cls = sample_mcp_event();
+    bad_target_cls["action"]["target"] = json!({
+        "targetDigest": "td_1",
+        "classification": 1,
+        "value": "safe-value",
+    });
+    for lvl in ["metadata", "redacted_arguments"] {
+        let err = apply_capture(EVENT_MSG, &bad_target_cls, level_spec(lvl), &keys)
+            .expect_err("numeric TargetRef.classification must fail closed");
+        assert_eq!(err.code(), CODE_CAPTURE_UNCLASSIFIED);
+    }
+
+    // Bytes identifier field (FiveWayCommitments.salt_identifier)
+    let bad_commitments = json!({
+        "dIdentifier": "d1",
+        "dStructural": "d2",
+        "dDerived": "d3",
+        "dArgument": "d4",
+        "dBody": "d5",
+        "saltIdentifier": 42
+    });
+    let err = apply_capture(
+        "grdr.event.v1alpha1.FiveWayCommitments",
+        &bad_commitments,
+        level_spec("metadata"),
+        &keys,
+    )
+    .expect_err("numeric bytes saltIdentifier must fail closed");
+    assert_eq!(err.code(), CODE_CAPTURE_UNCLASSIFIED);
+
+    // Repeated string content.argument field (ExecAction.argv_redacted)
+    for bad_argv in [json!([123]), json!(["ls", null])] {
+        let bad_exec = json!({
+            "executable": { "name": "sh", "identity": "id", "signer": "sig" },
+            "argvCount": 1,
+            "argvDigest": "sha256:argv",
+            "argvRedacted": bad_argv,
+        });
+        let err = apply_capture(
+            "grdr.event.v1alpha1.ExecAction",
+            &bad_exec,
+            level_spec("redacted_arguments"),
+            &keys,
+        )
+        .expect_err("non-string element in repeated string argvRedacted must fail closed");
+        assert_eq!(err.code(), CODE_CAPTURE_UNCLASSIFIED);
+    }
+
+    // Foreign google.protobuf.Timestamp accepts string or object, never raw number
+    let mut bad_ts = sample_mcp_event();
+    bad_ts["envelope"]["observedTime"] = json!(1_765_000_000);
+    let err = apply_capture(EVENT_MSG, &bad_ts, level_spec("metadata"), &keys)
+        .expect_err("numeric Timestamp must fail closed");
+    assert_eq!(err.code(), CODE_CAPTURE_UNCLASSIFIED);
+
+    // Typed numeric scalars validate strictly: bad type fails closed, valid ProtoJSON passes.
+    let mut bad_bool = sample_mcp_event();
+    bad_bool["action"]["mcp"]["writeCapable"] = json!("true");
+    let err = apply_capture(EVENT_MSG, &bad_bool, level_spec("metadata"), &keys)
+        .expect_err("stringified bool must fail closed");
+    assert_eq!(err.code(), CODE_CAPTURE_UNCLASSIFIED);
+
+    let mut bad_int = sample_mcp_event();
+    bad_int["envelope"]["seq"] = json!("not-an-integer");
+    let err = apply_capture(EVENT_MSG, &bad_int, level_spec("metadata"), &keys)
+        .expect_err("non-numeric uint64 string must fail closed");
+    assert_eq!(err.code(), CODE_CAPTURE_UNCLASSIFIED);
+
+    let mut valid_protojson_i64 = sample_mcp_event();
+    valid_protojson_i64["envelope"]["seq"] = json!("42");
+    let ok_i64 = apply_capture(
+        EVENT_MSG,
+        &valid_protojson_i64,
+        level_spec("metadata"),
+        &keys,
+    )
+    .expect("ProtoJSON decimal string uint64 passes");
+    assert_eq!(ok_i64.value["envelope"]["seq"], json!("42"));
+
+    let mut bad_u32 = sample_mcp_event();
+    bad_u32["envelope"]["attribution"] = json!({
+        "evidence": [],
+        "grade": -1,
+        "score": 1
+    });
+    let err = apply_capture(EVENT_MSG, &bad_u32, level_spec("metadata"), &keys)
+        .expect_err("negative uint32 must fail closed");
+    assert_eq!(err.code(), CODE_CAPTURE_UNCLASSIFIED);
 }
