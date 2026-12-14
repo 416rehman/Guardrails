@@ -11,6 +11,8 @@ use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, FleetTrust, Inst
 use jiff::Timestamp;
 
 use crate::airgap::airgap_verify_flow::{AirgapVerifyRequest, verify_airgap_tar};
+use crate::cli_contract::emit_json_success;
+use crate::cli_term::ExitStatusCode;
 use crate::egress::{NetworkMode, check_destination_allowed, parse_endpoint_host_port};
 use crate::enrol_output::{print_enrol_error, print_lifecycle_output};
 use crate::enrol_state::{
@@ -55,15 +57,31 @@ pub struct ProtectOptions {
     pub network_mode: NetworkMode,
     pub allow: Vec<String>,
     pub state_dir: Option<PathBuf>,
+    pub apply: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProtectOutcome {
-    pub install_mode: InstallModeRecord,
+    pub applied: bool,
+    pub install_mode: Option<InstallModeRecord>,
     pub source_label: &'static str,
     pub source_display: String,
     pub package_sha256: String,
     pub verification_detail: String,
+}
+
+#[derive(serde::Serialize)]
+struct ProtectJsonPayload<'a> {
+    applied: bool,
+    install_profile: Option<grdr_model::InstallProfile>,
+    service_confirmed: bool,
+    source: &'a str,
+    source_location: &'a str,
+    package_sha256: &'a str,
+    verification: &'a str,
+    device_id: Option<&'a str>,
+    daemon_version: Option<&'a str>,
+    next_step: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -145,6 +163,10 @@ pub enum EnrolCliError {
     ProtectVerificationFailed(String),
     #[error("{CODE_ENROL_PROTECT_ACTIVATE}: {0}")]
     ProtectActivationFailed(String),
+    #[error("{code}: {detail}")]
+    ProtectRefused { code: &'static str, detail: String },
+    #[error("{code}: {detail}")]
+    ProtectUnreachable { code: &'static str, detail: String },
     #[error("{0}")]
     Egress(#[from] crate::egress::EgressError),
 }
@@ -167,6 +189,7 @@ impl Default for ProtectOptions {
             network_mode: NetworkMode::Standard,
             allow: Vec::new(),
             state_dir: None,
+            apply: false,
         }
     }
 }
@@ -192,7 +215,6 @@ pub fn handle_leave_args(args: LeaveCliArgs) -> ExitCode {
 }
 
 pub fn handle_protect_args(args: ProtectCliArgs) -> ExitCode {
-    let _ = args.apply;
     run_protect_command(
         &ProtectOptions {
             package: args.package,
@@ -210,6 +232,7 @@ pub fn handle_protect_args(args: ProtectCliArgs) -> ExitCode {
             network_mode: args.network_mode,
             allow: args.allow,
             state_dir: args.state_dir,
+            apply: args.apply,
         },
         args.json,
     )
@@ -237,25 +260,34 @@ pub fn run_protect_command(opts: &ProtectOptions, json: bool) -> ExitCode {
     match execute_protect(opts) {
         Ok(outcome) => {
             if json {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "apiVersion": "grdr.cli.v1alpha1",
-                        "type": "enrol.protect",
-                        "install_profile": outcome.install_mode.install_profile,
-                        "service_confirmed": true,
-                        "source": outcome.source_label,
-                        "source_location": outcome.source_display,
-                        "package_sha256": outcome.package_sha256,
-                        "verification": outcome.verification_detail,
-                        "device_id": outcome.install_mode.device_id,
-                        "daemon_version": outcome.install_mode.daemon_version,
-                    })
-                );
-            } else {
+                let payload = ProtectJsonPayload {
+                    applied: outcome.applied,
+                    install_profile: outcome.install_mode.as_ref().map(|m| m.install_profile),
+                    service_confirmed: outcome.install_mode.is_some(),
+                    source: outcome.source_label,
+                    source_location: &outcome.source_display,
+                    package_sha256: &outcome.package_sha256,
+                    verification: &outcome.verification_detail,
+                    device_id: outcome.install_mode.as_ref().map(|m| m.device_id.as_str()),
+                    daemon_version: outcome
+                        .install_mode
+                        .as_ref()
+                        .map(|m| m.daemon_version.as_str()),
+                    next_step: (!outcome.applied).then_some(
+                        "Run `grdr protect --apply` to install and activate Protected mode.",
+                    ),
+                };
+                return emit_json_success("enrol.protect", &payload, None, ExitStatusCode::Success);
+            }
+            if outcome.applied {
                 println!(
                     "Protected mode is active (verified from {}; daemon confirms Protected).",
                     outcome.source_label
+                );
+            } else {
+                println!(
+                    "Verified system package from {} ({}; sha256 {}). Pass `--apply` to install and activate Protected mode.",
+                    outcome.source_label, outcome.source_display, outcome.package_sha256
                 );
             }
             ExitCode::SUCCESS
@@ -357,10 +389,26 @@ pub fn execute_protect_with_host(
     host: &dyn ProtectHost,
 ) -> Result<ProtectOutcome, EnrolCliError> {
     let verified = resolve_verified_protect_package(opts)?;
+    if !opts.apply {
+        return Ok(ProtectOutcome {
+            applied: false,
+            install_mode: None,
+            source_label: verified.source_label,
+            source_display: verified.source_display,
+            package_sha256: verified.package_sha256,
+            verification_detail: verified.verification_detail,
+        });
+    }
     host.run_package_installer(&verified)?;
     let install_mode = host.confirm_service_protected()?;
+    if let Some(pending) = verified.pending_watermarks {
+        pending
+            .commit()
+            .map_err(|e| EnrolCliError::ProtectVerificationFailed(e.to_string()))?;
+    }
     Ok(ProtectOutcome {
-        install_mode,
+        applied: true,
+        install_mode: Some(install_mode),
         source_label: verified.source_label,
         source_display: verified.source_display,
         package_sha256: verified.package_sha256,
@@ -791,6 +839,24 @@ mod tests {
         let pkg_bytes = b"verified-installer-payload".to_vec();
         let (root_path, root_fp, pkg_path) = build_test_tuf_pkg_dir(&mirror, &pkg_name, &pkg_bytes);
 
+        let preview_host = FakeProtectHost::succeeding();
+        let preview_res = execute_protect_with_host(
+            &ProtectOptions {
+                from: Some(mirror.clone()),
+                root: Some(root_path.clone()),
+                expected_fingerprint: Some(root_fp.clone()),
+                state_dir: Some(state_dir.clone()),
+                apply: false,
+                ..ProtectOptions::default()
+            },
+            &preview_host,
+        )
+        .expect("--from TUF mirror dir without --apply must preview cleanly");
+        assert!(!preview_res.applied);
+        assert!(preview_res.install_mode.is_none());
+        assert!(preview_host.installed.borrow().is_empty());
+        assert_eq!(preview_host.confirmed.get(), 0);
+
         let host_from = FakeProtectHost::succeeding();
         let ok_from = execute_protect_with_host(
             &ProtectOptions {
@@ -798,13 +864,15 @@ mod tests {
                 root: Some(root_path.clone()),
                 expected_fingerprint: Some(root_fp.clone()),
                 state_dir: Some(state_dir.clone()),
+                apply: true,
                 ..ProtectOptions::default()
             },
             &host_from,
         )
         .expect("--from TUF mirror dir must succeed");
+        assert!(ok_from.applied);
         assert_eq!(
-            ok_from.install_mode.install_profile,
+            ok_from.install_mode.as_ref().unwrap().install_profile,
             grdr_model::InstallProfile::Protected
         );
         assert_eq!(host_from.installed.borrow().len(), 1);
@@ -813,7 +881,7 @@ mod tests {
         fs::write(
             state_dir.join("install.toml"),
             format!(
-                "[updates]\nenabled = true\nsource = \"{}\"\nroot_fingerprint = \"{root_fp}\"\n",
+                "[updates]\nenabled = true\nsources = [\"dir:{}\"]\nroot_fingerprint = \"{root_fp}\"\n",
                 mirror.display().to_string().replace('\\', "\\\\")
             ),
         )
@@ -823,13 +891,14 @@ mod tests {
             &ProtectOptions {
                 root: Some(root_path.clone()),
                 state_dir: Some(state_dir.clone()),
+                apply: true,
                 ..ProtectOptions::default()
             },
             &host_cfg,
         )
         .expect("configured update source must succeed");
         assert_eq!(
-            ok_cfg.install_mode.install_profile,
+            ok_cfg.install_mode.as_ref().unwrap().install_profile,
             grdr_model::InstallProfile::Protected
         );
         assert_eq!(host_cfg.installed.borrow().len(), 1);
@@ -844,13 +913,14 @@ mod tests {
                 tuf_snapshot: Some(mirror.join("tuf/snapshot.json")),
                 tuf_targets: Some(mirror.join("tuf/targets.json")),
                 state_dir: Some(state_dir.clone()),
+                apply: true,
                 ..ProtectOptions::default()
             },
             &host_pkg,
         )
         .expect("--package with TUF targets proof must succeed");
         assert_eq!(
-            ok_pkg.install_mode.install_profile,
+            ok_pkg.install_mode.as_ref().unwrap().install_profile,
             grdr_model::InstallProfile::Protected
         );
         assert_eq!(host_pkg.installed.borrow().len(), 1);
@@ -898,7 +968,7 @@ mod tests {
         fs::create_dir_all(&ssrf_dir).unwrap();
         fs::write(
             ssrf_dir.join("install.toml"),
-            "[updates]\nenabled = true\nsource = \"https://169.254.169.254/update\"\n",
+            "[updates]\nenabled = true\nsources = [\"https://169.254.169.254/update\"]\n",
         )
         .unwrap();
         let ssrf_host = FakeProtectHost::succeeding();
@@ -912,7 +982,10 @@ mod tests {
         .expect_err("SSRF update source must be refused");
         assert!(matches!(
             ssrf_err,
-            EnrolCliError::ProtectVerificationFailed(_)
+            EnrolCliError::ProtectRefused {
+                code: CODE_ENROL_PROTECT_VERIFY,
+                ..
+            }
         ));
         assert!(ssrf_host.installed.borrow().is_empty());
 
@@ -934,11 +1007,15 @@ mod tests {
         fail_install.install_err = Some(EnrolCliError::ProtectActivationFailed(
             "UAC cancelled".into(),
         ));
+        let state_dir = dir.join("state");
+        fs::create_dir_all(&state_dir).unwrap();
         let err1 = execute_protect_with_host(
             &ProtectOptions {
                 from: Some(dir.clone()),
                 root: Some(root_path.clone()),
                 expected_fingerprint: Some(root_fp.clone()),
+                state_dir: Some(state_dir.clone()),
+                apply: true,
                 ..ProtectOptions::default()
             },
             &fail_install,
@@ -956,6 +1033,8 @@ mod tests {
                 from: Some(dir.clone()),
                 root: Some(root_path),
                 expected_fingerprint: Some(root_fp),
+                state_dir: Some(state_dir),
+                apply: true,
                 ..ProtectOptions::default()
             },
             &fail_confirm,
@@ -965,9 +1044,35 @@ mod tests {
         assert_eq!(fail_confirm.installed.borrow().len(), 1);
         assert_eq!(fail_confirm.confirmed.get(), 1);
 
-        let rec = crate::protect_install::extract_install_mode_from_status_and_disk(
+        let mode_path = dir.join("mode-record.json");
+        let missing_mode = crate::protect_install::extract_install_mode_from_record_path(
+            &mode_path,
             br#"{"install_profile":"protected","device_id":"dev-x","daemon_version":"0.9.9"}"#,
+            false,
         );
+        assert!(
+            missing_mode.is_err(),
+            "missing disk record must fail cleanly"
+        );
+
+        let disk_record = grdr_model::enrolment::InstallModeRecord {
+            schema_version: grdr_model::enrolment::INSTALL_MODE_SCHEMA_VERSION.to_owned(),
+            install_profile: grdr_model::InstallProfile::Protected,
+            device_id: "dev-x".to_owned(),
+            daemon_version: "0.9.9".to_owned(),
+            updated_at: jiff::Timestamp::now(),
+        };
+        fs::write(
+            &mode_path,
+            grdr_wire::data_dirs::encode_install_mode_record(&disk_record).unwrap(),
+        )
+        .unwrap();
+        let rec = crate::protect_install::extract_install_mode_from_record_path(
+            &mode_path,
+            br#"{"install_profile":"protected","device_id":"dev-x","daemon_version":"0.9.9"}"#,
+            false,
+        )
+        .expect("valid disk record must confirm Protected");
         assert_eq!(rec.install_profile, grdr_model::InstallProfile::Protected);
         assert_eq!(rec.device_id, "dev-x");
         assert_eq!(rec.daemon_version, "0.9.9");

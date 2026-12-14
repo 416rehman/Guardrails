@@ -99,7 +99,7 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
         } => {
             match check::resolve_requested_profile(
                 profile.map(to_wire_profile),
-                check::active_default_profile(),
+                crate::cli_term::detect_wire_profile(),
             ) {
                 Ok(resolved) => status::run_status(json, resolved, endpoint.as_deref()),
                 Err(err) => {
@@ -196,7 +196,7 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
 }
 
 fn run_scan(json: bool, profile: Option<ProfileArg>) -> ExitCode {
-    let resolved_wire = profile.map_or_else(check::active_default_profile, to_wire_profile);
+    let resolved_wire = profile.map_or_else(crate::cli_term::detect_wire_profile, to_wire_profile);
     let install_profile = check::wire_to_install_profile(resolved_wire);
     let report = discover_local_agents(install_profile, "grdr-hook", &grdr_peer_os::OsLocalFs);
 

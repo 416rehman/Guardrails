@@ -161,10 +161,7 @@ pub fn spawn_sibling_widening_prompt(
 
 #[must_use]
 pub fn detect_wire_profile() -> grdr_wire::peer_auth::Profile {
-    match detect_install_profile() {
-        InstallProfile::Protected => grdr_wire::peer_auth::Profile::Protected,
-        InstallProfile::User => grdr_wire::peer_auth::Profile::User,
-    }
+    grdr_peer_os::install_profile::detect_wire_profile()
 }
 
 /// Asks the daemon to set a rule's mode and returns the mode it reports holding afterwards. The
@@ -413,23 +410,5 @@ pub fn send_daemon_ipc(
 
 #[must_use]
 pub fn detect_install_profile() -> InstallProfile {
-    let platform = if cfg!(windows) {
-        grdr_wire::endpoint::PlatformKind::Windows
-    } else if cfg!(target_os = "macos") {
-        grdr_wire::endpoint::PlatformKind::MacOs
-    } else {
-        grdr_wire::endpoint::PlatformKind::Linux
-    };
-    grdr_wire::data_dirs::resolve_service_install_profile(
-        platform,
-        |path| {
-            grdr_peer_os::fs_open::read_trusted_file_bounded(
-                path,
-                true,
-                grdr_wire::data_dirs::INSTALL_MODE_MAX_BYTES,
-            )
-            .ok()
-        },
-        grdr_peer_os::fs_open::protected_endpoint_or_service_present,
-    )
+    grdr_peer_os::install_profile::detect_install_profile()
 }

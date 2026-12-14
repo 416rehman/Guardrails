@@ -19,10 +19,13 @@ use crate::airgap::verify_artefact_tuf::{
 use crate::airgap_limits::airgap_limits;
 use crate::enrol::{EnrolCliError, ProtectOptions, verify_protect_bundle_extracted};
 use crate::fs_safe::{
-    atomic_write_bytes, is_regular_file_nofollow, read_bounded_regular,
+    atomic_write_bytes, ensure_safe_dir_all, is_regular_file_nofollow, read_bounded_regular,
     reject_symlinks_on_existing_prefixes,
 };
-use crate::protect_tuf::{resolve_from_configured_update_source, verify_package_in_tuf_mirror};
+use crate::protect_tuf::{
+    load_protect_install_config, resolve_effective_tuf_pin_and_state_dir,
+    resolve_from_configured_update_source, verify_package_in_tuf_mirror,
+};
 
 const DEPLOY_SIGSTORE_TRUSTED_ROOT: &str =
     include_str!("../../../deploy/release/sigstore/trusted_root.json");
@@ -49,6 +52,7 @@ pub struct VerifiedProtectPackage {
     pub source_label: &'static str,
     pub source_display: String,
     pub verification_detail: String,
+    pub pending_watermarks: Option<crate::airgap::verify_artefact_tuf::PendingTufWatermarks>,
     _staging: Option<TempStagingGuard>,
 }
 
@@ -98,14 +102,40 @@ impl HostPackagePlatform {
 
 impl TempStagingGuard {
     pub(crate) fn create(label: &str) -> Result<Self, EnrolCliError> {
-        let dir = std::env::temp_dir().join(format!(
+        let base = private_staging_base_dir();
+        let dir = base.join(format!(
             "grdr-protect-{label}-{}",
             uuid::Uuid::now_v7().simple()
         ));
         reject_symlinks_on_existing_prefixes(&dir).map_err(verify_err)?;
-        fs::create_dir_all(&dir).map_err(|e| verify_err(format!("create staging dir: {e}")))?;
+        ensure_safe_dir_all(&dir, true)
+            .map_err(|e| verify_err(format!("create private staging dir: {e}")))?;
         Ok(Self { dir })
     }
+}
+
+fn private_staging_base_dir() -> PathBuf {
+    #[cfg(unix)]
+    let keys = ["XDG_RUNTIME_DIR", "HOME"];
+    #[cfg(windows)]
+    let keys = ["LOCALAPPDATA", "USERPROFILE"];
+    #[cfg(any(unix, windows))]
+    for key in keys {
+        if let Some(val) = std::env::var_os(key) {
+            let candidate = PathBuf::from(val);
+            if candidate.is_absolute()
+                && reject_symlinks_on_existing_prefixes(&candidate).is_ok()
+                && grdr_peer_os::fs_open::open_nofollow_dir(&candidate)
+                    .and_then(|dir| {
+                        grdr_peer_os::fs_open::verify_open_dir_trust(&dir, &candidate, false)
+                    })
+                    .is_ok()
+            {
+                return candidate;
+            }
+        }
+    }
+    std::env::temp_dir()
 }
 
 impl Drop for TempStagingGuard {
@@ -152,6 +182,7 @@ pub(crate) fn stage_verified_package(
         source_label,
         source_display,
         verification_detail,
+        pending_watermarks: None,
         _staging: staging,
     })
 }
@@ -247,12 +278,15 @@ fn verify_explicit_package(
         .clone()
         .or_else(|| sibling_sigstore_bundle(package));
 
+    let cfg = load_protect_install_config(opts.state_dir.as_deref());
+    let (resolved_state_dir, effective_pin) = resolve_effective_tuf_pin_and_state_dir(opts, &cfg)?;
     let tuf = VerifyArtefactTufInputs {
-        tuf_root: opts.root.as_deref(),
-        expected_root_fingerprint: opts.expected_fingerprint.as_deref(),
+        tuf_root: opts.root.as_deref().or(cfg.project_root_path.as_deref()),
+        expected_root_fingerprint: effective_pin.as_deref(),
         tuf_timestamp: opts.tuf_timestamp.as_deref(),
         tuf_snapshot: opts.tuf_snapshot.as_deref(),
         tuf_targets: opts.tuf_targets.as_deref(),
+        tuf_state_dir: Some(resolved_state_dir.as_path()),
         ..VerifyArtefactTufInputs::default()
     };
 
@@ -301,7 +335,7 @@ fn verify_explicit_package(
         let now = Timestamp::now();
         let pinned = load_pinned_tuf_root(root_path, tuf.expected_root_fingerprint, now)
             .map_err(verify_err)?;
-        verify_tuf_targets_chain(
+        let chain = verify_tuf_targets_chain(
             targets_path,
             &pinned,
             &tuf,
@@ -310,14 +344,16 @@ fn verify_explicit_package(
             now,
         )
         .map_err(verify_err)?;
-        return stage_verified_package(
+        let mut pkg = stage_verified_package(
             package,
             package_sha256,
             "package file",
             package.display().to_string(),
             "tuf target digest".to_owned(),
             None,
-        );
+        )?;
+        pkg.pending_watermarks = chain.pending_watermarks;
+        return Ok(pkg);
     }
 
     Err(verify_err(format!(
@@ -369,12 +405,14 @@ fn verify_package_in_airgap_bundle(
     bundle_path: &Path,
     opts: &ProtectOptions,
 ) -> Result<VerifiedProtectPackage, EnrolCliError> {
+    let cfg = load_protect_install_config(opts.state_dir.as_deref());
+    let (resolved_state_dir, effective_pin) = resolve_effective_tuf_pin_and_state_dir(opts, &cfg)?;
     let staging = TempStagingGuard::create("bundle-extract")?;
     let (bundle_id, entries) = verify_protect_bundle_extracted(
         bundle_path,
-        opts.root.as_deref(),
-        opts.expected_fingerprint.as_deref(),
-        opts.state_dir.as_deref(),
+        opts.root.as_deref().or(cfg.project_root_path.as_deref()),
+        effective_pin.as_deref(),
+        Some(resolved_state_dir.as_path()),
         opts.accept_terms.as_deref(),
         &staging.dir,
     )?;
@@ -458,4 +496,28 @@ fn pick_host_package_from_relative_paths<'a>(
         .next()
         .map(|(_, rel)| rel)
         .ok_or_else(|| verify_err("no matching installer package found"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temp_staging_guard_creates_private_directory_inside_trusted_base() {
+        let staging = TempStagingGuard::create("unit").expect("create private staging dir");
+        assert!(staging.dir.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::symlink_metadata(&staging.dir)
+                .expect("stat staging dir")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700, "staging dir must be 0700 private mode");
+        }
+        let handle = grdr_peer_os::fs_open::open_nofollow_dir(&staging.dir).expect("open nofollow");
+        grdr_peer_os::fs_open::verify_open_dir_trust(&handle, &staging.dir, false)
+            .expect("staging dir must satisfy directory trust check");
+    }
 }

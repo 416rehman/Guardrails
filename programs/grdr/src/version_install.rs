@@ -19,7 +19,6 @@ use crate::version::{
     UpdateAuthorityKind,
 };
 
-const MAX_LOCAL_CONFIG_BYTES: u64 = 64 * 1024;
 const MAX_JOURNAL_META_BYTES: u64 = 512 * 1024;
 const MAX_RELEASE_MANIFEST_BYTES: u64 = 512 * 1024;
 
@@ -71,30 +70,8 @@ pub fn load_local_install_config(
     state_dir: Option<&Path>,
 ) -> LocalInstallConfig {
     let candidates = install_config_candidates(profile, state_dir);
-    let mut primary: Option<LocalInstallConfig> = None;
-    for path in candidates {
-        if let Ok(raw) = read_bounded_utf8(&path, MAX_LOCAL_CONFIG_BYTES) {
-            let mut parsed = parse_install_toml_minimal(&raw);
-            parsed.config_path = Some(path.display().to_string());
-            match primary.as_mut() {
-                None => {
-                    if parsed.update_authority.is_some() {
-                        return parsed;
-                    }
-                    primary = Some(parsed);
-                }
-                Some(_) => {
-                    if parsed.update_authority.is_some()
-                        && let Some(mut existing) = primary.take()
-                    {
-                        existing.update_authority = parsed.update_authority;
-                        return existing;
-                    }
-                }
-            }
-        }
-    }
-    primary.unwrap_or_default()
+    let settings = grdr_wire::install_settings::load_install_settings_from_paths(&candidates);
+    from_wire_install_settings(settings)
 }
 
 #[must_use]
@@ -158,155 +135,37 @@ pub fn load_release_manifest_summary(
     None
 }
 
+#[cfg(test)]
+#[must_use]
 pub fn parse_install_toml_minimal(raw: &str) -> LocalInstallConfig {
-    let mut cfg = LocalInstallConfig::default();
-    let mut section = String::new();
-    for raw_line in raw.lines() {
-        let line = strip_toml_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = sec.trim().to_ascii_lowercase();
-            continue;
-        }
-        let Some((lhs, rhs)) = line.split_once('=') else {
-            continue;
-        };
-        let key = lhs.trim().to_ascii_lowercase();
-        let val = rhs.trim();
-        apply_install_kv(&mut cfg, &section, &key, val);
-    }
-    cfg
+    from_wire_install_settings(grdr_wire::install_settings::parse_install_toml(raw))
 }
 
-fn apply_install_kv(cfg: &mut LocalInstallConfig, section: &str, key: &str, val: &str) {
-    match (section, key) {
-        ("" | "install", "profile") => {
-            if let Some(s) = unquote_toml(val) {
-                cfg.profile = match s.to_ascii_lowercase().as_str() {
-                    "protected" => Some(InstallProfile::Protected),
-                    "user" => Some(InstallProfile::User),
-                    _ => cfg.profile,
-                };
-            }
-        }
-        ("" | "install", "update_authority")
-        | ("updates", "authority")
-        | ("" | "install", "updates.authority") => {
-            if let Some(s) = unquote_toml(val) {
-                cfg.update_authority = match s.to_ascii_lowercase().as_str() {
-                    "self" | "self_managed" => Some(UpdateAuthorityKind::SelfManaged),
-                    "managed" => Some(UpdateAuthorityKind::Managed),
-                    "image" => Some(UpdateAuthorityKind::Image),
-                    _ => cfg.update_authority,
-                };
-            }
-        }
-        ("network", "mode") | ("" | "install", "network.mode") => {
-            if let Some(s) = unquote_toml(val) {
-                cfg.network_mode = match s.to_ascii_lowercase().as_str() {
-                    "isolated" => Some(NetworkMode::Isolated),
-                    "standard" => Some(NetworkMode::Standard),
-                    _ => cfg.network_mode,
-                };
-            }
-        }
-        ("network", "allow") | ("" | "install", "network.allow") => {
-            let items = parse_toml_string_array(val);
-            if !items.is_empty() {
-                cfg.network_allow = items;
-            }
-        }
-        ("updates", "enabled") | ("" | "install", "updates.enabled") => match val {
-            "true" => cfg.updates_enabled = Some(true),
-            "false" => cfg.updates_enabled = Some(false),
-            _ => {}
-        },
-        ("updates", "source") | ("" | "install", "updates.source") => {
-            if let Some(s) = unquote_toml(val).filter(|s| !s.is_empty()) {
-                cfg.updates_source = Some(s);
-            }
-        }
-        ("updates", "root_fingerprint") | ("" | "install", "updates.root_fingerprint") => {
-            if let Some(s) = unquote_toml(val).filter(|s| !s.is_empty()) {
-                cfg.updates_root_fingerprint = Some(s);
-            }
-        }
-        _ => {}
-    }
-}
+fn from_wire_install_settings(
+    settings: grdr_wire::install_settings::InstallSettings,
+) -> LocalInstallConfig {
+    use grdr_wire::install_settings::InstallNetworkMode;
 
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_quotes = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if in_quotes {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_quotes = false;
-            }
-        } else if ch == '"' {
-            in_quotes = true;
-        } else if ch == '#' {
-            return line.get(..idx).unwrap_or(line);
-        }
+    let update_authority = settings.update_authority.map(|auth| match auth {
+        grdr_model::UpdateAuthority::SelfManaged => UpdateAuthorityKind::SelfManaged,
+        grdr_model::UpdateAuthority::Managed => UpdateAuthorityKind::Managed,
+        grdr_model::UpdateAuthority::Image => UpdateAuthorityKind::Image,
+    });
+    let network_mode = settings.network_mode.map(|mode| match mode {
+        InstallNetworkMode::Isolated => NetworkMode::Isolated,
+        InstallNetworkMode::Standard => NetworkMode::Standard,
+    });
+    LocalInstallConfig {
+        profile: settings.profile,
+        update_authority,
+        network_mode,
+        network_allow: settings.network_allow,
+        updates_enabled: settings.updates_enabled,
+        update_sources: settings.update_sources,
+        updates_root_fingerprint: settings.updates_root_fingerprint,
+        project_root_path: settings.project_root_path,
+        config_path: settings.config_path.map(|p| p.display().to_string()),
     }
-    line
-}
-
-fn unquote_toml(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        return Some(unescape_basic_toml(inner.trim()));
-    }
-    if let Some(inner) = trimmed
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-    {
-        return Some(inner.trim().to_owned());
-    }
-    None
-}
-
-fn unescape_basic_toml(inner: &str) -> String {
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\'
-            && let Some(next) = chars.next()
-        {
-            match next {
-                '\\' => out.push('\\'),
-                '"' => out.push('"'),
-                other => {
-                    out.push('\\');
-                    out.push(other);
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn parse_toml_string_array(raw: &str) -> Vec<String> {
-    let Some(inner) = raw
-        .trim()
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-    else {
-        return Vec::new();
-    };
-    inner
-        .split(',')
-        .filter_map(unquote_toml)
-        .filter(|s| !s.is_empty())
-        .collect()
 }
 
 fn slot_doc_to_summary(doc: SlotJournalDoc) -> SlotJournalSummary {
@@ -332,50 +191,26 @@ fn slot_doc_to_summary(doc: SlotJournalDoc) -> SlotJournalSummary {
 }
 
 fn install_config_candidates(profile: InstallProfile, state_dir: Option<&Path>) -> Vec<PathBuf> {
-    if let Some(dir) = state_dir {
-        return vec![dir.join("install.toml")];
-    }
-    let mut out = Vec::new();
-    let ns = brand_paths().map_or("grdr", |p| p.namespace);
-    if profile == InstallProfile::Protected {
-        #[cfg(windows)]
-        {
-            let data_dir = brand_paths().map_or("grdr", |p| p.windows_data_dir);
-            out.push(
-                PathBuf::from(r"C:\ProgramData")
-                    .join(data_dir)
-                    .join("install.toml"),
-            );
-        }
-        #[cfg(target_os = "macos")]
-        {
-            out.push(
-                PathBuf::from("/Library/Application Support")
-                    .join(ns)
-                    .join("install.toml"),
-            );
-        }
-        #[cfg(target_os = "linux")]
-        {
-            out.push(PathBuf::from("/etc").join(ns).join("install.toml"));
-        }
-    }
-    for dir in candidate_state_dirs(profile, None) {
+    let wire_profile = match profile {
+        InstallProfile::Protected => grdr_wire::peer_auth::Profile::Protected,
+        InstallProfile::User => grdr_wire::peer_auth::Profile::User,
+    };
+    let data_dir = grdr_wire::data_dirs::data_dirs(wire_profile)
+        .map(|d| d.data_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mut out = grdr_wire::install_settings::install_config_candidates(
+        profile,
+        grdr_wire::data_dirs::current_platform(),
+        &data_dir,
+        state_dir,
+    );
+    for dir in candidate_state_dirs(profile, state_dir) {
         let cfg = dir.join("install.toml");
         if !out.contains(&cfg) {
             out.push(cfg);
         }
     }
-    let wire_profile = match profile {
-        InstallProfile::Protected => grdr_wire::peer_auth::Profile::Protected,
-        InstallProfile::User => grdr_wire::peer_auth::Profile::User,
-    };
-    if let Some(dirs) = grdr_wire::data_dirs::data_dirs(wire_profile) {
-        let data_cfg = dirs.data_dir.join("install.toml");
-        if !out.contains(&data_cfg) {
-            out.push(data_cfg);
-        }
-    }
+    let ns = brand_paths().map_or("grdr", |p| p.namespace);
     if let Ok(exe) = std::env::current_exe() {
         for cfg in grdr_wire::install_layout::prefix_install_config_paths(&exe, ns) {
             if !out.contains(&cfg) {

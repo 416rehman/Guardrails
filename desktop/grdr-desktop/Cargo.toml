@@ -19,7 +19,7 @@ grdr-messages = { path = "../../crates/grdr-messages" }
 grdr-model = { path = "../../crates/grdr-model" }
 grdr-schema = { path = "../../crates/grdr-schema" }
 grdr-os-clock = { path = "../../crates/grdr-os-clock" }
-grdr-peer-os = { path = "../../crates/grdr-peer-os" }
+grdr-peer-os = { path = "../../crates/grdr-peer-os", features = ["install-profile-detect"] }
 grdr-strings = { path = "../../crates/grdr-strings" }
 grdr-ui-model = { path = "../../crates/grdr-ui-model" }
 grdr-wire = { path = "../../crates/grdr-wire" }

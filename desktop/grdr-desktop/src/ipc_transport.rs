@@ -44,23 +44,7 @@ pub fn detect_hostname() -> String {
 
 #[must_use]
 pub fn detect_profile() -> InstallProfile {
-    let platform = match current_os_kind() {
-        OsKind::Windows => grdr_wire::endpoint::PlatformKind::Windows,
-        OsKind::MacOs => grdr_wire::endpoint::PlatformKind::MacOs,
-        OsKind::Linux | OsKind::Unknown => grdr_wire::endpoint::PlatformKind::Linux,
-    };
-    match grdr_wire::data_dirs::resolve_service_install_profile(
-        platform,
-        |path| {
-            grdr_peer_os::fs_open::read_trusted_file_bounded(
-                path,
-                true,
-                grdr_wire::data_dirs::INSTALL_MODE_MAX_BYTES,
-            )
-            .ok()
-        },
-        grdr_peer_os::fs_open::protected_endpoint_or_service_present,
-    ) {
+    match grdr_peer_os::install_profile::detect_install_profile() {
         grdr_model::InstallProfile::Protected => InstallProfile::Protected,
         grdr_model::InstallProfile::User => InstallProfile::User,
     }

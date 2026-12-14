@@ -33,7 +33,7 @@ pub fn trusted_root_is_pinned_by_targets(
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(super) struct ArtefactTufWatermarks {
+pub(crate) struct ArtefactTufWatermarks {
     pub(super) root_version: u64,
     pub(super) root_fingerprint: String,
     #[serde(default)]
@@ -65,7 +65,7 @@ fn role_label(role: TufRole) -> &'static str {
     }
 }
 
-pub(super) fn load_watermarks(state_dir: &Path) -> Result<ArtefactTufWatermarks, AirgapCliError> {
+pub(crate) fn load_watermarks(state_dir: &Path) -> Result<ArtefactTufWatermarks, AirgapCliError> {
     let p = state_dir.join(WATERMARK_FILE);
     if !path_exists_nofollow(&p).map_err(|e| AirgapCliError::Io {
         path: p.display().to_string(),
@@ -76,7 +76,7 @@ pub(super) fn load_watermarks(state_dir: &Path) -> Result<ArtefactTufWatermarks,
     read_json_meta(&p, "TUF artefact watermarks")
 }
 
-pub(super) fn check_watermarks(
+pub(crate) fn check_watermarks(
     wm: &ArtefactTufWatermarks,
     root: &PinnedTufRoot,
     ts: &SignedMetadata<TimestampMetadata>,

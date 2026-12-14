@@ -108,7 +108,7 @@ pub fn handle_support_bundle_args(args: SupportBundleCliArgs) -> ExitCode {
     let profile = match args.profile {
         Some(BundleProfileArg::User) => InstallProfile::User,
         Some(BundleProfileArg::Protected) => InstallProfile::Protected,
-        None => crate::check::wire_to_install_profile(crate::check::active_default_profile()),
+        None => crate::cli_term::detect_install_profile(),
     };
     run_support_bundle_command(
         &SupportBundleOptions {

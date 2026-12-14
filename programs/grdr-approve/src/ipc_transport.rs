@@ -39,24 +39,7 @@ pub fn current_platform() -> PlatformKind {
 
 #[must_use]
 pub fn detect_active_profile(explicit: Option<Profile>) -> Profile {
-    if let Some(p) = explicit {
-        return p;
-    }
-    match grdr_wire::data_dirs::resolve_service_install_profile(
-        current_platform(),
-        |path| {
-            grdr_peer_os::fs_open::read_trusted_file_bounded(
-                path,
-                true,
-                grdr_wire::data_dirs::INSTALL_MODE_MAX_BYTES,
-            )
-            .ok()
-        },
-        grdr_peer_os::fs_open::protected_endpoint_or_service_present,
-    ) {
-        grdr_model::InstallProfile::Protected => Profile::Protected,
-        grdr_model::InstallProfile::User => Profile::User,
-    }
+    explicit.unwrap_or_else(grdr_peer_os::install_profile::detect_wire_profile)
 }
 
 #[must_use]

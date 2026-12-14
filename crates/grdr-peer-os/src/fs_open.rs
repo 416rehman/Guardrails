@@ -273,50 +273,7 @@ pub fn read_trusted_file_bounded(
     Ok(out)
 }
 
-/// Reports whether the privileged Protected service or its verified Protected socket is present.
-#[must_use]
-pub fn protected_endpoint_or_service_present(
-    windows_daemon_service: &str,
-    protected_unix_socket: Option<&Path>,
-) -> bool {
-    #[cfg(windows)]
-    {
-        let _ = protected_unix_socket;
-        !windows_daemon_service.trim().is_empty()
-            && crate::win_peer::probe_scm_services(&[windows_daemon_service])
-                .into_iter()
-                .any(|probe| probe.is_some())
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-
-        let _ = windows_daemon_service;
-        let Some(socket_path) = protected_unix_socket else {
-            return false;
-        };
-        if check_no_ancestor_symlinks(socket_path).is_err() {
-            return false;
-        }
-        if let Some(parent) = socket_path.parent() {
-            let Ok(dir) = open_nofollow_dir(parent) else {
-                return false;
-            };
-            if verify_open_dir_trust(&dir, parent, true).is_err() {
-                return false;
-            }
-        }
-        let Ok(meta) = fs::symlink_metadata(socket_path) else {
-            return false;
-        };
-        !meta.file_type().is_symlink() && meta.file_type().is_socket() && (meta.mode() & 0o002) == 0
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        let _ = (windows_daemon_service, protected_unix_socket);
-        false
-    }
-}
+pub use crate::install_profile::protected_endpoint_or_service_present;
 
 pub fn create_private_dir_all(dir: &Path) -> Result<File, PeerError> {
     check_no_ancestor_symlinks(dir)?;

@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::brand::cli_limits;
-use crate::check::active_default_profile;
 use crate::egress::parse_endpoint_host_port;
 use crate::enrol::EnrolCliError;
 use crate::fs_safe::{
@@ -340,7 +339,7 @@ pub fn resolve_state_dir(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCl
     let dir = match override_dir {
         Some(d) => d.to_path_buf(),
         None => {
-            data_dirs(active_default_profile())
+            data_dirs(crate::cli_term::detect_wire_profile())
                 .ok_or_else(|| {
                     EnrolCliError::Invalid("brand manifest names no data directory".to_owned())
                 })?

@@ -92,6 +92,146 @@ fn protect_with_no_source_exits_nonzero_with_coded_error_and_changes_no_file()
 }
 
 #[test]
+fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_hint()
+-> Result<(), Box<dyn Error>> {
+    let dir = scratch_dir("cli-contract")?;
+    let state_dir = dir.join("state");
+    fs::create_dir_all(&state_dir)?;
+
+    let usage_out = Command::new(grdr_bin())
+        .args([
+            "protect",
+            "--package",
+            "dummy.msi",
+            "--from",
+            "dummy-dir",
+            "--json",
+        ])
+        .env("GRDR_STATE_DIR", &state_dir)
+        .output()?;
+    assert_eq!(
+        usage_out.status.code(),
+        Some(2),
+        "conflicting --package/--from must exit 2: {}",
+        String::from_utf8_lossy(&usage_out.stdout)
+    );
+    let usage_doc: serde_json::Value = serde_json::from_slice(&usage_out.stdout)?;
+    assert_eq!(usage_doc["type"], "enrol.protect.error");
+    assert_eq!(usage_doc["error"]["code"], "GRDR-ENROL-0001");
+    assert_eq!(usage_doc["error"]["class"], "INVALID_ARGUMENT");
+    assert!(usage_doc["error"]["reason"].as_str().is_some());
+    assert!(usage_doc["error"]["fix"].as_str().is_some());
+    assert!(usage_doc["meta"].is_object());
+
+    let isolated_state = dir.join("isolated-state");
+    fs::create_dir_all(&isolated_state)?;
+    fs::write(
+        isolated_state.join("install.toml"),
+        "[network]\nmode = \"isolated\"\n[updates]\nenabled = true\nsources = [\"https://updates.blocked.example/tuf\"]\n",
+    )?;
+    let isolated_out = Command::new(grdr_bin())
+        .args([
+            "protect",
+            "--state-dir",
+            isolated_state.to_str().ok_or("utf8")?,
+            "--json",
+        ])
+        .output()?;
+    assert_eq!(
+        isolated_out.status.code(),
+        Some(4),
+        "install.toml network.mode=isolated blocking external origin must exit 4: {}",
+        String::from_utf8_lossy(&isolated_out.stdout)
+    );
+    let isolated_doc: serde_json::Value = serde_json::from_slice(&isolated_out.stdout)?;
+    assert_eq!(isolated_doc["error"]["code"], "GRDR-ENROL-0007");
+    assert_eq!(isolated_doc["error"]["class"], "PERMISSION_DENIED");
+    assert!(isolated_doc["meta"].is_object());
+
+    let baseline = Command::new(grdr_bin())
+        .args(["doctor", "env", "--json"])
+        .output()?;
+    let baseline_doc: serde_json::Value = serde_json::from_slice(&baseline.stdout)?;
+    let service_profile = baseline_doc["data"]["install_profile"]
+        .as_str()
+        .ok_or("doctor baseline install_profile")?;
+
+    let spoof_state = dir.join("spoof-state");
+    fs::create_dir_all(&spoof_state)?;
+    for bogus in ["protected", "user"] {
+        fs::write(
+            spoof_state.join("install.toml"),
+            format!("[install]\nprofile = \"{bogus}\"\n"),
+        )?;
+        let spoofed = Command::new(grdr_bin())
+            .args([
+                "doctor",
+                "env",
+                "--state-dir",
+                spoof_state.to_str().ok_or("utf8")?,
+                "--json",
+            ])
+            .output()?;
+        let spoofed_doc: serde_json::Value = serde_json::from_slice(&spoofed.stdout)?;
+        assert_eq!(
+            spoofed_doc["data"]["install_profile"], service_profile,
+            "install.toml [install] profile={bogus} must not override doctor profile"
+        );
+    }
+
+    if service_profile == "user" {
+        let default_state = dir.join("default-state");
+        fs::create_dir_all(&default_state)?;
+        let enrolled = grdr_model::enrolment::DeviceLifecycleState::Enrolled {
+            server_url: "https://console.example.test".to_owned(),
+            capture_level: grdr_model::enrolment::CaptureLevel::Metadata,
+            local_org_alias: "org-1".to_owned(),
+            server_org_id: "org_1".to_owned(),
+            readers: vec![],
+            locked_rules: vec![],
+            backfill_audit: false,
+            enrolled_user: None,
+            history_preserved_entries: 0,
+            joined_at: jiff::Timestamp::now(),
+            project_root_fingerprint: Some("a".repeat(64)),
+            deployment_root_fingerprint: None,
+            fleet_trust: Box::new(grdr_model::enrolment::FleetTrust::default()),
+        };
+        fs::write(
+            default_state.join(grdr_model::enrolment::ENROLMENT_RECORD_FILE),
+            serde_json::to_vec(&enrolled)?,
+        )?;
+        let dummy_mirror = dir.join("dummy-mirror");
+        fs::create_dir_all(dummy_mirror.join("tuf"))?;
+        fs::write(dummy_mirror.join("tuf/timestamp.json"), b"{}")?;
+        let conflict_out = Command::new(grdr_bin())
+            .args([
+                "protect",
+                "--from",
+                dummy_mirror.to_str().ok_or("utf8")?,
+                "--expected-fingerprint",
+                &"b".repeat(64),
+                "--json",
+            ])
+            .env("GRDR_STATE_DIR", &default_state)
+            .output()?;
+        assert_eq!(conflict_out.status.code(), Some(1));
+        let conflict_doc: serde_json::Value = serde_json::from_slice(&conflict_out.stdout)?;
+        assert_eq!(conflict_doc["error"]["code"], "GRDR-ENROL-0007");
+        assert!(
+            conflict_doc["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("conflict")),
+            "default state_dir without --state-dir must enforce enrolled pin conflict: {}",
+            String::from_utf8_lossy(&conflict_out.stdout)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
 fn no_program_other_than_service_stores_install_mode() -> Result<(), Box<dyn Error>> {
     let programs_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()

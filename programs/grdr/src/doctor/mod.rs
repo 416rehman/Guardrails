@@ -131,11 +131,10 @@ pub fn handle_doctor_args(args: DoctorCliArgs) -> ExitCode {
     }
 
     let detected = detect_install_profile();
-    let cfg_hint = load_local_install_config(detected, args.state_dir.as_deref());
     let profile = match args.profile {
         Some(crate::ProfileArg::User) => InstallProfile::User,
         Some(crate::ProfileArg::Protected) => InstallProfile::Protected,
-        None => cfg_hint.profile.unwrap_or(detected),
+        None => detected,
     };
 
     let report = collect_doctor_report_with_options(&DoctorProbeOptions {

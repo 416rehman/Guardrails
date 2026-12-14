@@ -462,19 +462,39 @@ fn doctor_section_filters_net_hooks_and_unknown_section_behave_as_specified()
     let unk_doc: Value = serde_json::from_slice(&unknown.stdout)?;
     assert_eq!(unk_doc["error"]["code"], "GRDR-DOC-0003");
 
+    let scan_baseline = run_grdr(&["scan", "--json"], &dir, &[])?;
+    assert_eq!(scan_baseline.status.code(), Some(0));
+    let baseline_doc: Value = serde_json::from_slice(&scan_baseline.stdout)?;
+    let service_detected = baseline_doc["install_profile"]
+        .as_str()
+        .ok_or("install_profile str")?;
+
     let override_file = dir.join("defaults-override.toml");
-    fs::write(&override_file, "[install]\nprofile = \"protected\"\n")?;
-    let scan_override = run_grdr(
-        &["scan", "--json"],
-        &dir,
-        &[(
-            "GRDR_DEFAULTS_FILE",
-            override_file.to_str().ok_or("utf8 path")?,
-        )],
-    )?;
-    assert_eq!(scan_override.status.code(), Some(0));
-    let scan_doc: Value = serde_json::from_slice(&scan_override.stdout)?;
-    assert_eq!(scan_doc["install_profile"], "protected");
+    for bogus in ["protected", "user"] {
+        fs::write(
+            &override_file,
+            format!("[install]\nprofile = \"{bogus}\"\n"),
+        )?;
+        let scan_override = run_grdr(
+            &["scan", "--json"],
+            &dir,
+            &[(
+                "GRDR_DEFAULTS_FILE",
+                override_file.to_str().ok_or("utf8 path")?,
+            )],
+        )?;
+        assert_eq!(scan_override.status.code(), Some(0));
+        let scan_doc: Value = serde_json::from_slice(&scan_override.stdout)?;
+        assert_eq!(
+            scan_doc["install_profile"], service_detected,
+            "defaults.toml install.profile={bogus} must not override service-detected profile"
+        );
+    }
+
+    let explicit = run_grdr(&["scan", "--profile", "protected", "--json"], &dir, &[])?;
+    assert_eq!(explicit.status.code(), Some(0));
+    let explicit_doc: Value = serde_json::from_slice(&explicit.stdout)?;
+    assert_eq!(explicit_doc["install_profile"], "protected");
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())

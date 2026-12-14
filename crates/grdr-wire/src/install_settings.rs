@@ -16,6 +16,10 @@ use crate::data_dirs::{DirEnv, current_platform, protected_data_dir_for};
 use crate::endpoint::PlatformKind;
 use crate::peer_auth::Profile;
 
+#[path = "install_settings_parse.rs"]
+mod parse;
+pub use parse::parse_install_toml;
+
 const MAX_INSTALL_CONFIG_BYTES: usize = 65_536;
 const PROJECT_ROOT_FILENAME: &str = "project-root.json";
 const DEPLOYMENT_ROOT_FILENAME: &str = "deployment-root.json";
@@ -40,6 +44,7 @@ pub struct InstallSettings {
     pub pin_version: Option<String>,
     pub paused: Option<bool>,
     pub update_sources: Vec<String>,
+    pub updates_root_fingerprint: Option<String>,
     pub network_mode: Option<InstallNetworkMode>,
     pub network_allow: Vec<String>,
     pub project_root_path: Option<PathBuf>,
@@ -148,7 +153,7 @@ pub fn os_config_dir(
     }
 }
 
-/// Load the first valid `install.toml` along candidate locations, ignoring missing/symlinked files.
+/// Load and merge `InstallSettings` across `install_config_candidates`, ignoring missing/symlinked files.
 #[must_use]
 pub fn load_install_settings(
     profile: InstallProfile,
@@ -156,14 +161,60 @@ pub fn load_install_settings(
     data_dir: &Path,
     state_dir: Option<&Path>,
 ) -> InstallSettings {
-    for path in install_config_candidates(profile, platform, data_dir, state_dir) {
-        if let Some(raw) = read_regular_bounded_utf8(&path, MAX_INSTALL_CONFIG_BYTES) {
-            let mut parsed = parse_install_toml(&raw);
-            parsed.config_path = Some(path);
-            return parsed;
+    let candidates = install_config_candidates(profile, platform, data_dir, state_dir);
+    load_install_settings_from_paths(&candidates)
+}
+
+/// Load and merge `InstallSettings` across an ordered list of candidate `install.toml` paths.
+#[must_use]
+pub fn load_install_settings_from_paths(candidates: &[PathBuf]) -> InstallSettings {
+    let mut merged = InstallSettings::default();
+    for path in candidates {
+        if let Some(raw) = read_regular_bounded_utf8(path, MAX_INSTALL_CONFIG_BYTES) {
+            let parsed = parse_install_toml(&raw);
+            if merged.config_path.is_none() {
+                merged.config_path = Some(path.clone());
+            }
+            merge_install_settings(&mut merged, parsed);
         }
     }
-    InstallSettings::default()
+    merged
+}
+
+/// Fill unset fields in `primary` from `fallback`, preserving `Isolated` network restriction.
+pub fn merge_install_settings(primary: &mut InstallSettings, fallback: InstallSettings) {
+    primary.profile = primary.profile.or(fallback.profile);
+    primary.update_authority = primary.update_authority.or(fallback.update_authority);
+    primary.updates_enabled = primary.updates_enabled.or(fallback.updates_enabled);
+    primary.channel = primary.channel.take().or(fallback.channel);
+    primary.pin_version = primary.pin_version.take().or(fallback.pin_version);
+    primary.paused = primary.paused.or(fallback.paused);
+    if primary.update_sources.is_empty() {
+        primary.update_sources = fallback.update_sources;
+    }
+    primary.updates_root_fingerprint = primary
+        .updates_root_fingerprint
+        .take()
+        .or(fallback.updates_root_fingerprint);
+    primary.project_root_path = primary
+        .project_root_path
+        .take()
+        .or(fallback.project_root_path);
+    match (primary.network_mode, fallback.network_mode) {
+        (Some(InstallNetworkMode::Isolated), _) => {}
+        (_, Some(InstallNetworkMode::Isolated)) => {
+            primary.network_mode = Some(InstallNetworkMode::Isolated);
+            if primary.network_allow.is_empty() {
+                primary.network_allow = fallback.network_allow;
+            }
+        }
+        (a, b) => {
+            primary.network_mode = a.or(b);
+            if primary.network_allow.is_empty() {
+                primary.network_allow = fallback.network_allow;
+            }
+        }
+    }
 }
 
 /// Resolve the effective `UpdateAuthority` using install settings, OS/MSI overrides, `env`, and OS default.
@@ -237,104 +288,6 @@ pub fn resolve_update_environment(
     }
 }
 
-/// Parse strict minimal TOML keys defined by `install.toml` without pulling an extra parser crate.
-#[must_use]
-pub fn parse_install_toml(raw: &str) -> InstallSettings {
-    let mut cfg = InstallSettings::default();
-    let mut section = String::new();
-    for raw_line in raw.lines() {
-        let line = strip_toml_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = sec.trim().to_ascii_lowercase();
-            continue;
-        }
-        let Some((lhs, rhs)) = line.split_once('=') else {
-            continue;
-        };
-        let key = lhs.trim().to_ascii_lowercase();
-        let val = rhs.trim();
-        apply_install_kv(&mut cfg, &section, &key, val);
-    }
-    cfg
-}
-
-fn apply_install_kv(cfg: &mut InstallSettings, section: &str, key: &str, val: &str) {
-    match (section, key) {
-        ("" | "install", "profile") => {
-            if let Some(s) = unquote_toml(val)
-                && let Ok(p) = s.trim().to_ascii_lowercase().parse::<InstallProfile>()
-            {
-                cfg.profile = Some(p);
-            }
-        }
-        ("" | "install", "update_authority")
-        | ("updates", "authority")
-        | ("" | "install", "updates.authority") => {
-            if let Some(s) = unquote_toml(val)
-                && let Ok(a) = s.parse::<UpdateAuthority>()
-            {
-                cfg.update_authority = Some(a);
-            }
-        }
-        ("updates", "enabled") | ("" | "install", "updates.enabled") => match val {
-            "true" => cfg.updates_enabled = Some(true),
-            "false" => cfg.updates_enabled = Some(false),
-            _ => {}
-        },
-        ("updates", "channel") | ("" | "install", "updates.channel") => {
-            if let Some(s) = unquote_toml(val)
-                && !s.trim().is_empty()
-            {
-                cfg.channel = Some(s.trim().to_owned());
-            }
-        }
-        ("updates", "pin") | ("updates", "pin_version") => {
-            if let Some(s) = unquote_toml(val)
-                && !s.trim().is_empty()
-            {
-                cfg.pin_version = Some(s.trim().to_owned());
-            }
-        }
-        ("updates", "paused") => match val {
-            "true" => cfg.paused = Some(true),
-            "false" => cfg.paused = Some(false),
-            _ => {}
-        },
-        ("updates", "sources") | ("" | "install", "updates.sources") => {
-            let items = parse_toml_string_array(val);
-            if !items.is_empty() {
-                cfg.update_sources = items;
-            }
-        }
-        ("updates", "project_root") | ("updates", "project_root_path") => {
-            if let Some(s) = unquote_toml(val)
-                && !s.trim().is_empty()
-            {
-                cfg.project_root_path = Some(PathBuf::from(s.trim()));
-            }
-        }
-        ("network", "mode") | ("" | "install", "network.mode") => {
-            if let Some(s) = unquote_toml(val) {
-                cfg.network_mode = match s.trim().to_ascii_lowercase().as_str() {
-                    "isolated" => Some(InstallNetworkMode::Isolated),
-                    "standard" => Some(InstallNetworkMode::Standard),
-                    _ => cfg.network_mode,
-                };
-            }
-        }
-        ("network", "allow") | ("" | "install", "network.allow") => {
-            let items = parse_toml_string_array(val);
-            if !items.is_empty() {
-                cfg.network_allow = items;
-            }
-        }
-        _ => {}
-    }
-}
-
 fn is_custom_data_dir(profile: InstallProfile, platform: PlatformKind, data_dir: &Path) -> bool {
     let Some(names) = brand_data_dirs() else {
         return true;
@@ -371,53 +324,6 @@ fn read_regular_bounded_utf8(path: &Path, max_bytes: usize) -> Option<String> {
         return None;
     }
     String::from_utf8(buf).ok()
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_quotes = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if in_quotes && ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        if ch == '"' {
-            in_quotes = !in_quotes;
-            continue;
-        }
-        if !in_quotes && ch == '#' {
-            return line.get(..idx).unwrap_or(line);
-        }
-    }
-    line
-}
-
-fn unquote_toml(val: &str) -> Option<String> {
-    let trimmed = val.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        return Some(inner.replace("\\\"", "\"").replace("\\\\", "\\"));
-    }
-    trimmed
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-        .map(str::to_owned)
-}
-
-fn parse_toml_string_array(val: &str) -> Vec<String> {
-    let trimmed = val.trim();
-    let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
-        return Vec::new();
-    };
-    inner
-        .split(',')
-        .filter_map(unquote_toml)
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .collect()
 }
 
 #[cfg(test)]
@@ -494,5 +400,55 @@ mod tests {
             ),
             UpdateAuthority::Image
         );
+    }
+
+    #[test]
+    fn parses_multiline_updates_sources_root_fingerprint_and_merges_candidates() {
+        let parsed = parse_install_toml(
+            r#"
+            [updates]
+            enabled = true
+            root_fingerprint = "AABBCC"
+            sources = [
+              'dir:C:\mirror\guardrails', # literal windows dir
+              "https://updates.example.com/tuf",
+            ]
+            "#,
+        );
+        assert_eq!(parsed.updates_enabled, Some(true));
+        assert_eq!(parsed.updates_root_fingerprint.as_deref(), Some("aabbcc"));
+        assert_eq!(
+            parsed.update_sources,
+            vec![
+                r"dir:C:\mirror\guardrails".to_owned(),
+                "https://updates.example.com/tuf".to_owned(),
+            ]
+        );
+
+        let dir = std::env::temp_dir().join(format!("grdr-cfg-merge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let p1 = dir.join("1-install.toml");
+        let p2 = dir.join("2-install.toml");
+        fs::write(
+            &p1,
+            "update_authority = \"self\"\n[updates]\nenabled = true\n",
+        )
+        .expect("w1");
+        fs::write(
+            &p2,
+            "[updates]\nsources = [\"dir:/opt/mirror\"]\nroot_fingerprint = \"1122\"\n[network]\nmode = \"isolated\"\nallow = [\".internal.test\"]\n",
+        )
+        .expect("w2");
+
+        let merged = load_install_settings_from_paths(&[p1.clone(), p2]);
+        assert_eq!(merged.config_path.as_deref(), Some(p1.as_path()));
+        assert_eq!(merged.update_authority, Some(UpdateAuthority::SelfManaged));
+        assert_eq!(merged.update_sources, vec!["dir:/opt/mirror".to_owned()]);
+        assert_eq!(merged.updates_root_fingerprint.as_deref(), Some("1122"));
+        assert_eq!(merged.network_mode, Some(InstallNetworkMode::Isolated));
+        assert_eq!(merged.network_allow, vec![".internal.test".to_owned()]);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

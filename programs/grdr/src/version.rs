@@ -23,7 +23,7 @@ use crate::brand::brand_paths;
 use crate::cli_contract::emit_json_success;
 use crate::cli_term::{ExitStatusCode, TermKit, detect_install_profile};
 use crate::egress::NetworkMode;
-pub use crate::version_install::{load_local_install_config, parse_install_toml_minimal};
+pub use crate::version_install::load_local_install_config;
 use crate::version_install::{load_release_manifest_summary, load_slot_journal_summary};
 
 pub const VERSION_SCHEMA_VERSION: &str = "grdr.version.v1";
@@ -192,8 +192,9 @@ pub struct LocalInstallConfig {
     pub network_mode: Option<NetworkMode>,
     pub network_allow: Vec<String>,
     pub updates_enabled: Option<bool>,
-    pub updates_source: Option<String>,
+    pub update_sources: Vec<String>,
     pub updates_root_fingerprint: Option<String>,
+    pub project_root_path: Option<PathBuf>,
     pub config_path: Option<String>,
 }
 

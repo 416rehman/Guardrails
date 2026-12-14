@@ -77,6 +77,22 @@ pub struct ManifestBinding<'a> {
 }
 
 impl PendingTufWatermarks {
+    pub(crate) fn new(
+        state_dir: PathBuf,
+        root: PinnedTufRoot,
+        timestamp: SignedMetadata<TimestampMetadata>,
+        snapshot: SignedMetadata<SnapshotMetadata>,
+        targets: SignedMetadata<TargetsMetadata>,
+    ) -> Self {
+        Self {
+            state_dir,
+            root,
+            timestamp,
+            snapshot,
+            targets,
+        }
+    }
+
     pub fn commit(self) -> Result<(), AirgapCliError> {
         persist_watermarks(
             &self.state_dir,
@@ -479,8 +495,9 @@ pub fn read_json_meta<T: for<'de> Deserialize<'de>>(
 
 #[path = "verify_artefact_watermarks.rs"]
 mod watermarks;
+use watermarks::persist_watermarks;
 pub use watermarks::trusted_root_is_pinned_by_targets;
-use watermarks::{check_watermarks, load_watermarks, persist_watermarks};
+pub(crate) use watermarks::{check_watermarks, load_watermarks};
 
 #[cfg(test)]
 #[path = "verify_artefact_tuf_tests.rs"]
