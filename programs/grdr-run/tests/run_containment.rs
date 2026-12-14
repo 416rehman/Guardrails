@@ -81,6 +81,8 @@ impl LaunchGateClient for StubGateClient {
                 key_id: None,
                 signature: None,
                 signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
             })
         })
     }
@@ -1071,6 +1073,8 @@ async fn live_peer_verified_ipc_gate_roundtrip() {
                     degraded_reason: String::new(),
                     audit_fsynced: true,
                     labels: Vec::new(),
+                    claimed_session_id: None,
+                    root_session_id: None,
                 }),
             ))
             .map_err(|e| e.to_string())?;
@@ -1188,6 +1192,8 @@ async fn live_peer_verified_ipc_gate_roundtrip() {
                     degraded_reason: String::new(),
                     audit_fsynced: true,
                     labels: Vec::new(),
+                    claimed_session_id: None,
+                    root_session_id: None,
                 }),
             ))
             .map_err(|e| e.to_string())?;

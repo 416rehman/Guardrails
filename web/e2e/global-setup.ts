@@ -104,7 +104,6 @@ async function rpcJson(
       "Content-Type": "application/json",
       "Connect-Protocol-Version": "1",
       Authorization: `Bearer ${token}`,
-      "X-Grdr-Confirm": "confirmed",
     },
     body: JSON.stringify(body),
   });

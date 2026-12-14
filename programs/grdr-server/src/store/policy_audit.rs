@@ -120,11 +120,12 @@ impl AppState {
         let deleted_rule_id =
             (event.before.is_some() && event.after.is_none()).then(|| target.clone());
         let id = format!("aud_{}", Uuid::now_v7().simple());
+        let summary = event.writer.with_confirm_note(event.summary);
         let entry = AuditEntry {
             timestamp: Timestamp::now(),
             kind: event.kind.into(),
             actor: event.writer.principal.to_owned(),
-            summary: event.summary,
+            summary,
             target,
             org_id: Some(org_id.clone()),
             policy_change: Some(Box::new(PolicyAuditChange {
@@ -173,6 +174,7 @@ impl AppState {
         self.observe_live_feed(data);
         self.bump_revision(CollectionKind::Packs);
         self.bump_revision(CollectionKind::AuditEvents);
+        event.writer.mark_confirm_audit_recorded();
         Ok(())
     }
 }

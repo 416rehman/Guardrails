@@ -80,13 +80,16 @@ impl AppState {
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.upgrade.preflight".to_owned(),
-                    summary: format!("Ran upgrade preflight for v{trimmed} (compatible={overall})"),
+                    summary: auth.with_confirm_note(format!(
+                        "Ran upgrade preflight for v{trimmed} (compatible={overall})"
+                    )),
                     target: trimmed.clone(),
                 };
                 Ok(((matrix, overall), spec))
             })
             .await?;
 
+        auth.mark_confirm_audit_recorded();
         let (matrix, overall) = mutated.outcome;
         Ok((
             RunUpgradePreflightResponse {
@@ -164,16 +167,17 @@ impl AppState {
                 let audit = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.target.probe".to_owned(),
-                    summary: format!(
+                    summary: auth.with_confirm_note(format!(
                         "Probed target {}: circuit={} status={:?}",
                         spec.id, slot.circuit_state, slot.status
-                    ),
+                    )),
                     target: spec.id.to_owned(),
                 };
                 Ok((slot.clone(), audit))
             })
             .await?;
 
+        auth.mark_confirm_audit_recorded();
         Ok((
             target_to_proto(&mutated.outcome),
             operator_state_revision(&auth.tenant_id, mutated.version),
@@ -351,16 +355,17 @@ impl AppState {
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.drill.backup".to_owned(),
-                    summary: format!(
+                    summary: auth.with_confirm_note(format!(
                         "Completed backup metadata drill {} ({} records, status={:?})",
                         rec.drill_id, rec.record_count, rec.status
-                    ),
+                    )),
                     target: rec.drill_id.clone(),
                 };
                 Ok((rec, spec))
             })
             .await?;
 
+        auth.mark_confirm_audit_recorded();
         Ok((
             drill_to_proto(&mutated.outcome),
             operator_state_revision(&auth.tenant_id, mutated.version),

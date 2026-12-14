@@ -7,8 +7,6 @@ use axum::body::Body;
 use axum::extract::{Extension, State};
 use axum::http::Request;
 use axum::response::Response;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use grdr_model::proto_conv::{
     agent_to_proto, artifact_to_proto, connect_config_to_proto, deployment_key_to_proto,
@@ -20,8 +18,7 @@ use grdr_model::{
 };
 use grdr_proto::api::inventory::{
     AgentInventoryItem, CheckIntegrationReadinessRequest, CheckIntegrationReadinessResponse,
-    CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, DeviceCheckinRequest,
-    DeviceCheckinResponse, EnrolDeviceRequest, EnrolDeviceResponse, GetConnectConfigRequest,
+    CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, GetConnectConfigRequest,
     ListAgentsRequest, ListAgentsResponse, ListArtifactsRequest, ListArtifactsResponse,
     ListDevicesRequest, ListDevicesResponse, ListIntegrationsRequest, ListIntegrationsResponse,
     ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem, RenderMdmConfigRequest,
@@ -30,10 +27,7 @@ use grdr_proto::api::inventory::{
 use grdr_proto::common::{
     AuditClass, CollectionKind, ConfirmClass, IdempotencyLevel, MethodDescriptor, RateClass,
 };
-use grdr_wire::checkin_reply::checkin_reply_to_proto;
-use grdr_wire::device_request::{
-    CHECKIN_PATH, ENROL_DEVICE_PATH, PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH,
-};
+use grdr_wire::device_request::{PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH};
 use jiff::Timestamp;
 
 use crate::aip::collections::{
@@ -48,9 +42,11 @@ use crate::device_auth::{
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{
     CollectionPageSpec, PageParams, page_collection_bound, page_collection_ctx,
-    privacy_page_binding, revision_for_ctx, run_rpc, run_rpc_ctx, run_rpc_descriptor_prost,
+    privacy_page_binding, revision_for_ctx, run_rpc_ctx, run_rpc_descriptor_prost,
 };
 use crate::store::AppState;
+
+pub use super::inventory_checkin::{device_checkin, enrol_device};
 
 static REPORT_UPDATE_DESC: MethodDescriptor = MethodDescriptor {
     service: "grdr.fleet.v1alpha1.FleetService",
@@ -121,122 +117,6 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
         },
     )
     .await
-}
-
-pub async fn device_checkin(
-    State(state): State<AppState>,
-    Extension(endpoint): Extension<Arc<EndpointRequest>>,
-    request: Request<Body>,
-) -> Response {
-    run_device_checkin::<DeviceCheckinRequest, DeviceCheckinResponse>(
-        CHECKIN_PATH,
-        state,
-        endpoint,
-        request,
-        |req| req,
-        |resp| resp,
-    )
-    .await
-}
-
-pub async fn enrol_device(
-    State(state): State<AppState>,
-    Extension(endpoint): Extension<Arc<EndpointRequest>>,
-    request: Request<Body>,
-) -> Response {
-    run_device_checkin::<EnrolDeviceRequest, EnrolDeviceResponse>(
-        ENROL_DEVICE_PATH,
-        state,
-        endpoint,
-        request,
-        enrol_to_checkin_request,
-        checkin_to_enrol_response,
-    )
-    .await
-}
-
-fn enrol_to_checkin_request(req: EnrolDeviceRequest) -> DeviceCheckinRequest {
-    DeviceCheckinRequest {
-        device_id: req.device_id,
-        hostname: req.hostname,
-        os: req.os,
-        arch: req.arch,
-        install_profile: req.install_profile,
-        daemon_version: req.daemon_version,
-        hook_effective: req.hook_effective,
-        agents: req.agents,
-        mcp_servers: req.mcp_servers,
-        artifacts: req.artifacts,
-        user_id: req.user_id,
-        user_display: req.user_display,
-        device_public_key: req.device_public_key,
-        last_refusal: req.last_refusal,
-        server_tls: req.server_tls,
-        ..Default::default()
-    }
-}
-
-fn checkin_to_enrol_response(resp: DeviceCheckinResponse) -> EnrolDeviceResponse {
-    EnrolDeviceResponse {
-        device: resp.device,
-        packs: resp.packs,
-        grants: resp.grants,
-        kill_switch: resp.kill_switch,
-        server_time: resp.server_time,
-        trusted_keys: resp.trusted_keys,
-        tls_pins: resp.tls_pins,
-        ..Default::default()
-    }
-}
-
-async fn run_device_checkin<Req, Resp>(
-    path: &'static str,
-    state: AppState,
-    endpoint: Arc<EndpointRequest>,
-    request: Request<Body>,
-    to_checkin_req: impl FnOnce(Req) -> DeviceCheckinRequest + Send + 'static,
-    from_checkin_resp: impl FnOnce(DeviceCheckinResponse) -> Resp + Send + 'static,
-) -> Response
-where
-    Req: grdr_proto::buffa::Message
-        + grdr_proto::buffa::MessageName
-        + DeserializeOwned
-        + Serialize
-        + Default
-        + Send
-        + 'static,
-    Resp: grdr_proto::buffa::Message + Serialize + Default + Send + 'static,
-{
-    let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
-    let signing_state = state.clone();
-    let server_time = Timestamp::now();
-    let reply = run_rpc(path, state, request, move |state, req: Req| async move {
-        let model_req =
-            super::inventory_checkin::decode_checkin_request(&state.limits, to_checkin_req(req))?;
-        let kind = if endpoint.enrol_token.is_some() {
-            "device.enrol_denied"
-        } else {
-            "device.checkin_denied"
-        };
-        let res = audit_denial(
-            &state,
-            kind,
-            &endpoint,
-            state
-                .checkin_device(&endpoint, model_req, server_time)
-                .await,
-        )
-        .await?;
-        state.bump_revision(CollectionKind::Devices);
-        state.bump_revision(CollectionKind::Agents);
-        state.bump_revision(CollectionKind::McpServers);
-        state.bump_revision(CollectionKind::Artifacts);
-        state.bump_revision(CollectionKind::Users);
-        state.bump_revision(CollectionKind::Keys);
-        Ok((from_checkin_resp(checkin_reply_to_proto(&res)), None))
-    })
-    .await;
-    sign_checkin_response(&signing_state, &binding, reply, server_time).await
 }
 
 pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) -> Response {
@@ -411,13 +291,16 @@ pub async fn create_deployment_key(
         |state, auth, req: CreateDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
             let out = state
-                .create_deployment_key(ModelCreateKeyReq {
-                    label: req.label,
-                    wave: req.wave,
-                    install_profile: req.install_profile,
-                    max_uses: req.max_uses,
-                    ttl_days: req.ttl_days,
-                })
+                .create_deployment_key_as(
+                    &auth,
+                    ModelCreateKeyReq {
+                        label: req.label,
+                        wave: req.wave,
+                        install_profile: req.install_profile,
+                        max_uses: req.max_uses,
+                        ttl_days: req.ttl_days,
+                    },
+                )
                 .await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -444,7 +327,7 @@ pub async fn revoke_deployment_key(
         request,
         |state, auth, req: RevokeDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
-            let key = state.revoke_deployment_key(&req.id).await?;
+            let key = state.revoke_deployment_key_as(&auth, &req.id).await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((

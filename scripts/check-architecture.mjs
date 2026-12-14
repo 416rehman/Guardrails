@@ -316,9 +316,9 @@ function runNegativeSelfTests(archCfg, registryCfg, brandScan) {
     [],
     { crates: {} },
     { entry: [{ file: "crates/grdr-ipc-os/src/windows_pipe.rs", symbol: "stale_nonexistent" }] },
-    [{ file: "crates/grdr-fastpath-ffi/src/lib.rs", pkg: "grdr-fastpath-ffi", content: "unsafe fn rogue() {}" }],
+    [{ file: "crates/grdr-ipc-os/src/lib.rs", pkg: "grdr-ipc-os", content: "unsafe fn rogue() {}" }],
   );
-  assert.ok(brokenUnsafe.some((e) => e.includes("rogue")), "self-test must inspect grdr-fastpath-ffi unsafe");
+  assert.ok(brokenUnsafe.some((e) => e.includes("rogue")), "self-test must inspect grdr-ipc-os unsafe");
   assert.ok(brokenUnsafe.some((e) => e.includes("stale_nonexistent")), "self-test must reject stale unsafe-register entries");
 
   const brokenCodes = validateErrorCodes(

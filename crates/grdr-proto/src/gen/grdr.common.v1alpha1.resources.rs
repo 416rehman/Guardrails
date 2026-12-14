@@ -4036,6 +4036,24 @@ pub struct DecisionReceipt {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub decided_at: ::buffa::alloc::string::String,
+    /// Client-claimed session identifier recorded as a claim before process-tree resolution.
+    ///
+    /// Field 22: `claimed_session_id`
+    #[serde(
+        rename = "claimedSessionId",
+        alias = "claimed_session_id",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub claimed_session_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Process-tree observed root session identifier resolved by the broker.
+    ///
+    /// Field 23: `root_session_id`
+    #[serde(
+        rename = "rootSessionId",
+        alias = "root_session_id",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub root_session_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -4064,6 +4082,8 @@ impl ::core::fmt::Debug for DecisionReceipt {
             .field("signature", &self.signature)
             .field("signature_verified", &self.signature_verified)
             .field("decided_at", &self.decided_at)
+            .field("claimed_session_id", &self.claimed_session_id)
+            .field("root_session_id", &self.root_session_id)
             .finish()
     }
 }
@@ -4150,6 +4170,26 @@ impl DecisionReceipt {
     ///Sets [`Self::signature_verified`] to `Some(value)`, consuming and returning `self`.
     pub fn with_signature_verified(mut self, value: bool) -> Self {
         self.signature_verified = Some(value);
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::claimed_session_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_claimed_session_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.claimed_session_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::root_session_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_root_session_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.root_session_id = Some(value.into());
         self
     }
 }
@@ -4247,6 +4287,12 @@ impl ::buffa::Message for DecisionReceipt {
         if !self.decided_at.is_empty() {
             size += 2u64 + ::buffa::types::string_encoded_len(&self.decided_at) as u64;
         }
+        if let Some(ref v) = self.claimed_session_id {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if let Some(ref v) = self.root_session_id {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -4328,6 +4374,12 @@ impl ::buffa::Message for DecisionReceipt {
         }
         if !self.decided_at.is_empty() {
             ::buffa::types::put_string_field(21u32, &self.decided_at, buf);
+        }
+        if let Some(ref v) = self.claimed_session_id {
+            ::buffa::types::put_string_field(22u32, v, buf);
+        }
+        if let Some(ref v) = self.root_session_id {
+            ::buffa::types::put_string_field(23u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -4520,6 +4572,30 @@ impl ::buffa::Message for DecisionReceipt {
                 )?;
                 ::buffa::types::merge_string(&mut self.decided_at, buf)?;
             }
+            22u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .claimed_session_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            23u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .root_session_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -4549,6 +4625,8 @@ impl ::buffa::Message for DecisionReceipt {
         self.signature = ::core::option::Option::None;
         self.signature_verified = ::core::option::Option::None;
         self.decided_at.clear();
+        self.claimed_session_id = ::core::option::Option::None;
+        self.root_session_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }

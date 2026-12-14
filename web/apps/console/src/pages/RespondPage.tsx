@@ -247,6 +247,7 @@ export function RespondPage({
   async function handleKillSwitch(
     action: "freeze" | "kill" | "release",
     selection?: KillSwitchSelection,
+    typedText?: string,
   ): Promise<boolean> {
     setFeedback({ kind: "idle" });
     if (action !== "release" && !selection && scope !== "organisation" && !targetId.trim()) {
@@ -262,7 +263,7 @@ export function RespondPage({
         devices,
         selection,
       );
-      await api.setKillSwitch(payload);
+      await api.setKillSwitch({ ...payload, typed_text: typedText });
       if (action === "release") {
         setSavedSelection(EMPTY_KILL_SELECTION);
       } else if (selection) {

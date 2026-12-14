@@ -309,7 +309,7 @@ fn normalize_hook_payload(
                 .iter()
                 .find_map(|d| first_string_for_keys(root_obj, &d.session_keys, true))
         })
-        .unwrap_or_else(|| format!("sess-{}", uuid::Uuid::now_v7().simple()));
+        .unwrap_or_default();
 
     let tool_label = fields
         .tool
@@ -599,6 +599,14 @@ mod tests {
         .unwrap();
         assert_eq!(with_bom.session_id, "s-bom");
         assert_eq!(with_bom.target, "git status");
+
+        let missing_session = parse_hook_stdin_with_dialect(
+            "claude-code",
+            r#"{"tool_name":"Bash","tool_input":{"command":"git status"}}"#,
+            "devbox",
+        )
+        .unwrap();
+        assert!(missing_session.session_id.is_empty());
     }
 
     #[test]

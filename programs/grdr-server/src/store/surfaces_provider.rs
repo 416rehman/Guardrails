@@ -162,12 +162,15 @@ impl AppState {
                     timestamp: now,
                     kind: "provider.acting_as.entered".to_owned(),
                     actor: actor_label,
-                    summary: format!("Entered delegated acting-as scope for {org_name}"),
+                    summary: auth.with_confirm_note(format!(
+                        "Entered delegated acting-as scope for {org_name}"
+                    )),
                     target: target_id.to_owned(),
                     org_id: Some(auth.tenant_id.clone()),
                 },
             );
             self.persist_store(&guard)?;
+            auth.mark_confirm_audit_recorded();
             return Ok(SwitchProviderOrgResponse {
                 acting_as_org_id: Some(target_id.to_owned()),
                 acting_as_org_name: Some(org_name),
@@ -185,12 +188,13 @@ impl AppState {
                 timestamp: now,
                 kind: "provider.acting_as.exited".to_owned(),
                 actor: actor_label,
-                summary: "Cleared acting-as delegation scope".to_owned(),
+                summary: auth.with_confirm_note("Cleared acting-as delegation scope"),
                 target: "provider-workbench".to_owned(),
                 org_id: Some(auth.tenant_id.clone()),
             },
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
         Ok(SwitchProviderOrgResponse {
             acting_as_org_id: None,
             acting_as_org_name: None,
@@ -311,12 +315,15 @@ impl AppState {
                 timestamp: now,
                 kind: "provider.ring.promoted".to_owned(),
                 actor: auth.principal_id.clone(),
-                summary: format!("Promoted {ring_norm} rollout ring to floor v{ver_clean}"),
+                summary: auth.with_confirm_note(format!(
+                    "Promoted {ring_norm} rollout ring to floor v{ver_clean}"
+                )),
                 target: ring_norm.clone(),
                 org_id: Some(auth.tenant_id.clone()),
             },
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
 
         Ok(ProviderRingSummary {
             ring: updated_ring.ring,

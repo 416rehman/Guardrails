@@ -3,6 +3,7 @@
 
 mod access_audit;
 pub mod authz;
+mod authz_confirm;
 pub mod collections;
 pub mod collections_ops;
 pub mod endpoints;
@@ -90,7 +91,9 @@ pub fn device_v1_router() -> Router<AppState> {
 
 pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
     let protected = attach_v1_layers(
-        route_table::mount_plane(EndpointPlane::Console),
+        route_table::mount_plane(EndpointPlane::Console).route_layer(
+            middleware::from_fn_with_state(auth_state.app.clone(), authz::rest_confirm_middleware),
+        ),
         &auth_state,
     )
     .route_layer(middleware::from_fn_with_state(
@@ -103,7 +106,12 @@ pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
 
 pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
     let protected = attach_v1_layers(
-        route_table::mount_plane(EndpointPlane::Operator),
+        route_table::mount_plane(EndpointPlane::Operator).route_layer(
+            middleware::from_fn_with_state(
+                auth_state.app.clone(),
+                authz::operator_confirm_middleware,
+            ),
+        ),
         &auth_state,
     )
     .route_layer(middleware::from_fn_with_state(
@@ -133,7 +141,15 @@ fn attach_v1_layers(router: Router<AppState>, auth_state: &AuthLayerState) -> Ro
             auth_state.app.clone(),
             rate_limit_middleware,
         ))
+        .layer(middleware::from_fn(validate_path_encoding_middleware))
         .layer(middleware::from_fn(access_audit::request_id_middleware))
+}
+
+async fn validate_path_encoding_middleware(request: Request<Body>, next: Next) -> Response {
+    if endpoints::validate_path_encoding(request.uri().path()).is_err() {
+        return authz::reject_pre_execution(&endpoints::invalid_path_encoding_err());
+    }
+    next.run(request).await
 }
 
 /// AIP-154, as on the Connect API: a mutation of a resource with an etag runs under its
@@ -144,7 +160,9 @@ async fn if_match_middleware(
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    if request.method() == axum::http::Method::GET {
+    if request.method() == axum::http::Method::GET
+        || crate::confirm::is_preview_request(request.headers())
+    {
         return next.run(request).await;
     }
     let source = find_endpoint(request.method(), request.uri().path()).and_then(|e| e.etag);
@@ -157,7 +175,7 @@ async fn if_match_middleware(
     if let Err(err) =
         crate::rpc::contract::if_match_holds(&app, &auth.tenant_id, collection, request.headers())
     {
-        return crate::routes::gitops::api_error_json_response(&err);
+        return authz::reject_pre_execution(&err);
     }
     let response = next.run(request).await;
     if response.status().is_success()
@@ -212,7 +230,9 @@ async fn idempotency_middleware(
 ) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
-    if !requires_idempotency_key(&method, &path) {
+    if !requires_idempotency_key(&method, &path)
+        || crate::confirm::is_preview_request(request.headers())
+    {
         return next.run(request).await;
     }
 
@@ -238,11 +258,14 @@ async fn idempotency_middleware(
             "Authentication context required.",
         );
     };
+    let Ok(canonical_path) = endpoints::canonical_idempotency_path(&path) else {
+        return authz::reject_pre_execution(&endpoints::invalid_path_encoding_err());
+    };
     let composite = IdempotencyCache::composite_key(
         &auth.tenant_id,
         &auth.principal_id,
         method.as_str(),
-        &path,
+        &canonical_path,
         &idem_key,
     );
 
@@ -304,7 +327,11 @@ async fn idempotency_middleware(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let too_large = resp_bytes.len() > app.limits.server.rpc.idempotency_body_max_bytes;
-    let recorded = if status.is_server_error() || too_large {
+    let pre_execution_rejected = resp_parts
+        .extensions
+        .get::<authz::PreExecutionRejection>()
+        .is_some();
+    let recorded = if status.is_server_error() || pre_execution_rejected || too_large {
         let freed = cache.abort(&auth.tenant_id, &composite).await;
         if too_large {
             Err(())

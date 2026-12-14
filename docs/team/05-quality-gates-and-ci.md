@@ -57,7 +57,7 @@ While no crate exists under `crates/` or `programs/`, the workspace has no membe
 | V10 | Diff-scoped mutation testing | cargo-mutants `--in-diff`, Stryker |
 | V11 | Diff coverage | cargo-llvm-cov |
 | V12 | Dependency gates beyond `cargo deny` (section 9) | cargo-vet, cargo-machete |
-| V13 | Public API: semver and surface diff on layers 0 to 2 (except the generated `grdr-messages`), `grdr-ffi`, `grdr-wasm`, against each crate's last `<crate>-v*` tag; a semver-major change needs a breaking (`!`) commit touching that crate since the tag | cargo-semver-checks, cargo-public-api |
+| V13 | Public API: semver and surface diff on layers 0 to 2 (except the generated `grdr-messages`), against each crate's last `<crate>-v*` tag; a semver-major change needs a breaking (`!`) commit touching that crate since the tag | cargo-semver-checks, cargo-public-api |
 | V15 | Security register: every due SR has a passing test id; every threat has an SR or residual; SD fixtures fail (02) | A register check |
 | V16 | Web: typecheck, lint, unused code, tests | TypeScript, Oxlint, knip, Vitest |
 | V17 | Documentation checks F1 to F8 (F5 internal links only), F10 to F14 (34), `cargo doc` with warnings denied, typos, Vale with the vendored `ai-tells` styles (`third_party/vale/ai-tells/`) | Vale, lychee (offline), typos |
@@ -146,7 +146,7 @@ Required tests per component (R required, - not applicable; each is required fro
 | `grdr-core` analyze: canonicaliser, path resolver | R | R | R real shells, kernel | R | - | R | R | R |
 | `grdr-core` session and policy | R | R monotonicity | R `grdr-policy-ref` | R | R stale label | - | R | - |
 | `grdr-core` detect, discover | R | R | R Sigma conformance vectors | R | - | - | R | - |
-| `grdr-fastpath`, `grdr-ffi`, `grdr-wasm` | R | R | R against `grdr-core` | R | - | - | - | R S-21 |
+| `grdr-fastpath` | R | R | R against `grdr-core` | R | - | - | - | R S-21 |
 | `grdr-crypto`, `grdr-wire` | R known-answer | R | - | R frames | R peer faults | R | - | - |
 | `grdr-ports` and reference adapters | R | R | R test kit | - | R crash points | - | - | - |
 | `grdr-sensor-linux` and BPF (observe and enforce) | R | - | R user-space model (S-13) | - | - | R | R | R kernel matrix, soak |
@@ -229,7 +229,7 @@ panic_in_result_fn = "deny"
 exit = "deny"
 ```
 
-Cargo refuses crate entries beside `workspace = true`, so layer 0 to 2 and privileged crates add `#![deny(clippy::arithmetic_side_effects)]` at their crate root, and `grdr-ffi` and the OS adapter crates, the only ones allowed unsafe code, carry a copy of the table with `unsafe_code = "deny"` and a reasoned `#[allow(unsafe_code)]` on each unsafe item; the architecture lint (WI-0003) will check both. Elsewhere, arithmetic that can overflow uses checked or saturating types. The wider warning set of brief 32 (`dbg_macro`, `await_holding_lock`, `undocumented_unsafe_blocks`, `let_underscore_must_use`, `map_err_ignore`, `allow_attributes_without_reason`, `large_futures`, `missing_docs` in public crates) joins the table as each lint is confirmed against the pinned Clippy; `print_stdout` and `print_stderr` stay off because the CLI writes to its streams by design.
+Cargo refuses crate entries beside `workspace = true`, so layer 0 to 2 and privileged crates add `#![deny(clippy::arithmetic_side_effects)]` at their crate root, and the OS adapter crates, the only ones allowed unsafe code, carry a copy of the table with `unsafe_code = "deny"` and a reasoned `#[allow(unsafe_code)]` on each unsafe item; the architecture lint (WI-0003) will check both. Elsewhere, arithmetic that can overflow uses checked or saturating types. The wider warning set of brief 32 (`dbg_macro`, `await_holding_lock`, `undocumented_unsafe_blocks`, `let_underscore_must_use`, `map_err_ignore`, `allow_attributes_without_reason`, `large_futures`, `missing_docs` in public crates) joins the table as each lint is confirmed against the pinned Clippy; `print_stdout` and `print_stderr` stay off because the CLI writes to its streams by design.
 
 Layer 0 and 1 crates carry a `clippy.toml` that implements ARCH-003:
 

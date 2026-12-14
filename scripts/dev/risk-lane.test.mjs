@@ -100,3 +100,9 @@ test("generated buffa modules still test their crate without triggering rustfmt 
   assert.deepEqual(mixed.touchedCrates, ["grdr-proto"]);
   assert.deepEqual(mixed.changedRustFiles, ["crates/grdr-proto/src/lib.rs"]);
 });
+
+test("deleted crate directories are omitted from touchedCrates", (t) => {
+  const dir = makeFixtureRepo(t);
+  const res = classifyLane(["crates/grdr-removed/Cargo.toml", "crates/grdr-removed/src/lib.rs", "crates/grdr-export/src/lib.rs"], { cwd: dir });
+  assert.deepEqual(res.touchedCrates, ["grdr-export"]);
+});

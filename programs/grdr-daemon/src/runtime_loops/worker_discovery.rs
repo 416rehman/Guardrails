@@ -166,15 +166,16 @@ pub(crate) fn discover_trusted_worker_with_layout(
     .ok()
 }
 
-pub(crate) fn discover_trusted_worker_for_state_dir(
+pub(crate) fn discover_trusted_worker_for_dirs(
     base_name: &str,
     protected: bool,
+    data_dir: Option<&Path>,
     state_dir: Option<&Path>,
 ) -> Result<PathBuf, String> {
     let raw_exe = std::env::current_exe().map_err(|e| format!("daemon path unavailable: {e}"))?;
     let exe = canonicalize_exe_path(&raw_exe);
     let Some(lookup) =
-        resolve_worker_lookup_context_for_exe(Some(&exe), protected, None, state_dir)
+        resolve_worker_lookup_context_for_exe(Some(&exe), protected, data_dir, state_dir)
     else {
         return Err(format!(
             "{base_name}: install layout unavailable (not found)"
@@ -188,6 +189,14 @@ pub(crate) fn discover_trusted_worker_for_state_dir(
         lookup.authority,
         lookup.active_slot.as_deref(),
     )
+}
+
+pub(crate) fn discover_trusted_worker_for_state_dir(
+    base_name: &str,
+    protected: bool,
+    state_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    discover_trusted_worker_for_dirs(base_name, protected, None, state_dir)
 }
 
 fn resolve_one(

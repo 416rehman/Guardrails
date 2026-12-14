@@ -238,6 +238,7 @@ pub fn mk_s31_root(
                 },
             )]),
             roles,
+            consistent_snapshot: None,
         },
         &[k],
     )?)

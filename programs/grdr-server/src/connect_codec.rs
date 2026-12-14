@@ -396,8 +396,31 @@ fn percent_decode(raw: &str) -> String {
     percent_decode_with_plus(raw, true)
 }
 
-pub(crate) fn percent_decode_segment(raw: &str) -> String {
-    percent_decode_with_plus(raw, false)
+pub(crate) fn percent_decode_segment_strict(raw: &str) -> Option<String> {
+    if !raw.contains('%') {
+        return (!raw.bytes().any(|b| b == 0)).then(|| raw.to_owned());
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while let Some(b) = bytes.get(i).copied() {
+        if b == b'%' {
+            let h1 = bytes.get(i.saturating_add(1)).copied().and_then(hex_val)?;
+            let h2 = bytes.get(i.saturating_add(2)).copied().and_then(hex_val)?;
+            let decoded = (h1 << 4) | h2;
+            if decoded == 0 {
+                return None;
+            }
+            out.push(decoded);
+            i = i.saturating_add(3);
+        } else if b == 0 {
+            return None;
+        } else {
+            out.push(b);
+            i = i.saturating_add(1);
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 fn percent_decode_with_plus(raw: &str, plus_as_space: bool) -> String {

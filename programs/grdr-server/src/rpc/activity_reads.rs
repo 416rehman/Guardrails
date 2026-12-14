@@ -209,7 +209,12 @@ async fn serve<Req, Resp, F>(
     read: F,
 ) -> Response
 where
-    Req: Message + MessageName + DeserializeOwned + Serialize + Default,
+    Req: Message
+        + MessageName
+        + DeserializeOwned
+        + Serialize
+        + crate::confirm::ConfirmRequestTarget
+        + Default,
     Resp: Message + Serialize + Default,
     Req: Send + 'static,
     Resp: Send + 'static,

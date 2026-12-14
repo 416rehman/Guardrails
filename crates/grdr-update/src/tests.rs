@@ -77,6 +77,7 @@ fn build_project_root(
             expires,
             keys,
             roles,
+            consistent_snapshot: None,
         },
         &[release_signer, rebuilder],
     )
@@ -188,6 +189,7 @@ fn build_project_chain_with_expiries(
             version,
             expires: online_expires,
             meta: snap_meta,
+            published_unix_s: None,
         },
         &[release_signer],
     )
@@ -257,6 +259,7 @@ fn build_airgap_tuf_triple(
                     length: u64::try_from(tgt_raw.len()).expect("len"),
                 },
             )]),
+            published_unix_s: None,
         },
         &[signer],
     )
@@ -307,6 +310,7 @@ fn build_deployment_root(expires: Timestamp) -> (SigningKeypair, SignedMetadata<
             expires,
             keys,
             roles,
+            consistent_snapshot: None,
         },
         &[&fleet],
     )
@@ -447,6 +451,7 @@ fn dual_root_separates_binaries_from_deployment_policy() {
                     length: u64::try_from(dep_targets_bytes.len()).expect("len"),
                 },
             )]),
+            published_unix_s: None,
         },
         &[&fleet],
     )
@@ -1076,6 +1081,7 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
                     length: u64::try_from(layer_bytes.len()).expect("len"),
                 },
             )]),
+            published_unix_s: None,
         },
         &[&release_signer],
     )
@@ -1133,6 +1139,7 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
                     length: u64::try_from(ts_role_bytes.len()).expect("len"),
                 },
             )]),
+            published_unix_s: None,
         },
         &[&release_signer],
     )
@@ -1260,6 +1267,7 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
                     length: u64::try_from(del_v2_bytes.len()).expect("len"),
                 },
             )]),
+            published_unix_s: None,
         },
         &[&release_signer],
     )
@@ -1340,6 +1348,7 @@ fn rejects_role_confusion_dsse_mismatch_snapshot_len_airgap_traversal_and_stagin
                     length: u64::try_from(del_v1_bytes.len()).expect("len"),
                 },
             )]),
+            published_unix_s: None,
         },
         &[&release_signer],
     )
@@ -1757,11 +1766,13 @@ fn rollout_scope_deployment_rejects_empty_and_whitespace_deployment_ids() {
                 },
             ),
         ]),
+        consistent_snapshot: None,
     };
     let snap = SnapshotMetadata {
         version: 1,
         expires: exp,
         meta: BTreeMap::new(),
+        published_unix_s: None,
     };
     for bad in ["", " dep-1", "dep 1", "dep\x001", "dep\x1b1"] {
         let req = crate::FreshnessVouchRequest {

@@ -4,7 +4,7 @@
 # squash commit under the title it carries. GitHub Actions cooldowns take one
 # value for every update type, so actions use the patch and minor value. `.github/zizmor.yml`
 # sets zizmor's cooldown minimum to the same 3 days.
-# pnpm workspaces join as `npm` entries when web/ exists; Dependabot reads pnpm-lock.yaml.
+# pnpm workspaces join as `npm` entries; `/web/pnpm-lock.yaml` also governs `../resources/docs` via `web/pnpm-workspace.yaml`.
 version: 2
 updates:
   - package-ecosystem: cargo
