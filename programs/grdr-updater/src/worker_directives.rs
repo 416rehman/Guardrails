@@ -236,6 +236,7 @@ mod tests {
                 version: 1,
                 expires,
                 meta: std::collections::BTreeMap::new(),
+                published_unix_s: Some(1_780_000_000),
             },
             &[&signer],
         )
@@ -261,7 +262,6 @@ mod tests {
             channel: "org-intel".into(),
             target_path: "packs/missing.json".into(),
             component_name: "grdr-daemon".into(),
-            snapshot_published_unix_s: 1_780_000_000,
             staged_pack_path: None,
             delta_patch_path: None,
             artifact_bytes: None,

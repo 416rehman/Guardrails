@@ -1199,7 +1199,6 @@ fn org_intel_tuf_dsse_enforces_512kib_budget_and_grdr_intel_p7_validation() {
                 channel: "org-intel",
                 target_path,
                 component_name: "grdr-daemon",
-                snapshot_published_unix_s: now.as_second(),
                 artifact_bytes: artifact,
                 timestamp: &dep.timestamp,
                 snapshot: &dep.snapshot,
