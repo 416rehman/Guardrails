@@ -440,12 +440,16 @@ mod tests {
         let worker_stop = Arc::clone(&stop);
         let exited = Arc::new(AtomicBool::new(false));
         let worker_exited = Arc::clone(&exited);
-        let handle = std::thread::spawn(move || {
+        let handle: ListenerThread = std::thread::spawn(move || {
             while !worker_stop.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(5));
             }
             worker_exited.store(true, Ordering::SeqCst);
-            Ok(())
+            #[cfg(unix)]
+            let result = Ok(None);
+            #[cfg(windows)]
+            let result = Ok(());
+            result
         });
         let group = ListenerGroup::new(Arc::clone(&stop), vec![handle]);
         drop(group);
