@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use grdr_llm_proto::strict_json::{MAX_JSON_DEPTH, MAX_SSE_EVENT_BYTES, parse_strict_json_str};
+use grdr_model::Verdict;
 use grdr_wire::peer_auth::Profile;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -21,6 +22,7 @@ use crate::conductor_fs::{
     current_ts, default_workspace_root, evaluate_or_jsonrpc, extract_session, handle_fs_read,
     handle_fs_write, handle_terminal_create, jsonrpc_error, make_control_call,
 };
+use crate::path_confine::resolve_tool_call_target;
 use crate::{
     AcpError, DecisionClient, build_attempt, classify_action_kind, extract_daemon_retry_token,
 };
@@ -393,39 +395,43 @@ async fn handle_request_permission<C: DecisionClient>(
         .and_then(|t| t.get("title"))
         .and_then(Value::as_str)
         .unwrap_or("acp_permission");
-    let target = tool_call
-        .and_then(|t| t.get("rawInput"))
-        .and_then(|r| {
-            r.get("path")
-                .or_else(|| r.get("command"))
-                .or_else(|| r.get("url"))
-        })
-        .and_then(Value::as_str)
-        .unwrap_or(title);
+    let action_class = classify_action_kind(kind, title);
+    let raw_input = tool_call.and_then(|t| t.get("rawInput"));
     let reject_option = find_option_id(params, &["reject_once", "reject_always", "reject"]);
     let allow_option = find_option_id(params, &["allow_once", "allow_always", "allow"])
         .unwrap_or_else(|| "allow_once".to_string());
-    let (verdict, receipt_id, retry_token) = match current_ts() {
-        Ok(now) => {
-            let call = make_control_call(
-                &req_id,
-                &cfg.agent_name,
-                extract_session(params, &cfg.session_id),
-                classify_action_kind(kind, title),
-                target,
-                format!("ACP session/request_permission {title}"),
-            );
-            let attempt = build_attempt(&call, now);
-            match client.decide(&attempt).await {
-                Ok(receipt) => {
-                    let rty = extract_daemon_retry_token(&receipt);
-                    (Some(receipt.verdict), receipt.receipt_id, rty)
+    let (verdict, receipt_id, retry_token) =
+        match resolve_tool_call_target(&cfg.workspace_root, action_class, raw_input, title) {
+            Err(reason) => {
+                tracing::warn!(
+                    action_class = ?action_class,
+                    reason,
+                    "ACP session/request_permission target failed workspace confinement"
+                );
+                (Some(Verdict::Deny), String::new(), None)
+            }
+            Ok(target) => match current_ts() {
+                Ok(now) => {
+                    let call = make_control_call(
+                        &req_id,
+                        &cfg.agent_name,
+                        extract_session(params, &cfg.session_id),
+                        action_class,
+                        &target,
+                        format!("ACP session/request_permission {title}"),
+                    );
+                    let attempt = build_attempt(&call, now);
+                    match client.decide(&attempt).await {
+                        Ok(receipt) => {
+                            let rty = extract_daemon_retry_token(&receipt);
+                            (Some(receipt.verdict), receipt.receipt_id, rty)
+                        }
+                        Err(_) => (None, String::new(), None),
+                    }
                 }
                 Err(_) => (None, String::new(), None),
-            }
-        }
-        Err(_) => (None, String::new(), None),
-    };
+            },
+        };
     let result = permission_outcome_payload(
         verdict,
         &receipt_id,

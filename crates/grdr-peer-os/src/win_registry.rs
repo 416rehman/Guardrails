@@ -38,7 +38,7 @@ pub fn read_windows_update_authority() -> Option<UpdateAuthority> {
 #[cfg(windows)]
 #[allow(
     unsafe_code,
-    reason = "Reads optional HKLM\\SOFTWARE\\GuardrailsADR\\UpdateAuthority MSI setting"
+    reason = "Reads optional HKLM product UpdateAuthority MSI registry setting"
 )]
 fn read_hklm_update_authority() -> Option<UpdateAuthority> {
     use std::ptr::{null, null_mut};
@@ -47,7 +47,12 @@ fn read_hklm_update_authority() -> Option<UpdateAuthority> {
         HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RegOpenKeyExW, RegQueryValueExW,
     };
 
-    let subkey: Vec<u16> = "SOFTWARE\\GuardrailsADR\0".encode_utf16().collect();
+    let brand = grdr_schema::brand::embedded().ok()?;
+    let subkey_path = brand.windows_product_registry_subkey()?;
+    let subkey: Vec<u16> = subkey_path
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let val_name: Vec<u16> = "UpdateAuthority\0".encode_utf16().collect();
     let mut hkey: HKEY = null_mut();
     // SAFETY: `subkey` is null-terminated UTF-16 and `hkey` receives the opened handle.

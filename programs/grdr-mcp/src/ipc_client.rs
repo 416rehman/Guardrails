@@ -26,7 +26,7 @@ use crate::decision::{AsyncDecisionSource, DecideFuture, build_mcp_receipt};
 use crate::floor_fallback::evaluate_signed_floor;
 use crate::ipc_transport::{
     RoundError, TimeoutConfigurableStream, boot_mono_ms, client_identity_policy, default_state_dir,
-    extract_server_claims, probe_guardrails_scm, remaining_dur, resolve_service_address,
+    extract_server_claims, probe_product_services, remaining_dur, resolve_service_address,
     verify_unix_server_path_post, verify_unix_server_path_pre,
 };
 
@@ -277,7 +277,7 @@ fn connect_and_open(
     let wall_now = clock
         .now_wall()
         .map_err(|e| RoundError::FailClosed(format!("wall clock unavailable: {e}")))?;
-    let pre_scm = probe_guardrails_scm();
+    let pre_scm = probe_product_services();
     let link = SystemConnector::default()
         .connect(
             addr,

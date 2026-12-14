@@ -174,12 +174,12 @@ pub(crate) fn verify_unix_server_path_post(
 }
 
 #[cfg(unix)]
-pub(crate) fn probe_guardrails_scm() -> ScmProbeResult {
+pub(crate) fn probe_product_services() -> ScmProbeResult {
     Vec::new()
 }
 
 #[cfg(windows)]
-pub(crate) fn probe_guardrails_scm() -> ScmProbeResult {
+pub(crate) fn probe_product_services() -> ScmProbeResult {
     let names = grdr_wire::windows_identity::declared_scm_probe_names().unwrap_or_default();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     grdr_peer_os::win_peer::probe_scm_services(&refs)

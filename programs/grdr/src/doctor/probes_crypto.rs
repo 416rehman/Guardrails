@@ -104,7 +104,10 @@ pub fn probe_crypto(_ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                 DoctorSectionState::Fail,
                 CODE_DOC_CRYPTO_FAILED,
                 format!("Cryptographic self-test failed: {err}"),
-                Some("Reinstall Guardrails from a verified package.".to_owned()),
+                Some(format!(
+                    "Reinstall {} from a verified package.",
+                    crate::brand::brand_short_name()
+                )),
                 CryptoDetails {
                     profile: profile_of(grdr_crypto::compiled_fips_profile()),
                     validation_state: CryptoValidationState::Failed,

@@ -48,15 +48,18 @@ pub fn detect_hostname() -> String {
 pub fn detect_profile() -> InstallProfile {
     #[cfg(windows)]
     {
-        let scm_hit = grdr_wire::windows_identity::declared_scm_probe_names().is_ok_and(|names| {
-            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-            grdr_peer_os::win_peer::probe_scm_services(&refs)
-                .into_iter()
-                .any(|p| p.is_some())
-        });
-        let data_hit = grdr_wire::data_dirs::data_dirs(Profile::Protected)
-            .is_some_and(|dirs| trusted_protected_dir_exists(&dirs.data_dir));
-        if scm_hit || data_hit {
+        let Ok(scm_names) = grdr_wire::windows_identity::declared_scm_probe_names() else {
+            return InstallProfile::Protected;
+        };
+        let Some(dirs) = grdr_wire::data_dirs::data_dirs(Profile::Protected) else {
+            return InstallProfile::Protected;
+        };
+        let refs: Vec<&str> = scm_names.iter().map(String::as_str).collect();
+        if grdr_peer_os::win_peer::probe_scm_services(&refs)
+            .into_iter()
+            .any(|p| p.is_some())
+            || trusted_protected_dir_exists(&dirs.data_dir)
+        {
             return InstallProfile::Protected;
         }
     }
@@ -129,7 +132,8 @@ pub fn resolve_sibling_binary(name: &str, profile: InstallProfile) -> Result<Pat
 }
 
 pub fn resolve_approver_binary(profile: InstallProfile) -> Result<PathBuf, String> {
-    let binary = format!("{}-approve", grdr_schema::brand_identity().namespace);
+    let brand = grdr_schema::brand::embedded().map_err(|err| err.to_string())?;
+    let binary = format!("{}-approve", brand.identity.namespace);
     resolve_sibling_binary(&binary, profile)
 }
 

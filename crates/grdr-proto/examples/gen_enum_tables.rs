@@ -11,8 +11,10 @@ use grdr_proto::enum_codegen::{render_rust_enum_tables, render_ts_enum_tables};
 
 fn run() -> Result<(), String> {
     let set = load_embedded_descriptor_set().map_err(|e| e.to_string())?;
-    let rust = render_rust_enum_tables(&set).map_err(|e| e.to_string())?;
-    let ts = render_ts_enum_tables(&set).map_err(|e| e.to_string())?;
+    let brand = grdr_schema::brand::embedded().map_err(|e| e.to_string())?;
+    let holder = &brand.legal.copyright_holder;
+    let rust = render_rust_enum_tables(&set, holder).map_err(|e| e.to_string())?;
+    let ts = render_ts_enum_tables(&set, holder).map_err(|e| e.to_string())?;
 
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let rust_path = manifest_dir.join("src/common/enum_tables.rs");

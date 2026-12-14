@@ -64,6 +64,11 @@ fn copy_interface_inputs(root: &Path, temp_root: &Path) -> TestResult {
         root.join("contracts/limits.toml"),
         temp_root.join("contracts/limits.toml"),
     )?;
+    fs::create_dir_all(temp_root.join("deploy/release"))?;
+    fs::copy(
+        root.join("deploy/release/dist.toml"),
+        temp_root.join("deploy/release/dist.toml"),
+    )?;
     Ok(())
 }
 
@@ -71,7 +76,7 @@ fn copy_interface_inputs(root: &Path, temp_root: &Path) -> TestResult {
 fn loads_workspace_interface_and_matches_checked_in_artifacts_with_zero_drift() -> TestResult {
     let root = workspace_root()?;
     let checked = run(&root, RunMode::Check)?;
-    ensure_eq(&checked.len(), &28, "checked artifact count")
+    ensure_eq(&checked.len(), &31, "checked artifact count")
 }
 
 #[test]
@@ -182,7 +187,7 @@ fn write_and_check_round_trip_detects_drift_in_temp_workspace() -> TestResult {
     copy_interface_inputs(&root, &temp_root)?;
 
     let written = run(&temp_root, RunMode::Write)?;
-    ensure_eq(&written.len(), &28, "written artifact count")?;
+    ensure_eq(&written.len(), &31, "written artifact count")?;
     run(&temp_root, RunMode::Check)?;
 
     let tokens_path = temp_root.join("web/packages/tokens/src/tokens.css");
