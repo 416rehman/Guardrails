@@ -100,7 +100,7 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
         privacy: data.org_privacy(org).clone(),
         kill_switch: data.kill_switch_for(org).clone(),
         integrations: data.integrations_for(org).to_vec(),
-        operator_ceiling: data.operator_ceiling,
+        held_ceiling: data.held_ceiling,
         ..StoreData::default()
     };
     scoped.devices.extend(
