@@ -669,15 +669,9 @@ async fn a_replica_with_another_shared_outbox_key_is_refused_before_binding() {
     )
     .unwrap();
     // Store the cluster seed when none is stored yet, as the first replica does.
-    let seed = grdr_crypto::SigningKeypair::generate().unwrap().seed_b64();
-    let sealed = grdr_crypto::seal_token(
-        &grdr_crypto::AeadKey::from_bytes(CLUSTER_OUTBOX_KEY),
-        "grdr.outbox.signing-seed.v1",
-        &[],
-        seed.as_bytes(),
-    )
-    .unwrap();
-    pg.outbox_signing_seed(&sealed).unwrap();
+    let seal =
+        grdr_rel_postgres::OutboxSeal::new(grdr_crypto::AeadKey::from_bytes(CLUSTER_OUTBOX_KEY));
+    pg.outbox_delivery_signer(&seal).unwrap();
     let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
     grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
     let key_file = dir.join("outbox.key");
