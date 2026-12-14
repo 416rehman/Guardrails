@@ -25,11 +25,13 @@ if str(_RELEASE_DIR) not in sys.path:
 
 from component_tools import (  # noqa: E402
     component_filename,
-    components_for_installer,
     confine_repo_path,
-    installer_spec,
     load_brand_contract,
     load_components_config,
+)
+from installer_tools import (  # noqa: E402
+    components_for_installer,
+    installer_spec,
     stage_installer_bins,
 )
 from sbom_tools import verify_binary_architecture  # noqa: E402

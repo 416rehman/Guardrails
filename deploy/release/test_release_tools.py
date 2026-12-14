@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-"""Unit tests for deploy/release/release_tools.py and sbom_tools.py."""
+"""Unit tests for deploy/release modules."""
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import copy
 import hashlib
 import inspect
+import io
 import json
 import os
 from pathlib import Path
@@ -24,8 +26,14 @@ import zlib
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archive_tools as at
 import component_tools as ct
+import config_tools as cfg_tools
+import installer_tools as it
+import manifest_tools as mt
 import release_tools as rt
 import sbom_tools as st
+import security_tools as sec_tools
+import template_tools as tpl_tools
+import trust_tools as tt
 
 
 def _assert_matches_schema(doc: object, schema: dict, path: str = "$") -> None:
@@ -551,7 +559,7 @@ class ReleaseToolsTests(unittest.TestCase):
                 rt.check_lifecycle_and_support_drift(fake)
 
     def test_components_config_and_packaging_manifest_drift(self) -> None:
-        summary = ct.validate_components_config()
+        summary = it.validate_components_config()
         self.assertEqual(summary["component_count"], 16)
         self.assertEqual(summary["user_count"], 15)
         self.assertEqual(summary["server_count"], 1)
@@ -573,7 +581,7 @@ class ReleaseToolsTests(unittest.TestCase):
             orig_nfpm = (rt.ROOT / "deploy" / "packaging" / "deb" / "nfpm.yaml").read_text("utf-8")
             bad_nfpm.write_text(orig_nfpm + '  - src: "${GRDR_BIN_DIR}/grdr-nonexistent"\n    dst: /usr/bin/grdr-nonexistent\n', "utf-8")
             with self.assertRaisesRegex(ValueError, "grdr-nonexistent"):
-                ct.check_component_manifest_drift(nfpm_paths=[bad_nfpm])
+                it.check_component_manifest_drift(nfpm_paths=[bad_nfpm])
 
             bad_wxs = tmp_path / "Package.wxs"
             orig_wxs = (rt.ROOT / "deploy" / "packaging" / "wix" / "Package.wxs").read_text("utf-8")
@@ -586,7 +594,7 @@ class ReleaseToolsTests(unittest.TestCase):
                 "utf-8",
             )
             with self.assertRaisesRegex(ValueError, "grdr-fake-helper.exe"):
-                ct.check_component_manifest_drift(wix_paths=[bad_wxs])
+                it.check_component_manifest_drift(wix_paths=[bad_wxs])
 
             unknown_var_wxs = tmp_path / "Package-unknown-var.wxs"
             unknown_var_wxs.write_text(
@@ -594,7 +602,7 @@ class ReleaseToolsTests(unittest.TestCase):
                 "utf-8",
             )
             with self.assertRaisesRegex(ValueError, re.escape("$(var.UnknownWslPluginDll)")):
-                ct.check_component_manifest_drift(wix_paths=[unknown_var_wxs])
+                it.check_component_manifest_drift(wix_paths=[unknown_var_wxs])
 
             fake_root = tmp_path / "repo"
             for rel in (
@@ -609,13 +617,13 @@ class ReleaseToolsTests(unittest.TestCase):
                 dst = fake_root / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_text((rt.ROOT / rel).read_text("utf-8"), "utf-8")
-            self.assertIn("grdr-wsl.dll", ct.check_component_manifest_drift(root=fake_root))
+            self.assertIn("grdr-wsl.dll", it.check_component_manifest_drift(root=fake_root))
             svc_path = fake_root / "deploy" / "packaging" / "windows" / "grdr-services.json"
             svc_doc = json.loads(svc_path.read_text("utf-8"))
             svc_doc["wsl_plugin"]["dll_name"] = "grdr-bogus-wsl.dll"
             svc_path.write_text(json.dumps(svc_doc), "utf-8")
             with self.assertRaisesRegex(ValueError, "grdr-bogus-wsl\\.dll"):
-                ct.check_component_manifest_drift(root=fake_root)
+                it.check_component_manifest_drift(root=fake_root)
 
     def test_brand_and_dist_contracts_drive_release_uris_and_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -845,29 +853,41 @@ class ReleaseToolsTests(unittest.TestCase):
             if current_job in scoped_jobs:
                 sections.append(line)
         scoped_yml = "\n".join(sections)
-        release_py = (rt.ROOT / "deploy" / "release" / "release_tools.py").read_text("utf-8")
+        release_modules = (
+            "release_tools.py",
+            "config_tools.py",
+            "trust_tools.py",
+            "manifest_tools.py",
+            "template_tools.py",
+        )
+        module_texts = {
+            mod: (rt.ROOT / "deploy" / "release" / mod).read_text("utf-8")
+            for mod in release_modules
+        }
         for name in forbidden_names:
             self.assertNotIn(name, scoped_yml, f"hardcoded component name {name!r} in scoped release.yml jobs")
-            self.assertNotIn(name, release_py, f"hardcoded component name {name!r} in release_tools.py")
+            for mod, mod_text in module_texts.items():
+                self.assertNotIn(name, mod_text, f"hardcoded component name {name!r} in {mod}")
         self.assertIsNone(re.search(r"(?:^|\s)-p\s+grdr\b", scoped_yml))
         self.assertNotIn(".tar.gz", release_yml)
-        self.assertNotIn(".tar.gz", release_py)
-        self.assertNotIn("github.com", release_py)
+        for mod, mod_text in module_texts.items():
+            self.assertNotIn(".tar.gz", mod_text, f"legacy .tar.gz literal in {mod}")
+            self.assertNotIn("github.com", mod_text, f"hardcoded github.com literal in {mod}")
 
     def test_installer_package_lists_staging_aliases_and_drift(self) -> None:
         cfg = ct.load_components_config()
-        deb_pkgs = ct.list_installer_packages_for(cfg, "deb")
-        rpm_pkgs = ct.list_installer_packages_for(cfg, "rpm")
-        msi_pkgs = ct.list_installer_packages_for(cfg, "msi")
-        pkg_pkgs = ct.list_installer_packages_for(cfg, "pkg")
+        deb_pkgs = it.list_installer_packages_for(cfg, "deb")
+        rpm_pkgs = it.list_installer_packages_for(cfg, "rpm")
+        msi_pkgs = it.list_installer_packages_for(cfg, "msi")
+        pkg_pkgs = it.list_installer_packages_for(cfg, "pkg")
 
         self.assertIn("grdr", deb_pkgs)
         self.assertIn("grdr-tray", deb_pkgs)
         self.assertNotIn("grdr-server", deb_pkgs)
         self.assertNotIn("grdr-desktop", deb_pkgs)
         self.assertEqual(deb_pkgs, rpm_pkgs)
-        self.assertEqual(ct.list_installer_packages_for(cfg, "deb-server"), ["grdr", "grdr-server"])
-        self.assertEqual(ct.list_installer_packages_for(cfg, "rpm-server"), ["grdr", "grdr-server"])
+        self.assertEqual(it.list_installer_packages_for(cfg, "deb-server"), ["grdr", "grdr-server"])
+        self.assertEqual(it.list_installer_packages_for(cfg, "rpm-server"), ["grdr", "grdr-server"])
         self.assertIn("grdr-wsl-plugin", msi_pkgs)
         self.assertIn("grdr-desktop", pkg_pkgs)
         self.assertIn("grdr-tray", pkg_pkgs)
@@ -876,7 +896,7 @@ class ReleaseToolsTests(unittest.TestCase):
             tmp_path = Path(tmp)
             bin_dir = tmp_path / "bins"
             bin_dir.mkdir()
-            for comp in ct.components_for_installer(cfg, "msi"):
+            for comp in it.components_for_installer(cfg, "msi"):
                 buf = bytearray(128)
                 buf[0:2] = b"MZ"
                 struct.pack_into("<I", buf, 0x3C, 64)
@@ -886,7 +906,7 @@ class ReleaseToolsTests(unittest.TestCase):
                 (bin_dir / ct.component_filename(comp, "windows", cfg)).write_bytes(bytes(buf))
 
             staged_dir = tmp_path / "staged"
-            staged = ct.stage_installer_bins(
+            staged = it.stage_installer_bins(
                 installer="msi",
                 target_triple="x86_64-pc-windows-msvc",
                 dest_dir=staged_dir,
@@ -902,7 +922,7 @@ class ReleaseToolsTests(unittest.TestCase):
 
             (bin_dir / "grdr-daemon.exe").unlink()
             with self.assertRaisesRegex(FileNotFoundError, r"grdr-daemon\.exe.*grdr-daemon"):
-                ct.stage_installer_bins(
+                it.stage_installer_bins(
                     installer="msi",
                     target_triple="x86_64-pc-windows-msvc",
                     dest_dir=tmp_path / "staged-missing",
@@ -916,7 +936,7 @@ class ReleaseToolsTests(unittest.TestCase):
             bad_cfg_path = tmp_path / "drifted-components.toml"
             bad_cfg_path.write_text(drifted_cfg, encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "not registered for installer 'msi'"):
-                ct.check_component_manifest_drift(components_path=bad_cfg_path)
+                it.check_component_manifest_drift(components_path=bad_cfg_path)
 
     def test_homebrew_formula_renders_from_manifest_dist_and_brand(self) -> None:
         brand = ct.load_brand_contract()
@@ -1293,6 +1313,106 @@ class ReleaseToolsTests(unittest.TestCase):
                 at.unpack_archive(real_1, unpacked_real)
                 self.assertEqual((unpacked_real / "grdr-test" / "alpha").read_bytes(), src_a.read_bytes())
                 self.assertEqual((unpacked_real / "grdr-test" / "beta").read_bytes(), src_b.read_bytes())
+
+    def test_release_modules_stay_under_500_code_lines_and_preserve_exports(self) -> None:
+        release_dir = rt.ROOT / "deploy" / "release"
+        for py_file in sorted(release_dir.glob("*.py")):
+            if py_file.name.startswith("test_"):
+                continue
+            code_lines = [
+                line
+                for line in py_file.read_text("utf-8").splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+            self.assertLessEqual(
+                len(code_lines),
+                500,
+                f"{py_file.name} has {len(code_lines)} non-blank non-comment lines (limit 500)",
+            )
+
+        self.assertIs(rt.validate_components_config, it.validate_components_config)
+        self.assertIs(rt.stage_installer_bins, it.stage_installer_bins)
+        self.assertIs(rt.check_release_configs, cfg_tools.check_release_configs)
+        self.assertIs(rt.check_lifecycle_and_support_drift, cfg_tools.check_lifecycle_and_support_drift)
+        self.assertIs(rt._check_cargo_self_dependencies, cfg_tools._check_cargo_self_dependencies)
+        self.assertIs(rt.validate_tuf_root_doc, tt.validate_tuf_root_doc)
+        self.assertIs(rt.validate_sigstore_trusted_root, tt.validate_sigstore_trusted_root)
+        self.assertIs(rt.build_release_manifest, mt.build_release_manifest)
+        self.assertIs(rt.build_support_matrix, mt.build_support_matrix)
+        self.assertIs(rt.collect_release_artefacts, mt.collect_release_artefacts)
+        self.assertIs(rt.render_user_install, tpl_tools.render_user_install)
+        self.assertIs(rt.render_homebrew_formula, tpl_tools.render_homebrew_formula)
+        self.assertIs(rt.verify_binary_architecture, sec_tools.verify_binary_architecture)
+        self.assertIs(st.verify_binary_architecture, sec_tools.verify_binary_architecture)
+        self.assertIs(st.check_grype_report, sec_tools.check_grype_report)
+
+    def test_release_cli_subcommands_dispatch_via_facade(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            dist_dir = tmp_path / "dist"
+            dist_dir.mkdir()
+            arc = dist_dir / "grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst"
+            arc.write_bytes(b"linux-user-archive")
+            (dist_dir / f"{arc.name}.sigstore.json").write_text("{}", "utf-8")
+
+            artefacts_out = tmp_path / "artefacts.json"
+            manifest_out = tmp_path / "bundle" / "release-manifest.json"
+            upgrade_out = tmp_path / "bundle" / "upgrade-path.json"
+            matrix_out = tmp_path / "bundle" / "support-matrix.json"
+            grype_report = tmp_path / "grype.json"
+            grype_report.write_text('{"matches": []}', "utf-8")
+
+            calls: list[tuple[list[str], str]] = [
+                (["check-config"], "release config PASS"),
+                (["bundle-tag", "--version", "0.4.0"], "grdr-v0.4.0"),
+                (["list-packages", "--os", "linux", "--archive", "server"], "grdr-server"),
+                (["list-manifests", "--os", "windows", "--archive", "user"], "desktop/grdr-desktop/Cargo.toml"),
+                (
+                    ["list-archive-sboms", "--os", "linux", "--target", "x86_64-unknown-linux-musl", "--version", "0.4.0"],
+                    "grdr-0.4.0-x86_64-unknown-linux-musl-user.cdx.json",
+                ),
+                (
+                    ["support-matrix", "--out", str(matrix_out), "--check-workflow", ".github/workflows/release.yml"],
+                    "support-matrix PASS",
+                ),
+                (
+                    ["collect-artefacts", "--dist-dir", str(dist_dir), "--version", "0.4.0", "--repo", "416rehman/Guardrails", "--out", str(artefacts_out)],
+                    "collect-artefacts PASS",
+                ),
+                (
+                    [
+                        "build-manifest",
+                        "--version",
+                        "0.4.0",
+                        "--commit",
+                        "a" * 40,
+                        "--channel",
+                        "stable",
+                        "--artefacts-json",
+                        str(artefacts_out),
+                        "--out-manifest",
+                        str(manifest_out),
+                        "--out-upgrade-path",
+                        str(upgrade_out),
+                    ],
+                    "release-manifest PASS",
+                ),
+                (["render-user-install", "--manifest", str(manifest_out), "--out", str(tmp_path / "bundle")], "render-user-install PASS"),
+                (["check-release-bundle", "--manifest", str(manifest_out), "--dist-dir", str(dist_dir), "--bundle-dir", str(tmp_path / "bundle"), "--no-require-signatures", "--print-upload-files"], "install.sh"),
+                (["check-fuzz-parity"], "fuzz-parity PASS"),
+                (["verify-containerfile", "--path", "deploy/docker/Containerfile.server"], "verify-containerfile PASS"),
+                (["check-grype-report", "--report", str(grype_report)], "check-grype-report PASS"),
+            ]
+            for argv, expected in calls:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = rt.main(argv)
+                self.assertEqual(rc, 0, f"{argv} returned {rc}")
+                self.assertIn(expected, buf.getvalue())
+
+            upgrade_doc = json.loads(upgrade_out.read_text("utf-8"))
+            self.assertEqual(upgrade_doc["version"], "0.4.0")
+            self.assertEqual(upgrade_doc["tested"]["postgresql_major"], 18)
 
 
 if __name__ == "__main__":
