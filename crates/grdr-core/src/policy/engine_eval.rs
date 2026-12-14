@@ -40,36 +40,15 @@ impl Engine {
             }
         };
         let state_key = options.scoped_session_key(&attempt.session_id).into_owned();
-        let parent_state_key = options
-            .parent_session_id
-            .as_deref()
-            .map(|p| options.scoped_session_key(p).into_owned());
-        let root_state_key = options
-            .root_session_id
-            .as_deref()
-            .map(|r| options.scoped_session_key(r).into_owned());
-        self.sync_lineage_from_parent(
-            &state_key,
-            parent_state_key.as_deref(),
-            root_state_key.as_deref(),
-            now,
-        );
+        let lineage = self.resolve_lineage_ids(&state_key, &attempt, &options);
+        self.sync_lineage_from_parent(&state_key, &lineage, now);
         let session_frozen = self.frozen_sessions.contains(&attempt.session_id)
             || self.frozen_sessions.contains(&state_key)
-            || options
-                .parent_session_id
-                .as_deref()
-                .is_some_and(|p| self.frozen_sessions.contains(p))
-            || parent_state_key
-                .as_deref()
-                .is_some_and(|p| self.frozen_sessions.contains(p))
-            || options
-                .root_session_id
-                .as_deref()
-                .is_some_and(|r| self.frozen_sessions.contains(r))
-            || root_state_key
-                .as_deref()
-                .is_some_and(|r| self.frozen_sessions.contains(r));
+            || lineage
+                .raw_ancestors
+                .iter()
+                .chain(lineage.scoped_ancestors.iter())
+                .any(|id| self.frozen_sessions.contains(id));
         if session_frozen {
             options.session_freeze = SessionFreezeState::Frozen;
         }
@@ -94,17 +73,12 @@ impl Engine {
             &attempt,
             &options,
         );
-        let ks_active =
-            self.kill_switch
-                .is_active_for(&attempt.session_id, &attempt.device_id, now)
-                || options
-                    .parent_session_id
-                    .as_deref()
-                    .is_some_and(|p| self.kill_switch.is_active_for(p, &attempt.device_id, now))
-                || options
-                    .root_session_id
-                    .as_deref()
-                    .is_some_and(|r| self.kill_switch.is_active_for(r, &attempt.device_id, now));
+        let ks_target_session = std::iter::once(attempt.session_id.as_str())
+            .chain(std::iter::once(state_key.as_str()))
+            .chain(lineage.raw_ancestors.iter().map(String::as_str))
+            .chain(lineage.scoped_ancestors.iter().map(String::as_str))
+            .find(|sid| self.kill_switch.is_active_for(sid, &attempt.device_id, now));
+        let ks_active = ks_target_session.is_some();
         let has_local_grant = options
             .eligible_grant_ids
             .as_ref()
@@ -123,6 +97,8 @@ impl Engine {
             }
             self.record_session_outcome(
                 &state_key,
+                lineage.immediate_parent_scoped.as_deref(),
+                lineage.root_scoped.as_deref(),
                 &attempt,
                 options.content_sha256.as_deref(),
                 cached.verdict,
@@ -162,8 +138,8 @@ impl Engine {
         }
 
         let active_grants = self.collect_active_grants(&attempt, label_epoch, &options, now);
-        let eval_bundle = if ks_active {
-            match self.compile_for_state(&attempt.session_id, &attempt.device_id, now) {
+        let eval_bundle = if let Some(ks_sid) = ks_target_session {
+            match self.compile_for_state(ks_sid, &attempt.device_id, now) {
                 Ok(b) => Some(b),
                 Err(_) => {
                     return self.finish_fail_closed(
@@ -332,6 +308,8 @@ impl Engine {
         }
         self.record_session_outcome(
             &state_key,
+            lineage.immediate_parent_scoped.as_deref(),
+            lineage.root_scoped.as_deref(),
             &attempt,
             options.content_sha256.as_deref(),
             resolved.verdict,

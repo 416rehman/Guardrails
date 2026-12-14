@@ -132,39 +132,26 @@ impl DaemonState {
             if origin == DecisionOrigin::Interactive {
                 crate::approval_streaks::refresh_expired(&mut guard, now)?;
                 if let Some(caller) = caller {
-                    crate::session_owners::claim_session(
-                        &mut guard,
-                        &resolved.session_id,
-                        caller,
-                        now,
-                    );
-                    if resolved.root_session_id != resolved.session_id {
-                        crate::session_owners::claim_session(
-                            &mut guard,
-                            &resolved.root_session_id,
-                            caller,
-                            now,
-                        );
+                    for sid in resolved.lineage_session_ids() {
+                        crate::session_owners::claim_session(&mut guard, sid, caller, now);
                     }
                 }
             }
+            let ancestors = resolved.ancestor_lineage_ids();
             let ks = crate::session_claims::kill_switch_block_reason(
                 &guard.kill_switch,
                 &resolved.session_id,
-                Some(&resolved.root_session_id),
-                resolved.parent_session_id.as_deref(),
+                &ancestors,
                 &guard.device_id,
                 now,
             );
             let frozen = origin == DecisionOrigin::Interactive
-                && (crate::approval_streaks::frozen(&guard, &principal, &resolved.session_id, now)
-                    || (resolved.root_session_id != resolved.session_id
-                        && crate::approval_streaks::frozen(
-                            &guard,
-                            &principal,
-                            &resolved.root_session_id,
-                            now,
-                        )));
+                && crate::approval_streaks::any_frozen(
+                    &guard,
+                    &principal,
+                    &resolved.lineage_session_ids(),
+                    now,
+                );
             let grants =
                 eligible_grant_ids(&guard, &effective_req, Some(&resolved), origin, caller, now);
             let effective_principal =
@@ -212,11 +199,11 @@ impl DaemonState {
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
             let now = now_wall_checked()?;
+            let ancestors = resolved.ancestor_lineage_ids();
             let live_ks = crate::session_claims::kill_switch_block_reason(
                 &guard.kill_switch,
                 &resolved.session_id,
-                Some(&resolved.root_session_id),
-                resolved.parent_session_id.as_deref(),
+                &ancestors,
                 &guard.device_id,
                 now,
             )
@@ -248,18 +235,12 @@ impl DaemonState {
             }
             let frozen = pre_frozen
                 || (origin == DecisionOrigin::Interactive
-                    && (crate::approval_streaks::frozen(
+                    && crate::approval_streaks::any_frozen(
                         &guard,
                         &principal,
-                        &resolved.session_id,
+                        &resolved.lineage_session_ids(),
                         now,
-                    ) || (resolved.root_session_id != resolved.session_id
-                        && crate::approval_streaks::frozen(
-                            &guard,
-                            &principal,
-                            &resolved.root_session_id,
-                            now,
-                        ))));
+                    ));
             let out = crate::decision_outcome::resolve_outcome_with_lineage(
                 &mut guard,
                 &effective_req,
@@ -484,6 +465,9 @@ pub(crate) fn build_engine_forward_frame_with_lineage(
             .unwrap_or_default(),
         parent_session_id: resolved
             .and_then(|r| r.parent_session_id.clone())
+            .unwrap_or_default(),
+        ancestor_session_ids: resolved
+            .map(|r| r.ancestor_session_ids.clone())
             .unwrap_or_default(),
         caller_principal: if origin == DecisionOrigin::SupervisedProxy {
             receipt_principal.scope_key()
