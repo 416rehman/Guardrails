@@ -76,6 +76,10 @@
         </CreateFolder>
       </Component>
 
+      <Component Id="TufProjectRoot" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560C" Directory="DataDir">
+        <File Id="TufProjectRootJson" Source="$(var.TufProjectRoot)" Name="project-root.json" KeyPath="yes" />
+      </Component>
+
       <Component Id="CoreDaemon" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475601">
         <File Id="GrdrDaemonExe" Source="$(var.BinDir)\grdr-daemon.exe" KeyPath="yes" />
         <ServiceInstall

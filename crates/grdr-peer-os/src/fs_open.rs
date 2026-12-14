@@ -227,13 +227,16 @@ pub(crate) fn reject_dot_segments(path: &Path) -> Result<(), PeerError> {
 
 pub fn check_no_ancestor_symlinks(path: &Path) -> Result<(), PeerError> {
     reject_dot_segments(path)?;
-    for anc in path.ancestors() {
+    for (depth, anc) in path.ancestors().enumerate() {
         if anc.as_os_str().is_empty() {
             continue;
         }
         if let Ok(meta) = fs::symlink_metadata(anc)
             && is_reparse_or_symlink(&meta)
         {
+            if depth > 0 && is_macos_root_alias(anc, &meta) {
+                continue;
+            }
             return Err(PeerError::PathUnsafe(format!(
                 "refusing symlink or reparse point in path ancestry: {}",
                 anc.display()
@@ -465,6 +468,31 @@ fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, _unix_mode: u
 #[cfg(not(any(unix, windows)))]
 fn apply_platform_open_flags(_opts: &mut OpenOptions, _is_dir: bool, _unix_mode: u32) {}
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_expected_macos_root_alias_target(path: &Path, target: &Path) -> bool {
+    matches!(
+        (path.to_str(), target.to_str()),
+        (Some("/var"), Some("private/var" | "/private/var"))
+            | (Some("/tmp"), Some("private/tmp" | "/private/tmp"))
+            | (Some("/etc"), Some("private/etc" | "/private/etc"))
+    )
+}
+
+fn is_macos_root_alias(path: &Path, meta: &fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        meta.uid() == 0
+            && fs::read_link(path)
+                .is_ok_and(|target| is_expected_macos_root_alias_target(path, &target))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (path, meta);
+        false
+    }
+}
+
 /// The first of `candidates` that opens without following links and passes the trust check for a
 /// system binary, so a helper such as `osascript` is never found through the search path.
 #[cfg(unix)]
@@ -559,5 +587,47 @@ mod dir_trust_tests {
         drop(handle_a);
         drop(_handle_b);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn macos_root_alias_matcher_permits_only_system_root_aliases() {
+        assert!(is_expected_macos_root_alias_target(
+            Path::new("/var"),
+            Path::new("private/var")
+        ));
+        assert!(is_expected_macos_root_alias_target(
+            Path::new("/var"),
+            Path::new("/private/var")
+        ));
+        assert!(is_expected_macos_root_alias_target(
+            Path::new("/tmp"),
+            Path::new("private/tmp")
+        ));
+        assert!(is_expected_macos_root_alias_target(
+            Path::new("/etc"),
+            Path::new("/private/etc")
+        ));
+        assert!(!is_expected_macos_root_alias_target(
+            Path::new("/opt"),
+            Path::new("private/opt")
+        ));
+        assert!(!is_expected_macos_root_alias_target(
+            Path::new("/var"),
+            Path::new("../private/var")
+        ));
+        assert!(!is_expected_macos_root_alias_target(
+            Path::new("/var/folders"),
+            Path::new("private/var")
+        ));
+
+        #[cfg(target_os = "macos")]
+        {
+            assert!(check_no_ancestor_symlinks(Path::new("/var")).is_err());
+            let probe = std::env::temp_dir().join(format!(
+                "grdr-macos-root-alias-check-{}",
+                std::process::id()
+            ));
+            check_no_ancestor_symlinks(&probe).expect("macos temp_dir /var ancestor allowed");
+        }
     }
 }

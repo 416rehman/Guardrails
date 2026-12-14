@@ -15,10 +15,11 @@
   <Target Name="GenerateWindowsServicesInclude" BeforeTargets="CoreCompile">
     <PropertyGroup>
       <GeneratedWxiDir>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'generated'))).TrimEnd('\'))</GeneratedWxiDir>
-      <DefineConstants>ProductVersion=$(ProductVersion);BinDir=$(BinDir);GeneratedWxiDir=$(GeneratedWxiDir)</DefineConstants>
+      <DefineConstants>ProductVersion=$(ProductVersion);BinDir=$(BinDir);GeneratedWxiDir=$(GeneratedWxiDir);TufProjectRoot=$(MSBuildThisFileDirectory)..\..\release\tuf\1.root.json</DefineConstants>
     </PropertyGroup>
     <MakeDir Directories="$(GeneratedWxiDir)" />
     <Exec Command="node &quot;$(MSBuildThisFileDirectory)generate-services-wxi.mjs&quot; --out-dir &quot;$(GeneratedWxiDir)&quot;" />
     <Error Condition="!Exists('$(GeneratedWxiDir)\grdr-services.wxi')" Text="Service include generation did not produce grdr-services.wxi." />
+    <Error Condition="!Exists('$(MSBuildThisFileDirectory)..\..\release\tuf\1.root.json')" Text="The release TUF root deploy\release\tuf\1.root.json is missing." />
   </Target>
 </Project>
