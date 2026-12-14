@@ -7,11 +7,11 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
 use jiff::Timestamp;
-use serde::Deserialize;
 use serde_json::Value;
 
 use grdr_mcp_proto::{
-    McpMethod, ToolDescriptor, parse_mcp_request, parse_strict_mcp_json, try_canonical_tool_digest,
+    McpMethod, parse_mcp_request, parse_strict_mcp_json, parse_wire_tools_tolerant,
+    try_canonical_tool_digest,
 };
 use grdr_schema::limits::EndpointMcpLimits;
 
@@ -20,15 +20,6 @@ use crate::hook::{
     ClientRequestOutcome, HookFuture, McpCallParseStatus, McpObservedCall, McpRelayHook,
     McpServerIdentity, RelayChannel, ServerResponseOutcome,
 };
-
-#[derive(Debug, Clone, Deserialize)]
-struct RawWireTool {
-    name: String,
-    #[serde(default)]
-    description: String,
-    #[serde(alias = "inputSchema", default)]
-    input_schema: Value,
-}
 
 #[derive(Debug, Default, Clone)]
 struct BoundedToolDigests {
@@ -108,17 +99,7 @@ where
             let matches_server = server_id.is_none_or(|id| key.0 == id);
             if matches_server {
                 if let Some(entry) = self.pending.remove(&key) {
-                    (self.on_call)(McpObservedCall {
-                        server: entry.server,
-                        parse_status: McpCallParseStatus::Parsed,
-                        method: Some(entry.method),
-                        tool_name: entry.tool_name,
-                        tool_digest: entry.tool_digest,
-                        jsonrpc_id: Some(entry.jsonrpc_id),
-                        request_at: entry.request_at,
-                        response_at: None,
-                        duration: None,
-                    });
+                    (self.on_call)(observed_without_response(entry));
                 }
             } else {
                 remaining.push_back(key);
@@ -179,17 +160,7 @@ where
         let key = (server.server_id.clone(), canonical_id_key(&id_val));
         if let Some(prev) = self.pending.remove(&key) {
             self.pending_order.retain(|item| item != &key);
-            (self.on_call)(McpObservedCall {
-                server: prev.server,
-                parse_status: McpCallParseStatus::Parsed,
-                method: Some(prev.method),
-                tool_name: prev.tool_name,
-                tool_digest: prev.tool_digest,
-                jsonrpc_id: Some(prev.jsonrpc_id),
-                request_at: prev.request_at,
-                response_at: None,
-                duration: None,
-            });
+            (self.on_call)(observed_without_response(prev));
         }
         let cap = limits.tracked_tools_per_server.max(1);
         while self.pending.len() >= cap {
@@ -197,17 +168,7 @@ where
                 break;
             };
             if let Some(evicted) = self.pending.remove(&oldest_key) {
-                (self.on_call)(McpObservedCall {
-                    server: evicted.server,
-                    parse_status: McpCallParseStatus::Parsed,
-                    method: Some(evicted.method),
-                    tool_name: evicted.tool_name,
-                    tool_digest: evicted.tool_digest,
-                    jsonrpc_id: Some(evicted.jsonrpc_id),
-                    request_at: evicted.request_at,
-                    response_at: None,
-                    duration: None,
-                });
+                (self.on_call)(observed_without_response(evicted));
             }
         }
         self.pending_order.push_back(key.clone());
@@ -223,6 +184,30 @@ where
                 started,
             },
         );
+    }
+
+    fn cancel_client_frame(
+        &mut self,
+        server: &McpServerIdentity,
+        raw_frame: &str,
+        limits: &EndpointMcpLimits,
+    ) {
+        let trimmed = raw_frame.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Ok(req) = parse_mcp_request(trimmed, limits.max_frame_bytes, limits.json_max_depth)
+        else {
+            return;
+        };
+        let Some(id_val) = req.id else {
+            return;
+        };
+        let key = (server.server_id.clone(), canonical_id_key(&id_val));
+        if let Some(entry) = self.pending.remove(&key) {
+            self.pending_order.retain(|item| item != &key);
+            (self.on_call)(observed_without_response(entry));
+        }
     }
 
     fn record_server_frame(
@@ -260,22 +245,18 @@ where
         limits: &EndpointMcpLimits,
         response_at: Timestamp,
     ) {
-        if let Some(tools_val) = obj.get("result").and_then(|r| r.get("tools"))
-            && let Ok(raw_tools) = serde_json::from_value::<Vec<RawWireTool>>(tools_val.clone())
-        {
-            let cap = limits.tracked_tools_per_server;
-            let catalog = self
-                .digests_by_server
-                .entry(server.server_id.clone())
-                .or_default();
-            for raw in raw_tools {
-                let desc = ToolDescriptor {
-                    name: raw.name,
-                    description: raw.description,
-                    input_schema: raw.input_schema,
-                };
-                if let Ok(digest) = try_canonical_tool_digest(&desc) {
-                    catalog.insert(desc.name, digest, cap);
+        if let Some(tools_val) = obj.get("result").and_then(|r| r.get("tools")) {
+            let parsed_tools = parse_wire_tools_tolerant(tools_val);
+            if !parsed_tools.is_empty() {
+                let cap = limits.tracked_tools_per_server;
+                let catalog = self
+                    .digests_by_server
+                    .entry(server.server_id.clone())
+                    .or_default();
+                for desc in parsed_tools {
+                    if let Ok(digest) = try_canonical_tool_digest(&desc) {
+                        catalog.insert(desc.name, digest, cap);
+                    }
                 }
             }
         }
@@ -351,6 +332,33 @@ where
     ) -> HookFuture<'a, Result<(), McpRelayError>> {
         self.flush(Some(&server.server_id));
         Box::pin(async { Ok(()) })
+    }
+
+    fn on_client_request_aborted(
+        &mut self,
+        server: &McpServerIdentity,
+        raw_frame: &str,
+        limits: &EndpointMcpLimits,
+    ) {
+        self.cancel_client_frame(server, raw_frame, limits);
+    }
+
+    fn on_relay_drop(&mut self, server: &McpServerIdentity) {
+        self.flush(Some(&server.server_id));
+    }
+}
+
+fn observed_without_response(entry: PendingObservedCall) -> McpObservedCall {
+    McpObservedCall {
+        server: entry.server,
+        parse_status: McpCallParseStatus::Parsed,
+        method: Some(entry.method),
+        tool_name: entry.tool_name,
+        tool_digest: entry.tool_digest,
+        jsonrpc_id: Some(entry.jsonrpc_id),
+        request_at: entry.request_at,
+        response_at: None,
+        duration: None,
     }
 }
 

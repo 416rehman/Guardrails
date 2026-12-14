@@ -18,7 +18,8 @@ use grdr_broker::BrokerOutcome;
 use grdr_core::policy::control_point_caps_without_hold;
 use grdr_mcp_proto::{
     McpAttemptContext, McpMethod, McpRequest, McpResponse, ToolDescriptor,
-    is_progressive_read_tool, parse_mcp_request, parse_strict_mcp_json, progressive_read_tools,
+    is_progressive_read_tool, parse_mcp_request, parse_mcp_request_value, parse_strict_mcp_json,
+    parse_wire_tools_strict, progressive_read_tools,
 };
 use grdr_mcp_relay::{
     ClientRequestOutcome, HookFuture, McpRelayError, McpRelayHook, McpServerIdentity, RelayChannel,
@@ -62,15 +63,6 @@ pub struct McpBrokerService<S> {
     pub issuer_pins: OAuthIssuerPinRegistry,
     pub include_progressive_tools: bool,
     pub controls: McpRuntimeControls,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct RawWireToolDescriptor {
-    name: String,
-    #[serde(default)]
-    description: String,
-    #[serde(alias = "inputSchema", default)]
-    input_schema: Value,
 }
 
 impl<S: AsyncDecisionSource> McpBrokerService<S> {
@@ -310,12 +302,12 @@ async fn handle_stdio_child_frame<S: AsyncDecisionSource>(
     if trimmed.is_empty() {
         return Ok(ServerResponseOutcome::Forward);
     }
-    let val = parse_strict_mcp_json(trimmed, limits.max_frame_bytes, limits.json_max_depth)
+    let mut val = parse_strict_mcp_json(trimmed, limits.max_frame_bytes, limits.json_max_depth)
         .map_err(|e| McpRelayError::HookRejected(format!("invalid JSON from MCP child: {e}")))?;
     let is_server_request = val.get("method").and_then(Value::as_str).is_some()
         && val.get("id").is_some_and(|v| !v.is_null());
     if is_server_request {
-        let req = parse_mcp_request(trimmed, limits.max_frame_bytes, limits.json_max_depth)
+        let req = parse_mcp_request_value(&val)
             .map_err(|e| McpRelayError::HookRejected(e.to_string()))?;
         if req.method == McpMethod::ElicitationCreate
             && req
@@ -342,7 +334,7 @@ async fn handle_stdio_child_frame<S: AsyncDecisionSource>(
     if val.get("method").and_then(Value::as_str).is_some() {
         return Ok(ServerResponseOutcome::Forward);
     }
-    match filter_child_tools_list_response_if_changed(service, trimmed) {
+    match filter_child_tools_list_value_if_changed(service, &mut val) {
         Ok(Some(filtered)) => Ok(ServerResponseOutcome::Replace(filtered)),
         Ok(None) => Ok(ServerResponseOutcome::Forward),
         Err(err) => Err(McpRelayError::HookRejected(err.to_string())),
@@ -382,8 +374,15 @@ pub(crate) fn filter_child_tools_list_response_if_changed<S: AsyncDecisionSource
         service.mcp_limits.json_max_depth,
     )
     .map_err(|e| McpBrokerError::Transport(format!("invalid JSON from MCP child: {e}")))?;
-    let modified = match &mut val {
-        Value::Object(_) => filter_tools_list_rpc_value(service, &mut val)?,
+    filter_child_tools_list_value_if_changed(service, &mut val)
+}
+
+pub(crate) fn filter_child_tools_list_value_if_changed<S: AsyncDecisionSource>(
+    service: &mut McpBrokerService<S>,
+    val: &mut Value,
+) -> Result<Option<String>, McpBrokerError> {
+    let modified = match val {
+        Value::Object(_) => filter_tools_list_rpc_value(service, val)?,
         Value::Array(items) => {
             let mut any = false;
             for item in items {
@@ -407,7 +406,7 @@ pub(crate) fn filter_child_tools_list_response_if_changed<S: AsyncDecisionSource
     if !modified {
         return Ok(None);
     }
-    serde_json::to_string(&val)
+    serde_json::to_string(val)
         .map(Some)
         .map_err(|e| McpBrokerError::Transport(e.to_string()))
 }
@@ -416,20 +415,12 @@ pub(crate) fn filter_tools_list_rpc_value<S: AsyncDecisionSource>(
     service: &mut McpBrokerService<S>,
     val: &mut Value,
 ) -> Result<bool, McpBrokerError> {
-    let Some(tools_val) = val.get("result").and_then(|r| r.get("tools")).cloned() else {
+    let Some(tools_val) = val.get("result").and_then(|r| r.get("tools")) else {
         return Ok(false);
     };
-    let raw_tools: Vec<RawWireToolDescriptor> = serde_json::from_value(tools_val).map_err(|e| {
+    let tools = parse_wire_tools_strict(tools_val).map_err(|e| {
         McpBrokerError::Transport(format!("malformed tools/list descriptor payload: {e}"))
     })?;
-    let tools: Vec<ToolDescriptor> = raw_tools
-        .into_iter()
-        .map(|raw| ToolDescriptor {
-            name: raw.name,
-            description: raw.description,
-            input_schema: raw.input_schema,
-        })
-        .collect();
 
     let filtered_result = service.record_tools_list(&tools)?;
     if let Some(obj) = val.as_object_mut() {

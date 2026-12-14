@@ -19,13 +19,15 @@ pub(crate) const MCP_KEYS: &[&str] = &[
     "sse_stream_max_bytes",
     "sse_chunk_idle_timeout_s",
     "http_request_timeout_s",
+    "diagnostic_max_chars",
 ];
 
-const MAX_MCP_FRAME_CEILING_BYTES: usize = 268_435_456;
+pub const MAX_MCP_FRAME_CEILING_BYTES: usize = 268_435_456;
 const MAX_MCP_SSE_STREAM_CEILING_BYTES: usize = 536_870_912;
 const MAX_MCP_JSON_DEPTH_CEILING: usize = 256;
 const MAX_TRACKED_TOOLS_PER_SERVER_CEILING: usize = 65_536;
 const MAX_MCP_TIMEOUT_S: u64 = 3_600;
+const MAX_MCP_DIAGNOSTIC_CHARS_CEILING: usize = 4_096;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointMcpLimits {
@@ -47,6 +49,8 @@ pub struct EndpointMcpLimits {
     pub sse_chunk_idle_timeout_s: u64,
     /// Request timeout in seconds for upstream HTTP MCP POST/GET/DELETE calls.
     pub http_request_timeout_s: u64,
+    /// Maximum characters retained in sanitized MCP relay diagnostic strings.
+    pub diagnostic_max_chars: usize,
 }
 
 pub(crate) fn parse_mcp(sections: &SectionMap<'_>) -> Result<EndpointMcpLimits, LimitsError> {
@@ -61,6 +65,7 @@ pub(crate) fn parse_mcp(sections: &SectionMap<'_>) -> Result<EndpointMcpLimits, 
         sse_stream_max_bytes: req_usize(sections, s, "sse_stream_max_bytes")?,
         sse_chunk_idle_timeout_s: req_u64(sections, s, "sse_chunk_idle_timeout_s")?,
         http_request_timeout_s: req_u64(sections, s, "http_request_timeout_s")?,
+        diagnostic_max_chars: req_usize(sections, s, "diagnostic_max_chars")?,
     })
 }
 
@@ -111,6 +116,11 @@ pub(crate) fn validate_mcp(limits: &EndpointMcpLimits) -> Result<(), LimitsError
     }
     if limits.http_request_timeout_s == 0 || limits.http_request_timeout_s > MAX_MCP_TIMEOUT_S {
         return Err(bad("http_request_timeout_s", "must be in 1..=3600"));
+    }
+    if limits.diagnostic_max_chars == 0
+        || limits.diagnostic_max_chars > MAX_MCP_DIAGNOSTIC_CHARS_CEILING
+    {
+        return Err(bad("diagnostic_max_chars", "must be in 1..=4096"));
     }
     Ok(())
 }

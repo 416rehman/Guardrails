@@ -7,7 +7,6 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use axum::http::HeaderMap;
-use serde::Deserialize;
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 use url::Url;
@@ -16,7 +15,7 @@ use zeroize::Zeroizing;
 use grdr_crypto::{domain_hmac_sha256, encode_lower_hex, fill_random};
 use grdr_mcp_proto::{
     McpMethod, McpRequest, PinVerification, ToolDescriptor, ToolPin, canonical_tool_digest,
-    detect_tool_poisoning, parse_strict_mcp_json, verify_tool_pin,
+    detect_tool_poisoning, parse_strict_mcp_json, parse_wire_tools_strict, verify_tool_pin,
 };
 use grdr_schema::limits::{EndpointMcpLimits, load_embedded_limits};
 
@@ -24,15 +23,6 @@ use crate::ProxyError;
 
 const RELAY_TOKEN_DOMAIN: &str = "grdr.proxy.mcp-relay.token.v1";
 const MAX_TRACKED_TOKENS: usize = 4_096;
-
-#[derive(Debug, Clone, Deserialize)]
-struct RawWireTool {
-    name: String,
-    #[serde(default)]
-    description: String,
-    #[serde(alias = "inputSchema", default)]
-    input_schema: Value,
-}
 
 #[derive(Debug, Clone)]
 pub struct McpRelayState {
@@ -209,8 +199,19 @@ impl McpRelayState {
             .map_err(|e| ProxyError::Transport(format!("MCP limits unavailable: {e}")))?;
         let mut val = parse_strict_mcp_json(raw, limits.max_frame_bytes, limits.json_max_depth)
             .map_err(|e| ProxyError::Transport(format!("invalid upstream MCP JSON: {e}")))?;
-        let changed = match &mut val {
-            Value::Object(_) => self.filter_single_object(route_id, &mut val)?,
+        if !self.filter_tools_list_value(route_id, &mut val)? {
+            return Ok(raw.to_owned());
+        }
+        serde_json::to_string(&val).map_err(|e| ProxyError::Transport(e.to_string()))
+    }
+
+    pub(crate) fn filter_tools_list_value(
+        &mut self,
+        route_id: &str,
+        val: &mut Value,
+    ) -> Result<bool, ProxyError> {
+        match val {
+            Value::Object(_) => self.filter_single_object(route_id, val),
             Value::Array(items) => {
                 let mut any = false;
                 for item in items {
@@ -223,37 +224,26 @@ impl McpRelayState {
                         any = true;
                     }
                 }
-                any
+                Ok(any)
             }
-            _ => {
-                return Err(ProxyError::Transport(
-                    "MCP response must be object/array".into(),
-                ));
-            }
-        };
-        if !changed {
-            return Ok(raw.to_owned());
+            _ => Err(ProxyError::Transport(
+                "MCP response must be object/array".into(),
+            )),
         }
-        serde_json::to_string(&val).map_err(|e| ProxyError::Transport(e.to_string()))
     }
 
-    fn filter_single_object(
+    pub(crate) fn filter_single_object(
         &mut self,
         route_id: &str,
         val: &mut Value,
     ) -> Result<bool, ProxyError> {
-        let Some(tools_val) = val.get("result").and_then(|r| r.get("tools")).cloned() else {
+        let Some(tools_val) = val.get("result").and_then(|r| r.get("tools")) else {
             return Ok(false);
         };
-        let raw_tools: Vec<RawWireTool> = serde_json::from_value(tools_val)
+        let tools = parse_wire_tools_strict(tools_val)
             .map_err(|e| ProxyError::Transport(format!("malformed MCP tools/list: {e}")))?;
         let mut allowed = Vec::new();
-        for raw in raw_tools {
-            let desc = ToolDescriptor {
-                name: raw.name,
-                description: raw.description,
-                input_schema: raw.input_schema,
-            };
+        for desc in tools {
             if !detect_tool_poisoning(&desc).is_empty() {
                 continue;
             }

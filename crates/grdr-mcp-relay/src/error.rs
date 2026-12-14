@@ -3,7 +3,10 @@
 
 //! Error types and `GRDR-MCPRELAY-*` codes for `grdr-mcp-relay`.
 
+use std::sync::OnceLock;
+
 use grdr_model::CodedError;
+use grdr_schema::limits::load_embedded_limits;
 use grdr_strings::sanitize_untrusted_text;
 
 pub const CODE_MCPRELAY_SSRF: &str = "GRDR-MCPRELAY-0001";
@@ -12,7 +15,7 @@ pub const CODE_MCPRELAY_FRAMING: &str = "GRDR-MCPRELAY-0003";
 pub const CODE_MCPRELAY_TRANSPORT: &str = "GRDR-MCPRELAY-0004";
 pub const CODE_MCPRELAY_HOOK_REJECTED: &str = "GRDR-MCPRELAY-0005";
 
-const DIAG_MAX_CHARS: usize = 256;
+static EMBEDDED_DIAG_MAX_CHARS: OnceLock<usize> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum McpRelayError {
@@ -48,11 +51,20 @@ impl From<McpRelayError> for CodedError {
     }
 }
 
-/// Sanitizes untrusted diagnostic strings before placing them into relay errors.
+/// Sanitizes untrusted diagnostic strings using the `[endpoint.mcp].diagnostic_max_chars` bound.
 #[must_use]
 pub fn sanitize_diagnostic(raw: &str) -> String {
+    let max_chars = *EMBEDDED_DIAG_MAX_CHARS.get_or_init(|| {
+        load_embedded_limits().map_or(0, |cfg| cfg.endpoint.mcp.diagnostic_max_chars)
+    });
+    sanitize_diagnostic_with_limit(raw, max_chars)
+}
+
+/// Sanitizes untrusted diagnostic strings and truncates to `max_chars`.
+#[must_use]
+pub fn sanitize_diagnostic_with_limit(raw: &str, max_chars: usize) -> String {
     sanitize_untrusted_text(raw)
         .chars()
-        .take(DIAG_MAX_CHARS)
+        .take(max_chars)
         .collect()
 }

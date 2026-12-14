@@ -10,16 +10,25 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::StatusCode;
+use axum::http::header::{HeaderName, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use tokio::sync::Mutex;
 
+use grdr_llm_proto::ProtoError;
 use grdr_llm_proto::compression::parse_content_encoding_header;
-use grdr_llm_proto::stream::{SseFrame, SseLineDecoder};
+use grdr_llm_proto::stream::{SseFrame, SseLineDecoder, next_raw_sse_line};
 use grdr_schema::limits::EndpointMcpLimits;
 
 use crate::McpRelayError;
 use crate::error::sanitize_diagnostic;
 use crate::hook::{McpRelayHook, McpServerIdentity, RelayChannel, ServerResponseOutcome};
+
+/// Session header and request abort context attached to an upstream SSE response.
+#[derive(Debug, Clone, Default)]
+pub struct SseStreamOptions<'a> {
+    pub override_session_id: Option<&'a str>,
+    pub pending_request_frame: Option<Bytes>,
+}
 
 enum SsePumpStep {
     Continue,
@@ -42,7 +51,77 @@ struct SseRelayState<H: McpRelayHook + 'static> {
     current_frame_raw: Vec<u8>,
     total_bytes: usize,
     pending_out: VecDeque<Bytes>,
+    pending_request_frame: Option<Bytes>,
     done: bool,
+}
+
+impl<H: McpRelayHook + 'static> SseRelayState<H> {
+    async fn push_chunk(&mut self, chunk: &[u8]) -> Result<(), io::Error> {
+        let max_event = self.limits.sse_event_max_bytes;
+        let mut rest = chunk;
+        loop {
+            let remaining_budget = max_event.saturating_sub(self.current_frame_raw.len());
+            let next = next_raw_sse_line(&mut self.incoming, &mut rest, remaining_budget)
+                .map_err(|e| map_sse_line_error(e, max_event))?;
+            let Some(raw_line) = next else {
+                break;
+            };
+            self.process_raw_line(&raw_line).await?;
+        }
+        Ok(())
+    }
+
+    async fn process_raw_line(&mut self, raw_line: &[u8]) -> Result<(), io::Error> {
+        let max_event = self.limits.sse_event_max_bytes;
+        if self.current_frame_raw.len().saturating_add(raw_line.len()) > max_event {
+            let err = McpRelayError::FrameLimitExceeded {
+                kind: "sse_event",
+                max_bytes: max_event,
+            };
+            return Err(io::Error::new(io::ErrorKind::InvalidData, err.to_string()));
+        }
+        self.current_frame_raw.extend_from_slice(raw_line);
+        if let Some(frame) = self
+            .decoder
+            .push_raw_line(raw_line)
+            .map_err(|e| map_sse_line_error(e, max_event))?
+        {
+            let raw_bytes = std::mem::take(&mut self.current_frame_raw);
+            dispatch_sse_event(self, DecodedSseEvent { raw_bytes, frame }).await?;
+            return Ok(());
+        }
+        let is_blank = raw_line == b"\n" || raw_line == b"\r\n" || raw_line == b"\r";
+        if is_blank && !self.decoder.has_unflushed_state() {
+            let raw_comment_block = std::mem::take(&mut self.current_frame_raw);
+            self.pending_out.push_back(Bytes::from(raw_comment_block));
+        }
+        Ok(())
+    }
+
+    async fn abort_pending_request(&mut self) {
+        let Some(raw_bytes) = self.pending_request_frame.take() else {
+            return;
+        };
+        let Ok(raw_frame) = std::str::from_utf8(&raw_bytes) else {
+            return;
+        };
+        let mut guard = self.hook.lock().await;
+        guard.on_client_request_aborted(&self.server, raw_frame, &self.limits);
+    }
+}
+
+impl<H: McpRelayHook + 'static> Drop for SseRelayState<H> {
+    fn drop(&mut self) {
+        let Some(raw_bytes) = self.pending_request_frame.take() else {
+            return;
+        };
+        let Ok(raw_frame) = std::str::from_utf8(&raw_bytes) else {
+            return;
+        };
+        if let Ok(mut guard) = self.hook.try_lock() {
+            guard.on_client_request_aborted(&self.server, raw_frame, &self.limits);
+        }
+    }
 }
 
 pub fn reject_non_identity_encoding(
@@ -73,8 +152,18 @@ pub fn stream_upstream_sse<H: McpRelayHook + 'static>(
     server: McpServerIdentity,
     limits: EndpointMcpLimits,
     resp: reqwest::Response,
+    options: SseStreamOptions<'_>,
 ) -> Response {
     let status = resp.status();
+    let upstream_sid = resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let resolved_sid = options
+        .override_session_id
+        .or(upstream_sid.as_deref())
+        .map(str::to_owned);
     let max_event_bytes = limits.sse_event_max_bytes;
     let state = SseRelayState {
         hook,
@@ -86,6 +175,7 @@ pub fn stream_upstream_sse<H: McpRelayHook + 'static>(
         current_frame_raw: Vec::new(),
         total_bytes: 0,
         pending_out: VecDeque::new(),
+        pending_request_frame: options.pending_request_frame,
         done: false,
     };
     let stream = futures_util::stream::unfold(state, |mut st| async move {
@@ -103,10 +193,16 @@ pub fn stream_upstream_sse<H: McpRelayHook + 'static>(
             }
         }
     });
-    Response::builder()
+    let mut builder = Response::builder()
         .status(status)
         .header("content-type", "text/event-stream")
-        .header("cache-control", "no-cache")
+        .header("cache-control", "no-cache");
+    if let Some(sid) = resolved_sid.as_deref()
+        && let Ok(hv) = HeaderValue::from_str(sid)
+    {
+        builder = builder.header(HeaderName::from_static("mcp-session-id"), hv);
+    }
+    builder
         .body(Body::from_stream(stream))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
@@ -116,6 +212,7 @@ async fn step_sse_stream<H: McpRelayHook + 'static>(st: &mut SseRelayState<H>) -
     let chunk = match tokio::time::timeout(idle, st.resp.chunk()).await {
         Err(_) => {
             st.done = true;
+            st.abort_pending_request().await;
             return SsePumpStep::Emit(Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 McpRelayError::Transport("upstream MCP SSE chunk idle timeout".into()).to_string(),
@@ -123,6 +220,7 @@ async fn step_sse_stream<H: McpRelayHook + 'static>(st: &mut SseRelayState<H>) -
         }
         Ok(Err(err)) => {
             st.done = true;
+            st.abort_pending_request().await;
             return SsePumpStep::Emit(Err(io::Error::other(err.to_string())));
         }
         Ok(Ok(Some(b))) => b,
@@ -132,6 +230,7 @@ async fn step_sse_stream<H: McpRelayHook + 'static>(st: &mut SseRelayState<H>) -
     st.total_bytes = st.total_bytes.saturating_add(chunk.len());
     if st.total_bytes > st.limits.sse_stream_max_bytes {
         st.done = true;
+        st.abort_pending_request().await;
         let err = McpRelayError::FrameLimitExceeded {
             kind: "sse_stream",
             max_bytes: st.limits.sse_stream_max_bytes,
@@ -144,6 +243,7 @@ async fn step_sse_stream<H: McpRelayHook + 'static>(st: &mut SseRelayState<H>) -
 
     if let Err(err) = st.push_chunk(&chunk).await {
         st.done = true;
+        st.abort_pending_request().await;
         return SsePumpStep::Emit(Err(err));
     }
     SsePumpStep::Continue
@@ -152,25 +252,11 @@ async fn step_sse_stream<H: McpRelayHook + 'static>(st: &mut SseRelayState<H>) -
 async fn finish_sse_stream<H: McpRelayHook + 'static>(st: &mut SseRelayState<H>) -> SsePumpStep {
     st.done = true;
     let remaining = std::mem::take(&mut st.incoming);
-    if !remaining.is_empty() {
-        let max_event = st.limits.sse_event_max_bytes;
-        if st.current_frame_raw.len().saturating_add(remaining.len()) > max_event {
-            let err = McpRelayError::FrameLimitExceeded {
-                kind: "sse_event",
-                max_bytes: max_event,
-            };
-            return SsePumpStep::Emit(Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                err.to_string(),
-            )));
-        }
-        st.current_frame_raw.extend_from_slice(&remaining);
-        if let Err(err) = st.decoder.push_chunk(&remaining) {
-            return SsePumpStep::Emit(Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                err.to_string(),
-            )));
-        }
+    if !remaining.is_empty()
+        && let Err(err) = st.process_raw_line(&remaining).await
+    {
+        st.abort_pending_request().await;
+        return SsePumpStep::Emit(Err(err));
     }
     match st.decoder.finish() {
         Ok(Some(frame)) => {
@@ -179,68 +265,26 @@ async fn finish_sse_stream<H: McpRelayHook + 'static>(st: &mut SseRelayState<H>)
                 frame,
             };
             if let Err(err) = dispatch_sse_event(st, event).await {
+                st.abort_pending_request().await;
                 return SsePumpStep::Emit(Err(err));
             }
-            if let Some(next) = st.pending_out.pop_front() {
-                return SsePumpStep::Emit(Ok(next));
-            }
-            SsePumpStep::Done
         }
         Ok(None) => {
             if !st.current_frame_raw.is_empty() {
                 let trailing = std::mem::take(&mut st.current_frame_raw);
-                return SsePumpStep::Emit(Ok(Bytes::from(trailing)));
+                st.pending_out.push_back(Bytes::from(trailing));
             }
-            SsePumpStep::Done
         }
-        Err(err) => SsePumpStep::Emit(Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            err.to_string(),
-        ))),
+        Err(err) => {
+            st.abort_pending_request().await;
+            return SsePumpStep::Emit(Err(map_sse_line_error(err, st.limits.sse_event_max_bytes)));
+        }
     }
-}
-
-impl<H: McpRelayHook + 'static> SseRelayState<H> {
-    async fn push_chunk(&mut self, chunk: &[u8]) -> Result<(), io::Error> {
-        let max_event = self.limits.sse_event_max_bytes;
-        if self.incoming.len().saturating_add(chunk.len()) > max_event {
-            let err = McpRelayError::FrameLimitExceeded {
-                kind: "sse_event",
-                max_bytes: max_event,
-            };
-            return Err(io::Error::new(io::ErrorKind::InvalidData, err.to_string()));
-        }
-        self.incoming.extend_from_slice(chunk);
-
-        while let Some(nl_pos) = self.incoming.iter().position(|&b| b == b'\n') {
-            let line_len = nl_pos.saturating_add(1);
-            let line_raw: Vec<u8> = self.incoming.drain(..line_len).collect();
-            if self.current_frame_raw.len().saturating_add(line_raw.len()) > max_event {
-                let err = McpRelayError::FrameLimitExceeded {
-                    kind: "sse_event",
-                    max_bytes: max_event,
-                };
-                return Err(io::Error::new(io::ErrorKind::InvalidData, err.to_string()));
-            }
-            self.current_frame_raw.extend_from_slice(&line_raw);
-            let mut frames = self
-                .decoder
-                .push_chunk(&line_raw)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-
-            if let Some(frame) = frames.pop() {
-                let raw_bytes = std::mem::take(&mut self.current_frame_raw);
-                dispatch_sse_event(self, DecodedSseEvent { raw_bytes, frame }).await?;
-                continue;
-            }
-            let is_blank = line_raw == b"\n" || line_raw == b"\r\n";
-            if is_blank && !self.decoder.has_unflushed_state() {
-                let raw_comment_block = std::mem::take(&mut self.current_frame_raw);
-                self.pending_out.push_back(Bytes::from(raw_comment_block));
-            }
-        }
-        Ok(())
+    st.abort_pending_request().await;
+    if let Some(next) = st.pending_out.pop_front() {
+        return SsePumpStep::Emit(Ok(next));
     }
+    SsePumpStep::Done
 }
 
 async fn dispatch_sse_event<H: McpRelayHook + 'static>(
@@ -305,4 +349,17 @@ fn encode_sse_frame(frame: &SseFrame, data: &str) -> Bytes {
     }
     out.push('\n');
     Bytes::from(out)
+}
+
+fn map_sse_line_error(err: ProtoError, max_event: usize) -> io::Error {
+    match err {
+        ProtoError::PayloadTooLarge => {
+            let wrapped = McpRelayError::FrameLimitExceeded {
+                kind: "sse_event",
+                max_bytes: max_event,
+            };
+            io::Error::new(io::ErrorKind::InvalidData, wrapped.to_string())
+        }
+        other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
+    }
 }

@@ -179,3 +179,50 @@ fn canonical_pin_is_key_order_invariant_and_detects_drift_and_depth_bounds() {
         PinVerification::Drifted { .. }
     ));
 }
+
+#[test]
+fn wire_tool_parsing_handles_null_description_and_partial_malformed_entries() {
+    let raw_tools = serde_json::json!([
+        {
+            "name": "good_null_desc",
+            "description": null,
+            "inputSchema": {"type": "object"}
+        },
+        {
+            "name": 42,
+            "description": "bad entry"
+        },
+        {
+            "name": "good_no_schema"
+        },
+    ]);
+
+    let tolerant = grdr_mcp_proto::parse_wire_tools_tolerant(&raw_tools);
+    assert_eq!(tolerant.len(), 2);
+    assert_eq!(tolerant[0].name, "good_null_desc");
+    assert_eq!(tolerant[0].description, "");
+    assert_eq!(tolerant[1].name, "good_no_schema");
+    assert_eq!(tolerant[1].input_schema, serde_json::Value::Null);
+
+    assert!(grdr_mcp_proto::parse_wire_tools_strict(&raw_tools).is_err());
+
+    let strict_only_null = serde_json::json!([{
+        "name": "only_null_desc",
+        "description": null,
+        "inputSchema": {"type": "object"}
+    }]);
+    let strict_ok = grdr_mcp_proto::parse_wire_tools_strict(&strict_only_null).unwrap();
+    assert_eq!(strict_ok.len(), 1);
+    assert_eq!(strict_ok[0].name, "only_null_desc");
+    assert_eq!(strict_ok[0].description, "");
+
+    let req_val = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {"name": "only_null_desc", "arguments": {"k": "v"}}
+    });
+    let parsed_req = grdr_mcp_proto::parse_mcp_request_value(&req_val).unwrap();
+    assert_eq!(parsed_req.id, Some(serde_json::json!(9)));
+    assert_eq!(parsed_req.tool_name.as_deref(), Some("only_null_desc"));
+}

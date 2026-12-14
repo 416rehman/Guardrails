@@ -102,6 +102,16 @@ pub trait McpRelayHook: Send {
     ) -> HookFuture<'a, Result<(), McpRelayError>> {
         Box::pin(async { Ok(()) })
     }
+
+    fn on_client_request_aborted(
+        &mut self,
+        _server: &McpServerIdentity,
+        _raw_frame: &str,
+        _limits: &EndpointMcpLimits,
+    ) {
+    }
+
+    fn on_relay_drop(&mut self, _server: &McpServerIdentity) {}
 }
 
 impl McpServerIdentity {

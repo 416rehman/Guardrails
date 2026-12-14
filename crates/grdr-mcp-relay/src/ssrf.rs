@@ -37,10 +37,10 @@ pub async fn resolve_and_vet_upstream(
     raw_url: &str,
     policy: SsrfPolicy,
 ) -> Result<VettedUpstream, McpRelayError> {
-    let parsed = Url::parse(raw_url.trim())
+    let mut parsed = Url::parse(raw_url.trim())
         .map_err(|e| McpRelayError::InvalidUrlOrSsrf(format!("invalid upstream MCP URL: {e}")))?;
-    let scheme = parsed.scheme();
-    if scheme != "https" && !(policy == SsrfPolicy::AllowLoopbackTestOnly && scheme == "http") {
+    let is_http = parsed.scheme() == "http";
+    if parsed.scheme() != "https" && !(policy == SsrfPolicy::AllowLoopbackTestOnly && is_http) {
         return Err(McpRelayError::InvalidUrlOrSsrf(
             "upstream MCP URL must use HTTPS".to_string(),
         ));
@@ -64,6 +64,11 @@ pub async fn resolve_and_vet_upstream(
         return Err(McpRelayError::InvalidUrlOrSsrf(
             "upstream MCP URL empty host".to_string(),
         ));
+    }
+    if raw_host != host && !raw_host.starts_with('[') {
+        parsed.set_host(Some(&host)).map_err(|e| {
+            McpRelayError::InvalidUrlOrSsrf(format!("invalid upstream MCP host: {e}"))
+        })?;
     }
     let port = parsed.port_or_known_default().ok_or_else(|| {
         McpRelayError::InvalidUrlOrSsrf("upstream MCP URL missing port".to_string())
@@ -100,7 +105,7 @@ pub async fn resolve_and_vet_upstream(
                 addr.ip()
             )));
         }
-        if scheme == "http" && !is_loopback_canonical(addr.ip()) {
+        if is_http && !is_loopback_canonical(addr.ip()) {
             return Err(McpRelayError::InvalidUrlOrSsrf(
                 "plain HTTP upstream allowed only for loopback targets".to_string(),
             ));
@@ -161,10 +166,13 @@ fn is_loopback_canonical(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback(),
         IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                return true;
+            }
             if let Some(mapped) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
                 mapped.is_loopback()
             } else {
-                v6.is_loopback()
+                false
             }
         }
     }
@@ -177,11 +185,11 @@ fn is_ip_allowed(ip: IpAddr, policy: SsrfPolicy) -> bool {
     match ip {
         IpAddr::V4(v4) => is_v4_allowed(v4, policy),
         IpAddr::V6(v6) => {
-            if let Some(mapped_v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
-                return !is_metadata_v4(mapped_v4) && is_v4_allowed(mapped_v4, policy);
-            }
             if v6.is_loopback() {
                 return policy == SsrfPolicy::AllowLoopbackTestOnly;
+            }
+            if let Some(mapped_v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
+                return !is_metadata_v4(mapped_v4) && is_v4_allowed(mapped_v4, policy);
             }
             !is_disallowed_ipv6(v6)
         }
@@ -243,6 +251,9 @@ fn is_metadata_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_metadata_v4(v4),
         IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                return false;
+            }
             if let Some(mapped) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
                 return is_metadata_v4(mapped);
             }

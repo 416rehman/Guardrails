@@ -19,10 +19,9 @@ use url::Url;
 use uuid::Uuid;
 
 use grdr_llm_proto::stream::{SseFrame, SseLineDecoder};
-use grdr_llm_proto::strict_json::MAX_SSE_EVENT_BYTES;
 use grdr_mcp_proto::{
     McpAttemptContext, McpMethod, McpRequest, build_oauth_step_up_response, mcp_call_to_attempt,
-    parse_mcp_request, parse_strict_mcp_json,
+    parse_mcp_request_value, parse_strict_mcp_json,
 };
 use grdr_model::{ProvenanceSource, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
@@ -33,8 +32,6 @@ use crate::mcp_relay_state::parse_www_auth_resource_metadata;
 use crate::router::{MAX_UPSTREAM_RESPONSE_BYTES, ProxyGatewayState};
 use crate::router_http::denial_403;
 use crate::{ProxyDecisionClient, ProxyError};
-
-const RELAY_SSE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RelayPumpStage {
@@ -142,6 +139,7 @@ pub(crate) fn stream_filtered_relay_sse<C: ProxyDecisionClient + 'static>(
 ) -> Response {
     let status = resp.status();
     let cut_rx = state.cut_watch.subscribe();
+    let max_event_bytes = state.mcp_limits.sse_event_max_bytes;
     let pump = RelaySseState {
         state,
         session_id,
@@ -149,7 +147,7 @@ pub(crate) fn stream_filtered_relay_sse<C: ProxyDecisionClient + 'static>(
         route_id,
         resp,
         cut_rx,
-        dec: SseLineDecoder::new(MAX_SSE_EVENT_BYTES),
+        dec: SseLineDecoder::new(max_event_bytes),
         pending_out: VecDeque::new(),
         total: 0,
         stage: RelayPumpStage::Active,
@@ -180,6 +178,7 @@ async fn pump_relay_sse<C: ProxyDecisionClient + 'static>(
         if st.stage == RelayPumpStage::Draining {
             return None;
         }
+        let idle_timeout = Duration::from_secs(st.state.mcp_limits.sse_chunk_idle_timeout_s);
         let step = tokio::select! {
             _ = st.cut_rx.changed() => {
                 if let Some(abort) = check_relay_egress_alive(&st.state, &st.session_id).await {
@@ -188,7 +187,7 @@ async fn pump_relay_sse<C: ProxyDecisionClient + 'static>(
                     RelayStepOutcome::Continue
                 }
             }
-            chunk_res = tokio::time::timeout(RELAY_SSE_IDLE_TIMEOUT, st.resp.chunk()) => {
+            chunk_res = tokio::time::timeout(idle_timeout, st.resp.chunk()) => {
                 handle_relay_sse_step(&mut st, chunk_res).await
             }
         };
@@ -267,35 +266,30 @@ async fn push_mediated_relay_frame<C: ProxyDecisionClient + 'static>(
 ) -> Result<(), io::Error> {
     let filtered_data = if !frame.data.trim().is_empty() && !frame.is_done {
         let limits = &st.state.mcp_limits;
-        let val = parse_strict_mcp_json(&frame.data, limits.max_frame_bytes, limits.json_max_depth)
-            .map_err(|e| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("GRDR-PROXY-0006: strict McpRelay SSE JSON rejected: {e}"),
-                )
-            })?;
-        match val {
-            Value::Object(_) => mediate_single_relay_rpc(st, &val).await?,
+        let mut val =
+            parse_strict_mcp_json(&frame.data, limits.max_frame_bytes, limits.json_max_depth)
+                .map_err(|e| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("GRDR-PROXY-0006: strict McpRelay SSE JSON rejected: {e}"),
+                    )
+                })?;
+        let modified = match &mut val {
+            Value::Object(_) => mediate_single_relay_rpc(st, &mut val).await?,
             Value::Array(items) => {
-                let mut out_items = Vec::with_capacity(items.len());
-                for item in &items {
+                let mut any = false;
+                for item in items {
                     if !item.is_object() {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             "GRDR-PROXY-0006: McpRelay SSE batch item must be object",
                         ));
                     }
-                    let mediated_str = mediate_single_relay_rpc(st, item).await?;
-                    let parsed = parse_strict_mcp_json(
-                        &mediated_str,
-                        limits.max_frame_bytes,
-                        limits.json_max_depth,
-                    )
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-                    out_items.push(parsed);
+                    if mediate_single_relay_rpc(st, item).await? {
+                        any = true;
+                    }
                 }
-                serde_json::to_string(&out_items)
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?
+                any
             }
             _ => {
                 return Err(io::Error::new(
@@ -303,6 +297,12 @@ async fn push_mediated_relay_frame<C: ProxyDecisionClient + 'static>(
                     "GRDR-PROXY-0006: McpRelay SSE JSON payload must be object or array",
                 ));
             }
+        };
+        if modified {
+            serde_json::to_string(&val)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?
+        } else {
+            frame.data
         }
     } else {
         frame.data
@@ -338,20 +338,16 @@ async fn push_mediated_relay_frame<C: ProxyDecisionClient + 'static>(
 
 async fn mediate_single_relay_rpc<C: ProxyDecisionClient + 'static>(
     st: &RelaySseState<C>,
-    item: &Value,
-) -> Result<String, io::Error> {
-    let raw_item = serde_json::to_string(item)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    item: &mut Value,
+) -> Result<bool, io::Error> {
     let has_method = item.get("method").and_then(Value::as_str).is_some();
     if has_method {
-        let limits = &st.state.mcp_limits;
-        let req = parse_mcp_request(&raw_item, limits.max_frame_bytes, limits.json_max_depth)
-            .map_err(|e| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("GRDR-PROXY-0006: invalid McpRelay SSE JSON-RPC request: {e}"),
-                )
-            })?;
+        let req = parse_mcp_request_value(item).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("GRDR-PROXY-0006: invalid McpRelay SSE JSON-RPC request: {e}"),
+            )
+        })?;
         if req.method == McpMethod::ElicitationCreate
             && req
                 .arguments
@@ -409,13 +405,13 @@ async fn mediate_single_relay_rpc<C: ProxyDecisionClient + 'static>(
                 ));
             }
         }
-        return Ok(raw_item);
+        return Ok(false);
     }
     st.state
         .mcp_relay
         .lock()
         .await
-        .filter_tools_list_json(&st.route_id, &raw_item)
+        .filter_single_object(&st.route_id, item)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
 }
 

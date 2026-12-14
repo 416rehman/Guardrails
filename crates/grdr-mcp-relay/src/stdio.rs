@@ -23,10 +23,68 @@ enum LineEvent {
     Eof,
 }
 
+struct StdioCloseGuard<'a, H: McpRelayHook + ?Sized> {
+    hook: &'a mut H,
+    server: &'a McpServerIdentity,
+    closed: bool,
+}
+
+impl<'a, H: McpRelayHook + ?Sized> StdioCloseGuard<'a, H> {
+    fn new(hook: &'a mut H, server: &'a McpServerIdentity) -> Self {
+        Self {
+            hook,
+            server,
+            closed: false,
+        }
+    }
+
+    async fn close(mut self) -> Result<(), McpRelayError> {
+        self.closed = true;
+        self.hook.on_relay_close(self.server).await
+    }
+}
+
+impl<H: McpRelayHook + ?Sized> Drop for StdioCloseGuard<'_, H> {
+    fn drop(&mut self) {
+        if !self.closed {
+            self.hook.on_relay_drop(self.server);
+        }
+    }
+}
+
 /// Relays newline-delimited MCP JSON-RPC frames over stdio through `hook`.
 ///
 /// Unmodified frames are forwarded byte-for-byte as read from the wire.
 pub async fn run_stdio_relay<H, R1, W1, R2, W2>(
+    hook: &mut H,
+    server: &McpServerIdentity,
+    limits: &EndpointMcpLimits,
+    client_in: R1,
+    client_out: W1,
+    child_in: W2,
+    child_out: R2,
+) -> Result<(), McpRelayError>
+where
+    H: McpRelayHook + ?Sized,
+    R1: AsyncBufRead + Unpin,
+    W1: AsyncWrite + Unpin,
+    R2: AsyncBufRead + Unpin,
+    W2: AsyncWrite + Unpin,
+{
+    let guard = StdioCloseGuard::new(hook, server);
+    let relay_res = pump_stdio_duplex(
+        guard.hook, server, limits, client_in, client_out, child_in, child_out,
+    )
+    .await;
+    let close_res = guard.close().await;
+    match (relay_res, close_res) {
+        (Err(err), _) => Err(err),
+        (Ok(()), Err(err)) => Err(err),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+
+async fn pump_stdio_duplex<H, R1, W1, R2, W2>(
     hook: &mut H,
     server: &McpServerIdentity,
     limits: &EndpointMcpLimits,
@@ -95,7 +153,7 @@ where
             }
         }
     }
-    hook.on_relay_close(server).await
+    Ok(())
 }
 
 async fn handle_client_frame<H, W1, W2>(

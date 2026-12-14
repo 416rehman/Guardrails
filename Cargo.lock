@@ -2888,6 +2888,7 @@ name = "grdr-llm-proto"
 version = "0.1.0"
 dependencies = [
  "grdr-model",
+ "grdr-schema",
  "jiff 1.1.0",
  "serde",
  "serde_json",

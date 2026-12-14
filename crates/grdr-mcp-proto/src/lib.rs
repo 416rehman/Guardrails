@@ -141,6 +141,11 @@ pub fn parse_mcp_request(
     max_depth: usize,
 ) -> Result<McpRequest, McpProtoError> {
     let value = parse_strict_mcp_json(raw, max_frame_bytes, max_depth)?;
+    parse_mcp_request_value(&value)
+}
+
+/// Parses an already strict-validated JSON-RPC 2.0 MCP request [`Value`].
+pub fn parse_mcp_request_value(value: &Value) -> Result<McpRequest, McpProtoError> {
     let obj = value
         .as_object()
         .ok_or_else(|| McpProtoError::InvalidFrame("frame must be a JSON object".into()))?;

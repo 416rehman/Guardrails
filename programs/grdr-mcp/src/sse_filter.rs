@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 
 use grdr_mcp_proto::{
-    McpMethod, McpResponse, McpRpcError, parse_mcp_request, parse_strict_mcp_json,
+    McpMethod, McpResponse, McpRpcError, parse_mcp_request_value, parse_strict_mcp_json,
 };
 use grdr_mcp_relay::{McpRelayError, ServerResponseOutcome};
 use grdr_schema::limits::EndpointMcpLimits;
@@ -30,7 +30,7 @@ pub(crate) async fn mediate_sse_server_payload<S: AsyncDecisionSource>(
     match val {
         Value::Object(mut map) => {
             let mut item = Value::Object(std::mem::take(&mut map));
-            match mediate_single_sse_rpc_item(service, &mut item, revision, limits).await? {
+            match mediate_single_sse_rpc_item(service, &mut item, revision).await? {
                 true => {
                     let encoded = serde_json::to_string(&item)
                         .map_err(|e| McpRelayError::HookRejected(e.to_string()))?;
@@ -47,7 +47,7 @@ pub(crate) async fn mediate_sse_server_payload<S: AsyncDecisionSource>(
                         "GRDR-MCP-0006: SSE JSON-RPC batch element must be object".into(),
                     ));
                 }
-                if mediate_single_sse_rpc_item(service, item, revision, limits).await? {
+                if mediate_single_sse_rpc_item(service, item, revision).await? {
                     modified = true;
                 }
             }
@@ -68,18 +68,14 @@ async fn mediate_single_sse_rpc_item<S: AsyncDecisionSource>(
     service: &mut McpBrokerService<S>,
     item: &mut Value,
     revision: McpProtocolRevision,
-    limits: &EndpointMcpLimits,
 ) -> Result<bool, McpRelayError> {
     let has_method = item.get("method").and_then(Value::as_str).is_some();
     if has_method {
-        let raw_item =
-            serde_json::to_string(item).map_err(|e| McpRelayError::HookRejected(e.to_string()))?;
-        let req = parse_mcp_request(&raw_item, limits.max_frame_bytes, limits.json_max_depth)
-            .map_err(|e| {
-                McpRelayError::HookRejected(format!(
-                    "GRDR-MCP-0006: invalid MCP JSON-RPC SSE request: {e}"
-                ))
-            })?;
+        let req = parse_mcp_request_value(item).map_err(|e| {
+            McpRelayError::HookRejected(format!(
+                "GRDR-MCP-0006: invalid MCP JSON-RPC SSE request: {e}"
+            ))
+        })?;
         if req.method == McpMethod::ElicitationCreate
             && req
                 .arguments

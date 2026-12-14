@@ -507,3 +507,990 @@ async fn one_byte_over_stdio_and_http_limits_fail_closed_with_coded_errors() {
             .is_err()
     );
 }
+
+mod round1_tests {
+    use super::*;
+    use std::convert::Infallible;
+    use std::net::SocketAddr;
+    use std::time::{Duration, Instant};
+
+    use axum::http::{HeaderMap, HeaderValue};
+    use axum::routing::get;
+    use futures_util::StreamExt;
+    use grdr_mcp_relay::{
+        CODE_MCPRELAY_SSRF, HttpPostRelayOptions, McpRelayHook, RelayChannel, UpstreamAuthHandling,
+        UpstreamPostOutcome, build_pinned_http_client, collect_safe_mcp_headers,
+        relay_post_to_upstream, sanitize_diagnostic, sanitize_diagnostic_with_limit,
+    };
+    use tokio::io::BufWriter;
+
+    fn test_http_identity(url: &str) -> McpServerIdentity {
+        McpServerIdentity::http("srv-round1", url)
+    }
+
+    fn test_stdio_identity() -> McpServerIdentity {
+        McpServerIdentity::stdio(
+            "srv-stdio-round1",
+            &["node".to_string(), "server.js".to_string()],
+        )
+    }
+
+    fn test_http_config(
+        url: &str,
+        limits: grdr_schema::limits::EndpointMcpLimits,
+    ) -> HttpRelayConfig {
+        HttpRelayConfig {
+            server_id: "srv-round1".to_string(),
+            upstream_url: url.to_string(),
+            ssrf_policy: SsrfPolicy::AllowLoopbackTestOnly,
+            limits,
+        }
+    }
+
+    type ObservedSink = Arc<StdMutex<Vec<McpObservedCall>>>;
+    type ObserverCallback = Box<dyn FnMut(McpObservedCall) + Send + 'static>;
+    type SharedObserver = Arc<Mutex<McpCallObserver<ObserverCallback>>>;
+
+    fn make_observer() -> (SharedObserver, ObservedSink) {
+        let log = Arc::new(StdMutex::new(Vec::new()));
+        let sink = Arc::clone(&log);
+        let cb: ObserverCallback = Box::new(move |call| {
+            if let Ok(mut guard) = sink.lock() {
+                guard.push(call);
+            }
+        });
+        let obs = McpCallObserver::new(cb);
+        (Arc::new(Mutex::new(obs)), log)
+    }
+
+    fn into_http_response(
+        outcome: UpstreamPostOutcome,
+    ) -> Result<axum::response::Response, &'static str> {
+        match outcome {
+            UpstreamPostOutcome::HttpResponse(resp) => Ok(resp),
+            UpstreamPostOutcome::Unauthorized { .. } => {
+                Err("expected HttpResponse, got Unauthorized")
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn sse_bare_cr_coalesced_chunks_and_over_1mib_events_work() {
+        let mut limits = load_embedded_limits().unwrap().endpoint.mcp;
+
+        // 1. Bare CR multi-event chunk dispatches every decoded frame in FIFO order and preserves bytes.
+        let bare_cr_payload = concat!(
+            "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\r\r",
+            "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"alpha\",\"description\":\"a\",\"inputSchema\":{\"type\":\"object\"}}]}}\r\r",
+            ": keepalive\n\n"
+        );
+        let bare_bytes = bare_cr_payload.as_bytes().to_vec();
+        let app = Router::new().route(
+            "/bare-cr",
+            post({
+                let raw = bare_bytes.clone();
+                move || {
+                    let raw = raw.clone();
+                    async move {
+                        let stream = futures_util::stream::once(async move {
+                            Ok::<_, Infallible>(axum::body::Bytes::from(raw))
+                        });
+                        (
+                            [
+                                ("content-type", "text/event-stream"),
+                                ("mcp-session-id", "upstream-sid-bare"),
+                            ],
+                            Body::from_stream(stream),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let url = format!("http://127.0.0.1:{port}/bare-cr");
+        let cfg = test_http_config(&url, limits.clone());
+        let (observer, log1) = make_observer();
+        let req_bytes: axum::body::Bytes =
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.to_vec().into();
+        let headers = HeaderMap::new();
+        let outcome = relay_post_to_upstream(
+            Arc::clone(&observer),
+            &cfg,
+            req_bytes,
+            HttpPostRelayOptions::new(&headers, &[]),
+        )
+        .await
+        .unwrap();
+        let resp = into_http_response(outcome).unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("mcp-session-id")
+                .and_then(|v| v.to_str().ok()),
+            Some("upstream-sid-bare")
+        );
+        let mut body_stream = resp.into_body().into_data_stream();
+        let mut received = Vec::new();
+        while let Some(chunk) = body_stream.next().await {
+            received.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(received, bare_bytes);
+
+        let calls = log1.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, Some(McpMethod::ToolsList));
+        assert_eq!(calls[0].parse_status, McpCallParseStatus::Parsed);
+
+        // Verify bare-CR `tools/list` response actually populated observer's tool pin digest.
+        let alpha_digest = canonical_tool_digest(&ToolDescriptor {
+            name: "alpha".to_string(),
+            description: "a".to_string(),
+            input_schema: json!({"type": "object"}),
+        });
+        let id1 = test_http_identity(&url);
+        observer
+            .lock()
+            .await
+            .on_client_request(
+                &id1,
+                r#"{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"alpha","arguments":{}}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        observer
+            .lock()
+            .await
+            .on_server_response(
+                RelayChannel::Stdio,
+                &id1,
+                r#"{"jsonrpc":"2.0","id":101,"result":{}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            log1.lock().unwrap().last().unwrap().tool_digest.as_deref(),
+            Some(alpha_digest.as_str())
+        );
+
+        // 2. Coalesced chunk > sse_event_max_bytes passes when each single event <= sse_event_max_bytes.
+        limits.sse_event_max_bytes = 256;
+        limits.sse_stream_max_bytes = 4096;
+        let pad = "a".repeat(70);
+        let e1 = format!(
+            "data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/p\",\"params\":{{\"x\":\"{pad}\"}}}}\n\n"
+        );
+        let e2 = format!(
+            "data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/q\",\"params\":{{\"x\":\"{pad}\"}}}}\n\n"
+        );
+        let e3 =
+            format!("data: {{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"ok\":\"{pad}\"}}}}\n\n");
+        let coalesced = format!("{e1}{e2}{e3}").into_bytes();
+        assert!(coalesced.len() > 256);
+
+        let coalesced_app = Router::new().route(
+            "/coalesced",
+            post({
+                let raw = coalesced.clone();
+                move || {
+                    let raw = raw.clone();
+                    async move {
+                        let stream = futures_util::stream::once(async move {
+                            Ok::<_, Infallible>(axum::body::Bytes::from(raw))
+                        });
+                        (
+                            [("content-type", "text/event-stream")],
+                            Body::from_stream(stream),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port2 = listener2.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener2, coalesced_app).await;
+        });
+        let url2 = format!("http://127.0.0.1:{port2}/coalesced");
+        let cfg2 = test_http_config(&url2, limits.clone());
+        let (observer2, log2) = make_observer();
+        let req2: axum::body::Bytes =
+            br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"alpha","arguments":{}}}"#
+                .to_vec()
+                .into();
+        let resp2 = into_http_response(
+            relay_post_to_upstream(
+                Arc::clone(&observer2),
+                &cfg2,
+                req2,
+                HttpPostRelayOptions::new(&headers, &[]),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        let mut s2 = resp2.into_body().into_data_stream();
+        let mut rec2 = Vec::new();
+        while let Some(c) = s2.next().await {
+            rec2.extend_from_slice(&c.unwrap());
+        }
+        assert_eq!(rec2, coalesced);
+        let calls2 = log2.lock().unwrap().clone();
+        assert_eq!(calls2.len(), 1);
+        assert_eq!(calls2[0].parse_status, McpCallParseStatus::Parsed);
+
+        // 3. Large event > 1_048_576 works when sse_event_max_bytes = 2_097_152.
+        let mut big_limits = load_embedded_limits().unwrap().endpoint.mcp;
+        big_limits.sse_event_max_bytes = 2_097_152;
+        big_limits.sse_stream_max_bytes = 4_194_304;
+        let big_desc = "x".repeat(1_200_000);
+        let big_event = format!(
+            "data: {{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{{\"tools\":[{{\"name\":\"big_tool\",\"description\":\"{big_desc}\",\"inputSchema\":{{\"type\":\"object\"}}}}]}}}}\n\n"
+        )
+        .into_bytes();
+        let big_app = Router::new().route(
+            "/big",
+            post({
+                let raw = big_event.clone();
+                move || {
+                    let raw = raw.clone();
+                    async move {
+                        let stream = futures_util::stream::once(async move {
+                            Ok::<_, Infallible>(axum::body::Bytes::from(raw))
+                        });
+                        (
+                            [("content-type", "text/event-stream")],
+                            Body::from_stream(stream),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener3 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port3 = listener3.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener3, big_app).await;
+        });
+        let url3 = format!("http://127.0.0.1:{port3}/big");
+        let cfg3 = test_http_config(&url3, big_limits);
+        let (observer3, log3) = make_observer();
+        let req3: axum::body::Bytes =
+            br#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#.to_vec().into();
+        let resp3 = into_http_response(
+            relay_post_to_upstream(
+                Arc::clone(&observer3),
+                &cfg3,
+                req3,
+                HttpPostRelayOptions::new(&headers, &[]),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        let mut s3 = resp3.into_body().into_data_stream();
+        let mut rec3 = Vec::new();
+        while let Some(c) = s3.next().await {
+            rec3.extend_from_slice(&c.unwrap());
+        }
+        assert_eq!(rec3.len(), big_event.len());
+        let calls3 = log3.lock().unwrap().clone();
+        assert_eq!(calls3.len(), 1);
+        assert_eq!(calls3[0].method, Some(McpMethod::ToolsList));
+        assert_eq!(calls3[0].parse_status, McpCallParseStatus::Parsed);
+
+        // 4. Single event exceeding sse_event_max_bytes aborts stream and cleans pending call.
+        let over_event = format!("data: {}\n\n", "z".repeat(300)).into_bytes();
+        let over_app = Router::new().route(
+            "/over",
+            post({
+                let raw = over_event.clone();
+                move || {
+                    let raw = raw.clone();
+                    async move {
+                        let stream = futures_util::stream::once(async move {
+                            Ok::<_, Infallible>(axum::body::Bytes::from(raw))
+                        });
+                        (
+                            [("content-type", "text/event-stream")],
+                            Body::from_stream(stream),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener4 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port4 = listener4.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener4, over_app).await;
+        });
+        let url4 = format!("http://127.0.0.1:{port4}/over");
+        let cfg4 = test_http_config(&url4, limits.clone());
+        let (observer4, log4) = make_observer();
+        let req4: axum::body::Bytes =
+            br#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"over","arguments":{}}}"#
+                .to_vec()
+                .into();
+        let resp4 = into_http_response(
+            relay_post_to_upstream(
+                Arc::clone(&observer4),
+                &cfg4,
+                req4,
+                HttpPostRelayOptions::new(&headers, &[]),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        let mut s4 = resp4.into_body().into_data_stream();
+        let mut saw_err = false;
+        while let Some(item) = s4.next().await {
+            if item.is_err() {
+                saw_err = true;
+                break;
+            }
+        }
+        assert!(saw_err);
+        let prev_len = log4.lock().unwrap().len();
+        observer4
+            .lock()
+            .await
+            .on_server_response(
+                RelayChannel::Stdio,
+                &test_http_identity(&url4),
+                r#"{"jsonrpc":"2.0","id":4,"result":{}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        let after = log4.lock().unwrap().clone();
+        if after.len() > prev_len {
+            assert_eq!(after.last().unwrap().tool_name, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn sse_stream_limit_and_idle_timeout_abort_cleanly() {
+        let mut limits = load_embedded_limits().unwrap().endpoint.mcp;
+        limits.sse_event_max_bytes = 256;
+        limits.sse_stream_max_bytes = 300;
+        limits.sse_chunk_idle_timeout_s = 1;
+
+        let ev = format!("data: {}\n\n", "m".repeat(180)).into_bytes();
+        let app = Router::new()
+            .route(
+                "/stream-cap",
+                post({
+                    let ev = ev.clone();
+                    move || {
+                        let ev = ev.clone();
+                        async move {
+                            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<
+                                Result<axum::body::Bytes, Infallible>,
+                            >();
+                            let _ = tx.send(Ok(axum::body::Bytes::from(ev.clone())));
+                            let _ = tx.send(Ok(axum::body::Bytes::from(ev)));
+                            let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                                rx.recv().await.map(|v| (v, rx))
+                            });
+                            (
+                                [("content-type", "text/event-stream")],
+                                Body::from_stream(stream),
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/idle-stall",
+                post(|| async move {
+                    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<
+                        Result<axum::body::Bytes, Infallible>,
+                    >();
+                    let _ = tx.send(Ok(axum::body::Bytes::from_static(b": ping\n\n")));
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        drop(tx);
+                    });
+                    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                        rx.recv().await.map(|v| (v, rx))
+                    });
+                    (
+                        [("content-type", "text/event-stream")],
+                        Body::from_stream(stream),
+                    )
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let headers = HeaderMap::new();
+        let url_cap = format!("http://127.0.0.1:{port}/stream-cap");
+        let (obs_cap, log_cap) = make_observer();
+        let resp_cap = into_http_response(
+            relay_post_to_upstream(
+                Arc::clone(&obs_cap),
+                &test_http_config(&url_cap, limits.clone()),
+                br#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"cap_tool","arguments":{}}}"#.to_vec().into(),
+                HttpPostRelayOptions::new(&headers, &[]),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        let mut s_cap = resp_cap.into_body().into_data_stream();
+        let mut cap_err = false;
+        while let Some(item) = s_cap.next().await {
+            if item.is_err() {
+                cap_err = true;
+                break;
+            }
+        }
+        assert!(cap_err);
+        let prev_cap = log_cap.lock().unwrap().len();
+        obs_cap
+            .lock()
+            .await
+            .on_server_response(
+                RelayChannel::Stdio,
+                &test_http_identity(&url_cap),
+                r#"{"jsonrpc":"2.0","id":10,"result":{}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        let after_cap = log_cap.lock().unwrap().clone();
+        if after_cap.len() > prev_cap {
+            assert_eq!(after_cap.last().unwrap().tool_name, None);
+        }
+
+        let url_idle = format!("http://127.0.0.1:{port}/idle-stall");
+        let (obs_idle, log_idle) = make_observer();
+        let started = Instant::now();
+        let resp_idle = into_http_response(
+            relay_post_to_upstream(
+                Arc::clone(&obs_idle),
+                &test_http_config(&url_idle, limits.clone()),
+                br#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"idle_tool","arguments":{}}}"#.to_vec().into(),
+                HttpPostRelayOptions::new(&headers, &[]),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        let mut s_idle = resp_idle.into_body().into_data_stream();
+        let mut idle_err = false;
+        while let Some(item) = s_idle.next().await {
+            if item.is_err() {
+                idle_err = true;
+                break;
+            }
+        }
+        assert!(idle_err);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let prev_idle = log_idle.lock().unwrap().len();
+        obs_idle
+            .lock()
+            .await
+            .on_server_response(
+                RelayChannel::Stdio,
+                &test_http_identity(&url_idle),
+                r#"{"jsonrpc":"2.0","id":11,"result":{}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        let after_idle = log_idle.lock().unwrap().clone();
+        if after_idle.len() > prev_idle {
+            assert_eq!(after_idle.last().unwrap().tool_name, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn tracked_tools_per_server_evicts_oldest_pending_calls() {
+        let limits = load_embedded_limits().unwrap().endpoint.mcp;
+        let cap = limits.tracked_tools_per_server;
+        let id = test_http_identity("http://127.0.0.1:8080/mcp");
+        let log = Arc::new(StdMutex::new(Vec::new()));
+        let sink = Arc::clone(&log);
+        let mut observer = McpCallObserver::new(move |call| {
+            sink.lock().unwrap().push(call);
+        });
+
+        for i in 1..=(cap + 1) {
+            let req = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{i},\"method\":\"tools/call\",\"params\":{{\"name\":\"t_{i}\",\"arguments\":{{}}}}}}"
+            );
+            observer
+                .on_client_request(&id, &req, &limits)
+                .await
+                .unwrap();
+        }
+
+        {
+            let evicted = log.lock().unwrap().clone();
+            assert_eq!(evicted.len(), 1);
+            assert_eq!(evicted[0].tool_name.as_deref(), Some("t_1"));
+            log.lock().unwrap().clear();
+        }
+
+        observer
+            .on_server_response(
+                RelayChannel::Stdio,
+                &id,
+                r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        observer
+            .on_server_response(
+                RelayChannel::Stdio,
+                &id,
+                r#"{"jsonrpc":"2.0","id":2,"result":{}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+
+        let calls = log.lock().unwrap().clone();
+        let id1_call = calls.iter().find(|c| c.tool_name.as_deref() == Some("t_1"));
+        assert!(id1_call.is_none(), "id 1 should have been evicted");
+        assert!(calls.iter().any(|c| c.tool_name.as_deref() == Some("t_2")));
+    }
+
+    #[tokio::test]
+    async fn trailing_dot_ssrf_is_canonicalized_for_pinned_resolution_and_blocked_when_strict() {
+        for bad in [
+            "https://localhost./mcp",
+            "https://127.0.0.1./mcp",
+            "https://metadata.google.internal./mcp",
+            "https://sub.internal./mcp",
+            "https://./mcp",
+            "http://127.0.0.1.:8080/mcp",
+        ] {
+            let err = resolve_and_vet_upstream(bad, SsrfPolicy::StrictPublicOnly)
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains(CODE_MCPRELAY_SSRF),
+                "expected SSRF error code for {bad}, got {err}"
+            );
+        }
+
+        let probe = resolve_and_vet_upstream(
+            "http://localhost.:8080/mcp",
+            SsrfPolicy::AllowLoopbackTestOnly,
+        )
+        .await
+        .unwrap();
+        assert_eq!(probe.url.host_str(), Some("localhost"));
+        assert_eq!(probe.host, "localhost");
+
+        let bind_addr = SocketAddr::new(probe.pinned_addr.ip(), 0);
+        let listener = TcpListener::bind(bind_addr).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = Router::new().route("/mcp", post(|| async { "ok" }));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let vetted = resolve_and_vet_upstream(
+            &format!("http://localhost.:{port}/mcp"),
+            SsrfPolicy::AllowLoopbackTestOnly,
+        )
+        .await
+        .unwrap();
+        assert_eq!(vetted.url.host_str(), Some("localhost"));
+        assert_eq!(vetted.host, "localhost");
+        let client = build_pinned_http_client(&vetted, Duration::from_secs(5)).unwrap();
+        let res = client.post(vetted.url.as_str()).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn orphaned_pending_cleanup_safe_headers_get_delete_null_description_and_diag_limit() {
+        // 1. Accept-Encoding override attempt cannot replace `identity`.
+        let mut in_headers = HeaderMap::new();
+        in_headers.insert("accept", HeaderValue::from_static("application/json"));
+        in_headers.insert("accept-encoding", HeaderValue::from_static("gzip, br"));
+        let safe = collect_safe_mcp_headers(
+            &in_headers,
+            &["accept", "accept-encoding"],
+            &[("Accept-Encoding", "zstd"), ("X-Relay", "yes")],
+        );
+        let encodings: Vec<&str> = safe
+            .get_all(reqwest::header::ACCEPT_ENCODING)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        assert_eq!(encodings, vec!["identity"]);
+        assert_eq!(
+            safe.get("x-relay").and_then(|v| v.to_str().ok()),
+            Some("yes")
+        );
+
+        // 2. Upstream mock supporting 401, 202 empty, tools/list null description + bad sibling, GET SSE + DELETE.
+        let app = Router::new()
+            .route(
+                "/auth",
+                post(|| async { (StatusCode::UNAUTHORIZED, [("www-authenticate", "Bearer")], "no") }),
+            )
+            .route("/empty202", post(|| async { StatusCode::ACCEPTED }))
+            .route(
+                "/null-tools",
+                post(|| async {
+                    axum::Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": 20,
+                        "result": {
+                            "tools": [
+                                {"name": "null_desc", "description": null, "inputSchema": {"type": "object"}},
+                                {"name": 999},
+                                {"name": "no_desc"}
+                            ]
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/mcp",
+                get(|| async {
+                    let stream = futures_util::stream::once(async {
+                        Ok::<_, Infallible>(axum::body::Bytes::from_static(
+                            b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
+                        ))
+                    });
+                    (
+                        [
+                            ("content-type", "text/event-stream"),
+                            ("mcp-session-id", "get-sid-42"),
+                        ],
+                        Body::from_stream(stream),
+                    )
+                })
+                .delete(|| async { StatusCode::NO_CONTENT }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let limits = load_embedded_limits().unwrap().endpoint.mcp;
+
+        // 2a. Pre-response SSRF error clears pending.
+        let url_ssrf = "https://169.254.169.254/mcp";
+        let mut ssrf_cfg = test_http_config(url_ssrf, limits.clone());
+        ssrf_cfg.ssrf_policy = SsrfPolicy::StrictPublicOnly;
+        let (obs_ssrf, log_ssrf) = make_observer();
+        assert!(
+            relay_post_to_upstream(
+                Arc::clone(&obs_ssrf),
+                &ssrf_cfg,
+                br#"{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"aborted_ssrf","arguments":{}}}"#.to_vec().into(),
+                HttpPostRelayOptions::new(&HeaderMap::new(), &[]),
+            )
+            .await
+            .is_err()
+        );
+        let ssrf_id = test_http_identity(url_ssrf);
+        assert_eq!(
+            log_ssrf
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c.tool_name.as_deref() == Some("aborted_ssrf"))
+                .count(),
+            1
+        );
+        log_ssrf.lock().unwrap().clear();
+        obs_ssrf
+            .lock()
+            .await
+            .on_server_response(
+                RelayChannel::Stdio,
+                &ssrf_id,
+                r#"{"jsonrpc":"2.0","id":19,"result":{}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !log_ssrf
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.tool_name.as_deref() == Some("aborted_ssrf"))
+        );
+
+        // 2b. 401 InterceptUnauthorized clears pending.
+        let url_auth = format!("http://127.0.0.1:{port}/auth");
+        let (obs_auth, log_auth) = make_observer();
+        let in_hdrs = HeaderMap::new();
+        let mut auth_opts = HttpPostRelayOptions::new(&in_hdrs, &[]);
+        auth_opts.auth_handling = UpstreamAuthHandling::InterceptUnauthorized;
+        let auth_res = relay_post_to_upstream(
+            Arc::clone(&obs_auth),
+            &test_http_config(&url_auth, limits.clone()),
+            br#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"aborted_401","arguments":{}}}"#.to_vec().into(),
+            auth_opts,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(auth_res, UpstreamPostOutcome::Unauthorized { .. }));
+        assert_eq!(
+            log_auth
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c.tool_name.as_deref() == Some("aborted_401"))
+                .count(),
+            1
+        );
+        log_auth.lock().unwrap().clear();
+        obs_auth
+            .lock()
+            .await
+            .on_server_response(
+                RelayChannel::Stdio,
+                &test_http_identity(&url_auth),
+                r#"{"jsonrpc":"2.0","id":21,"result":{}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !log_auth
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.tool_name.as_deref() == Some("aborted_401"))
+        );
+
+        // 2c. Empty 202 body clears pending.
+        let url_202 = format!("http://127.0.0.1:{port}/empty202");
+        let (obs_202, log_202) = make_observer();
+        let resp_202 = into_http_response(
+            relay_post_to_upstream(
+                Arc::clone(&obs_202),
+                &test_http_config(&url_202, limits.clone()),
+                br#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"accepted_202","arguments":{}}}"#.to_vec().into(),
+                HttpPostRelayOptions::new(&HeaderMap::new(), &[]),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(resp_202.status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            log_202
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c.tool_name.as_deref() == Some("accepted_202"))
+                .count(),
+            1
+        );
+        log_202.lock().unwrap().clear();
+        obs_202
+            .lock()
+            .await
+            .on_server_response(
+                RelayChannel::Stdio,
+                &test_http_identity(&url_202),
+                r#"{"jsonrpc":"2.0","id":22,"result":{}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !log_202
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.tool_name.as_deref() == Some("accepted_202"))
+        );
+
+        // 2d. Tolerant tools/list handles description: null + invalid sibling element.
+        let url_null = format!("http://127.0.0.1:{port}/null-tools");
+        let (obs_null, log_null) = make_observer();
+        let resp_null = into_http_response(
+            relay_post_to_upstream(
+                Arc::clone(&obs_null),
+                &test_http_config(&url_null, limits.clone()),
+                br#"{"jsonrpc":"2.0","id":20,"method":"tools/list"}"#.to_vec().into(),
+                HttpPostRelayOptions::new(&HeaderMap::new(), &[]),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(resp_null.status(), StatusCode::OK);
+        let calls_null = log_null.lock().unwrap().clone();
+        assert_eq!(calls_null.len(), 1);
+        assert_eq!(calls_null[0].parse_status, McpCallParseStatus::Parsed);
+
+        let expected_null_digest = canonical_tool_digest(&ToolDescriptor {
+            name: "null_desc".to_string(),
+            description: String::new(),
+            input_schema: json!({"type": "object"}),
+        });
+        let null_id = test_http_identity(&url_null);
+        obs_null
+            .lock()
+            .await
+            .on_client_request(
+                &null_id,
+                r#"{"jsonrpc":"2.0","id":201,"method":"tools/call","params":{"name":"null_desc","arguments":{}}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        obs_null
+            .lock()
+            .await
+            .on_server_response(
+                RelayChannel::Stdio,
+                &null_id,
+                r#"{"jsonrpc":"2.0","id":201,"result":{}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            log_null
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .tool_digest
+                .as_deref(),
+            Some(expected_null_digest.as_str())
+        );
+
+        // 2e. Standalone GET /mcp (propagating mcp-session-id) and DELETE /mcp.
+        let url_mcp = format!("http://127.0.0.1:{port}/mcp");
+        let (obs_mcp, _) = make_observer();
+        let router = build_relay_http_router(RelayHttpState {
+            hook: obs_mcp,
+            config: test_http_config(&url_mcp, limits.clone()),
+            expected_port: None,
+        });
+        let get_resp = router
+            .clone()
+            .oneshot(
+                AxumRequest::builder()
+                    .method("GET")
+                    .uri("/mcp")
+                    .header("host", "127.0.0.1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        assert_eq!(
+            get_resp
+                .headers()
+                .get("mcp-session-id")
+                .and_then(|v| v.to_str().ok()),
+            Some("get-sid-42")
+        );
+
+        let del_resp = router
+            .oneshot(
+                AxumRequest::builder()
+                    .method("DELETE")
+                    .uri("/mcp")
+                    .header("host", "127.0.0.1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
+
+        // 3. Stdio early `?` error invokes on_relay_close via RAII guard and clears pending.
+        let mut small_stdio = limits.clone();
+        small_stdio.stdio_line_max_bytes = 128;
+        let (obs_stdio, log_stdio) = make_observer();
+        let (mut c_in_w, c_in_r) = tokio::io::duplex(256);
+        let (c_out_w, mut c_out_r) = tokio::io::duplex(256);
+        let (ch_in_w, ch_in_r) = tokio::io::duplex(256);
+        let (mut ch_out_w, ch_out_r) = tokio::io::duplex(256);
+
+        c_in_w
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"tools/call\",\"params\":{\"name\":\"stdio_t\",\"arguments\":{}}}\n")
+            .await
+            .unwrap();
+
+        let drain_task = tokio::spawn(async move {
+            let mut ch_in_reader = BufReader::new(ch_in_r);
+            let mut forwarded = String::new();
+            let _ = tokio::io::AsyncBufReadExt::read_line(&mut ch_in_reader, &mut forwarded).await;
+            let _ = ch_out_w
+                .write_all(format!("{}\n", "x".repeat(150)).as_bytes())
+                .await;
+            drop(ch_out_w);
+            let mut tmp = [0u8; 256];
+            while ch_in_reader.read(&mut tmp).await.unwrap_or(0) > 0 {}
+            while c_out_r.read(&mut tmp).await.unwrap_or(0) > 0 {}
+        });
+
+        let stdio_id = test_stdio_identity();
+        let mut obs_guard = obs_stdio.lock().await;
+        let stdio_res = run_stdio_relay(
+            &mut *obs_guard,
+            &stdio_id,
+            &small_stdio,
+            BufReader::new(c_in_r),
+            BufWriter::new(c_out_w),
+            BufWriter::new(ch_in_w),
+            BufReader::new(ch_out_r),
+        )
+        .await;
+        drop(c_in_w);
+        let _ = drain_task.await;
+        assert!(matches!(
+            stdio_res,
+            Err(McpRelayError::FrameLimitExceeded { .. })
+        ));
+        let closed_calls = log_stdio.lock().unwrap().clone();
+        assert_eq!(closed_calls.len(), 1);
+        assert_eq!(closed_calls[0].tool_name.as_deref(), Some("stdio_t"));
+        // Pending entry for id 77 was flushed by on_relay_close and is no longer matched.
+        log_stdio.lock().unwrap().clear();
+        obs_guard
+            .on_server_response(
+                RelayChannel::Stdio,
+                &stdio_id,
+                r#"{"jsonrpc":"2.0","id":77,"result":{}}"#,
+                &small_stdio,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !log_stdio
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.tool_name.as_deref() == Some("stdio_t"))
+        );
+        drop(obs_guard);
+
+        // 4. Diagnostic truncation reads `[endpoint.mcp].diagnostic_max_chars` (256).
+        let long_diag = "d".repeat(500);
+        let truncated = sanitize_diagnostic(&long_diag);
+        assert!(truncated.len() <= limits.diagnostic_max_chars + 3);
+        assert!(sanitize_diagnostic_with_limit(&long_diag, 32).len() <= 35);
+    }
+}

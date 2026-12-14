@@ -12,6 +12,7 @@
 pub mod error;
 pub mod hook;
 pub mod http;
+pub mod http_router;
 pub mod observer;
 pub mod sse;
 pub mod ssrf;
@@ -20,6 +21,7 @@ pub mod stdio;
 pub use error::{
     CODE_MCPRELAY_FRAME_LIMIT, CODE_MCPRELAY_FRAMING, CODE_MCPRELAY_HOOK_REJECTED,
     CODE_MCPRELAY_SSRF, CODE_MCPRELAY_TRANSPORT, McpRelayError, sanitize_diagnostic,
+    sanitize_diagnostic_with_limit,
 };
 pub use hook::{
     ClientRequestOutcome, HookFuture, McpCallParseStatus, McpObservedCall, McpRelayHook,
@@ -27,13 +29,14 @@ pub use hook::{
     stdio_argv_digest,
 };
 pub use http::{
-    HttpRelayConfig, RelayHttpState, UpstreamPostOutcome, build_relay_http_router,
-    collect_safe_mcp_headers, has_loopback_host_header, map_relay_error_response,
-    read_bounded_http_body, read_limited_request_body, relay_delete_upstream,
-    relay_get_sse_upstream, relay_post_to_upstream,
+    HttpPostRelayOptions, HttpRelayConfig, RelayHttpState, UpstreamAuthHandling,
+    UpstreamPostOutcome, build_relay_http_router, collect_safe_mcp_headers,
+    has_loopback_host_header, map_relay_error_response, read_bounded_http_body,
+    read_limited_request_body, relay_delete_upstream, relay_get_sse_upstream,
+    relay_post_to_upstream,
 };
 pub use observer::McpCallObserver;
-pub use sse::{reject_non_identity_encoding, stream_upstream_sse};
+pub use sse::{SseStreamOptions, reject_non_identity_encoding, stream_upstream_sse};
 pub use ssrf::{
     SsrfPolicy, VettedUpstream, build_pinned_http_client, resolve_and_vet_upstream,
     verify_pinned_peer,

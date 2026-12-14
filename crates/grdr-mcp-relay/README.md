@@ -37,6 +37,7 @@ All transport bounds come from `[endpoint.mcp]` in [`contracts/limits.toml`](../
 - `tracked_tools_per_server`: bounded per-server descriptor digest and in-flight correlation capacity.
 - `sse_event_max_bytes`, `sse_stream_max_bytes`, and `sse_chunk_idle_timeout_s`: per-event, total-stream, and idle read limits on upstream SSE streams.
 - `http_request_timeout_s`: timeout applied to vetted pinned HTTP requests.
+- `diagnostic_max_chars`: maximum characters retained in sanitized relay diagnostics.
 
 HTTP upstream connections resolve DNS first via `resolve_and_vet_upstream`, block loopback (outside `SsrfPolicy::AllowLoopbackTestOnly`), RFC 1918, carrier-grade NAT, link-local, metadata endpoints, and IPv6 special-use ranges, disable redirects and ambient proxies, verify the connected socket address against the vetted IP, and require identity `Content-Encoding`.
 

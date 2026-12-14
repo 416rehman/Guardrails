@@ -16,10 +16,11 @@ use grdr_mcp_proto::{
     McpMethod, McpRequest, build_oauth_step_up_response, parse_mcp_request, parse_strict_mcp_json,
 };
 use grdr_mcp_relay::{
-    ClientRequestOutcome, HookFuture, HttpRelayConfig, McpRelayError, McpRelayHook,
-    McpServerIdentity, RelayChannel, ServerResponseOutcome, SsrfPolicy, UpstreamPostOutcome,
-    map_relay_error_response, read_limited_request_body, relay_delete_upstream,
-    relay_get_sse_upstream, relay_post_to_upstream, resolve_and_vet_upstream,
+    ClientRequestOutcome, HookFuture, HttpPostRelayOptions, HttpRelayConfig, McpRelayError,
+    McpRelayHook, McpServerIdentity, RelayChannel, ServerResponseOutcome, SsrfPolicy,
+    UpstreamAuthHandling, UpstreamPostOutcome, map_relay_error_response, read_limited_request_body,
+    relay_delete_upstream, relay_get_sse_upstream, relay_post_to_upstream,
+    resolve_and_vet_upstream,
 };
 use grdr_schema::limits::EndpointMcpLimits;
 
@@ -32,7 +33,7 @@ use crate::revisions::{
     verify_revision_consistency_headers,
 };
 use crate::sse_filter::mediate_sse_server_payload;
-use crate::transport::{McpBrokerService, filter_child_tools_list_response_if_changed};
+use crate::transport::{McpBrokerService, filter_child_tools_list_value_if_changed};
 
 const BROKER_FORWARD_HEADERS: &[&str] = &["accept", MCP_HEADER_PROTOCOL_VERSION];
 
@@ -45,6 +46,7 @@ pub struct HttpUpstreamConfig {
 struct HttpBrokerHook<S> {
     service: Arc<Mutex<McpBrokerService<S>>>,
     revision: McpProtocolRevision,
+    parsed_request: Option<McpRequest>,
 }
 
 impl HttpUpstreamConfig {
@@ -78,8 +80,11 @@ impl<S: AsyncDecisionSource> McpRelayHook for HttpBrokerHook<S> {
         limits: &'a EndpointMcpLimits,
     ) -> HookFuture<'a, Result<ClientRequestOutcome, McpRelayError>> {
         Box::pin(async move {
-            let req = parse_mcp_request(raw_frame, limits.max_frame_bytes, limits.json_max_depth)
-                .map_err(|e| McpRelayError::HookRejected(format!("GRDR-MCP-0007: {e}")))?;
+            let req = match self.parsed_request.take() {
+                Some(parsed) => parsed,
+                None => parse_mcp_request(raw_frame, limits.max_frame_bytes, limits.json_max_depth)
+                    .map_err(|e| McpRelayError::HookRejected(format!("GRDR-MCP-0007: {e}")))?,
+            };
             let mut guard = self.service.lock().await;
             match guard.handle_parsed_request(&req, self.revision).await {
                 Ok(Some(blocked)) => Ok(ClientRequestOutcome::Reply(Box::new(blocked))),
@@ -103,13 +108,13 @@ impl<S: AsyncDecisionSource> McpRelayHook for HttpBrokerHook<S> {
                     mediate_sse_server_payload(&mut *guard, raw_frame, self.revision, limits).await
                 }
                 RelayChannel::HttpBody | RelayChannel::Stdio => {
-                    let _ = parse_strict_mcp_json(
+                    let mut val = parse_strict_mcp_json(
                         raw_frame,
                         limits.max_frame_bytes,
                         limits.json_max_depth,
                     )
                     .map_err(|e| McpRelayError::HookRejected(format!("GRDR-MCP-0007: {e}")))?;
-                    match filter_child_tools_list_response_if_changed(&mut *guard, raw_frame) {
+                    match filter_child_tools_list_value_if_changed(&mut *guard, &mut val) {
                         Ok(Some(filtered)) => Ok(ServerResponseOutcome::Replace(filtered)),
                         Ok(None) => Ok(ServerResponseOutcome::Forward),
                         Err(err) => Err(McpRelayError::HookRejected(err.to_string())),
@@ -218,25 +223,24 @@ pub(crate) async fn handle_http_mcp_post<S: AsyncDecisionSource + 'static>(
         );
     };
     let relay_cfg = cfg.to_relay_config(&server_name, mcp_limits);
+    let req_id_for_401 = req.id.clone();
     let hook = Arc::new(Mutex::new(HttpBrokerHook {
         service: Arc::clone(&service),
         revision: bound_rev,
+        parsed_request: Some(req),
     }));
-    match relay_post_to_upstream(
-        hook,
-        &relay_cfg,
-        &headers,
-        raw_bytes,
-        BROKER_FORWARD_HEADERS,
-        &[(MCP_HEADER_PROTOCOL_VERSION, bound_rev.as_str())],
-        local_session_id.as_deref(),
-        true,
-    )
-    .await
-    {
+    let extra_headers = [(MCP_HEADER_PROTOCOL_VERSION, bound_rev.as_str())];
+    let options = HttpPostRelayOptions {
+        inbound_headers: &headers,
+        forward_header_names: BROKER_FORWARD_HEADERS,
+        extra_outbound_headers: &extra_headers,
+        override_session_id: local_session_id.as_deref(),
+        auth_handling: UpstreamAuthHandling::InterceptUnauthorized,
+    };
+    match relay_post_to_upstream(hook, &relay_cfg, raw_bytes, options).await {
         Ok(UpstreamPostOutcome::HttpResponse(resp)) => resp,
         Ok(UpstreamPostOutcome::Unauthorized { response, .. }) => {
-            handle_upstream_401(service, &cfg, &response, &req).await
+            handle_upstream_401(service, &cfg, &response, req_id_for_401).await
         }
         Err(err) => map_relay_error_response(&err),
     }
@@ -252,7 +256,7 @@ pub(crate) async fn handle_http_mcp_get<S: AsyncDecisionSource + 'static>(
     let sid_hdr = header_str(&headers, MCP_HEADER_SESSION_ID);
     let ver_hdr = header_str(&headers, MCP_HEADER_PROTOCOL_VERSION);
     let bearer_tok = extract_bearer(&headers);
-    let (relay_cfg, default_rev) = {
+    let (relay_cfg, session_rev) = {
         let mut guard = service.lock().await;
         if let Some(tok) = bearer_tok {
             let srv = guard.server_name.clone();
@@ -260,12 +264,13 @@ pub(crate) async fn handle_http_mcp_get<S: AsyncDecisionSource + 'static>(
                 return error_json(StatusCode::FORBIDDEN, &err.to_string());
             }
         }
-        if let Err(err) = guard
+        let session_rev = match guard
             .sessions
             .verify_headers(sid_hdr.as_deref(), ver_hdr.as_deref())
         {
-            return error_json(StatusCode::FORBIDDEN, &err.to_string());
-        }
+            Ok(state) => state.revision,
+            Err(err) => return error_json(StatusCode::FORBIDDEN, &err.to_string()),
+        };
         let Some(cfg) = guard.upstream.as_ref() else {
             return error_json(
                 StatusCode::BAD_GATEWAY,
@@ -274,12 +279,13 @@ pub(crate) async fn handle_http_mcp_get<S: AsyncDecisionSource + 'static>(
         };
         (
             cfg.to_relay_config(&guard.server_name, guard.mcp_limits.clone()),
-            guard.default_revision,
+            session_rev,
         )
     };
     let hook = Arc::new(Mutex::new(HttpBrokerHook {
         service: Arc::clone(&service),
-        revision: default_rev,
+        revision: session_rev,
+        parsed_request: None,
     }));
     match relay_get_sse_upstream(hook, &relay_cfg, &headers, BROKER_FORWARD_HEADERS).await {
         Ok(resp) => resp,
@@ -329,7 +335,7 @@ async fn handle_upstream_401<S: AsyncDecisionSource>(
     service: Arc<Mutex<McpBrokerService<S>>>,
     cfg: &HttpUpstreamConfig,
     upstream_resp: &reqwest::Response,
-    req: &McpRequest,
+    req_id: Option<Value>,
 ) -> Response {
     let Some(chall) = upstream_resp
         .headers()
@@ -359,7 +365,7 @@ async fn handle_upstream_401<S: AsyncDecisionSource>(
         }
     }
     let step_up = build_oauth_step_up_response(
-        req.id.clone().unwrap_or(Value::Null),
+        req_id.unwrap_or(Value::Null),
         &chall.resource_metadata,
         &chall.scope,
         "OAuth step-up required by MCP server",
