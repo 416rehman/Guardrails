@@ -26,6 +26,7 @@ mod limits_filter;
 mod limits_hook;
 mod limits_ipc;
 mod limits_keys;
+mod limits_latency;
 mod limits_linux_sensor;
 mod limits_local_identity;
 mod limits_model;
