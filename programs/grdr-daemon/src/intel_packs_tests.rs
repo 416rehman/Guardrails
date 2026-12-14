@@ -417,8 +417,12 @@ fn watermark_blocks_same_version_equivocation_and_deleted_replay_across_removals
     let (loaded_empty, _) = loaded_packs_and_refusals(&root, &trust, &[], &watermarks);
     assert!(loaded_empty.is_empty());
 
-    let (loaded_same, refusals_same) =
-        loaded_packs_and_refusals(&root, &trust, &[first_signed.clone()], &watermarks);
+    let (loaded_same, refusals_same) = loaded_packs_and_refusals(
+        &root,
+        &trust,
+        std::slice::from_ref(&first_signed),
+        &watermarks,
+    );
     assert_eq!(loaded_same.len(), 1);
     assert!(refusals_same.is_empty());
 
