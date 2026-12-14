@@ -862,6 +862,7 @@ async fn list_filters_accept_every_returned_enum_value_and_short_form() {
     let key = grdr_crypto::SigningKeypair::generate()
         .unwrap()
         .derive_aead_key("test-session-filter");
+    let limits = grdr_schema::limits::load_embedded_limits().unwrap();
     let now = Timestamp::now();
     for entry in ASSURANCE_LEVEL_VALUES.entries {
         let p_filter = format!("assurance_level = {}", entry.proto_name);
@@ -878,7 +879,9 @@ async fn list_filters_accept_every_returned_enum_value_and_short_form() {
             page_bounds: bounds,
             page_token: "",
             filter: &p_filter,
+            filter_limits: &limits.filter,
             order_by: "",
+            binding: "",
             hwm: 1,
             now,
         };

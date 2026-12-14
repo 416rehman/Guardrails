@@ -265,6 +265,7 @@ fn print_status_success(
         },
         health.receipts_total,
     );
+    crate::update_cli::print_daemon_update_summary(&details);
     ExitCode::SUCCESS
 }
 
@@ -539,10 +540,10 @@ mod tests {
 
     #[test]
     fn status_formats_updater_start_error_when_stopped() {
-        let stopped_err = serde_json::json!({ "updater_journal_key_error": "GRDR-UPDATER-0017" });
+        let stopped_err = serde_json::json!({ "updater_journal_key_error": "GRDR-UPDATER-0021" });
         assert_eq!(
             extract_updater_status(false, &stopped_err),
-            "stopped (GRDR-UPDATER-0017)"
+            "stopped (GRDR-UPDATER-0021)"
         );
         assert_eq!(extract_updater_status(true, &stopped_err), "running");
         assert_eq!(

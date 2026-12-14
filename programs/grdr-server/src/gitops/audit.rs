@@ -14,6 +14,7 @@ use crate::connect_error::ApiError;
 use crate::store::policy_ops::pack_revision_error;
 
 pub(crate) struct PolicyApplyAudit<'a> {
+    pub org_id: Option<&'a str>,
     pub actor: &'a str,
     pub approver: Option<&'a str>,
     pub source: PolicyAuditSource,
@@ -77,6 +78,7 @@ impl PolicyApplyAudit<'_> {
             actor: self.actor.into(),
             summary: self.summary.into(),
             target: target.into(),
+            org_id: self.org_id.map(str::to_owned),
             policy_change: None,
         }
     }
@@ -95,6 +97,7 @@ impl PolicyApplyAudit<'_> {
             actor: self.actor.into(),
             summary: self.summary.into(),
             target: target.into(),
+            org_id: self.org_id.map(str::to_owned),
             policy_change: Some(Box::new(PolicyAuditChange {
                 change_id: self.change_id.into(),
                 source: self.source,

@@ -593,9 +593,16 @@
       "name": "update",
       "kind": "noun",
       "verbs": [
+        "status",
+        "check",
+        "apply",
+        "rollback",
+        "pause",
+        "resume",
+        "pin",
         "import"
       ],
-      "desc": "Import verified update bundles, exports, or mirrors from removable media",
+      "desc": "Inspect status, check, apply, rollback, pause, resume, pin, or import verified updates",
       "flags": [
         "--json",
         "--plain",
@@ -604,7 +611,9 @@
       ],
       "agent_callable": false,
       "effect": "mutate",
-      "read_verbs": []
+      "read_verbs": [
+        "status"
+      ]
     },
     {
       "name": "sessions",

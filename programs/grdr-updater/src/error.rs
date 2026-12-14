@@ -79,12 +79,26 @@ pub enum UpdaterError {
     )]
     LegacyStateUnverified { detail: String },
 
+    #[error("[GRDR-UPDATER-0017] platform binary signature verification failed: {detail}")]
+    BinarySignatureRejected { detail: String },
+
+    #[error("[GRDR-UPDATER-0018] staged binary --self-test failed: {detail}")]
+    SelfTestFailed { detail: String },
+
+    #[error("[GRDR-UPDATER-0019] endpoint updates are paused: {reason}")]
+    UpdatePaused { reason: String },
+
     #[error(
-        "[GRDR-UPDATER-0017] the hardware key store holding the journal key did not answer; the updater tries again on its next start: {detail}"
+        "[GRDR-UPDATER-0020] candidate version {candidate} ignored because version {pinned} is pinned"
+    )]
+    VersionPinned { pinned: String, candidate: String },
+
+    #[error(
+        "[GRDR-UPDATER-0021] the hardware key store holding the journal key did not answer; the updater tries again on its next start: {detail}"
     )]
     JournalKeyStoreUnavailable { detail: String },
 
-    #[error("[GRDR-UPDATER-0018] another updater is using this state folder: {detail}")]
+    #[error("[GRDR-UPDATER-0022] another updater is using this state folder: {detail}")]
     StateInUse { detail: String },
 }
 
@@ -109,8 +123,12 @@ impl UpdaterError {
             Self::JournalKeyCustody { .. } => "GRDR-UPDATER-0014",
             Self::JournalUntrusted { .. } => "GRDR-UPDATER-0015",
             Self::LegacyStateUnverified { .. } => "GRDR-UPDATER-0016",
-            Self::JournalKeyStoreUnavailable { .. } => "GRDR-UPDATER-0017",
-            Self::StateInUse { .. } => "GRDR-UPDATER-0018",
+            Self::BinarySignatureRejected { .. } => "GRDR-UPDATER-0017",
+            Self::SelfTestFailed { .. } => "GRDR-UPDATER-0018",
+            Self::UpdatePaused { .. } => "GRDR-UPDATER-0019",
+            Self::VersionPinned { .. } => "GRDR-UPDATER-0020",
+            Self::JournalKeyStoreUnavailable { .. } => "GRDR-UPDATER-0021",
+            Self::StateInUse { .. } => "GRDR-UPDATER-0022",
         }
     }
 }

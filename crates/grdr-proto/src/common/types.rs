@@ -198,6 +198,7 @@ pub enum CollectionKind {
     ComplianceWorkspace,
     ProviderWorkspace,
     OperatorState,
+    SavedViews,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

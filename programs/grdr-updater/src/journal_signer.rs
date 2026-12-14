@@ -75,6 +75,15 @@ impl JournalSigner {
         }
     }
 
+    /// Base64-encoded Ed25519 public key matching `key_id`.
+    #[must_use]
+    pub fn public_key_b64(&self) -> String {
+        match &self.key {
+            SignerKey::File(keypair) => keypair.public_key_b64(),
+            SignerKey::Store(key) => key.descriptor.public_key_b64.clone(),
+        }
+    }
+
     /// How the journal key is held, in the device key's custody vocabulary.
     #[must_use]
     pub fn custody_tier(&self) -> KeyCustodyTier {

@@ -20,7 +20,6 @@ use grdr_updater::worker::{UpdaterWorkerConfig, UpdaterWorkerState};
 use support::memory_store::{MemoryStore, broken, not_answering, precondition_unmet};
 
 const SLOT_JOURNAL: &str = "slots.journal.json";
-const SLOT_A: &str = "slot_a.bin";
 const LOCK_FILE: &str = "updater.lock";
 
 fn make_dir(label: &str) -> std::io::Result<PathBuf> {
@@ -71,7 +70,6 @@ fn plant_key_file_and_reseal(root: &Path) -> Result<(), Box<dyn std::error::Erro
     let location = resolve_journal_key_location(InstallProfile::User, root);
     let planted = load_file_signer(&location, JournalKeyCreation::FirstStart)?;
     std::fs::remove_file(root.join(SLOT_JOURNAL))?;
-    std::fs::remove_file(root.join(SLOT_A))?;
     SlotActivationManager::init_new(
         root.to_path_buf(),
         UpdateAuthority::SelfManaged,
@@ -117,7 +115,7 @@ fn a_store_that_does_not_answer_once_journals_exist_is_retried_and_nothing_is_re
     drop(open(&root, ready(&store)).unwrap());
     let journal_before = std::fs::read(root.join(SLOT_JOURNAL)).unwrap();
 
-    assert_code(open(&root, busy()), "GRDR-UPDATER-0017");
+    assert_code(open(&root, busy()), "GRDR-UPDATER-0021");
     assert_code(
         load_journal_signer(
             InstallProfile::User,
@@ -125,7 +123,7 @@ fn a_store_that_does_not_answer_once_journals_exist_is_retried_and_nothing_is_re
             JournalKeyCreation::ExistingOnly,
             &busy(),
         ),
-        "GRDR-UPDATER-0017",
+        "GRDR-UPDATER-0021",
     );
     assert_eq!(
         std::fs::read(root.join(SLOT_JOURNAL)).unwrap(),
@@ -148,7 +146,7 @@ fn a_planted_key_file_is_refused_while_the_store_does_not_answer() {
     plant_key_file_and_reseal(&root).unwrap();
     let forged = std::fs::read(root.join(SLOT_JOURNAL)).unwrap();
 
-    assert_code(open(&root, busy()), "GRDR-UPDATER-0017");
+    assert_code(open(&root, busy()), "GRDR-UPDATER-0021");
     assert_code(open(&root, ready(&store)), "GRDR-UPDATER-0014");
     assert_eq!(std::fs::read(root.join(SLOT_JOURNAL)).unwrap(), forged);
     assert_eq!(store.len(), 1, "the store key is untouched");
@@ -168,7 +166,7 @@ fn a_first_start_while_the_store_does_not_answer_never_seals_with_a_key_file() {
     )
     .unwrap();
 
-    assert_code(open(&root, busy()), "GRDR-UPDATER-0017");
+    assert_code(open(&root, busy()), "GRDR-UPDATER-0021");
     let location = resolve_journal_key_location(InstallProfile::User, &root);
     assert!(!location.path.exists());
     assert!(!root.join(SLOT_JOURNAL).exists());

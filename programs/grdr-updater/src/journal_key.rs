@@ -150,7 +150,7 @@ impl JournalKeyStoreProbe {
         }
     }
 
-    /// How the store may be used, or `GRDR-UPDATER-0017` when it did not answer.
+    /// How the store may be used, or `GRDR-UPDATER-0021` when it did not answer.
     fn store_use(&self) -> Result<StoreUse<'_>, UpdaterError> {
         match self {
             Self::Ready(store) => Ok(StoreUse::Ready(store)),

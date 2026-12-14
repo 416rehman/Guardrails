@@ -498,4 +498,7 @@ impl DualRootVerifier {
 
 #[path = "verify_artifact.rs"]
 mod artifact;
+#[path = "verify_sync.rs"]
+mod sync;
 pub use artifact::{VerifiedUpdateArtifact, enforce_pack_authority};
+pub use sync::ConfinedOriginDirReader;

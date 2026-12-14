@@ -17,6 +17,7 @@ pub(crate) const SLOT_JOURNAL_FILE: &str = "slots.journal.json";
 pub(crate) const SLOT_A_BINARY_FILE: &str = "slot_a.bin";
 pub(crate) const SLOT_B_BINARY_FILE: &str = "slot_b.bin";
 pub(crate) const SLOT_BINARY_FILES: [&str; 2] = [SLOT_A_BINARY_FILE, SLOT_B_BINARY_FILE];
+pub(crate) const SLOTS_DIR_FILES: [&str; 3] = ["slots/a", "slots/b", "slots/active-slot.json"];
 
 /// A journal the updater signs with its journal key.
 pub(crate) struct SignedJournal {
@@ -64,9 +65,9 @@ pub(crate) fn present_journals(
     Ok(present)
 }
 
-/// Whether either slot binary exists in `state_root`.
+/// Whether either legacy or versioned slot artifacts exist in `state_root`.
 pub(crate) fn slot_binary_exists(state_root: &Path) -> Result<bool, UpdaterError> {
-    for file in SLOT_BINARY_FILES {
+    for file in SLOT_BINARY_FILES.iter().chain(SLOTS_DIR_FILES.iter()) {
         if path_exists_nofollow(&state_root.join(file))? {
             return Ok(true);
         }
@@ -74,7 +75,7 @@ pub(crate) fn slot_binary_exists(state_root: &Path) -> Result<bool, UpdaterError
     Ok(false)
 }
 
-/// Delete the slot binaries, then the listed journals, from `state_root`.
+/// Delete the slot binaries and directories, then the listed journals, from `state_root`.
 pub(crate) fn remove_signed_state(
     state_root: &Path,
     journals: &[&SignedJournal],
@@ -90,6 +91,12 @@ pub(crate) fn remove_signed_state(
                 detail: format!("remove updater state {}: {e}", path.display()),
             })?;
         }
+    }
+    let slots_dir = state_root.join(crate::slot_store::SLOTS_DIR);
+    if path_exists_nofollow(&slots_dir)? {
+        std::fs::remove_dir_all(&slots_dir).map_err(|e| UpdaterError::Io {
+            detail: format!("remove updater slot directory {}: {e}", slots_dir.display()),
+        })?;
     }
     Ok(())
 }

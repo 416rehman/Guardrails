@@ -174,6 +174,38 @@ pub struct DaemonData {
     pub sensors: Vec<SensorReport>,
     pub recorded_sensor_gaps: Vec<SensorReport>,
     pub endpoint_gaps: Vec<SensorReport>,
+    pub update_authority: grdr_model::UpdateAuthority,
+    pub update_status: Option<grdr_wire::update_ipc::UpdateStatusSnapshot>,
+    pub update_missing_root_reason: Option<String>,
+    pub pending_update_reports: VecDeque<grdr_model::UpdateReport>,
+    pub executed_command_ids: VecDeque<String>,
+    pub handover_consumed: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FastFloorMeta {
+    inner: std::sync::Arc<std::sync::RwLock<(String, u64)>>,
+}
+
+pub(crate) struct InteractiveDecideGuard {
+    pub(crate) counter: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+pub(crate) struct RuleStateBackup {
+    packs: Vec<PolicyPack>,
+    grants: Vec<grdr_model::Grant>,
+    revoked_grant_ids: VecDeque<String>,
+    local_grant_owners: std::collections::HashMap<String, CallerPrincipal>,
+    approvals: Vec<grdr_store_local::StoredLocalApproval>,
+    approval_targets: std::collections::BTreeMap<String, String>,
+    approval_streaks: std::collections::BTreeMap<String, grdr_store_local::StoredApprovalStreak>,
+    pending_approvals: Vec<crate::approval_ops::PendingApproval>,
+    kill_switch: KillSwitchState,
+    trusted_keys: Vec<TrustedKeyInfo>,
+    last_checkin_server_s: Option<i64>,
+    epoch: u64,
+    prior_floor_rules: Vec<FloorRuleRecord>,
+    floor: CompiledFloorCache,
 }
 
 impl DaemonLifecycle {
@@ -246,6 +278,19 @@ impl CallerPrincipal {
     #[must_use]
     pub fn same_principal(&self, other: &Self) -> bool {
         self.same_account(other) && self.containment == other.containment
+    }
+
+    /// A stable key naming this caller's OS account, under which its records are stored; `None`
+    /// for an unidentified caller, who owns nothing.
+    #[must_use]
+    pub fn account_key(&self) -> Option<String> {
+        self.identified().then(|| {
+            format!(
+                "uid={};sid={}",
+                self.uid.map(|u| u.to_string()).unwrap_or_default(),
+                self.windows_sid.as_deref().unwrap_or_default()
+            )
+        })
     }
 
     #[must_use]
@@ -356,5 +401,75 @@ impl SupervisedProxyIdentity {
             Self::Running(ident)
                 if ident.pid == pid && ident.started_at_ticks == started_at_ticks
         )
+    }
+}
+
+impl FastFloorMeta {
+    pub(crate) fn new(digest_hex: String, epoch: u64) -> Self {
+        Self {
+            inner: std::sync::Arc::new(std::sync::RwLock::new((digest_hex, epoch))),
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> (String, u64) {
+        self.inner
+            .read()
+            .map_or_else(|e| e.into_inner().clone(), |g| g.clone())
+    }
+
+    pub(crate) fn epoch(&self) -> u64 {
+        self.inner.read().map_or_else(|e| e.into_inner().1, |g| g.1)
+    }
+
+    pub(crate) fn sync(&self, digest_hex: &str, epoch: u64) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.0.clear();
+        guard.0.push_str(digest_hex);
+        guard.1 = epoch;
+    }
+}
+
+impl Drop for InteractiveDecideGuard {
+    fn drop(&mut self) {
+        self.counter
+            .fetch_sub(1, std::sync::atomic::Ordering::Release);
+    }
+}
+
+impl RuleStateBackup {
+    pub(crate) fn capture(guard: &DaemonData) -> Self {
+        Self {
+            packs: guard.packs.clone(),
+            grants: guard.grants.clone(),
+            revoked_grant_ids: guard.revoked_grant_ids.clone(),
+            local_grant_owners: guard.local_grant_owners.clone(),
+            approvals: guard.approvals.clone(),
+            approval_targets: guard.approval_targets.clone(),
+            approval_streaks: guard.approval_streaks.clone(),
+            pending_approvals: guard.pending_approvals.clone(),
+            kill_switch: guard.kill_switch.clone(),
+            trusted_keys: guard.trusted_keys.clone(),
+            last_checkin_server_s: guard.last_checkin_server_s,
+            epoch: guard.epoch,
+            prior_floor_rules: guard.prior_floor_rules.clone(),
+            floor: guard.floor.clone(),
+        }
+    }
+
+    pub(crate) fn restore(self, guard: &mut DaemonData) {
+        guard.packs = self.packs;
+        guard.grants = self.grants;
+        guard.revoked_grant_ids = self.revoked_grant_ids;
+        guard.local_grant_owners = self.local_grant_owners;
+        guard.approvals = self.approvals;
+        guard.approval_targets = self.approval_targets;
+        guard.approval_streaks = self.approval_streaks;
+        guard.pending_approvals = self.pending_approvals;
+        guard.kill_switch = self.kill_switch;
+        guard.trusted_keys = self.trusted_keys;
+        guard.last_checkin_server_s = self.last_checkin_server_s;
+        guard.epoch = self.epoch;
+        guard.prior_floor_rules = self.prior_floor_rules;
+        guard.floor = self.floor;
     }
 }

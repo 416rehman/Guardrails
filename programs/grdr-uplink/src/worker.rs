@@ -25,10 +25,7 @@ use crate::staging_fs::ensure_private_staging_dir;
 use crate::tls_pin::{TlsPinPolicy, TlsTransportOptions};
 use crate::watermark::WatermarkTracker;
 use crate::worker_connect::{configure_auth, configure_transport};
-use crate::worker_http::{
-    FlushRequest, LiveEnv, execute_live_flush_batch, process_checkin_command,
-    validate_worker_config,
-};
+use crate::worker_http::{FlushRequest, LiveEnv, execute_live_flush_batch, validate_worker_config};
 use crate::worker_pool::WorkerHttpPool;
 use crate::worker_stage::{boot_mono_ms, handle_stage_artifact_command, parse_lane, wall_unix_s};
 use crate::worker_verify::{
@@ -55,7 +52,7 @@ pub struct UplinkWorkerConfig {
 }
 
 #[derive(Debug)]
-struct WorkerPolicy {
+pub(crate) struct WorkerPolicy {
     device_id: String,
     network_mode: NetworkMode,
     proxy: ProxySelection,
@@ -70,23 +67,23 @@ struct WorkerPolicy {
 /// Stateful worker coordinating fleet schedules, priority lane packing, staging, and verification.
 #[derive(Debug)]
 pub struct UplinkWorkerState {
-    policy: WorkerPolicy,
-    server_url: Option<String>,
+    pub(crate) policy: WorkerPolicy,
+    pub(crate) server_url: Option<String>,
     schedule: ScheduleManager,
     batcher: LaneBatcher,
-    channel: ControlChannel,
+    pub(crate) channel: ControlChannel,
     stager: OpaqueArtifactStager,
-    verifier: Option<ResponseVerifier>,
-    http_pool: WorkerHttpPool,
-    watermarks: WatermarkTracker,
-    seen_request_digests: VecDeque<String>,
+    pub(crate) verifier: Option<ResponseVerifier>,
+    pub(crate) http_pool: WorkerHttpPool,
+    pub(crate) watermarks: WatermarkTracker,
+    pub(crate) seen_request_digests: VecDeque<String>,
     record_hashes: BTreeMap<(Lane, u64), String>,
     last_acked_hashes: BTreeMap<Lane, String>,
     last_hash_hex: String,
 }
 
 impl WorkerPolicy {
-    fn live_env(&self, now_wall_s: i64, now_mono_ms: u64) -> LiveEnv<'_> {
+    pub(crate) fn live_env(&self, now_wall_s: i64, now_mono_ms: u64) -> LiveEnv<'_> {
         LiveEnv {
             network_mode: &self.network_mode,
             proxy: &self.proxy,
@@ -262,6 +259,9 @@ impl UplinkWorkerState {
             ),
             "flush_spool" => self.handle_flush_spool(cmd, clock),
             "check_in" => self.handle_check_in(cmd, clock),
+            "poll_updates" => self.handle_poll_updates(cmd, clock),
+            "report_update" => self.handle_report_update(cmd, clock),
+            "fetch_commands" => self.handle_fetch_commands(cmd, clock),
             "stage_artifact" | "stage_artifact_chunk" => handle_stage_artifact_command(
                 &mut self.stager,
                 self.watermarks.durable_through(),
@@ -488,54 +488,8 @@ impl UplinkWorkerState {
             let _ = self.record_hashes.remove(&key);
         }
     }
-
-    fn handle_check_in(&mut self, cmd: &UplinkCommandFrame, clock: &dyn Clock) -> UplinkEventFrame {
-        let (now_mono, now_wall_s) = match read_clocks(clock) {
-            Ok(pair) => pair,
-            Err(err) => {
-                return degraded_event(
-                    &cmd.command_id,
-                    "checkin",
-                    self.watermarks.durable_through(),
-                    &err,
-                );
-            }
-        };
-
-        let outcome = match process_checkin_command(
-            &mut self.http_pool,
-            cmd,
-            self.server_url.as_deref(),
-            self.policy.live_env(now_wall_s, now_mono),
-            self.verifier.as_mut(),
-            &mut self.seen_request_digests,
-        ) {
-            Ok(out) => out,
-            Err(err) => {
-                return degraded_event(
-                    &cmd.command_id,
-                    "checkin",
-                    self.watermarks.durable_through(),
-                    &err,
-                );
-            }
-        };
-
-        self.channel.enter_subscribe("cell-0", now_mono);
-        UplinkEventFrame {
-            command_id: cmd.command_id.clone(),
-            ack_lane: outcome.server_url,
-            durable_through_seq: self.watermarks.durable_through(),
-            checkin_blob: outcome.response_body,
-            checkin_signature_b64: outcome.proof.signature_b64,
-            checkin_response_cert_b64: outcome.proof.response_cert_b64,
-            staged_manifest_path: String::new(),
-            degraded_reason: String::new(),
-            ..UplinkEventFrame::default()
-        }
-    }
 }
 
-fn read_clocks(clock: &dyn Clock) -> Result<(u64, i64), UplinkError> {
+pub(crate) fn read_clocks(clock: &dyn Clock) -> Result<(u64, i64), UplinkError> {
     Ok((boot_mono_ms(clock)?, wall_unix_s(clock)?))
 }

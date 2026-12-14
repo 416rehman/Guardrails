@@ -109,7 +109,7 @@ fn a_store_that_does_not_answer_on_create_is_retried_never_replaced_by_the_file(
     let store = Arc::new(MemoryStore::default());
     store.fail(Op::Create, Some(not_answering()));
 
-    assert_code(open(&root, ready(&store)), "GRDR-UPDATER-0017");
+    assert_code(open(&root, ready(&store)), "GRDR-UPDATER-0021");
     assert!(!key_file(&root).exists());
     assert!(!root.join(SLOT_JOURNAL).exists());
 

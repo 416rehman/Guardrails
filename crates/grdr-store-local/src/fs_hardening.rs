@@ -434,17 +434,26 @@ pub fn sync_parent_dir(path: &Path) -> Result<(), String> {
 }
 
 pub fn atomic_write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    atomic_write_private_inner(path, bytes, true)
+    atomic_write_private_inner(path, bytes, true, true)
 }
 
 pub fn atomic_write_private_in_verified_dir(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    atomic_write_private_inner(path, bytes, false)
+    atomic_write_private_inner(path, bytes, false, true)
+}
+
+pub fn atomic_write_private_in_verified_dir_with_sync(
+    path: &Path,
+    bytes: &[u8],
+    fsync: bool,
+) -> Result<(), String> {
+    atomic_write_private_inner(path, bytes, false, fsync)
 }
 
 fn atomic_write_private_inner(
     path: &Path,
     bytes: &[u8],
     force_private_parent: bool,
+    fsync: bool,
 ) -> Result<(), String> {
     reject_traversal(path)?;
     let parent = path
@@ -496,8 +505,10 @@ fn atomic_write_private_inner(
     let write_res = (|| -> Result<(), String> {
         tmp.write_all(bytes)
             .map_err(|e| format!("write tmp {}: {e}", redact_path_label(&tmp_path)))?;
-        tmp.sync_all()
-            .map_err(|e| format!("fsync tmp {}: {e}", redact_path_label(&tmp_path)))?;
+        if fsync {
+            tmp.sync_all()
+                .map_err(|e| format!("fsync tmp {}: {e}", redact_path_label(&tmp_path)))?;
+        }
         Ok(())
     })();
     drop(tmp);
@@ -512,6 +523,8 @@ fn atomic_write_private_inner(
         return Err(format!("rename to {}: {err}", redact_path_label(path)));
     }
     set_private_file_perms(path)?;
-    sync_parent_dir(path)?;
+    if fsync {
+        sync_parent_dir(path)?;
+    }
     Ok(())
 }

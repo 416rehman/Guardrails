@@ -21,7 +21,6 @@ use grdr_wire::messages::UpdaterCommandFrame;
 use support::memory_store::{MemoryStore, Op, broken, not_answering, precondition_unmet};
 
 const SLOT_JOURNAL: &str = "slots.journal.json";
-const SLOT_A: &str = "slot_a.bin";
 
 pub(crate) fn make_dir(label: &str) -> std::io::Result<PathBuf> {
     let base = std::env::var_os(if cfg!(windows) {
@@ -154,7 +153,7 @@ fn a_second_worker_on_the_same_state_is_refused() {
     let root = make_dir("second-worker").unwrap();
     let store = Arc::new(MemoryStore::default());
     let worker = open(&root, with_store(&store)).unwrap();
-    assert_code(open(&root, with_store(&store)), "GRDR-UPDATER-0018");
+    assert_code(open(&root, with_store(&store)), "GRDR-UPDATER-0022");
     drop(worker);
     drop(open(&root, with_store(&store)).unwrap());
     let _ = std::fs::remove_dir_all(&root);
@@ -224,7 +223,6 @@ fn a_key_file_planted_beside_the_store_key_is_refused() {
     let location = resolve_journal_key_location(InstallProfile::User, &root);
     let planted = load_file_signer(&location, JournalKeyCreation::FirstStart).unwrap();
     std::fs::remove_file(root.join(SLOT_JOURNAL)).unwrap();
-    std::fs::remove_file(root.join(SLOT_A)).unwrap();
     SlotActivationManager::init_new(
         root.clone(),
         UpdateAuthority::SelfManaged,
@@ -311,7 +309,7 @@ fn a_store_that_does_not_answer_on_first_start_is_retried_not_replaced() {
     let root = make_dir("load-unavailable-first").unwrap();
     let store = Arc::new(MemoryStore::default());
     store.fail(Op::Load, Some(not_answering()));
-    assert_code(open(&root, with_store(&store)), "GRDR-UPDATER-0017");
+    assert_code(open(&root, with_store(&store)), "GRDR-UPDATER-0021");
     assert!(key_files(&root).unwrap().is_empty());
 
     store.fail(Op::Load, None);
@@ -345,7 +343,7 @@ fn a_store_that_does_not_answer_once_journals_exist_is_retried_not_replaced() {
 
     store.fail(Op::Load, Some(not_answering()));
     let refused = open(&root, with_store(&store)).err().unwrap();
-    assert_eq!(refused.code(), "GRDR-UPDATER-0017");
+    assert_eq!(refused.code(), "GRDR-UPDATER-0021");
     assert!(
         !refused.to_string().contains("someone"),
         "store detail is free of local paths: {refused}"
@@ -381,7 +379,7 @@ fn store_signatures_are_checked_before_use() {
     store.fail(Op::Sign, Some(not_answering()));
     assert_code(
         signer.sign_bytes("grdr.test.v1", b"payload"),
-        "GRDR-UPDATER-0017",
+        "GRDR-UPDATER-0021",
     );
     store.fail(Op::Sign, None);
     store.sign_with_stranger(true);

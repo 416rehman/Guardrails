@@ -7,7 +7,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use grdr_os_clock::{Clock, SystemClock};
-use grdr_store_local::daemon_codecs::{encode_history_entries_json, encode_receipt_list_json};
 use grdr_wire::frame::{WireFrame, WirePayload};
 use grdr_wire::messages::{
     DaemonHealthSummary, DecideRequestFrame, DecideVerdictFrame, EndpointServiceKind, ErrorFrame,
@@ -20,16 +19,13 @@ use prost::Message;
 use crate::approval_ops::{
     handle_issue_grant, handle_kill_switch, handle_prepare_approval, handle_revoke_grant,
 };
-use crate::dir_guard::session_recorder_key;
+use crate::local_queries::{
+    handle_list_receipts, handle_local_status, handle_query_history, handle_query_spool,
+};
 use crate::p8_scrub::scrub_p8_text;
 use crate::sensor_ingest::handle_sensor_ingest_frame;
-use crate::state::{
-    AuthenticatedClientInfo, CallerPrincipal, DaemonState, DecisionOrigin, now_wall,
-};
+use crate::state::{AuthenticatedClientInfo, CallerPrincipal, DaemonState, DecisionOrigin};
 use crate::types::LocalAccess;
-
-const MAX_LOCAL_RECEIPTS: usize = 64;
-const MAX_LOCAL_HISTORY: usize = 64;
 
 pub(crate) fn authorize_client<S: FrameStream>(
     chan: &AuthenticatedChannel<S>,
@@ -80,7 +76,7 @@ pub fn handle_authenticated_client<S: FrameStream>(
                 let mono = clock
                     .boot_uptime()
                     .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-                let epoch = state.inner.lock().map_or(1, |g| g.epoch);
+                let epoch = state.current_epoch();
                 if let Err(err) = chan.send_frame(WireFrame::with_payload(
                     stream_id,
                     0,
@@ -164,7 +160,7 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
     caller: &CallerPrincipal,
     origin: DecisionOrigin,
 ) {
-    let epoch = state.inner.lock().map_or(1, |g| g.epoch);
+    let epoch = state.current_epoch();
     let accepted_mono = clock
         .boot_uptime()
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -242,8 +238,10 @@ pub(crate) fn dispatch_with_access(
     let accessible = match kind {
         LocalCommandKind::Ping
         | LocalCommandKind::Status
+        | LocalCommandKind::UpdateStatus
         | LocalCommandKind::QuerySpool
-        | LocalCommandKind::ListReceipts => true,
+        | LocalCommandKind::ListReceipts
+        | LocalCommandKind::ReadActivity => true,
         LocalCommandKind::PrepareApproval
         | LocalCommandKind::ListApprovals
         | LocalCommandKind::GetApproval
@@ -281,6 +279,7 @@ pub(crate) fn dispatch_with_access(
         LocalCommandKind::Status => handle_local_status(req, state, privileged_caller, caller),
         LocalCommandKind::Evaluate => handle_local_evaluate(req, state, caller),
         LocalCommandKind::ListReceipts => handle_list_receipts(req, state, caller),
+        LocalCommandKind::ReadActivity => crate::activity_reads::handle(req, state, caller),
         LocalCommandKind::SetKillSwitch => handle_kill_switch(req, state, caller),
         LocalCommandKind::IssueGrant => handle_issue_grant(req, state, caller),
         LocalCommandKind::PrepareApproval => handle_prepare_approval(req, state, caller),
@@ -299,95 +298,19 @@ pub(crate) fn dispatch_with_access(
         LocalCommandKind::SetRuleMode => {
             crate::rule_ops::handle_set_rule_mode(req, state, privileged_caller, caller)
         }
+        LocalCommandKind::UpdateStatus
+        | LocalCommandKind::UpdateCheck
+        | LocalCommandKind::UpdateApply
+        | LocalCommandKind::UpdateRollback
+        | LocalCommandKind::UpdatePause
+        | LocalCommandKind::UpdateResume
+        | LocalCommandKind::UpdatePin => {
+            crate::update_ops::handle_local_update_command(kind, req, state, privileged_caller)
+        }
         LocalCommandKind::Unspecified => {
             local_err(req, "GRDR-DAEM-0004", "unspecified local command kind")
         }
     }
-}
-
-fn handle_local_status(
-    req: &LocalRequestFrame,
-    state: &DaemonState,
-    privileged_caller: bool,
-    caller: &CallerPrincipal,
-) -> LocalResponseFrame {
-    if privileged_caller {
-        crate::status_projection::refresh_updater_custody(state, &req.request_id);
-    }
-    let health = state.health_summary();
-    let payload = state
-        .inner
-        .lock()
-        .ok()
-        .and_then(|g| {
-            let uplink = match &g.uplink {
-                crate::state::UplinkState::LocalOnly
-                    if g.fleet == crate::state::FleetEnrollment::Unenrolled =>
-                {
-                    "not_enrolled".to_string()
-                }
-                crate::state::UplinkState::LocalOnly => "connecting".to_string(),
-                crate::state::UplinkState::Connected { server_url } => {
-                    if privileged_caller {
-                        format!("connected:{server_url}")
-                    } else {
-                        "connected".to_string()
-                    }
-                }
-                crate::state::UplinkState::Degraded { reason } => {
-                    if privileged_caller {
-                        format!("degraded:{}", scrub_p8_text(reason))
-                    } else {
-                        "degraded".to_string()
-                    }
-                }
-            };
-            let mut discovery = g.discovery.clone();
-            if !privileged_caller {
-                discovery.scanned_paths.clear();
-                discovery.warnings.clear();
-                discovery.mcp_servers.clear();
-                discovery.artifacts.clear();
-                for ag in &mut discovery.agents {
-                    ag.config_path = String::new();
-                }
-            }
-            let now = now_wall();
-            let grants =
-                crate::status_projection::collect_status_grants(&g, privileged_caller, caller, now);
-            let rules = crate::status_projection::collect_status_rules(&g);
-            let mut device_key = g.device_keystore.report();
-            device_key.fallback_reason = device_key.fallback_reason.map(|r| scrub_p8_text(&r));
-            let key_custody_tier = device_key.custody_tier.as_str();
-            let (updater_journal_key, updater_journal_key_error) =
-                crate::status_projection::project_updater_journal_key(&g);
-            serde_json::to_vec(&serde_json::json!({
-                "device_id": g.device_id,
-                "hostname": g.hostname,
-                "install_profile": g.install_profile,
-                "uplink": uplink,
-                "kill_switch": g.kill_switch,
-                "packs_count": g.packs.len(),
-                "grants_count": g.grants.len(),
-                "discovery": discovery,
-                "epoch": g.epoch,
-                "lifecycle": g.lifecycle.as_str(),
-                "recovery_code": g.lifecycle.recovery_code(),
-                "recovery_snapshot_code": g.lifecycle.recovery_snapshot_code(),
-                "caller_privileged": privileged_caller,
-                "grants": grants,
-                "rules": rules,
-                "sensors": g.sensors,
-                "device_key": device_key,
-                "key_custody_tier": key_custody_tier,
-                "updater_journal_key": updater_journal_key,
-                "updater_journal_key_error": updater_journal_key_error,
-                "identity_signing_custody": "software-file",
-            }))
-            .ok()
-        })
-        .unwrap_or_default();
-    local_ok(req, "status", payload, Some(health))
 }
 
 fn handle_local_evaluate(
@@ -407,85 +330,6 @@ fn handle_local_evaluate(
         ),
         Err(err) => local_err_for_message(req, "GRDR-DAEM-0002", &scrub_p8_text(&err)),
     }
-}
-
-fn handle_list_receipts(
-    req: &LocalRequestFrame,
-    state: &DaemonState,
-    caller: &CallerPrincipal,
-) -> LocalResponseFrame {
-    let limit = usize::try_from(req.limit)
-        .unwrap_or(MAX_LOCAL_RECEIPTS)
-        .clamp(1, MAX_LOCAL_RECEIPTS);
-    let session_filter = req.argument.trim();
-    let Ok(guard) = state.inner.lock() else {
-        return local_err(req, "GRDR-DAEM-0002", "state lock poisoned");
-    };
-    let filtered: Vec<_> = guard
-        .recent_receipts
-        .iter()
-        .rev()
-        .filter(|r| {
-            let owner_ok = guard.receipt_owners.iter().any(|owner| {
-                owner.receipt_id == r.receipt_id && owner.principal.same_account(caller)
-            });
-            owner_ok && (session_filter.is_empty() || r.session_id == session_filter)
-        })
-        .take(limit)
-        .cloned()
-        .collect();
-    let mut ordered = filtered;
-    ordered.reverse();
-    match encode_receipt_list_json(&ordered) {
-        Ok(bytes) => local_ok(req, &format!("receipts:{}", ordered.len()), bytes, None),
-        Err(err) => local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err.to_string())),
-    }
-}
-
-fn handle_query_history(req: &LocalRequestFrame, state: &DaemonState) -> LocalResponseFrame {
-    let limit = usize::try_from(req.limit)
-        .unwrap_or(MAX_LOCAL_HISTORY)
-        .clamp(1, MAX_LOCAL_HISTORY);
-    let now_s = now_wall().as_second();
-    let from_s = now_s.saturating_sub(72 * 3600);
-    let session_arg = req.argument.trim();
-    if session_arg.is_empty() {
-        return local_err(
-            req,
-            "GRDR-DAEM-0004",
-            "QueryHistory requires non-empty session argument",
-        );
-    }
-    let query_res = {
-        let Ok(guard) = state.inner.lock() else {
-            return local_err(req, "GRDR-DAEM-0002", "state lock poisoned");
-        };
-        let hashed_session = session_recorder_key(&guard.device_id, session_arg);
-        guard
-            .recorder
-            .query_events(from_s, now_s, Some(&hashed_session), limit)
-    };
-    match query_res {
-        Ok(entries) => match encode_history_entries_json(&entries) {
-            Ok(bytes) => local_ok(
-                req,
-                &format!("history_entries:{}", entries.len()),
-                bytes,
-                Some(state.health_summary()),
-            ),
-            Err(err) => local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err.to_string())),
-        },
-        Err(err) => local_err(req, "GRDR-DAEM-0002", &scrub_p8_text(&err.to_string())),
-    }
-}
-
-fn handle_query_spool(req: &LocalRequestFrame, state: &DaemonState) -> LocalResponseFrame {
-    let health = state.health_summary();
-    let summary = format!(
-        "spool_bytes:{};gap_count:{}",
-        health.spool_bytes, health.gap_count
-    );
-    local_ok(req, &summary, Vec::new(), Some(health))
 }
 
 pub(crate) fn local_ok(
@@ -535,6 +379,7 @@ pub(crate) fn local_err_for_message(
 mod tests {
     use super::*;
     use crate::dir_guard::{default_principal, private_ephemeral_base_dir};
+    use crate::state::now_wall;
     use grdr_model::{
         ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, SigningKeypairExt,
     };
@@ -610,7 +455,7 @@ mod tests {
 
         crate::runtime_loops::record_updater_start_error(
             &state,
-            "handshake with grdr-updater failed: GRDR-WIRE-0010: GRDR-UPDATER-0017: TPM busy",
+            "handshake with grdr-updater failed: GRDR-WIRE-0010: GRDR-UPDATER-0021: TPM busy",
         );
         let status_err_resp = dispatch_local_command(
             &LocalRequestFrame {
@@ -635,7 +480,7 @@ mod tests {
             err_doc
                 .get("updater_journal_key_error")
                 .and_then(|v| v.as_str()),
-            Some("GRDR-UPDATER-0017")
+            Some("GRDR-UPDATER-0021")
         );
 
         crate::runtime_loops::record_journal_key_custody(&state, "hardware-tpm");

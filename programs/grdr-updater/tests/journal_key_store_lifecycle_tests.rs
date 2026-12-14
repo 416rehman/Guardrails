@@ -213,7 +213,7 @@ fn uninstall_waits_for_the_running_updater() {
         remove_journal_key(InstallProfile::User, &root, &ready(&store))
             .err()
             .map(|e| e.code()),
-        Some("GRDR-UPDATER-0018")
+        Some("GRDR-UPDATER-0022")
     );
     assert!(root.join(SLOT_JOURNAL).exists());
     assert_eq!(store.len(), 1);
@@ -247,7 +247,7 @@ fn uninstall_stops_when_the_store_fails_to_delete() {
         remove_journal_key(InstallProfile::User, &root, &ready(&store))
             .err()
             .map(|e| e.code()),
-        Some("GRDR-UPDATER-0017")
+        Some("GRDR-UPDATER-0021")
     );
     assert_eq!(store.len(), 1);
     let _ = std::fs::remove_dir_all(&root);
