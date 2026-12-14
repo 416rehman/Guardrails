@@ -29,7 +29,7 @@ import type { ConsoleSearchParams } from "../searchSchema";
 import { BrowserPoliciesSection } from "./BrowserPoliciesSection";
 import { RuleHistoryDialog } from "./RuleHistoryDialog";
 import { CedarProjectionPanel, ReplayImpactCard, RuleEditorCard } from "./ProtectRuleViews";
-import { ProtectDeleteDialog } from "./ProtectDeleteDialog";
+import { ProtectDeleteDialog, type DeleteRuleResult } from "./ProtectDeleteDialog";
 
 type EditorViewMode = (typeof CONSOLE_ROUTES)["protect.rules"]["views"][number];
 
@@ -203,20 +203,24 @@ export function ProtectPage({
     setDialog({ kind: "editing", ruleId: rule.id });
   }
 
-  async function handleDeleteRule(ruleId: string, typedText: string) {
+  async function handleDeleteRule(ruleId: string, typedText: string): Promise<DeleteRuleResult> {
     setFeedback({ kind: "none" });
     try {
       await api.deleteRule(ruleId, typedText);
       setDialog({ kind: "idle" });
       onUpdated();
+      return { ok: true };
     } catch (err) {
+      const message = err instanceof Error ? err.message : "Failed deleting policy rule.";
       const keepDialog =
         err instanceof ConnectApiError &&
         (err.grdrCode === "GRDR-AUTH-0011" || err.grdrCode === "GRDR-AUTH-0012");
       if (!keepDialog) {
         setDialog({ kind: "idle" });
+        setFeedback({ kind: "error", message });
+        return { ok: true };
       }
-      setFeedback({ kind: "error", message: (err as Error).message });
+      return { ok: false, error: message };
     }
   }
 
@@ -458,14 +462,13 @@ export function ProtectPage({
       <ProtectDeleteDialog
         ruleId={confirmDeleteId}
         phrase={confirmDeletePhrase}
-        errorMessage={feedback.kind === "error" ? feedback.message : undefined}
         onChangePhrase={(phrase) => {
           if (dialog.kind === "confirmingDelete") {
             setDialog({ ...dialog, phrase });
           }
         }}
         onClose={() => setDialog({ kind: "idle" })}
-        onConfirm={(id, typedText) => void handleDeleteRule(id, typedText)}
+        onConfirm={(id, typedText) => handleDeleteRule(id, typedText)}
       />
       {historyRule && (
         <RuleHistoryDialog key={historyRule.id} rule={historyRule} onClose={() => setHistoryRule(null)} />
