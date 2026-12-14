@@ -12,8 +12,8 @@ use tracing_subscriber::EnvFilter;
 
 use grdr_mcp::decision::{DEFAULT_DECIDE_TIMEOUT_MS, IpcDaemonDecisionSource};
 use grdr_mcp::http_upstream::HttpUpstreamConfig;
-use grdr_mcp::ssrf::SsrfPolicy;
 use grdr_mcp::transport::{McpBrokerService, build_http_router, mediate_stdio_lines};
+use grdr_mcp_relay::SsrfPolicy;
 use grdr_sandbox_engine::spawn::prepare_contained_spawn;
 use grdr_sandbox_engine::worker::mcp_server_spec;
 use grdr_wire::peer_auth::Profile;
@@ -98,6 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match cli.mode {
         BrokerMode::Stdio { command } => {
+            service = service.with_server_argv(command.clone());
             let Some(program) = command.first() else {
                 return Err("GRDR-MCP-0007: missing child MCP command".into());
             };
