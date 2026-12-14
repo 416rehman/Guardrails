@@ -10,6 +10,7 @@ import {
   connectPost,
   type StepUpProofHeaders,
 } from "./connect";
+import { roleApi } from "./client-roles";
 import { surfaceApi } from "./client-surfaces";
 import { supportApi } from "./client-support";
 import {
@@ -576,5 +577,6 @@ export const api = {
     ),
   ...surfaceApi,
   ...admissionApi,
+  ...roleApi,
   ...supportApi,
 };

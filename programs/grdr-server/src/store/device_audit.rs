@@ -427,6 +427,12 @@ impl AppState {
         .await
     }
 
+    /// Adds `entry` to the audit log durably. An entry whose id is already there is not added
+    /// again, so a record can be delivered more than once.
+    pub(crate) async fn record_audit(&self, entry: AuditEntry) -> Result<(), CodedError> {
+        self.record_endpoint_audit(entry).await
+    }
+
     async fn record_endpoint_audit(&self, entry: AuditEntry) -> Result<(), CodedError> {
         let cutoff = self.support_audit_cutoff(entry.timestamp).ok();
         let entry = [entry];

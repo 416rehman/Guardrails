@@ -22,6 +22,7 @@ function parseCliArgs(argv) {
   let version = "next";
   let includePseudoLocales = false;
   let customOutDir = null;
+  let basePath;
   const positional = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -40,6 +41,17 @@ function parseCliArgs(argv) {
     }
     if (token.startsWith("--outDir=")) {
       customOutDir = token.slice("--outDir=".length);
+      continue;
+    }
+    if (token === "--base-path") {
+      const next = argv[i + 1];
+      if (next === undefined) throw new Error("--base-path requires a value");
+      basePath = next;
+      i++;
+      continue;
+    }
+    if (token.startsWith("--base-path=")) {
+      basePath = token.slice("--base-path=".length);
       continue;
     }
     if (token === "--version") {
@@ -67,6 +79,7 @@ function parseCliArgs(argv) {
     version: assertSafeVersionId(version),
     includePseudoLocales,
     customOutDir,
+    basePath,
   };
 }
 
@@ -77,6 +90,7 @@ async function main() {
     repoRoot,
     version: parsed.version,
     includePseudoLocales: parsed.includePseudoLocales,
+    basePath: parsed.basePath,
   });
 
   const stageDir = resolve(docsRoot, ".tanstack", `build-${parsed.version}`);
@@ -86,6 +100,9 @@ async function main() {
     GRDR_DOCS_PSEUDO_LOCALES: parsed.includePseudoLocales ? "1" : "0",
     GRDR_DOCS_STAGE_DIR: stageDir,
   };
+  if (parsed.basePath !== undefined) {
+    env.GRDR_DOCS_BASE_PATH = config.basePath;
+  }
 
   const viteBin = resolve(docsRoot, "node_modules", "vite", "bin", "vite.js");
   if (parsed.command === "dev") {

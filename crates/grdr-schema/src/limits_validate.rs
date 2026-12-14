@@ -123,6 +123,10 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             s.relational.set_transaction_life_ms,
         ),
         (
+            "server.tenancy.custom_role_name_max_chars",
+            u64::from(s.tenancy.custom_role_name_max_chars),
+        ),
+        (
             "server.lake.row_group_max_rows",
             u64::from(s.lake.row_group_max_rows),
         ),

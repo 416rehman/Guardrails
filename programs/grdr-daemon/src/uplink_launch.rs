@@ -40,6 +40,8 @@ pub(crate) struct UplinkLauncher {
     isolated: bool,
     overrides: UplinkOverrides,
     applied: Option<FleetLink>,
+    last_pins: Option<ServerPinState>,
+    last_degraded_reason: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -62,6 +64,8 @@ impl UplinkLauncher {
             isolated,
             overrides,
             applied: None,
+            last_pins: None,
+            last_degraded_reason: None,
         })
     }
 
@@ -91,7 +95,8 @@ impl UplinkLauncher {
             resolve_fleet_link(self.profile, current_record(state), &self.overrides)?,
             &self.overrides.spki_pins,
         );
-        record_server_pins(state, pins);
+        record_server_pins(state, pins.clone());
+        self.last_pins = Some(pins);
         let has_cli_anchor = cli_pins
             .iter()
             .any(|key| key.allows(KeyPurpose::CheckinReply));
@@ -133,14 +138,23 @@ impl UplinkLauncher {
         };
         match resolve_fleet_link(self.profile, current_record(state), &self.overrides) {
             Ok(link) => {
+                self.last_degraded_reason = None;
                 let (link, pins) =
                     with_published_pins(&paths.state_dir, link, &self.overrides.spki_pins);
-                record_server_pins(state, pins);
+                if self.last_pins.as_ref() != Some(&pins) {
+                    record_server_pins(state, pins.clone());
+                    self.last_pins = Some(pins);
+                }
                 if self.applied.as_ref() != Some(&link) {
                     self.apply(state, &paths, link, &[], TrustSyncMode::QueueAsync);
                 }
             }
-            Err(err) => publish_degraded(state, err, None, None),
+            Err(err) => {
+                if self.last_degraded_reason.as_ref() != Some(&err) {
+                    self.last_degraded_reason = Some(err.clone());
+                    publish_degraded(state, err, None, None);
+                }
+            }
         }
     }
 

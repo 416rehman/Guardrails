@@ -13,7 +13,9 @@ use grdr_wire::device_request::{
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, ServerSecurityConfig};
+use crate::auth::{
+    AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind, ServerSecurityConfig,
+};
 use crate::bff::OPERATOR_TENANT;
 use crate::device_auth::{require_device_administrator, require_tenant_console};
 use crate::device_auth_tests::{TestEndpoint, post};
@@ -523,12 +525,18 @@ async fn neither_a_device_nor_the_operator_realm_reaches_the_admission_queue() {
         let (status, _) = post(&fleet.app, signed).await;
         assert_ne!(status, StatusCode::OK, "a device reached {method}");
     }
-    for plane in [AuthPlane::Operator, AuthPlane::Device] {
+    for (plane, kind) in [
+        (AuthPlane::Operator, PrincipalKind::Person),
+        (AuthPlane::Device, PrincipalKind::Device),
+    ] {
         let auth = AuthContext {
             principal_id: "probe".into(),
             tenant_id: DEFAULT_TENANT.into(),
             plane,
-            scopes: Vec::new(),
+            kind,
+            roles: Vec::new(),
+            token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::None,
         };
         assert!(require_tenant_console(&auth).is_err());

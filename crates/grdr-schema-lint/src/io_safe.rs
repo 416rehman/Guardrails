@@ -99,6 +99,12 @@ pub(crate) fn run_descriptor_and_capture_checks(
         &surfaces_raw,
         findings,
     )?;
+    crate::permission_lint::check_method_permissions(
+        &set,
+        &format!("{}/", ctx.namespace),
+        ctx.method_permission_tag,
+        findings,
+    );
     check_proto_sources_against_descriptors(
         &canon_proto,
         &set,

@@ -88,7 +88,7 @@ pub async fn get_overview(
     Extension(auth): Extension<AuthContext>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("overview:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let rev = revision_for_ctx(&state, &auth, CollectionKind::Packs, "overview");
@@ -116,7 +116,7 @@ pub async fn list_devices(
     headers: HeaderMap,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let filter_text = q.filter.as_deref().unwrap_or("");
@@ -171,7 +171,7 @@ pub async fn list_agents(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let rows = match state.agent_rows_in(&auth.tenant_id).await {
@@ -220,7 +220,7 @@ pub async fn list_mcp_servers(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let rows = match state.mcp_rows_in(&auth.tenant_id).await {
@@ -269,7 +269,7 @@ pub async fn list_artifacts(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let filter_text = q.filter.as_deref().unwrap_or("");
@@ -313,7 +313,7 @@ pub async fn list_sessions(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("activity:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let tenant = match crate::rpc::activity_reads::tenant_ctx(&auth) {
@@ -368,7 +368,7 @@ pub async fn get_session(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("activity:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let tenant = match crate::rpc::activity_reads::tenant_ctx(&auth) {
@@ -400,7 +400,10 @@ fn default_sys_auth() -> AuthContext {
         principal_id: "public".into(),
         tenant_id: crate::auth::DEFAULT_TENANT.into(),
         plane: crate::auth::AuthPlane::Console,
-        scopes: Vec::new(),
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: Vec::new(),
+        token_scopes: None,
+        sponsor: None,
         confirmation: crate::auth::ConfirmAssertion::None,
     }
 }

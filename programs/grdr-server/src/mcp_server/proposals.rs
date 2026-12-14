@@ -111,23 +111,30 @@ impl McpProposalStore {
         auth: &AuthContext,
         req: CreatePolicyChangeRequest,
     ) -> Result<McpProposalRecord, ApiError> {
+        // `tools::dispatch_tool` has already verified the MCP `mcp:propose` OAuth scope and the
+        // sponsor's `policy.change.propose` permission, so clear the MCP OAuth scope list before
+        // calling GitOps's catalogue-scoped proposer check.
+        let scoped_auth = AuthContext {
+            token_scopes: None,
+            ..auth.clone()
+        };
         // Mask diff/lock/existence oracle errors uniformly so probing rules fails opaquely (23-22).
         let draft = gitops
-            .create_change(auth, req, true)
+            .create_change(&scoped_auth, req, true)
             .await
             .map_err(mask_policy_oracle_err)?;
         let checked = gitops
-            .check_change(app_state, auth, &draft.id)
+            .check_change(app_state, &scoped_auth, &draft.id)
             .await
             .map_err(mask_policy_oracle_err)?;
         let final_change =
             if checked.state == PolicyChangeState::Checked && checked.check_errors.is_empty() {
                 gitops
-                    .simulate_change(app_state, auth, &draft.id)
+                    .simulate_change(app_state, &scoped_auth, &draft.id)
                     .await
                     .map_err(mask_policy_oracle_err)?;
                 gitops
-                    .apply_change(app_state, auth, &draft.id)
+                    .apply_change(app_state, &scoped_auth, &draft.id)
                     .await
                     .map_err(mask_policy_oracle_err)?
             } else {
