@@ -111,6 +111,7 @@ pub(crate) fn explicit_pin_mismatch_non_designated_target_and_deferred_watermark
                 (TufRole::Snapshot, role.clone()),
                 (TufRole::Targets, role),
             ]),
+            consistent_snapshot: None,
         },
         &[&key],
     )
@@ -172,6 +173,7 @@ pub(crate) fn explicit_pin_mismatch_non_designated_target_and_deferred_watermark
                         length: u64::try_from(targets_canonical.len()).unwrap(),
                     },
                 )]),
+                published_unix_s: None,
             },
             &[&key],
         )

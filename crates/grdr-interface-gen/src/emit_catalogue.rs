@@ -3,9 +3,8 @@
 
 //! Every file derived from the catalogue agent entries (`packs/catalogue/agents/*.yaml`, `P14`):
 //! the protected-path and L0 image lists, the L0 SIEM exports, the fast-floor tables of
-//! `grdr-model`, `grdr-fastpath` and the WASM Essentials pack, the launcher and macOS sensor
-//! tables, and the agent support list. Adding an agent is one entry file and one run of
-//! `cargo run -p grdr-interface-gen`.
+//! `grdr-model` and `grdr-fastpath`, the launcher and macOS sensor tables, and the agent support
+//! list. Adding an agent is one entry file and one run of `cargo run -p grdr-interface-gen`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,7 +17,6 @@ use grdr_agents::derived_lists::{
 use grdr_agents::{AgentCatalogue, AgentSupportTier};
 use grdr_core::detect::l0::{L0Target, compile_l0_target_with_vars};
 use grdr_core::detect::sigma::parse_sigma_rule;
-use grdr_model::eval::{essentials_pack_with_rules, essentials_rules_with};
 use grdr_peer_os::OsLocalFs;
 use serde_json::json;
 
@@ -40,7 +38,6 @@ const L0_EXPORTS: [(L0Target, &str); 6] = [
     (L0Target::Spl, "packs/l0/compiled-spl.spl"),
     (L0Target::GenericSigma, "packs/l0/portable-rules.yaml"),
 ];
-const WASM_ESSENTIALS_PATH: &str = "crates/grdr-wasm/manifests/essentials-pack.json";
 const AGENT_SUPPORT_PATH: &str = "contracts/interface/generated/agent-support.json";
 pub(crate) const CATALOGUE_GENERATED_PATHS: &[&str] = &[
     AGENT_CONTROL_LIST_PATH,
@@ -49,7 +46,6 @@ pub(crate) const CATALOGUE_GENERATED_PATHS: &[&str] = &[
     "crates/grdr-fastpath/src/catalogue_generated.rs",
     "crates/grdr-sandbox-engine/src/catalogue_env_markers.rs",
     "crates/grdr-sensor-macos/src/catalogue_generated.rs",
-    WASM_ESSENTIALS_PATH,
     AGENT_SUPPORT_PATH,
     "packs/l0/compiled-kql.kql",
     "packs/l0/compiled-logscale.logscale",
@@ -97,10 +93,6 @@ pub fn render_catalogue_artifacts(
             content: render_macos_harnesses_rs(bundle, &catalogue),
         },
         GeneratedArtifact {
-            relative_path: WASM_ESSENTIALS_PATH,
-            content: render_wasm_essentials(&needle_refs)?,
-        },
-        GeneratedArtifact {
             relative_path: AGENT_SUPPORT_PATH,
             content: render_agent_support(&catalogue)?,
         },
@@ -145,16 +137,6 @@ pub fn floor_needles(control: &AgentControlPaths) -> Vec<String> {
     }
     kept.sort();
     kept
-}
-
-fn render_wasm_essentials(needles: &[&str]) -> Result<String, GenError> {
-    let pack = essentials_pack_with_rules(essentials_rules_with(needles));
-    let mut text = serde_json::to_string_pretty(&pack).map_err(|source| GenError::Json {
-        path: WASM_ESSENTIALS_PATH.into(),
-        source,
-    })?;
-    text.push('\n');
-    Ok(text)
 }
 
 fn render_agent_support(catalogue: &AgentCatalogue) -> Result<String, GenError> {

@@ -148,6 +148,7 @@ fn the_fleet_key_vouches_and_a_custodian_key_no_longer_does() {
         version: 3,
         expires: later(7),
         meta: BTreeMap::new(),
+        published_unix_s: None,
     };
     let request = |signer: &SigningKeypair| {
         let signers = [signer];
@@ -372,6 +373,7 @@ fn freshness_vouch_rejects_non_rfc9421_and_overlong_deployment_ids() {
         version: 3,
         expires: later(7),
         meta: BTreeMap::new(),
+        published_unix_s: None,
     };
     let fleet = [&f.online[&TufRole::Fleet]];
     let overlong = "d".repeat(257);
