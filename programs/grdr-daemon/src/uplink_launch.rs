@@ -151,7 +151,7 @@ impl UplinkLauncher {
             Err(err) => {
                 if self.last_degraded_reason.as_ref() != Some(&err) {
                     self.last_degraded_reason = Some(err.clone());
-                    publish_degraded(state, err);
+                    publish_degraded(state, err, None, None);
                 }
             }
         }
@@ -186,11 +186,20 @@ impl UplinkLauncher {
             }
             retire_uplink(state);
             match &link {
-                FleetLink::NotEnrolled => {
-                    publish(state, FleetEnrollment::Unenrolled, UplinkState::LocalOnly)
-                }
-                FleetLink::Refused(reason) => publish_degraded(state, reason.clone()),
-                FleetLink::Enrolled(_) => publish_degraded(state, recovery_reason),
+                FleetLink::NotEnrolled => publish(
+                    state,
+                    FleetEnrollment::Unenrolled,
+                    UplinkState::LocalOnly,
+                    None,
+                    None,
+                ),
+                FleetLink::Refused(reason) => publish_degraded(state, reason.clone(), None, None),
+                FleetLink::Enrolled(fleet) => publish_degraded(
+                    state,
+                    recovery_reason,
+                    fleet.trust.deployment_id.clone(),
+                    fleet.server_org_id.clone(),
+                ),
             }
             self.applied = Some(link);
             return;
@@ -208,7 +217,7 @@ impl UplinkLauncher {
                 }
                 Err(err) => {
                     retire_uplink(state);
-                    publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"));
+                    publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"), None, None);
                     return;
                 }
             },
@@ -218,7 +227,7 @@ impl UplinkLauncher {
                     Ok(outcome) => outcome,
                     Err(err) => {
                         retire_uplink(state);
-                        publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"));
+                        publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"), None, None);
                         return;
                     }
                 }
@@ -228,14 +237,20 @@ impl UplinkLauncher {
         match &link {
             FleetLink::NotEnrolled => {
                 if let Err(err) = remove_stale_tls_anchors(&paths.state_dir) {
-                    publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"));
+                    publish_degraded(state, format!("{CODE_ENROLMENT}: {err}"), None, None);
                     return;
                 }
-                publish(state, FleetEnrollment::Unenrolled, UplinkState::LocalOnly)
+                publish(
+                    state,
+                    FleetEnrollment::Unenrolled,
+                    UplinkState::LocalOnly,
+                    None,
+                    None,
+                )
             }
             FleetLink::Refused(reason) => {
                 let _ = remove_stale_tls_anchors(&paths.state_dir);
-                publish_degraded(state, reason.clone())
+                publish_degraded(state, reason.clone(), None, None)
             }
             FleetLink::Enrolled(fleet) => self.launch(state, paths, fleet),
         }
@@ -250,6 +265,8 @@ impl UplinkLauncher {
             publish_degraded(
                 state,
                 format!("{CODE_ENROLMENT}: enrolled, but no uplink binary sits next to the daemon"),
+                link.trust.deployment_id.clone(),
+                link.server_org_id.clone(),
             );
             return;
         };
@@ -263,6 +280,8 @@ impl UplinkLauncher {
                 publish_degraded(
                     state,
                     format!("{CODE_ENROLMENT}: failed staging uplink TLS anchors: {err}"),
+                    link.trust.deployment_id.clone(),
+                    link.server_org_id.clone(),
                 );
                 return;
             }
@@ -276,7 +295,13 @@ impl UplinkLauncher {
             self.profile == Profile::Protected,
             tls_ca_file.as_deref(),
         );
-        publish(state, FleetEnrollment::Enrolled, UplinkState::LocalOnly);
+        publish(
+            state,
+            FleetEnrollment::Enrolled,
+            UplinkState::LocalOnly,
+            link.trust.deployment_id.clone(),
+            link.server_org_id.clone(),
+        );
         let spawned = SupervisedChild::spawn(&spec, now_wall());
         let start_failure = {
             let Ok(mut slot) = state.uplink_child.lock() else {
@@ -296,6 +321,8 @@ impl UplinkLauncher {
             publish_degraded(
                 state,
                 format!("{CODE_ENROLMENT}: uplink start failed, the supervisor retries: {err}"),
+                link.trust.deployment_id.clone(),
+                link.server_org_id.clone(),
             );
         }
     }
@@ -387,19 +414,34 @@ fn launch_paths(state: &DaemonState) -> Option<LaunchPaths> {
     })
 }
 
-fn publish(state: &DaemonState, fleet: FleetEnrollment, uplink: UplinkState) {
+fn publish(
+    state: &DaemonState,
+    fleet: FleetEnrollment,
+    uplink: UplinkState,
+    deployment_id: Option<String>,
+    org_id: Option<String>,
+) {
     if let Ok(mut guard) = state.inner.lock() {
         guard.fleet = fleet;
         guard.uplink = uplink;
+        guard.enrolled_deployment_id = deployment_id;
+        guard.enrolled_org_id = org_id;
     }
 }
 
-fn publish_degraded(state: &DaemonState, reason: String) {
+fn publish_degraded(
+    state: &DaemonState,
+    reason: String,
+    deployment_id: Option<String>,
+    org_id: Option<String>,
+) {
     tracing::warn!(%reason, "uplink not running");
     publish(
         state,
         FleetEnrollment::Enrolled,
         UplinkState::Degraded { reason },
+        deployment_id,
+        org_id,
     );
 }
 

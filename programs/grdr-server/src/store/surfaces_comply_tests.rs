@@ -1040,7 +1040,8 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             None,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .0;
     assert_eq!(op_rev_eu.config.unwrap().privacy_profile, "standard");
 
     let wc_rev = state
@@ -1057,7 +1058,8 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             None,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .0;
     state
         .apply_config_revision(&wc_rev.revision_id, &dpo_a, None)
         .await
@@ -1147,6 +1149,119 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
     validate_oscal_assessment_json(&assess_export.payload).unwrap();
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn apply_operator_profile(
+    state: &AppState,
+    auth: &AuthContext,
+    capture_level: &str,
+    privacy_profile: &str,
+) {
+    let rev = state
+        .stage_config_revision(
+            StageConfigRevisionRequest {
+                capture_level: capture_level.to_owned(),
+                privacy_profile: privacy_profile.to_owned(),
+                retention_preset: "default".into(),
+                otlp_enabled: false,
+                release_channel: "stable".into(),
+                summary: format!("Operator {privacy_profile}"),
+            },
+            auth,
+            None,
+        )
+        .await
+        .unwrap()
+        .0;
+    state
+        .apply_config_revision(&rev.revision_id, auth, None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn drill_down_enforces_active_operator_works_council_ceiling() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let auth = test_auth("org-default", "responder@acme.example");
+    let _ = state.get_compliance_workspace("org-default").await;
+
+    apply_operator_profile(&state, &auth, "metadata-and-signals", "standard").await;
+
+    let baseline = state
+        .validate_and_log_drill_down("prn_alice", None, None, "Baseline review", &auth)
+        .await
+        .unwrap();
+    assert_eq!(baseline.audit_kind, "audit.access");
+
+    // Raw tenant profile remains Standard while operator applies WorksCouncil.
+    apply_operator_profile(&state, &auth, "metadata-only", "works-council").await;
+    assert_eq!(
+        state
+            .inner
+            .read()
+            .await
+            .compliance_for("org-default")
+            .unwrap()
+            .privacy_profile,
+        PrivacyCeilingProfile::Standard
+    );
+
+    assert!(
+        state
+            .validate_and_log_drill_down("prn_alice", None, None, "Unscoped check", &auth)
+            .await
+            .is_err(),
+        "operator WorksCouncil ceiling must block unscoped drill-down"
+    );
+
+    let open_fnd_id = "fnd-op-ceiling-open".to_owned();
+    {
+        let mut g = state.inner.write().await;
+        g.findings.push(Finding {
+            id: open_fnd_id.clone(),
+            session_id: "sess-op-ceiling".into(),
+            device_id: "dev-op".into(),
+            device_name: "host-op".into(),
+            agent_name: "claude-code".into(),
+            class: FindingClass::Threat,
+            finding_class_other: None,
+            severity: FindingSeverity::High,
+            lifecycle: FindingLifecycle::Open,
+            rule_id: None,
+            title: "Active leak".into(),
+            summary: "Open finding for operator ceiling drill-down test".into(),
+            target: ".env".into(),
+            detected_at: Timestamp::now(),
+        });
+    }
+    let scoped = state
+        .validate_and_log_drill_down(
+            "prn_alice",
+            None,
+            Some(&open_fnd_id),
+            "Triage open finding",
+            &auth,
+        )
+        .await
+        .unwrap();
+    assert_eq!(scoped.audit_kind, "audit.access");
+
+    apply_operator_profile(&state, &auth, "metadata-and-signals", "standard").await;
+    assert!(
+        state
+            .validate_and_log_drill_down("prn_alice", None, None, "Standard restored", &auth)
+            .await
+            .is_ok()
+    );
+
+    state.mark_operator_ceiling_stale().await;
+    assert!(
+        state
+            .validate_and_log_drill_down("prn_alice", None, None, "Blocked when stale", &auth)
+            .await
+            .is_err(),
+        "stale operator ceiling must fall back fail-closed to WorksCouncil"
+    );
 }
 
 #[tokio::test]

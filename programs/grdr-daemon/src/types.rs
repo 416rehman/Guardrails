@@ -4,7 +4,7 @@
 
 //! Core shared data structures for `grdr-daemon`.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 use grdr_crypto::SigningKeypair;
@@ -124,6 +124,8 @@ pub struct DaemonData {
     pub(crate) dir_trust: crate::dir_guard::DirTrust,
     pub uplink: UplinkState,
     pub fleet: FleetEnrollment,
+    pub(crate) enrolled_deployment_id: Option<String>,
+    pub(crate) enrolled_org_id: Option<String>,
     pub lifecycle: DaemonLifecycle,
     pub degraded_reason: String,
     pub sandbox_partial_reason: Option<String>,
@@ -174,7 +176,7 @@ pub struct DaemonData {
     pub update_status: Option<grdr_wire::update_ipc::UpdateStatusSnapshot>,
     pub update_missing_root_reason: Option<String>,
     pub pending_update_reports: VecDeque<grdr_model::UpdateReport>,
-    pub executed_command_ids: VecDeque<String>,
+    pub executed_command_ids: BTreeMap<String, i64>,
     pub handover_consumed: bool,
 }
 

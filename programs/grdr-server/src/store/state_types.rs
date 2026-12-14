@@ -17,7 +17,7 @@ use grdr_ports::{ErasureReceipt, LakeManifest};
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
 
 use super::defaults_source::coded_store_io;
-use super::operator_ceiling::OperatorCeiling;
+use super::operator_ceiling::{HeldCeiling, OperatorCeiling};
 use super::persistence::EmbeddedStorage;
 use super::{AppState, surfaces_respond, surfaces_types, users};
 
@@ -125,7 +125,9 @@ pub struct StoreData {
     /// The operator plane's applied ceiling, read from the operator realm and never persisted
     /// with tenant state.
     #[serde(skip)]
-    pub operator_ceiling: OperatorCeiling,
+    pub held_ceiling: HeldCeiling,
+    #[serde(skip)]
+    pub(crate) ceiling_epoch: u64,
     /// Effective layered starting defaults (`contracts/defaults.toml`), never serialized with rows.
     #[serde(skip, default = "super::defaults_source::default_store_defaults")]
     pub defaults: Arc<grdr_wire::defaults::ResolvedDefaults>,
@@ -141,6 +143,11 @@ pub(crate) struct LiveStreamTicket {
 }
 
 impl StoreData {
+    /// The operator ceiling this replica enforces now.
+    pub(crate) fn operator_ceiling(&self) -> OperatorCeiling {
+        self.held_ceiling.effective()
+    }
+
     /// Owning organisation for `device_id`, falling back to `DEFAULT_TENANT` for local/unbound records.
     pub fn org_for_device(&self, device_id: &str) -> &str {
         self.respond
@@ -171,7 +178,7 @@ impl StoreData {
 
     /// The organisation's privacy settings narrowed by the operator ceiling.
     pub fn effective_privacy_for(&self, org_id: &str) -> grdr_model::OrgPrivacyConfig {
-        self.operator_ceiling.privacy(self.org_privacy(org_id))
+        self.operator_ceiling().privacy(self.org_privacy(org_id))
     }
 
     /// The effective kill-switch state for `org_id`.
@@ -304,7 +311,7 @@ impl StoreData {
         org_id: &str,
     ) -> Option<surfaces_types::ComplianceGovernanceState> {
         self.compliance_for(org_id)
-            .map(|c| self.operator_ceiling.compliance(c))
+            .map(|c| self.operator_ceiling().compliance(c))
     }
 
     pub(crate) fn first_run_for(&self, org_id: &str) -> &surfaces_types::FirstRunPersistedState {
@@ -385,7 +392,8 @@ impl Default for StoreData {
             surfaces: surfaces_types::SurfacesGovernanceState::default(),
             respond: surfaces_respond::RespondOperationsState::default(),
             detections: super::detection_packs::DetectionPacksState::default(),
-            operator_ceiling: OperatorCeiling::default(),
+            held_ceiling: HeldCeiling::Unread,
+            ceiling_epoch: 0,
             defaults: super::defaults_source::default_store_defaults(),
             signed_baseline: None,
         }

@@ -487,4 +487,41 @@ mod tests {
     fn default_capture_level_is_metadata() -> bool {
         capture::default_capture_level().name == "metadata"
     }
+
+    #[test]
+    fn capture_disposition_meet_strictest_enforces_privacy_lattice() {
+        use capture::CaptureDisposition::{DigestOnly, Full, Pseudonymous, Redacted, Withheld};
+
+        let all = [Withheld, Redacted, DigestOnly, Pseudonymous, Full];
+        for &a in &all {
+            assert_eq!(a.meet_strictest(a), a, "idempotence for {a:?}");
+            assert_eq!(a.meet_strictest(Full), a, "top identity for {a:?}");
+            assert_eq!(Full.meet_strictest(a), a, "top identity commuted for {a:?}");
+            assert_eq!(a.meet_strictest(Withheld), Withheld, "bottom for {a:?}");
+            assert_eq!(
+                Withheld.meet_strictest(a),
+                Withheld,
+                "bottom commuted for {a:?}"
+            );
+            for &b in &all {
+                assert_eq!(
+                    a.meet_strictest(b),
+                    b.meet_strictest(a),
+                    "commutativity for ({a:?}, {b:?})"
+                );
+                for &c in &all {
+                    assert_eq!(
+                        a.meet_strictest(b).meet_strictest(c),
+                        a.meet_strictest(b.meet_strictest(c)),
+                        "associativity for ({a:?}, {b:?}, {c:?})"
+                    );
+                }
+            }
+        }
+
+        // Incomparable middle antichain meets strictly converge to Withheld.
+        assert_eq!(Redacted.meet_strictest(Pseudonymous), Withheld);
+        assert_eq!(Redacted.meet_strictest(DigestOnly), Withheld);
+        assert_eq!(DigestOnly.meet_strictest(Pseudonymous), Withheld);
+    }
 }
