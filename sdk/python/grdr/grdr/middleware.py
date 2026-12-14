@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ._endpoints import AGENT_ENDPOINTS
-from .client import GuardrailsClient
+from .client import GrdrClient
 from .types import (
     AgentDeclaration,
     DecideInput,
@@ -20,7 +20,7 @@ from .types import (
 
 
 def declare_framework_agent(
-    client: GuardrailsClient,
+    client: GrdrClient,
     *,
     agent_name: str,
     framework: str,
@@ -45,7 +45,7 @@ def declare_framework_agent(
 
 
 def langgraph_tool_node_middleware(
-    client: GuardrailsClient,
+    client: GrdrClient,
     *,
     agent_name: str,
     action_class_map: dict[str, str] | None = None,
@@ -76,7 +76,7 @@ def langgraph_tool_node_middleware(
 
 
 def openai_agents_guardrail(
-    client: GuardrailsClient,
+    client: GrdrClient,
     *,
     agent_name: str,
     hosted_tools: list[str] | None = None,
@@ -117,7 +117,7 @@ def openai_agents_guardrail(
 
 
 def claude_agent_sdk_hook(
-    client: GuardrailsClient,
+    client: GrdrClient,
     *,
     agent_name: str = "claude-agent-sdk",
     session_id: str | None = None,
@@ -163,7 +163,7 @@ def claude_agent_sdk_hook(
 
 
 def ms_agent_hooks_adapter(
-    client: GuardrailsClient,
+    client: GrdrClient,
     *,
     agent_name: str,
     session_id: str | None = None,
@@ -190,7 +190,7 @@ def ms_agent_hooks_adapter(
 
 
 def crewai_tool_guard(
-    client: GuardrailsClient, *, agent_name: str, action_class: str = "exec"
+    client: GrdrClient, *, agent_name: str, action_class: str = "exec"
 ) -> Callable[[str, dict[str, Any]], DecisionReceipt]:
     """CrewAI / AutoGen / Google ADK uniform before-tool callback."""
 

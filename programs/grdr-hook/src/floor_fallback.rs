@@ -126,14 +126,11 @@ pub fn evaluate_signed_floor_fallback(
         EngineReach::Unavailable,
     );
     if let Some(rule) = matched {
-        let product = crate::brand::HookBrandConfig::embedded()
-            .product_name
-            .trim();
-        let prefix = if product.is_empty() {
-            String::new()
-        } else {
-            format!("{product} ")
-        };
+        let prefix = crate::brand::HookBrandConfig::embedded()
+            .ok()
+            .map(|brand| brand.product_name.trim())
+            .filter(|name| !name.is_empty())
+            .map_or_else(String::new, |name| format!("{name} "));
         let wire_verdict = match rule.verdict {
             FastVerdict::Allow => WireVerdict::Allow,
             FastVerdict::StepUp => WireVerdict::Ask,

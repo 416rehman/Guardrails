@@ -29,19 +29,6 @@ use crate::ipc::TrayError;
 const MAX_CREDIT_SKIPS: usize = 8;
 
 #[must_use]
-pub fn default_data_dir(profile: Profile) -> PathBuf {
-    if profile != Profile::Protected
-        && let Ok(env_dir) = std::env::var("GRDR_STATE_DIR")
-        && !env_dir.trim().is_empty()
-    {
-        return PathBuf::from(env_dir);
-    }
-    grdr_wire::data_dirs::data_dirs(profile)
-        .map(|dirs| dirs.data_dir)
-        .unwrap_or_default()
-}
-
-#[must_use]
 pub fn current_os_kind() -> OsKind {
     OsKind::from_os_str(std::env::consts::OS)
 }
@@ -62,37 +49,38 @@ pub fn current_platform() -> PlatformKind {
     }
 }
 
+/// The profile of the running install. Without the brand manifest there are no names to probe,
+/// so the tray assumes the protected install and its stricter peer checks.
 #[must_use]
 pub fn detect_profile(explicit: Option<Profile>) -> Profile {
     if let Some(p) = explicit {
         return p;
     }
+    let Some(protected) = grdr_wire::data_dirs::data_dirs(Profile::Protected) else {
+        return Profile::Protected;
+    };
     #[cfg(windows)]
     {
-        let scm_hit = grdr_wire::windows_identity::declared_scm_probe_names().is_ok_and(|names| {
-            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-            grdr_peer_os::win_peer::probe_scm_services(&refs)
-                .into_iter()
-                .any(|p| p.is_some())
-        });
-        let data_hit = grdr_wire::data_dirs::data_dirs(Profile::Protected)
-            .is_some_and(|dirs| trusted_protected_dir_exists(&dirs.data_dir));
-        if scm_hit || data_hit {
+        let Ok(names) = grdr_wire::windows_identity::declared_scm_probe_names() else {
             return Profile::Protected;
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if trusted_protected_dir_exists(Path::new("/Library/Application Support/grdr"))
-            || trusted_protected_dir_exists(Path::new("/var/lib/guardrails"))
+        };
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        if grdr_peer_os::win_peer::probe_scm_services(&refs)
+            .into_iter()
+            .any(|p| p.is_some())
+            || trusted_protected_dir_exists(&protected.data_dir)
         {
             return Profile::Protected;
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
-        if trusted_protected_dir_exists(Path::new("/run/guardrails"))
-            || trusted_protected_dir_exists(Path::new("/var/lib/guardrails"))
+        let Some(names) = grdr_wire::data_dirs::brand_data_dirs() else {
+            return Profile::Protected;
+        };
+        let run_dir = PathBuf::from("/run").join(&names.namespace);
+        if trusted_protected_dir_exists(&run_dir)
+            || trusted_protected_dir_exists(&protected.data_dir)
         {
             return Profile::Protected;
         }
@@ -395,17 +383,4 @@ fn client_identity_policy(profile: Profile) -> Result<ClientIdentityPolicy, Tray
         require_start_time_before_connect: true,
         require_kernel_peer_token: true,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn protected_default_data_dir_uses_wire_brand_path() {
-        let expected = grdr_wire::data_dirs::data_dirs(Profile::Protected)
-            .expect("data_dirs")
-            .data_dir;
-        assert_eq!(default_data_dir(Profile::Protected), expected);
-    }
 }

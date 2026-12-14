@@ -390,7 +390,7 @@ pub fn validate_css_safety(bundle: &InterfaceBundle) -> Result<(), GenError> {
         )?;
     }
 
-    let brand_file = "contracts/interface/brand/brand.toml";
+    let brand_file = grdr_schema::brand::MANIFEST_PATH;
     check_safe_css_scalar(
         &bundle.brand.font_sans,
         brand_file,
