@@ -36,7 +36,8 @@ use crate::rpc::{
 };
 use crate::store::AppState;
 
-pub use super::inventory_fleet::{device_checkin, enrol_device, pending_commands, report_update};
+pub use super::inventory_checkin::{device_checkin, enrol_device};
+pub use super::inventory_fleet::{pending_commands, report_update};
 
 pub async fn list_devices(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
@@ -247,8 +248,8 @@ pub async fn create_deployment_key(
         |state, auth, req: CreateDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
             let mut out = state
-                .create_deployment_key(
-                    &auth.tenant_id,
+                .create_deployment_key_as(
+                    &auth,
                     ModelCreateKeyReq {
                         label: req.label,
                         wave: req.wave,
@@ -284,9 +285,7 @@ pub async fn revoke_deployment_key(
         request,
         |state, auth, req: RevokeDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
-            let key = state
-                .revoke_deployment_key(&auth.tenant_id, &req.id)
-                .await?;
+            let key = state.revoke_deployment_key_as(&auth, &req.id).await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((

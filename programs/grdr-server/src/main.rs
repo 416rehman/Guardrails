@@ -13,6 +13,10 @@ mod bff;
 mod boot_config;
 mod chat;
 mod cli_args;
+mod confirm;
+mod confirm_targets;
+#[cfg(test)]
+mod confirm_tests;
 mod connect_codec;
 mod connect_error;
 #[cfg(test)]

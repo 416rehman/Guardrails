@@ -21,13 +21,27 @@ function json(body: unknown): Response {
 }
 
 function installQueue() {
-  const calls: Array<{ path: string; body: Record<string, unknown>; confirm: string | null }> = [];
+  const calls: Array<{
+    path: string;
+    body: Record<string, unknown>;
+    preview: string | null;
+    nonce: string | null;
+    confirm: string | null;
+  }> = [];
   let waiting = [WAITING];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = (typeof input === "string" ? input : input.toString()).split("?")[0] ?? "";
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
     const headers = new Headers(init?.headers);
-    calls.push({ path, body, confirm: headers.get("X-Grdr-Confirm") });
+    const preview = headers.get("X-Grdr-Confirm-Preview");
+    calls.push({
+      path,
+      body,
+      preview,
+      nonce: headers.get("X-Grdr-Confirm-Nonce"),
+      confirm: headers.get("X-Grdr-Confirm"),
+    });
+    if (preview === "true") return json({ nonce: "cn-admit-1" });
     if (path === CONNECT_PATHS.listDeviceAdmissions) return json({ admissions: waiting });
     if (path === CONNECT_PATHS.approveDeviceAdmission || path === CONNECT_PATHS.releaseDevice) {
       waiting = [];
@@ -59,9 +73,12 @@ describe("admission queue", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Approve" }).at(-1)!);
 
     await waitFor(() => expect(screen.getByText("No machines waiting")).toBeTruthy());
-    const approve = calls.find((c) => c.path === CONNECT_PATHS.approveDeviceAdmission);
+    const approve = calls.find(
+      (c) => c.path === CONNECT_PATHS.approveDeviceAdmission && c.preview === null,
+    );
     expect(approve?.body).toEqual({ deviceId: "dev-7f3a" });
-    expect(approve?.confirm).toBe("confirmed");
+    expect(approve?.nonce).toBe("cn-admit-1");
+    expect(approve?.confirm).toBeNull();
   });
 
   it("declining releases the machine", async () => {
@@ -75,8 +92,9 @@ describe("admission queue", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Decline" }).at(-1)!);
 
     await waitFor(() => expect(screen.getByText("No machines waiting")).toBeTruthy());
-    expect(calls.find((c) => c.path === CONNECT_PATHS.releaseDevice)?.body).toEqual({
-      deviceId: "dev-7f3a",
-    });
+    const release = calls.find((c) => c.path === CONNECT_PATHS.releaseDevice && c.preview === null);
+    expect(release?.body).toEqual({ deviceId: "dev-7f3a" });
+    expect(release?.nonce).toBe("cn-admit-1");
+    expect(release?.confirm).toBeNull();
   });
 });

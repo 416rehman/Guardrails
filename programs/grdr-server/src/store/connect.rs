@@ -14,6 +14,8 @@ use grdr_model::{
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_wire::enrolment_file::{ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIdentity};
 
+use crate::auth::AuthContext;
+
 use super::AppState;
 use super::connect_mdm::{CODE_CONNECT_INVALID, default_installers, render_mdm_artifact};
 use super::connect_mdm_scripts::ScriptMaterial;
@@ -81,9 +83,29 @@ impl AppState {
         })
     }
 
+    #[cfg(test)]
     pub async fn create_deployment_key(
         &self,
         org_id: &str,
+        req: CreateDeploymentKeyRequest,
+    ) -> Result<CreateDeploymentKeyResponse, CodedError> {
+        self.create_deployment_key_with_auth(org_id, None, req)
+            .await
+    }
+
+    pub(crate) async fn create_deployment_key_as(
+        &self,
+        auth: &AuthContext,
+        req: CreateDeploymentKeyRequest,
+    ) -> Result<CreateDeploymentKeyResponse, CodedError> {
+        self.create_deployment_key_with_auth(&auth.tenant_id, Some(auth), req)
+            .await
+    }
+
+    async fn create_deployment_key_with_auth(
+        &self,
+        org_id: &str,
+        auth: Option<&AuthContext>,
         req: CreateDeploymentKeyRequest,
     ) -> Result<CreateDeploymentKeyResponse, CodedError> {
         let key_defaults = &self.defaults.config.deployment_key;
@@ -138,6 +160,9 @@ impl AppState {
         let mut plaintext_token = Zeroizing::new(format!("grdr_wk_{}", suffix.as_str()));
         let key_id = format!("key-{}", Uuid::now_v7().simple());
 
+        let actor = auth
+            .map(|a| a.principal_id.clone())
+            .unwrap_or_else(|| "console-operator".into());
         let key = DeploymentKey {
             id: key_id,
             label: label.to_string(),
@@ -157,29 +182,37 @@ impl AppState {
             status: DeploymentKeyStatus::Active,
             created_at: now.to_string(),
             expires_at,
-            created_by: "console-operator".into(),
+            created_by: actor.clone(),
             requires_approval: req.requires_approval,
             readers,
         };
 
+        let base_summary = format!(
+            "Issued deployment key `{}` (quota {})",
+            key.label, key.max_uses
+        );
+        let summary = match auth {
+            Some(ctx) => ctx.with_confirm_note(base_summary),
+            None => base_summary,
+        };
         let mut guard = self.inner.write().await;
         self.issue_deployment_credential(org_id, &key, &plaintext_token)?;
         let entry = AuditEntry {
             id: format!("aud-{}", Uuid::now_v7().simple()),
             kind: "connect.key.created".into(),
-            actor: "console-operator".into(),
-            summary: format!(
-                "Issued deployment key `{}` (quota {})",
-                key.label, key.max_uses
-            ),
+            actor,
+            summary,
             target: key.id.clone(),
             timestamp: now,
-            org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
+            org_id: Some(org_id.to_owned()),
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
             let _ = self.remove_deployment_credential(&key.id);
             return Err(err);
+        }
+        if let Some(ctx) = auth {
+            ctx.mark_confirm_audit_recorded();
         }
 
         Ok(CreateDeploymentKeyResponse {
@@ -188,28 +221,58 @@ impl AppState {
         })
     }
 
+    #[cfg(test)]
     pub async fn revoke_deployment_key(
         &self,
         org_id: &str,
+        id: &str,
+    ) -> Result<DeploymentKey, CodedError> {
+        self.revoke_deployment_key_with_auth(org_id, None, id).await
+    }
+
+    pub(crate) async fn revoke_deployment_key_as(
+        &self,
+        auth: &AuthContext,
+        id: &str,
+    ) -> Result<DeploymentKey, CodedError> {
+        self.revoke_deployment_key_with_auth(&auth.tenant_id, Some(auth), id)
+            .await
+    }
+
+    async fn revoke_deployment_key_with_auth(
+        &self,
+        org_id: &str,
+        auth: Option<&AuthContext>,
         id: &str,
     ) -> Result<DeploymentKey, CodedError> {
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
         let (updated, previous_status) = self.revoke_deployment_credential(org_id, id)?;
 
+        let actor = auth
+            .map(|ctx| ctx.principal_id.clone())
+            .unwrap_or_else(|| "console-operator".into());
+        let base_summary = format!("Revoked deployment key `{}`", updated.label);
+        let summary = match auth {
+            Some(ctx) => ctx.with_confirm_note(base_summary),
+            None => base_summary,
+        };
         let entry = AuditEntry {
             id: format!("aud-{}", Uuid::now_v7().simple()),
             kind: "connect.key.revoked".into(),
-            actor: "console-operator".into(),
-            summary: format!("Revoked deployment key `{}`", updated.label),
+            actor,
+            summary,
             target: updated.id.clone(),
             timestamp: now,
-            org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
+            org_id: Some(org_id.to_owned()),
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
             let _ = self.restore_deployment_status(&updated.id, previous_status);
             return Err(err);
+        }
+        if let Some(ctx) = auth {
+            ctx.mark_confirm_audit_recorded();
         }
         Ok(updated)
     }

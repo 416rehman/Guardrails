@@ -5,6 +5,7 @@ import type { ConfigOption, DeploymentKey } from "@grdr/api";
 import { presentDeploymentKeyStatus, presentInstallProfile } from "@grdr/i18n";
 import { Quoted } from "@grdr/kit";
 import {
+  Banner,
   Badge,
   Button,
   Card,
@@ -45,6 +46,8 @@ export const DEFAULT_WAVE_KEY_FORM: WaveKeyForm = {
   readers: "",
 };
 
+export type RevokeKeyResult = { ok: true } | { ok: false; error?: string };
+
 interface ConnectWaveKeysSectionProps {
   keys: DeploymentKey[];
   profileOptions: readonly ConfigOption[];
@@ -52,7 +55,7 @@ interface ConnectWaveKeysSectionProps {
   onChangeForm: (patch: Partial<WaveKeyForm>) => void;
   issuingKey: boolean;
   onIssueKey: () => void;
-  onRevokeKey: (id: string) => void;
+  onRevokeKey: (id: string, typedText: string) => Promise<RevokeKeyResult>;
 }
 
 export function ConnectWaveKeysSection({
@@ -65,6 +68,38 @@ export function ConnectWaveKeysSection({
   onRevokeKey,
 }: ConnectWaveKeysSectionProps) {
   const [revokeTarget, setRevokeTarget] = useState<DeploymentKey | null>(null);
+  const [revokePhrase, setRevokePhrase] = useState("");
+  const [revoking, setRevoking] = useState(false);
+  const [localError, setLocalError] = useState<string | undefined>();
+
+  function closeRevokeDialog() {
+    if (revoking) return;
+    setRevokeTarget(null);
+    setRevokePhrase("");
+    setLocalError(undefined);
+  }
+
+  async function confirmRevoke() {
+    if (!revokeTarget || revoking) return;
+    setRevoking(true);
+    setLocalError(undefined);
+    try {
+      const result = await onRevokeKey(revokeTarget.id, revokePhrase.trim());
+      if (result.ok) {
+        setRevokeTarget(null);
+        setRevokePhrase("");
+        setLocalError(undefined);
+      } else {
+        setLocalError(
+          result.error ?? "Typed confirmation did not match this key ID. Check the ID and retry.",
+        );
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : "Failed revoking deployment key.");
+    } finally {
+      setRevoking(false);
+    }
+  }
 
   return (
     <Card padding={3}>
@@ -197,7 +232,11 @@ export function ConnectWaveKeysSection({
                             size="sm"
                             variant="secondary"
                             label="Revoke"
-                            onClick={() => setRevokeTarget(key)}
+                            onClick={() => {
+                              setRevokePhrase("");
+                              setLocalError(undefined);
+                              setRevokeTarget(key);
+                            }}
                           />
                         ) : (
                           <Text size="sm" color="secondary">
@@ -217,7 +256,7 @@ export function ConnectWaveKeysSection({
       <Dialog
         isOpen={revokeTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setRevokeTarget(null);
+          if (!open) closeRevokeDialog();
         }}
         purpose="required"
         width={480}
@@ -236,23 +275,40 @@ export function ConnectWaveKeysSection({
                 icon={<GrdrIcon name="x" size={14} />}
                 variant="ghost"
                 size="sm"
-                onClick={() => setRevokeTarget(null)}
+                onClick={closeRevokeDialog}
               />
             </HStack>
             <Text size="sm" color="secondary">
-              {`Revoking "${revokeTarget.label}" (${revokeTarget.token_preview}) immediately blocks new endpoint enrollments using this wave key. Existing enrolled endpoints stay connected.`}
+              {`Revoking "${revokeTarget.label}" (${revokeTarget.token_preview}) immediately blocks new endpoint enrollments using this wave key. Existing enrolled endpoints stay connected. Type the key ID to confirm:`}
             </Text>
+            <Quoted text={revokeTarget.id} />
+            {localError && (
+              <Banner status="error" title={localError} collapsible={false} role="alert" />
+            )}
+            <TextInput
+              label="Type key ID to confirm"
+              placeholder="Enter key ID"
+              value={revokePhrase}
+              onChange={(next) => {
+                setRevokePhrase(next);
+                setLocalError(undefined);
+              }}
+              width="100%"
+            />
             <HStack justify="end" gap={2}>
-              <Button variant="secondary" size="sm" label="Cancel" onClick={() => setRevokeTarget(null)} />
+              <Button
+                variant="secondary"
+                size="sm"
+                label="Cancel"
+                isDisabled={revoking}
+                onClick={closeRevokeDialog}
+              />
               <Button
                 variant="destructive"
                 size="sm"
-                label="Revoke deployment key"
-                onClick={() => {
-                  const targetId = revokeTarget.id;
-                  setRevokeTarget(null);
-                  onRevokeKey(targetId);
-                }}
+                label={revoking ? "Revoking..." : "Revoke deployment key"}
+                isDisabled={revoking || revokePhrase.trim() === ""}
+                onClick={() => void confirmRevoke()}
               />
             </HStack>
           </VStack>

@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { CONNECT_PATHS, connectConfirmedPost, connectGet, connectPost } from "./connect";
 import { admissionApi } from "./client-admissions";
+import {
+  CONNECT_PATHS,
+  connectConfirmedPost,
+  connectGet,
+  connectPasskeyPost,
+  connectPost,
+  type StepUpProofHeaders,
+} from "./connect";
 import { surfaceApi } from "./client-surfaces";
 import { supportApi } from "./client-support";
 import {
@@ -125,18 +132,22 @@ export const api = {
   updatePrivacyConfig: async (body: {
     identity_mode?: IdentityMode;
     user_risk_scoring?: boolean;
-    step_up?: boolean;
-    step_up_token?: string;
+    passkey?: boolean;
+    step_up_proof?: StepUpProofHeaders;
+    previewNonce?: string;
   }): Promise<OrgPrivacyConfig> => {
-    const res = await connectConfirmedPost<Raw>(
-      CONNECT_PATHS.updatePrivacyConfig,
-      {
-        identityMode: body.identity_mode,
-        userRiskScoring: body.user_risk_scoring,
-      },
-      body.step_up ? "step-up" : "confirmed",
-      body.step_up_token,
-    );
+    const payload = {
+      identityMode: body.identity_mode,
+      userRiskScoring: body.user_risk_scoring,
+    };
+    const res = body.passkey
+      ? await connectPasskeyPost<Raw>(CONNECT_PATHS.updatePrivacyConfig, payload, {
+          previewNonce: body.previewNonce,
+        })
+      : await connectConfirmedPost<Raw>(CONNECT_PATHS.updatePrivacyConfig, payload, "confirmed", {
+          stepUpProof: body.step_up_proof,
+          previewNonce: body.previewNonce,
+        });
     return normPrivacyConfig(rec(res.config ?? res));
   },
 
@@ -291,8 +302,11 @@ export const api = {
     return normRule(rec(res.rule ?? res));
   },
 
-  deleteRule: async (id: string): Promise<void> => {
-    await connectConfirmedPost<Raw>(CONNECT_PATHS.deleteRule, { id });
+  deleteRule: async (id: string, typedText?: string, previewNonce?: string): Promise<void> => {
+    await connectConfirmedPost<Raw>(CONNECT_PATHS.deleteRule, { id }, "confirmed", {
+      typedText,
+      previewNonce,
+    });
   },
 
   updateRuleMode: async (id: string, mode: Mode, replayConfirmed = false): Promise<PolicyRule> => {
@@ -364,7 +378,7 @@ export const api = {
     (await api.listIncidentsPage({ page_size: 200 })).items,
 
   updateFinding: async (id: string, lifecycle: FindingLifecycle): Promise<Finding> => {
-    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.updateFinding, { id, lifecycle });
+    const res = await connectPost<Raw>(CONNECT_PATHS.updateFinding, { id, lifecycle });
     return normFinding(rec(res.finding ?? res));
   },
 
@@ -379,18 +393,15 @@ export const api = {
     target_id: string;
     reason: string;
     duration_minutes?: number;
+    typed_text?: string;
   }): Promise<KillSwitchState> => {
-    const res = await connectConfirmedPost<Raw>(
-      CONNECT_PATHS.setKillSwitch,
-      {
-        action: body.action,
-        scope: body.scope,
-        targetId: body.target_id,
-        reason: body.reason,
-        durationMinutes: body.duration_minutes,
-      },
-      "confirmed",
-    );
+    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.setKillSwitch, {
+      action: body.action,
+      scope: body.scope,
+      targetId: body.target_id,
+      reason: body.reason,
+      durationMinutes: body.duration_minutes,
+    }, "confirmed", { typedText: body.typed_text });
     return normKillSwitch(rec(res.killSwitch ?? res.kill_switch ?? res));
   },
 
@@ -485,10 +496,21 @@ export const api = {
       }),
     ),
 
-  revokeDeploymentKey: async (id: string): Promise<DeploymentKey> => {
-    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.revokeDeploymentKey, { id });
-    return normDeploymentKey(rec(res.key ?? res));
-  },
+  revokeDeploymentKey: async (
+    id: string,
+    typedText?: string,
+    previewNonce?: string,
+  ): Promise<DeploymentKey> =>
+    normDeploymentKey(
+      rec(
+        (
+          await connectConfirmedPost<Raw>(CONNECT_PATHS.revokeDeploymentKey, { id }, "confirmed", {
+            typedText,
+            previewNonce,
+          })
+        ).key,
+      ),
+    ),
 
   renderMdmConfig: async (body: {
     format: MdmFormat;

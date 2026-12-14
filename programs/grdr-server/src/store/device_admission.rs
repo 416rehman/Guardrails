@@ -344,9 +344,35 @@ impl AppState {
     }
 
     /// Admits a waiting device in `org_id`; its next check-in receives the organisation's packs.
+    #[cfg(test)]
     pub(crate) async fn approve_device_admission(
         &self,
         org_id: &str,
+        device_id: &str,
+        actor: &str,
+    ) -> Result<WaitingDevice, CodedError> {
+        self.approve_device_admission_with_auth(org_id, None, device_id, actor)
+            .await
+    }
+
+    pub(crate) async fn approve_device_admission_as(
+        &self,
+        auth: &crate::auth::AuthContext,
+        device_id: &str,
+    ) -> Result<WaitingDevice, CodedError> {
+        self.approve_device_admission_with_auth(
+            &auth.tenant_id,
+            Some(auth),
+            device_id,
+            &auth.principal_id,
+        )
+        .await
+    }
+
+    async fn approve_device_admission_with_auth(
+        &self,
+        org_id: &str,
+        auth: Option<&crate::auth::AuthContext>,
         device_id: &str,
         actor: &str,
     ) -> Result<WaitingDevice, CodedError> {
@@ -364,6 +390,7 @@ impl AppState {
             })?;
         self.set_admission(
             org_id,
+            auth,
             device_id,
             actor,
             &[DeviceAdmission::Pending],
@@ -374,14 +401,36 @@ impl AppState {
     }
 
     /// Releases a device in `org_id`; its next signed check-in returns it to standalone.
+    #[cfg(test)]
     pub(crate) async fn release_device(
         &self,
         org_id: &str,
         device_id: &str,
         actor: &str,
     ) -> Result<(), CodedError> {
+        self.release_device_with_auth(org_id, None, device_id, actor)
+            .await
+    }
+
+    pub(crate) async fn release_device_as(
+        &self,
+        auth: &crate::auth::AuthContext,
+        device_id: &str,
+    ) -> Result<(), CodedError> {
+        self.release_device_with_auth(&auth.tenant_id, Some(auth), device_id, &auth.principal_id)
+            .await
+    }
+
+    async fn release_device_with_auth(
+        &self,
+        org_id: &str,
+        auth: Option<&crate::auth::AuthContext>,
+        device_id: &str,
+        actor: &str,
+    ) -> Result<(), CodedError> {
         self.set_admission(
             org_id,
+            auth,
             device_id,
             actor,
             &[DeviceAdmission::Pending, DeviceAdmission::Admitted],
@@ -393,6 +442,7 @@ impl AppState {
     async fn set_admission(
         &self,
         org_id: &str,
+        auth: Option<&crate::auth::AuthContext>,
         device_id: &str,
         actor: &str,
         from: &[DeviceAdmission],
@@ -431,11 +481,16 @@ impl AppState {
             DeviceAdmission::Released => ("device.released", "Released"),
             DeviceAdmission::Pending => ("device.pending", "Returned to waiting"),
         };
+        let base_summary = format!("{verb} endpoint {device_id}");
+        let summary = match auth {
+            Some(ctx) => ctx.with_confirm_note(base_summary),
+            None => base_summary,
+        };
         let entry = AuditEntry {
             id: format!("aud-{}", Uuid::now_v7().simple()),
             kind: kind.into(),
             actor: actor.to_owned(),
-            summary: format!("{verb} endpoint {device_id}"),
+            summary,
             target: device_id.to_owned(),
             org_id: Some(org_id.to_owned()),
             timestamp: Timestamp::now(),
@@ -446,6 +501,9 @@ impl AppState {
                 Ok(()) => err,
                 Err(undo) => unaudited_change(&err, &undo),
             });
+        }
+        if let Some(ctx) = auth {
+            ctx.mark_confirm_audit_recorded();
         }
         Ok(())
     }

@@ -27,7 +27,12 @@ import {
 } from "@grdr/ui";
 import { ConnectMdmAndIntegrations } from "./ConnectMdmAndIntegrations";
 import { ConnectAdmissionsSection } from "./ConnectAdmissionsSection";
-import { ConnectWaveKeysSection, DEFAULT_WAVE_KEY_FORM, type WaveKeyForm } from "./ConnectWaveKeysSection";
+import {
+  ConnectWaveKeysSection,
+  DEFAULT_WAVE_KEY_FORM,
+  type RevokeKeyResult,
+  type WaveKeyForm,
+} from "./ConnectWaveKeysSection";
 
 type ConnectLoadState =
   | { kind: "loading" }
@@ -212,20 +217,14 @@ export function ConnectSection() {
     }
   }
 
-  async function handleRevokeKey(id: string) {
-    setLoadState((prev) =>
-      prev.kind === "ready" ? { kind: "ready", config: prev.config } : prev,
-    );
+  async function handleRevokeKey(id: string, typedText?: string): Promise<RevokeKeyResult> {
     try {
-      await api.revokeDeploymentKey(id);
+      await api.revokeDeploymentKey(id, typedText);
       await loadConfig();
+      return { ok: true };
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed revoking deployment key.";
-      setLoadState((prev) =>
-        prev.kind === "ready"
-          ? { kind: "ready", config: prev.config, actionError: message }
-          : { kind: "error", message },
-      );
+      return { ok: false, error: message };
     }
   }
 
@@ -495,7 +494,7 @@ export function ConnectSection() {
         onChangeForm={(patch) => setKeyForm((prev) => ({ ...prev, ...patch }))}
         issuingKey={issuingKey}
         onIssueKey={() => void handleIssueKey()}
-        onRevokeKey={(id) => void handleRevokeKey(id)}
+        onRevokeKey={handleRevokeKey}
       />
 
       <ConnectAdmissionsSection />

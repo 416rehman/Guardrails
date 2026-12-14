@@ -5,7 +5,6 @@ const BFF_LIVE_PATH = "/bff/live";
 export const JSON_CONTENT_TYPE = "application/json";
 
 let apiToken = "";
-let stepUpToken = "";
 let pendingSession: Promise<string> | undefined;
 
 export function setPendingCsrfToken(token?: string): void {
@@ -137,15 +136,30 @@ export function setApiToken(token: string): void {
   apiToken = token.trim();
 }
 
-export function getStepUpToken(): string {
-  return stepUpToken;
+export type ConfirmAssertion = "confirmed" | "quorum";
+
+export interface StepUpProofHeaders {
+  challenge: string;
+  proof: string;
 }
 
-export function setStepUpToken(token: string): void {
-  stepUpToken = token.trim();
+export interface ConfirmPreview {
+  nonce?: string;
+  confirm_class: string;
+  method: string;
+  request_digest: string;
+  expected_typed_name?: string;
+  summary: string;
+  expires_in_secs?: number;
 }
 
-export type ConfirmAssertion = "confirmed" | "step-up";
+export interface ConfirmPostOptions {
+  typedText?: string;
+  stepUpProof?: StepUpProofHeaders;
+  quorum?: boolean;
+  previewNonce?: string;
+  onPreview?: (preview: ConfirmPreview) => Promise<boolean> | boolean | void;
+}
 
 export function connectLiveUrl(): string {
   return getApiToken() ? CONNECT_PATHS.liveEvents : BFF_LIVE_PATH;
@@ -296,9 +310,40 @@ async function postJson<T>(
   return (await resp.json()) as T;
 }
 
-export async function connectPasskeyPost<T>(path: string, body: unknown): Promise<T> {
+export async function previewAction(
+  path: string,
+  body: unknown = {},
+): Promise<ConfirmPreview> {
+  return postJson<ConfirmPreview>(path, JSON.stringify(body), {
+    "X-Grdr-Confirm-Preview": "true",
+  });
+}
+
+export async function connectPasskeyPost<T>(
+  path: string,
+  body: unknown = {},
+  opts?: ConfirmPostOptions,
+): Promise<T> {
   if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) {
     throw new Error("This browser cannot confirm the action with a passkey.");
+  }
+  const confirmHeaders: Record<string, string> = {};
+  if (!opts?.quorum) {
+    if (opts?.previewNonce) {
+      confirmHeaders["X-Grdr-Confirm-Nonce"] = opts.previewNonce;
+    } else {
+      const preview = await previewAction(path, body);
+      if (opts?.onPreview && (await opts.onPreview(preview)) === false) {
+        throw new Error("Confirmation cancelled.");
+      }
+      if (preview.nonce) {
+        confirmHeaders["X-Grdr-Confirm-Nonce"] = preview.nonce;
+      }
+    }
+  }
+  const typedText = opts?.typedText?.trim();
+  if (typedText) {
+    confirmHeaders["X-Grdr-Confirm-Typed"] = typedText;
   }
   const payload = JSON.stringify(body);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
@@ -322,23 +367,36 @@ export async function connectPasskeyPost<T>(path: string, body: unknown): Promis
     id: challenge.id,
     credential: credential.toJSON(),
   });
-  return postJson<T>(path, payload, { "X-Grdr-Passkey-Proof": proof });
+  return postJson<T>(path, payload, { ...confirmHeaders, "X-Grdr-Passkey-Proof": proof });
 }
 
 export async function connectConfirmedPost<T>(
   path: string,
   body: unknown = {},
   confirm: ConfirmAssertion = "confirmed",
-  stepUpToken?: string,
+  opts: ConfirmPostOptions = {},
 ): Promise<T> {
-  const headers: Record<string, string> = {
-    "X-Grdr-Confirm": confirm === "step-up" ? "confirmed" : confirm,
-  };
-  if (confirm === "step-up") {
-    const resolved = stepUpToken?.trim() || getStepUpToken();
-    if (resolved) {
-      headers["X-Grdr-Step-Up"] = resolved;
+  const headers: Record<string, string> = {};
+  if (confirm !== "quorum" && !opts.quorum) {
+    if (opts.previewNonce) {
+      headers["X-Grdr-Confirm-Nonce"] = opts.previewNonce;
+    } else {
+      const preview = await previewAction(path, body);
+      if (opts.onPreview && (await opts.onPreview(preview)) === false) {
+        throw new Error("Confirmation cancelled.");
+      }
+      if (preview.nonce) {
+        headers["X-Grdr-Confirm-Nonce"] = preview.nonce;
+      }
     }
+  }
+  const typedText = opts.typedText?.trim();
+  if (typedText) {
+    headers["X-Grdr-Confirm-Typed"] = typedText;
+  }
+  if (opts.stepUpProof) {
+    headers["X-Grdr-Step-Up-Challenge"] = opts.stepUpProof.challenge;
+    headers["X-Grdr-Step-Up-Proof"] = opts.stepUpProof.proof;
   }
   return connectPost<T>(path, body, headers);
 }

@@ -116,18 +116,32 @@ impl Fleet {
     }
 
     async fn call_as(&self, bearer: &str, method: &str, body: Value) -> (StatusCode, Value) {
+        let path = format!("{INVENTORY}/{method}");
+        let auth_header = format!("Bearer {bearer}");
+        let raw = body.to_string();
+        let src = crate::confirm::test_support::pair_headers(&[
+            ("content-type", "application/json"),
+            ("authorization", &auth_header),
+        ]);
+        let confirm = crate::confirm::test_support::preview_confirm_headers(
+            &self.app,
+            axum::http::Method::POST,
+            &path,
+            &src,
+            raw.as_bytes(),
+        )
+        .await;
+        let mut builder = Request::post(path)
+            .header(header::AUTHORIZATION, auth_header)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("connect-protocol-version", "1");
+        for (k, v) in confirm {
+            builder = builder.header(k, v);
+        }
         let response = self
             .app
             .clone()
-            .oneshot(
-                Request::post(format!("{INVENTORY}/{method}"))
-                    .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
-                    .header("x-grdr-confirm", "confirmed")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .header("connect-protocol-version", "1")
-                    .body(Body::from(body.to_string()))
-                    .expect("request"),
-            )
+            .oneshot(builder.body(Body::from(raw)).expect("request"))
             .await
             .expect("response");
         let status = response.status();
