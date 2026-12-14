@@ -10,7 +10,7 @@ use grdr_wire::frame::embedded_max_frame_bytes;
 use grdr_wire::messages::EndpointServiceKind;
 use grdr_wire::peer_auth::Profile;
 
-use crate::ipc_server::adopt_service_listener;
+use crate::ipc_server::{AdoptedListenerOrigin, adopt_service_listener};
 use crate::peer_transport::{AuthContext, IpcServerError, server_identity_policy};
 use crate::sensor_health::{SensorCoverage, SensorReason, SensorReasonCode, SensorReport};
 
@@ -70,16 +70,24 @@ pub fn bind_platform_endpoint(
         .ok_or_else(|| IpcServerError::Failed("missing Unix socket endpoint path".to_string()))?;
 
     let (adopted, adoption_gap) = match adopt_service_listener(service)? {
-        Some(listener) => match check_adopted_listener_path(&listener, &sock_path) {
-            Ok(()) => (Some(listener), None),
-            Err(gap) => {
-                tracing::error!(
-                    service = ?service,
-                    "refused inherited listener: its path differs from the resolved endpoint"
-                );
-                (None, Some(gap))
+        Some(adopted) => {
+            let allow_unnamed = match adopted.origin {
+                AdoptedListenerOrigin::Systemd => false,
+                #[cfg(target_os = "macos")]
+                AdoptedListenerOrigin::Launchd => true,
+            };
+            match verify_adopted_listener_path(&adopted.listener, &sock_path, allow_unnamed) {
+                Ok(()) => (Some(adopted.listener), None),
+                Err(gap) => {
+                    tracing::error!(
+                        service = ?service,
+                        origin = ?adopted.origin,
+                        "refused inherited listener: its path differs from the resolved endpoint"
+                    );
+                    (None, Some(gap))
+                }
             }
-        },
+        }
         None => (None, None),
     };
 
@@ -140,16 +148,31 @@ pub fn bind_platform_endpoint(
 /// An inherited (launchd or systemd) listener is served only when it sits at the path every client
 /// resolves. Otherwise hooks would connect to a path nothing serves, so it is refused and the gap
 /// is reported in Status.
+#[cfg(test)]
 pub(crate) fn check_adopted_listener_path(
     listener: &std::os::unix::net::UnixListener,
     expected: &std::path::Path,
+) -> Result<(), SensorReport> {
+    verify_adopted_listener_path(listener, expected, false)
+}
+
+pub(crate) fn verify_adopted_listener_path(
+    listener: &std::os::unix::net::UnixListener,
+    expected: &std::path::Path,
+    allow_unnamed: bool,
 ) -> Result<(), SensorReport> {
     let found = listener
         .local_addr()
         .ok()
         .and_then(|addr| addr.as_pathname().map(std::path::Path::to_path_buf));
-    if found.as_deref() == Some(expected) {
-        return Ok(());
+    match found.as_deref() {
+        Some(path) if path == expected || same_existing_socket_inode(path, expected) => {
+            return Ok(());
+        }
+        None if allow_unnamed && active_unix_socket_present(expected) => {
+            return Ok(());
+        }
+        _ => {}
     }
     let detail = format!(
         "GRDR-DAEMON-0002: inherited listener at {} but clients resolve {}",
@@ -166,6 +189,39 @@ pub(crate) fn check_adopted_listener_path(
             &detail,
         )),
     ))
+}
+
+fn same_existing_socket_inode(found: &std::path::Path, expected: &std::path::Path) -> bool {
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+
+    let Ok(found_meta) = std::fs::symlink_metadata(found) else {
+        return false;
+    };
+    let Ok(expected_meta) = std::fs::symlink_metadata(expected) else {
+        return false;
+    };
+    if found_meta.file_type().is_symlink() || expected_meta.file_type().is_symlink() {
+        return false;
+    }
+    if !found_meta.file_type().is_socket() || !expected_meta.file_type().is_socket() {
+        return false;
+    }
+    found_meta.dev() == expected_meta.dev() && found_meta.ino() == expected_meta.ino()
+}
+
+fn active_unix_socket_present(expected: &std::path::Path) -> bool {
+    use std::os::unix::fs::FileTypeExt as _;
+
+    if grdr_peer_os::fs_open::check_no_ancestor_symlinks(expected).is_err() {
+        return false;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(expected) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
+        return false;
+    }
+    std::os::unix::net::UnixStream::connect(expected).is_ok()
 }
 
 fn prepare_unix_socket_parent(
@@ -284,6 +340,53 @@ mod tests {
             Some("sensor-reduced:ipc-endpoint:adopted_listener_path_mismatch")
         );
         assert!(check_adopted_listener_path(&listener, &actual).is_ok());
+
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adopted_listener_accepts_same_inode_alias_and_active_unnamed_socket_fallback() {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-alias-adopt-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let real_dir = root.join("real");
+        let alias_dir = root.join("alias");
+        std::fs::create_dir_all(&real_dir).expect("create real dir");
+        std::os::unix::fs::symlink(&real_dir, &alias_dir).expect("symlink alias dir");
+
+        let real_sock = real_dir.join("decide.sock");
+        let alias_sock = alias_dir.join("decide.sock");
+        let stale_sock = real_dir.join("stale.sock");
+        let plain_file = real_dir.join("not-a-sock");
+        std::fs::write(&plain_file, b"x").expect("write file");
+
+        let stale_listener =
+            std::os::unix::net::UnixListener::bind(&stale_sock).expect("bind stale");
+        drop(stale_listener);
+
+        let listener = std::os::unix::net::UnixListener::bind(&real_sock).expect("bind real");
+        assert!(verify_adopted_listener_path(&listener, &alias_sock, false).is_ok());
+
+        assert!(!active_unix_socket_present(&real_dir.join("missing.sock")));
+        assert!(!active_unix_socket_present(&plain_file));
+        assert!(!active_unix_socket_present(&stale_sock));
+        assert!(active_unix_socket_present(&real_sock));
+
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::linux::net::SocketAddrExt as _;
+            let abstract_name = format!("grdr-unnamed-{}", uuid::Uuid::now_v7().simple());
+            let abstract_addr =
+                std::os::unix::net::SocketAddr::from_abstract_name(abstract_name.as_bytes())
+                    .expect("abstract addr");
+            let unnamed =
+                std::os::unix::net::UnixListener::bind_addr(&abstract_addr).expect("bind unnamed");
+            assert!(verify_adopted_listener_path(&unnamed, &real_sock, false).is_err());
+            assert!(verify_adopted_listener_path(&unnamed, &stale_sock, true).is_err());
+            assert!(verify_adopted_listener_path(&unnamed, &real_sock, true).is_ok());
+        }
 
         drop(listener);
         let _ = std::fs::remove_dir_all(&root);

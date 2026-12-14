@@ -405,7 +405,7 @@ fn protected_dropbox_claims_per_principal_and_direct_batches_into_spine() {
     drop(file_b);
 
     let mut scheduler = crate::runtime_loops::SchedulerCadence::new("dev-prot-test");
-    scheduler.tick(1, &fx.state, &fx.state_dir);
+    scheduler.tick_with_ingest_budget(1, &fx.state, &fx.state_dir, default_test_budget());
     scheduler.finish_hook_spool_ingest();
 
     let sealed = fx.of_type(RECORD_TYPE);
@@ -675,7 +675,7 @@ fn background_tick_is_non_blocking_across_many_locked_buckets_and_seals_unlocked
         "protected ingest claims must use non-blocking try-lock"
     );
     let tick_started = Instant::now();
-    scheduler.tick(1, &fx.state, &fx.state_dir);
+    scheduler.tick_with_ingest_budget(1, &fx.state, &fx.state_dir, default_test_budget());
     assert!(
         tick_started.elapsed() < Duration::from_secs(2),
         "SchedulerCadence::tick must not block on offline spool I/O"
@@ -1081,7 +1081,7 @@ fn protected_scheduler_cadence_rotates_and_reaps_across_multiple_passes() {
     }
 
     let mut scheduler = crate::runtime_loops::SchedulerCadence::new("dev-prot-e2e");
-    scheduler.tick(1, &fx.state, &fx.state_dir);
+    scheduler.tick_with_ingest_budget(1, &fx.state, &fx.state_dir, default_test_budget());
     scheduler.finish_hook_spool_ingest();
     let sealed_after_pass0 = fx.of_type(RECORD_TYPE).len();
     assert!(
@@ -1089,9 +1089,9 @@ fn protected_scheduler_cadence_rotates_and_reaps_across_multiple_passes() {
         "pass 0 probes locked canonical + 3 fallback slots, sealed {sealed_after_pass0}"
     );
 
-    scheduler.tick(31, &fx.state, &fx.state_dir);
+    scheduler.tick_with_ingest_budget(31, &fx.state, &fx.state_dir, default_test_budget());
     scheduler.finish_hook_spool_ingest();
-    scheduler.tick(61, &fx.state, &fx.state_dir);
+    scheduler.tick_with_ingest_budget(61, &fx.state, &fx.state_dir, default_test_budget());
     scheduler.finish_hook_spool_ingest();
     assert_eq!(
         fx.of_type(RECORD_TYPE).len(),
@@ -1108,7 +1108,7 @@ fn protected_scheduler_cadence_rotates_and_reaps_across_multiple_passes() {
     }
 
     drop(clock);
-    scheduler.tick(91, &fx.state, &fx.state_dir);
+    scheduler.tick_with_ingest_budget(91, &fx.state, &fx.state_dir, default_test_budget());
     scheduler.finish_hook_spool_ingest();
     assert_eq!(
         fx.of_type(RECORD_TYPE).len(),

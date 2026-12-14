@@ -87,6 +87,27 @@ impl SchedulerCadence {
     }
 
     pub(crate) fn tick(&mut self, seq: u64, state: &DaemonState, state_dir: &std::path::Path) {
+        self.tick_inner(seq, state, state_dir, None);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tick_with_ingest_budget(
+        &mut self,
+        seq: u64,
+        state: &DaemonState,
+        state_dir: &std::path::Path,
+        budget: hook_spool_ingest::IngestBudget,
+    ) {
+        self.tick_inner(seq, state, state_dir, Some(budget));
+    }
+
+    fn tick_inner(
+        &mut self,
+        seq: u64,
+        state: &DaemonState,
+        state_dir: &std::path::Path,
+        ingest_budget: Option<hook_spool_ingest::IngestBudget>,
+    ) {
         if seq >= self.next_discovery_tick {
             self.next_discovery_tick = seq.saturating_add(DISCOVERY_CADENCE_SECS);
             refresh_state_discovery(state);
@@ -105,7 +126,7 @@ impl SchedulerCadence {
         }
         if seq >= self.next_hook_spool_tick {
             self.next_hook_spool_tick = seq.saturating_add(hook_spool_ingest_cadence_secs());
-            self.start_hook_spool_ingest_tick(state, state_dir);
+            self.start_hook_spool_ingest_tick(state, state_dir, ingest_budget);
         }
         if seq >= self.next_updater_tick {
             self.next_updater_tick = seq
@@ -156,7 +177,12 @@ impl SchedulerCadence {
         }
     }
 
-    fn start_hook_spool_ingest_tick(&mut self, state: &DaemonState, state_dir: &std::path::Path) {
+    fn start_hook_spool_ingest_tick(
+        &mut self,
+        state: &DaemonState,
+        state_dir: &std::path::Path,
+        budget: Option<hook_spool_ingest::IngestBudget>,
+    ) {
         if self
             .hook_spool_worker
             .as_ref()
@@ -170,7 +196,7 @@ impl SchedulerCadence {
         let cursor = std::mem::take(&mut self.hook_spool_cursor);
         match std::thread::Builder::new()
             .name("hook-spool-ingest".into())
-            .spawn(move || run_hook_spool_ingest(&state, &state_dir, cursor))
+            .spawn(move || run_hook_spool_ingest(&state, &state_dir, cursor, budget))
         {
             Ok(handle) => self.hook_spool_worker = Some(handle),
             Err(err) => {
@@ -192,8 +218,20 @@ fn run_hook_spool_ingest(
     state: &DaemonState,
     state_dir: &std::path::Path,
     mut cursor: hook_spool_ingest::DropboxScanCursor,
+    budget: Option<hook_spool_ingest::IngestBudget>,
 ) -> hook_spool_ingest::DropboxScanCursor {
-    match hook_spool_ingest::ingest_hook_offline_sweep_with_cursor(state, state_dir, &mut cursor) {
+    let result = match budget {
+        Some(budget) => hook_spool_ingest::ingest_hook_offline_sweep_with_budget_and_cursor(
+            state,
+            state_dir,
+            budget,
+            &mut cursor,
+        ),
+        None => {
+            hook_spool_ingest::ingest_hook_offline_sweep_with_cursor(state, state_dir, &mut cursor)
+        }
+    };
+    match result {
         Ok(report) if report.is_quiet() => {}
         Ok(report) => {
             tracing::info!(
