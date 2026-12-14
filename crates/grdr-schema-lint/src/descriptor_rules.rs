@@ -438,26 +438,35 @@ pub(crate) fn map_wire_type(kind: FieldType) -> i32 {
     }
 }
 
+pub(crate) fn wire_type_scalar_slug(wire_type: i32) -> Option<&'static str> {
+    match wire_type {
+        1 => Some("double"),
+        2 => Some("float"),
+        3 => Some("int64"),
+        4 => Some("uint64"),
+        5 => Some("int32"),
+        6 => Some("fixed64"),
+        7 => Some("fixed32"),
+        8 => Some("bool"),
+        9 => Some("string"),
+        12 => Some("bytes"),
+        13 => Some("uint32"),
+        14 => Some("enum"),
+        15 => Some("sfixed32"),
+        16 => Some("sfixed64"),
+        17 => Some("sint32"),
+        18 => Some("sint64"),
+        _ => None,
+    }
+}
+
 fn field_type_slug(kind: FieldType) -> &'static str {
+    if let Some(slug) = wire_type_scalar_slug(map_wire_type(kind)) {
+        return slug;
+    }
     match kind {
-        FieldType::Double => "double",
-        FieldType::Float => "float",
-        FieldType::Int64 => "int64",
-        FieldType::Uint64 => "uint64",
-        FieldType::Int32 => "int32",
-        FieldType::Fixed64 => "fixed64",
-        FieldType::Fixed32 => "fixed32",
-        FieldType::Bool => "bool",
-        FieldType::String => "string",
         FieldType::Group => "group",
         FieldType::Message => "message",
-        FieldType::Bytes => "bytes",
-        FieldType::Uint32 => "uint32",
-        FieldType::Enum => "enum",
-        FieldType::Sfixed32 => "sfixed32",
-        FieldType::Sfixed64 => "sfixed64",
-        FieldType::Sint32 => "sint32",
-        FieldType::Sint64 => "sint64",
-        FieldType::Unknown(_) => "unknown",
+        _ => "unknown",
     }
 }
