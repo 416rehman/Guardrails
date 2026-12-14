@@ -5,10 +5,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 use grdr_model::SessionLabel;
 
 use crate::detect::types::DetectError;
-use crate::detect::yaml::{YamlValue, parse_yaml};
 
 use super::SessionRuleState;
 use super::baseline::MassChangeBreakerState;
