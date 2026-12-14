@@ -369,6 +369,9 @@ mod tests {
             uid: Some(1000),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
 
         // Narrow unlocked rule -> succeeds and persists across Status + DaemonState restart.
@@ -745,6 +748,9 @@ mod tests {
             uid: Some(1000),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         }
     }
 

@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use crate::messages::EndpointServiceKind;
+use crate::messages::{EndpointServiceKind, HelloFrame};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
@@ -145,6 +145,10 @@ pub enum Evidence {
         expected: EndpointServiceKind,
         found: i32,
     },
+    PidMismatch {
+        claimed_pid: u32,
+        observed_pid: u32,
+    },
     FrameError {
         detail: String,
     },
@@ -211,11 +215,6 @@ impl VerifiedPeer {
     }
 
     #[must_use]
-    pub const fn started_at_ticks(&self) -> Option<u64> {
-        self.started_at_ticks
-    }
-
-    #[must_use]
     pub const fn profile(&self) -> Profile {
         self.profile
     }
@@ -233,6 +232,11 @@ impl VerifiedPeer {
     #[must_use]
     pub const fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    #[must_use]
+    pub const fn started_at_ticks(&self) -> Option<u64> {
+        self.started_at_ticks
     }
 
     #[must_use]
@@ -315,6 +319,7 @@ impl Refusal {
             Evidence::MissingPeerToken { .. } => "kernel peer token proof unavailable",
             Evidence::ProtocolVersionMismatch { .. } => "wire protocol version mismatch",
             Evidence::ChannelMismatch { .. } => "endpoint service mismatch",
+            Evidence::PidMismatch { .. } => "hello pid disagrees with kernel peer",
             Evidence::FrameError { .. } => "wire frame decode or framing failure",
             Evidence::ProfileRejected { .. } => "endpoint profile policy mismatch",
         }
@@ -349,6 +354,14 @@ impl Refusal {
                     found: requested_service,
                 })
             }
+            codes::CODE_WIRE_PEER_PROTOCOL_REJECTED
+                if message == "hello pid disagrees with kernel peer" =>
+            {
+                Self::ProtocolRejected(Evidence::PidMismatch {
+                    claimed_pid: 0,
+                    observed_pid: 0,
+                })
+            }
             codes::CODE_WIRE_PEER_PROFILE_MISMATCH => {
                 Self::PolicyProfileMismatch(Evidence::ProfileRejected {
                     profile,
@@ -379,3 +392,21 @@ impl fmt::Display for Refusal {
 }
 
 impl std::error::Error for Refusal {}
+
+pub(crate) fn verify_hello_pid(hello: &HelloFrame, verified: &VerifiedPeer) -> Result<(), Refusal> {
+    if verified.profile() == Profile::Inherited {
+        return Ok(());
+    }
+    let Some(observed_pid) = verified.pid() else {
+        return Err(Refusal::UnauthenticatedPeer(Evidence::MissingPeerToken {
+            detail: "kernel peer pid unavailable".to_string(),
+        }));
+    };
+    if hello.pid != observed_pid {
+        return Err(Refusal::ProtocolRejected(Evidence::PidMismatch {
+            claimed_pid: hello.pid,
+            observed_pid,
+        }));
+    }
+    Ok(())
+}

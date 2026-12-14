@@ -455,6 +455,7 @@ mod tests {
                     },
                 ),
             ]),
+            consistent_snapshot: None,
         };
         let targets = TargetsMetadata {
             role: TufRole::Targets,

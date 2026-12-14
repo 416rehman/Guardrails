@@ -26,7 +26,7 @@ import {
   VStack,
 } from "@grdr/ui";
 import { ConnectMdmAndIntegrations } from "./ConnectMdmAndIntegrations";
-import { ConnectWaveKeysSection } from "./ConnectWaveKeysSection";
+import { ConnectWaveKeysSection, type RevokeKeyResult } from "./ConnectWaveKeysSection";
 
 type ConnectLoadState =
   | { kind: "loading" }
@@ -195,20 +195,14 @@ export function ConnectSection() {
     }
   }
 
-  async function handleRevokeKey(id: string) {
-    setLoadState((prev) =>
-      prev.kind === "ready" ? { kind: "ready", config: prev.config } : prev,
-    );
+  async function handleRevokeKey(id: string, typedText?: string): Promise<RevokeKeyResult> {
     try {
-      await api.revokeDeploymentKey(id);
+      await api.revokeDeploymentKey(id, typedText);
       await loadConfig();
+      return { ok: true };
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed revoking deployment key.";
-      setLoadState((prev) =>
-        prev.kind === "ready"
-          ? { kind: "ready", config: prev.config, actionError: message }
-          : { kind: "error", message },
-      );
+      return { ok: false, error: message };
     }
   }
 
@@ -486,7 +480,7 @@ export function ConnectSection() {
         onChangeKeyTtlDays={setKeyTtlDays}
         issuingKey={issuingKey}
         onIssueKey={() => void handleIssueKey()}
-        onRevokeKey={(id) => void handleRevokeKey(id)}
+        onRevokeKey={handleRevokeKey}
       />
 
       <ConnectMdmAndIntegrations

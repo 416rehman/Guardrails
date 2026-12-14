@@ -3,7 +3,7 @@
 
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import type { APIRequestContext } from "@playwright/test";
-import { getBaseUrl, rpcPost } from "./helpers";
+import { getBaseUrl, rpcConfirmedPost } from "./helpers";
 
 const INVENTORY = "/grdr.api.inventory.v1alpha1.InventoryService";
 const ENROL_TOKEN_HEADER = "x-guardrails-enroll-token";
@@ -100,7 +100,7 @@ export async function enrolTestDevice(request: APIRequestContext) {
     }
   }
 
-  const key = await rpcPost(request, `${INVENTORY}/CreateDeploymentKey`, {
+  const key = await rpcConfirmedPost(request, `${INVENTORY}/CreateDeploymentKey`, {
     label: "Playwright trace fixture",
     installProfile: "user",
     maxUses: 1,

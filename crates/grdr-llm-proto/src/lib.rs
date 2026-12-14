@@ -313,6 +313,8 @@ mod tests {
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         };
 
         let deny_raw = build_jsonrpc_denial(Some(json!(42)), &receipt).unwrap();

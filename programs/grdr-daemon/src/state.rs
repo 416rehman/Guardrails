@@ -317,6 +317,8 @@ impl DaemonState {
             sensors: Vec::new(),
             recorded_sensor_gaps: Vec::new(),
             endpoint_gaps: Vec::new(),
+            peer_reader: Arc::new(grdr_peer_os::OsPeerReader),
+            process_sessions: crate::session_lineage::ProcessSessionTracker::default(),
             update_authority: update_env.authority,
             update_status: None,
             update_missing_root_reason: update_env.missing_project_root_reason,
@@ -723,6 +725,9 @@ mod tests {
                 uid: None,
                 windows_sid: None,
                 containment: crate::types::Containment::Standard,
+                process_key: None,
+                logon_session: None,
+                peer_hold: None,
             },
         );
         assert!(!mode_resp.ok);

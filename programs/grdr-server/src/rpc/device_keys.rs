@@ -105,9 +105,10 @@ pub async fn revoke_device(State(state): State<AppState>, request: Request<Body>
                     "device.revoked",
                     &auth.principal_id,
                     &req.device_id,
-                    "Device credential revoked.",
+                    &auth.with_confirm_note("Device credential revoked."),
                 )
                 .await?;
+            auth.mark_confirm_audit_recorded();
             Ok((RevokeDeviceResponse {}, None))
         },
     )
@@ -135,9 +136,10 @@ pub async fn allow_device_reenrolment(
                     "device.reenrolment_allowed",
                     &auth.principal_id,
                     &req.device_id,
-                    "Replacement device key authorized.",
+                    &auth.with_confirm_note("Replacement device key authorized."),
                 )
                 .await?;
+            auth.mark_confirm_audit_recorded();
             Ok((AllowDeviceReenrolmentResponse {}, None))
         },
     )

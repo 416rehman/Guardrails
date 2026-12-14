@@ -5204,3 +5204,12 @@ lines = "449-504"
 invariant = "Validates non-null non-INVALID HANDLE and passes stack POD FILE_DISPOSITION_INFO_EX or FILE_DISPOSITION_INFO of exact size_of to SetFileInformationByHandle."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_proc.rs"
+symbol = "kill_process_group"
+lines = "13-39"
+invariant = "Converts u32 pgid via try_from to pid_t, rejects pgid <= 1 and checked_neg overflow so neg <= -2, and sends SIGKILL solely to that single process group."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]

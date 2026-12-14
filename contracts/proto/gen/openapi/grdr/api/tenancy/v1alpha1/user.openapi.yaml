@@ -1027,6 +1027,18 @@ components:
           type: string
           title: decided_at
           description: RFC 3339 decision timestamp.
+        claimedSessionId:
+          type:
+            - string
+            - "null"
+          title: claimed_session_id
+          description: Client-claimed session identifier recorded as a claim before process-tree resolution.
+        rootSessionId:
+          type:
+            - string
+            - "null"
+          title: root_session_id
+          description: Process-tree observed root session identifier resolved by the broker.
       title: DecisionReceipt
       additionalProperties: false
       description: Signed policy evaluation receipt produced for an action attempt.

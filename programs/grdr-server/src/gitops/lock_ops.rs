@@ -14,8 +14,8 @@ use uuid::Uuid;
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 use crate::step_up::{ChallengeOut, new_nonce};
+use crate::store::AppState;
 use crate::store::kv::{Expect, KvError, etag_mismatch};
-use crate::store::{AppState, SERVER_ACTOR};
 
 use super::binding::{
     failed_precondition, invalid_arg, require_operator_plane, validate_binding_request,
@@ -152,17 +152,22 @@ impl GitopsStore {
             created_unix: Timestamp::now().as_second(),
         };
         let _gate = self.op_kv.lock().await;
+        let summary = auth.with_confirm_note(format!(
+            "Requested a two-operator GitOps change: {}",
+            op.reason
+        ));
         let intent = audit_operation(
             app_state,
             &auth.principal_id,
             "policy.gitops.operation.requested",
-            &format!("Requested a two-operator GitOps change: {}", op.reason),
+            &summary,
             &op.id,
         )
         .await?;
         match self.op_kv.put(NS_OPERATIONS, &op.id, Expect::Absent, &op) {
             Ok(version) => {
                 op.version = version;
+                auth.mark_confirm_audit_recorded();
                 Ok(op)
             }
             Err(err) => {
@@ -206,11 +211,13 @@ impl GitopsStore {
             nonce: nonce.clone(),
             expires_unix,
         });
+        let summary =
+            auth.with_confirm_note("Issued an approval challenge for a two-operator GitOps change");
         let intent = audit_operation(
             app_state,
             &auth.principal_id,
             "policy.gitops.operation.challenge_issued",
-            "Issued an approval challenge for a two-operator GitOps change",
+            &summary,
             operation_id,
         )
         .await?;
@@ -221,6 +228,7 @@ impl GitopsStore {
             app_state.record_operator_abort(&intent).await;
             return Err(err.into());
         }
+        auth.mark_confirm_audit_recorded();
         Ok(ChallengeOut {
             challenge: nonce,
             expires_unix,
@@ -282,11 +290,13 @@ impl GitopsStore {
             )
             .is_ok();
         if !proven {
+            let summary = auth
+                .with_confirm_note("Refused an approval proof for a two-operator GitOps change");
             audit_operation(
                 app_state,
                 &auth.principal_id,
                 "policy.gitops.operation.attestation_rejected",
-                "Refused an approval proof for a two-operator GitOps change",
+                &summary,
                 operation_id,
             )
             .await?;
@@ -320,11 +330,12 @@ impl GitopsStore {
             .attestations
             .iter()
             .any(|a| a.principal_id != op.requested_by);
+        let summary = auth.with_confirm_note("Proved approval of a two-operator GitOps change");
         let intent = audit_operation(
             app_state,
             &auth.principal_id,
             "policy.gitops.operation.attested",
-            "Proved approval of a two-operator GitOps change",
+            &summary,
             operation_id,
         )
         .await?;
@@ -336,7 +347,10 @@ impl GitopsStore {
             .op_kv
             .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)
         {
-            Ok(stored) => op.version = stored,
+            Ok(stored) => {
+                op.version = stored;
+                auth.mark_confirm_audit_recorded();
+            }
             Err(err) => {
                 app_state.record_operator_abort(&intent).await;
                 return Err(err.into());
@@ -349,26 +363,30 @@ impl GitopsStore {
             });
         }
 
-        let outcome = self.apply_operation(app_state, &op).await;
+        let outcome = self.apply_operation(app_state, auth, &op).await;
         let (state, kind, summary) = match &outcome {
             Ok(_) => (
                 GitopsOperationState::Applied,
                 "policy.gitops.operation.applied",
-                "Applied a two-operator GitOps change",
+                auth.with_confirm_note("Applied a two-operator GitOps change"),
             ),
             Err(ApplyFailure::BindingNotUpdated(_)) => (
                 GitopsOperationState::Applied,
                 "policy.gitops.operation.applied",
-                "Applied a two-operator GitOps change; the GitOps binding could not record it",
+                auth.with_confirm_note(
+                    "Applied a two-operator GitOps change; the GitOps binding could not record it",
+                ),
             ),
             Err(ApplyFailure::NotApplied(_)) => (
                 GitopsOperationState::Expired,
                 "policy.gitops.operation.expired",
-                "A two-operator GitOps change could not be applied and expired",
+                auth.with_confirm_note(
+                    "A two-operator GitOps change could not be applied and expired",
+                ),
             ),
         };
         op.state = state;
-        self.settle_operation(app_state, &auth.principal_id, &mut op, kind, summary)
+        self.settle_operation(app_state, &auth.principal_id, &mut op, kind, &summary)
             .await;
         outcome
             .map(|binding| AttestOutcome {
@@ -376,60 +394,6 @@ impl GitopsStore {
                 binding: Some(binding),
             })
             .map_err(ApplyFailure::into_error)
-    }
-
-    /// Records how an applying operation ended, audited write-ahead: the outcome entry is
-    /// committed first, then the operation. The operation was claimed as `Applying` before the
-    /// change, so it can never be replayed. If either write fails, the caller still gets the
-    /// change's own result, the operation stays `Applying`, and it is settled as
-    /// `OutcomeUnrecorded` once its approval window ends.
-    pub(super) async fn settle_operation(
-        &self,
-        app_state: &AppState,
-        actor: &str,
-        op: &mut GitopsOperation,
-        kind: &str,
-        summary: &str,
-    ) {
-        let intent = match audit_operation(app_state, actor, kind, summary, &op.id).await {
-            Ok(intent) => intent,
-            Err(err) => {
-                tracing::error!(operation = %op.id, reason = err.reason(), "GitOps operation outcome could not be audited");
-                return;
-            }
-        };
-        match self
-            .op_kv
-            .put(NS_OPERATIONS, &op.id, Expect::Version(op.version), &*op)
-        {
-            Ok(stored) => op.version = stored,
-            Err(err) => {
-                tracing::error!(operation = %op.id, error = ?err, "GitOps operation outcome could not be recorded");
-                if op.state == GitopsOperationState::Applied {
-                    let note = format!(
-                        "The two-operator GitOps change took effect (applied audit {}), but the operation outcome record could not be saved",
-                        intent.id
-                    );
-                    if let Err(audit_err) = audit_operation(
-                        app_state,
-                        SERVER_ACTOR,
-                        "policy.gitops.operation.outcome_not_recorded",
-                        &note,
-                        &op.id,
-                    )
-                    .await
-                    {
-                        tracing::error!(
-                            operation = %op.id,
-                            reason = audit_err.reason(),
-                            "GitOps operation outcome-not-recorded audit entry could not be written"
-                        );
-                    }
-                } else {
-                    app_state.record_operator_abort(&intent).await;
-                }
-            }
-        }
     }
 
     /// Loads an operation that still takes challenges and proofs. An operation left `Applying`

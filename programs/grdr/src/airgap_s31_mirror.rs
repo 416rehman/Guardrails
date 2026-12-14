@@ -287,6 +287,7 @@ pub(crate) fn write_mirror_tuf_meta_with_rollout(
             version,
             expires,
             meta: snapshot_meta,
+            published_unix_s: None,
         },
         signers,
     )?;

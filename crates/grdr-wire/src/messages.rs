@@ -284,6 +284,10 @@ pub struct DecideVerdictFrame {
     pub required_grade: Option<String>,
     #[prost(string, optional, tag = "13")]
     pub binding_code: Option<String>,
+    #[prost(string, optional, tag = "14")]
+    pub claimed_session_id: Option<String>,
+    #[prost(string, optional, tag = "15")]
+    pub root_session_id: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
