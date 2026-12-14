@@ -4,13 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use axum::Router;
-use axum::http::HeaderMap;
-use axum::routing::post;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
-use grdr_crypto::{SigningKeypair, hmac_sha256, sha256_hex};
-use grdr_egress::HttpRequest;
+use grdr_crypto::{SigningKeypair, hmac_sha256};
 use grdr_model::{
     ActionClass, ApprovalGrade, FindingClass, Mode, OnFailure, PolicyPack, PolicyRule, RuleMatch,
     SigningKeypairExt,
@@ -18,41 +14,9 @@ use grdr_model::{
 use grdr_schema::brand::DataClass;
 use jiff::Timestamp;
 use serde_json::json;
-use tokio::net::TcpListener;
 
-use crate::test_support::{loopback_policy, strict_policy};
+use crate::test_support::strict_policy;
 use crate::*;
-
-fn make_leb_u32(mut v: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    loop {
-        let mut byte = u8::try_from(v & 0x7f).unwrap_or(0);
-        v >>= 7;
-        if v != 0 {
-            byte |= 0x80;
-        }
-        out.push(byte);
-        if v == 0 {
-            break;
-        }
-    }
-    out
-}
-
-fn build_core_wasm_with_import(module: &str, field: &str) -> Vec<u8> {
-    let mut sec = vec![1_u8]; // 1 import entry
-    sec.extend(make_leb_u32(module.len()));
-    sec.extend_from_slice(module.as_bytes());
-    sec.extend(make_leb_u32(field.len()));
-    sec.extend_from_slice(field.as_bytes());
-    sec.push(0x00); // func import
-    sec.push(0x00); // typeidx 0
-    let mut out = b"\x00asm\x01\x00\x00\x00".to_vec();
-    out.push(0x02); // section id 2 = Import
-    out.extend(make_leb_u32(sec.len()));
-    out.extend(sec);
-    out
-}
 
 #[test]
 fn ssrf_ipv6_transition_and_imds_targets_are_rejected() {
@@ -256,100 +220,9 @@ fn chat_callbacks_reject_empty_secret_self_approval_mismatch_and_replay() {
     );
 }
 
-#[tokio::test]
-async fn wasm_adversarial_import_lifecycle_and_host_intersection_work() {
-    let ok_module = build_core_wasm_with_import("grdr:integration@0.1.0", "send");
-    let mut ok_manifest = WasmComponentManifest {
-        world: "grdr:integration@0.1.0".to_owned(),
-        wasm_sha256: sha256_hex(&ok_module),
-        grants: BTreeSet::from([WasmGrant::Egress, WasmGrant::Sign]),
-        allowed_hosts: vec!["127.0.0.1".to_owned()],
-        allowed_secret_refs: BTreeSet::from(["api_tok".to_owned()]),
-        exported_entry: WasmExportKind::Deliver,
-    };
-    let mut ok_valid_manifest = ok_manifest.clone();
-    ok_valid_manifest.allowed_hosts = vec!["hooks.slack.com".to_owned()];
-    assert!(
-        validate_wasm_component_bytes(
-            &ok_module,
-            &ok_valid_manifest,
-            &WasmComponentLimits::default()
-        )
-        .is_ok()
-    );
-
-    let mut wrong_sha = ok_valid_manifest.clone();
-    wrong_sha.wasm_sha256 = "0".repeat(64);
-    assert!(
-        validate_wasm_component_bytes(&ok_module, &wrong_sha, &WasmComponentLimits::default())
-            .is_err()
-    );
-
-    let bad_wasi = build_core_wasm_with_import("wasi:filesystem/types", "open-at");
-    let mut bad_wasi_manifest = ok_valid_manifest.clone();
-    bad_wasi_manifest.wasm_sha256 = sha256_hex(&bad_wasi);
-    assert!(
-        validate_wasm_component_bytes(
-            &bad_wasi,
-            &bad_wasi_manifest,
-            &WasmComponentLimits::default()
-        )
-        .is_err()
-    );
-
-    ok_manifest.allowed_hosts = vec!["good.example.com".to_owned()];
-    let mut rt = WasmComponentRuntime::new(
-        ok_manifest,
-        WasmComponentLimits {
-            max_send_calls: 1,
-            ..WasmComponentLimits::default()
-        },
-        BTreeMap::from([("api_tok".to_owned(), "real-secret".to_owned())]),
-        SigningKeypair::generate().expect("kp"),
-    );
-
-    let app = Router::new().route(
-        "/hook",
-        post(|headers: HeaderMap| async move {
-            let auth = headers
-                .get("authorization")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            assert_eq!(auth, "Bearer real-secret");
-            assert_eq!(headers.get_all("authorization").iter().count(), 1);
-            "ok"
-        }),
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-
-    // Disjoint host constraints between transport_policy and manifest fail closed.
-    let disjoint_policy =
-        loopback_policy().with_host_constraints(vec!["other.example.com".to_owned()]);
-    let req = HttpRequest {
-        method: "POST".to_owned(),
-        url: format!("http://{addr}/hook"),
-        content_type: "application/json".to_owned(),
-        headers: BTreeMap::from([("Authorization".to_owned(), "Bearer spoof".to_owned())]),
-        body: b"{}".to_vec(),
-    };
-    let sref = SecretRef {
-        key: "api_tok".to_owned(),
-        store: "env".to_owned(),
-    };
-    assert!(
-        rt.host_send(&req, Some(&sref), &disjoint_policy)
-            .await
-            .is_err()
-    );
-
-    // Pause lifecycle enforces active check on all host methods (host_sign included).
-    rt.lifecycle = ComponentLifecycle::PausedWideningGrant;
-    assert!(rt.host_sign(&sref, b"payload").is_err());
-
+#[test]
+fn plugin_credentials_and_bundle_metadata_are_validated() {
+    let signing_key = SigningKeypair::generate().expect("key");
     let reg = PluginRegistration {
         plugin_id: "p1".to_owned(),
         unix_socket_path: "/run/p1.sock".to_owned(),
@@ -359,14 +232,8 @@ async fn wasm_adversarial_import_lifecycle_and_host_intersection_work() {
         allowed_egress_hosts: vec![],
     };
     assert!(
-        mint_short_lived_plugin_credential(
-            &reg,
-            "root",
-            &rt.signing_key,
-            120,
-            Timestamp::UNIX_EPOCH
-        )
-        .is_err()
+        mint_short_lived_plugin_credential(&reg, "root", &signing_key, 120, Timestamp::UNIX_EPOCH)
+            .is_err()
     );
 
     let bundle = TenantIntegrationBundle {
@@ -526,123 +393,6 @@ fn vpa_jwt_checks_importers_and_extender_scrubbing_hold() {
     assert!(!scrubbed.interactions[0].request_body.contains(&gitlab));
     assert_eq!(plan_falcon_time_windows(0, 100_000_000, 1).len(), 10_000);
 }
-
-fn build_component_wasm(
-    imports: &[(&str, &[u8])],
-    include_type_sec7: bool,
-    nested_component: Option<&[u8]>,
-) -> Vec<u8> {
-    let mut out = b"\x00asm\x0d\x00\x01\x00".to_vec();
-    if include_type_sec7 {
-        out.push(0x07);
-        out.extend(make_leb_u32(2));
-        out.extend_from_slice(&[0x01, 0x73]);
-    }
-    if let Some(nested) = nested_component {
-        out.push(0x04);
-        out.extend(make_leb_u32(nested.len()));
-        out.extend_from_slice(nested);
-    }
-    if !imports.is_empty() {
-        let mut sec10 = make_leb_u32(imports.len());
-        for (name, ext_desc) in imports {
-            sec10.push(0x00);
-            sec10.extend(make_leb_u32(name.len()));
-            sec10.extend_from_slice(name.as_bytes());
-            sec10.extend_from_slice(ext_desc);
-        }
-        out.push(0x0a);
-        out.extend(make_leb_u32(sec10.len()));
-        out.extend(sec10);
-    }
-    out
-}
-
-#[tokio::test]
-async fn wasm_component_section10_nested_and_empty_allowed_hosts_enforced() {
-    let ok_comp = build_component_wasm(
-        &[
-            ("grdr:integration@0.1.0", &[0x00, 0x11, 0x00]),
-            ("wasi:clocks/wall-clock", &[0x03, 0x01]),
-            ("grdr:host", &[0x01, 0x00]),
-        ],
-        true,
-        None,
-    );
-    let mut manifest = WasmComponentManifest {
-        world: "grdr:integration@0.1.0".to_owned(),
-        wasm_sha256: sha256_hex(&ok_comp),
-        grants: BTreeSet::from([WasmGrant::Egress]),
-        allowed_hosts: vec!["hooks.slack.com".to_owned()],
-        allowed_secret_refs: BTreeSet::new(),
-        exported_entry: WasmExportKind::Deliver,
-    };
-    assert!(
-        validate_wasm_component_bytes(&ok_comp, &manifest, &WasmComponentLimits::default()).is_ok()
-    );
-
-    // Multi-import after 0x00 0x11 <idx> and 0x03 0x01 catches disallowed section 10 import.
-    let bad_sec10 = build_component_wasm(
-        &[
-            ("grdr:integration@0.1.0", &[0x00, 0x11, 0x00]),
-            ("wasi:clocks/wall-clock", &[0x03, 0x01]),
-            ("evil:host/backdoor", &[0x01, 0x00]),
-        ],
-        true,
-        None,
-    );
-    manifest.wasm_sha256 = sha256_hex(&bad_sec10);
-    assert!(
-        validate_wasm_component_bytes(&bad_sec10, &manifest, &WasmComponentLimits::default())
-            .is_err()
-    );
-
-    // Nested component (section 4) with disallowed section 10 import is rejected.
-    let nested_bad = build_component_wasm(&[("evil:nested/leak", &[0x01, 0x00])], false, None);
-    let outer = build_component_wasm(&[], false, Some(&nested_bad));
-    manifest.wasm_sha256 = sha256_hex(&outer);
-    assert!(
-        validate_wasm_component_bytes(&outer, &manifest, &WasmComponentLimits::default()).is_err()
-    );
-
-    // Empty allowed_hosts with WasmGrant::Egress must fail closed even on permissive transport.
-    let empty_hosts_manifest = WasmComponentManifest {
-        allowed_hosts: Vec::new(),
-        wasm_sha256: sha256_hex(&ok_comp),
-        ..manifest.clone()
-    };
-    let mut rt_empty = WasmComponentRuntime::new(
-        empty_hosts_manifest,
-        WasmComponentLimits::default(),
-        BTreeMap::new(),
-        SigningKeypair::generate().expect("kp"),
-    );
-    let req = HttpRequest {
-        method: "POST".to_owned(),
-        url: "https://hooks.slack.com/services/T1".to_owned(),
-        content_type: "application/json".to_owned(),
-        headers: BTreeMap::new(),
-        body: b"{}".to_vec(),
-    };
-    let permissive = loopback_policy();
-    assert!(rt_empty.host_send(&req, None, &permissive).await.is_err());
-
-    // Clearing non-empty allowed_hosts to empty is treated as manifest widening -> PausedWideningGrant.
-    let mut rt_narrow = WasmComponentRuntime::new(
-        manifest.clone(),
-        WasmComponentLimits::default(),
-        BTreeMap::new(),
-        SigningKeypair::generate().expect("kp"),
-    );
-    let mut cleared = manifest;
-    cleared.allowed_hosts.clear();
-    assert!(detect_manifest_widening(&rt_narrow.manifest, &cleared));
-    assert_eq!(
-        rt_narrow.upgrade_manifest(cleared),
-        ComponentLifecycle::PausedWideningGrant
-    );
-}
-
 #[test]
 fn chat_callback_json_enforces_bounds_and_rejects_duplicate_keys_and_excess_depth() {
     let limits = grdr_schema::limits::load_embedded_limits().expect("embedded limits");

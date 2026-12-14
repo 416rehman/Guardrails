@@ -26,12 +26,12 @@ use grdr_hook::json_scan::{
     HookCodecError, ScannedHookInput, max_hook_stdin_bytes, scan_hook_json,
 };
 use grdr_hook::offline_spool::{
-    OfflineSpoolEntry, enqueue_offline_entry, resolve_offline_spool_dir,
-    resolve_protected_state_dir,
+    OfflineSpoolEntry, enqueue_offline_entry_within, resolve_offline_spool_dir,
+    resolve_protected_state_dir, shim_deadline_from,
 };
 use grdr_hook::provider_exec::read_native_messaging_frame_bounded;
 use grdr_hook::rehost::{apply_rehosted_providers, provider_deadline};
-use grdr_hook::respond::{emit_response, fail_no_hook_format, record_offline};
+use grdr_hook::respond::{emit_response, fail_no_hook_format_within, record_offline_within};
 use grdr_hook::watchdog::{WatchdogWait, WorkerMessage, wait_for_worker};
 
 #[derive(Debug, Parser)]
@@ -106,12 +106,13 @@ fn main() -> ExitCode {
     let sock_override = (!protected).then(|| args.socket.clone()).flatten();
 
     if selection == AgentSelection::Unknown {
-        return fail_no_hook_format(
+        return fail_no_hook_format_within(
             args.native_messaging,
             protected,
             &state_dir,
             &args.agent,
             args.session_id.as_deref(),
+            shim_deadline_from(started),
         );
     }
 
@@ -154,6 +155,9 @@ fn main() -> ExitCode {
         .saturating_sub(limits.watchdog_margin_ms);
     let watchdog_deadline = started
         .checked_add(Duration::from_millis(watchdog_ms))
+        .unwrap_or(started);
+    let shim_deadline = started
+        .checked_add(Duration::from_millis(limits.shim_hang_max_ms))
         .unwrap_or(started);
     let provider_deadline =
         provider_deadline(started, watchdog_deadline, limits.watchdog_margin_ms);
@@ -234,15 +238,21 @@ fn main() -> ExitCode {
 
     match wait_for_worker(&rx, watchdog_deadline) {
         WatchdogWait::Done(WorkerResult::Evaluated((input, outcome)))
-        | WatchdogWait::TimedOutHolding((input, outcome)) => {
-            finish_evaluated(cli_native_msg, protected, &state_dir, &input, &outcome)
-        }
-        WatchdogWait::Done(WorkerResult::NoHookFormat) => fail_no_hook_format(
+        | WatchdogWait::TimedOutHolding((input, outcome)) => finish_evaluated(
+            cli_native_msg,
+            protected,
+            &state_dir,
+            &input,
+            &outcome,
+            shim_deadline,
+        ),
+        WatchdogWait::Done(WorkerResult::NoHookFormat) => fail_no_hook_format_within(
             cli_native_msg,
             protected,
             &state_dir,
             &cli_agent_label,
             cli_session.as_deref(),
+            shim_deadline,
         ),
         WatchdogWait::Done(WorkerResult::InputRejected { dialect, message }) => {
             if !emit_response(
@@ -284,7 +294,7 @@ fn main() -> ExitCode {
             );
             if !cli_strict {
                 let spool_dir = resolve_offline_spool_dir(protected, &state_dir);
-                if let Err(err) = enqueue_offline_entry(
+                if let Err(err) = enqueue_offline_entry_within(
                     protected,
                     &spool_dir,
                     OfflineSpoolEntry {
@@ -298,6 +308,7 @@ fn main() -> ExitCode {
                         reason: timeout_reason,
                         ts_unix_ms: now_wall.as_millisecond(),
                     },
+                    shim_deadline,
                 ) {
                     eprintln!("hook timeout offline spool write failed: {}", err.kind());
                 }
@@ -318,11 +329,12 @@ fn finish_evaluated(
     state_dir: &Path,
     input: &ScannedHookInput,
     outcome: &HookVerdictOutcome,
+    deadline: Instant,
 ) -> ExitCode {
     let code = emit_evaluated(native_messaging, input, outcome);
     if outcome.floor_fallback || !outcome.degraded_reason.is_empty() {
         let spool_dir = resolve_offline_spool_dir(protected, state_dir);
-        record_offline(protected, &spool_dir, input, outcome);
+        record_offline_within(protected, &spool_dir, input, outcome, deadline);
     }
     code
 }
