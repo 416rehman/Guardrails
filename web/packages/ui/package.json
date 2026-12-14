@@ -16,9 +16,9 @@
     "@stylexjs/stylex": "0.19.2",
     "@ui-sdk/core": "0.1.0-beta.24",
     "@ui-sdk/react": "0.1.0-beta.24",
-    "@xyflow/react": "^13.0.3",
+    "@xyflow/react": "^13.1.0",
     "echarts": "6.1.0",
-    "lucide-react": "^1.87.0"
+    "lucide-react": "^1.89.0"
   },
   "peerDependencies": {
     "react": "^19.0.0",

@@ -220,25 +220,36 @@ pub(crate) fn apply_privacy_mask(profile: &mut UserProfile, privacy: &OrgPrivacy
     }
 }
 
+fn pseudonym_map(data: &StoreData) -> BTreeMap<&str, &str> {
+    data.user_directory
+        .iter()
+        .map(|u| (u.id.as_str(), u.pseudonym_id.as_str()))
+        .collect()
+}
+
+fn mask_person_pair(
+    user_id: &mut Option<String>,
+    user_display: &mut Option<String>,
+    pseudo_by_id: &BTreeMap<&str, &str>,
+) {
+    if let Some(uid) = user_id.take() {
+        let masked = pseudo_by_id
+            .get(uid.as_str())
+            .copied()
+            .unwrap_or("prn_masked");
+        *user_display = Some(masked.to_string());
+    } else if user_display.is_some() {
+        *user_display = Some("prn_masked".to_string());
+    }
+}
+
 pub(crate) fn mask_sessions(sessions: &mut [SessionSummary], data: &StoreData, org_id: &str) {
     if data.effective_privacy_for(org_id).identity_mode != IdentityMode::Pseudonymous {
         return;
     }
-    let pseudo_by_id: BTreeMap<&str, &str> = data
-        .user_directory
-        .iter()
-        .map(|u| (u.id.as_str(), u.pseudonym_id.as_str()))
-        .collect();
+    let pseudo_by_id = pseudonym_map(data);
     for s in sessions {
-        if let Some(uid) = s.user_id.take() {
-            let masked = pseudo_by_id
-                .get(uid.as_str())
-                .copied()
-                .unwrap_or("prn_masked");
-            s.user_display = Some(masked.to_string());
-        } else if s.user_display.is_some() {
-            s.user_display = Some("prn_masked".to_string());
-        }
+        mask_person_pair(&mut s.user_id, &mut s.user_display, &pseudo_by_id);
     }
 }
 
@@ -246,22 +257,59 @@ pub(crate) fn mask_attempts(attempts: &mut [ActionAttempt], data: &StoreData, or
     if data.effective_privacy_for(org_id).identity_mode != IdentityMode::Pseudonymous {
         return;
     }
-    let pseudo_by_id: BTreeMap<&str, &str> = data
-        .user_directory
-        .iter()
-        .map(|u| (u.id.as_str(), u.pseudonym_id.as_str()))
-        .collect();
+    let pseudo_by_id = pseudonym_map(data);
     for a in attempts {
-        if let Some(uid) = a.user_id.take() {
-            let masked = pseudo_by_id
-                .get(uid.as_str())
-                .copied()
-                .unwrap_or("prn_masked");
-            a.user_display = Some(masked.to_string());
-        } else if a.user_display.is_some() {
-            a.user_display = Some("prn_masked".to_string());
-        }
+        mask_person_pair(&mut a.user_id, &mut a.user_display, &pseudo_by_id);
     }
+}
+
+fn clear_artifact_user_ids(artifacts: &mut [ArtifactEntry]) {
+    for artifact in artifacts {
+        artifact.user_id = None;
+    }
+}
+
+pub(crate) fn mask_artifacts(artifacts: &mut [ArtifactEntry], data: &StoreData, org_id: &str) {
+    if data.effective_privacy_for(org_id).identity_mode != IdentityMode::Pseudonymous {
+        return;
+    }
+    clear_artifact_user_ids(artifacts);
+}
+
+pub(crate) fn mask_devices(devices: &mut [Device], data: &StoreData, org_id: &str) {
+    if data.effective_privacy_for(org_id).identity_mode != IdentityMode::Pseudonymous {
+        return;
+    }
+    let pseudo_by_id = pseudonym_map(data);
+    for d in devices {
+        mask_person_pair(&mut d.user_id, &mut d.user_display, &pseudo_by_id);
+        clear_artifact_user_ids(&mut d.artifacts);
+    }
+}
+
+pub(crate) fn sorted_masked_artifacts_for(
+    data: &StoreData,
+    org_id: &str,
+    server_org: &str,
+    local: bool,
+) -> Vec<ArtifactEntry> {
+    let mut list: Vec<ArtifactEntry> = data
+        .devices
+        .iter()
+        .filter(|d| {
+            super::surfaces_exports::org_owns_device(data, org_id, server_org, &d.id, local)
+        })
+        .flat_map(|d| d.artifacts.iter().cloned())
+        .collect();
+    mask_artifacts(&mut list, data, org_id);
+    list.sort_by(|a, b| {
+        b.risk_flags
+            .len()
+            .cmp(&a.risk_flags.len())
+            .then_with(|| b.usage_count.cmp(&a.usage_count))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    list
 }
 
 impl AppState {
@@ -303,7 +351,7 @@ impl AppState {
             })?;
 
         let uid = user.id.clone();
-        let devices: Vec<Device> = owned
+        let mut devices: Vec<Device> = owned
             .devices
             .iter()
             .filter(|d| d.user_id.as_deref() == Some(uid.as_str()))
@@ -344,6 +392,7 @@ impl AppState {
             .filter(|f| session_ids.contains(f.session_id.as_str()))
             .cloned()
             .collect();
+        mask_devices(&mut devices, &owned, org_id);
         let artifacts: Vec<ArtifactEntry> = devices
             .iter()
             .flat_map(|d| d.artifacts.iter().cloned())
@@ -365,28 +414,7 @@ impl AppState {
     pub async fn artifacts_for(&self, org_id: &str) -> Vec<ArtifactEntry> {
         let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
         let guard = self.inner.read().await;
-        let mut list: Vec<ArtifactEntry> = guard
-            .devices
-            .iter()
-            .filter(|d| {
-                super::surfaces_exports::org_owns_device(
-                    &guard,
-                    org_id,
-                    self.org_id().as_str(),
-                    &d.id,
-                    local,
-                )
-            })
-            .flat_map(|d| d.artifacts.iter().cloned())
-            .collect();
-        list.sort_by(|a, b| {
-            b.risk_flags
-                .len()
-                .cmp(&a.risk_flags.len())
-                .then_with(|| b.usage_count.cmp(&a.usage_count))
-                .then_with(|| a.name.cmp(&b.name))
-        });
-        list
+        sorted_masked_artifacts_for(&guard, org_id, self.org_id().as_str(), local)
     }
 
     pub async fn privacy_config_for(&self, org_id: &str) -> OrgPrivacyConfig {

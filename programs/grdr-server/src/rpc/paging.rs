@@ -5,11 +5,12 @@
 
 use jiff::Timestamp;
 
+use grdr_model::IdentityMode;
 use grdr_proto::common::{CollectionKind, RevisionMeta};
 
-use crate::aip::filter::FilterFieldSpec;
+use crate::aip::filter::{FilterExpr, FilterFieldSpec, parse_filter};
 use crate::aip::pagination::{
-    KeysetItem, OrderSpec, PageBounds, PageContext, PagedSlice, paginate_keyset,
+    KeysetItem, OrderSpec, PageBounds, PageContext, PagedSlice, PaginationError, paginate_keyset,
 };
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
@@ -137,4 +138,52 @@ fn page_at<T: KeysetItem + Clone>(
         spec.allowed_sort,
         spec.default_order,
     )?)
+}
+
+fn filter_mentions_field(expr: &FilterExpr, target: &str) -> bool {
+    match expr {
+        FilterExpr::And(lhs, rhs) | FilterExpr::Or(lhs, rhs) => {
+            filter_mentions_field(lhs, target) || filter_mentions_field(rhs, target)
+        }
+        FilterExpr::Not(inner) => filter_mentions_field(inner, target),
+        FilterExpr::Compare { field, .. } => field == target,
+    }
+}
+
+/// Rejects filters referencing `user_id` when the organisation enforces `IdentityMode::Pseudonymous`.
+pub(crate) fn check_filter_privacy(
+    identity_mode: IdentityMode,
+    filter_text: &str,
+    allowed_filters: &[FilterFieldSpec],
+    filter_limits: &grdr_schema::limits::FilterLimits,
+) -> Result<(), ApiError> {
+    if identity_mode != IdentityMode::Pseudonymous || filter_text.trim().is_empty() {
+        return Ok(());
+    }
+    let Some(expr) = parse_filter(filter_text, allowed_filters, filter_limits)
+        .map_err(PaginationError::InvalidFilter)?
+    else {
+        return Ok(());
+    };
+    if filter_mentions_field(&expr, "user_id") {
+        return Err(ApiError::invalid_argument(
+            grdr_model::activity::CODE_ACTIVITY_PERSON_REFUSED,
+            "INVALID_ARGUMENT",
+            "`user_id` cannot be filtered while the organisation shows people as pseudonyms.",
+            "Filter on another field instead.",
+        ));
+    }
+    Ok(())
+}
+
+/// Binds page tokens and ETags to the effective privacy mode so mode changes invalidate cursors and cached pages.
+pub(crate) fn privacy_page_binding(identity_mode: IdentityMode) -> PageBinding<'static> {
+    let tag = match identity_mode {
+        IdentityMode::Named => "privacy=named",
+        IdentityMode::Pseudonymous => "privacy=pseudonymous",
+    };
+    PageBinding {
+        token: tag,
+        etag: tag,
+    }
 }

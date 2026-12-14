@@ -35,8 +35,8 @@ use jiff::Timestamp;
 
 use crate::aip::collections::{
     AGENT_DEFAULT_ORDER, AGENT_FILTERS, AGENT_SORT, ARTIFACT_DEFAULT_ORDER, ARTIFACT_FILTERS,
-    ARTIFACT_SORT, AgentInventoryRow, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT,
-    MCP_DEFAULT_ORDER, MCP_FILTERS, MCP_SORT, McpInventoryRow,
+    ARTIFACT_SORT, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT, MCP_DEFAULT_ORDER,
+    MCP_FILTERS, MCP_SORT,
 };
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::device_auth::{
@@ -44,8 +44,8 @@ use crate::device_auth::{
 };
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{
-    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc_ctx,
-    run_rpc_descriptor,
+    CollectionPageSpec, PageParams, page_collection_bound, page_collection_ctx,
+    privacy_page_binding, revision_for_ctx, run_rpc_ctx, run_rpc_descriptor,
 };
 use crate::store::AppState;
 
@@ -84,8 +84,10 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
         request,
         |state, auth, req: ListDevicesRequest| async move {
             require_tenant_console(&state, &auth)?;
-            let devices = state.inner.read().await.devices.clone();
-            let (paged, rev) = page_collection_ctx(
+            let (devices, identity_mode) = state
+                .devices_for_filtered(&auth.tenant_id, &req.filter)
+                .await?;
+            let (paged, rev) = page_collection_bound(
                 &state,
                 &auth,
                 devices,
@@ -102,6 +104,7 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
                     allowed_sort: DEVICE_SORT,
                     default_order: DEVICE_DEFAULT_ORDER,
                 },
+                privacy_page_binding(identity_mode),
             )?;
             Ok((
                 ListDevicesResponse {
@@ -181,19 +184,7 @@ pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) 
         request,
         |state, auth, req: ListAgentsRequest| async move {
             require_tenant_console(&state, &auth)?;
-            let guard = state.inner.read().await;
-            let mut rows = Vec::new();
-            for dev in &guard.devices {
-                for agent in &dev.agents {
-                    rows.push(AgentInventoryRow {
-                        composite_id: format!("{}:{}", dev.id, agent.id),
-                        device_id: dev.id.clone(),
-                        device_name: dev.hostname.clone(),
-                        agent: agent.clone(),
-                    });
-                }
-            }
-            drop(guard);
+            let rows = state.agents_for(&auth.tenant_id).await;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -240,19 +231,7 @@ pub async fn list_mcp_servers(State(state): State<AppState>, request: Request<Bo
         request,
         |state, auth, req: ListMcpServersRequest| async move {
             require_tenant_console(&state, &auth)?;
-            let guard = state.inner.read().await;
-            let mut rows = Vec::new();
-            for dev in &guard.devices {
-                for server in &dev.mcp_servers {
-                    rows.push(McpInventoryRow {
-                        composite_id: format!("{}:{}:{}", dev.id, server.source_agent, server.name),
-                        device_id: dev.id.clone(),
-                        device_name: dev.hostname.clone(),
-                        server: server.clone(),
-                    });
-                }
-            }
-            drop(guard);
+            let rows = state.mcp_servers_for(&auth.tenant_id).await;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -299,8 +278,10 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
         request,
         |state, auth, req: ListArtifactsRequest| async move {
             require_tenant_console(&state, &auth)?;
-            let artifacts = state.artifacts_for(&auth.tenant_id).await;
-            let (paged, rev) = page_collection_ctx(
+            let (artifacts, identity_mode) = state
+                .artifacts_for_filtered(&auth.tenant_id, &req.filter)
+                .await?;
+            let (paged, rev) = page_collection_bound(
                 &state,
                 &auth,
                 artifacts,
@@ -317,6 +298,7 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
                     allowed_sort: ARTIFACT_SORT,
                     default_order: ARTIFACT_DEFAULT_ORDER,
                 },
+                privacy_page_binding(identity_mode),
             )?;
             Ok((
                 ListArtifactsResponse {
