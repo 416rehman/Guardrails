@@ -215,6 +215,42 @@ pub(crate) fn require_device_administrator(auth: &AuthContext) -> Result<(), Cod
     Ok(())
 }
 
+pub(crate) async fn require_device_admin_for(
+    state: &AppState,
+    auth: &AuthContext,
+    device_id: &str,
+) -> Result<(), CodedError> {
+    if auth.plane != AuthPlane::Console {
+        return Err(forbidden(
+            "This operation requires the organisation's Console.",
+        ));
+    }
+    if GitopsStore::is_agent_lineage(auth) {
+        return Err(CodedError::new(
+            grdr_model::error::CODE_POLICY_DENIED,
+            "Agent sessions cannot administer device credentials.",
+            "Use an authorised Console account.",
+        ));
+    }
+    let owner = state
+        .inner
+        .read()
+        .await
+        .respond
+        .device_orgs
+        .get(device_id)
+        .cloned();
+    match owner {
+        Some(org) if org == auth.tenant_id => Ok(()),
+        Some(_) => Err(CodedError::new(
+            grdr_model::error::CODE_NOT_FOUND,
+            format!("Device `{device_id}` was not found in this organisation."),
+            "Check the device identifier in Inventory.",
+        )),
+        None => require_tenant_console(auth),
+    }
+}
+
 pub(crate) async fn require_device_proof(
     State(state): State<AuthLayerState>,
     request: Request,
@@ -477,8 +513,20 @@ pub(crate) async fn audit_denial<T>(
         // A standby process is unavailable, not denying the device, and may not write audit.
         Err(error) if error.code == crate::store::CODE_STORE_WRITER_STANDBY => Err(error.into()),
         Err(error) => {
+            let org_id = state
+                .inner
+                .read()
+                .await
+                .org_for_device(&endpoint.proof.device_id)
+                .to_owned();
             state
-                .audit_endpoint(kind, "device", &endpoint.proof.device_id, &error.code)
+                .audit_org_endpoint(
+                    &org_id,
+                    kind,
+                    "device",
+                    &endpoint.proof.device_id,
+                    &error.code,
+                )
                 .await?;
             Err(error.into())
         }
