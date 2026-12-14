@@ -138,6 +138,61 @@ message ListDevicesResponse {
   reserved 900 to 999;
 }
 
+// Initial registration request submitted by grdr-daemon endpoints on EnrolDevice.
+message EnrolDeviceRequest {
+  reserved 900 to 999;
+
+  // Previously assigned device identifier if re-enrolling a revoked endpoint.
+  optional string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Endpoint hostname.
+  string hostname = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  // Operating system identifier.
+  string os = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // CPU architecture.
+  string arch = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Daemon install profile.
+  grdr.common.v1alpha1.InstallProfile install_profile = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Daemon version string.
+  string daemon_version = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Whether Guardrails hooks are active on the host.
+  bool hook_effective = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Agents discovered during initial local scan.
+  repeated grdr.common.v1alpha1.DiscoveredAgent agents = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // MCP servers discovered during initial local scan.
+  repeated grdr.common.v1alpha1.McpServerEntry mcp_servers = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Artifacts discovered during initial local scan.
+  repeated grdr.common.v1alpha1.ArtifactEntry artifacts = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Optional attributed user identifier.
+  optional string user_id = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  // Optional attributed user display name.
+  optional string user_display = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  // Endpoint Ed25519 signing public key metadata.
+  optional grdr.common.v1alpha1.TrustedKeyInfo device_public_key = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Last check-in reply the device refused, if retrying after a reset.
+  optional grdr.common.v1alpha1.CheckinRefusal last_refusal = 14 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Whether the endpoint pins the server certificate, and which published keys it accepts.
+  optional ServerTlsReport server_tls = 15 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+}
+
+// Initial registration response returned for EnrolDevice.
+message EnrolDeviceResponse {
+  // Authoritative enrolled device record.
+  grdr.common.v1alpha1.Device device = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Signed active policy packs to enforce locally.
+  repeated grdr.common.v1alpha1.PolicyPack packs = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Active signed temporary grants targeting this device.
+  repeated grdr.common.v1alpha1.Grant grants = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Current emergency kill-switch state.
+  grdr.common.v1alpha1.KillSwitchState kill_switch = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 authoritative server timestamp.
+  string server_time = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Trusted Ed25519 public keys for local signature verification.
+  repeated grdr.common.v1alpha1.TrustedKeyInfo trusted_keys = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // SHA-256 hashes (hex) of the server certificate public keys: the serving one first, then the next one while it waits.
+  repeated string tls_pins = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
 // Request for DeviceCheckin submitted by grdr-daemon endpoints.
 message DeviceCheckinRequest {
   reserved 900 to 999;
@@ -185,29 +240,40 @@ message ServerTlsReport {
 
 // The old device key authorizes its successor, which also proves possession.
 message RotateDeviceKeyRequest {
+  // Identifier of the enrolled device rotating its signing key.
   string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Replacement Ed25519 public key metadata to register.
   grdr.common.v1alpha1.TrustedKeyInfo new_key = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Base64-encoded signature by the outgoing device key authorizing the rotation.
   string old_key_signature_b64 = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Base64-encoded signature by the replacement key proving possession.
   string new_key_signature_b64 = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
+// Empty acknowledgement returned once the device key rotation is stored.
 message RotateDeviceKeyResponse {}
 
+// Request to revoke a device's check-in and ingest credentials.
 message RevokeDeviceRequest {
+  // Identifier of the enrolled device to revoke.
   string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
+// Empty acknowledgement returned once the device is revoked.
 message RevokeDeviceResponse {}
 
 // Names the only replacement key allowed to re-enrol a device.
 message AllowDeviceReenrolmentRequest {
+  // Identifier of the revoked device permitted to re-enrol.
   string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Replacement Ed25519 public key authorized to re-enrol the device.
   grdr.common.v1alpha1.TrustedKeyInfo replacement_key = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
+// Empty acknowledgement returned once replacement-key authorization is recorded.
 message AllowDeviceReenrolmentResponse {}
 
 // Response for DeviceCheckin.
@@ -459,7 +525,7 @@ service InventoryService {
   }
 
   // Exchanges an enrol-only credential and proof of possession for device registration.
-  rpc EnrolDevice(DeviceCheckinRequest) returns (DeviceCheckinResponse) {
+  rpc EnrolDevice(EnrolDeviceRequest) returns (EnrolDeviceResponse) {
     option (grdr.common.v1alpha1.permission) = "device.self.enrol";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INGEST;

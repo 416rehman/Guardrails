@@ -32,6 +32,11 @@ initial_root_path = "deploy/release/tuf/1.root.json"
 trusted_root_path = "deploy/release/sigstore/trusted_root.json"
 require_slsa_provenance = true
 require_platform_signature = false
+windows_authenticode_thumbprints = []
+windows_authenticode_subjects = []
+macos_team_id = ""
+macos_signing_id_prefix = "com.guardrailshq.grdr"
+linux_pgp_keyring_path = ""
 signature_algorithms = ["ecdsa-p256-sha256", "ed25519"]
 post_quantum_hybrid_ready = true
 

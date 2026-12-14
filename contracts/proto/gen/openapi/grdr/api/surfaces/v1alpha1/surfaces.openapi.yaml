@@ -1,0 +1,2364 @@
+openapi: 3.1.0
+info:
+  title: grdr.api.surfaces.v1alpha1
+  description: API documentation for grdr.api.surfaces.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing:
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: AdvanceProviderRing
+      description: Invokes AdvanceProviderRing.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.AdvanceProviderRing
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.AdvanceProviderRingRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.AdvanceProviderRingResponse'
+  /grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold:
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: ApproveLegalHold
+      description: Invokes ApproveLegalHold.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.ApproveLegalHold
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ApproveLegalHoldRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ApproveLegalHoldResponse'
+  /grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification:
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: ApproveReidentification
+      description: Invokes ApproveReidentification.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.ApproveReidentification
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ApproveReidentificationRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ApproveReidentificationResponse'
+  /grdr.api.surfaces.v1alpha1.SurfaceService/CompleteFirstRun:
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: CompleteFirstRun
+      description: Invokes CompleteFirstRun.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.CompleteFirstRun
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.CompleteFirstRunRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.CompleteFirstRunResponse'
+  /grdr.api.surfaces.v1alpha1.SurfaceService/CreateLegalHold:
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: CreateLegalHold
+      description: Invokes CreateLegalHold.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.CreateLegalHold
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.CreateLegalHoldRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.CreateLegalHoldResponse'
+  /grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster:
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: DecideReviewCluster
+      description: Invokes DecideReviewCluster.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.DecideReviewCluster
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.DecideReviewClusterRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.DecideReviewClusterResponse'
+  /grdr.api.surfaces.v1alpha1.SurfaceService/ExplainReceipt:
+    get:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: ExplainReceipt
+      description: Invokes ExplainReceipt.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.ExplainReceipt.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ExplainReceiptRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ExplainReceiptResponse'
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: ExplainReceipt
+      description: Invokes ExplainReceipt.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.ExplainReceipt
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ExplainReceiptRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ExplainReceiptResponse'
+  /grdr.api.surfaces.v1alpha1.SurfaceService/ExportComplianceArtifact:
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: ExportComplianceArtifact
+      description: Invokes ExportComplianceArtifact.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.ExportComplianceArtifact
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ExportComplianceArtifactRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ExportComplianceArtifactResponse'
+  /grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace:
+    get:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: GetComplianceWorkspace
+      description: Invokes GetComplianceWorkspace.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.GetComplianceWorkspace.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.GetComplianceWorkspaceRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.GetComplianceWorkspaceResponse'
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: GetComplianceWorkspace
+      description: Invokes GetComplianceWorkspace.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.GetComplianceWorkspace
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.GetComplianceWorkspaceRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.GetComplianceWorkspaceResponse'
+  /grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace:
+    get:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: GetProviderWorkspace
+      description: Invokes GetProviderWorkspace.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.GetProviderWorkspace.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.GetProviderWorkspaceRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.GetProviderWorkspaceResponse'
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: GetProviderWorkspace
+      description: Invokes GetProviderWorkspace.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.GetProviderWorkspace
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.GetProviderWorkspaceRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.GetProviderWorkspaceResponse'
+  /grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue:
+    get:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: ListReviewQueue
+      description: Invokes ListReviewQueue.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.ListReviewQueue.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ListReviewQueueRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ListReviewQueueResponse'
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: ListReviewQueue
+      description: Invokes ListReviewQueue.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.ListReviewQueue
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ListReviewQueueRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ListReviewQueueResponse'
+  /grdr.api.surfaces.v1alpha1.SurfaceService/PushGrcEvidence:
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: PushGrcEvidence
+      description: Invokes PushGrcEvidence.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.PushGrcEvidence
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.PushGrcEvidenceRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.PushGrcEvidenceResponse'
+  /grdr.api.surfaces.v1alpha1.SurfaceService/RequestReidentification:
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: RequestReidentification
+      description: Invokes RequestReidentification.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.RequestReidentification
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.RequestReidentificationRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.RequestReidentificationResponse'
+  /grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg:
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: SwitchProviderOrg
+      description: Invokes SwitchProviderOrg.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.SwitchProviderOrg
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.SwitchProviderOrgRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.SwitchProviderOrgResponse'
+  /grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy:
+    post:
+      tags:
+        - grdr.api.surfaces.v1alpha1.SurfaceService
+      summary: UpdateCompliancePolicy
+      description: Invokes UpdateCompliancePolicy.
+      operationId: grdr.api.surfaces.v1alpha1.SurfaceService.UpdateCompliancePolicy
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.UpdateCompliancePolicyRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.UpdateCompliancePolicyResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    grdr.api.overview.v1alpha1.SetupStep:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Stable step identifier.
+        label:
+          type: string
+          title: label
+          description: Step display label.
+        done:
+          type: boolean
+          title: done
+          description: True when step completion criteria are met.
+        detail:
+          type: string
+          title: detail
+          description: Detailed guidance or completion summary.
+      title: SetupStep
+      additionalProperties: false
+      description: Guided setup checklist item on the console overview.
+    grdr.api.surfaces.v1alpha1.AdvanceProviderRingRequest:
+      type: object
+      properties:
+        ring:
+          type: string
+          title: ring
+          description: Field ring.
+        targetVersion:
+          type: string
+          title: target_version
+          description: Field target_version.
+      title: AdvanceProviderRingRequest
+      additionalProperties: false
+      description: AdvanceProviderRingRequest record.
+    grdr.api.surfaces.v1alpha1.AdvanceProviderRingResponse:
+      type: object
+      properties:
+        ring:
+          title: ring
+          description: Field ring.
+          $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ProviderRingSummary'
+      title: AdvanceProviderRingResponse
+      additionalProperties: false
+      description: AdvanceProviderRingResponse record.
+    grdr.api.surfaces.v1alpha1.ApproveLegalHoldRequest:
+      type: object
+      properties:
+        holdId:
+          type: string
+          title: hold_id
+          description: Field hold_id.
+        note:
+          type:
+            - string
+            - "null"
+          title: note
+          description: Field note.
+      title: ApproveLegalHoldRequest
+      additionalProperties: false
+      description: ApproveLegalHoldRequest record.
+    grdr.api.surfaces.v1alpha1.ApproveLegalHoldResponse:
+      type: object
+      properties:
+        hold:
+          title: hold
+          description: Field hold.
+          $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.LegalHoldEntry'
+      title: ApproveLegalHoldResponse
+      additionalProperties: false
+      description: ApproveLegalHoldResponse record.
+    grdr.api.surfaces.v1alpha1.ApproveReidentificationRequest:
+      type: object
+      properties:
+        requestId:
+          type: string
+          title: request_id
+          description: Field request_id.
+        note:
+          type:
+            - string
+            - "null"
+          title: note
+          description: Field note.
+      title: ApproveReidentificationRequest
+      additionalProperties: false
+      description: ApproveReidentificationRequest record.
+    grdr.api.surfaces.v1alpha1.ApproveReidentificationResponse:
+      type: object
+      properties:
+        request:
+          title: request
+          description: Field request.
+          $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ReidentificationRequestEntry'
+      title: ApproveReidentificationResponse
+      additionalProperties: false
+      description: ApproveReidentificationResponse record.
+    grdr.api.surfaces.v1alpha1.CompleteFirstRunRequest:
+      type: object
+      properties:
+        profile:
+          type: string
+          title: profile
+          description: Field profile.
+        confirmProtection:
+          type: boolean
+          title: confirm_protection
+          description: Field confirm_protection.
+        stepUpEnabled:
+          type: boolean
+          title: step_up_enabled
+          description: Field step_up_enabled.
+      title: CompleteFirstRunRequest
+      additionalProperties: false
+      description: CompleteFirstRunRequest record.
+    grdr.api.surfaces.v1alpha1.CompleteFirstRunResponse:
+      type: object
+      properties:
+        firstRun:
+          title: first_run
+          description: Field first_run.
+          $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.FirstRunState'
+      title: CompleteFirstRunResponse
+      additionalProperties: false
+      description: CompleteFirstRunResponse record.
+    grdr.api.surfaces.v1alpha1.ComplianceConnectorEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Field id.
+        name:
+          type: string
+          title: name
+          description: Field name.
+        kind:
+          type: string
+          title: kind
+          description: Field kind.
+        stability:
+          type: string
+          title: stability
+          description: Field stability.
+        circuitState:
+          type: string
+          title: circuit_state
+          description: Field circuit_state.
+        queuedItems:
+          type: integer
+          title: queued_items
+          description: Field queued_items.
+        deliveredItems:
+          type: integer
+          title: delivered_items
+          description: Field delivered_items.
+        captureCeiling:
+          type: string
+          title: capture_ceiling
+          description: Field capture_ceiling.
+        assuranceLabel:
+          type: string
+          title: assurance_label
+          description: Field assurance_label.
+        lastDeliveryAt:
+          type:
+            - string
+            - "null"
+          title: last_delivery_at
+          description: Field last_delivery_at.
+        summary:
+          type: string
+          title: summary
+          description: Field summary.
+      title: ComplianceConnectorEntry
+      additionalProperties: false
+      description: ComplianceConnectorEntry record.
+    grdr.api.surfaces.v1alpha1.ComplianceEvidenceEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Field id.
+        capability:
+          type: string
+          title: capability
+          description: Field capability.
+        statement:
+          type: string
+          title: statement
+          description: Field statement.
+        result:
+          type: string
+          title: result
+          description: Field result.
+        responsibility:
+          type: string
+          title: responsibility
+          description: Field responsibility.
+        controlRefs:
+          type: array
+          items:
+            type: string
+          title: control_refs
+          description: Field control_refs.
+        sampleIds:
+          type: array
+          items:
+            type: string
+          title: sample_ids
+          description: Field sample_ids.
+        periodEnd:
+          type: string
+          title: period_end
+          description: Field period_end.
+        signatureStatus:
+          type: string
+          title: signature_status
+          description: Field signature_status.
+      title: ComplianceEvidenceEntry
+      additionalProperties: false
+      description: ComplianceEvidenceEntry record.
+    grdr.api.surfaces.v1alpha1.CreateLegalHoldRequest:
+      type: object
+      properties:
+        matterRef:
+          type: string
+          title: matter_ref
+          description: Field matter_ref.
+        reason:
+          type: string
+          title: reason
+          description: Field reason.
+        pseudonymOrSession:
+          type: string
+          title: pseudonym_or_session
+          description: Field pseudonym_or_session.
+      title: CreateLegalHoldRequest
+      additionalProperties: false
+      description: CreateLegalHoldRequest record.
+    grdr.api.surfaces.v1alpha1.CreateLegalHoldResponse:
+      type: object
+      properties:
+        hold:
+          title: hold
+          description: Field hold.
+          $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.LegalHoldEntry'
+      title: CreateLegalHoldResponse
+      additionalProperties: false
+      description: CreateLegalHoldResponse record.
+    grdr.api.surfaces.v1alpha1.DecideReviewClusterRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Field id.
+        decision:
+          type: string
+          title: decision
+          description: Field decision.
+        targetMode:
+          type:
+            - string
+            - "null"
+          title: target_mode
+          description: Field target_mode.
+        note:
+          type:
+            - string
+            - "null"
+          title: note
+          description: Field note.
+        actor:
+          type:
+            - string
+            - "null"
+          title: actor
+          description: Field actor.
+      title: DecideReviewClusterRequest
+      additionalProperties: false
+      description: DecideReviewClusterRequest record.
+    grdr.api.surfaces.v1alpha1.DecideReviewClusterResponse:
+      type: object
+      properties:
+        cluster:
+          title: cluster
+          description: Field cluster.
+          $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ReviewCluster'
+      title: DecideReviewClusterResponse
+      additionalProperties: false
+      description: DecideReviewClusterResponse record.
+    grdr.api.surfaces.v1alpha1.DisclosureLedgerEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Field id.
+        kind:
+          type: string
+          title: kind
+          description: Field kind.
+        actor:
+          type: string
+          title: actor
+          description: Field actor.
+        targetRef:
+          type: string
+          title: target_ref
+          description: Field target_ref.
+        legalBasis:
+          type: string
+          title: legal_basis
+          description: Field legal_basis.
+        timestamp:
+          type: string
+          title: timestamp
+          description: Field timestamp.
+        quarter:
+          type: string
+          title: quarter
+          description: Field quarter.
+        summary:
+          type: string
+          title: summary
+          description: Field summary.
+      title: DisclosureLedgerEntry
+      additionalProperties: false
+      description: DisclosureLedgerEntry record.
+    grdr.api.surfaces.v1alpha1.DisclosureMetrics:
+      type: object
+      properties:
+        quarter:
+          type: string
+          title: quarter
+          description: Field quarter.
+        totalReidentifications:
+          type: integer
+          title: total_reidentifications
+          description: Field total_reidentifications.
+        totalHolds:
+          type: integer
+          title: total_holds
+          description: Field total_holds.
+        totalErasures:
+          type: integer
+          title: total_erasures
+          description: Field total_erasures.
+        totalExports:
+          type: integer
+          title: total_exports
+          description: Field total_exports.
+      title: DisclosureMetrics
+      additionalProperties: false
+      description: DisclosureMetrics record.
+    grdr.api.surfaces.v1alpha1.ExplainReceiptRequest:
+      type: object
+      properties:
+        reference:
+          type: string
+          title: reference
+          description: Field reference.
+      title: ExplainReceiptRequest
+      additionalProperties: false
+      description: ExplainReceiptRequest record.
+    grdr.api.surfaces.v1alpha1.ExplainReceiptResponse:
+      type: object
+      properties:
+        explanation:
+          title: explanation
+          description: Field explanation.
+          $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.WhyExplanation'
+      title: ExplainReceiptResponse
+      additionalProperties: false
+      description: ExplainReceiptResponse record.
+    grdr.api.surfaces.v1alpha1.ExportComplianceArtifactRequest:
+      type: object
+      properties:
+        format:
+          type: string
+          title: format
+          description: Field format.
+        frameworkId:
+          type:
+            - string
+            - "null"
+          title: framework_id
+          description: Field framework_id.
+      title: ExportComplianceArtifactRequest
+      additionalProperties: false
+      description: ExportComplianceArtifactRequest record.
+    grdr.api.surfaces.v1alpha1.ExportComplianceArtifactResponse:
+      type: object
+      properties:
+        format:
+          type: string
+          title: format
+          description: Field format.
+        filename:
+          type: string
+          title: filename
+          description: Field filename.
+        contentType:
+          type: string
+          title: content_type
+          description: Field content_type.
+        payload:
+          type: string
+          title: payload
+          description: Field payload.
+        oscalVersion:
+          type: string
+          title: oscal_version
+          description: Field oscal_version.
+        digest:
+          type: string
+          title: digest
+          description: Field digest.
+      title: ExportComplianceArtifactResponse
+      additionalProperties: false
+      description: ExportComplianceArtifactResponse record.
+    grdr.api.surfaces.v1alpha1.FirstRunState:
+      type: object
+      properties:
+        selectedProfile:
+          type: string
+          title: selected_profile
+          description: Field selected_profile.
+        confirmed:
+          type: boolean
+          title: confirmed
+          description: Field confirmed.
+        stepUpEnabled:
+          type: boolean
+          title: step_up_enabled
+          description: Field step_up_enabled.
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.overview.v1alpha1.SetupStep'
+          title: steps
+          description: Field steps.
+      title: FirstRunState
+      additionalProperties: false
+      description: FirstRunState record.
+    grdr.api.surfaces.v1alpha1.FrameworkCoverageSummary:
+      type: object
+      properties:
+        frameworkId:
+          type: string
+          title: framework_id
+          description: Field framework_id.
+        displayTitle:
+          type: string
+          title: display_title
+          description: Field display_title.
+        totalControls:
+          type: integer
+          title: total_controls
+          description: Field total_controls.
+        addressedControls:
+          type: integer
+          title: addressed_controls
+          description: Field addressed_controls.
+        coveragePercent:
+          type: integer
+          title: coverage_percent
+          description: Field coverage_percent.
+      title: FrameworkCoverageSummary
+      additionalProperties: false
+      description: FrameworkCoverageSummary record.
+    grdr.api.surfaces.v1alpha1.GetComplianceWorkspaceRequest:
+      type: object
+      title: GetComplianceWorkspaceRequest
+      additionalProperties: false
+      description: GetComplianceWorkspaceRequest record.
+    grdr.api.surfaces.v1alpha1.GetComplianceWorkspaceResponse:
+      type: object
+      properties:
+        frameworks:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.FrameworkCoverageSummary'
+          title: frameworks
+          description: Field frameworks.
+        evidenceItems:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ComplianceEvidenceEntry'
+          title: evidence_items
+          description: Field evidence_items.
+        retention:
+          title: retention
+          description: Field retention.
+          $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.RetentionStateSummary'
+        legalHolds:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.LegalHoldEntry'
+          title: legal_holds
+          description: Field legal_holds.
+        subjectRequests:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.SubjectRequestEntry'
+          title: subject_requests
+          description: Field subject_requests.
+        connectors:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ComplianceConnectorEntry'
+          title: connectors
+          description: Field connectors.
+        reidRequests:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ReidentificationRequestEntry'
+          title: reid_requests
+          description: Field reid_requests.
+        disclosures:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.DisclosureLedgerEntry'
+          title: disclosures
+          description: Field disclosures.
+        disclosureMetrics:
+          title: disclosure_metrics
+          description: Field disclosure_metrics.
+          $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.DisclosureMetrics'
+        firstRun:
+          title: first_run
+          description: Field first_run.
+          $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.FirstRunState'
+        revision:
+          title: revision
+          description: Field revision.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+        configOptions:
+          title: config_options
+          description: Allowed configuration option catalogues served from defaults.toml.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigSchemaOptions'
+        settingSources:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SettingValueSource'
+          title: setting_sources
+          description: Effective setting values annotated with their configuration source layer.
+      title: GetComplianceWorkspaceResponse
+      additionalProperties: false
+      description: GetComplianceWorkspaceResponse record.
+    grdr.api.surfaces.v1alpha1.GetProviderWorkspaceRequest:
+      type: object
+      properties:
+        orgSet:
+          type:
+            - string
+            - "null"
+          title: org_set
+          description: Field org_set.
+      title: GetProviderWorkspaceRequest
+      additionalProperties: false
+      description: GetProviderWorkspaceRequest record.
+    grdr.api.surfaces.v1alpha1.GetProviderWorkspaceResponse:
+      type: object
+      properties:
+        actingAsOrgId:
+          type:
+            - string
+            - "null"
+          title: acting_as_org_id
+          description: Field acting_as_org_id.
+        actingAsOrgName:
+          type:
+            - string
+            - "null"
+          title: acting_as_org_name
+          description: Field acting_as_org_name.
+        actingAsReason:
+          type:
+            - string
+            - "null"
+          title: acting_as_reason
+          description: Field acting_as_reason.
+        orgs:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ProviderOrgEntry'
+          title: orgs
+          description: Field orgs.
+        rings:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ProviderRingSummary'
+          title: rings
+          description: Field rings.
+        revision:
+          title: revision
+          description: Field revision.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: GetProviderWorkspaceResponse
+      additionalProperties: false
+      description: GetProviderWorkspaceResponse record.
+    grdr.api.surfaces.v1alpha1.LegalHoldEntry:
+      type: object
+      properties:
+        holdId:
+          type: string
+          title: hold_id
+          description: Field hold_id.
+        matterRef:
+          type: string
+          title: matter_ref
+          description: Field matter_ref.
+        reason:
+          type: string
+          title: reason
+          description: Field reason.
+        lifecycle:
+          type: string
+          title: lifecycle
+          description: Field lifecycle.
+        createdBy:
+          type: string
+          title: created_by
+          description: Field created_by.
+        approvers:
+          type: array
+          items:
+            type: string
+          title: approvers
+          description: Field approvers.
+        createdAt:
+          type: string
+          title: created_at
+          description: Field created_at.
+        reviewBy:
+          type: string
+          title: review_by
+          description: Field review_by.
+        noticeMode:
+          type: string
+          title: notice_mode
+          description: Field notice_mode.
+        scopeSummary:
+          type: string
+          title: scope_summary
+          description: Field scope_summary.
+      title: LegalHoldEntry
+      additionalProperties: false
+      description: LegalHoldEntry record.
+    grdr.api.surfaces.v1alpha1.ListReviewQueueRequest:
+      type: object
+      properties:
+        bucket:
+          type: string
+          title: bucket
+          description: Field bucket.
+        search:
+          type: string
+          title: search
+          description: Field search.
+      title: ListReviewQueueRequest
+      additionalProperties: false
+      description: ListReviewQueueRequest record.
+    grdr.api.surfaces.v1alpha1.ListReviewQueueResponse:
+      type: object
+      properties:
+        clusters:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ReviewCluster'
+          title: clusters
+          description: Field clusters.
+        worthALookCount:
+          type: integer
+          title: worth_a_look_count
+          description: Field worth_a_look_count.
+        routineCount:
+          type: integer
+          title: routine_count
+          description: Field routine_count.
+        noiseCount:
+          type: integer
+          title: noise_count
+          description: Field noise_count.
+        revision:
+          title: revision
+          description: Field revision.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListReviewQueueResponse
+      additionalProperties: false
+      description: ListReviewQueueResponse record.
+    grdr.api.surfaces.v1alpha1.ProviderOrgEntry:
+      type: object
+      properties:
+        orgId:
+          type: string
+          title: org_id
+          description: Field org_id.
+        name:
+          type: string
+          title: name
+          description: Field name.
+        orgSet:
+          type: string
+          title: org_set
+          description: Field org_set.
+        ring:
+          type: string
+          title: ring
+          description: Field ring.
+        devicesCount:
+          type: integer
+          title: devices_count
+          description: Field devices_count.
+        openFindings:
+          type: integer
+          title: open_findings
+          description: Field open_findings.
+        pendingApprovals:
+          type: integer
+          title: pending_approvals
+          description: Field pending_approvals.
+        coveragePct:
+          type: integer
+          title: coverage_pct
+          description: Field coverage_pct.
+        floorVersion:
+          type: string
+          title: floor_version
+          description: Field floor_version.
+        delegatedOverrides:
+          type: integer
+          title: delegated_overrides
+          description: Field delegated_overrides.
+        status:
+          title: status
+          description: Field status.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ProviderOrgStatus'
+      title: ProviderOrgEntry
+      additionalProperties: false
+      description: ProviderOrgEntry record.
+    grdr.api.surfaces.v1alpha1.ProviderRingSummary:
+      type: object
+      properties:
+        ring:
+          type: string
+          title: ring
+          description: Field ring.
+        orgCount:
+          type: integer
+          title: org_count
+          description: Field org_count.
+        targetVersion:
+          type: string
+          title: target_version
+          description: Field target_version.
+        healthState:
+          type: string
+          title: health_state
+          description: Field health_state.
+        soakHours:
+          type: integer
+          title: soak_hours
+          description: Field soak_hours.
+      title: ProviderRingSummary
+      additionalProperties: false
+      description: ProviderRingSummary record.
+    grdr.api.surfaces.v1alpha1.PushGrcEvidenceRequest:
+      type: object
+      properties:
+        target:
+          type: string
+          title: target
+          description: Field target.
+      title: PushGrcEvidenceRequest
+      additionalProperties: false
+      description: PushGrcEvidenceRequest record.
+    grdr.api.surfaces.v1alpha1.PushGrcEvidenceResponse:
+      type: object
+      properties:
+        target:
+          type: string
+          title: target
+          description: Field target.
+        envelopeId:
+          type: string
+          title: envelope_id
+          description: Field envelope_id.
+        outboxState:
+          type: string
+          title: outbox_state
+          description: Field outbox_state.
+        circuitState:
+          type: string
+          title: circuit_state
+          description: Field circuit_state.
+        summary:
+          type: string
+          title: summary
+          description: Field summary.
+        payloadPreview:
+          type: string
+          title: payload_preview
+          description: Field payload_preview.
+      title: PushGrcEvidenceResponse
+      additionalProperties: false
+      description: PushGrcEvidenceResponse record.
+    grdr.api.surfaces.v1alpha1.ReidentificationRequestEntry:
+      type: object
+      properties:
+        requestId:
+          type: string
+          title: request_id
+          description: Field request_id.
+        pseudonymId:
+          type: string
+          title: pseudonym_id
+          description: Field pseudonym_id.
+        requester:
+          type: string
+          title: requester
+          description: Field requester.
+        reason:
+          type: string
+          title: reason
+          description: Field reason.
+        legalBasis:
+          type: string
+          title: legal_basis
+          description: Field legal_basis.
+        status:
+          title: status
+          description: Field status.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ReidRequestStatus'
+        approvers:
+          type: array
+          items:
+            type: string
+          title: approvers
+          description: Field approvers.
+        requiredApprovals:
+          type: integer
+          title: required_approvals
+          description: Field required_approvals.
+        resolvedIdentity:
+          type:
+            - string
+            - "null"
+          title: resolved_identity
+          description: Field resolved_identity.
+        createdAt:
+          type: string
+          title: created_at
+          description: Field created_at.
+        resolvedAt:
+          type:
+            - string
+            - "null"
+          title: resolved_at
+          description: Field resolved_at.
+      title: ReidentificationRequestEntry
+      additionalProperties: false
+      description: ReidentificationRequestEntry record.
+    grdr.api.surfaces.v1alpha1.RequestReidentificationRequest:
+      type: object
+      properties:
+        pseudonymId:
+          type: string
+          title: pseudonym_id
+          description: Field pseudonym_id.
+        reason:
+          type: string
+          title: reason
+          description: Field reason.
+        legalBasis:
+          type: string
+          title: legal_basis
+          description: Field legal_basis.
+      title: RequestReidentificationRequest
+      additionalProperties: false
+      description: RequestReidentificationRequest record.
+    grdr.api.surfaces.v1alpha1.RequestReidentificationResponse:
+      type: object
+      properties:
+        request:
+          title: request
+          description: Field request.
+          $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.ReidentificationRequestEntry'
+      title: RequestReidentificationResponse
+      additionalProperties: false
+      description: RequestReidentificationResponse record.
+    grdr.api.surfaces.v1alpha1.RetentionStateSummary:
+      type: object
+      properties:
+        organisation:
+          type: string
+          title: organisation
+          description: Field organisation.
+        privacyProfile:
+          type: string
+          title: privacy_profile
+          description: Field privacy_profile.
+        presets:
+          type: array
+          items:
+            type: string
+          title: presets
+          description: Field presets.
+        contentDays:
+          type: integer
+          title: content_days
+          description: Field content_days.
+        activityDays:
+          type: integer
+          title: activity_days
+          description: Field activity_days.
+        decisionDays:
+          type: integer
+          title: decision_days
+          description: Field decision_days.
+        auditDays:
+          type: integer
+          title: audit_days
+          description: Field audit_days.
+        hotDays:
+          type: integer
+          title: hot_days
+          description: Field hot_days.
+        backupDaysMax:
+          type: integer
+          title: backup_days_max
+          description: Field backup_days_max.
+        legalBasis:
+          type: array
+          items:
+            type: string
+          title: legal_basis
+          description: Field legal_basis.
+        conflictNote:
+          type: string
+          title: conflict_note
+          description: Field conflict_note.
+        captureLevel:
+          type: string
+          title: capture_level
+          description: Effective organisation capture level ceiling.
+      title: RetentionStateSummary
+      additionalProperties: false
+      description: RetentionStateSummary record.
+    grdr.api.surfaces.v1alpha1.ReviewCluster:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Field id.
+        bucket:
+          type: string
+          title: bucket
+          description: Field bucket.
+        score:
+          type: integer
+          title: score
+          description: Field score.
+        ruleId:
+          type: string
+          title: rule_id
+          description: Field rule_id.
+        ruleTitle:
+          type: string
+          title: rule_title
+          description: Field rule_title.
+        observableDigest:
+          type: string
+          title: observable_digest
+          description: Field observable_digest.
+        agentName:
+          type: string
+          title: agent_name
+          description: Field agent_name.
+        deviceId:
+          type: string
+          title: device_id
+          description: Field device_id.
+        deviceName:
+          type: string
+          title: device_name
+          description: Field device_name.
+        sessionId:
+          type: string
+          title: session_id
+          description: Field session_id.
+        receiptRef:
+          type: string
+          title: receipt_ref
+          description: Field receipt_ref.
+        occurrenceCount:
+          type: integer
+          title: occurrence_count
+          description: Field occurrence_count.
+        latestTimestamp:
+          type: string
+          title: latest_timestamp
+          description: Field latest_timestamp.
+        targetPreview:
+          type: string
+          title: target_preview
+          description: Field target_preview.
+        currentMode:
+          type: string
+          title: current_mode
+          description: Field current_mode.
+        suggestedMode:
+          type: string
+          title: suggested_mode
+          description: Field suggested_mode.
+        riskLabel:
+          type: string
+          title: risk_label
+          description: Field risk_label.
+        status:
+          title: status
+          description: Field status.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ReviewClusterStatus'
+        reason:
+          type: string
+          title: reason
+          description: Field reason.
+        note:
+          type: string
+          title: note
+          description: Field note.
+      title: ReviewCluster
+      additionalProperties: false
+      description: ReviewCluster record.
+    grdr.api.surfaces.v1alpha1.SubjectRequestEntry:
+      type: object
+      properties:
+        requestId:
+          type: string
+          title: request_id
+          description: Field request_id.
+        kind:
+          type: string
+          title: kind
+          description: Field kind.
+        subjectRef:
+          type: string
+          title: subject_ref
+          description: Field subject_ref.
+        status:
+          title: status
+          description: Field status.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.SubjectRequestStatus'
+        holdIds:
+          type: array
+          items:
+            type: string
+          title: hold_ids
+          description: Field hold_ids.
+        requestedAt:
+          type: string
+          title: requested_at
+          description: Field requested_at.
+        detail:
+          type: string
+          title: detail
+          description: Field detail.
+      title: SubjectRequestEntry
+      additionalProperties: false
+      description: SubjectRequestEntry record.
+    grdr.api.surfaces.v1alpha1.SwitchProviderOrgRequest:
+      type: object
+      properties:
+        orgId:
+          type:
+            - string
+            - "null"
+          title: org_id
+          description: Field org_id.
+        reason:
+          type:
+            - string
+            - "null"
+          title: reason
+          description: Field reason.
+      title: SwitchProviderOrgRequest
+      additionalProperties: false
+      description: SwitchProviderOrgRequest record.
+    grdr.api.surfaces.v1alpha1.SwitchProviderOrgResponse:
+      type: object
+      properties:
+        actingAsOrgId:
+          type:
+            - string
+            - "null"
+          title: acting_as_org_id
+          description: Field acting_as_org_id.
+        actingAsOrgName:
+          type:
+            - string
+            - "null"
+          title: acting_as_org_name
+          description: Field acting_as_org_name.
+        actingAsReason:
+          type:
+            - string
+            - "null"
+          title: acting_as_reason
+          description: Field acting_as_reason.
+      title: SwitchProviderOrgResponse
+      additionalProperties: false
+      description: SwitchProviderOrgResponse record.
+    grdr.api.surfaces.v1alpha1.UpdateCompliancePolicyRequest:
+      type: object
+      properties:
+        privacyProfile:
+          type: string
+          title: privacy_profile
+          description: Field privacy_profile.
+        presets:
+          type: array
+          items:
+            type: string
+          title: presets
+          description: Field presets.
+        overrideLegalBasis:
+          type:
+            - string
+            - "null"
+          title: override_legal_basis
+          description: Field override_legal_basis.
+        captureLevel:
+          type:
+            - string
+            - "null"
+          title: capture_level
+          description: Field capture_level.
+      title: UpdateCompliancePolicyRequest
+      additionalProperties: false
+      description: UpdateCompliancePolicyRequest record.
+    grdr.api.surfaces.v1alpha1.UpdateCompliancePolicyResponse:
+      type: object
+      properties:
+        retention:
+          title: retention
+          description: Field retention.
+          $ref: '#/components/schemas/grdr.api.surfaces.v1alpha1.RetentionStateSummary'
+        settingSources:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SettingValueSource'
+          title: setting_sources
+          description: Updated setting values annotated with their configuration source layer.
+      title: UpdateCompliancePolicyResponse
+      additionalProperties: false
+      description: UpdateCompliancePolicyResponse record.
+    grdr.api.surfaces.v1alpha1.WhyExplanation:
+      type: object
+      properties:
+        reference:
+          type: string
+          title: reference
+          description: Field reference.
+        receiptId:
+          type: string
+          title: receipt_id
+          description: Field receipt_id.
+        attemptId:
+          type: string
+          title: attempt_id
+          description: Field attempt_id.
+        heading:
+          type: string
+          title: heading
+          description: Field heading.
+        verdict:
+          type: string
+          title: verdict
+          description: Field verdict.
+        statusCode:
+          type: string
+          title: status_code
+          description: Field status_code.
+        component:
+          type: string
+          title: component
+          description: Field component.
+        actionClass:
+          type: string
+          title: action_class
+          description: Field action_class.
+        ruleId:
+          type: string
+          title: rule_id
+          description: Field rule_id.
+        ruleTitle:
+          type: string
+          title: rule_title
+          description: Field rule_title.
+        packId:
+          type: string
+          title: pack_id
+          description: Field pack_id.
+        agentName:
+          type: string
+          title: agent_name
+          description: Field agent_name.
+        deviceId:
+          type: string
+          title: device_id
+          description: Field device_id.
+        deviceName:
+          type: string
+          title: device_name
+          description: Field device_name.
+        sessionId:
+          type: string
+          title: session_id
+          description: Field session_id.
+        targetQuoted:
+          type: string
+          title: target_quoted
+          description: Field target_quoted.
+        reason:
+          type: string
+          title: reason
+          description: Field reason.
+        agentTold:
+          type: string
+          title: agent_told
+          description: Field agent_told.
+        timestamp:
+          type: string
+          title: timestamp
+          description: Field timestamp.
+        keyId:
+          type:
+            - string
+            - "null"
+          title: key_id
+          description: Field key_id.
+        signatureStatus:
+          type: string
+          title: signature_status
+          description: Field signature_status.
+        primaryActionLabel:
+          type: string
+          title: primary_action_label
+          description: Field primary_action_label.
+        primaryActionRoute:
+          type: string
+          title: primary_action_route
+          description: Field primary_action_route.
+        approvalId:
+          type:
+            - string
+            - "null"
+          title: approval_id
+          description: Field approval_id.
+        approverLabel:
+          type:
+            - string
+            - "null"
+          title: approver_label
+          description: Field approver_label.
+      title: WhyExplanation
+      additionalProperties: false
+      description: WhyExplanation record.
+    grdr.common.v1alpha1.ConfigOption:
+      type: object
+      properties:
+        value:
+          type: string
+          title: value
+          description: Stable identifier value submitted to API requests.
+        label:
+          type: string
+          title: label
+          description: Human-readable display label for console and operator forms.
+      title: ConfigOption
+      additionalProperties: false
+      description: Value-and-label option entry supplied by server configuration schemas.
+    grdr.common.v1alpha1.ConfigSchemaOptions:
+      type: object
+      properties:
+        installProfiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: install_profiles
+          description: Install profile options.
+        captureLevels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: capture_levels
+          description: Organisation-selectable capture levels.
+        operatorCaptureLevels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: operator_capture_levels
+          description: Operator-ceiling capture levels.
+        privacyProfiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: privacy_profiles
+          description: Privacy ceiling profile options.
+        retentionPresets:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: retention_presets
+          description: Retention preset options.
+        releaseChannels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: release_channels
+          description: Release channel options.
+        residencyZones:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: residency_zones
+          description: Data residency zone options.
+        deploymentKeyProfiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: deployment_key_profiles
+          description: Deployment key profile options.
+      title: ConfigSchemaOptions
+      additionalProperties: false
+      description: Allowed configuration option catalogues served from defaults.toml.
+    grdr.common.v1alpha1.ProviderOrgStatus:
+      type: string
+      title: ProviderOrgStatus
+      enum:
+        - PROVIDER_ORG_STATUS_UNSPECIFIED
+        - PROVIDER_ORG_STATUS_HEALTHY
+        - PROVIDER_ORG_STATUS_ATTENTION
+        - PROVIDER_ORG_STATUS_OFFLINE
+      description: Provider multi-org health status (closed enum).
+    grdr.common.v1alpha1.ReidRequestStatus:
+      type: string
+      title: ReidRequestStatus
+      enum:
+        - REID_REQUEST_STATUS_UNSPECIFIED
+        - REID_REQUEST_STATUS_PENDING_QUORUM
+        - REID_REQUEST_STATUS_APPROVED
+        - REID_REQUEST_STATUS_DENIED
+      description: Re-identification approval workflow status (closed enum).
+    grdr.common.v1alpha1.ReviewClusterStatus:
+      type: string
+      title: ReviewClusterStatus
+      enum:
+        - REVIEW_CLUSTER_STATUS_UNSPECIFIED
+        - REVIEW_CLUSTER_STATUS_OPEN
+        - REVIEW_CLUSTER_STATUS_PROMOTED
+        - REVIEW_CLUSTER_STATUS_SUPPRESSED
+        - REVIEW_CLUSTER_STATUS_DISMISSED
+        - REVIEW_CLUSTER_STATUS_ESCALATED
+      description: Review cluster triage lifecycle status (closed enum).
+    grdr.common.v1alpha1.RevisionMeta:
+      type: object
+      properties:
+        etag:
+          type: string
+          title: etag
+          description: Strong or weak ETag value computed from collection revision, filter, and order.
+        highWaterMark:
+          type: string
+          title: high_water_mark
+          format: int64
+          description: Monotonic collection high-water mark sequence number.
+      title: RevisionMeta
+      additionalProperties: false
+      description: Revision and caching metadata for conditional GET and optimistic updates.
+    grdr.common.v1alpha1.SettingValueSource:
+      type: object
+      properties:
+        key:
+          type: string
+          title: key
+          description: Canonical dotted setting key from defaults.toml.
+        value:
+          type: string
+          title: value
+          description: Active string representation of the setting value.
+        source:
+          type: string
+          title: source
+          description: Winning configuration layer (shipped, distribution, organisation, install).
+      title: SettingValueSource
+      additionalProperties: false
+      description: Effective configuration key alongside its winning override layer.
+    grdr.common.v1alpha1.SubjectRequestStatus:
+      type: string
+      title: SubjectRequestStatus
+      enum:
+        - SUBJECT_REQUEST_STATUS_UNSPECIFIED
+        - SUBJECT_REQUEST_STATUS_EXECUTED
+        - SUBJECT_REQUEST_STATUS_PENDING_HELD
+      description: Data subject rights request lifecycle state (closed enum).
+security: []
+tags:
+  - name: grdr.api.surfaces.v1alpha1.SurfaceService
+    description: Service interface for SurfaceService.

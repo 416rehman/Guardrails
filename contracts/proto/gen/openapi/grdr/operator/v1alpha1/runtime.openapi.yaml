@@ -1,0 +1,2795 @@
+openapi: 3.1.0
+info:
+  title: grdr.operator.v1alpha1
+  description: API documentation for grdr.operator.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: ApplyConfigRevision
+      description: Invokes ApplyConfigRevision.
+      operationId: grdr.operator.v1alpha1.OperatorService.ApplyConfigRevision
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.ApplyConfigRevisionRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ApplyConfigRevisionResponse'
+  /grdr.operator.v1alpha1.OperatorService/ApproveBreakGlass:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: ApproveBreakGlass
+      description: Second operator approval that opens a break-glass grant; needs a passkey step-up.
+      operationId: grdr.operator.v1alpha1.OperatorService.ApproveBreakGlass
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.ApproveBreakGlassRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ApproveBreakGlassResponse'
+  /grdr.operator.v1alpha1.OperatorService/ApproveServerCertificateSwitch:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: ApproveServerCertificateSwitch
+      description: Serves the waiting server certificate without waiting for the remaining devices.
+      operationId: grdr.operator.v1alpha1.OperatorService.ApproveServerCertificateSwitch
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.ApproveServerCertificateSwitchRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ApproveServerCertificateSwitchResponse'
+  /grdr.operator.v1alpha1.OperatorService/EndSupportAccess:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: EndSupportAccess
+      description: Withdraws the caller's pending request or ends the caller's access early.
+      operationId: grdr.operator.v1alpha1.OperatorService.EndSupportAccess
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.EndSupportAccessRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.EndSupportAccessResponse'
+  /grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth:
+    get:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: GetDeploymentHealth
+      description: Reads deployment health.
+      operationId: grdr.operator.v1alpha1.OperatorService.GetDeploymentHealth.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetDeploymentHealthRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetDeploymentHealthResponse'
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: GetDeploymentHealth
+      description: Reads deployment health.
+      operationId: grdr.operator.v1alpha1.OperatorService.GetDeploymentHealth
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.GetDeploymentHealthRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetDeploymentHealthResponse'
+  /grdr.operator.v1alpha1.OperatorService/GetOperatorState:
+    get:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: GetOperatorState
+      description: Invokes GetOperatorState.
+      operationId: grdr.operator.v1alpha1.OperatorService.GetOperatorState.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetOperatorStateRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetOperatorStateResponse'
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: GetOperatorState
+      description: Invokes GetOperatorState.
+      operationId: grdr.operator.v1alpha1.OperatorService.GetOperatorState
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.GetOperatorStateRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetOperatorStateResponse'
+  /grdr.operator.v1alpha1.OperatorService/GetOrganisationOverview:
+    get:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: GetOrganisationOverview
+      description: Reads an organisation's overview under the caller's active grant.
+      operationId: grdr.operator.v1alpha1.OperatorService.GetOrganisationOverview.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetOrganisationOverviewRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetOrganisationOverviewResponse'
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: GetOrganisationOverview
+      description: Reads an organisation's overview under the caller's active grant.
+      operationId: grdr.operator.v1alpha1.OperatorService.GetOrganisationOverview
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.GetOrganisationOverviewRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetOrganisationOverviewResponse'
+  /grdr.operator.v1alpha1.OperatorService/GetServerCertificateRotation:
+    get:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: GetServerCertificateRotation
+      description: Reads how many pinning devices accept the waiting server certificate.
+      operationId: grdr.operator.v1alpha1.OperatorService.GetServerCertificateRotation.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetServerCertificateRotationRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetServerCertificateRotationResponse'
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: GetServerCertificateRotation
+      description: Reads how many pinning devices accept the waiting server certificate.
+      operationId: grdr.operator.v1alpha1.OperatorService.GetServerCertificateRotation
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.GetServerCertificateRotationRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.GetServerCertificateRotationResponse'
+  /grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys:
+    get:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: ListDeploymentKeys
+      description: Lists deployment verification keys.
+      operationId: grdr.operator.v1alpha1.OperatorService.ListDeploymentKeys.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListDeploymentKeysRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListDeploymentKeysResponse'
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: ListDeploymentKeys
+      description: Lists deployment verification keys.
+      operationId: grdr.operator.v1alpha1.OperatorService.ListDeploymentKeys
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.ListDeploymentKeysRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListDeploymentKeysResponse'
+  /grdr.operator.v1alpha1.OperatorService/ListOrganisationAuditEvents:
+    get:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: ListOrganisationAuditEvents
+      description: Reads an organisation's audit log under the caller's active grant.
+      operationId: grdr.operator.v1alpha1.OperatorService.ListOrganisationAuditEvents.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListOrganisationAuditEventsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListOrganisationAuditEventsResponse'
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: ListOrganisationAuditEvents
+      description: Reads an organisation's audit log under the caller's active grant.
+      operationId: grdr.operator.v1alpha1.OperatorService.ListOrganisationAuditEvents
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.ListOrganisationAuditEventsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListOrganisationAuditEventsResponse'
+  /grdr.operator.v1alpha1.OperatorService/ListSupportGrants:
+    get:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: ListSupportGrants
+      description: Lists support grants and the operator log of support access.
+      operationId: grdr.operator.v1alpha1.OperatorService.ListSupportGrants.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListSupportGrantsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListSupportGrantsResponse'
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: ListSupportGrants
+      description: Lists support grants and the operator log of support access.
+      operationId: grdr.operator.v1alpha1.OperatorService.ListSupportGrants
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.ListSupportGrantsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListSupportGrantsResponse'
+  /grdr.operator.v1alpha1.OperatorService/RequestSupportAccess:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: RequestSupportAccess
+      description: 'Asks for metadata access to one organisation: the organisation approves support access, a second operator approves break-glass.'
+      operationId: grdr.operator.v1alpha1.OperatorService.RequestSupportAccess
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.RequestSupportAccessRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.RequestSupportAccessResponse'
+  /grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: ResetTargetBreaker
+      description: Invokes ResetTargetBreaker.
+      operationId: grdr.operator.v1alpha1.OperatorService.ResetTargetBreaker
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.ResetTargetBreakerRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ResetTargetBreakerResponse'
+  /grdr.operator.v1alpha1.OperatorService/RevokeBreakGlass:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: RevokeBreakGlass
+      description: 'Ends a break-glass grant now: its approver or a security on-call operator.'
+      operationId: grdr.operator.v1alpha1.OperatorService.RevokeBreakGlass
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.RevokeBreakGlassRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.RevokeBreakGlassResponse'
+  /grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: RollbackConfigRevision
+      description: Invokes RollbackConfigRevision.
+      operationId: grdr.operator.v1alpha1.OperatorService.RollbackConfigRevision
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.RollbackConfigRevisionRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.RollbackConfigRevisionResponse'
+  /grdr.operator.v1alpha1.OperatorService/RunBackupDrill:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: RunBackupDrill
+      description: Invokes RunBackupDrill.
+      operationId: grdr.operator.v1alpha1.OperatorService.RunBackupDrill
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.RunBackupDrillRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.RunBackupDrillResponse'
+  /grdr.operator.v1alpha1.OperatorService/RunUpgradePreflight:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: RunUpgradePreflight
+      description: Invokes RunUpgradePreflight.
+      operationId: grdr.operator.v1alpha1.OperatorService.RunUpgradePreflight
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.RunUpgradePreflightRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.RunUpgradePreflightResponse'
+  /grdr.operator.v1alpha1.OperatorService/StageConfigRevision:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorService
+      summary: StageConfigRevision
+      description: Invokes StageConfigRevision.
+      operationId: grdr.operator.v1alpha1.OperatorService.StageConfigRevision
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.StageConfigRevisionRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.StageConfigRevisionResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    grdr.api.overview.v1alpha1.GetHealthResponse:
+      type: object
+      properties:
+        status:
+          title: status
+          description: Overall server health status.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ServerHealth'
+        version:
+          type: string
+          title: version
+          description: Running server crate version.
+        storageMode:
+          title: storage_mode
+          description: Backing storage configuration.
+          $ref: '#/components/schemas/grdr.api.overview.v1alpha1.StorageMode'
+        timestamp:
+          type: string
+          title: timestamp
+          description: RFC 3339 server clock timestamp.
+      title: GetHealthResponse
+      additionalProperties: false
+      description: Response for GetHealth.
+    grdr.api.overview.v1alpha1.InsightTile:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Stable tile identifier.
+        headline:
+          type: string
+          title: headline
+          description: Concise headline summary.
+        metric:
+          type: string
+          title: metric
+          description: Primary formatted metric value.
+        comparison:
+          type: string
+          title: comparison
+          description: Comparison context against baseline or target.
+        actionLabel:
+          type: string
+          title: action_label
+          description: Suggested navigation label.
+        route:
+          type: string
+          title: route
+          description: Target console route path.
+        tone:
+          type: string
+          title: tone
+          description: Visual status tone indicator.
+      title: InsightTile
+      additionalProperties: false
+      description: High-level insight tile displayed on the console overview.
+    grdr.api.overview.v1alpha1.SetupStep:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Stable step identifier.
+        label:
+          type: string
+          title: label
+          description: Step display label.
+        done:
+          type: boolean
+          title: done
+          description: True when step completion criteria are met.
+        detail:
+          type: string
+          title: detail
+          description: Detailed guidance or completion summary.
+      title: SetupStep
+      additionalProperties: false
+      description: Guided setup checklist item on the console overview.
+    grdr.api.overview.v1alpha1.StorageMode:
+      type: object
+      properties:
+        kind:
+          title: kind
+          description: Active backing storage engine kind.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.StorageKind'
+        path:
+          type:
+            - string
+            - "null"
+          title: path
+          description: SQLite database path when kind is STORAGE_KIND_SQLITE.
+        schemaVersion:
+          type:
+            - integer
+            - "null"
+          title: schema_version
+          description: Highest schema migration applied to the relational database.
+      title: StorageMode
+      additionalProperties: false
+      description: Storage engine metadata returned in health responses.
+    grdr.api.tenancy.v1alpha1.SupportGrant:
+      type: object
+      properties:
+        grantId:
+          type: string
+          title: grant_id
+          description: Grant identifier.
+        orgId:
+          type: string
+          title: org_id
+          description: Organisation the grant reaches.
+        kind:
+          type: string
+          title: kind
+          description: '`support` (the organisation approves) or `break_glass` (two operator staff approve).'
+        state:
+          type: string
+          title: state
+          description: '`pending`, `active`, `expired`, `denied`, `withdrawn` (the operator cancelled before approval) or `revoked`.'
+        ticketRef:
+          type: string
+          title: ticket_ref
+          description: The operator's support ticket reference.
+        reason:
+          type: string
+          title: reason
+          description: Why the operator needs access.
+        requestedBy:
+          type: string
+          title: requested_by
+          description: Operator staff member who asked for access and who uses it.
+        requestedAt:
+          type: string
+          title: requested_at
+          description: RFC 3339 time of the request.
+        approvedBy:
+          type: string
+          title: approved_by
+          description: Organisation owner or second operator who approved, empty while pending.
+        approvedAt:
+          type: string
+          title: approved_at
+          description: RFC 3339 approval time, empty while pending.
+        expiresAt:
+          type: string
+          title: expires_at
+          description: RFC 3339 time access ends, empty while pending.
+        endedBy:
+          type: string
+          title: ended_by
+          description: Who denied, revoked or ended the grant early.
+        endedAt:
+          type: string
+          title: ended_at
+          description: RFC 3339 time the grant was denied, revoked or ended early.
+        durationHours:
+          type: integer
+          title: duration_hours
+          description: Hours of access from approval.
+        readCount:
+          type: integer
+          title: read_count
+          description: Metadata reads made under the grant.
+        lastReadAt:
+          type: string
+          title: last_read_at
+          description: RFC 3339 time of the latest read, empty before the first.
+      title: SupportGrant
+      additionalProperties: false
+      description: Time-limited operator access to one organisation's metadata, never its content.
+    grdr.common.v1alpha1.ActionClass:
+      type: string
+      title: ActionClass
+      enum:
+        - ACTION_CLASS_UNSPECIFIED
+        - ACTION_CLASS_EXEC
+        - ACTION_CLASS_FILE_READ
+        - ACTION_CLASS_FILE_WRITE
+        - ACTION_CLASS_FILE_DELETE
+        - ACTION_CLASS_NET_CONNECT
+        - ACTION_CLASS_NET_REQUEST
+        - ACTION_CLASS_LLM_REQUEST
+        - ACTION_CLASS_MCP_CONNECT
+        - ACTION_CLASS_MCP_CALL
+        - ACTION_CLASS_CRED_USE
+        - ACTION_CLASS_AGENT_SPAWN
+        - ACTION_CLASS_CONFIG_CHANGE
+        - ACTION_CLASS_ELEVATE
+        - ACTION_CLASS_UI_ACT
+        - ACTION_CLASS_DATA_FLOW
+      description: High-level agent action classification evaluated by policy (closed enum; Design 04 R-1/13).
+    grdr.common.v1alpha1.ApprovalGrade:
+      type: string
+      title: ApprovalGrade
+      enum:
+        - APPROVAL_GRADE_UNSPECIFIED
+        - APPROVAL_GRADE_G0
+        - APPROVAL_GRADE_G1
+        - APPROVAL_GRADE_G2
+        - APPROVAL_GRADE_G3
+      description: Approval grade required to grant an Ask/StepUp request.
+    grdr.common.v1alpha1.AuditEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique audit entry identifier.
+        timestamp:
+          type: string
+          title: timestamp
+          description: RFC 3339 event timestamp.
+        kind:
+          type: string
+          title: kind
+          description: Event kind tag.
+        actor:
+          type: string
+          title: actor
+          description: Actor identifier or pseudonym.
+        summary:
+          type: string
+          title: summary
+          description: Human-readable action summary.
+        target:
+          type: string
+          title: target
+          description: Affected target resource identifier.
+        policyChange:
+          title: policy_change
+          description: Policy revision and rule snapshots, when the entry records a policy change.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyAuditChange'
+      title: AuditEntry
+      additionalProperties: false
+      description: Tamper-evident control-plane audit log record.
+    grdr.common.v1alpha1.BackupDrillStatus:
+      type: string
+      title: BackupDrillStatus
+      enum:
+        - BACKUP_DRILL_STATUS_UNSPECIFIED
+        - BACKUP_DRILL_STATUS_PASSED
+        - BACKUP_DRILL_STATUS_RUNNING
+        - BACKUP_DRILL_STATUS_FAILED
+      description: Backup/restore verification drill outcome status (closed enum).
+    grdr.common.v1alpha1.CompatOutcomeKind:
+      type: string
+      title: CompatOutcomeKind
+      enum:
+        - COMPAT_OUTCOME_KIND_UNSPECIFIED
+        - COMPAT_OUTCOME_KIND_COMPATIBLE
+        - COMPAT_OUTCOME_KIND_COMPATIBLE_WITH_WARNINGS
+        - COMPAT_OUTCOME_KIND_INCOMPATIBLE
+      description: Upgrade compatibility preflight check outcome (closed enum).
+    grdr.common.v1alpha1.ConfigOption:
+      type: object
+      properties:
+        value:
+          type: string
+          title: value
+          description: Stable identifier value submitted to API requests.
+        label:
+          type: string
+          title: label
+          description: Human-readable display label for console and operator forms.
+      title: ConfigOption
+      additionalProperties: false
+      description: Value-and-label option entry supplied by server configuration schemas.
+    grdr.common.v1alpha1.ConfigRevisionLifecycle:
+      type: string
+      title: ConfigRevisionLifecycle
+      enum:
+        - CONFIG_REVISION_LIFECYCLE_UNSPECIFIED
+        - CONFIG_REVISION_LIFECYCLE_DRAFT
+        - CONFIG_REVISION_LIFECYCLE_VALIDATED
+        - CONFIG_REVISION_LIFECYCLE_APPLYING
+        - CONFIG_REVISION_LIFECYCLE_APPLIED
+        - CONFIG_REVISION_LIFECYCLE_ROLLED_BACK
+        - CONFIG_REVISION_LIFECYCLE_SUPERSEDED
+        - CONFIG_REVISION_LIFECYCLE_DISCARDED
+      description: Operator runtime configuration revision lifecycle (closed enum).
+    grdr.common.v1alpha1.ConfigSchemaOptions:
+      type: object
+      properties:
+        installProfiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: install_profiles
+          description: Install profile options.
+        captureLevels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: capture_levels
+          description: Organisation-selectable capture levels.
+        operatorCaptureLevels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: operator_capture_levels
+          description: Operator-ceiling capture levels.
+        privacyProfiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: privacy_profiles
+          description: Privacy ceiling profile options.
+        retentionPresets:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: retention_presets
+          description: Retention preset options.
+        releaseChannels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: release_channels
+          description: Release channel options.
+        residencyZones:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: residency_zones
+          description: Data residency zone options.
+        deploymentKeyProfiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: deployment_key_profiles
+          description: Deployment key profile options.
+      title: ConfigSchemaOptions
+      additionalProperties: false
+      description: Allowed configuration option catalogues served from defaults.toml.
+    grdr.common.v1alpha1.KillScope:
+      type: string
+      title: KillScope
+      enum:
+        - KILL_SCOPE_UNSPECIFIED
+        - KILL_SCOPE_SESSION
+        - KILL_SCOPE_DEVICE
+        - KILL_SCOPE_ORGANISATION
+      description: Target scope for emergency kill-switch or freeze actions.
+    grdr.common.v1alpha1.KillState:
+      type: string
+      title: KillState
+      enum:
+        - KILL_STATE_UNSPECIFIED
+        - KILL_STATE_INACTIVE
+        - KILL_STATE_FROZEN
+        - KILL_STATE_KILLED
+      description: Current active state of the emergency kill switch.
+    grdr.common.v1alpha1.KillSwitchState:
+      type: object
+      properties:
+        state:
+          title: state
+          description: Current emergency switch state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.KillState'
+        scope:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.KillScope'
+            - type: "null"
+          title: scope
+          description: Target scope when frozen or killed.
+        targetId:
+          type:
+            - string
+            - "null"
+          title: target_id
+          description: Target entity id when frozen or killed.
+        reason:
+          type:
+            - string
+            - "null"
+          title: reason
+          description: Operator rationale when frozen or killed.
+        issuedAt:
+          type:
+            - string
+            - "null"
+          title: issued_at
+          description: RFC 3339 activation timestamp.
+        expiresAt:
+          type:
+            - string
+            - "null"
+          title: expires_at
+          description: RFC 3339 automatic expiration timestamp when frozen.
+      title: KillSwitchState
+      additionalProperties: false
+      description: Active emergency kill-switch or freeze state.
+    grdr.common.v1alpha1.Mode:
+      type: string
+      title: Mode
+      enum:
+        - MODE_UNSPECIFIED
+        - MODE_OFF
+        - MODE_WATCH
+        - MODE_ASK
+        - MODE_BLOCK
+      description: Enforcement mode applied to a rule or pack (Off, Watch, Ask, Block).
+    grdr.common.v1alpha1.PageInfo:
+      type: object
+      properties:
+        nextPageToken:
+          type: string
+          title: next_page_token
+          description: AEAD-sealed opaque cursor token for fetching the next page.
+        prevPageToken:
+          type: string
+          title: prev_page_token
+          description: AEAD-sealed opaque cursor token for returning to the previous page.
+        totalSizeEstimate:
+          type: string
+          title: total_size_estimate
+          format: int64
+          description: Estimated total matching rows from server metadata without full table count.
+        hasMore:
+          type: boolean
+          title: has_more
+          description: True when more matching items remain after the current page.
+      title: PageInfo
+      additionalProperties: false
+      description: AIP-158 cursor pagination metadata returned by all list endpoints.
+    grdr.common.v1alpha1.PolicyAuditChange:
+      type: object
+      properties:
+        changeId:
+          type: string
+          title: change_id
+          description: Identifier shared by all entries for the change.
+        source:
+          type: string
+          title: source
+          description: Server-recorded surface or policy source.
+        sourceRef:
+          type:
+            - string
+            - "null"
+          title: source_ref
+          description: Source reference, such as a Git commit.
+        approver:
+          type:
+            - string
+            - "null"
+          title: approver
+          description: Principal who approved the change, if approval was required.
+        packId:
+          type: string
+          title: pack_id
+          description: Identifier of the affected policy pack.
+        revisionDigest:
+          type:
+            - string
+            - "null"
+          title: revision_digest
+          description: Digest of the signed pack content after the change.
+        before:
+          title: before
+          description: Rule content before the change, absent for a new rule.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyRule'
+        after:
+          title: after
+          description: Rule content after the change, absent for a deleted rule.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyRule'
+      title: PolicyAuditChange
+      additionalProperties: false
+      description: The rule and pack revision associated with a policy change.
+    grdr.common.v1alpha1.PolicyRule:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique rule identifier.
+        title:
+          type: string
+          title: title
+          description: Concise operator-facing rule title.
+        description:
+          type: string
+          title: description
+          description: Rule intent description.
+        mode:
+          title: mode
+          description: Active enforcement mode.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        minGrade:
+          title: min_grade
+          description: Minimum approval grade for Ask overrides.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalGrade'
+        enabled:
+          type: boolean
+          title: enabled
+          description: True when rule evaluation is active.
+        locked:
+          type: boolean
+          title: locked
+          description: True for Essentials baseline floor rules that cannot be deleted.
+        matcher:
+          title: matcher
+          description: Structured rule matcher conditions.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RuleMatch'
+        hits:
+          type: string
+          title: hits
+          format: int64
+          description: Total matched attempts.
+        wouldAskHits:
+          type: string
+          title: would_ask_hits
+          format: int64
+          description: Counterfactual Ask hits while in Watch mode.
+        wouldBlockHits:
+          type: string
+          title: would_block_hits
+          format: int64
+          description: Counterfactual Block hits while in Watch mode.
+        reasonTemplate:
+          type: string
+          title: reason_template
+          description: Operator-facing explanation template.
+        cedar:
+          type:
+            - string
+            - "null"
+          title: cedar
+          description: Optional explicit Cedar policy source.
+      title: PolicyRule
+      additionalProperties: false
+      description: Single declarative policy rule compiled into Cedar and floor tables.
+    grdr.common.v1alpha1.RevisionMeta:
+      type: object
+      properties:
+        etag:
+          type: string
+          title: etag
+          description: Strong or weak ETag value computed from collection revision, filter, and order.
+        highWaterMark:
+          type: string
+          title: high_water_mark
+          format: int64
+          description: Monotonic collection high-water mark sequence number.
+      title: RevisionMeta
+      additionalProperties: false
+      description: Revision and caching metadata for conditional GET and optimistic updates.
+    grdr.common.v1alpha1.RuleMatch:
+      type: object
+      properties:
+        actionClasses:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+          title: action_classes
+          description: Action classes matched by this rule.
+        targetPrefixes:
+          type: array
+          items:
+            type: string
+          title: target_prefixes
+          description: Target path or URL prefixes.
+        targetContains:
+          type: array
+          items:
+            type: string
+          title: target_contains
+          description: Target substrings.
+        agents:
+          type: array
+          items:
+            type: string
+          title: agents
+          description: Agent harness names matched, or empty for all agents.
+      title: RuleMatch
+      additionalProperties: false
+      description: Structured matcher criteria for a declarative policy rule.
+    grdr.common.v1alpha1.ServerHealth:
+      type: string
+      title: ServerHealth
+      enum:
+        - SERVER_HEALTH_UNSPECIFIED
+        - SERVER_HEALTH_OK
+        - SERVER_HEALTH_HEALTHY
+        - SERVER_HEALTH_DEGRADED
+        - SERVER_HEALTH_UNAVAILABLE
+      description: Overall server health status.
+    grdr.common.v1alpha1.SettingValueSource:
+      type: object
+      properties:
+        key:
+          type: string
+          title: key
+          description: Canonical dotted setting key from defaults.toml.
+        value:
+          type: string
+          title: value
+          description: Active string representation of the setting value.
+        source:
+          type: string
+          title: source
+          description: Winning configuration layer (shipped, distribution, organisation, install).
+      title: SettingValueSource
+      additionalProperties: false
+      description: Effective configuration key alongside its winning override layer.
+    grdr.common.v1alpha1.StorageKind:
+      type: string
+      title: StorageKind
+      enum:
+        - STORAGE_KIND_UNSPECIFIED
+        - STORAGE_KIND_MEMORY
+        - STORAGE_KIND_SQLITE
+        - STORAGE_KIND_POSTGRES
+      description: Backing persistence storage engine kind.
+    grdr.common.v1alpha1.TargetHealthStatus:
+      type: string
+      title: TargetHealthStatus
+      enum:
+        - TARGET_HEALTH_STATUS_UNSPECIFIED
+        - TARGET_HEALTH_STATUS_HEALTHY
+        - TARGET_HEALTH_STATUS_DEGRADED
+        - TARGET_HEALTH_STATUS_OPEN_CIRCUIT
+      description: Operator service target readiness status (closed enum).
+    grdr.common.v1alpha1.TrustedKeyInfo:
+      type: object
+      properties:
+        keyId:
+          type: string
+          title: key_id
+          description: Stable key identifier prefix.
+        publicKeyB64:
+          type: string
+          title: public_key_b64
+          description: Base64-encoded 32-byte Ed25519 verifying key.
+        purposes:
+          type: array
+          items:
+            type: string
+          title: purposes
+          description: |-
+            What the key may verify: policy-bundle, grant, receipt, org-intel, checkin-reply,
+             kernel-object, envelope, evidence or model-pack. A name a reader does not know
+             grants nothing, and a key with no purposes is trusted for nothing.
+      title: TrustedKeyInfo
+      additionalProperties: false
+      description: Ed25519 trusted verification public key record.
+    grdr.operator.v1alpha1.ApplyConfigRevisionRequest:
+      type: object
+      properties:
+        revisionId:
+          type: string
+          title: revision_id
+          description: Field revision_id.
+      title: ApplyConfigRevisionRequest
+      additionalProperties: false
+      description: ApplyConfigRevisionRequest record.
+    grdr.operator.v1alpha1.ApplyConfigRevisionResponse:
+      type: object
+      properties:
+        runtimeConfig:
+          title: runtime_config
+          description: Field runtime_config.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.OperatorRuntimeConfig'
+        appliedRevision:
+          title: applied_revision
+          description: Field applied_revision.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.ConfigRevisionEntry'
+      title: ApplyConfigRevisionResponse
+      additionalProperties: false
+      description: ApplyConfigRevisionResponse record.
+    grdr.operator.v1alpha1.ApproveBreakGlassRequest:
+      type: object
+      properties:
+        grantId:
+          type: string
+          title: grant_id
+          description: Break-glass grant identifier.
+      title: ApproveBreakGlassRequest
+      additionalProperties: false
+      description: Second operator approval of a break-glass request.
+    grdr.operator.v1alpha1.ApproveBreakGlassResponse:
+      type: object
+      properties:
+        grant:
+          title: grant
+          description: Active grant.
+          $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.SupportGrant'
+      title: ApproveBreakGlassResponse
+      additionalProperties: false
+      description: The break-glass grant, now active.
+    grdr.operator.v1alpha1.ApproveServerCertificateSwitchRequest:
+      type: object
+      properties:
+        nextPin:
+          type: string
+          title: next_pin
+          description: The waiting certificate's public key hash, as GetServerCertificateRotation reported it.
+      title: ApproveServerCertificateSwitchRequest
+      additionalProperties: false
+      description: Approves serving the waiting server certificate before every pinning device confirmed it.
+    grdr.operator.v1alpha1.ApproveServerCertificateSwitchResponse:
+      type: object
+      properties:
+        rotation:
+          title: rotation
+          description: Progress including the approval.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.ServerCertificateRotation'
+      title: ApproveServerCertificateSwitchResponse
+      additionalProperties: false
+      description: Progress after the approval.
+    grdr.operator.v1alpha1.BackupDrillRecord:
+      type: object
+      properties:
+        drillId:
+          type: string
+          title: drill_id
+          description: Field drill_id.
+        kind:
+          type: string
+          title: kind
+          description: Field kind.
+        status:
+          title: status
+          description: Field status.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.BackupDrillStatus'
+        snapshotDigest:
+          type: string
+          title: snapshot_digest
+          description: Field snapshot_digest.
+        recordCount:
+          type: integer
+          title: record_count
+          description: Field record_count.
+        verifiedTables:
+          type: integer
+          title: verified_tables
+          description: Field verified_tables.
+        durationMs:
+          type: integer
+          title: duration_ms
+          description: Field duration_ms.
+        executedAt:
+          type: string
+          title: executed_at
+          description: Field executed_at.
+        actor:
+          type: string
+          title: actor
+          description: Field actor.
+        note:
+          type: string
+          title: note
+          description: Field note.
+      title: BackupDrillRecord
+      additionalProperties: false
+      description: BackupDrillRecord record.
+    grdr.operator.v1alpha1.CompatCheckEntry:
+      type: object
+      properties:
+        component:
+          type: string
+          title: component
+          description: Field component.
+        currentVersion:
+          type: string
+          title: current_version
+          description: Field current_version.
+        targetVersion:
+          type: string
+          title: target_version
+          description: Field target_version.
+        supportedRange:
+          type: string
+          title: supported_range
+          description: Field supported_range.
+        status:
+          title: status
+          description: Field status.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CompatOutcomeKind'
+        agreedCapabilities:
+          type: array
+          items:
+            type: string
+          title: agreed_capabilities
+          description: Field agreed_capabilities.
+        warnings:
+          type: array
+          items:
+            type: string
+          title: warnings
+          description: Field warnings.
+        remediation:
+          type: string
+          title: remediation
+          description: Field remediation.
+      title: CompatCheckEntry
+      additionalProperties: false
+      description: CompatCheckEntry record.
+    grdr.operator.v1alpha1.ConfigDiffEntry:
+      type: object
+      properties:
+        field:
+          type: string
+          title: field
+          description: Field field.
+        previous:
+          type: string
+          title: previous
+          description: Field previous.
+        next:
+          type: string
+          title: next
+          description: Field next.
+      title: ConfigDiffEntry
+      additionalProperties: false
+      description: ConfigDiffEntry record.
+    grdr.operator.v1alpha1.ConfigRevisionEntry:
+      type: object
+      properties:
+        revisionId:
+          type: string
+          title: revision_id
+          description: Field revision_id.
+        version:
+          type: string
+          title: version
+          format: int64
+          description: Field version.
+        state:
+          title: state
+          description: Field state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigRevisionLifecycle'
+        author:
+          type: string
+          title: author
+          description: Field author.
+        summary:
+          type: string
+          title: summary
+          description: Field summary.
+        createdAt:
+          type: string
+          title: created_at
+          description: Field created_at.
+        appliedAt:
+          type:
+            - string
+            - "null"
+          title: applied_at
+          description: Field applied_at.
+        diffLines:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.operator.v1alpha1.ConfigDiffEntry'
+          title: diff_lines
+          description: Field diff_lines.
+        config:
+          title: config
+          description: Field config.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.OperatorRuntimeConfig'
+      title: ConfigRevisionEntry
+      additionalProperties: false
+      description: ConfigRevisionEntry record.
+    grdr.operator.v1alpha1.EndSupportAccessRequest:
+      type: object
+      properties:
+        grantId:
+          type: string
+          title: grant_id
+          description: Grant identifier.
+      title: EndSupportAccessRequest
+      additionalProperties: false
+      description: Withdraws the caller's pending request or ends the caller's access early.
+    grdr.operator.v1alpha1.EndSupportAccessResponse:
+      type: object
+      properties:
+        grant:
+          title: grant
+          description: Ended grant.
+          $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.SupportGrant'
+      title: EndSupportAccessResponse
+      additionalProperties: false
+      description: The grant after it ended.
+    grdr.operator.v1alpha1.GetDeploymentHealthRequest:
+      type: object
+      title: GetDeploymentHealthRequest
+      additionalProperties: false
+      description: Request for deployment health on the Operator listener.
+    grdr.operator.v1alpha1.GetDeploymentHealthResponse:
+      type: object
+      properties:
+        health:
+          title: health
+          description: Current server version and storage mode.
+          $ref: '#/components/schemas/grdr.api.overview.v1alpha1.GetHealthResponse'
+      title: GetDeploymentHealthResponse
+      additionalProperties: false
+      description: Deployment health available to an authenticated Operator.
+    grdr.operator.v1alpha1.GetOperatorStateRequest:
+      type: object
+      title: GetOperatorStateRequest
+      additionalProperties: false
+      description: GetOperatorStateRequest record.
+    grdr.operator.v1alpha1.GetOperatorStateResponse:
+      type: object
+      properties:
+        runtimeConfig:
+          title: runtime_config
+          description: Field runtime_config.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.OperatorRuntimeConfig'
+        revisions:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.operator.v1alpha1.ConfigRevisionEntry'
+          title: revisions
+          description: Field revisions.
+        preflightMatrix:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.operator.v1alpha1.CompatCheckEntry'
+          title: preflight_matrix
+          description: Field preflight_matrix.
+        targetVersion:
+          type: string
+          title: target_version
+          description: Field target_version.
+        overallCompatible:
+          type: boolean
+          title: overall_compatible
+          description: Field overall_compatible.
+        targets:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.operator.v1alpha1.TargetHealthEntry'
+          title: targets
+          description: Field targets.
+        drills:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.operator.v1alpha1.BackupDrillRecord'
+          title: drills
+          description: Field drills.
+        revision:
+          title: revision
+          description: Field revision.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+        configOptions:
+          title: config_options
+          description: Allowed configuration option catalogues served from defaults.toml.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigSchemaOptions'
+        defaultResidencyZone:
+          type: string
+          title: default_residency_zone
+          description: Default residency zone declared in defaults.toml.
+        settingSources:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SettingValueSource'
+          title: setting_sources
+          description: Effective operator setting values annotated with their configuration source layer.
+      title: GetOperatorStateResponse
+      additionalProperties: false
+      description: GetOperatorStateResponse record.
+    grdr.operator.v1alpha1.GetOrganisationOverviewRequest:
+      type: object
+      properties:
+        grantId:
+          type: string
+          title: grant_id
+          description: Active grant identifier.
+      title: GetOrganisationOverviewRequest
+      additionalProperties: false
+      description: Reads an organisation's overview under an active grant held by the caller.
+    grdr.operator.v1alpha1.GetOrganisationOverviewResponse:
+      type: object
+      properties:
+        serverStatus:
+          title: server_status
+          description: Overall server health status.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ServerHealth'
+        totalDevices:
+          type: string
+          title: total_devices
+          format: int64
+          description: Total enrolled endpoint devices in the organisation.
+        onlineDevices:
+          type: string
+          title: online_devices
+          format: int64
+          description: Currently online endpoint devices in the organisation.
+        totalAgents:
+          type: string
+          title: total_agents
+          format: int64
+          description: Total discovered AI coding agents in the organisation.
+        totalMcpServers:
+          type: string
+          title: total_mcp_servers
+          format: int64
+          description: Total discovered MCP servers in the organisation.
+        activeSessions:
+          type: string
+          title: active_sessions
+          format: int64
+          description: Active monitored sessions in the organisation.
+        pendingApprovals:
+          type: string
+          title: pending_approvals
+          format: int64
+          description: Pending step-up approvals in the organisation.
+        openFindings:
+          type: string
+          title: open_findings
+          format: int64
+          description: Open security findings in the organisation.
+        openIncidents:
+          type: string
+          title: open_incidents
+          format: int64
+          description: Open correlated security incidents in the organisation.
+        killSwitch:
+          title: kill_switch
+          description: Current emergency kill-switch state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.KillSwitchState'
+        tiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.overview.v1alpha1.InsightTile'
+          title: tiles
+          description: Operational summary insight tiles.
+        setupSteps:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.overview.v1alpha1.SetupStep'
+          title: setup_steps
+          description: Onboarding setup checklist steps.
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: GetOrganisationOverviewResponse
+      additionalProperties: false
+      description: Organisation overview snapshot returned under an active support grant.
+    grdr.operator.v1alpha1.GetServerCertificateRotationRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          description: Optional page size for the unconfirmed devices.
+        pageToken:
+          type: string
+          title: page_token
+          description: Bound page cursor token.
+      title: GetServerCertificateRotationRequest
+      additionalProperties: false
+      description: Request for the server certificate rotation progress.
+    grdr.operator.v1alpha1.GetServerCertificateRotationResponse:
+      type: object
+      properties:
+        rotation:
+          title: rotation
+          description: Current progress.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.ServerCertificateRotation'
+        unconfirmedDevices:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.operator.v1alpha1.UnconfirmedDevice'
+          title: unconfirmed_devices
+          description: Devices the server still waits for, oldest report first.
+        pageInfo:
+          title: page_info
+          description: Cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+      title: GetServerCertificateRotationResponse
+      additionalProperties: false
+      description: Server certificate rotation progress.
+    grdr.operator.v1alpha1.ListDeploymentKeysRequest:
+      type: object
+      title: ListDeploymentKeysRequest
+      additionalProperties: false
+      description: Request for deployment verification keys on the Operator listener.
+    grdr.operator.v1alpha1.ListDeploymentKeysResponse:
+      type: object
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.TrustedKeyInfo'
+          title: keys
+          description: Trusted Ed25519 verification keys.
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListDeploymentKeysResponse
+      additionalProperties: false
+      description: Public verification keys published by this deployment.
+    grdr.operator.v1alpha1.ListOrganisationAuditEventsRequest:
+      type: object
+      properties:
+        grantId:
+          type: string
+          title: grant_id
+          description: Active grant identifier.
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size.
+        pageToken:
+          type: string
+          title: page_token
+          description: Opaque page cursor.
+      title: ListOrganisationAuditEventsRequest
+      additionalProperties: false
+      description: Reads an organisation's audit log under an active grant held by the caller.
+    grdr.operator.v1alpha1.ListOrganisationAuditEventsResponse:
+      type: object
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.AuditEntry'
+          title: entries
+          description: Audit entries.
+        pageInfo:
+          title: page_info
+          description: Cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+      title: ListOrganisationAuditEventsResponse
+      additionalProperties: false
+      description: One page of the organisation's audit log.
+    grdr.operator.v1alpha1.ListSupportGrantsRequest:
+      type: object
+      title: ListSupportGrantsRequest
+      additionalProperties: false
+      description: Request for every support grant in the deployment and the operator log of support access.
+    grdr.operator.v1alpha1.ListSupportGrantsResponse:
+      type: object
+      properties:
+        grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.SupportGrant'
+          title: grants
+          description: Support grants across organisations.
+        activity:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.AuditEntry'
+          title: activity
+          description: Operator-realm audit entries for support access, newest first.
+        servedOrgId:
+          type: string
+          title: served_org_id
+          description: Organisation this server serves, the one support access can reach.
+        defaultHours:
+          type: integer
+          title: default_hours
+          description: Hours a support grant lasts when the request names no duration.
+        maxHours:
+          type: integer
+          title: max_hours
+          description: Longest support grant this server allows, in hours.
+        breakGlassHours:
+          type: integer
+          title: break_glass_hours
+          description: Fixed length of break-glass access, in hours.
+        callerId:
+          type: string
+          title: caller_id
+          description: Operator the caller signed in as, so a client can tell which grants are theirs.
+      title: ListSupportGrantsResponse
+      additionalProperties: false
+      description: Support grants, newest first, and the operator log of support access.
+    grdr.operator.v1alpha1.OperatorRuntimeConfig:
+      type: object
+      properties:
+        revisionId:
+          type: string
+          title: revision_id
+          description: Field revision_id.
+        version:
+          type: string
+          title: version
+          format: int64
+          description: Field version.
+        captureLevel:
+          type: string
+          title: capture_level
+          description: Field capture_level.
+        privacyProfile:
+          type: string
+          title: privacy_profile
+          description: Field privacy_profile.
+        retentionPreset:
+          type: string
+          title: retention_preset
+          description: Field retention_preset.
+        hotDays:
+          type: integer
+          title: hot_days
+          description: Field hot_days.
+        activityDays:
+          type: integer
+          title: activity_days
+          description: Field activity_days.
+        decisionDays:
+          type: integer
+          title: decision_days
+          description: Field decision_days.
+        auditDays:
+          type: integer
+          title: audit_days
+          description: Field audit_days.
+        otlpEnabled:
+          type: boolean
+          title: otlp_enabled
+          description: Field otlp_enabled.
+        releaseChannel:
+          type: string
+          title: release_channel
+          description: Field release_channel.
+        summary:
+          type: string
+          title: summary
+          description: Field summary.
+      title: OperatorRuntimeConfig
+      additionalProperties: false
+      description: OperatorRuntimeConfig record.
+    grdr.operator.v1alpha1.RequestSupportAccessRequest:
+      type: object
+      properties:
+        orgId:
+          type: string
+          title: org_id
+          description: Organisation to reach.
+        kind:
+          type: string
+          title: kind
+          description: '`support` (the organisation approves) or `break_glass` (a second operator approves).'
+        ticketRef:
+          type: string
+          title: ticket_ref
+          description: Support ticket reference shown to the organisation.
+        reason:
+          type: string
+          title: reason
+          description: Why access is needed, shown to the organisation.
+        durationHours:
+          type: integer
+          title: duration_hours
+          description: Hours of support access from approval; 0 takes the deployment default. Break-glass has a fixed length.
+      title: RequestSupportAccessRequest
+      additionalProperties: false
+      description: Asks for metadata access to one organisation.
+    grdr.operator.v1alpha1.RequestSupportAccessResponse:
+      type: object
+      properties:
+        grant:
+          title: grant
+          description: Pending grant.
+          $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.SupportGrant'
+      title: RequestSupportAccessResponse
+      additionalProperties: false
+      description: The new pending grant.
+    grdr.operator.v1alpha1.ResetTargetBreakerRequest:
+      type: object
+      properties:
+        targetId:
+          type: string
+          title: target_id
+          description: Field target_id.
+      title: ResetTargetBreakerRequest
+      additionalProperties: false
+      description: ResetTargetBreakerRequest record.
+    grdr.operator.v1alpha1.ResetTargetBreakerResponse:
+      type: object
+      properties:
+        target:
+          title: target
+          description: Field target.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.TargetHealthEntry'
+      title: ResetTargetBreakerResponse
+      additionalProperties: false
+      description: ResetTargetBreakerResponse record.
+    grdr.operator.v1alpha1.RevokeBreakGlassRequest:
+      type: object
+      properties:
+        grantId:
+          type: string
+          title: grant_id
+          description: Break-glass grant identifier.
+      title: RevokeBreakGlassRequest
+      additionalProperties: false
+      description: 'Ends an open break-glass grant: its approver or a security on-call operator.'
+    grdr.operator.v1alpha1.RevokeBreakGlassResponse:
+      type: object
+      properties:
+        grant:
+          title: grant
+          description: Ended grant.
+          $ref: '#/components/schemas/grdr.api.tenancy.v1alpha1.SupportGrant'
+      title: RevokeBreakGlassResponse
+      additionalProperties: false
+      description: The break-glass grant after it ended.
+    grdr.operator.v1alpha1.RollbackConfigRevisionRequest:
+      type: object
+      properties:
+        targetRevisionId:
+          type:
+            - string
+            - "null"
+          title: target_revision_id
+          description: Field target_revision_id.
+        reason:
+          type: string
+          title: reason
+          description: Field reason.
+      title: RollbackConfigRevisionRequest
+      additionalProperties: false
+      description: RollbackConfigRevisionRequest record.
+    grdr.operator.v1alpha1.RollbackConfigRevisionResponse:
+      type: object
+      properties:
+        runtimeConfig:
+          title: runtime_config
+          description: Field runtime_config.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.OperatorRuntimeConfig'
+        rolledBackRevision:
+          title: rolled_back_revision
+          description: Field rolled_back_revision.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.ConfigRevisionEntry'
+      title: RollbackConfigRevisionResponse
+      additionalProperties: false
+      description: RollbackConfigRevisionResponse record.
+    grdr.operator.v1alpha1.RunBackupDrillRequest:
+      type: object
+      properties:
+        kind:
+          type: string
+          title: kind
+          description: Field kind.
+        note:
+          type:
+            - string
+            - "null"
+          title: note
+          description: Field note.
+      title: RunBackupDrillRequest
+      additionalProperties: false
+      description: RunBackupDrillRequest record.
+    grdr.operator.v1alpha1.RunBackupDrillResponse:
+      type: object
+      properties:
+        drill:
+          title: drill
+          description: Field drill.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.BackupDrillRecord'
+      title: RunBackupDrillResponse
+      additionalProperties: false
+      description: RunBackupDrillResponse record.
+    grdr.operator.v1alpha1.RunUpgradePreflightRequest:
+      type: object
+      properties:
+        targetVersion:
+          type: string
+          title: target_version
+          description: Field target_version.
+      title: RunUpgradePreflightRequest
+      additionalProperties: false
+      description: RunUpgradePreflightRequest record.
+    grdr.operator.v1alpha1.RunUpgradePreflightResponse:
+      type: object
+      properties:
+        targetVersion:
+          type: string
+          title: target_version
+          description: Field target_version.
+        overallCompatible:
+          type: boolean
+          title: overall_compatible
+          description: Field overall_compatible.
+        preflightMatrix:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.operator.v1alpha1.CompatCheckEntry'
+          title: preflight_matrix
+          description: Field preflight_matrix.
+      title: RunUpgradePreflightResponse
+      additionalProperties: false
+      description: RunUpgradePreflightResponse record.
+    grdr.operator.v1alpha1.ServerCertificateRotation:
+      type: object
+      properties:
+        servingPin:
+          type: string
+          title: serving_pin
+          description: SHA-256 hash (hex) of the public key the device listener serves; empty without HTTPS.
+        nextPin:
+          type: string
+          title: next_pin
+          description: SHA-256 hash (hex) of the public key of the certificate waiting to be served; empty when none waits.
+        pinningDevices:
+          type: string
+          title: pinning_devices
+          format: int64
+          description: Devices that pin the server certificate.
+        confirmedDevices:
+          type: string
+          title: confirmed_devices
+          format: int64
+          description: Pinning devices that already accept the waiting certificate.
+        requiredDevices:
+          type: string
+          title: required_devices
+          format: int64
+          description: Confirmations the server waits for before it serves the waiting certificate.
+        switchApproved:
+          type: boolean
+          title: switch_approved
+          description: True when an Operator approved serving the waiting certificate before every confirmation arrived.
+        unreportedDevices:
+          type: string
+          title: unreported_devices
+          format: int64
+          description: Active devices that have not reported which keys they accept; the server waits for them too.
+      title: ServerCertificateRotation
+      additionalProperties: false
+      description: Progress of a change of the key behind the server certificate that devices pin.
+    grdr.operator.v1alpha1.StageConfigRevisionRequest:
+      type: object
+      properties:
+        captureLevel:
+          type: string
+          title: capture_level
+          description: Field capture_level.
+        privacyProfile:
+          type: string
+          title: privacy_profile
+          description: Field privacy_profile.
+        retentionPreset:
+          type: string
+          title: retention_preset
+          description: Field retention_preset.
+        otlpEnabled:
+          type: boolean
+          title: otlp_enabled
+          description: Field otlp_enabled.
+        releaseChannel:
+          type: string
+          title: release_channel
+          description: Field release_channel.
+        summary:
+          type: string
+          title: summary
+          description: Field summary.
+      title: StageConfigRevisionRequest
+      additionalProperties: false
+      description: StageConfigRevisionRequest record.
+    grdr.operator.v1alpha1.StageConfigRevisionResponse:
+      type: object
+      properties:
+        revision:
+          title: revision
+          description: Field revision.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.ConfigRevisionEntry'
+      title: StageConfigRevisionResponse
+      additionalProperties: false
+      description: StageConfigRevisionResponse record.
+    grdr.operator.v1alpha1.TargetHealthEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Field id.
+        name:
+          type: string
+          title: name
+          description: Field name.
+        tier:
+          type: integer
+          title: tier
+          description: Field tier.
+        kind:
+          type: string
+          title: kind
+          description: Field kind.
+        status:
+          title: status
+          description: Field status.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.TargetHealthStatus'
+        circuitState:
+          type: string
+          title: circuit_state
+          description: Field circuit_state.
+        failureCount:
+          type: integer
+          title: failure_count
+          description: Field failure_count.
+        latencyMs:
+          type: integer
+          title: latency_ms
+          description: Field latency_ms.
+        detail:
+          type: string
+          title: detail
+          description: Field detail.
+        lastCheckedAt:
+          type: string
+          title: last_checked_at
+          description: Field last_checked_at.
+      title: TargetHealthEntry
+      additionalProperties: false
+      description: TargetHealthEntry record.
+    grdr.operator.v1alpha1.UnconfirmedDevice:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Device identifier.
+        reportedAt:
+          type: string
+          title: reported_at
+          description: When the device last reported the keys it accepts (RFC 3339); empty when it never reported.
+      title: UnconfirmedDevice
+      additionalProperties: false
+      description: A device the server still waits for before it serves the waiting certificate.
+security: []
+tags:
+  - name: grdr.operator.v1alpha1.OperatorService
+    description: Service interface for OperatorService.
