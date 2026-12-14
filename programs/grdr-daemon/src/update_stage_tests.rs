@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 use super::{
     copy_rel_files_bounded, read_bounded_regular, resolve_consistent_snapshots,
     select_candidate_target_path,
