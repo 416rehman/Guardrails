@@ -470,14 +470,6 @@ fn map_connect_err(err: std::io::Error, target: String) -> IpcError {
     }
 }
 
-impl UnixDomainLink {
-    #[must_use]
-    pub fn borrowed_fd(&self) -> std::os::fd::BorrowedFd<'_> {
-        use std::os::fd::AsFd;
-        self.inner.stream().as_fd()
-    }
-}
-
 impl std::os::fd::AsRawFd for UnixDomainLink {
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
         self.inner.stream().as_raw_fd()

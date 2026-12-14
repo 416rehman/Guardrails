@@ -17,6 +17,11 @@ pub struct ChildProcessLimits {
     pub unshare_network: bool,
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+type RlimitResource = libc::__rlimit_resource_t;
+#[cfg(all(unix, not(all(target_os = "linux", target_env = "gnu"))))]
+type RlimitResource = libc::c_int;
+
 /// Arms `PR_SET_PDEATHSIG(SIGKILL)` in the forked child on Linux before `exec` and checks `getppid`
 /// against the spawning process ID so an ungraceful parent exit never leaves an orphan process.
 pub fn install_parent_death_signal(cmd: &mut Command) -> io::Result<()> {
@@ -135,7 +140,7 @@ fn apply_unix_child_containment(
     unsafe_code,
     reason = "query and set POSIX resource limit inside freshly forked pre_exec child"
 )]
-fn set_rlimit_clamped(resource: libc::c_int, desired: u64) -> io::Result<()> {
+fn set_rlimit_clamped(resource: RlimitResource, desired: u64) -> io::Result<()> {
     if desired == 0 {
         return Ok(());
     }

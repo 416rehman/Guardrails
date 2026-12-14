@@ -1667,7 +1667,7 @@ fn verify_positive_platform_attested(dir: &Path, bin_path: &Path, sha_hex: &str)
 
         let kp = SigningKeypair::generate()?;
         let payload = std::fs::read(bin_path)?;
-        let pub_pkt = build_test_openpgp_pubkey(&kp);
+        let pub_pkt = build_test_openpgp_pubkey(&kp)?;
         let sig_pkt = build_test_openpgp_detached_sig(&kp, &payload)?;
         let sig_path = dir.join("linux-attested.sig");
         let kr_path = dir.join("linux-attested.pgp");
@@ -1705,9 +1705,10 @@ fn verify_positive_platform_attested(dir: &Path, bin_path: &Path, sha_hex: &str)
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn build_test_openpgp_pubkey(kp: &SigningKeypair) -> Vec<u8> {
+fn build_test_openpgp_pubkey(kp: &SigningKeypair) -> TestRes<Vec<u8>> {
     let curve_oid: [u8; 9] = [0x2B, 0x06, 0x01, 0x04, 0x01, 0xDA, 0x47, 0x0F, 0x01];
-    let mut body = vec![4, 0x67, 0x00, 0x00, 0x00, 22, curve_oid.len() as u8];
+    let oid_len = u8::try_from(curve_oid.len())?;
+    let mut body = vec![4, 0x67, 0x00, 0x00, 0x00, 22, oid_len];
     body.extend_from_slice(&curve_oid);
     body.extend_from_slice(&263_u16.to_be_bytes());
     body.push(0x40);
@@ -1718,10 +1719,15 @@ fn build_test_openpgp_pubkey(kp: &SigningKeypair) -> Vec<u8> {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn build_test_openpgp_detached_sig(kp: &SigningKeypair, payload: &[u8]) -> TestRes<Vec<u8>> {
     let subpackets = [2u8, 2, 0x67, 0x00, 0x00, 0x00];
-    let mut hash_input = Vec::with_capacity(payload.len() + 12 + subpackets.len());
+    let mut hash_input = Vec::with_capacity(
+        payload
+            .len()
+            .saturating_add(12)
+            .saturating_add(subpackets.len()),
+    );
     hash_input.extend_from_slice(payload);
     hash_input.extend_from_slice(&[4, 0, 22, 10]);
-    hash_input.extend_from_slice(&(subpackets.len() as u16).to_be_bytes());
+    hash_input.extend_from_slice(&u16::try_from(subpackets.len())?.to_be_bytes());
     hash_input.extend_from_slice(&subpackets);
     let trailer_len = u32::try_from(6usize.saturating_add(subpackets.len()))?;
     hash_input.extend_from_slice(&[4, 0xff]);
@@ -1730,18 +1736,21 @@ fn build_test_openpgp_detached_sig(kp: &SigningKeypair, payload: &[u8]) -> TestR
     let sig = kp.sign_ed25519_raw(&digest);
 
     let mut body = vec![4, 0, 22, 10];
-    body.extend_from_slice(&(subpackets.len() as u16).to_be_bytes());
+    body.extend_from_slice(&u16::try_from(subpackets.len())?.to_be_bytes());
     body.extend_from_slice(&subpackets);
     body.extend_from_slice(&0u16.to_be_bytes());
-    body.push(digest[0]);
-    body.push(digest[1]);
-    for part in [&sig[..32], &sig[32..64]] {
+    let (d0, d1) = match (digest.first(), digest.get(1)) {
+        (Some(&a), Some(&b)) => (a, b),
+        _ => return Err("sha512 digest unexpectedly short".into()),
+    };
+    body.push(d0);
+    body.push(d1);
+    let (sig_r, sig_s) = sig.split_at(32);
+    for part in [sig_r, sig_s] {
         let trimmed_start = part.iter().position(|&b| b != 0).unwrap_or(part.len());
-        let trimmed = &part[trimmed_start..];
-        let bits = if trimmed.is_empty() {
-            0_u16
-        } else {
-            let top = 8usize.saturating_sub(trimmed[0].leading_zeros() as usize);
+        let trimmed = part.get(trimmed_start..).unwrap_or(&[]);
+        let bits = if let Some(&first) = trimmed.first() {
+            let top = 8usize.saturating_sub(usize::try_from(first.leading_zeros()).unwrap_or(8));
             u16::try_from(
                 trimmed
                     .len()
@@ -1749,24 +1758,26 @@ fn build_test_openpgp_detached_sig(kp: &SigningKeypair, payload: &[u8]) -> TestR
                     .saturating_mul(8)
                     .saturating_add(top),
             )?
+        } else {
+            0_u16
         };
         body.extend_from_slice(&bits.to_be_bytes());
         body.extend_from_slice(trimmed);
     }
-    Ok(build_test_new_packet(2, &body))
+    build_test_new_packet(2, &body)
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn build_test_new_packet(tag: u8, body: &[u8]) -> Vec<u8> {
+fn build_test_new_packet(tag: u8, body: &[u8]) -> TestRes<Vec<u8>> {
     let mut out = vec![0xC0 | (tag & 0x3F)];
     if body.len() < 192 {
-        out.push(body.len() as u8);
+        out.push(u8::try_from(body.len())?);
     } else {
         out.push(255);
-        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        out.extend_from_slice(&u32::try_from(body.len())?.to_be_bytes());
     }
     out.extend_from_slice(body);
-    out
+    Ok(out)
 }
 
 async fn verify_spawn_and_connect_cancel_kills_child() -> TestRes {

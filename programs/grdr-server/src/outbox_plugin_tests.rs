@@ -1131,16 +1131,14 @@ fn pgp_keyring_path_validation_and_platform_attested_binary_check() {
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_server_plugin_sandbox_allows_unix_socket_bind_in_ipc_dir() {
-    use grdr_sandbox_engine::linux_landlock::{LANDLOCK_ACCESS_FS_MAKE_SOCK, probe_landlock_abi};
+    use grdr_sandbox_engine::linux_landlock::LANDLOCK_ACCESS_FS_MAKE_SOCK;
     use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::net::UnixListener;
 
     if let Some(bind_sock) = std::env::var_os("GRDR_TEST_PLUGIN_BIND_SOCK") {
         let _listener = UnixListener::bind(&bind_sock)
             .expect("contained child must bind AF_UNIX inside ipc_dir");
-        if probe_landlock_abi().is_some()
-            && let Some(outside_sock) = std::env::var_os("GRDR_TEST_PLUGIN_OUTSIDE_SOCK")
-        {
+        if let Some(outside_sock) = std::env::var_os("GRDR_TEST_PLUGIN_OUTSIDE_SOCK") {
             let err = UnixListener::bind(&outside_sock)
                 .expect_err("contained child must not bind AF_UNIX outside ipc_dir");
             assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
@@ -1184,8 +1182,10 @@ fn linux_server_plugin_sandbox_allows_unix_socket_bind_in_ipc_dir() {
         format!("{mod_rel}::linux_server_plugin_sandbox_allows_unix_socket_bind_in_ipc_dir");
     let mut cmd = std::process::Command::new(&current_exe);
     cmd.args(["--exact", &exact_name, "--test-threads=1", "--nocapture"])
-        .env("GRDR_TEST_PLUGIN_BIND_SOCK", &sock_path)
-        .env("GRDR_TEST_PLUGIN_OUTSIDE_SOCK", &outside_sock);
+        .env("GRDR_TEST_PLUGIN_BIND_SOCK", &sock_path);
+    if abi.is_some() {
+        cmd.env("GRDR_TEST_PLUGIN_OUTSIDE_SOCK", &outside_sock);
+    }
     super::plugin_platform::install_linux_sandbox_pre_exec(
         &mut cmd,
         &current_exe,
