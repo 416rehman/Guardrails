@@ -3,6 +3,7 @@
 
 use crate::limits_activity::{ACTIVITY_KEYS, ACTIVITY_SECTION};
 use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
+use crate::limits_connector_wasm::{CONNECTOR_WASM_KEYS, CONNECTOR_WASM_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_filter::{FILTER_KEYS, FILTER_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
@@ -22,6 +23,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("", &["schema"]),
     (AIRGAP_SECTION, AIRGAP_KEYS),
     (UPDATER_SECTION, UPDATER_KEYS),
+    (CONNECTOR_WASM_SECTION, CONNECTOR_WASM_KEYS),
     (
         "endpoint.memory_mb",
         &[
@@ -42,24 +44,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         "endpoint.disk_mb",
         &["total_cap", "spool_cap", "decision_reserve", "cache_cap"],
     ),
-    (
-        "endpoint.latency_ms",
-        &[
-            "hook_linux_p50",
-            "hook_linux_p99",
-            "hook_macos_p50",
-            "hook_macos_p99",
-            "hook_windows_p50",
-            "hook_windows_p99",
-            "shim_hang_max",
-            "watchdog_margin",
-            "policy_1000_p99",
-            "fastpath_cached_us",
-            "fastpath_uncached_us",
-            "proxy_added_p99",
-            "proxy_first_byte_p99",
-        ],
-    ),
+    crate::limits_latency::LATENCY_ALLOWED_SECTION,
     crate::limits_ipc::IPC_ALLOWED_SECTION,
     (
         "endpoint.enrolment",
