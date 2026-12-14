@@ -33,6 +33,9 @@ mod outbox_capacity_tests;
 #[path = "outbox_egress_tests.rs"]
 mod outbox_egress_tests;
 #[cfg(test)]
+#[path = "outbox_migrate_tests.rs"]
+mod outbox_migrate_tests;
+#[cfg(test)]
 #[path = "outbox_retry_tests.rs"]
 mod outbox_retry_tests;
 #[cfg(test)]
