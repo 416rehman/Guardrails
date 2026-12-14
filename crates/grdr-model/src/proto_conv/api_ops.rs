@@ -93,6 +93,13 @@ pub fn overview_to_proto(
     }
 }
 
+pub fn organisation_overview_to_proto(
+    o: &OverviewResponse,
+    revision: Option<pb::RevisionMeta>,
+) -> api_pb::operator_support::GetOrganisationOverviewResponse {
+    overview_to_proto(o, revision).into()
+}
+
 pub fn live_event_to_proto(ev: &LiveEvent) -> api_pb::overview::LiveEvent {
     api_pb::overview::LiveEvent {
         id: ev.id.clone(),

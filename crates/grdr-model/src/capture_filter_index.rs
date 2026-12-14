@@ -107,7 +107,7 @@ pub(crate) fn effective_class_disposition(
         if hold.kind == ReclassHoldKind::Level && hold.target == target {
             let held = parse_disposition_str(hold.from_disposition)
                 .unwrap_or(CaptureDisposition::Withheld);
-            disp = disp.min(held);
+            disp = disp.meet_strictest(held);
         }
     }
     disp
@@ -129,7 +129,7 @@ pub(crate) fn effective_disposition_with_holds(
                 .map(|cls| effective_class_disposition(level, cls, holds))
                 .or_else(|| parse_disposition_str(hold.from_disposition))
                 .unwrap_or(CaptureDisposition::Withheld);
-            disp = disp.min(held);
+            disp = disp.meet_strictest(held);
         }
     }
     disp
@@ -313,13 +313,6 @@ pub(crate) fn resolve_route(
         spec.path,
         "field references message type missing from schema field registry",
     ))
-}
-
-pub(crate) fn is_json_primitive(val: &Value) -> bool {
-    matches!(
-        val,
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)
-    )
 }
 
 pub(crate) fn is_populated_json(val: &Value) -> bool {

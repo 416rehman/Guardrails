@@ -12,7 +12,7 @@ use axum::http::Request;
 use axum::response::Response;
 use axum::routing::{get, post};
 
-use grdr_model::proto_conv::{audit_to_proto, overview_to_proto};
+use grdr_model::proto_conv::{audit_to_proto, organisation_overview_to_proto};
 use grdr_proto::api::operator_support::{
     ApproveBreakGlassRequest, ApproveBreakGlassResponse, EndSupportAccessRequest,
     EndSupportAccessResponse, GetOrganisationOverviewRequest, ListOrganisationAuditEventsRequest,
@@ -308,7 +308,7 @@ pub async fn get_organisation_overview(
             let overview = state.overview(&org).await;
             let audit_state = state.clone();
             Ok(AuditedResponse {
-                response: overview_to_proto(&overview, Some(rev.clone())),
+                response: organisation_overview_to_proto(&overview, Some(rev.clone())),
                 revision: Some(rev),
                 accessed_organisation: Some(org),
                 on_audited: Some(Box::pin(async move {

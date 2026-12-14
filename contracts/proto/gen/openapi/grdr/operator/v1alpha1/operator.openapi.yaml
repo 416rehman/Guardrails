@@ -1,0 +1,793 @@
+openapi: 3.1.0
+info:
+  title: grdr.operator.v1alpha1
+  description: API documentation for grdr.operator.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.operator.v1alpha1.OperatorPlaneService/ApplyRuntimeRevision:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorPlaneService
+      summary: ApplyRuntimeRevision
+      description: Rolls a validated runtime configuration revision across targets with health rollback.
+      operationId: grdr.operator.v1alpha1.OperatorPlaneService.ApplyRuntimeRevision
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.ApplyRuntimeRevisionRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ApplyRuntimeRevisionResponse'
+  /grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit:
+    get:
+      tags:
+        - grdr.operator.v1alpha1.OperatorPlaneService
+      summary: ListOperatorAudit
+      description: Lists operator-realm tamper-evident audit records.
+      operationId: grdr.operator.v1alpha1.OperatorPlaneService.ListOperatorAudit.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListOperatorAuditRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListOperatorAuditResponse'
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorPlaneService
+      summary: ListOperatorAudit
+      description: Lists operator-realm tamper-evident audit records.
+      operationId: grdr.operator.v1alpha1.OperatorPlaneService.ListOperatorAudit
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.ListOperatorAuditRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListOperatorAuditResponse'
+  /grdr.operator.v1alpha1.OperatorPlaneService/ListRuntimeRevisions:
+    get:
+      tags:
+        - grdr.operator.v1alpha1.OperatorPlaneService
+      summary: ListRuntimeRevisions
+      description: Lists runtime configuration revisions.
+      operationId: grdr.operator.v1alpha1.OperatorPlaneService.ListRuntimeRevisions.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListRuntimeRevisionsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListRuntimeRevisionsResponse'
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorPlaneService
+      summary: ListRuntimeRevisions
+      description: Lists runtime configuration revisions.
+      operationId: grdr.operator.v1alpha1.OperatorPlaneService.ListRuntimeRevisions
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.ListRuntimeRevisionsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListRuntimeRevisionsResponse'
+  /grdr.operator.v1alpha1.OperatorPlaneService/ListTargetHealth:
+    get:
+      tags:
+        - grdr.operator.v1alpha1.OperatorPlaneService
+      summary: ListTargetHealth
+      description: Lists target and port health across the local cell.
+      operationId: grdr.operator.v1alpha1.OperatorPlaneService.ListTargetHealth.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListTargetHealthRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListTargetHealthResponse'
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorPlaneService
+      summary: ListTargetHealth
+      description: Lists target and port health across the local cell.
+      operationId: grdr.operator.v1alpha1.OperatorPlaneService.ListTargetHealth
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.ListTargetHealthRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.ListTargetHealthResponse'
+  /grdr.operator.v1alpha1.OperatorPlaneService/StageRuntimeRevision:
+    post:
+      tags:
+        - grdr.operator.v1alpha1.OperatorPlaneService
+      summary: StageRuntimeRevision
+      description: Validates and stages a runtime configuration revision.
+      operationId: grdr.operator.v1alpha1.OperatorPlaneService.StageRuntimeRevision
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.operator.v1alpha1.StageRuntimeRevisionRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.operator.v1alpha1.StageRuntimeRevisionResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.common.v1alpha1.PageInfo:
+      type: object
+      properties:
+        nextPageToken:
+          type: string
+          title: next_page_token
+          description: AEAD-sealed opaque cursor token for fetching the next page.
+        prevPageToken:
+          type: string
+          title: prev_page_token
+          description: AEAD-sealed opaque cursor token for returning to the previous page.
+        totalSizeEstimate:
+          type: string
+          title: total_size_estimate
+          format: int64
+          description: Estimated total matching rows from server metadata without full table count.
+        hasMore:
+          type: boolean
+          title: has_more
+          description: True when more matching items remain after the current page.
+      title: PageInfo
+      additionalProperties: false
+      description: AIP-158 cursor pagination metadata returned by all list endpoints.
+    grdr.operator.v1alpha1.ApplyRuntimeRevisionRequest:
+      type: object
+      properties:
+        revisionId:
+          type: string
+          title: revision_id
+          description: Target revision identifier.
+        etag:
+          type: string
+          title: etag
+          description: Optimistic concurrency ETag.
+      title: ApplyRuntimeRevisionRequest
+      additionalProperties: false
+      description: Request applying or rolling back a runtime configuration revision.
+    grdr.operator.v1alpha1.ApplyRuntimeRevisionResponse:
+      type: object
+      properties:
+        revision:
+          title: revision
+          description: Resulting revision record.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.RuntimeConfigRevision'
+      title: ApplyRuntimeRevisionResponse
+      additionalProperties: false
+      description: Response returning the updated revision state.
+    grdr.operator.v1alpha1.ListOperatorAuditRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size.
+        pageToken:
+          type: string
+          title: page_token
+          description: Bound page token.
+      title: ListOperatorAuditRequest
+      additionalProperties: false
+      description: Request listing operator audit chain entries.
+    grdr.operator.v1alpha1.ListOperatorAuditResponse:
+      type: object
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.operator.v1alpha1.OperatorAuditEntry'
+          title: entries
+          description: Operator audit records.
+        pageInfo:
+          title: page_info
+          description: Cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+      title: ListOperatorAuditResponse
+      additionalProperties: false
+      description: Response listing operator audit entries.
+    grdr.operator.v1alpha1.ListRuntimeRevisionsRequest:
+      type: object
+      properties:
+        pageSize:
+          type: integer
+          title: page_size
+          description: Optional page size.
+        pageToken:
+          type: string
+          title: page_token
+          description: Bound page cursor token.
+      title: ListRuntimeRevisionsRequest
+      additionalProperties: false
+      description: Request listing staged and applied runtime configuration revisions.
+    grdr.operator.v1alpha1.ListRuntimeRevisionsResponse:
+      type: object
+      properties:
+        revisions:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.operator.v1alpha1.RuntimeConfigRevision'
+          title: revisions
+          description: Matching runtime configuration revisions.
+        pageInfo:
+          title: page_info
+          description: Cursor pagination metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+      title: ListRuntimeRevisionsResponse
+      additionalProperties: false
+      description: Response containing runtime configuration revisions.
+    grdr.operator.v1alpha1.ListTargetHealthRequest:
+      type: object
+      title: ListTargetHealthRequest
+      additionalProperties: false
+      description: Request probing target and port health across the deployment cell.
+    grdr.operator.v1alpha1.ListTargetHealthResponse:
+      type: object
+      properties:
+        targets:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.operator.v1alpha1.OperatorTargetHealth'
+          title: targets
+          description: Health snapshots per server target.
+      title: ListTargetHealthResponse
+      additionalProperties: false
+      description: Response containing per-target health snapshots.
+    grdr.operator.v1alpha1.OperatorAuditEntry:
+      type: object
+      properties:
+        entryId:
+          type: string
+          title: entry_id
+          description: Unique operator audit entry identifier.
+        operatorId:
+          type: string
+          title: operator_id
+          description: Operator principal identifier.
+        action:
+          type: string
+          title: action
+          description: Administrative action kind.
+        target:
+          type: string
+          title: target
+          description: Target resource identifier.
+        chainDigest:
+          type: string
+          title: chain_digest
+          description: Checkpoint chain digest.
+        recordedAt:
+          title: recorded_at
+          description: Event timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: OperatorAuditEntry
+      additionalProperties: false
+      description: Operator-realm audit entry kept on its own checkpoint chain beside tenant chains.
+    grdr.operator.v1alpha1.OperatorTargetHealth:
+      type: object
+      properties:
+        targetId:
+          type: string
+          title: target_id
+          description: Service target identifier (ingest, control, content, audit, keys, router).
+        status:
+          type: string
+          title: status
+          description: Current target readiness status (`healthy`, `degraded`, `unhealthy`).
+        openBreakers:
+          type: integer
+          title: open_breakers
+          description: Open circuit breaker count.
+        checkedAt:
+          title: checked_at
+          description: Last probe timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: OperatorTargetHealth
+      additionalProperties: false
+      description: Target and port health snapshot monitored by the operator plane (no tenant content).
+    grdr.operator.v1alpha1.OrganisationSummary:
+      type: object
+      properties:
+        orgId:
+          type: string
+          title: org_id
+          description: Opaque organisation identifier.
+        status:
+          type: string
+          title: status
+          description: Administrative lifecycle status (`active`, `suspended`, `migrating`).
+        homeCell:
+          type: string
+          title: home_cell
+          description: Home deployment cell identifier.
+      title: OrganisationSummary
+      additionalProperties: false
+      description: Tenant organisation administrative lifecycle summary (metadata only, D-55).
+    grdr.operator.v1alpha1.RuntimeConfigRevision:
+      type: object
+      properties:
+        revisionId:
+          type: string
+          title: revision_id
+          description: Revision identifier.
+        version:
+          type: string
+          title: version
+          format: int64
+          description: Monotonic revision version counter.
+        state:
+          title: state
+          description: Lifecycle state.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.RuntimeConfigState'
+        settings:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.operator.v1alpha1.RuntimeSettingEntry'
+          title: settings
+          description: Settings carried in this revision.
+        author:
+          type: string
+          title: author
+          description: Operator principal pseudonym who staged the revision.
+        createdAt:
+          title: created_at
+          description: Creation timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: RuntimeConfigRevision
+      additionalProperties: false
+      description: Versioned runtime configuration revision for the operator plane.
+    grdr.operator.v1alpha1.RuntimeConfigState:
+      type: string
+      title: RuntimeConfigState
+      enum:
+        - RUNTIME_CONFIG_STATE_UNSPECIFIED
+        - RUNTIME_CONFIG_STATE_DRAFT
+        - RUNTIME_CONFIG_STATE_VALIDATED
+        - RUNTIME_CONFIG_STATE_APPLYING
+        - RUNTIME_CONFIG_STATE_APPLIED
+        - RUNTIME_CONFIG_STATE_ROLLED_BACK
+        - RUNTIME_CONFIG_STATE_SUPERSEDED
+        - RUNTIME_CONFIG_STATE_DISCARDED
+      description: Explicit staged lifecycle states for runtime settings revisions (D-70).
+    grdr.operator.v1alpha1.RuntimeSettingEntry:
+      type: object
+      properties:
+        key:
+          type: string
+          title: key
+          description: Canonical `grdr.config` key path.
+        value:
+          type: string
+          title: value
+          description: Serialized setting value string (non-secret runtime tier only).
+        sourceLocked:
+          type: boolean
+          title: source_locked
+          description: True when key is locked to GitOps deployment repository authority.
+        securitySensitive:
+          type: boolean
+          title: security_sensitive
+          description: True when widening this key requires operator passkey step-up.
+      title: RuntimeSettingEntry
+      additionalProperties: false
+      description: Keyed runtime setting entry tracked under operator configuration-as-code.
+    grdr.operator.v1alpha1.StageRuntimeRevisionRequest:
+      type: object
+      properties:
+        settings:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.operator.v1alpha1.RuntimeSettingEntry'
+          title: settings
+          description: Settings to apply relative to current active revision.
+        validateOnly:
+          type: boolean
+          title: validate_only
+          description: Dry-run validation flag (AIP validate_only).
+      title: StageRuntimeRevisionRequest
+      additionalProperties: false
+      description: Request staging a validated runtime configuration revision without applying it.
+    grdr.operator.v1alpha1.StageRuntimeRevisionResponse:
+      type: object
+      properties:
+        revision:
+          title: revision
+          description: Staged revision entry.
+          $ref: '#/components/schemas/grdr.operator.v1alpha1.RuntimeConfigRevision'
+      title: StageRuntimeRevisionResponse
+      additionalProperties: false
+      description: Response returning the validated/staged revision.
+security: []
+tags:
+  - name: grdr.operator.v1alpha1.OperatorPlaneService
+    description: Operator-plane service isolated onto the `operator` listener and Grdr::Operator realm (D-70).

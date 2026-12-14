@@ -161,7 +161,7 @@ pub(crate) async fn gitops_operation_action(
         .map(String::as_str);
     match action {
         "challenge" => match gitops
-            .issue_challenge(&auth, key.is_some(), operation_id)
+            .issue_challenge(&state, &auth, key.is_some(), operation_id)
             .await
         {
             Ok(challenge) => {

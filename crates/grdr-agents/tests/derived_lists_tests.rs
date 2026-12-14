@@ -390,12 +390,16 @@ fn every_agent_named_in_packs_and_contracts_is_catalogued() -> TestResult {
     let catalogue = AgentCatalogue::embedded()?;
     let root = repo_root()?;
     let agents_dir = root.join("packs/catalogue/agents");
+    let proto_gen_dir = root.join("contracts/proto/gen");
     let mut files = Vec::new();
     for dir in ["packs", "contracts"] {
         walk(&root.join(dir), &mut files)?;
     }
     let mut unknown = Vec::new();
-    for file in files.iter().filter(|f| !f.starts_with(&agents_dir)) {
+    for file in files
+        .iter()
+        .filter(|f| !f.starts_with(&agents_dir) && !f.starts_with(&proto_gen_dir))
+    {
         let raw = fs::read_to_string(file)?;
         let is_cedar = file.extension().and_then(|x| x.to_str()) == Some("cedar");
         for name in referenced_agent_names(file, &raw)? {

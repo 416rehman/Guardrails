@@ -1,0 +1,212 @@
+openapi: 3.1.0
+info:
+  title: grdr.common.v1alpha1
+  description: API documentation for grdr.common.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    grdr.common.v1alpha1.ConfigOption:
+      type: object
+      properties:
+        value:
+          type: string
+          title: value
+          description: Stable identifier value submitted to API requests.
+        label:
+          type: string
+          title: label
+          description: Human-readable display label for console and operator forms.
+      title: ConfigOption
+      additionalProperties: false
+      description: Value-and-label option entry supplied by server configuration schemas.
+    grdr.common.v1alpha1.ConfigSchemaOptions:
+      type: object
+      properties:
+        installProfiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: install_profiles
+          description: Install profile options.
+        captureLevels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: capture_levels
+          description: Organisation-selectable capture levels.
+        operatorCaptureLevels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: operator_capture_levels
+          description: Operator-ceiling capture levels.
+        privacyProfiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: privacy_profiles
+          description: Privacy ceiling profile options.
+        retentionPresets:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: retention_presets
+          description: Retention preset options.
+        releaseChannels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: release_channels
+          description: Release channel options.
+        residencyZones:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: residency_zones
+          description: Data residency zone options.
+        deploymentKeyProfiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
+          title: deployment_key_profiles
+          description: Deployment key profile options.
+      title: ConfigSchemaOptions
+      additionalProperties: false
+      description: Allowed configuration option catalogues served from defaults.toml.
+    grdr.common.v1alpha1.ErrorClass:
+      type: string
+      title: ErrorClass
+      enum:
+        - ERROR_CLASS_UNSPECIFIED
+        - ERROR_CLASS_VALIDATION
+        - ERROR_CLASS_AUTH
+        - ERROR_CLASS_PERMISSION
+        - ERROR_CLASS_NOT_FOUND
+        - ERROR_CLASS_CONFLICT
+        - ERROR_CLASS_RATE_LIMIT
+        - ERROR_CLASS_INTERNAL
+      description: Broad failure category carried in ErrorDetail.
+    grdr.common.v1alpha1.ErrorDetail:
+      type: object
+      properties:
+        code:
+          type: string
+          title: code
+          description: Stable Guardrails registry code in GRDR-<AREA>-<NNNN> format.
+        reason:
+          type: string
+          title: reason
+          description: UPPER_SNAKE machine-readable reason for programmatic branching.
+        class:
+          title: class
+          description: Coarse error category.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ErrorClass'
+        message:
+          type: string
+          title: message
+          description: English diagnostic message safe for operators and logs.
+        messageId:
+          type: string
+          title: message_id
+          description: Optional i18n message token id.
+        fix:
+          type: string
+          title: fix
+          description: Concise remediation hint.
+        docsUrl:
+          type: string
+          title: docs_url
+          description: Documentation reference URL or anchor.
+        requestId:
+          type: string
+          title: request_id
+          description: Correlation request id matching the grdr-request-id HTTP header.
+        metadata:
+          type: object
+          title: metadata
+          additionalProperties:
+            type: string
+            title: value
+          description: Additional structured error context.
+      title: ErrorDetail
+      additionalProperties: false
+      description: Guardrails-specific coded error detail attached to Connect error responses.
+    grdr.common.v1alpha1.ErrorInfo:
+      type: object
+      properties:
+        reason:
+          type: string
+          title: reason
+          description: Registry UPPER_SNAKE error reason, for example PAGE_TOKEN_INVALID.
+        domain:
+          type: string
+          title: domain
+          description: Error domain identifier, fixed to grdr.api for server responses.
+        metadata:
+          type: object
+          title: metadata
+          additionalProperties:
+            type: string
+            title: value
+          description: Structured contextual attributes such as code, field, or request_id.
+      title: ErrorInfo
+      additionalProperties: false
+      description: Structured error identity matching google.rpc.ErrorInfo wire layout.
+    grdr.common.v1alpha1.PageInfo:
+      type: object
+      properties:
+        nextPageToken:
+          type: string
+          title: next_page_token
+          description: AEAD-sealed opaque cursor token for fetching the next page.
+        prevPageToken:
+          type: string
+          title: prev_page_token
+          description: AEAD-sealed opaque cursor token for returning to the previous page.
+        totalSizeEstimate:
+          type: string
+          title: total_size_estimate
+          format: int64
+          description: Estimated total matching rows from server metadata without full table count.
+        hasMore:
+          type: boolean
+          title: has_more
+          description: True when more matching items remain after the current page.
+      title: PageInfo
+      additionalProperties: false
+      description: AIP-158 cursor pagination metadata returned by all list endpoints.
+    grdr.common.v1alpha1.RevisionMeta:
+      type: object
+      properties:
+        etag:
+          type: string
+          title: etag
+          description: Strong or weak ETag value computed from collection revision, filter, and order.
+        highWaterMark:
+          type: string
+          title: high_water_mark
+          format: int64
+          description: Monotonic collection high-water mark sequence number.
+      title: RevisionMeta
+      additionalProperties: false
+      description: Revision and caching metadata for conditional GET and optimistic updates.
+    grdr.common.v1alpha1.SettingValueSource:
+      type: object
+      properties:
+        key:
+          type: string
+          title: key
+          description: Canonical dotted setting key from defaults.toml.
+        value:
+          type: string
+          title: value
+          description: Active string representation of the setting value.
+        source:
+          type: string
+          title: source
+          description: Winning configuration layer (shipped, distribution, organisation, install).
+      title: SettingValueSource
+      additionalProperties: false
+      description: Effective configuration key alongside its winning override layer.
+security: []
