@@ -873,7 +873,7 @@ mod tests {
         let (mem, root_fp, pkg_sha) =
             build_mem_repo(&format!("grdr-unreach{ext}"), b"fallback-ok", false);
         let root_file = dir.join("project-root.json");
-        fs::write(&root_file, mem.files.get("tuf/root.json").unwrap()).unwrap();
+        fs::write(&root_file, &mem.files["tuf/root.json"]).unwrap();
         write_mem_repo_to_dir(&mem, &mirror);
 
         let probe_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -957,7 +957,7 @@ mod tests {
         let (mem, root_fp, _pkg_sha) =
             build_mem_repo(&format!("grdr-redir{ext}"), b"redirect-fallback", false);
         let root_file = dir.join("project-root.json");
-        fs::write(&root_file, mem.files.get("tuf/root.json").unwrap()).unwrap();
+        fs::write(&root_file, &mem.files["tuf/root.json"]).unwrap();
         write_mem_repo_to_dir(&mem, &mirror);
 
         let certified = rcgen::generate_simple_self_signed(vec!["updates.example.test".to_owned()])
