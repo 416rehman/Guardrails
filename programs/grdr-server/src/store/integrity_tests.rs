@@ -494,6 +494,144 @@ async fn org_intel_kv_rows_are_verified_and_quarantined_on_restart() {
 }
 
 #[tokio::test]
+async fn list_org_intel_packs_withholds_tombstoned_and_equivocating_watermarks() {
+    let dir = StateDir::new();
+    let state = dir.open();
+    let sample_a =
+        include_str!("../../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+    let sample_b = sample_a.replace("\"1.0.0\"", "\"1.0.1\"");
+    let exp = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(3600))
+        .unwrap();
+    let now = jiff::Timestamp::now();
+    let tenant = crate::auth::DEFAULT_TENANT;
+    let org_id = grdr_ports::OrgId::new(tenant).unwrap();
+
+    for id in ["org.keep", "org.tomb", "org.superseded", "org.eq"] {
+        state
+            .upsert_org_intel_pack(
+                tenant,
+                "acc-admin",
+                super::org_intel_ops::UpsertOrgIntelPackInput::Draft {
+                    id: id.into(),
+                    version: 1,
+                    expires_at: exp,
+                    mode: Mode::Ask,
+                    pack: sample_a.to_owned(),
+                },
+                now,
+            )
+            .await
+            .unwrap();
+    }
+
+    // Simulate watermark CAS committing before the pack row write or delete completes.
+    let newer_sup = grdr_intel::sign_org_intel_pack(
+        &state.signing_key,
+        grdr_intel::OrgIntelPackDraft {
+            id: "org.superseded",
+            version: 2,
+            expires_at: exp,
+            mode: Mode::Ask,
+            signer_role: grdr_intel::OrgIntelSignerRole::Deployment,
+            pack: &sample_b,
+        },
+    )
+    .unwrap();
+    let eq_alt = grdr_intel::sign_org_intel_pack(
+        &state.signing_key,
+        grdr_intel::OrgIntelPackDraft {
+            id: "org.eq",
+            version: 1,
+            expires_at: exp,
+            mode: Mode::Ask,
+            signer_role: grdr_intel::OrgIntelSignerRole::Deployment,
+            pack: &sample_b,
+        },
+    )
+    .unwrap();
+
+    let org_kv = state.kv.for_org(&org_id).unwrap();
+    let (wm_version, mut watermarks) = super::org_intel_store::load_sealed_watermarks_for_org(
+        &org_kv,
+        &state.signing_key,
+        &org_id,
+    )
+    .unwrap();
+    let tomb = watermarks.get("org.tomb").unwrap().clone().into_deleted();
+    watermarks.insert("org.tomb".into(), tomb);
+    watermarks.insert(
+        "org.superseded".into(),
+        grdr_intel::OrgIntelWatermark::active(&newer_sup),
+    );
+    watermarks.insert(
+        "org.eq".into(),
+        grdr_intel::OrgIntelWatermark::active(&eq_alt),
+    );
+    let wm_key = super::org_intel_store::org_watermarks_key(&org_id);
+    let sealed_wm = super::org_intel_store::seal_json(
+        &state.signing_key,
+        super::org_intel_store::SEAL_DOMAIN_WATERMARKS,
+        wm_key.as_bytes(),
+        &watermarks,
+    )
+    .unwrap();
+    org_kv
+        .put(
+            super::org_intel_store::KV_NAMESPACE_ORG_INTEL,
+            &wm_key,
+            super::org_intel_store::expect_from_version(wm_version),
+            &sealed_wm,
+        )
+        .unwrap();
+
+    let listed: Vec<String> = state
+        .list_org_intel_packs(tenant)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    let active: Vec<String> = state
+        .active_org_intel_packs(tenant, now)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(listed, vec!["org.keep"]);
+    assert_eq!(active, vec!["org.keep"]);
+
+    let app = crate::routes::build_router(state.clone(), None);
+    let resp = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::post("/grdr.api.policy.v1alpha1.PolicyService/ListOrgIntelPacks")
+            .header(
+                axum::http::header::AUTHORIZATION,
+                "Bearer test-console-token",
+            )
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header("connect-protocol-version", "1")
+            .body(axum::body::Body::from("{}"))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body_bytes).unwrap();
+    let rpc_ids: Vec<&str> = body["packs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    assert_eq!(rpc_ids, vec!["org.keep"]);
+}
+
+#[tokio::test]
 async fn startup_quarantines_unverified_packs_by_org_once() {
     let dir = StateDir::new();
     let state = dir.open();

@@ -53,15 +53,17 @@ impl AppState {
         let _kv_gate = self.kv.lock().await;
         let org_kv = self.kv.for_org(&org_id).map_err(kv_storage_err)?;
         let keys = self.all_org_intel_verification_keys_for_org(&org_kv, &org_id)?;
+        let (_, watermarks) = load_sealed_watermarks_for_org(&org_kv, &self.signing_key, &org_id)?;
         let rows = org_kv
             .list::<SignedOrgIntelPack>(KV_NAMESPACE_ORG_INTEL, &org_pack_prefix(&org_id))
             .map_err(kv_storage_err)?;
         let mut out: Vec<SignedOrgIntelPack> = rows
             .into_iter()
             .filter_map(|(_, ver)| {
-                verify_org_intel_pack_signature(&ver.value, &keys)
-                    .ok()
-                    .map(|()| ver.value)
+                let valid = verify_org_intel_pack_signature(&ver.value, &keys).is_ok()
+                    && check_org_intel_watermark(&ver.value, &watermarks).is_ok()
+                    && validate_org_intel_pack_json(&ver.value.pack).is_ok();
+                valid.then_some(ver.value)
             })
             .collect();
         out.sort_by(|a, b| a.id.cmp(&b.id));

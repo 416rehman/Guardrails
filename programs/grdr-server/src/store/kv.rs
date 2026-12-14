@@ -32,15 +32,6 @@ enum KvScope<'a> {
     Org(&'a OrgId),
 }
 
-impl KvScope<'_> {
-    fn process_org(&self) -> &str {
-        match self {
-            Self::Default => "",
-            Self::Org(org) => org.as_str(),
-        }
-    }
-}
-
 /// Org-scoped view over tenant KV rows isolated by `organisation_id`.
 #[derive(Clone, Copy)]
 pub struct TenantKvView<'a> {
@@ -673,6 +664,15 @@ impl TenantKvView<'_> {
 
     pub fn delete(&self, namespace: &str, key: &str) -> Result<(), KvError> {
         self.kv.delete_in(KvScope::Org(self.org), namespace, key)
+    }
+}
+
+impl KvScope<'_> {
+    fn process_org(&self) -> &str {
+        match self {
+            Self::Default => "",
+            Self::Org(org) => org.as_str(),
+        }
     }
 }
 

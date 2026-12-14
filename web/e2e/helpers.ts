@@ -196,7 +196,45 @@ export async function rpcPost(
       "Content-Type": "application/json",
       "Connect-Protocol-Version": "1",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      "X-Grdr-Confirm": "confirmed",
+    },
+    data: body,
+  });
+  expect(resp.ok(), `${methodPath} returned ${resp.status()}`).toBeTruthy();
+  const parsed: unknown = await resp.json();
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${methodPath} returned non-object JSON`);
+  }
+  return Object.fromEntries(Object.entries(parsed));
+}
+
+export async function rpcConfirmedPost(
+  request: APIRequestContext,
+  methodPath: string,
+  body: Record<string, unknown> = {},
+  typedText?: string,
+): Promise<Record<string, unknown>> {
+  const token = process.env.GRDR_E2E_CONSOLE_TOKEN?.trim() ?? "";
+  const previewResp = await request.post(`${getBaseUrl()}${methodPath}`, {
+    headers: {
+      "Content-Type": "application/json",
+      "Connect-Protocol-Version": "1",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      "X-Grdr-Confirm-Preview": "true",
+    },
+    data: body,
+  });
+  expect(previewResp.ok(), `preview ${methodPath} returned ${previewResp.status()}`).toBeTruthy();
+  const preview = (await previewResp.json()) as { nonce?: unknown };
+  const nonce = typeof preview.nonce === "string" ? preview.nonce : "";
+  expect(nonce.length, `missing confirmation nonce for ${methodPath}`).toBeGreaterThan(0);
+
+  const resp = await request.post(`${getBaseUrl()}${methodPath}`, {
+    headers: {
+      "Content-Type": "application/json",
+      "Connect-Protocol-Version": "1",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      "X-Grdr-Confirm-Nonce": nonce,
+      ...(typedText ? { "X-Grdr-Confirm-Typed": typedText } : {}),
     },
     data: body,
   });

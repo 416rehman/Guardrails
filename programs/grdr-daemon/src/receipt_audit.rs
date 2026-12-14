@@ -174,27 +174,6 @@ pub(crate) fn build_bundle_frame(guard: &DaemonData) -> Result<BundleLoadFrame, 
     })
 }
 
-pub(crate) fn kill_switch_block_reason(
-    kill_switch: &KillSwitchState,
-    session_id: &str,
-    device_id: &str,
-    now: Timestamp,
-) -> Option<String> {
-    if !kill_switch.is_active_for(session_id, device_id, now) {
-        return None;
-    }
-    Some(match kill_switch {
-        KillSwitchState::Frozen { reason, .. } | KillSwitchState::Killed { reason, .. } => {
-            if reason.trim().is_empty() {
-                "kill switch active".to_string()
-            } else {
-                reason.clone()
-            }
-        }
-        KillSwitchState::Inactive => "kill switch active".to_string(),
-    })
-}
-
 pub(crate) fn persist_checkpoint(
     guard: &mut DaemonData,
     now: Timestamp,
@@ -239,6 +218,7 @@ fn persist_checkpoint_with_sync(
     Ok(())
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_signed_receipt(
     key: &SigningKeypair,
@@ -251,6 +231,39 @@ pub(crate) fn build_signed_receipt(
     rule_id: &str,
     redacted_reason: &str,
     grant_id: Option<String>,
+    now: Timestamp,
+) -> Result<DecisionReceipt, String> {
+    build_signed_receipt_with_lineage(
+        key,
+        device_id,
+        receipt_id,
+        attempt_id,
+        req,
+        verdict,
+        rule_id,
+        redacted_reason,
+        grant_id,
+        None,
+        None,
+        crate::decision_outcome::effective_model_control_point(origin, req),
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_signed_receipt_with_lineage(
+    key: &SigningKeypair,
+    device_id: &str,
+    receipt_id: &str,
+    attempt_id: &str,
+    req: &DecideRequestFrame,
+    verdict: WireVerdict,
+    rule_id: &str,
+    redacted_reason: &str,
+    grant_id: Option<String>,
+    claimed_session_id: Option<String>,
+    root_session_id: Option<String>,
+    control_point: grdr_model::ControlPoint,
     now: Timestamp,
 ) -> Result<DecisionReceipt, String> {
     let model_verdict = match verdict {
@@ -276,7 +289,7 @@ pub(crate) fn build_signed_receipt(
         device_id: device_id.to_string(),
         agent_name: sanitize_log_fragment(&scrub_p8_text(&req.agent), 128),
         action_class,
-        control_point: crate::decision_outcome::effective_model_control_point(origin, req),
+        control_point,
         target: redacted_target,
         verdict: model_verdict,
         would_be: None,
@@ -291,6 +304,12 @@ pub(crate) fn build_signed_receipt(
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: claimed_session_id
+            .map(|s| sanitize_log_fragment(&scrub_p8_text(&s), 256))
+            .filter(|s| !s.is_empty()),
+        root_session_id: root_session_id
+            .map(|s| sanitize_log_fragment(&scrub_p8_text(&s), 256))
+            .filter(|s| !s.is_empty()),
     };
     key.sign_receipt(&mut receipt)
         .map_err(|e| format!("sign receipt: {e}"))?;
@@ -357,6 +376,35 @@ pub(crate) fn record_decision_audit_with_id(
     workload: Option<&grdr_model::Workload>,
     fsync_snapshots_on_allow: bool,
 ) -> Result<DecideVerdictFrame, String> {
+    record_decision_audit_with_lineage(
+        guard,
+        attempt_id,
+        receipt_id,
+        req,
+        None,
+        out,
+        now,
+        principal,
+        origin,
+        workload,
+        fsync_snapshots_on_allow,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_decision_audit_with_lineage(
+    guard: &mut DaemonData,
+    attempt_id: &str,
+    receipt_id: String,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
+    out: EngineOutcome,
+    now: Timestamp,
+    principal: CallerPrincipal,
+    origin: DecisionOrigin,
+    workload: Option<&grdr_model::Workload>,
+    fsync_snapshots_on_allow: bool,
+) -> Result<DecideVerdictFrame, String> {
     if out.authored_records.len() > MAX_ENGINE_AUTHORED_RECORDS {
         return Err("GRDR-DAEM-0002: engine authored record count exceeded cap".to_string());
     }
@@ -398,17 +446,27 @@ pub(crate) fn record_decision_audit_with_id(
     }
 
     let redacted_reason = scrub_p8_text(&out.reason);
-    let signed = build_signed_receipt(
+    let claimed_session = resolved.and_then(|r| r.claimed_session_id.clone());
+    let root_session = resolved.map(|r| r.root_session_id.clone());
+    let claimed_for_cp = crate::decision_outcome::claimed_session_for_payload(origin, resolved);
+    let control_point = crate::decision_outcome::effective_model_control_point_for_session(
+        origin,
+        req,
+        claimed_for_cp,
+    );
+    let signed = build_signed_receipt_with_lineage(
         &guard.signing_key,
         &guard.device_id,
         &receipt_id,
         attempt_id,
         req,
-        origin,
         out.verdict,
         &out.rule_id,
         &redacted_reason,
         out.consumed_grant_ids.first().cloned(),
+        claimed_session.clone(),
+        root_session.clone(),
+        control_point,
         now,
     )?;
     let must_fsync = out.verdict != WireVerdict::Allow;
@@ -461,6 +519,8 @@ pub(crate) fn record_decision_audit_with_id(
 
     persist_checkpoint_with_sync(guard, now, recorder_seq, must_fsync)?;
     guard.receipts_total = guard.receipts_total.saturating_add(1);
+    let claimed_out = signed.claimed_session_id.clone();
+    let root_out = signed.root_session_id.clone();
     guard.recent_receipts.push(signed);
     guard.receipt_owners.push(crate::types::ReceiptOwner {
         receipt_id: receipt_id.clone(),
@@ -487,6 +547,8 @@ pub(crate) fn record_decision_audit_with_id(
         floor_fallback: out.floor_fallback,
         audit_fsynced: sp_out.fsynced,
         labels: out.labels,
+        claimed_session_id: claimed_out,
+        root_session_id: root_out,
     })
 }
 
@@ -685,6 +747,7 @@ mod tests {
                 &guard,
                 "gr-low-grade",
                 &authorized_req,
+                None,
                 "essentials.credential-stores",
                 now,
                 DecisionOrigin::Interactive,
@@ -726,12 +789,18 @@ mod tests {
             uid: Some(1000),
             windows_sid: Some("S-1-5-21-7-8-9-1000".to_owned()),
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         crate::session_owners::claim_session(&mut guard, "sess-authorized", &owner, now);
         let other_user = CallerPrincipal {
             uid: Some(1001),
             windows_sid: Some("S-1-5-21-7-8-9-1001".to_owned()),
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         crate::session_owners::claim_session(&mut guard, "sess-authorized", &other_user, now);
         let contained_owner = CallerPrincipal {

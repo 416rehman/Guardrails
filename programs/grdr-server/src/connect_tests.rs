@@ -66,17 +66,30 @@ async fn rpc_post_json<Req: Serialize, Resp: DeserializeOwned>(
     path: &str,
     req: &Req,
 ) -> (StatusCode, Resp) {
+    let body_bytes = serde_json::to_vec(req).unwrap();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", "Bearer test-console-token"),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        path,
+        &src,
+        &body_bytes,
+    )
+    .await;
+    let mut builder = Request::post(path)
+        .header(header::AUTHORIZATION, "Bearer test-console-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1");
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
     let resp = app
         .clone()
-        .oneshot(
-            Request::post(path)
-                .header(header::AUTHORIZATION, "Bearer test-console-token")
-                .header("x-grdr-confirm", "confirmed")
-                .header(header::CONTENT_TYPE, "application/json")
-                .header("connect-protocol-version", "1")
-                .body(Body::from(serde_json::to_vec(req).unwrap()))
-                .unwrap(),
-        )
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
         .await
         .unwrap();
     let status = resp.status();
@@ -97,17 +110,30 @@ async fn rpc_post_raw<Req: Serialize>(
     path: &str,
     req: &Req,
 ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+    let body_bytes = serde_json::to_vec(req).unwrap();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", "Bearer test-console-token"),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        path,
+        &src,
+        &body_bytes,
+    )
+    .await;
+    let mut builder = Request::post(path)
+        .header(header::AUTHORIZATION, "Bearer test-console-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1");
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
     let resp = app
         .clone()
-        .oneshot(
-            Request::post(path)
-                .header(header::AUTHORIZATION, "Bearer test-console-token")
-                .header("x-grdr-confirm", "confirmed")
-                .header(header::CONTENT_TYPE, "application/json")
-                .header("connect-protocol-version", "1")
-                .body(Body::from(serde_json::to_vec(req).unwrap()))
-                .unwrap(),
-        )
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
         .await
         .unwrap();
     let status = resp.status();
@@ -1737,16 +1763,30 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
     let post_as = |token: &'static str, path: &'static str, body: serde_json::Value| {
         let app = app.clone();
         async move {
+            let body_bytes = serde_json::to_vec(&body).unwrap();
+            let auth_header = format!("Bearer {token}");
+            let src = crate::confirm::test_support::pair_headers(&[
+                ("authorization", &auth_header),
+                ("content-type", "application/json"),
+                ("connect-protocol-version", "1"),
+            ]);
+            let confirm = crate::confirm::test_support::preview_confirm_headers(
+                &app,
+                axum::http::Method::POST,
+                path,
+                &src,
+                &body_bytes,
+            )
+            .await;
+            let mut builder = Request::post(path)
+                .header(header::AUTHORIZATION, auth_header)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("connect-protocol-version", "1");
+            for (k, v) in confirm {
+                builder = builder.header(k, v);
+            }
             let resp = app
-                .oneshot(
-                    Request::post(path)
-                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                        .header("x-grdr-confirm", "confirmed")
-                        .header(header::CONTENT_TYPE, "application/json")
-                        .header("connect-protocol-version", "1")
-                        .body(Body::from(serde_json::to_vec(&body).unwrap()))
-                        .unwrap(),
-                )
+                .oneshot(builder.body(Body::from(body_bytes)).unwrap())
                 .await
                 .unwrap();
             let status = resp.status();
@@ -1763,7 +1803,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
         .checked_add(jiff::SignedDuration::from_secs(3600))
         .unwrap();
 
-    // 1. Register org A and org B organisation keys and check Packs revision bump + GitOps lock layer.
+    // 1. Register org A and org B organisation keys and check Packs revision bump; step 7 covers GitOps lock.
     let key_a = grdr_crypto::SigningKeypair::generate().unwrap();
     let key_b = grdr_crypto::SigningKeypair::generate().unwrap();
     let rev_before = state
@@ -2041,6 +2081,155 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
             "operator router {path}"
         );
     }
+
+    // 7. Engaging a GitOps lock rejects RegisterOrgIntelKey, UpsertOrgIntelPack, and DeleteOrgIntelPack
+    // with PRECONDITION_FAILED / GITOPS_LOCKED even for confirmed admins, while ListOrgIntelPacks stays open.
+    let key_locked = grdr_crypto::SigningKeypair::generate().unwrap();
+    let reg_locked_req = serde_json::to_value(RegisterOrgIntelKeyRequest {
+        key: Some(key_to_proto(
+            &key_locked.public_info_for(&[KeyPurpose::OrgIntelOrganisation]),
+        )),
+    })
+    .unwrap();
+    let upsert_locked_req = serde_json::to_value(UpsertOrgIntelPackRequest {
+        signed_pack: Some(signed_org_intel_pack_to_proto(&pack_a)),
+        ..Default::default()
+    })
+    .unwrap();
+    let delete_locked_req = serde_json::to_value(DeleteOrgIntelPackRequest {
+        id: "org.a.only".into(),
+    })
+    .unwrap();
+
+    let auth_a = format!("Bearer {tok_a}");
+    let src_a = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth_a),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let mut preconfirmed = Vec::new();
+    for (path, payload) in [
+        (
+            "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
+            &reg_locked_req,
+        ),
+        (
+            "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
+            &upsert_locked_req,
+        ),
+        (
+            "/grdr.api.policy.v1alpha1.PolicyService/DeleteOrgIntelPack",
+            &delete_locked_req,
+        ),
+    ] {
+        let bytes = serde_json::to_vec(payload).unwrap();
+        let confirm = crate::confirm::test_support::preview_confirm_headers(
+            &app,
+            axum::http::Method::POST,
+            path,
+            &src_a,
+            &bytes,
+        )
+        .await;
+        assert!(
+            !confirm.is_empty(),
+            "expected confirmation preview headers before GitOps lock for {path}"
+        );
+        preconfirmed.push((path, bytes, confirm));
+    }
+
+    let rev_before_lock = state
+        .revisions
+        .current(grdr_proto::common::CollectionKind::Packs);
+    let packs_before_lock = state
+        .list_org_intel_packs(crate::auth::DEFAULT_TENANT)
+        .await
+        .unwrap();
+
+    let bind_body = serde_json::to_vec(&serde_json::json!({
+        "source": "git",
+        "repoUrl": "https://git.example/security-policy",
+        "branch": "main",
+        "path": "packs/",
+        "commit": "c0ffee",
+        "signers": [key_a.public_info()],
+    }))
+    .unwrap();
+    let op_src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", "Bearer test-operator-token"),
+        ("content-type", "application/json"),
+    ]);
+    let op_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &operator,
+        axum::http::Method::PUT,
+        "/v1/gitops-binding",
+        &op_src,
+        &bind_body,
+    )
+    .await;
+    let mut bind_req = Request::put("/v1/gitops-binding")
+        .header(header::AUTHORIZATION, "Bearer test-operator-token")
+        .header("idempotency-key", "idem-org-intel-gitops-lock")
+        .header(header::CONTENT_TYPE, "application/json");
+    for (k, v) in op_confirm {
+        bind_req = bind_req.header(k, v);
+    }
+    let bind_resp = operator
+        .clone()
+        .oneshot(bind_req.body(Body::from(bind_body)).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(bind_resp.status(), StatusCode::OK);
+
+    for (path, bytes, confirm) in preconfirmed {
+        let mut req = Request::post(path)
+            .header(header::AUTHORIZATION, &auth_a)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("connect-protocol-version", "1");
+        for (k, v) in confirm {
+            req = req.header(k, v);
+        }
+        let resp = app
+            .clone()
+            .oneshot(req.body(Body::from(bytes)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::PRECONDITION_FAILED,
+            "path {path}"
+        );
+        let resp_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let val: serde_json::Value = serde_json::from_slice(&resp_bytes).unwrap();
+        assert_eq!(val["code"], "failed_precondition", "path {path}: {val}");
+        assert_eq!(
+            val["details"][0]["debug"]["reason"], "GITOPS_LOCKED",
+            "path {path}: {val}"
+        );
+    }
+
+    let (st_list_locked, _) = post_as(
+        tok_a,
+        "/grdr.api.policy.v1alpha1.PolicyService/ListOrgIntelPacks",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(st_list_locked, StatusCode::OK);
+    assert_eq!(
+        state
+            .revisions
+            .current(grdr_proto::common::CollectionKind::Packs),
+        rev_before_lock
+    );
+    assert_eq!(
+        state
+            .list_org_intel_packs(crate::auth::DEFAULT_TENANT)
+            .await
+            .unwrap(),
+        packs_before_lock
+    );
 
     drop(app);
     drop(operator);
