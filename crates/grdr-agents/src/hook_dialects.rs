@@ -43,6 +43,15 @@ pub const CLASSIFICATION_KEYS: [&str; 18] = [
     "mcp_substrings",
 ];
 const REQUIRED_CLASSIFICATION_KEYS: [&str; 2] = ["session_start_events", "session_end_events"];
+const EVENT_CLASSIFICATION_KEYS: [&str; 7] = [
+    "mcp_events",
+    "prompt_events",
+    "session_start_events",
+    "session_end_events",
+    "exec_events",
+    "write_events",
+    "read_events",
+];
 
 /// The facts a hook payload carries; `fields` in the classification document names the keys of each.
 pub const FIELD_SLOTS: [&str; 10] = [
@@ -84,6 +93,7 @@ pub struct HookDialectSpec {
     pub aliases: Vec<String>,
     pub session_keys: Vec<String>,
     pub events: Vec<String>,
+    pub hook_events: Vec<String>,
     pub event_hints: Vec<String>,
     pub tool_hints: Vec<String>,
     pub response_format: HookResponseFormat,
@@ -130,6 +140,16 @@ impl HookResponseFormat {
             "decision-reason" => Some(Self::DecisionReason),
             "permission-decision" => Some(Self::PermissionDecision),
             _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn expects_json_stdout(self) -> bool {
+        match self {
+            Self::HookSpecificOutput
+            | Self::ContinuePermission
+            | Self::DecisionReason
+            | Self::PermissionDecision => true,
         }
     }
 }
@@ -198,6 +218,7 @@ impl HookDialectTable {
                 aliases: agent.aliases.clone(),
                 session_keys: agent.hook.payload_session_keys.clone(),
                 events,
+                hook_events: agent.hook.events.clone(),
                 event_hints: format.event_hints.clone(),
                 tool_hints: format.tool_hints.clone(),
                 response_format: format.response_format,
@@ -289,6 +310,7 @@ fn parse_classification_doc(raw: &str) -> Result<ClassificationDoc, CodedError> 
         };
         classification.insert(key, items);
     }
+    reject_overlapping_classification_events(&classification)?;
     let fields = match map.get("fields") {
         None => BTreeMap::new(),
         Some(val) => parse_fields(val)?,
@@ -322,6 +344,32 @@ fn parse_fields(val: &YamlValue) -> Result<BTreeMap<&'static str, HookFieldKeys>
         );
     }
     Ok(out)
+}
+
+/// One event name must belong to at most one classification event set so lifecycle, prompt, and
+/// tool routing cannot conflict or silently shadow each other.
+fn reject_overlapping_classification_events(
+    classification: &BTreeMap<&'static str, Vec<String>>,
+) -> Result<(), CodedError> {
+    let mut seen: BTreeMap<&str, &'static str> = BTreeMap::new();
+    for key in EVENT_CLASSIFICATION_KEYS {
+        let Some(items) = classification.get(key) else {
+            continue;
+        };
+        for event in items {
+            if let Some(prev_key) = seen.insert(event.as_str(), key) {
+                if prev_key == key {
+                    return Err(table_err(format!(
+                        "classification `{key}` repeats event `{event}`"
+                    )));
+                }
+                return Err(table_err(format!(
+                    "event `{event}` appears in both `{prev_key}` and `{key}`"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One key must name one fact in each scope, or a payload could not be read unambiguously.
@@ -511,6 +559,28 @@ mod tests {
         assert!(AgentCatalogue::from_agent_yamls([no_exit.as_str()]).is_err());
         let bad_exit = ACME.replace("    exit_code: 0\n", "    exit_code: 300\n");
         assert!(AgentCatalogue::from_agent_yamls([bad_exit.as_str()]).is_err());
+        let nonzero_exit = ACME.replace("    exit_code: 0\n", "    exit_code: 1\n");
+        assert!(AgentCatalogue::from_agent_yamls([nonzero_exit.as_str()]).is_err());
+        for bad_stdout in [
+            "\"{\\\"decision\\\":\\\"allow\\\"}\"",
+            "\"{\\\"continue\\\":true}\"",
+            "\"allow\"",
+            "\"{not-json\"",
+            "\"[]\"",
+            "\"   \"",
+        ] {
+            let bad_obs =
+                ACME.replace("    stdout: \"\"\n", &format!("    stdout: {bad_stdout}\n"));
+            assert!(
+                AgentCatalogue::from_agent_yamls([bad_obs.as_str()]).is_err(),
+                "expected invalid observe_response stdout rejection for {bad_stdout}"
+            );
+        }
+        let ok_json = ACME.replace(
+            "    stdout: \"\"\n",
+            "    stdout: \"{\\\"suppressOutput\\\":true}\"\n",
+        );
+        assert!(AgentCatalogue::from_agent_yamls([ok_json.as_str()]).is_ok());
         let stray = ACME.replace("  response_format: decision-reason\n", "");
         assert!(AgentCatalogue::from_agent_yamls([stray.as_str()]).is_err());
         let unsupported = ACME.replace("supported: true", "supported: false");
@@ -531,6 +601,18 @@ mod tests {
         assert!(HookDialectTable::from_catalogue(&catalogue, &missing_end).is_err());
         let empty_start = CLASSIFICATION.replace("[\"SessionStart\"]", "[]");
         assert!(HookDialectTable::from_catalogue(&catalogue, &empty_start).is_err());
+        let overlap = format!(
+            "{CLASSIFICATION}  prompt_events: [\"UserPromptSubmit\"]\n  exec_events: [\"UserPromptSubmit\"]\n"
+        );
+        let overlap_err = HookDialectTable::from_catalogue(&catalogue, &overlap).unwrap_err();
+        assert!(
+            overlap_err.message.contains("UserPromptSubmit"),
+            "{}",
+            overlap_err.message
+        );
+        let dup_same = format!("{CLASSIFICATION}  prompt_events: [\"SameEv\", \"SameEv\"]\n");
+        let dup_err = HookDialectTable::from_catalogue(&catalogue, &dup_same).unwrap_err();
+        assert!(dup_err.message.contains("SameEv"), "{}", dup_err.message);
     }
 
     #[test]

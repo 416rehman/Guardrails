@@ -46,7 +46,7 @@ impl<'a> JsonScanner<'a> {
 
     pub fn skip_ws(&mut self) {
         while let Some(b) = self.peek() {
-            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            if is_json_whitespace(b) {
                 self.pos = self.pos.saturating_add(1);
             } else {
                 break;
@@ -232,6 +232,10 @@ impl<'a> JsonScanner<'a> {
         }
         Ok(())
     }
+}
+
+pub(crate) const fn is_json_whitespace(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
 }
 
 pub(crate) fn decode_utf8_prefix(bytes: &[u8]) -> Option<char> {

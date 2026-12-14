@@ -18,7 +18,7 @@ use crate::classify::{
 };
 use crate::dialect_pack::DialectRegistry;
 use crate::json_fields::{ExtractScope, ExtractedFields, FieldSlot, ObjectKeys};
-use crate::json_lexer::{JsonScanner, bounded_utf8_prefix, first_non_empty};
+use crate::json_lexer::{JsonScanner, bounded_utf8_prefix, first_non_empty, is_json_whitespace};
 pub use crate::observation::{HookCodecError, HookObservation};
 
 pub const MAX_HOOK_STDIN_BYTES: usize = 1024 * 1024;
@@ -80,49 +80,61 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
 
     let action_class = classify_action(&fields.tool_name, &event_name, url);
     let is_mcp = matches!(action_class, ActionClass::McpCall | ActionClass::McpConnect);
-    if let Some(slot) = fields.input_conflict.filter(|_| !is_mcp) {
-        return Err(HookCodecError::AmbiguousPayload {
-            detail: format!("two keys give the {}", slot.label()),
-        });
-    }
-
     let payload_sha256 = sha256_hex(clean);
     let raw_payload = bounded_utf8_prefix(clean, MAX_RAW_PAYLOAD_STORE_BYTES);
     let rules = DialectRegistry::embedded().classification;
 
-    if rules.session_start_events.contains(&event_name.as_str()) {
-        return Ok(HookObservation::SessionStarted {
-            dialect,
-            session_id: fields.session_id,
-            event_name,
-            cwd,
-            payload_sha256,
-            raw_payload,
-        });
-    }
-    if rules.session_end_events.contains(&event_name.as_str()) {
-        return Ok(HookObservation::SessionEnded {
-            dialect,
-            session_id: fields.session_id,
-            event_name,
-            cwd,
-            payload_sha256,
-            raw_payload,
-        });
-    }
-    if rules.prompt_events.contains(&event_name.as_str()) {
-        let prompt_bytes = prompt.len();
-        let prompt_sha256 = sha256_hex(prompt.as_bytes());
-        return Ok(HookObservation::PromptSubmitted {
-            dialect,
-            session_id: fields.session_id,
-            event_name,
-            prompt_bytes,
-            prompt_sha256,
-            cwd,
-            payload_sha256,
-            raw_payload,
-        });
+    if !is_mcp {
+        if let Some(slot) = fields.input_conflict {
+            return Err(HookCodecError::AmbiguousPayload {
+                detail: format!("two keys give the {}", slot.label()),
+            });
+        }
+        if rules.session_start_events.contains(&event_name.as_str()) {
+            return Ok(HookObservation::SessionStarted {
+                dialect,
+                session_id: fields.session_id,
+                event_name,
+                cwd,
+                payload_sha256,
+                raw_payload,
+            });
+        }
+        if rules.session_end_events.contains(&event_name.as_str()) {
+            return Ok(HookObservation::SessionEnded {
+                dialect,
+                session_id: fields.session_id,
+                event_name,
+                cwd,
+                payload_sha256,
+                raw_payload,
+            });
+        }
+        if rules.prompt_events.contains(&event_name.as_str()) {
+            let target = select_target(
+                action_class,
+                &fields.tool_name,
+                &command,
+                file_path,
+                url,
+                prompt,
+            );
+            let prompt_bytes = prompt.len();
+            let prompt_sha256 = sha256_hex(prompt.as_bytes());
+            return Ok(HookObservation::PromptSubmitted {
+                dialect,
+                session_id: fields.session_id,
+                event_name,
+                tool_name: fields.tool_name,
+                target,
+                command_line: command,
+                prompt_bytes,
+                prompt_sha256,
+                cwd,
+                payload_sha256,
+                raw_payload,
+            });
+        }
     }
 
     let resolved_target = if is_mcp {
@@ -138,11 +150,12 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
         )
     };
     if !resolved_target.trim().is_empty() {
+        let phase = classify_tool_phase(&event_name);
         return Ok(HookObservation::ToolCall {
             dialect,
             session_id: fields.session_id,
-            event_name: event_name.clone(),
-            phase: classify_tool_phase(&event_name),
+            event_name,
+            phase,
             tool_name: fields.tool_name,
             target: resolved_target,
             command_line: command,
@@ -154,7 +167,7 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
     }
 
     let declared_tool_event = event_name.trim().is_empty()
-        || dialect.events().contains(&event_name.as_str())
+        || dialect.hook_events().contains(&event_name.as_str())
         || rules.exec_events.contains(&event_name.as_str())
         || rules.write_events.contains(&event_name.as_str())
         || rules.read_events.contains(&event_name.as_str())
@@ -173,17 +186,6 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
     })
 }
 
-/// Extracts the prompt action target from a validated prompt payload without duplicating the JSON
-/// scanner at callers (`grdr-hook`).
-pub fn extract_prompt_target(raw: &[u8]) -> Result<String, HookCodecError> {
-    let (_, fields) = scan_bounded_object(raw)?;
-    let command = fields.value(FieldSlot::Command);
-    let file_path = fields.value(FieldSlot::FilePath);
-    let url = fields.value(FieldSlot::Url);
-    let prompt = fields.value(FieldSlot::Prompt);
-    Ok(first_non_empty(&[url, command, file_path, prompt, &fields.tool_name]).to_owned())
-}
-
 fn scan_bounded_object(raw: &[u8]) -> Result<(&[u8], ExtractedFields), HookCodecError> {
     let limits = embedded_hook_limits()?;
     if raw.len() > limits.max_frame_bytes {
@@ -192,7 +194,7 @@ fn scan_bounded_object(raw: &[u8]) -> Result<(&[u8], ExtractedFields), HookCodec
         });
     }
     let clean = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
-    if clean.iter().all(|b| b.is_ascii_whitespace()) {
+    if clean.iter().copied().all(is_json_whitespace) {
         return Err(HookCodecError::EmptyPayload);
     }
 
@@ -281,7 +283,14 @@ fn scan_value(
     match scanner.peek() {
         Some(b'"') => {
             let val = scanner.read_string()?;
-            if child_scope == ExtractScope::ToolInput && val.trim_start().starts_with('{') {
+            if child_scope == ExtractScope::ToolInput
+                && val
+                    .as_bytes()
+                    .iter()
+                    .copied()
+                    .find(|b| !is_json_whitespace(*b))
+                    == Some(b'{')
+            {
                 let mut embedded = JsonScanner::new(val.as_bytes());
                 scan_object(
                     &mut embedded,

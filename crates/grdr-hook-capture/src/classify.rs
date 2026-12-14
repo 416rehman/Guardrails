@@ -94,6 +94,11 @@ impl HookDialect {
     pub const fn events(self) -> &'static [&'static str] {
         self.0.events
     }
+
+    #[must_use]
+    pub const fn hook_events(self) -> &'static [&'static str] {
+        self.0.hook_events
+    }
 }
 
 /// Returns the agent's native "no opinion" answer (`stdout` body and exit code).

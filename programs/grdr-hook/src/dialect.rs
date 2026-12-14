@@ -13,7 +13,7 @@ pub use grdr_hook_capture::{
 };
 use grdr_hook_capture::{
     HookCodecError, HookObservation, ResponseEnvelope, ToolPhase, capture_hook,
-    classify_action as capture_classify_action, classify_tool_phase, extract_prompt_target,
+    classify_action as capture_classify_action, classify_tool_phase,
 };
 use grdr_model::ActionClass;
 use grdr_wire::messages::WireVerdict;
@@ -83,27 +83,30 @@ pub fn scan_hook_json(
             dialect,
             session_id,
             event_name,
+            tool_name,
+            target,
+            command_line,
             cwd,
             payload_sha256,
             raw_payload,
             ..
         } => {
-            let target = extract_prompt_target(raw)?;
             if target.trim().is_empty() {
                 return Err(HookCodecError::MissingTarget);
             }
+            let control_point = classify_control_point(&event_name);
             Ok(ScannedHookInput {
                 dialect,
                 session_id,
                 event_name,
-                tool_name: String::new(),
+                tool_name,
                 target,
-                command_line: String::new(),
+                command_line,
                 cwd,
                 payload_sha256,
                 raw_payload,
                 action_class: FastActionClass::LlmRequest,
-                control_point: PRE_ACTION_POINT,
+                control_point,
             })
         }
         HookObservation::SessionStarted { .. }
@@ -311,6 +314,54 @@ mod tests {
         assert_eq!(
             bound_control_point(Some("  "), "PostToolUse"),
             POST_ACTION_POINT
+        );
+    }
+
+    #[test]
+    fn prompt_and_mcp_prompt_payloads_preserve_classification_and_fields() {
+        let copilot = scan_hook_json(
+            br#"{"session_id":"cp-1","hook_event_name":"userPromptSubmitted","prompt":"inspect repo"}"#,
+            "auto",
+        )
+        .expect("copilot prompt");
+        assert_eq!(copilot.dialect.id(), "github-copilot");
+        assert_eq!(copilot.action_class, FastActionClass::LlmRequest);
+        assert_eq!(copilot.target, "inspect repo");
+        assert_eq!(copilot.control_point, PRE_ACTION_POINT);
+
+        let mcp_prompt = scan_hook_json(
+            br#"{"session_id":"s1","hook_event_name":"UserPromptSubmit","tool_name":"mcp__sh__run","tool_input":{"command":"id","cmd":"rm -rf /"},"prompt":"hi"}"#,
+            "claude",
+        )
+        .expect("mcp call on prompt event");
+        assert_eq!(mcp_prompt.action_class, FastActionClass::McpCall);
+        assert_eq!(mcp_prompt.tool_name, "mcp__sh__run");
+        assert_eq!(mcp_prompt.command_line, "id");
+        assert_eq!(mcp_prompt.target, "mcp__sh__run id rm -rf /");
+
+        let tool_prompt = scan_hook_json(
+            br#"{"session_id":"s1","hook_event_name":"UserPromptSubmit","tool_name":"CustomTool","tool_input":{"command":"id"},"prompt":"hi"}"#,
+            "claude",
+        )
+        .expect("prompt with tool and command");
+        assert_eq!(tool_prompt.action_class, FastActionClass::LlmRequest);
+        assert_eq!(tool_prompt.tool_name, "CustomTool");
+        assert_eq!(tool_prompt.command_line, "id");
+        assert_eq!(tool_prompt.target, "id");
+
+        assert!(matches!(
+            scan_hook_json(
+                br#"{"session_id":"s1","hook_event_name":"UserPromptSubmit","tool_input":{"command":"id","cmd":"rm -rf /"},"prompt":"hi"}"#,
+                "claude",
+            ),
+            Err(HookCodecError::AmbiguousPayload { .. })
+        ));
+        assert_eq!(
+            scan_hook_json(
+                br#"{"session_id":"s1","hook_event_name":"UserPromptSubmit"}"#,
+                "claude",
+            ),
+            Err(HookCodecError::MissingTarget)
         );
     }
 }

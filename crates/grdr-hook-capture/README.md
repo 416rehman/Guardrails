@@ -13,7 +13,7 @@ Capture-only AI coding agent hook payload parser, dialect detector, event classi
 
 - `SessionStarted`: event listed in `classification.session_start_events`.
 - `SessionEnded`: event listed in `classification.session_end_events`.
-- `PromptSubmitted`: event listed in `classification.prompt_events`, carrying prompt byte length and SHA-256 digest while keeping prompt text only in the bounded `raw_payload` field.
+- `PromptSubmitted`: event listed in `classification.prompt_events` (excluding `mcp__*` / MCP tool calls, which emit `ToolCall`), carrying prompt byte length, SHA-256 digest, and extracted action fields (`tool_name`, `target`, `command_line`) for single-pass decision adapters while keeping raw content unredacted for downstream P8 filtering.
 - `ToolCall`: pre- or post-phase tool call carrying tool name, target, command line, working directory, payload SHA-256, and `grdr_model::ActionClass`.
 - `Other`: well-formed lifecycle event named in none of the classification lists (such as `PermissionRequest` without tool arguments), carrying `event_name`.
 

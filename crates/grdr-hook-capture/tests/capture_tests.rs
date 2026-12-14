@@ -203,6 +203,15 @@ fn rejects_oversized_empty_and_missing_target_payloads_and_caps_raw_payload() {
         capture_hook(b"   \r\n\t", AgentSelection::Auto),
         Err(HookCodecError::EmptyPayload)
     );
+    for non_rfc_ws in [b"\x0c".as_slice(), b"  \x0c  ", b"\x0b{}"] {
+        assert!(
+            matches!(
+                capture_hook(non_rfc_ws, AgentSelection::from_cli("claude")),
+                Err(HookCodecError::MalformedJson { .. })
+            ),
+            "non-RFC-8259 whitespace must fail as MalformedJson: {non_rfc_ws:?}"
+        );
+    }
 
     let claude = AgentSelection::from_cli("claude");
     assert_eq!(
@@ -230,5 +239,226 @@ fn rejects_oversized_empty_and_missing_target_payloads_and_caps_raw_payload() {
             assert_eq!(command_line.len(), long_cmd.len());
         }
         other => panic!("expected ToolCall, got {other:?}"),
+    }
+}
+
+#[test]
+fn covers_every_classification_entry_and_declared_dialect_event() {
+    let registry = DialectRegistry::embedded();
+    let cls = registry.classification;
+    let claude = AgentSelection::Known(HookDialect::from_cli_name("claude").expect("claude"));
+
+    for &ev in cls.session_start_events {
+        let payload = format!(r#"{{"session_id":"s-1","hook_event_name":"{ev}"}}"#);
+        let obs = capture_hook(payload.as_bytes(), claude).expect("session start");
+        assert!(
+            matches!(obs, HookObservation::SessionStarted { ref event_name, .. } if event_name == ev),
+            "expected SessionStarted for {ev}, got {obs:?}"
+        );
+    }
+    for &ev in cls.session_end_events {
+        let payload = format!(r#"{{"session_id":"s-1","hook_event_name":"{ev}"}}"#);
+        let obs = capture_hook(payload.as_bytes(), claude).expect("session end");
+        assert!(
+            matches!(obs, HookObservation::SessionEnded { ref event_name, .. } if event_name == ev),
+            "expected SessionEnded for {ev}, got {obs:?}"
+        );
+    }
+    for &ev in cls.prompt_events {
+        let payload =
+            format!(r#"{{"session_id":"s-1","hook_event_name":"{ev}","prompt":"inspect repo"}}"#);
+        let obs = capture_hook(payload.as_bytes(), claude).expect("prompt event");
+        assert!(
+            matches!(
+                obs,
+                HookObservation::PromptSubmitted {
+                    ref event_name,
+                    prompt_bytes: 12,
+                    ref target,
+                    ..
+                } if event_name == ev && target == "inspect repo"
+            ),
+            "expected PromptSubmitted for {ev}, got {obs:?}"
+        );
+    }
+    for &prefix in cls.post_event_prefixes {
+        let ev = format!("{prefix}ToolUse");
+        let payload = format!(
+            r#"{{"session_id":"s-1","hook_event_name":"{ev}","tool_name":"Write","tool_input":{{"file_path":"/tmp/x"}}}}"#
+        );
+        let obs = capture_hook(payload.as_bytes(), claude).expect("post prefix event");
+        assert!(
+            matches!(
+                obs,
+                HookObservation::ToolCall {
+                    phase: ToolPhase::Post,
+                    ..
+                }
+            ),
+            "expected Post ToolCall for {ev}, got {obs:?}"
+        );
+    }
+    for (events, expected_class, field, val) in [
+        (cls.exec_events, ActionClass::Exec, "command", "id"),
+        (
+            cls.write_events,
+            ActionClass::FileWrite,
+            "file_path",
+            "/tmp/w",
+        ),
+        (
+            cls.read_events,
+            ActionClass::FileRead,
+            "file_path",
+            "/tmp/r",
+        ),
+        (
+            cls.mcp_events,
+            ActionClass::McpCall,
+            "url",
+            "https://mcp.example/sse",
+        ),
+    ] {
+        for &ev in events {
+            let empty_payload = format!(r#"{{"session_id":"s-1","hook_event_name":"{ev}"}}"#);
+            assert_eq!(
+                capture_hook(empty_payload.as_bytes(), claude),
+                Err(HookCodecError::MissingTarget),
+                "targetless tool event `{ev}` must require target"
+            );
+            let targeted = format!(
+                r#"{{"session_id":"s-1","hook_event_name":"{ev}","tool_input":{{"{field}":"{val}"}}}}"#
+            );
+            let obs = capture_hook(targeted.as_bytes(), claude).expect("classified tool event");
+            assert!(
+                matches!(obs, HookObservation::ToolCall { action_class, .. } if action_class == expected_class),
+                "expected {expected_class:?} for `{ev}`, got {obs:?}"
+            );
+        }
+    }
+
+    for spec in registry.dialects {
+        let dialect = HookDialect::from_cli_name(spec.id).expect("dialect");
+        let agent = AgentSelection::Known(dialect);
+        let session_key = spec.session_keys.first().copied().unwrap_or("session_id");
+        let sid = format!("sess-{}", spec.id);
+
+        for &ev in spec.events.iter().chain(spec.event_hints.iter()) {
+            let targetless = format!(r#"{{"{session_key}":"{sid}","hook_event_name":"{ev}"}}"#);
+            let res = capture_hook(targetless.as_bytes(), agent);
+            if cls.session_start_events.contains(&ev) {
+                assert!(
+                    matches!(res, Ok(HookObservation::SessionStarted { .. })),
+                    "{}:{ev} targetless expected SessionStarted, got {res:?}",
+                    spec.id
+                );
+            } else if cls.session_end_events.contains(&ev) {
+                assert!(
+                    matches!(res, Ok(HookObservation::SessionEnded { .. })),
+                    "{}:{ev} targetless expected SessionEnded, got {res:?}",
+                    spec.id
+                );
+            } else if cls.prompt_events.contains(&ev) {
+                assert!(
+                    matches!(res, Ok(HookObservation::PromptSubmitted { .. })),
+                    "{}:{ev} targetless expected PromptSubmitted, got {res:?}",
+                    spec.id
+                );
+            } else if spec.hook_events.contains(&ev)
+                || cls.exec_events.contains(&ev)
+                || cls.write_events.contains(&ev)
+                || cls.read_events.contains(&ev)
+                || cls.mcp_events.contains(&ev)
+            {
+                assert_eq!(
+                    res,
+                    Err(HookCodecError::MissingTarget),
+                    "{}:{ev} targetless tool event expected MissingTarget",
+                    spec.id
+                );
+            } else {
+                assert!(
+                    matches!(res, Ok(HookObservation::Other { .. })),
+                    "{}:{ev} targetless non-tool event expected Other, got {res:?}",
+                    spec.id
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn auto_infers_copilot_prompt_cline_task_start_cursor_stop_and_mcp_prompt_conflicts() {
+    let copilot_prompt = capture_hook(
+        br#"{"session_id":"cp-1","hook_event_name":"userPromptSubmitted","prompt":"inspect repo"}"#,
+        AgentSelection::Auto,
+    )
+    .expect("copilot userPromptSubmitted");
+    assert_eq!(copilot_prompt.dialect_id(), "github-copilot");
+    assert!(matches!(
+        copilot_prompt,
+        HookObservation::PromptSubmitted {
+            prompt_bytes: 12,
+            ref target,
+            ..
+        } if target == "inspect repo"
+    ));
+
+    let cline_start = capture_hook(
+        br#"{"session_id":"cl-1","hook_event_name":"TaskStart"}"#,
+        AgentSelection::Auto,
+    )
+    .expect("cline TaskStart");
+    assert_eq!(cline_start.dialect_id(), "cline");
+    assert!(matches!(
+        cline_start,
+        HookObservation::SessionStarted { .. }
+    ));
+
+    let cursor_stop = capture_hook(
+        br#"{"conversation_id":"cur-1","hook_event_name":"stop"}"#,
+        AgentSelection::Auto,
+    )
+    .expect("cursor stop");
+    assert_eq!(cursor_stop.dialect_id(), "cursor");
+    assert!(matches!(cursor_stop, HookObservation::SessionEnded { .. }));
+
+    let claude = AgentSelection::from_cli("claude");
+    let mcp_on_prompt = capture_hook(
+        br#"{"session_id":"s1","hook_event_name":"UserPromptSubmit","tool_name":"mcp__sh__run","tool_input":{"command":"id","cmd":"rm -rf /"},"prompt":"hi"}"#,
+        claude,
+    )
+    .expect("mcp tool call on UserPromptSubmit");
+    match mcp_on_prompt {
+        HookObservation::ToolCall {
+            action_class,
+            tool_name,
+            target,
+            command_line,
+            phase,
+            ..
+        } => {
+            assert_eq!(action_class, ActionClass::McpCall);
+            assert_eq!(phase, ToolPhase::Pre);
+            assert_eq!(tool_name, "mcp__sh__run");
+            assert_eq!(command_line, "id");
+            assert_eq!(target, "mcp__sh__run id rm -rf /");
+        }
+        other => panic!("expected McpCall ToolCall, got {other:?}"),
+    }
+
+    for conflicting in [
+        br#"{"session_id":"s1","hook_event_name":"UserPromptSubmit","tool_input":{"command":"id","cmd":"rm -rf /"},"prompt":"hi"}"#.as_slice(),
+        br#"{"session_id":"s1","hook_event_name":"SessionStart","tool_input":{"command":"id","cmd":"rm -rf /"}}"#,
+        br#"{"session_id":"s1","hook_event_name":"SessionEnd","tool_input":{"command":"id","cmd":"rm -rf /"}}"#,
+    ] {
+        assert!(
+            matches!(
+                capture_hook(conflicting, claude),
+                Err(HookCodecError::AmbiguousPayload { .. })
+            ),
+            "conflicting non-MCP tool_input must fail closed: {}",
+            String::from_utf8_lossy(conflicting)
+        );
     }
 }

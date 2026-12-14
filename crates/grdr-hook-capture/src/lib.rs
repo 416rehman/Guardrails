@@ -20,7 +20,6 @@ pub use classify::{
 };
 pub use dialect_pack::{AUTO_AGENT, DialectRegistry, NativeResponse, ResponseEnvelope};
 pub use json_scan::{
-    MAX_HOOK_STDIN_BYTES, MAX_RAW_PAYLOAD_STORE_BYTES, capture_hook, extract_prompt_target,
-    max_hook_stdin_bytes,
+    MAX_HOOK_STDIN_BYTES, MAX_RAW_PAYLOAD_STORE_BYTES, capture_hook, max_hook_stdin_bytes,
 };
 pub use observation::{HookCodecError, HookObservation};
