@@ -1796,10 +1796,10 @@ async fn inventory_connect_endpoints_and_store_helpers_scope_by_organisation() {
             mine_text.contains(included),
             "{method} missing owned record: {mine}"
         );
-        for secret in excluded {
+        for forbidden_id in excluded {
             assert!(
-                !mine_text.contains(secret),
-                "{method} leaked foreign record {secret}: {mine}"
+                !mine_text.contains(forbidden_id),
+                "{method} returned unexpected foreign record {forbidden_id}: {mine}"
             );
         }
 
