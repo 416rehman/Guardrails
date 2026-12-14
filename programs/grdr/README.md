@@ -35,7 +35,7 @@ More commands (run each with `--help`):
 | `airgap build` and `airgap verify` | Package and verify content for offline sites |
 | `join <server>`, `leave`, `protect` | Enrol with a server, return to standalone, or move to the Protected profile |
 | `uninstall [--keep-data]`, `uninstall --authorisation <file>` | Put every agent setting back, remove the services, accounts and data, then remove the package |
-| `server preflight` and `server migrate` | Check that PostgreSQL, NATS JetStream and S3 storage are ready (add `--check-object-store-data` to exercise the bucket); move a stopped embedded install into the cluster its `--config` describes, with verified counts and digests and `--resume` after a failure |
+| `server preflight` and `server migrate` | Check that PostgreSQL, NATS JetStream and S3 storage are ready (add `--check-object-store-data` to exercise the bucket); move a stopped embedded install, export destinations and dead letters included, into the cluster its `--config` describes, with verified counts and digests and `--resume` after a failure |
 
 When `SSL_CERT_FILE` points to the system CA bundle, `server preflight` warns about individual certificates it skips. The bundle must supply at least one usable root CA. Certificates supplied through `--cert-file` are checked strictly. With `--strict`, warnings also cause a nonzero exit.
 

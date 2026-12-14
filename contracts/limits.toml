@@ -65,7 +65,7 @@ offline_fallback_alloc_rounds = 8
 # Maximum byte length read from the private Protected fallback bucket pointer file.
 offline_bucket_pointer_max_bytes = 256
 # Maximum write attempts (initial try plus retries) when a Protected bucket vanishes mid-write.
-offline_write_max_attempts = 2
+offline_write_max_attempts = 8
 
 [endpoint.ipc]
 max_frame_bytes = 1048576

@@ -16,7 +16,7 @@ use grdr_rel_sqlite::SqliteRelationalStore;
 use serde::Serialize;
 
 use crate::server_migrate::source::{migrate_sql_err, open_sqlite_readonly, table_exists};
-use crate::server_migrate::state::ParityRecord;
+use crate::server_migrate::state::{DigestAlgorithm, ParityRecord};
 use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_TARGET_NOT_EMPTY};
 
 /// The schema ledger; the target keeps its own.
@@ -41,6 +41,7 @@ impl RowLedger {
                 dst.sort();
                 ParityRecord {
                     item,
+                    digest_algorithm: DigestAlgorithm::Sha256,
                     source_count: len_u64(&src),
                     target_count: len_u64(&dst),
                     source_digest: digest(&src),
@@ -389,7 +390,7 @@ fn canonical_json(value: &str) -> String {
 
 /// `cedar-policy-core` turns on `serde_json/preserve_order` workspace-wide, so a parsed object
 /// keeps its input key order and has to be sorted here.
-fn sorted_keys(value: serde_json::Value) -> serde_json::Value {
+pub(super) fn sorted_keys(value: serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Object(map) => {
             let mut fields: Vec<_> = map.into_iter().map(|(k, v)| (k, sorted_keys(v))).collect();
