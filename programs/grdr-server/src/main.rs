@@ -12,6 +12,10 @@ mod auth_principals;
 mod bff;
 mod boot_config;
 mod chat;
+mod confirm;
+mod confirm_targets;
+#[cfg(test)]
+mod confirm_tests;
 mod connect_codec;
 mod connect_error;
 #[cfg(test)]
@@ -38,6 +42,8 @@ mod fleet_reply_tests;
 mod listeners;
 #[cfg(test)]
 mod operator_ha_pg_tests;
+#[cfg(test)]
+mod operator_migrate_tests;
 #[cfg(test)]
 mod policy_audit_tests;
 mod pollers;

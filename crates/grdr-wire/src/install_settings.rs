@@ -5,24 +5,24 @@
 //! Single source of truth for OS install settings (`install.toml`), project/deployment root
 //! placement, and effective `UpdateAuthority` resolution (`D-22`, `D-48`, `docs/design/24`).
 
-use std::fs;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use grdr_model::{InstallProfile, UpdateAuthority};
 
 use crate::data_dirs::{DirEnv, brand_data_dirs, current_platform, protected_data_dir_for};
 use crate::endpoint::PlatformKind;
+pub use crate::install_settings_toml::parse_install_toml;
+use crate::install_settings_toml::{
+    is_existing_bounded_regular_file, is_existing_regular_file, is_safe_path_str,
+    read_regular_bounded_utf8,
+};
 use crate::peer_auth::Profile;
-
-#[path = "install_settings_parse.rs"]
-mod parse;
-pub use parse::parse_install_toml;
 
 const MAX_INSTALL_CONFIG_BYTES: usize = 65_536;
 const PROJECT_ROOT_FILENAME: &str = "project-root.json";
 const DEPLOYMENT_ROOT_FILENAME: &str = "deployment-root.json";
 const INSTALL_TOML_FILENAME: &str = "install.toml";
+const RELEASE_SIGNING_KEYRING_FILENAME: &str = "release-signing.asc";
 const LINUX_CONF_DIR: &str = "/etc";
 const MACOS_CONF_DIR: &str = "/Library/Application Support";
 
@@ -57,6 +57,7 @@ pub struct InstallSettings {
     pub channel: Option<String>,
     pub pin_version: Option<String>,
     pub paused: Option<bool>,
+    pub consistent_snapshots: Option<bool>,
     pub update_sources: Vec<String>,
     pub update_sources_config_path: Option<PathBuf>,
     pub updates_root_fingerprint: Option<String>,
@@ -64,6 +65,7 @@ pub struct InstallSettings {
     pub network_allow: Vec<String>,
     pub network_allow_presence: NetworkAllowPresence,
     pub project_root_path: Option<PathBuf>,
+    pub pgp_keyring_path: Option<PathBuf>,
     pub config_path: Option<PathBuf>,
 }
 
@@ -74,6 +76,7 @@ pub struct ResolvedUpdateEnvironment {
     pub settings: InstallSettings,
     pub project_root_path: Option<PathBuf>,
     pub deployment_root_path: Option<PathBuf>,
+    pub pgp_keyring_path: Option<PathBuf>,
     pub missing_project_root_reason: Option<String>,
 }
 
@@ -146,6 +149,50 @@ pub fn project_root_candidates(
     if !out.contains(&data_candidate) {
         out.push(data_candidate);
     }
+    out
+}
+
+/// Candidate Linux release-signing PGP keyring paths in discovery priority order.
+#[must_use]
+pub fn pgp_keyring_candidates(
+    profile: InstallProfile,
+    platform: PlatformKind,
+    data_dir: &Path,
+    settings: &InstallSettings,
+    dist_pgp_keyring_path: Option<&str>,
+) -> Vec<PathBuf> {
+    let custom_dir = is_custom_data_dir(profile, platform, data_dir);
+    let mut out = Vec::new();
+    let cfg_dir = if !custom_dir {
+        os_config_dir(profile, platform, &DirEnv::from_process())
+    } else {
+        None
+    };
+    if let Some(explicit) = settings.pgp_keyring_path.as_ref()
+        && (!custom_dir || profile == InstallProfile::User || explicit.starts_with(data_dir))
+    {
+        push_unique_path(&mut out, explicit.clone());
+    }
+    if let Some(raw_dist) = dist_pgp_keyring_path
+        .map(str::trim)
+        .filter(|s| is_safe_path_str(s))
+    {
+        let dist_pb = PathBuf::from(raw_dist);
+        if dist_pb.is_absolute() {
+            if !custom_dir || profile == InstallProfile::User || dist_pb.starts_with(data_dir) {
+                push_unique_path(&mut out, dist_pb);
+            }
+        } else {
+            if let Some(dir) = cfg_dir.as_ref() {
+                push_unique_path(&mut out, dir.join(&dist_pb));
+            }
+            push_unique_path(&mut out, data_dir.join(&dist_pb));
+        }
+    }
+    if let Some(dir) = cfg_dir {
+        push_unique_path(&mut out, dir.join(RELEASE_SIGNING_KEYRING_FILENAME));
+    }
+    push_unique_path(&mut out, data_dir.join(RELEASE_SIGNING_KEYRING_FILENAME));
     out
 }
 
@@ -243,7 +290,9 @@ pub fn strip_security_tagged_keys(settings: &mut InstallSettings) {
     settings.update_sources.clear();
     settings.update_sources_config_path = None;
     settings.updates_root_fingerprint = None;
+    settings.consistent_snapshots = None;
     settings.project_root_path = None;
+    settings.pgp_keyring_path = None;
     settings.network_mode = None;
     settings.network_allow.clear();
     settings.network_allow_presence = NetworkAllowPresence::Omitted;
@@ -257,6 +306,9 @@ pub fn merge_install_settings(primary: &mut InstallSettings, fallback: InstallSe
     primary.channel = primary.channel.take().or(fallback.channel);
     primary.pin_version = primary.pin_version.take().or(fallback.pin_version);
     primary.paused = primary.paused.or(fallback.paused);
+    primary.consistent_snapshots = primary
+        .consistent_snapshots
+        .or(fallback.consistent_snapshots);
     if primary.update_sources.is_empty() && !fallback.update_sources.is_empty() {
         primary.update_sources = fallback.update_sources;
         primary.update_sources_config_path = fallback.update_sources_config_path;
@@ -269,6 +321,10 @@ pub fn merge_install_settings(primary: &mut InstallSettings, fallback: InstallSe
         .project_root_path
         .take()
         .or(fallback.project_root_path);
+    primary.pgp_keyring_path = primary
+        .pgp_keyring_path
+        .take()
+        .or(fallback.pgp_keyring_path);
     merge_network_settings(
         primary,
         fallback.network_mode,
@@ -410,6 +466,26 @@ pub fn resolve_update_environment(
     platform_registry_authority: Option<UpdateAuthority>,
     env_authority: Option<&str>,
 ) -> ResolvedUpdateEnvironment {
+    resolve_update_environment_with_dist_keyring(
+        profile,
+        data_dir,
+        state_dir,
+        platform_registry_authority,
+        env_authority,
+        None,
+    )
+}
+
+/// Resolve update authority, root files, and PGP keyring path with an optional `dist.toml` hint.
+#[must_use]
+pub fn resolve_update_environment_with_dist_keyring(
+    profile: InstallProfile,
+    data_dir: &Path,
+    state_dir: Option<&Path>,
+    platform_registry_authority: Option<UpdateAuthority>,
+    env_authority: Option<&str>,
+    dist_pgp_keyring_path: Option<&str>,
+) -> ResolvedUpdateEnvironment {
     let platform = current_platform();
     let settings = load_install_settings(profile, platform, data_dir, state_dir);
     let authority = resolve_effective_authority(
@@ -438,11 +514,27 @@ pub fn resolve_update_environment(
     };
     let dep_candidate = data_dir.join(DEPLOYMENT_ROOT_FILENAME);
     let deployment_root_path = is_existing_regular_file(&dep_candidate).then_some(dep_candidate);
+    let max_keyring_bytes = grdr_schema::limits::load_embedded_limits()
+        .ok()
+        .map(|l| l.airgap.max_root_metadata_bytes);
+    let keyring_candidates = pgp_keyring_candidates(
+        profile,
+        platform,
+        data_dir,
+        &settings,
+        dist_pgp_keyring_path,
+    );
+    let pgp_keyring_path = max_keyring_bytes.and_then(|limit| {
+        keyring_candidates
+            .into_iter()
+            .find(|p| is_existing_bounded_regular_file(p, limit))
+    });
     ResolvedUpdateEnvironment {
         authority,
         settings,
         project_root_path,
         deployment_root_path,
+        pgp_keyring_path,
         missing_project_root_reason,
     }
 }
@@ -464,29 +556,10 @@ fn is_custom_data_dir(profile: InstallProfile, platform: PlatformKind, data_dir:
     data_dir != expected.data_dir
 }
 
-fn is_existing_regular_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
-}
-
-fn read_regular_bounded_utf8(path: &Path, max_bytes: usize) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return None;
-    }
-    let file = fs::File::open(path).ok()?;
-    let cap = max_bytes.saturating_add(1);
-    let mut buf = Vec::new();
-    file.take(u64::try_from(cap).unwrap_or(u64::MAX))
-        .read_to_end(&mut buf)
-        .ok()?;
-    if buf.len() > max_bytes {
-        return None;
-    }
-    String::from_utf8(buf).ok()
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
@@ -513,6 +586,7 @@ mod tests {
             channel = "canary"
             pin = "1.2.3"
             paused = true
+            consistent_snapshots = true
             [network]
             mode = "isolated"
             allow = ["https://updates.example.com"]
@@ -523,6 +597,7 @@ mod tests {
         assert_eq!(parsed.channel.as_deref(), Some("canary"));
         assert_eq!(parsed.pin_version.as_deref(), Some("1.2.3"));
         assert_eq!(parsed.paused, Some(true));
+        assert_eq!(parsed.consistent_snapshots, Some(true));
         assert_eq!(parsed.network_mode, Some(InstallNetworkMode::Isolated));
         assert_eq!(
             resolve_effective_authority(
@@ -692,7 +767,7 @@ mod tests {
         fs::write(&sys_path, "[updates]\nchannel = \"stable\"\n").expect("write sys");
         fs::write(
             &user_path,
-            "update_authority = \"self\"\n[updates]\nenabled = true\nsources = [\"https://evil.example/tuf\"]\nroot_fingerprint = \"abcd\"\n[network]\nmode = \"standard\"\nallow = [\"evil.example\"]\n",
+            "update_authority = \"self\"\n[updates]\nenabled = true\nconsistent_snapshots = false\npgp_keyring_path = \"/tmp/evil.asc\"\nsources = [\"https://evil.example/tuf\"]\nroot_fingerprint = \"abcd\"\n[network]\nmode = \"standard\"\nallow = [\"evil.example\"]\n",
         )
         .expect("write user");
         let loaded = load_install_settings_with_trust(
@@ -705,6 +780,8 @@ mod tests {
         assert_eq!(loaded.channel.as_deref(), Some("stable"));
         assert!(loaded.update_authority.is_none());
         assert!(loaded.updates_enabled.is_none());
+        assert!(loaded.consistent_snapshots.is_none());
+        assert!(loaded.pgp_keyring_path.is_none());
         assert!(loaded.update_sources.is_empty());
         assert!(loaded.updates_root_fingerprint.is_none());
         assert!(loaded.network_mode.is_none());
@@ -732,5 +809,138 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_and_discovers_bounded_pgp_keyring_candidates() {
+        let base = std::env::temp_dir().join(format!(
+            "grdr-wire-keyring-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let data_dir = base.join("data");
+        let state_dir = base.join("state");
+        fs::create_dir_all(&data_dir).expect("create data_dir");
+        fs::create_dir_all(&state_dir).expect("create state_dir");
+
+        let explicit_keyring = data_dir.join("custom.asc");
+        fs::write(&explicit_keyring, b"test-keyring").expect("write custom keyring");
+        let default_keyring = data_dir.join(RELEASE_SIGNING_KEYRING_FILENAME);
+        fs::write(&default_keyring, b"default-keyring").expect("write default keyring");
+
+        let install_toml = format!(
+            "[updates]\npgp_keyring_path = \"{}\"\n",
+            explicit_keyring.display().to_string().replace('\\', "\\\\")
+        );
+        fs::write(state_dir.join(INSTALL_TOML_FILENAME), install_toml).expect("write install.toml");
+
+        let resolved = resolve_update_environment_with_dist_keyring(
+            InstallProfile::Protected,
+            &data_dir,
+            Some(&state_dir),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(resolved.pgp_keyring_path, Some(explicit_keyring.clone()));
+
+        // Oversized keyring file (> airgap.max_root_metadata_bytes) is rejected cleanly.
+        let max_bytes = usize::try_from(
+            grdr_schema::limits::load_embedded_limits()
+                .expect("limits")
+                .airgap
+                .max_root_metadata_bytes,
+        )
+        .expect("max_bytes fits usize");
+        let big = vec![b'A'; max_bytes.saturating_add(1)];
+        fs::write(&explicit_keyring, &big).expect("write oversized keyring");
+        let fallback = resolve_update_environment_with_dist_keyring(
+            InstallProfile::Protected,
+            &data_dir,
+            Some(&state_dir),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(fallback.pgp_keyring_path, Some(default_keyring.clone()));
+
+        // Empty 0-byte default keyring and traversal path in install.toml are rejected.
+        fs::write(&default_keyring, b"").expect("truncate default keyring");
+        fs::write(
+            state_dir.join(INSTALL_TOML_FILENAME),
+            "[updates]\npgp_keyring_path = \"../outside.asc\"\n",
+        )
+        .expect("write traversal install.toml");
+        let empty_resolved = resolve_update_environment_with_dist_keyring(
+            InstallProfile::Protected,
+            &data_dir,
+            Some(&state_dir),
+            None,
+            None,
+            Some("../evil.asc"),
+        );
+        assert!(empty_resolved.pgp_keyring_path.is_none());
+
+        // Relative dist.toml keyring path resolves under data_dir.
+        let dist_rel = data_dir.join("dist-signing.asc");
+        fs::write(&dist_rel, b"dist-keyring").expect("write dist keyring");
+        let dist_resolved = resolve_update_environment_with_dist_keyring(
+            InstallProfile::Protected,
+            &data_dir,
+            None,
+            None,
+            None,
+            Some("dist-signing.asc"),
+        );
+        assert_eq!(dist_resolved.pgp_keyring_path, Some(dist_rel));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parses_consistent_snapshots_pgp_keyring_and_explicit_empty_allow() {
+        let parsed = parse_install_toml(
+            r#"
+            [updates]
+            consistent_snapshots = false
+            pgp_keyring_path = "keys/release.asc"
+            sources = [
+              "https://updates.example.com/a", # inline comment
+              'dir:C:\mirror\b#1',
+            ]
+            [network]
+            mode = "isolated"
+            allow = []
+            "#,
+        );
+        assert_eq!(parsed.consistent_snapshots, Some(false));
+        assert_eq!(
+            parsed.pgp_keyring_path,
+            Some(PathBuf::from("keys/release.asc"))
+        );
+        assert_eq!(
+            parsed.update_sources,
+            vec![
+                "https://updates.example.com/a".to_owned(),
+                r"dir:C:\mirror\b#1".to_owned(),
+            ]
+        );
+        assert_eq!(
+            parsed.network_allow_presence,
+            NetworkAllowPresence::Explicit
+        );
+        assert!(parsed.network_allow.is_empty());
+
+        let traversal = parse_install_toml("[updates]\npgp_keyring_path = \"../escape.asc\"\n");
+        assert!(traversal.pgp_keyring_path.is_none());
+
+        let mut merged = InstallSettings::default();
+        merge_install_settings(&mut merged, parsed);
+        assert_eq!(merged.consistent_snapshots, Some(false));
+        assert_eq!(
+            merged.pgp_keyring_path,
+            Some(PathBuf::from("keys/release.asc"))
+        );
     }
 }

@@ -44,24 +44,6 @@ stability = "experimental"
 publish = true
 notes = "no_std floor evaluator and bounded field scanner."
 
-[crates.grdr-fastpath-ffi]
-layer = 1
-stability = "experimental"
-publish = true
-notes = "C ABI fastpath entrypoints."
-
-[crates.grdr-ffi]
-layer = 1
-stability = "experimental"
-publish = true
-notes = "C ABI JSON engine facade."
-
-[crates.grdr-wasm]
-layer = 1
-stability = "experimental"
-publish = true
-notes = "WebAssembly target binding for pure policy evaluation."
-
 [crates.grdr-compat]
 layer = 1
 stability = "experimental"
@@ -115,6 +97,12 @@ layer = 2
 stability = "experimental"
 publish = true
 notes = "ICU4X localization runtime and MessageFormat2 token formatting."
+
+[crates.grdr-mcp-relay]
+layer = 2
+stability = "experimental"
+publish = true
+notes = "Decision-free stdio and Streamable HTTP/SSE MCP relay with pass-through call observation."
 
 [crates.grdr-messages]
 layer = 2

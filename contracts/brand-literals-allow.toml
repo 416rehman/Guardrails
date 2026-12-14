@@ -447,13 +447,6 @@ values = ["Guardrails"]
 count = 2
 
 [[allow]]
-path = "programs/grdr-mcp/src/stdio_duplex.rs"
-owner = "#876"
-reason = "CLI, server, path and wire text not yet read from the brand file"
-values = ["Guardrails ADR"]
-count = 1
-
-[[allow]]
 path = "programs/grdr-proxy/src/main.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"

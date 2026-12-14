@@ -1,0 +1,501 @@
+openapi: 3.1.0
+info:
+  title: grdr.event.v1alpha1
+  description: API documentation for grdr.event.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.common.v1alpha1.ActorKind:
+      type: string
+      title: ActorKind
+      enum:
+        - ACTOR_KIND_UNSPECIFIED
+        - ACTOR_KIND_HUMAN
+        - ACTOR_KIND_AGENT
+        - ACTOR_KIND_SYSTEM
+        - ACTOR_KIND_EXTERNAL
+        - ACTOR_KIND_UNDETERMINED
+      description: Broad classification of the initiating actor on a telemetry envelope (Design 04 R4).
+    grdr.common.v1alpha1.AttributionEvidenceKind:
+      type: string
+      title: AttributionEvidenceKind
+      enum:
+        - ATTRIBUTION_EVIDENCE_KIND_UNSPECIFIED
+        - ATTRIBUTION_EVIDENCE_KIND_SESSION_CONTAINER
+        - ATTRIBUTION_EVIDENCE_KIND_HOOK_CORRELATION
+        - ATTRIBUTION_EVIDENCE_KIND_DECLARED_ONLY
+        - ATTRIBUTION_EVIDENCE_KIND_LINEAGE
+        - ATTRIBUTION_EVIDENCE_KIND_HUMAN_ENTRY
+        - ATTRIBUTION_EVIDENCE_KIND_SYSTEM_PRINCIPAL
+        - ATTRIBUTION_EVIDENCE_KIND_INFLUENCED
+        - ATTRIBUTION_EVIDENCE_KIND_EXEC_TAG
+        - ATTRIBUTION_EVIDENCE_KIND_OTHER
+      description: Deterministic evidence category supporting agent attribution edges (open enum, 06 R-15).
+    grdr.common.v1alpha1.CaptureLevel:
+      type: string
+      title: CaptureLevel
+      enum:
+        - CAPTURE_LEVEL_UNSPECIFIED
+        - CAPTURE_LEVEL_METADATA
+        - CAPTURE_LEVEL_REDACTED_ARGUMENTS
+        - CAPTURE_LEVEL_REDACTED_CONTENT
+        - CAPTURE_LEVEL_FULL_CONTENT
+      description: Endpoint capture ceiling controlling what field sensitivity classes leave the device (04, D-51).
+    grdr.common.v1alpha1.ChannelKind:
+      type: string
+      title: ChannelKind
+      enum:
+        - CHANNEL_KIND_UNSPECIFIED
+        - CHANNEL_KIND_HOOK_CALLBACK
+        - CHANNEL_KIND_SENSOR_EXEC
+        - CHANNEL_KIND_PROXY_HTTP
+        - CHANNEL_KIND_MCP_BROKER
+        - CHANNEL_KIND_OTLP
+        - CHANNEL_KIND_TRANSCRIPT_TAIL
+        - CHANNEL_KIND_OTHER
+      description: Telemetry capture channel used by a sensor or adapter (open enum).
+    grdr.common.v1alpha1.ControlPoint:
+      type: string
+      title: ControlPoint
+      enum:
+        - CONTROL_POINT_UNSPECIFIED
+        - CONTROL_POINT_HOOK
+        - CONTROL_POINT_MCP_BROKER
+        - CONTROL_POINT_PROXY
+        - CONTROL_POINT_SANDBOX
+        - CONTROL_POINT_SENSOR
+        - CONTROL_POINT_BROWSER
+        - CONTROL_POINT_GATEWAY
+        - CONTROL_POINT_CONNECTOR
+      description: Enforcement surface where an action attempt was intercepted (closed enum; Design 04).
+    grdr.common.v1alpha1.IdentityProof:
+      type: string
+      title: IdentityProof
+      enum:
+        - IDENTITY_PROOF_UNSPECIFIED
+        - IDENTITY_PROOF_OBSERVED
+        - IDENTITY_PROOF_SELF_ASSERTED
+        - IDENTITY_PROOF_IDP_ISSUED
+        - IDENTITY_PROOF_ATTESTED
+      description: Identity proof strength backing a principal or workload identity (D-27, design/15).
+    grdr.common.v1alpha1.Lane:
+      type: string
+      title: Lane
+      enum:
+        - LANE_UNSPECIFIED
+        - LANE_DECISION
+        - LANE_SPINE
+        - LANE_BULK
+        - LANE_EVIDENCE
+        - LANE_LOCAL
+      description: Canonical telemetry shipping lanes mapped 1:1 to spool files and retention (04 section 2, ADR-0041).
+    grdr.common.v1alpha1.ProvenanceKind:
+      type: string
+      title: ProvenanceKind
+      enum:
+        - PROVENANCE_KIND_UNSPECIFIED
+        - PROVENANCE_KIND_OBSERVED
+        - PROVENANCE_KIND_CLAIMED
+        - PROVENANCE_KIND_INFERRED
+        - PROVENANCE_KIND_DERIVED
+      description: Trust tier classifying how an observation or claim was obtained.
+    grdr.common.v1alpha1.Redaction:
+      type: object
+      properties:
+        withheldClasses:
+          type: array
+          items:
+            type: string
+          title: withheld_classes
+          description: Wire names of withheld commitment data classes (for example "content.argument").
+        withheldFields:
+          type: array
+          items:
+            type: string
+          title: withheld_fields
+          description: Field paths stripped before leaving the device capture boundary.
+        reason:
+          type: string
+          title: reason
+          description: Policy or capture reason explaining why fields were withheld.
+        captureLevel:
+          type: string
+          title: capture_level
+          description: Active capture level applied at the boundary.
+      title: Redaction
+      additionalProperties: false
+      description: Explicit metadata recording what fields or classes were withheld under capture policy.
+    grdr.common.v1alpha1.TraceContext:
+      type: object
+      properties:
+        traceId:
+          type: string
+          title: trace_id
+          description: 16-byte or 32-hex W3C trace identifier.
+        spanId:
+          type: string
+          title: span_id
+          description: 8-byte or 16-hex W3C span identifier.
+        parentSpanId:
+          type:
+            - string
+            - "null"
+          title: parent_span_id
+          description: Optional parent span identifier.
+      title: TraceContext
+      additionalProperties: false
+      description: W3C Trace Context correlation metadata for telemetry envelopes.
+    grdr.entity.v1alpha1.Principal:
+      type: object
+      properties:
+        pseudonym:
+          type: string
+          title: pseudonym
+          description: Stable per-org or per-device pseudonym (prn_...).
+        kind:
+          title: kind
+          description: Coarse principal kind.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActorKind'
+        mapping:
+          type: string
+          title: mapping
+          description: Source mechanism mapping OS user or IdP account to this principal.
+        identityProof:
+          title: identity_proof
+          description: Verification grade of principal identity binding.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.IdentityProof'
+        displayName:
+          type:
+            - string
+            - "null"
+          title: display_name
+          description: Optional named user display label masked under works-council mode.
+        email:
+          type:
+            - string
+            - "null"
+          title: email
+          description: Optional named email address masked under works-council mode.
+      title: Principal
+      additionalProperties: false
+      description: Human or workload principal pseudonymised under P8 privacy profiles.
+    grdr.event.v1alpha1.ActorChain:
+      type: object
+      properties:
+        agentTypeId:
+          type: string
+          title: agent_type_id
+          description: Catalogued agent type identifier (agt_...).
+        agentInstanceId:
+          type: string
+          title: agent_instance_id
+          description: Concrete agent instance identifier (agi_...).
+        sessions:
+          type: array
+          items:
+            type: string
+          title: sessions
+          description: Nested session lineage stack ordered root-to-leaf (ses_...).
+        toolCallId:
+          type:
+            - string
+            - "null"
+          title: tool_call_id
+          description: Originating tool call identifier when inside a tool execution (tc_...).
+        processKey:
+          type:
+            - string
+            - "null"
+          title: process_key
+          description: Operating system process key when kernel sensors observe the actor.
+      title: ActorChain
+      additionalProperties: false
+      description: Attribution lineage chain binding an event to an agent type, instance, and sessions.
+    grdr.event.v1alpha1.Attribution:
+      type: object
+      properties:
+        evidence:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.AttributionEvidenceKind'
+          title: evidence
+          description: Deterministic evidence types supporting attribution.
+        evidenceOther:
+          type:
+            - string
+            - "null"
+          title: evidence_other
+          description: Custom attribution evidence string when ATTRIBUTION_EVIDENCE_KIND_OTHER is present.
+        grade:
+          type: integer
+          title: grade
+          description: Discrete attribution grade (0 to 4).
+        score:
+          type: integer
+          title: score
+          description: Bounded integer attribution confidence score (0 to 100).
+      title: Attribution
+      additionalProperties: false
+      description: Attribution evidence grade and confidence score for session graph edges.
+    grdr.event.v1alpha1.Envelope:
+      type: object
+      properties:
+        eventId:
+          type: string
+          title: event_id
+          description: Unique ULID-style event identifier (evt_...).
+        organisationId:
+          type: string
+          title: organisation_id
+          description: Owning tenant identifier (org_...).
+        deviceId:
+          type: string
+          title: device_id
+          description: Originating endpoint device identifier (dev_...).
+        epoch:
+          type: string
+          title: epoch
+          format: int64
+          description: Monotonic device boot or re-key epoch counter.
+        lane:
+          title: lane
+          description: Audit shipping lane (decision, spine, bulk, evidence, local).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Lane'
+        seq:
+          type: string
+          title: seq
+          format: int64
+          description: Strict gapless per-(device, epoch, lane) sequence number.
+        observedTime:
+          title: observed_time
+          description: UTC timestamp of observation.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        monotonicNs:
+          type: string
+          title: monotonic_ns
+          format: int64
+          description: Endpoint monotonic nanosecond offset within the epoch.
+        eventClass:
+          type: string
+          title: event_class
+          description: Canonical dot-separated event category (for example "action.exec").
+        trace:
+          title: trace
+          description: Correlated W3C trace context.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.TraceContext'
+        principal:
+          title: principal
+          description: Pseudonymised principal associated with this event.
+          $ref: '#/components/schemas/grdr.entity.v1alpha1.Principal'
+        actorChain:
+          title: actor_chain
+          description: Attributed agent lineage chain.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.ActorChain'
+        actorKind:
+          title: actor_kind
+          description: Broad actor classification (human, agent, system, external).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActorKind'
+        attribution:
+          title: attribution
+          description: Attribution confidence and supporting evidence.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.Attribution'
+        source:
+          title: source
+          description: Source sensor or hook provenance.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.Source'
+        integrity:
+          title: integrity
+          description: Cryptographic integrity linkage and five-way commitments.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.Integrity'
+        captureLevel:
+          title: capture_level
+          description: Capture matrix level governing payload emission.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CaptureLevel'
+        redaction:
+          title: redaction
+          description: Redaction metadata listing any withheld classes or fields.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Redaction'
+      title: Envelope
+      additionalProperties: false
+      description: Hot envelope header common to every telemetry event across all five audit lanes.
+    grdr.event.v1alpha1.FiveWayCommitments:
+      type: object
+      properties:
+        dIdentifier:
+          type: string
+          title: d_identifier
+          description: Salted commitment over DATA_CLASS_IDENTIFIER fields (d_identifier).
+        dStructural:
+          type: string
+          title: d_structural
+          description: Salted commitment over DATA_CLASS_STRUCTURAL fields (d_structural).
+        dDerived:
+          type: string
+          title: d_derived
+          description: Salted commitment over DATA_CLASS_DERIVED fields (d_derived).
+        dArgument:
+          type: string
+          title: d_argument
+          description: Salted commitment over DATA_CLASS_CONTENT + CONTENT_KIND_ARGUMENT fields (d_argument).
+        dBody:
+          type: string
+          title: d_body
+          description: Salted commitment over DATA_CLASS_CONTENT + CONTENT_KIND_BODY fields (d_body).
+        saltIdentifier:
+          type:
+            - string
+            - "null"
+          title: salt_identifier
+          format: byte
+          description: Salt for identifier commitment (withheld on reduced/redacted copies).
+        saltStructural:
+          type:
+            - string
+            - "null"
+          title: salt_structural
+          format: byte
+          description: Salt for structural commitment (present unless structural class is withheld).
+        saltDerived:
+          type:
+            - string
+            - "null"
+          title: salt_derived
+          format: byte
+          description: Salt for derived commitment (present unless derived class is withheld).
+        saltArgument:
+          type:
+            - string
+            - "null"
+          title: salt_argument
+          format: byte
+          description: Salt for argument commitment (withheld when content.argument is redacted).
+        saltBody:
+          type:
+            - string
+            - "null"
+          title: salt_body
+          format: byte
+          description: Salt for body commitment (withheld when content.body is redacted).
+      title: FiveWayCommitments
+      additionalProperties: false
+      description: Five-way salted cryptographic commitments enabling redacted verification without breaking hashes (D-39).
+    grdr.event.v1alpha1.Integrity:
+      type: object
+      properties:
+        prev:
+          type: string
+          title: prev
+          description: Previous chain link hash in the same (device_id, epoch, lane) chain.
+        digest:
+          type: string
+          title: digest
+          description: Current chain link digest committed over envelope, commitments, and prev.
+        commitments:
+          title: commitments
+          description: Five-way per-class salted commitments allowing independent erasure without chain breaks.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.FiveWayCommitments'
+        signature:
+          type:
+            - string
+            - "null"
+          title: signature
+          description: Optional batch head Ed25519 or P-256 signature.
+        signerKeyId:
+          type:
+            - string
+            - "null"
+          title: signer_key_id
+          description: Verification key identifier matching signature.
+        checkpointRef:
+          type:
+            - string
+            - "null"
+          title: checkpoint_ref
+          description: Reserved checkpoint reference for lake/witness verifiability (21 section 14).
+        inclusionProof:
+          type:
+            - string
+            - "null"
+          title: inclusion_proof
+          format: byte
+          description: Reserved tile-log inclusion proof for third-party verification.
+      title: Integrity
+      additionalProperties: false
+      description: Per-lane hash chain linkage, 5-way commitments, batch signature, and witness seams (D-39).
+    grdr.event.v1alpha1.MerkleRollupProof:
+      type: object
+      properties:
+        merkleRoot:
+          type: string
+          title: merkle_root
+          description: RFC 6962 Merkle tree root digest ("sha256:...").
+        leafCount:
+          type: string
+          title: leaf_count
+          format: int64
+          description: Number of elided leaf records committed under merkle_root.
+        auditPath:
+          type: array
+          items:
+            type: string
+          title: audit_path
+          description: Ordered sibling proof hashes enabling inclusion verification for sampled leaves.
+        leafIndex:
+          type:
+            - string
+            - "null"
+          title: leaf_index
+          format: int64
+          description: Zero-based leaf index proven by audit_path when verifying a sampled leaf.
+      title: MerkleRollupProof
+      additionalProperties: false
+      description: RFC 6962 Merkle tree summary and inclusion proof covering elided roll-up leaves (D-52).
+    grdr.event.v1alpha1.Source:
+      type: object
+      properties:
+        controlPoint:
+          title: control_point
+          description: Control point emitting the observation.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlPoint'
+        channel:
+          title: channel
+          description: Acquisition channel inside the control point.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ChannelKind'
+        channelOther:
+          type:
+            - string
+            - "null"
+          title: channel_other
+          description: Custom channel label when channel is CHANNEL_KIND_OTHER.
+        provenance:
+          title: provenance
+          description: Trust provenance of this observation (observed, claimed, inferred, derived).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ProvenanceKind'
+        component:
+          type: string
+          title: component
+          description: Guardrails binary component name.
+        adapter:
+          type:
+            - string
+            - "null"
+          title: adapter
+          description: Adapter dialect identifier when translated from host signals.
+        agentVersion:
+          type:
+            - string
+            - "null"
+          title: agent_version
+          description: Observed agent harness version string.
+      title: Source
+      additionalProperties: false
+      description: Originating control point, transport channel, and harness provenance.
+security: []

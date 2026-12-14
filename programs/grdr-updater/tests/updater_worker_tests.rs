@@ -377,6 +377,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             expires,
             keys,
             roles,
+            consistent_snapshot: None,
         },
         &[&root_signer],
     )?;
@@ -468,6 +469,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             version: 2,
             expires,
             meta: snap_meta_map,
+            published_unix_s: Some(now.as_second()),
         },
         &[&role_signer],
     )?;
@@ -504,7 +506,6 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
                 "channel": "binary",
                 "target_path": "bin/grdrd",
                 "component_name": "grdr-daemon",
-                "snapshot_published_unix_s": now.as_second(),
                 "artifact_bytes": v2.to_vec(),
                 "timestamp": timestamp,
                 "snapshot": snapshot,
@@ -571,7 +572,6 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
                 "channel": "binary",
                 "target_path": "bin/grdrd",
                 "component_name": "grdr-daemon",
-                "snapshot_published_unix_s": now.as_second(),
                 "artifact_bytes": v2.to_vec(),
                 "timestamp": timestamp,
                 "snapshot": snapshot,
@@ -586,15 +586,17 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
         return Err("signed floor exceeding target generation must fail closed".into());
     }
 
-    // Unsigned / improperly signed binary artifact must fail platform signature verification (GRDR-UPDATER-0017).
+    // When dist.toml publisher pins are unenrolled (`require_platform_signature = false`, no pins),
+    // `--self-test` still rejects invalid non-executable bytes (GRDR-UPDATER-0018); when enrolled
+    // (or `pgp_keyring` / `require_platform_signature = true`), unsigned binaries fail signature check (GRDR-UPDATER-0017).
     let ok_dsse = sign_dsse_envelope(
         "application/vnd.grdr.binary-manifest+json",
         &stmt_bytes,
         &[&role_signer],
     )?;
-    let unsigned_bin_ev = pinned.handle_command(
+    let unenrolled_bin_ev = pinned.handle_command(
         &UpdaterCommandFrame {
-            command_id: "unsigned-bin-v2".to_string(),
+            command_id: "unsigned-bin-unenrolled-v2".to_string(),
             action: "verify_and_activate".to_string(),
             security_floor: 99,
             payload: serde_json::to_vec(&serde_json::json!({
@@ -612,12 +614,56 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
         },
         &clock,
     );
-    if unsigned_bin_ev.ok || unsigned_bin_ev.error_code != "GRDR-UPDATER-0017" {
+    if unenrolled_bin_ev.ok || unenrolled_bin_ev.error_code != "GRDR-UPDATER-0018" {
         return Err(format!(
-            "expected GRDR-UPDATER-0017 for unsigned binary, got {unsigned_bin_ev:?}"
+            "expected GRDR-UPDATER-0018 when unenrolled --self-test runs on raw bytes, got {unenrolled_bin_ev:?}"
         )
         .into());
     }
+
+    let mut enforced_trust = grdr_peer_os::binary_sig::load_embedded_dist_manifest()?.trust;
+    enforced_trust.require_platform_signature = true;
+    let mut enforced = UpdaterWorkerState::open_with_runtime_options(
+        root.join("pinned-enforced"),
+        UpdaterWorkerConfig {
+            authority: UpdateAuthority::SelfManaged,
+            install_profile: grdr_model::InstallProfile::User,
+            project_root: Some(project_root.clone()),
+            deployment_root: None,
+            deployment_id: None,
+        },
+        grdr_updater::worker::UpdaterWorkerRuntimeOptions {
+            platform_trust: Some(enforced_trust),
+            ..Default::default()
+        },
+        &clock,
+    )?;
+    let unsigned_bin_ev = enforced.handle_command(
+        &UpdaterCommandFrame {
+            command_id: "unsigned-bin-v2".to_string(),
+            action: "verify_and_activate".to_string(),
+            security_floor: 99,
+            payload: serde_json::to_vec(&serde_json::json!({
+                "channel": "binary",
+                "target_path": "bin/grdrd",
+                "component_name": "grdr-daemon",
+                "artifact_bytes": v2.to_vec(),
+                "timestamp": timestamp,
+                "snapshot": snapshot,
+                "targets": targets,
+                "binaries_targets": bins,
+                "dsse_envelope": ok_dsse
+            }))?,
+        },
+        &clock,
+    );
+    if unsigned_bin_ev.ok || unsigned_bin_ev.error_code != "GRDR-UPDATER-0017" {
+        return Err(format!(
+            "expected GRDR-UPDATER-0017 for unsigned binary when platform signature enforced, got {unsigned_bin_ev:?}"
+        )
+        .into());
+    }
+    drop(enforced);
 
     // Signed detection pack activates cleanly at version=2 and persists TUF watermarks across restart.
     let det_bytes = br#"{"rules":[]}"#;
@@ -667,6 +713,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             version: 2,
             expires,
             meta: det_snap_map,
+            published_unix_s: Some(now.as_second()),
         },
         &[&role_signer],
     )?;
@@ -703,7 +750,6 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
                 "channel": "detection",
                 "target_path": "packs/det.json",
                 "component_name": "grdr-daemon",
-                "snapshot_published_unix_s": now.as_second(),
                 "artifact_bytes": det_bytes.to_vec(),
                 "timestamp": det_timestamp,
                 "snapshot": det_snapshot,
@@ -757,7 +803,6 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
                 "channel": "detection",
                 "target_path": "packs/det.json",
                 "component_name": "grdr-daemon",
-                "snapshot_published_unix_s": now.as_second(),
                 "artifact_bytes": det_bytes.to_vec(),
                 "timestamp": det_timestamp,
                 "snapshot": det_snapshot,
@@ -800,7 +845,6 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
                     channel: "binary",
                     target_path: "bin/grdrd",
                     component_name: "grdr-daemon",
-                    snapshot_published_unix_s: now.as_second(),
                     artifact_bytes: v2,
                     timestamp: &timestamp,
                     snapshot: &snapshot,
@@ -973,6 +1017,7 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
             expires,
             keys: keys.clone(),
             roles,
+            consistent_snapshot: None,
         },
         &[&root_kp],
     )
@@ -1037,6 +1082,7 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
             version: 1,
             expires,
             meta: smap,
+            published_unix_s: Some(now.as_second()),
         },
         &[&root_kp],
     )
@@ -1077,7 +1123,6 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
                     channel: "binary",
                     target_path: "bin/grdrd",
                     component_name: "grdr-daemon",
-                    snapshot_published_unix_s: now.as_second(),
                     artifact_bytes: bin,
                     timestamp: &ts,
                     snapshot: &snap,
@@ -1126,6 +1171,7 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
             expires,
             keys: clean_keys,
             roles: clean_roles,
+            consistent_snapshot: None,
         },
         &[&root_kp],
     )
@@ -1162,6 +1208,7 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
             expires,
             keys: dep_keys,
             roles: dep_roles,
+            consistent_snapshot: None,
         },
         &[&fleet_kp],
     )
@@ -1207,7 +1254,6 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
                     channel: "binary",
                     target_path: "bin/grdrd",
                     component_name: "grdr-daemon",
-                    snapshot_published_unix_s: now.as_second(),
                     artifact_bytes: bin,
                     timestamp: &expired_ts,
                     snapshot: &snap,
@@ -1232,7 +1278,6 @@ fn updater_rejects_duplicate_dsse_keys_and_tampered_freshness_statement() {
                 channel: "binary",
                 target_path: "bin/grdrd",
                 component_name: "grdr-daemon",
-                snapshot_published_unix_s: now.as_second(),
                 artifact_bytes: bin,
                 timestamp: &ts,
                 snapshot: &snap,
@@ -1292,6 +1337,7 @@ fn updater_worker_rotate_root_supports_chain_and_rejects_ambiguous_directive() {
                         kp.public_info(),
                     )]),
                     roles,
+                    consistent_snapshot: None,
                 },
                 signers,
             )
@@ -1399,6 +1445,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
                         kp.public_info(),
                     )]),
                     roles,
+                    consistent_snapshot: None,
                 },
                 signers,
             )
@@ -1656,7 +1703,26 @@ fn updater_worker_handles_grdrpack_zstd_patch_self_test_pin_pause_and_rollback()
     std::fs::create_dir_all(&slot_dir).unwrap();
     let bad_bin = slot_dir.join(bin_name);
     std::fs::write(&bad_bin, b"not-a-valid-binary").unwrap();
-    assert!(verify_staged_slot_executable(&slot_dir, &bad_bin, None, None, 2_000).is_err());
+    let sig_err = verify_staged_slot_executable(
+        &slot_dir,
+        &bad_bin,
+        None,
+        grdr_updater::pack_stage::PlatformSignatureEnforcement::Required(
+            grdr_updater::pack_stage::BinarySignaturePin::default(),
+        ),
+        2_000,
+    )
+    .expect_err("required enforcement must fail closed");
+    assert_eq!(sig_err.code(), "GRDR-UPDATER-0017");
+    let selftest_err = verify_staged_slot_executable(
+        &slot_dir,
+        &bad_bin,
+        None,
+        grdr_updater::pack_stage::PlatformSignatureEnforcement::OptionalWhenUnenrolled,
+        2_000,
+    )
+    .expect_err("unenrolled self-test must still run and fail on invalid binary");
+    assert_eq!(selftest_err.code(), "GRDR-UPDATER-0018");
 
     // 3. Verify pin, pause, last_report, rollback, and UpdateAuthority::{Managed, Image} worker actions.
     let worker_dir = root.join("worker");
@@ -1859,4 +1925,97 @@ fn managed_authority_worker_writes_no_slot_binaries_on_init_or_reopen() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn slot_preflight_enforces_required_signatures_whenever_policy_or_pin_present() {
+    use grdr_updater::pack_stage::{
+        DistTrust, should_require_platform_signature, verify_staged_slot_with_trust,
+    };
+
+    let root = unique_test_dir("grdr-updater-preflight-policy");
+    let _ = std::fs::remove_dir_all(&root);
+    let slot_dir = root.join("slot");
+    std::fs::create_dir_all(&slot_dir).expect("create slot_dir");
+    let bin_path = slot_dir.join(if cfg!(windows) {
+        "grdr-daemon.exe"
+    } else {
+        "grdr-daemon"
+    });
+    std::fs::write(&bin_path, b"not-a-signed-executable").expect("write dummy binary");
+
+    let base_unenrolled = DistTrust {
+        require_platform_signature: false,
+        windows_authenticode_thumbprints: Vec::new(),
+        windows_authenticode_subjects: Vec::new(),
+        macos_team_id: String::new(),
+        macos_signing_id_prefix: "com.example.grdr".to_owned(),
+        linux_pgp_keyring_path: String::new(),
+    };
+    assert!(!should_require_platform_signature(
+        &base_unenrolled,
+        None,
+        None
+    ));
+    let unenrolled_err =
+        verify_staged_slot_with_trust(&slot_dir, &bin_path, None, None, &base_unenrolled, 1_000)
+            .expect_err("unenrolled self-test runs and rejects non-executable bytes");
+    assert_eq!(unenrolled_err.code(), "GRDR-UPDATER-0018");
+
+    // Any flag, pin, keyring, or detached signature switches enforcement to fail-closed Required.
+    let mut require_flag = base_unenrolled.clone();
+    require_flag.require_platform_signature = true;
+
+    let mut win_thumb = base_unenrolled.clone();
+    win_thumb.windows_authenticode_thumbprints =
+        vec!["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned()];
+
+    let mut mac_team = base_unenrolled.clone();
+    mac_team.macos_team_id = "ABCDE12345".to_owned();
+
+    let mut linux_keyring_path = base_unenrolled.clone();
+    linux_keyring_path.linux_pgp_keyring_path = "/etc/grdr/release-signing.asc".to_owned();
+
+    let enrolled_cases = [
+        ("require_platform_signature=true", &require_flag, None, None),
+        ("windows_authenticode_thumbprints", &win_thumb, None, None),
+        ("macos_team_id", &mac_team, None, None),
+        (
+            "linux_pgp_keyring_path without runtime keyring",
+            &linux_keyring_path,
+            None,
+            None,
+        ),
+        (
+            "runtime pgp_keyring bytes supplied",
+            &base_unenrolled,
+            Some(b"test-keyring".as_slice()),
+            None,
+        ),
+        (
+            "pack detached signature path present",
+            &base_unenrolled,
+            None,
+            Some("grdr-daemon.sig"),
+        ),
+    ];
+
+    for (label, trust, keyring, sig_rel) in enrolled_cases {
+        assert!(
+            should_require_platform_signature(trust, keyring, sig_rel),
+            "case `{label}` must require platform signature verification"
+        );
+        let err =
+            verify_staged_slot_with_trust(&slot_dir, &bin_path, sig_rel, keyring, trust, 1_000)
+                .expect_err(
+                    "enrolled preflight must reject unsigned dummy binary before --self-test",
+                );
+        assert_eq!(
+            err.code(),
+            "GRDR-UPDATER-0017",
+            "case `{label}` expected BinarySignatureRejected, got {err}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
 }

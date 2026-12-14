@@ -18,19 +18,16 @@ use grdr_model::{
 };
 use grdr_proto::api::inventory::{
     AgentInventoryItem, CheckIntegrationReadinessRequest, CheckIntegrationReadinessResponse,
-    CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, DeviceCheckinRequest,
-    GetConnectConfigRequest, ListAgentsRequest, ListAgentsResponse, ListArtifactsRequest,
-    ListArtifactsResponse, ListDevicesRequest, ListDevicesResponse, ListIntegrationsRequest,
-    ListIntegrationsResponse, ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem,
-    RenderMdmConfigRequest, RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
+    CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, GetConnectConfigRequest,
+    ListAgentsRequest, ListAgentsResponse, ListArtifactsRequest, ListArtifactsResponse,
+    ListDevicesRequest, ListDevicesResponse, ListIntegrationsRequest, ListIntegrationsResponse,
+    ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem, RenderMdmConfigRequest,
+    RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
 };
 use grdr_proto::common::{
     AuditClass, CollectionKind, ConfirmClass, IdempotencyLevel, MethodDescriptor, RateClass,
 };
-use grdr_wire::checkin_reply::checkin_reply_to_proto;
-use grdr_wire::device_request::{
-    CHECKIN_PATH, ENROL_DEVICE_PATH, PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH,
-};
+use grdr_wire::device_request::{PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH};
 use jiff::Timestamp;
 
 use crate::aip::collections::{
@@ -45,9 +42,11 @@ use crate::device_auth::{
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{
     CollectionPageSpec, PageParams, page_collection_bound, page_collection_ctx,
-    privacy_page_binding, revision_for_ctx, run_rpc, run_rpc_ctx, run_rpc_descriptor,
+    privacy_page_binding, revision_for_ctx, run_rpc_ctx, run_rpc_descriptor,
 };
 use crate::store::AppState;
+
+pub use super::inventory_checkin::{device_checkin, enrol_device};
 
 static REPORT_UPDATE_DESC: MethodDescriptor = MethodDescriptor {
     service: "grdr.fleet.v1alpha1.FleetService",
@@ -117,64 +116,6 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
         },
     )
     .await
-}
-
-pub async fn device_checkin(
-    State(state): State<AppState>,
-    Extension(endpoint): Extension<Arc<EndpointRequest>>,
-    request: Request<Body>,
-) -> Response {
-    run_device_checkin(CHECKIN_PATH, state, endpoint, request).await
-}
-
-pub async fn enrol_device(
-    State(state): State<AppState>,
-    Extension(endpoint): Extension<Arc<EndpointRequest>>,
-    request: Request<Body>,
-) -> Response {
-    run_device_checkin(ENROL_DEVICE_PATH, state, endpoint, request).await
-}
-
-async fn run_device_checkin(
-    path: &'static str,
-    state: AppState,
-    endpoint: Arc<EndpointRequest>,
-    request: Request<Body>,
-) -> Response {
-    let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
-    let signing_state = state.clone();
-    let server_time = Timestamp::now();
-    let reply = run_rpc(
-        path,
-        state,
-        request,
-        move |state, req: DeviceCheckinRequest| async move {
-            let model_req = super::inventory_checkin::decode_checkin_request(&state.limits, req)?;
-            let kind = if endpoint.enrol_token.is_some() {
-                "device.enrol_denied"
-            } else {
-                "device.checkin_denied"
-            };
-            let res = audit_denial(
-                &state,
-                kind,
-                &endpoint,
-                state
-                    .checkin_device(&endpoint, model_req, server_time)
-                    .await,
-            )
-            .await?;
-            state.bump_revision(CollectionKind::Devices);
-            state.bump_revision(CollectionKind::Agents);
-            state.bump_revision(CollectionKind::McpServers);
-            state.bump_revision(CollectionKind::Artifacts);
-            state.bump_revision(CollectionKind::Users);
-            state.bump_revision(CollectionKind::Keys);
-            Ok((checkin_reply_to_proto(&res), None))
-        },
-    )
-    .await;
-    sign_checkin_response(&signing_state, &binding, reply, server_time).await
 }
 
 pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) -> Response {
@@ -344,13 +285,16 @@ pub async fn create_deployment_key(
         |state, auth, req: CreateDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
             let out = state
-                .create_deployment_key(ModelCreateKeyReq {
-                    label: req.label,
-                    wave: req.wave,
-                    install_profile: req.install_profile,
-                    max_uses: req.max_uses,
-                    ttl_days: req.ttl_days,
-                })
+                .create_deployment_key_as(
+                    &auth,
+                    ModelCreateKeyReq {
+                        label: req.label,
+                        wave: req.wave,
+                        install_profile: req.install_profile,
+                        max_uses: req.max_uses,
+                        ttl_days: req.ttl_days,
+                    },
+                )
                 .await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -376,7 +320,7 @@ pub async fn revoke_deployment_key(
         request,
         |state, auth, req: RevokeDeploymentKeyRequest| async move {
             require_device_administrator(&auth)?;
-            let key = state.revoke_deployment_key(&req.id).await?;
+            let key = state.revoke_deployment_key_as(&auth, &req.id).await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
@@ -481,7 +425,7 @@ pub async fn report_update(
         &REPORT_UPDATE_DESC,
         state,
         request,
-        move |state, _auth, req: grdr_proto::canonical::fleet::UpdateReport| async move {
+        move |state, _auth, req: grdr_proto::canonical::fleet::ReportUpdateRequest| async move {
             let model_report = proto_to_update_report(req).map_err(|detail| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,

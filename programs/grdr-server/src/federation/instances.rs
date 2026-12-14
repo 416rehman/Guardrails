@@ -203,9 +203,11 @@ pub async fn transfer_sponsor(
                 .map_err(|e| api_conflict(&e.to_string()))?;
             }
             "accept" => {
-                if ctx.principal_id != req.target_sponsor_id || !ctx.confirmation.is_confirmed() {
+                if ctx.principal_id != req.target_sponsor_id
+                    || !ctx.confirmation.is_server_confirmed()
+                {
                     return Err(api_denied(
-                        "sponsor acceptance requires target sponsor identity and confirmed intent",
+                        "sponsor acceptance requires target sponsor identity and server confirmation",
                     ));
                 }
                 inst.accept_sponsor_transfer(&req.target_sponsor_id)

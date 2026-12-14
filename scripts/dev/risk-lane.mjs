@@ -58,7 +58,7 @@ export function discoverTouchedCrates(changedFiles, cwd = process.cwd()) {
     const match = norm.match(/^(crates|programs)\/([^/]+)\//i);
     if (!match) continue;
     const pkg = readPackageName(resolve(cwd, match[1], match[2], "Cargo.toml"));
-    crates.add(pkg || match[2]);
+    if (pkg) crates.add(pkg);
   }
   if (changedFiles.some((f) => /^(?:Cargo\.toml|Cargo\.lock)$/i.test(normalizeRepoRelPath(f)))) {
     for (const parent of ["crates", "programs"]) {

@@ -1,0 +1,877 @@
+openapi: 3.1.0
+info:
+  title: grdr.kit.v1alpha1
+  description: API documentation for grdr.kit.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.common.v1alpha1.ActionOutcome:
+      type: string
+      title: ActionOutcome
+      enum:
+        - ACTION_OUTCOME_UNSPECIFIED
+        - ACTION_OUTCOME_ATTEMPTED
+        - ACTION_OUTCOME_COMPLETED
+        - ACTION_OUTCOME_DENIED
+        - ACTION_OUTCOME_FAILED
+        - ACTION_OUTCOME_UNKNOWN
+      description: Observed or enforced outcome of an action attempt.
+    grdr.common.v1alpha1.ActionPhase:
+      type: string
+      title: ActionPhase
+      enum:
+        - ACTION_PHASE_UNSPECIFIED
+        - ACTION_PHASE_INTENT
+        - ACTION_PHASE_OUTCOME
+      description: Lifecycle phase of an evaluated or observed action.
+    grdr.common.v1alpha1.ChannelKind:
+      type: string
+      title: ChannelKind
+      enum:
+        - CHANNEL_KIND_UNSPECIFIED
+        - CHANNEL_KIND_HOOK_CALLBACK
+        - CHANNEL_KIND_SENSOR_EXEC
+        - CHANNEL_KIND_PROXY_HTTP
+        - CHANNEL_KIND_MCP_BROKER
+        - CHANNEL_KIND_OTLP
+        - CHANNEL_KIND_TRANSCRIPT_TAIL
+        - CHANNEL_KIND_OTHER
+      description: Telemetry capture channel used by a sensor or adapter (open enum).
+    grdr.common.v1alpha1.ControlPoint:
+      type: string
+      title: ControlPoint
+      enum:
+        - CONTROL_POINT_UNSPECIFIED
+        - CONTROL_POINT_HOOK
+        - CONTROL_POINT_MCP_BROKER
+        - CONTROL_POINT_PROXY
+        - CONTROL_POINT_SANDBOX
+        - CONTROL_POINT_SENSOR
+        - CONTROL_POINT_BROWSER
+        - CONTROL_POINT_GATEWAY
+        - CONTROL_POINT_CONNECTOR
+      description: Enforcement surface where an action attempt was intercepted (closed enum; Design 04).
+    grdr.common.v1alpha1.ExecutableRef:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Basename or catalogue executable label.
+        identity:
+          type: string
+          title: identity
+          description: Typed executable identity such as exe_sha256:... digest.
+        signer:
+          type:
+            - string
+            - "null"
+          title: signer
+          description: Signing subject or bundle identifier when verified on the endpoint.
+        executablePath:
+          type:
+            - string
+            - "null"
+          title: executable_path
+          description: Full executable path gated by capture level and sealable under D-35.
+      title: ExecutableRef
+      additionalProperties: false
+      description: Executable identity reference keyed by basename and content/identity digest.
+    grdr.common.v1alpha1.GapReason:
+      type: string
+      title: GapReason
+      enum:
+        - GAP_REASON_UNSPECIFIED
+        - GAP_REASON_SPOOL_SHEDDING
+        - GAP_REASON_RECORDER_EXPIRED
+        - GAP_REASON_COLLECTOR_LOSS
+        - GAP_REASON_CLOCK_JUMP
+        - GAP_REASON_OTHER
+      description: Explicit reason documenting a missing or expired sequence range on an audit lane (P9).
+    grdr.common.v1alpha1.PathClass:
+      type: string
+      title: PathClass
+      enum:
+        - PATH_CLASS_UNSPECIFIED
+        - PATH_CLASS_WORKSPACE
+        - PATH_CLASS_HOME
+        - PATH_CLASS_SYSTEM
+        - PATH_CLASS_TEMP
+        - PATH_CLASS_SENSITIVE
+        - PATH_CLASS_EXTERNAL
+      description: Normalised path category preserving structure while hiding local home paths.
+    grdr.common.v1alpha1.PathRef:
+      type: object
+      properties:
+        pathClass:
+          title: path_class
+          description: Path classification (workspace, home, system, temp, sensitive, external).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PathClass'
+        prefixTemplate:
+          type: string
+          title: prefix_template
+          description: Templated path prefix with home/workspace variables rather than user names.
+        pathDigest:
+          type: string
+          title: path_digest
+          description: HMAC-SHA256 digest of the canonicalised full path under the device/org key.
+        displayPath:
+          type:
+            - string
+            - "null"
+          title: display_path
+          description: Clear or redacted target path gated by capture level and sealable under D-35.
+      title: PathRef
+      additionalProperties: false
+      description: Privacy-minimised filesystem path reference with reserved sealed twin slot.
+    grdr.event.v1alpha1.CredAction:
+      type: object
+      properties:
+        credentialRef:
+          type: string
+          title: credential_ref
+          description: Stable pseudonymised credential reference (crd_...).
+        credentialClass:
+          type: string
+          title: credential_class
+          description: Credential sensitivity tier (production, model, cloud, forge, ssh, publish).
+        leaseId:
+          type: string
+          title: lease_id
+          description: Active broker lease identifier reserved under 15-01 (design/15 section 15).
+        peerVerified:
+          type: boolean
+          title: peer_verified
+          description: True when kernel peer identity verified the requesting caller.
+        scopeClasses:
+          type: array
+          items:
+            type: string
+          title: scope_classes
+          description: Granted scope classes bound to this lease.
+      title: CredAction
+      additionalProperties: false
+      description: Typed details for brokered credential access and leasing (action.cred.use).
+    grdr.event.v1alpha1.ExecAction:
+      type: object
+      properties:
+        executable:
+          title: executable
+          description: Target binary reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ExecutableRef'
+        commandClasses:
+          type: array
+          items:
+            type: string
+          title: command_classes
+          description: Deterministic command risk tags emitted by normalisers.
+        argvCount:
+          type: integer
+          title: argv_count
+          description: Argument vector length.
+        argvDigest:
+          type: string
+          title: argv_digest
+          description: HMAC digest over normalised argv tokens.
+        cwd:
+          title: cwd
+          description: Working directory reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PathRef'
+        exitCode:
+          type:
+            - integer
+            - "null"
+          title: exit_code
+          format: int32
+          description: Exit code when phase is ACTION_PHASE_OUTCOME.
+        argvRedacted:
+          type: array
+          items:
+            type: string
+          title: argv_redacted
+          description: Redacted argv array safe only at redacted_arguments or higher.
+        commandLine:
+          type:
+            - string
+            - "null"
+          title: command_line
+          description: Raw shell command line gated by full_content and sealable under D-35.
+      title: ExecAction
+      additionalProperties: false
+      description: Typed details for process execution actions (action.exec).
+    grdr.event.v1alpha1.FileAction:
+      type: object
+      properties:
+        path:
+          title: path
+          description: Normalised path reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PathRef'
+        byteCount:
+          type:
+            - string
+            - "null"
+          title: byte_count
+          format: int64
+          description: Target size in bytes when observed.
+        contentDigest:
+          type:
+            - string
+            - "null"
+          title: content_digest
+          description: Digest of content read or written.
+        protectedCategory:
+          type:
+            - string
+            - "null"
+          title: protected_category
+          description: Protected path rule class hit if any.
+      title: FileAction
+      additionalProperties: false
+      description: Typed details for filesystem read/write/delete actions (action.file.*).
+    grdr.event.v1alpha1.McpAction:
+      type: object
+      properties:
+        mcpId:
+          type: string
+          title: mcp_id
+          description: Target MCP server identifier.
+        toolName:
+          type: string
+          title: tool_name
+          description: Invoked MCP method or tool name.
+        manifestDigest:
+          type: string
+          title: manifest_digest
+          description: SHA-256 digest of the pinned or observed tool manifest.
+        writeCapable:
+          type: boolean
+          title: write_capable
+          description: Derived write capability indicator.
+        argumentsPreview:
+          type:
+            - string
+            - "null"
+          title: arguments_preview
+          description: Redacted JSON-RPC arguments gated by capture policy.
+      title: McpAction
+      additionalProperties: false
+      description: Typed details for MCP server connection and tool call actions (action.mcp.*).
+    grdr.event.v1alpha1.NetAction:
+      type: object
+      properties:
+        host:
+          type: string
+          title: host
+          description: Remote hostname or SNI domain.
+        port:
+          type: integer
+          title: port
+          description: Destination TCP/UDP port.
+        protocol:
+          type: string
+          title: protocol
+          description: Transport scheme or protocol (https, tls, ssh, dns).
+        method:
+          type:
+            - string
+            - "null"
+          title: method
+          description: HTTP method when applicable.
+        destinationClass:
+          type:
+            - string
+            - "null"
+          title: destination_class
+          description: Host reputation or tenant classification tag.
+        requestTarget:
+          type:
+            - string
+            - "null"
+          title: request_target
+          description: Redacted URL path and query string gated by capture policy.
+      title: NetAction
+      additionalProperties: false
+      description: Typed details for network connection and HTTP request actions (action.net.*).
+    grdr.kit.v1alpha1.AgentDetected:
+      type: object
+      properties:
+        agentSlug:
+          type: string
+          title: agent_slug
+          description: Canonical catalogue or vendor-declared agent slug (for example "claude-code").
+        agentVersion:
+          type:
+            - string
+            - "null"
+          title: agent_version
+          description: Observed or detected semantic version string of the agent when available.
+        discoveryKind:
+          title: discovery_kind
+          description: Discovery channel that detected the agent.
+          $ref: '#/components/schemas/grdr.kit.v1alpha1.AgentDiscoveryKind'
+        vendorDeclared:
+          type: boolean
+          title: vendor_declared
+          description: True when matched from a vendor-supplied AgentDeclaration rather than built-in catalogue.
+        installPath:
+          title: install_path
+          description: Normalised installation or configuration location path reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PathRef'
+      title: AgentDetected
+      additionalProperties: false
+      description: Emitted when a built-in or vendor-declared AI agent appears on the host.
+    grdr.kit.v1alpha1.AgentDiscoveryKind:
+      type: string
+      title: AgentDiscoveryKind
+      enum:
+        - AGENT_DISCOVERY_KIND_UNSPECIFIED
+        - AGENT_DISCOVERY_KIND_PROCESS
+        - AGENT_DISCOVERY_KIND_CONFIG
+        - AGENT_DISCOVERY_KIND_HOOK
+        - AGENT_DISCOVERY_KIND_EXTENSION
+        - AGENT_DISCOVERY_KIND_VENDOR_DECLARED
+      description: Discovery mechanism that first observed an agent presence on the host (closed enum).
+    grdr.kit.v1alpha1.AgentRemovalReason:
+      type: string
+      title: AgentRemovalReason
+      enum:
+        - AGENT_REMOVAL_REASON_UNSPECIFIED
+        - AGENT_REMOVAL_REASON_EXITED
+        - AGENT_REMOVAL_REASON_UNINSTALLED
+        - AGENT_REMOVAL_REASON_CONFIG_REMOVED
+        - AGENT_REMOVAL_REASON_IDLE_TIMEOUT
+        - AGENT_REMOVAL_REASON_KIT_STOPPED
+      description: Reason an agent instance left the active inventory on the host (closed enum).
+    grdr.kit.v1alpha1.AgentRemoved:
+      type: object
+      properties:
+        agentSlug:
+          type: string
+          title: agent_slug
+          description: Canonical catalogue or vendor-declared agent slug.
+        reason:
+          title: reason
+          description: Typed reason explaining why the agent instance was removed.
+          $ref: '#/components/schemas/grdr.kit.v1alpha1.AgentRemovalReason'
+        exitCode:
+          type:
+            - integer
+            - "null"
+          title: exit_code
+          format: int32
+          description: Process exit status code when removed because the process exited.
+      title: AgentRemoved
+      additionalProperties: false
+      description: Emitted when a monitored agent instance exits or disappears from active discovery.
+    grdr.kit.v1alpha1.CredentialClass:
+      type: string
+      title: CredentialClass
+      enum:
+        - CREDENTIAL_CLASS_UNSPECIFIED
+        - CREDENTIAL_CLASS_MODEL
+        - CREDENTIAL_CLASS_CLOUD
+        - CREDENTIAL_CLASS_FORGE
+        - CREDENTIAL_CLASS_SSH
+        - CREDENTIAL_CLASS_PUBLISH
+        - CREDENTIAL_CLASS_PRODUCTION
+      description: Credential sensitivity classification matching locator packs (closed enum).
+    grdr.kit.v1alpha1.FileAccess:
+      type: object
+      properties:
+        phase:
+          title: phase
+          description: Pre-execution intent or post-execution outcome phase.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionPhase'
+        outcome:
+          title: outcome
+          description: Observed filesystem outcome.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionOutcome'
+        operation:
+          title: operation
+          description: Typed filesystem operation kind.
+          $ref: '#/components/schemas/grdr.kit.v1alpha1.FileAccessOperation'
+        file:
+          title: file
+          description: Reused normalised path and content digest detail.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.FileAction'
+      title: FileAccess
+      additionalProperties: false
+      description: Emitted for filesystem reads, writes, creations, deletions, renames, or permission changes.
+    grdr.kit.v1alpha1.FileAccessOperation:
+      type: string
+      title: FileAccessOperation
+      enum:
+        - FILE_ACCESS_OPERATION_UNSPECIFIED
+        - FILE_ACCESS_OPERATION_READ
+        - FILE_ACCESS_OPERATION_WRITE
+        - FILE_ACCESS_OPERATION_DELETE
+        - FILE_ACCESS_OPERATION_CREATE
+        - FILE_ACCESS_OPERATION_RENAME
+        - FILE_ACCESS_OPERATION_PERMISSION_CHANGE
+      description: Filesystem operation category for FileAccess events (closed enum).
+    grdr.kit.v1alpha1.KitHealth:
+      type: object
+      properties:
+        kind:
+          title: kind
+          description: Typed health condition summary kind.
+          $ref: '#/components/schemas/grdr.kit.v1alpha1.KitHealthKind'
+        totalDropCount:
+          type: string
+          title: total_drop_count
+          format: int64
+          description: Total dropped event count across this subscriber or reported window.
+        firstDroppedSeq:
+          type:
+            - string
+            - "null"
+          title: first_dropped_seq
+          format: int64
+          description: Inclusive first dropped stream sequence number across the overflow window.
+        lastDroppedSeq:
+          type:
+            - string
+            - "null"
+          title: last_dropped_seq
+          format: int64
+          description: Inclusive last dropped stream sequence number across the overflow window.
+        windowStart:
+          title: window_start
+          description: Start timestamp of the reported health or drop window.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        windowEnd:
+          title: window_end
+          description: End timestamp of the reported health or drop window.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        sourceGaps:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.kit.v1alpha1.KitSourceGap'
+          title: source_gaps
+          description: Per-source availability and drop breakdown.
+      title: KitHealth
+      additionalProperties: false
+      description: Emitted periodically and on source state transitions or per-subscriber drop recovery (P9).
+    grdr.kit.v1alpha1.KitHealthKind:
+      type: string
+      title: KitHealthKind
+      enum:
+        - KIT_HEALTH_KIND_UNSPECIFIED
+        - KIT_HEALTH_KIND_HEARTBEAT
+        - KIT_HEALTH_KIND_SOURCE_DEGRADED
+        - KIT_HEALTH_KIND_SOURCE_RECOVERED
+        - KIT_HEALTH_KIND_QUEUE_OVERFLOW
+      description: Kit health notification classification (closed enum).
+    grdr.kit.v1alpha1.KitSourceDegradationReason:
+      type: string
+      title: KitSourceDegradationReason
+      enum:
+        - KIT_SOURCE_DEGRADATION_REASON_UNSPECIFIED
+        - KIT_SOURCE_DEGRADATION_REASON_MISSING_PRIVILEGE
+        - KIT_SOURCE_DEGRADATION_REASON_MISSING_ENTITLEMENT
+        - KIT_SOURCE_DEGRADATION_REASON_UNSUPPORTED_TIER
+        - KIT_SOURCE_DEGRADATION_REASON_RING_OVERFLOW
+        - KIT_SOURCE_DEGRADATION_REASON_DISABLED_BY_CONFIG
+        - KIT_SOURCE_DEGRADATION_REASON_SENSOR_ERROR
+      description: Structured reason explaining why a telemetry kit source is degraded or unavailable (closed enum).
+    grdr.kit.v1alpha1.KitSourceGap:
+      type: object
+      properties:
+        controlPoint:
+          title: control_point
+          description: Affected control point.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlPoint'
+        channel:
+          title: channel
+          description: Affected acquisition channel inside the control point.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ChannelKind'
+        channelOther:
+          type:
+            - string
+            - "null"
+          title: channel_other
+          description: Custom channel name when channel is CHANNEL_KIND_OTHER.
+        status:
+          title: status
+          description: Availability state reported by this source.
+          $ref: '#/components/schemas/grdr.kit.v1alpha1.KitSourceStatus'
+        statusReason:
+          title: status_reason
+          description: Structured reason for degradation or unavailability.
+          $ref: '#/components/schemas/grdr.kit.v1alpha1.KitSourceDegradationReason'
+        gapReason:
+          title: gap_reason
+          description: Standardised telemetry loss category when sequence gaps occurred.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.GapReason'
+        gapReasonOther:
+          type:
+            - string
+            - "null"
+          title: gap_reason_other
+          description: Custom gap reason when gap_reason is GAP_REASON_OTHER.
+        dropCount:
+          type: string
+          title: drop_count
+          format: int64
+          description: Number of dropped events attributed to this source in the window.
+        firstDroppedSeq:
+          type:
+            - string
+            - "null"
+          title: first_dropped_seq
+          format: int64
+          description: Inclusive first missing sequence number in this source gap window.
+        lastDroppedSeq:
+          type:
+            - string
+            - "null"
+          title: last_dropped_seq
+          format: int64
+          description: Inclusive last missing sequence number in this source gap window.
+        windowStart:
+          title: window_start
+          description: Start timestamp of the degradation or drop window.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        windowEnd:
+          title: window_end
+          description: End timestamp of the degradation or drop window.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: KitSourceGap
+      additionalProperties: false
+      description: Per-source collector health state and dropped-sequence range record (P9).
+    grdr.kit.v1alpha1.KitSourceStatus:
+      type: string
+      title: KitSourceStatus
+      enum:
+        - KIT_SOURCE_STATUS_UNSPECIFIED
+        - KIT_SOURCE_STATUS_AVAILABLE
+        - KIT_SOURCE_STATUS_DEGRADED
+        - KIT_SOURCE_STATUS_UNAVAILABLE
+      description: Per-source collector availability state (closed enum).
+    grdr.kit.v1alpha1.McpCall:
+      type: object
+      properties:
+        phase:
+          title: phase
+          description: Pre-execution intent or post-execution outcome phase.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionPhase'
+        outcome:
+          title: outcome
+          description: Observed MCP call outcome.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionOutcome'
+        method:
+          title: method
+          description: Typed JSON-RPC 2.0 MCP method invoked.
+          $ref: '#/components/schemas/grdr.kit.v1alpha1.McpMethod'
+        observedBy:
+          title: observed_by
+          description: Control point boundary where this MCP exchange was observed.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlPoint'
+        manifestSeen:
+          type: boolean
+          title: manifest_seen
+          description: True when a pinned or discovered tool manifest matched this call.
+        canonicalToolDigest:
+          type: string
+          title: canonical_tool_digest
+          description: Canonical SHA-256 digest identifying the MCP server and tool tuple.
+        argumentCount:
+          type: integer
+          title: argument_count
+          description: Number of top-level argument fields provided in the MCP request.
+        argumentKeys:
+          type: array
+          items:
+            type: string
+          title: argument_keys
+          description: Structural top-level argument key names (values stay gated in mcp.arguments_preview).
+        mcp:
+          title: mcp
+          description: Reused MCP server, tool, and redacted argument preview detail.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.McpAction'
+      title: McpCall
+      additionalProperties: false
+      description: Emitted for Model Context Protocol server calls observed by relay, hooks, proxy, or sensors.
+    grdr.kit.v1alpha1.McpMethod:
+      type: string
+      title: McpMethod
+      enum:
+        - MCP_METHOD_UNSPECIFIED
+        - MCP_METHOD_INITIALIZE
+        - MCP_METHOD_TOOLS_LIST
+        - MCP_METHOD_TOOLS_CALL
+        - MCP_METHOD_RESOURCES_LIST
+        - MCP_METHOD_RESOURCES_READ
+        - MCP_METHOD_RESOURCES_SUBSCRIBE
+        - MCP_METHOD_PROMPTS_LIST
+        - MCP_METHOD_PROMPTS_GET
+        - MCP_METHOD_SAMPLING_CREATE_MESSAGE
+        - MCP_METHOD_ELICITATION_CREATE
+        - MCP_METHOD_ROOTS_LIST
+      description: JSON-RPC 2.0 Model Context Protocol method kind (closed enum).
+    grdr.kit.v1alpha1.NetworkEgress:
+      type: object
+      properties:
+        phase:
+          title: phase
+          description: Pre-execution intent or post-execution outcome phase.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionPhase'
+        outcome:
+          title: outcome
+          description: Observed network egress outcome.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionOutcome'
+        kind:
+          title: kind
+          description: Typed network egress operation kind.
+          $ref: '#/components/schemas/grdr.kit.v1alpha1.NetworkEgressKind'
+        net:
+          title: net
+          description: Reused destination host, port, protocol, and redacted URL target detail.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.NetAction'
+        bytesSent:
+          type:
+            - string
+            - "null"
+          title: bytes_sent
+          format: int64
+          description: Total bytes transmitted outbound when measured.
+        bytesReceived:
+          type:
+            - string
+            - "null"
+          title: bytes_received
+          format: int64
+          description: Total bytes received inbound when measured.
+      title: NetworkEgress
+      additionalProperties: false
+      description: Emitted for outbound socket connections, DNS queries, HTTP requests, or LLM API egress.
+    grdr.kit.v1alpha1.NetworkEgressKind:
+      type: string
+      title: NetworkEgressKind
+      enum:
+        - NETWORK_EGRESS_KIND_UNSPECIFIED
+        - NETWORK_EGRESS_KIND_CONNECT
+        - NETWORK_EGRESS_KIND_HTTP_REQUEST
+        - NETWORK_EGRESS_KIND_DNS_LOOKUP
+        - NETWORK_EGRESS_KIND_LLM_API
+      description: Network egress observation category (closed enum).
+    grdr.kit.v1alpha1.PromptSubmitted:
+      type: object
+      properties:
+        promptDigest:
+          type: string
+          title: prompt_digest
+          description: Vendor-keyed HMAC-SHA256 digest of the canonical prompt body.
+        byteSize:
+          type: string
+          title: byte_size
+          format: int64
+          description: Prompt byte length prior to any capture redaction.
+        model:
+          type: string
+          title: model
+          description: Requested or active model identifier.
+        providerHost:
+          type:
+            - string
+            - "null"
+          title: provider_host
+          description: Destination model provider host classification when observed.
+        inputTokens:
+          type:
+            - string
+            - "null"
+          title: input_tokens
+          format: int64
+          description: Observed input token count when reported.
+        outputTokens:
+          type:
+            - string
+            - "null"
+          title: output_tokens
+          format: int64
+          description: Observed output token count when reported.
+        promptText:
+          type:
+            - string
+            - "null"
+          title: prompt_text
+          description: Prompt text withheld below redacted_content capture level.
+      title: PromptSubmitted
+      additionalProperties: false
+      description: Emitted when a user or harness turn submits a prompt toward an agent or model endpoint.
+    grdr.kit.v1alpha1.SecretAccess:
+      type: object
+      properties:
+        phase:
+          title: phase
+          description: Pre-execution intent or post-execution outcome phase.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionPhase'
+        outcome:
+          title: outcome
+          description: Observed secret access outcome.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionOutcome'
+        locatorId:
+          type: string
+          title: locator_id
+          description: Stable locator rule identifier matching the accessed secret location.
+        credentialClass:
+          title: credential_class
+          description: Sensitivity tier of the accessed credential.
+          $ref: '#/components/schemas/grdr.kit.v1alpha1.CredentialClass'
+        storeKind:
+          title: store_kind
+          description: Storage format kind hosting the matched secret.
+          $ref: '#/components/schemas/grdr.kit.v1alpha1.SecretStoreKind'
+        cred:
+          title: cred
+          description: Reused pseudonymised credential reference metadata.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.CredAction'
+      title: SecretAccess
+      additionalProperties: false
+      description: Emitted when an agent reads or opens a matched secret locator without exposing secret material.
+    grdr.kit.v1alpha1.SecretStoreKind:
+      type: string
+      title: SecretStoreKind
+      enum:
+        - SECRET_STORE_KIND_UNSPECIFIED
+        - SECRET_STORE_KIND_DOTENV
+        - SECRET_STORE_KIND_PLAINTEXT_FILE
+        - SECRET_STORE_KIND_INI_PROFILE
+        - SECRET_STORE_KIND_JSON_OAUTH
+        - SECRET_STORE_KIND_SERVICE_ACCOUNT_JSON
+        - SECRET_STORE_KIND_JSON_TOKEN_CACHE
+        - SECRET_STORE_KIND_DOCKER_CONFIG
+        - SECRET_STORE_KIND_KUBECONFIG
+        - SECRET_STORE_KIND_INI_TOKEN
+        - SECRET_STORE_KIND_NETRC
+        - SECRET_STORE_KIND_KEYRING_DIR
+        - SECRET_STORE_KIND_PRIVATE_KEY_FILE
+        - SECRET_STORE_KIND_YAML_HOSTS
+        - SECRET_STORE_KIND_AGENT_STORE
+        - SECRET_STORE_KIND_MCP_ENV
+        - SECRET_STORE_KIND_SHELL_PROFILE
+        - SECRET_STORE_KIND_HONEYTOKEN
+      description: Secret storage mechanism matched by credential locator rules (closed enum).
+    grdr.kit.v1alpha1.SessionEndReason:
+      type: string
+      title: SessionEndReason
+      enum:
+        - SESSION_END_REASON_UNSPECIFIED
+        - SESSION_END_REASON_COMPLETED
+        - SESSION_END_REASON_USER_CANCELLED
+        - SESSION_END_REASON_ERROR
+        - SESSION_END_REASON_PROCESS_EXITED
+        - SESSION_END_REASON_IDLE_TIMEOUT
+        - SESSION_END_REASON_SIGNALLED
+      description: Reason an agent execution session ended (closed enum).
+    grdr.kit.v1alpha1.SessionEnded:
+      type: object
+      properties:
+        sessionId:
+          type: string
+          title: session_id
+          description: Unique session identifier (ses_...).
+        reason:
+          title: reason
+          description: Typed reason explaining how the session ended.
+          $ref: '#/components/schemas/grdr.kit.v1alpha1.SessionEndReason'
+        durationMs:
+          type: string
+          title: duration_ms
+          format: int64
+          description: Elapsed session duration in milliseconds when measured.
+        exitCode:
+          type:
+            - integer
+            - "null"
+          title: exit_code
+          format: int32
+          description: Backing process exit code when ended by process exit.
+      title: SessionEnded
+      additionalProperties: false
+      description: Emitted when an agent execution session completes or terminates.
+    grdr.kit.v1alpha1.SessionStartReason:
+      type: string
+      title: SessionStartReason
+      enum:
+        - SESSION_START_REASON_UNSPECIFIED
+        - SESSION_START_REASON_INTERACTIVE
+        - SESSION_START_REASON_RESUMED
+        - SESSION_START_REASON_SUBAGENT
+        - SESSION_START_REASON_NON_INTERACTIVE
+      description: Reason a new agent execution session began (closed enum).
+    grdr.kit.v1alpha1.SessionStarted:
+      type: object
+      properties:
+        sessionId:
+          type: string
+          title: session_id
+          description: Unique session identifier (ses_...).
+        parentSessionId:
+          type:
+            - string
+            - "null"
+          title: parent_session_id
+          description: Parent session identifier when spawned as a subagent.
+        reason:
+          title: reason
+          description: Typed start mechanism classification.
+          $ref: '#/components/schemas/grdr.kit.v1alpha1.SessionStartReason'
+        workspace:
+          title: workspace
+          description: Normalised workspace directory path reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PathRef'
+        model:
+          type:
+            - string
+            - "null"
+          title: model
+          description: Active model identifier configured for the session when reported.
+      title: SessionStarted
+      additionalProperties: false
+      description: Emitted when an agent execution session starts.
+    grdr.kit.v1alpha1.ToolCall:
+      type: object
+      properties:
+        phase:
+          title: phase
+          description: Pre-execution intent or post-execution outcome phase.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionPhase'
+        outcome:
+          title: outcome
+          description: Observed execution outcome when known.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionOutcome'
+        toolName:
+          type: string
+          title: tool_name
+          description: Harness-native tool name (for example Bash, Edit, or Grep).
+        durationMs:
+          type:
+            - string
+            - "null"
+          title: duration_ms
+          format: int64
+          description: Tool call elapsed duration in milliseconds when phase is outcome.
+        exec:
+          title: exec
+          description: Reused process execution detail without embedded decision identifiers.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.ExecAction'
+        argumentsRedacted:
+          type:
+            - string
+            - "null"
+          title: arguments_redacted
+          description: Redacted structured harness tool arguments withheld at metadata capture level.
+      title: ToolCall
+      additionalProperties: false
+      description: Emitted for harness tool execution intents and process execution outcomes.
+security: []

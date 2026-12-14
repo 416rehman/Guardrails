@@ -22,6 +22,7 @@ pub(crate) const CODE_ENROLMENT: &str = "GRDR-DAEM-0001";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EnrolledLink {
     pub(crate) server_url: String,
+    pub(crate) server_org_id: Option<String>,
     pub(crate) trust: FleetTrust,
 }
 
@@ -102,10 +103,12 @@ fn read_record(state_dir: &Path) -> Result<Option<EnrolledLink>, String> {
         DeviceLifecycleState::Standalone { .. } => None,
         DeviceLifecycleState::Enrolled {
             server_url,
+            server_org_id,
             fleet_trust,
             ..
         } => Some(EnrolledLink {
             server_url,
+            server_org_id: clean_opt(Some(&server_org_id)),
             trust: *fleet_trust,
         }),
     })
@@ -114,6 +117,14 @@ fn read_record(state_dir: &Path) -> Result<Option<EnrolledLink>, String> {
 /// Reads a regular, non-symlink file within `max_bytes` that passes the owner and mode trust
 /// check. `None` means the file does not exist.
 pub(crate) fn read_trusted_file(path: &Path, max_bytes: u64) -> Result<Option<String>, String> {
+    read_trusted_file_with_trust(path, max_bytes, false)
+}
+
+pub(crate) fn read_trusted_file_with_trust(
+    path: &Path,
+    max_bytes: u64,
+    protected: bool,
+) -> Result<Option<String>, String> {
     let label = redact_path_label(path);
     check_no_ancestor_symlinks(path).map_err(|e| format!("{label}: {e}"))?;
     match std::fs::symlink_metadata(path) {
@@ -127,7 +138,7 @@ pub(crate) fn read_trusted_file(path: &Path, max_bytes: u64) -> Result<Option<St
     }
     let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600)
         .map_err(|e| format!("open {label}: {e}"))?;
-    verify_open_file_trust(&file, false).map_err(|e| format!("trust check {label}: {e}"))?;
+    verify_open_file_trust(&file, protected).map_err(|e| format!("trust check {label}: {e}"))?;
     let mut raw = String::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_string(&mut raw)
@@ -166,9 +177,10 @@ fn merge_overrides(
             .as_ref()
             .and_then(|link| link.trust.deployment_id.clone())
     });
-    let mut trust = record
-        .filter(|link| link.server_url == server_url && link.trust.deployment_id == deployment_id)
-        .map_or_else(FleetTrust::default, |link| link.trust);
+    let matched = record
+        .filter(|link| link.server_url == server_url && link.trust.deployment_id == deployment_id);
+    let server_org_id = matched.as_ref().and_then(|link| link.server_org_id.clone());
+    let mut trust = matched.map_or_else(FleetTrust::default, |link| link.trust);
     trust.deployment_id = deployment_id;
     for pin in overrides
         .spki_pins
@@ -179,10 +191,14 @@ fn merge_overrides(
             trust.spki_pins.push(pin);
         }
     }
-    Ok(Some(EnrolledLink { server_url, trust }))
+    Ok(Some(EnrolledLink {
+        server_url,
+        server_org_id,
+        trust,
+    }))
 }
 
-fn clean_opt(raw: Option<&str>) -> Option<String> {
+pub(crate) fn clean_opt(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
@@ -313,6 +329,7 @@ mod tests {
             resolve(&dir, Profile::Protected),
             FleetLink::Enrolled(EnrolledLink {
                 server_url: SERVER.to_owned(),
+                server_org_id: Some("org_test".to_owned()),
                 trust,
             })
         );

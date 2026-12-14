@@ -14,7 +14,7 @@
   {"query": "Add serde_json as a dependency of grdr-engine for the new parser.", "should_trigger": false},
   {"query": "Bump rust-toolchain.toml to 1.100.1 now that it is fourteen days old.", "should_trigger": false},
   {"query": "Add a same-layer edge from grdr-wire to grdr-model in architecture.toml.", "should_trigger": false},
-  {"query": "Delete the grdr-fastpath-ffi crate, nothing calls it any more.", "should_trigger": false},
+  {"query": "Delete the grdr-compat crate, nothing calls it any more.", "should_trigger": false},
   {"query": "Publish grdr-proto 0.1.0 to crates.io.", "should_trigger": false},
   {"query": "Create a new pnpm package under web/ for the DTCG design tokens.", "should_trigger": false},
   {"query": "Write the specification for the sink interface of the grdr-export crate, including failure modes.", "should_trigger": false},

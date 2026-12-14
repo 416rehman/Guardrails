@@ -353,6 +353,8 @@ pub fn receipt_to_proto(r: &DecisionReceipt) -> pb::DecisionReceipt {
         signature: r.signature.clone(),
         signature_verified: r.signature_verified,
         decided_at: r.decided_at.to_string(),
+        claimed_session_id: r.claimed_session_id.clone(),
+        root_session_id: r.root_session_id.clone(),
     }
 }
 
@@ -379,6 +381,8 @@ pub fn proto_to_receipt(r: pb::DecisionReceipt) -> Result<DecisionReceipt, Strin
         signature: r.signature,
         signature_verified: r.signature_verified,
         decided_at: parse_ts(&r.decided_at)?,
+        claimed_session_id: r.claimed_session_id,
+        root_session_id: r.root_session_id,
     })
 }
 
@@ -422,8 +426,10 @@ pub fn session_to_proto(s: &SessionSummary) -> pb::SessionSummary {
     }
 }
 
-pub fn update_report_to_proto(r: &UpdateReport) -> grdr_proto::canonical::fleet::UpdateReport {
-    grdr_proto::canonical::fleet::UpdateReport {
+pub fn update_report_to_proto(
+    r: &UpdateReport,
+) -> grdr_proto::canonical::fleet::ReportUpdateRequest {
+    grdr_proto::canonical::fleet::ReportUpdateRequest {
         device_id: r.device_id.clone(),
         report_id: r.report_id.clone(),
         channel: r.channel.clone(),
@@ -442,7 +448,7 @@ pub fn update_report_to_proto(r: &UpdateReport) -> grdr_proto::canonical::fleet:
 }
 
 pub fn proto_to_update_report(
-    r: grdr_proto::canonical::fleet::UpdateReport,
+    r: grdr_proto::canonical::fleet::ReportUpdateRequest,
 ) -> Result<UpdateReport, String> {
     let outcome = r
         .outcome

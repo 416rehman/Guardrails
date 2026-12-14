@@ -83,6 +83,7 @@ pub struct EndpointLimits {
     pub hook: crate::limits_hook::EndpointHookLimits,
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
+    pub mcp: crate::limits_mcp::EndpointMcpLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -387,6 +388,7 @@ pub struct ServerRestLimits {
     pub idempotency_in_flight_secs: u64,
     pub edit_anyway_ttl_secs: u64,
     pub step_up_challenge_secs: u64,
+    pub confirmation_nonce_secs: u64,
     pub console_launch_secs: u64,
     pub shutdown_drain_ms: u64,
     pub console_session_secs: u64,

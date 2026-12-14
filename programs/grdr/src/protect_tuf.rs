@@ -666,6 +666,7 @@ mod tests {
                 version: 1,
                 expires: exp,
                 meta: snap_meta,
+                published_unix_s: None,
             },
             &[signer_key],
         )

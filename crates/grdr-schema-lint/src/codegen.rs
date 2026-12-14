@@ -50,6 +50,8 @@ pub struct GeneratedFieldRow {
     pub policy_readable: bool,
     pub sealable: bool,
     pub type_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scalar_type: Option<String>,
     pub repeated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_entry: Option<GeneratedMapSpec>,
@@ -150,6 +152,7 @@ pub fn generate_registry_rs(ctx: &ResolvedSchemaContext) -> Result<String, LintE
     let _ = writeln!(out, "    pub policy_readable: bool,");
     let _ = writeln!(out, "    pub sealable: bool,");
     let _ = writeln!(out, "    pub type_name: Option<&'static str>,");
+    let _ = writeln!(out, "    pub scalar_type: Option<&'static str>,");
     let _ = writeln!(out, "    pub repeated: bool,");
     let _ = writeln!(out, "    pub map_entry: Option<RegistryMapSpec>,");
     let _ = writeln!(out, "}}");
@@ -172,6 +175,14 @@ pub fn generate_registry_rs(ctx: &ResolvedSchemaContext) -> Result<String, LintE
         check_safe_ident(&row.field, "field.field")?;
         if let Some(ref tn) = row.type_name {
             check_safe_ident(tn, "field.type_name")?;
+        }
+        if let Some(ref st) = row.scalar_type {
+            check_safe_ident(st, "field.scalar_type")?;
+        } else if row.type_name.is_none() && row.map_entry.is_none() {
+            return Err(LintError::CaptureOrCodegenViolation {
+                target: row.path,
+                detail: "non-message field is missing scalar_type in registry codegen".into(),
+            });
         }
         if let Some(ref map_spec) = row.map_entry {
             check_safe_ident(&map_spec.key_type, "field.map_entry.key_type")?;
@@ -220,6 +231,10 @@ pub fn generate_registry_rs(ctx: &ResolvedSchemaContext) -> Result<String, LintE
             Some(tn) => format!("Some({tn:?})"),
             None => "None".to_owned(),
         };
+        let st_expr = match row.scalar_type.as_deref() {
+            Some(st) => format!("Some({st:?})"),
+            None => "None".to_owned(),
+        };
         let map_expr = match row.map_entry.as_ref() {
             Some(m) => {
                 let vtn_expr = match m.value_type_name.as_deref() {
@@ -245,6 +260,7 @@ pub fn generate_registry_rs(ctx: &ResolvedSchemaContext) -> Result<String, LintE
         let _ = writeln!(out, "        policy_readable: {},", row.policy_readable);
         let _ = writeln!(out, "        sealable: {},", row.sealable);
         let _ = writeln!(out, "        type_name: {tn_expr},");
+        let _ = writeln!(out, "        scalar_type: {st_expr},");
         let _ = writeln!(out, "        repeated: {},", row.repeated);
         let _ = writeln!(out, "        map_entry: {map_expr},");
         let _ = writeln!(out, "    }},");
@@ -357,6 +373,11 @@ fn snapshot_to_row(f: &FieldSnapshot) -> GeneratedFieldRow {
     } else {
         None
     };
+    let scalar_type = if f.wire_type != 11 && f.map_entry.is_none() {
+        crate::descriptor_rules::wire_type_scalar_slug(f.wire_type).map(str::to_owned)
+    } else {
+        None
+    };
     GeneratedFieldRow {
         path: f.path.clone(),
         package: f.package.clone(),
@@ -369,6 +390,7 @@ fn snapshot_to_row(f: &FieldSnapshot) -> GeneratedFieldRow {
         policy_readable: f.policy_readable,
         sealable: f.sealable,
         type_name,
+        scalar_type,
         repeated: f.label == "repeated",
         map_entry: f.map_entry.as_ref().map(map_snapshot_to_row),
     }

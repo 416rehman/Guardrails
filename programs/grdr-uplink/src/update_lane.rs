@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use crate::dialer::{DialPurpose, NetworkMode, ProxySelection};
 use crate::error::UplinkError;
 use crate::staging_fs::{
-    ensure_ancestors_safe, ensure_not_symlink_if_exists, set_private_file_handle_permissions,
-    sync_parent_dir,
+    create_private_dir_components, ensure_ancestors_safe, ensure_not_symlink_if_exists,
+    set_private_file_handle_permissions, sync_parent_dir,
 };
 use crate::worker_http::LiveEnv;
 use crate::worker_pool::WorkerHttpPool;
@@ -73,13 +73,6 @@ pub struct PollUpdateDirective {
     pub staging_dir: PathBuf,
 }
 
-fn default_metadata_files() -> Vec<String> {
-    DEFAULT_METADATA_FILES
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect()
-}
-
 /// Result returned by `grdr-uplink` after polling and staging TUF metadata and optional payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedUpdateRepoOutcome {
@@ -94,6 +87,13 @@ pub struct StagedUpdateRepoOutcome {
     pub staged_delta_rel_path: Option<String>,
     #[serde(default)]
     pub skipped_reason: Option<String>,
+}
+
+fn default_metadata_files() -> Vec<String> {
+    DEFAULT_METADATA_FILES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
 }
 
 /// Resolve ordered update origins from `install.toml` `update_sources`, enrolled `server_url`,
@@ -448,28 +448,20 @@ fn validate_rel_dir_path(path: &Path) -> Result<(), UplinkError> {
 }
 
 fn validate_safe_rel_path(rel: &str) -> Result<(), UplinkError> {
-    if rel.is_empty()
-        || rel.len() > 255
-        || rel.starts_with('/')
-        || rel.contains('\\')
-        || rel.contains("..")
-        || rel.bytes().any(|b| b == 0 || b < 0x20 || b == 0x7f)
-    {
-        return Err(UplinkError::StagingError {
-            detail: format!("unsafe update file relative path `{rel}`"),
-        });
-    }
-    Ok(())
+    grdr_update::validate_staged_rel_path(rel).map_err(|e| UplinkError::StagingError {
+        detail: format!("unsafe update file relative path `{rel}`: {e}"),
+    })
 }
 
 fn write_staged_rel_file(staging_dir: &Path, rel: &str, bytes: &[u8]) -> Result<(), UplinkError> {
     validate_safe_rel_path(rel)?;
+    create_private_dir_components(staging_dir)?;
+    grdr_update::ensure_staged_rel_parent_dir(staging_dir, rel).map_err(|e| {
+        UplinkError::StagingError {
+            detail: format!("unsafe update staging directory for `{rel}`: {e}"),
+        }
+    })?;
     let target = staging_dir.join(rel);
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| UplinkError::Io {
-            detail: format!("create update staging directory {}: {e}", parent.display()),
-        })?;
-    }
     ensure_ancestors_safe(&target)?;
     ensure_not_symlink_if_exists(&target)?;
     let tmp = target.with_extension("part");
@@ -659,3 +651,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 }
+
+#[cfg(test)]
+#[path = "update_lane_security_tests.rs"]
+mod security_tests;

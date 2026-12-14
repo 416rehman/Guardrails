@@ -1,0 +1,502 @@
+openapi: 3.1.0
+info:
+  title: grdr.api.activity.v1alpha1
+  description: API documentation for grdr.api.activity.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.api.activity.v1alpha1.SavedViewService/CreateSavedView:
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.SavedViewService
+      summary: CreateSavedView
+      description: Saves a view owned by the caller.
+      operationId: grdr.api.activity.v1alpha1.SavedViewService.CreateSavedView
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.CreateSavedViewRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.CreateSavedViewResponse'
+  /grdr.api.activity.v1alpha1.SavedViewService/DeleteSavedView:
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.SavedViewService
+      summary: DeleteSavedView
+      description: Deletes one of the caller's views.
+      operationId: grdr.api.activity.v1alpha1.SavedViewService.DeleteSavedView
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.DeleteSavedViewRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.DeleteSavedViewResponse'
+  /grdr.api.activity.v1alpha1.SavedViewService/ListSavedViews:
+    get:
+      tags:
+        - grdr.api.activity.v1alpha1.SavedViewService
+      summary: ListSavedViews
+      description: Lists the caller's private views and the organisation's shared views.
+      operationId: grdr.api.activity.v1alpha1.SavedViewService.ListSavedViews.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ListSavedViewsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ListSavedViewsResponse'
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.SavedViewService
+      summary: ListSavedViews
+      description: Lists the caller's private views and the organisation's shared views.
+      operationId: grdr.api.activity.v1alpha1.SavedViewService.ListSavedViews
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ListSavedViewsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ListSavedViewsResponse'
+  /grdr.api.activity.v1alpha1.SavedViewService/UpdateSavedView:
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.SavedViewService
+      summary: UpdateSavedView
+      description: Changes one of the caller's views.
+      operationId: grdr.api.activity.v1alpha1.SavedViewService.UpdateSavedView
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.UpdateSavedViewRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.UpdateSavedViewResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    grdr.api.activity.v1alpha1.CreateSavedViewRequest:
+      type: object
+      properties:
+        view:
+          title: view
+          description: View to create; `id`, `owner` and `update_time` are set by the server.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SavedView'
+      title: CreateSavedViewRequest
+      additionalProperties: false
+      description: Request for CreateSavedView.
+    grdr.api.activity.v1alpha1.CreateSavedViewResponse:
+      type: object
+      properties:
+        view:
+          title: view
+          description: The created view.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SavedView'
+      title: CreateSavedViewResponse
+      additionalProperties: false
+      description: Response for CreateSavedView.
+    grdr.api.activity.v1alpha1.DeleteSavedViewRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: View identifier.
+      title: DeleteSavedViewRequest
+      additionalProperties: false
+      description: Request for DeleteSavedView.
+    grdr.api.activity.v1alpha1.DeleteSavedViewResponse:
+      type: object
+      title: DeleteSavedViewResponse
+      additionalProperties: false
+      description: Response for DeleteSavedView.
+    grdr.api.activity.v1alpha1.ListSavedViewsRequest:
+      type: object
+      properties:
+        routeId:
+          type: string
+          title: route_id
+          description: Only views for this route; empty lists every route.
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size (default 50, maximum 1000).
+        pageToken:
+          type: string
+          title: page_token
+          description: AEAD-sealed opaque page cursor token.
+      title: ListSavedViewsRequest
+      additionalProperties: false
+      description: Request for ListSavedViews.
+    grdr.api.activity.v1alpha1.ListSavedViewsResponse:
+      type: object
+      properties:
+        views:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SavedView'
+          title: views
+          description: The caller's private views and the organisation's shared views, by name.
+        revision:
+          title: revision
+          description: Revision of the views read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+        pageInfo:
+          title: page_info
+          description: Page metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PageInfo'
+      title: ListSavedViewsResponse
+      additionalProperties: false
+      description: Response for ListSavedViews.
+    grdr.api.activity.v1alpha1.SavedView:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: View identifier, assigned by the server.
+        name:
+          type: string
+          title: name
+          description: Name shown in the Saved views menu.
+        routeId:
+          type: string
+          title: route_id
+          description: Route the view opens, from the console route registry.
+        search:
+          type: string
+          title: search
+          description: URL search string holding the Lens and page settings; its filter can name a person.
+        owner:
+          type: string
+          title: owner
+          description: Principal that owns the view.
+        visibility:
+          title: visibility
+          description: Who can open the view.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SavedViewVisibility'
+        updateTime:
+          type: string
+          title: update_time
+          description: RFC 3339 time of the last change.
+      title: SavedView
+      additionalProperties: false
+      description: A named Activity view.
+    grdr.api.activity.v1alpha1.SavedViewVisibility:
+      type: string
+      title: SavedViewVisibility
+      enum:
+        - SAVED_VIEW_VISIBILITY_UNSPECIFIED
+        - SAVED_VIEW_VISIBILITY_PRIVATE
+        - SAVED_VIEW_VISIBILITY_ORGANISATION
+      description: Who can open a saved view.
+    grdr.api.activity.v1alpha1.UpdateSavedViewRequest:
+      type: object
+      properties:
+        view:
+          title: view
+          description: View with its new name, route, search and visibility; matched by `id`.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SavedView'
+      title: UpdateSavedViewRequest
+      additionalProperties: false
+      description: Request for UpdateSavedView.
+    grdr.api.activity.v1alpha1.UpdateSavedViewResponse:
+      type: object
+      properties:
+        view:
+          title: view
+          description: The updated view.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SavedView'
+      title: UpdateSavedViewResponse
+      additionalProperties: false
+      description: Response for UpdateSavedView.
+    grdr.common.v1alpha1.PageInfo:
+      type: object
+      properties:
+        nextPageToken:
+          type: string
+          title: next_page_token
+          description: AEAD-sealed opaque cursor token for fetching the next page.
+        prevPageToken:
+          type: string
+          title: prev_page_token
+          description: AEAD-sealed opaque cursor token for returning to the previous page.
+        totalSizeEstimate:
+          type: string
+          title: total_size_estimate
+          format: int64
+          description: Estimated total matching rows from server metadata without full table count.
+        hasMore:
+          type: boolean
+          title: has_more
+          description: True when more matching items remain after the current page.
+      title: PageInfo
+      additionalProperties: false
+      description: AIP-158 cursor pagination metadata returned by all list endpoints.
+    grdr.common.v1alpha1.RevisionMeta:
+      type: object
+      properties:
+        etag:
+          type: string
+          title: etag
+          description: Strong or weak ETag value computed from collection revision, filter, and order.
+        highWaterMark:
+          type: string
+          title: high_water_mark
+          format: int64
+          description: Monotonic collection high-water mark sequence number.
+      title: RevisionMeta
+      additionalProperties: false
+      description: Revision and caching metadata for conditional GET and optimistic updates.
+security: []
+tags:
+  - name: grdr.api.activity.v1alpha1.SavedViewService
+    description: Saved Activity views; only the owner changes a view, and sharing one is audited.

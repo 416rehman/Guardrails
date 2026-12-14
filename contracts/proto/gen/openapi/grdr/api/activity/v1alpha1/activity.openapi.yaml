@@ -1,0 +1,2774 @@
+openapi: 3.1.0
+info:
+  title: grdr.api.activity.v1alpha1
+  description: API documentation for grdr.api.activity.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.api.activity.v1alpha1.ActivityService/AggregateEvents:
+    get:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: AggregateEvents
+      description: Counts events over time and by up to two fields.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.AggregateEvents.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.AggregateEventsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.AggregateEventsResponse'
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: AggregateEvents
+      description: Counts events over time and by up to two fields.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.AggregateEvents
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.AggregateEventsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.AggregateEventsResponse'
+  /grdr.api.activity.v1alpha1.ActivityService/CompareEvents:
+    get:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: CompareEvents
+      description: Ranks dimensions by how a selection differs from a baseline.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.CompareEvents.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.CompareEventsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.CompareEventsResponse'
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: CompareEvents
+      description: Ranks dimensions by how a selection differs from a baseline.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.CompareEvents
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.CompareEventsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.CompareEventsResponse'
+  /grdr.api.activity.v1alpha1.ActivityService/GetActivitySchema:
+    get:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: GetActivitySchema
+      description: Returns the field registry visible to the caller.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.GetActivitySchema.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetActivitySchemaRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetActivitySchemaResponse'
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: GetActivitySchema
+      description: Returns the field registry visible to the caller.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.GetActivitySchema
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetActivitySchemaRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetActivitySchemaResponse'
+  /grdr.api.activity.v1alpha1.ActivityService/GetEvent:
+    get:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: GetEvent
+      description: Returns one event with its receipt and neighbours.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.GetEvent.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetEventRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetEventResponse'
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: GetEvent
+      description: Returns one event with its receipt and neighbours.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.GetEvent
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetEventRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetEventResponse'
+  /grdr.api.activity.v1alpha1.ActivityService/GetFacetCounts:
+    get:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: GetFacetCounts
+      description: Counts the top values of several facets in one request.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.GetFacetCounts.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetFacetCountsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetFacetCountsResponse'
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: GetFacetCounts
+      description: Counts the top values of several facets in one request.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.GetFacetCounts
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetFacetCountsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetFacetCountsResponse'
+  /grdr.api.activity.v1alpha1.ActivityService/GetSessionSummary:
+    get:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: GetSessionSummary
+      description: Returns a session's header, turn index, counts, markers and time bounds.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.GetSessionSummary.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetSessionSummaryRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetSessionSummaryResponse'
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: GetSessionSummary
+      description: Returns a session's header, turn index, counts, markers and time bounds.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.GetSessionSummary
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetSessionSummaryRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.GetSessionSummaryResponse'
+  /grdr.api.activity.v1alpha1.ActivityService/ListEventPatterns:
+    get:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: ListEventPatterns
+      description: Groups events by target template.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.ListEventPatterns.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ListEventPatternsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ListEventPatternsResponse'
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: ListEventPatterns
+      description: Groups events by target template.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.ListEventPatterns
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ListEventPatternsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ListEventPatternsResponse'
+  /grdr.api.activity.v1alpha1.ActivityService/ListSessionEvents:
+    get:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: ListSessionEvents
+      description: Pages a session's events from an anchor.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.ListSessionEvents.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ListSessionEventsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ListSessionEventsResponse'
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: ListSessionEvents
+      description: Pages a session's events from an anchor.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.ListSessionEvents
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ListSessionEventsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ListSessionEventsResponse'
+  /grdr.api.activity.v1alpha1.ActivityService/SearchEvents:
+    get:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: SearchEvents
+      description: Lists events in time order with keyset paging.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.SearchEvents.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SearchEventsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SearchEventsResponse'
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: SearchEvents
+      description: Lists events in time order with keyset paging.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.SearchEvents
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SearchEventsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SearchEventsResponse'
+  /grdr.api.activity.v1alpha1.ActivityService/SuggestValues:
+    get:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: SuggestValues
+      description: Completes values of a filterable field.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.SuggestValues.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SuggestValuesRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SuggestValuesResponse'
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: SuggestValues
+      description: Completes values of a filterable field.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.SuggestValues
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SuggestValuesRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SuggestValuesResponse'
+  /grdr.api.activity.v1alpha1.ActivityService/TailEvents:
+    get:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: TailEvents
+      description: Counts matching events newer than the caller's newest.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.TailEvents.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.TailEventsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.TailEventsResponse'
+    post:
+      tags:
+        - grdr.api.activity.v1alpha1.ActivityService
+      summary: TailEvents
+      description: Counts matching events newer than the caller's newest.
+      operationId: grdr.api.activity.v1alpha1.ActivityService.TailEvents
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.activity.v1alpha1.TailEventsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.activity.v1alpha1.TailEventsResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    grdr.api.activity.v1alpha1.ActivityEvent:
+      type: object
+      properties:
+        eventId:
+          type: string
+          title: event_id
+          description: Event identifier.
+        observedTime:
+          type: string
+          title: observed_time
+          description: RFC 3339 time the decision was made.
+        verdict:
+          title: verdict
+          description: Verdict the action received.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
+        watchHit:
+          type: boolean
+          title: watch_hit
+          description: True when a rule in Watch mode would have asked or blocked.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name.
+        actionClass:
+          title: action_class
+          description: Class of the action.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+        controlPoint:
+          title: control_point
+          description: Control point that saw the action.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlPoint'
+        modeApplied:
+          title: mode_applied
+          description: Mode of the rule that decided, when a rule decided.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        ruleId:
+          type: string
+          title: rule_id
+          description: Rule that decided, empty when no rule matched.
+        packId:
+          type: string
+          title: pack_id
+          description: Pack of the rule that decided.
+        targetTemplate:
+          type: string
+          title: target_template
+          description: Structural signature of the target, computed at ingest without copying any of its characters.
+        findingLinked:
+          type: boolean
+          title: finding_linked
+          description: True when the event is evidence of a Finding.
+        deviceId:
+          type: string
+          title: device_id
+          description: Device identifier.
+        sessionId:
+          type: string
+          title: session_id
+          description: Session identifier.
+        turnIndex:
+          type: integer
+          title: turn_index
+          description: Turn of the session the action belongs to.
+        receiptId:
+          type: string
+          title: receipt_id
+          description: Receipt identifier.
+        userId:
+          type: string
+          title: user_id
+          description: Attributed user identifier or pseudonym; filterable, never grouped, ranked or sorted.
+        userDisplay:
+          type: string
+          title: user_display
+          description: Attributed user display name.
+        target:
+          type: string
+          title: target
+          description: Action target; returned only by GetEvent under a content grant.
+        reason:
+          type: string
+          title: reason
+          description: Redacted decision reason; returned only by GetEvent under a content grant.
+      title: ActivityEvent
+      additionalProperties: false
+      description: One agent action with its decision, the row of every Activity read.
+    grdr.api.activity.v1alpha1.ActivityField:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Field name used in filters, group-bys and facets.
+        valueType:
+          title: value_type
+          description: Value type.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.FieldValueType'
+        values:
+          type: array
+          items:
+            type: string
+          title: values
+          description: Values of an enum field, by wire name.
+        filterable:
+          type: boolean
+          title: filterable
+          description: Field may appear in the filter.
+        sortable:
+          type: boolean
+          title: sortable
+          description: Field may order results.
+        groupable:
+          title: groupable
+          description: Field may be a group-by key.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Grouping'
+        facet:
+          title: facet
+          description: Facet rail visibility; facets are listed in registry order.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FacetVisibility'
+        bubbleup:
+          type: boolean
+          title: bubbleup
+          description: Field is ranked when a comparison names no dimensions.
+        rollup:
+          title: rollup
+          description: Finest roll-up grain that carries the field.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RollupGrain'
+        dataClass:
+          title: data_class
+          description: Privacy class of the field's values.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.SchemaDataClass'
+      title: ActivityField
+      additionalProperties: false
+      description: One field of the Activity field registry.
+    grdr.api.activity.v1alpha1.ActivityScope:
+      type: object
+      not:
+        required:
+          - organisation
+          - device
+      properties:
+        organisation:
+          title: organisation
+          description: The caller's whole organisation.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.OrganisationScope'
+        device:
+          title: device
+          description: One device.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.DeviceScope'
+      title: ActivityScope
+      additionalProperties: false
+      description: |-
+        Population an Activity read covers.
+
+        At most one of `organisation`, `device` may be set.
+    grdr.api.activity.v1alpha1.AggregateEventsRequest:
+      type: object
+      not:
+        required:
+          - intervalSeconds
+          - autoBuckets
+      properties:
+        lens:
+          title: lens
+          description: Population to aggregate.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.Lens'
+        intervalSeconds:
+          type: string
+          title: interval_seconds
+          format: int64
+          description: Bucket width in seconds.
+        autoBuckets:
+          type: integer
+          title: auto_buckets
+          description: Number of buckets the server fits to the range.
+        groupBy:
+          type: array
+          items:
+            type: string
+          title: group_by
+          description: Group-by fields; at most two.
+        measures:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.Measure'
+          title: measures
+          description: Measures to report; empty means events.
+        topK:
+          type: integer
+          title: top_k
+          description: Keep the largest groups only; zero means the server default.
+      title: AggregateEventsRequest
+      additionalProperties: false
+      description: |-
+        Request for AggregateEvents.
+
+        At most one of `intervalSeconds`, `autoBuckets` may be set.
+    grdr.api.activity.v1alpha1.AggregateEventsResponse:
+      type: object
+      properties:
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.AggregateRow'
+          title: rows
+          description: Rows per bucket and group, in time order.
+        totals:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.AggregateRow'
+          title: totals
+          description: Totals per group over the whole range.
+        intervalSeconds:
+          type: string
+          title: interval_seconds
+          format: int64
+          description: Bucket width the server used, in seconds.
+        coverage:
+          title: coverage
+          description: Exactness of the answer.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Coverage'
+        revision:
+          title: revision
+          description: Revision of the data read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: AggregateEventsResponse
+      additionalProperties: false
+      description: Response for AggregateEvents.
+    grdr.api.activity.v1alpha1.AggregateRow:
+      type: object
+      properties:
+        bucketStart:
+          type: string
+          title: bucket_start
+          description: RFC 3339 start of the bucket; empty for totals.
+        key:
+          type: array
+          items:
+            type: string
+          title: key
+          description: Group key values, one per group-by field, by wire name.
+        values:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.MeasureValue'
+          title: values
+          description: Measure values.
+        suppressed:
+          type: boolean
+          title: suppressed
+          description: The group is smaller than the organisation threshold and could single out a person; shown as "fewer than N".
+      title: AggregateRow
+      additionalProperties: false
+      description: One group of an aggregate, optionally inside a time bucket.
+    grdr.api.activity.v1alpha1.CompareEventsRequest:
+      type: object
+      properties:
+        selection:
+          title: selection
+          description: Population under study.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.Lens'
+        baseline:
+          title: baseline
+          description: Population to compare with.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.Lens'
+        dimensions:
+          type: array
+          items:
+            type: string
+          title: dimensions
+          description: Fields to compare; empty means every BubbleUp field.
+        topK:
+          type: integer
+          title: top_k
+          description: Values per dimension; zero means the server default.
+      title: CompareEventsRequest
+      additionalProperties: false
+      description: Request for CompareEvents.
+    grdr.api.activity.v1alpha1.CompareEventsResponse:
+      type: object
+      properties:
+        dimensions:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.DimensionComparison'
+          title: dimensions
+          description: Dimensions ranked by divergence, largest first.
+        selectionTotal:
+          type: string
+          title: selection_total
+          format: int64
+          description: Selection events counted.
+        baselineTotal:
+          type: string
+          title: baseline_total
+          format: int64
+          description: Baseline events counted.
+        coverage:
+          title: coverage
+          description: Exactness of the less exact of the two reads.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Coverage'
+        revision:
+          title: revision
+          description: Revision of the data read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: CompareEventsResponse
+      additionalProperties: false
+      description: Response for CompareEvents.
+    grdr.api.activity.v1alpha1.DeviceScope:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Device identifier.
+      title: DeviceScope
+      additionalProperties: false
+      description: One device of the organisation.
+    grdr.api.activity.v1alpha1.DimensionComparison:
+      type: object
+      properties:
+        field:
+          type: string
+          title: field
+          description: Field compared.
+        divergencePpm:
+          type: integer
+          title: divergence_ppm
+          description: Total variation distance between the two distributions, in parts per million.
+        values:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ValueShare'
+          title: values
+          description: Values ranked by how far their shares differ.
+      title: DimensionComparison
+      additionalProperties: false
+      description: Comparison of one dimension.
+    grdr.api.activity.v1alpha1.EventCursor:
+      type: object
+      properties:
+        observedTime:
+          type: string
+          title: observed_time
+          description: RFC 3339 time of the event.
+        eventId:
+          type: string
+          title: event_id
+          description: Event identifier breaking ties at the same time.
+      title: EventCursor
+      additionalProperties: false
+      description: Keyset position of an event in time order.
+    grdr.api.activity.v1alpha1.EventPattern:
+      type: object
+      properties:
+        template:
+          type: string
+          title: template
+          description: Target template.
+        count:
+          type: string
+          title: count
+          format: int64
+          description: Matching events.
+        verdictMix:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.VerdictCount'
+          title: verdict_mix
+          description: |-
+            Events per Verdict. On a person-linked Lens a Verdict below the organisation threshold is
+             left out.
+        watchHits:
+          type: string
+          title: watch_hits
+          format: int64
+          description: |-
+            Watch hits among the events; zero on a person-linked Lens when below the organisation
+             threshold.
+        firstSeen:
+          type: string
+          title: first_seen
+          description: RFC 3339 time of the first event.
+        lastSeen:
+          type: string
+          title: last_seen
+          description: RFC 3339 time of the last event.
+        sparkline:
+          type: array
+          items:
+            type: string
+            format: int64
+          title: sparkline
+          description: |-
+            Events per equal slice of the range, oldest first. On a person-linked Lens a slice below
+             the organisation threshold reads zero.
+        suppressed:
+          type: boolean
+          title: suppressed
+          description: |-
+            Fewer events than the organisation threshold on a person-linked Lens; every count is zero,
+             the times are empty and the mix is empty.
+      title: EventPattern
+      additionalProperties: false
+      description: Events sharing one target template.
+    grdr.api.activity.v1alpha1.FacetCounts:
+      type: object
+      properties:
+        field:
+          type: string
+          title: field
+          description: Facet field name.
+        values:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.FacetValue'
+          title: values
+          description: Largest values, largest first.
+        otherCount:
+          type: string
+          title: other_count
+          format: int64
+          description: Matching events outside the listed values.
+      title: FacetCounts
+      additionalProperties: false
+      description: Top values of one facet.
+    grdr.api.activity.v1alpha1.FacetValue:
+      type: object
+      properties:
+        value:
+          type: string
+          title: value
+          description: Value by wire name.
+        count:
+          type: string
+          title: count
+          format: int64
+          description: Matching events; zero when `suppressed` is set.
+        suppressed:
+          type: boolean
+          title: suppressed
+          description: Fewer events than the organisation threshold; shown as "fewer than N".
+      title: FacetValue
+      additionalProperties: false
+      description: Count of one facet value.
+    grdr.api.activity.v1alpha1.FieldValueType:
+      type: string
+      title: FieldValueType
+      enum:
+        - FIELD_VALUE_TYPE_UNSPECIFIED
+        - FIELD_VALUE_TYPE_TEXT
+        - FIELD_VALUE_TYPE_ENUM
+        - FIELD_VALUE_TYPE_BOOL
+        - FIELD_VALUE_TYPE_NUMBER
+        - FIELD_VALUE_TYPE_TIME
+      description: Kind of value a registry field holds.
+    grdr.api.activity.v1alpha1.GetActivitySchemaRequest:
+      type: object
+      title: GetActivitySchemaRequest
+      additionalProperties: false
+      description: Request for GetActivitySchema.
+    grdr.api.activity.v1alpha1.GetActivitySchemaResponse:
+      type: object
+      properties:
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ActivityField'
+          title: fields
+          description: Registry fields visible to the caller, in registry order.
+        retentionSeconds:
+          type: string
+          title: retention_seconds
+          format: int64
+          description: Longest range the organisation retains, in seconds.
+      title: GetActivitySchemaResponse
+      additionalProperties: false
+      description: Response for GetActivitySchema.
+    grdr.api.activity.v1alpha1.GetEventRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Event identifier.
+        includeContent:
+          type: boolean
+          title: include_content
+          description: Return content fields; needs a content grant and is audited.
+      title: GetEventRequest
+      additionalProperties: false
+      description: Request for GetEvent.
+    grdr.api.activity.v1alpha1.GetEventResponse:
+      type: object
+      properties:
+        event:
+          title: event
+          description: The event; content fields only under a content grant.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ActivityEvent'
+        receipt:
+          title: receipt
+          description: Signed decision receipt.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.DecisionReceipt'
+        previousEventId:
+          type: string
+          title: previous_event_id
+          description: Previous event in the same session.
+        nextEventId:
+          type: string
+          title: next_event_id
+          description: Next event in the same session.
+        revision:
+          title: revision
+          description: Revision of the data read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: GetEventResponse
+      additionalProperties: false
+      description: Response for GetEvent.
+    grdr.api.activity.v1alpha1.GetFacetCountsRequest:
+      type: object
+      properties:
+        lens:
+          title: lens
+          description: Population to count.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.Lens'
+        facets:
+          type: array
+          items:
+            type: string
+          title: facets
+          description: Facet fields to count; only expanded facets.
+        topK:
+          type: integer
+          title: top_k
+          description: Values per facet; zero means the server default.
+        excludeOwn:
+          type: boolean
+          title: exclude_own
+          description: Count each facet without the filter's own terms on that facet, so its other values stay visible.
+      title: GetFacetCountsRequest
+      additionalProperties: false
+      description: Request for GetFacetCounts.
+    grdr.api.activity.v1alpha1.GetFacetCountsResponse:
+      type: object
+      properties:
+        facets:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.FacetCounts'
+          title: facets
+          description: Counts per requested facet, in request order.
+        coverage:
+          title: coverage
+          description: Exactness of the answer.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Coverage'
+        revision:
+          title: revision
+          description: Revision of the data read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: GetFacetCountsResponse
+      additionalProperties: false
+      description: Response for GetFacetCounts.
+    grdr.api.activity.v1alpha1.GetSessionSummaryRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Session identifier.
+      title: GetSessionSummaryRequest
+      additionalProperties: false
+      description: Request for GetSessionSummary.
+    grdr.api.activity.v1alpha1.GetSessionSummaryResponse:
+      type: object
+      properties:
+        session:
+          title: session
+          description: Session header.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.SessionSummary'
+        turns:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.TurnIndexEntry'
+          title: turns
+          description: Turns in order.
+        verdicts:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.VerdictCount'
+          title: verdicts
+          description: Events per Verdict.
+        markers:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SessionMarker'
+          title: markers
+          description: Block, Ask, Watch hit and Finding markers in time order; bounded by the server.
+        startTime:
+          type: string
+          title: start_time
+          description: RFC 3339 time of the first event.
+        endTime:
+          type: string
+          title: end_time
+          description: RFC 3339 time of the last event.
+        coverage:
+          title: coverage
+          description: Exactness of the answer.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Coverage'
+        revision:
+          title: revision
+          description: Revision of the data read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: GetSessionSummaryResponse
+      additionalProperties: false
+      description: Response for GetSessionSummary.
+    grdr.api.activity.v1alpha1.Lens:
+      type: object
+      not:
+        required:
+          - timeRange
+          - relativeWindow
+      properties:
+        scope:
+          title: scope
+          description: Population scope.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ActivityScope'
+        timeRange:
+          title: time_range
+          description: Absolute time range.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.TimeRange'
+        relativeWindow:
+          title: relative_window
+          description: Window ending now.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.RelativeWindow'
+        filter:
+          type: string
+          title: filter
+          description: AIP-160 filter over filterable registry fields; time stays outside the filter.
+      title: Lens
+      additionalProperties: false
+      description: |-
+        The population every pane reads: scope, time and one AIP-160 filter.
+
+        At most one of `timeRange`, `relativeWindow` may be set.
+    grdr.api.activity.v1alpha1.ListEventPatternsRequest:
+      type: object
+      properties:
+        lens:
+          title: lens
+          description: Population to group.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.Lens'
+        topK:
+          type: integer
+          title: top_k
+          description: Patterns to return; zero means the server default.
+      title: ListEventPatternsRequest
+      additionalProperties: false
+      description: Request for ListEventPatterns.
+    grdr.api.activity.v1alpha1.ListEventPatternsResponse:
+      type: object
+      properties:
+        patterns:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.EventPattern'
+          title: patterns
+          description: Patterns, largest first.
+        coverage:
+          title: coverage
+          description: Exactness of the answer.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Coverage'
+        revision:
+          title: revision
+          description: Revision of the data read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListEventPatternsResponse
+      additionalProperties: false
+      description: Response for ListEventPatterns.
+    grdr.api.activity.v1alpha1.ListSessionEventsRequest:
+      type: object
+      not:
+        anyOf:
+          - required:
+              - eventId
+              - turnIndex
+          - required:
+              - eventId
+              - time
+          - required:
+              - turnIndex
+              - time
+      properties:
+        id:
+          type: string
+          title: id
+          description: Session identifier.
+        lens:
+          title: lens
+          description: Filter applied inside the session; its scope and window are ignored.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.Lens'
+        eventId:
+          type: string
+          title: event_id
+          description: Start at this event.
+        turnIndex:
+          type: integer
+          title: turn_index
+          description: Start at the first event of this turn.
+        time:
+          type: string
+          title: time
+          description: Start at this RFC 3339 time.
+        direction:
+          title: direction
+          description: Direction to read from the anchor.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.PageDirection'
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size; bounded by the server.
+      title: ListSessionEventsRequest
+      additionalProperties: false
+      description: |-
+        Request for ListSessionEvents.
+
+        At most one of `eventId`, `turnIndex`, `time` may be set.
+    grdr.api.activity.v1alpha1.ListSessionEventsResponse:
+      type: object
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ActivityEvent'
+          title: events
+          description: Events in time order.
+        before:
+          title: before
+          description: Anchor for the page before; unset at the start.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.EventCursor'
+        after:
+          title: after
+          description: Anchor for the page after; unset at the end.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.EventCursor'
+        coverage:
+          title: coverage
+          description: Exactness of the answer.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Coverage'
+        revision:
+          title: revision
+          description: Revision of the data read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListSessionEventsResponse
+      additionalProperties: false
+      description: Response for ListSessionEvents.
+    grdr.api.activity.v1alpha1.Measure:
+      type: string
+      title: Measure
+      enum:
+        - MEASURE_UNSPECIFIED
+        - MEASURE_EVENTS
+        - MEASURE_SESSIONS
+        - MEASURE_DEVICES
+      description: Quantity an aggregate reports per bucket and group.
+    grdr.api.activity.v1alpha1.MeasureValue:
+      type: object
+      properties:
+        measure:
+          title: measure
+          description: Measure reported.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.Measure'
+        value:
+          type: string
+          title: value
+          format: int64
+          description: Value; zero when `suppressed` is set.
+      title: MeasureValue
+      additionalProperties: false
+      description: Value of one measure.
+    grdr.api.activity.v1alpha1.OrganisationScope:
+      type: object
+      title: OrganisationScope
+      additionalProperties: false
+      description: The caller's whole organisation.
+    grdr.api.activity.v1alpha1.PageDirection:
+      type: string
+      title: PageDirection
+      enum:
+        - PAGE_DIRECTION_UNSPECIFIED
+        - PAGE_DIRECTION_FORWARD
+        - PAGE_DIRECTION_BACKWARD
+      description: Direction to page from an anchor.
+    grdr.api.activity.v1alpha1.RelativeWindow:
+      type: object
+      properties:
+        seconds:
+          type: string
+          title: seconds
+          format: int64
+          description: Length of the window in seconds.
+      title: RelativeWindow
+      additionalProperties: false
+      description: Window ending now, resolved by the server when the read runs.
+    grdr.api.activity.v1alpha1.SearchEventsRequest:
+      type: object
+      properties:
+        lens:
+          title: lens
+          description: Population to search.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.Lens'
+        orderBy:
+          type: string
+          title: order_by
+          description: '`observed_time desc` (default) or `observed_time asc`.'
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested page size; bounded by the server.
+        after:
+          title: after
+          description: Continue after this event.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.EventCursor'
+        jumpTo:
+          type: string
+          title: jump_to
+          description: RFC 3339 time to jump to; ignored when `after` is set.
+      title: SearchEventsRequest
+      additionalProperties: false
+      description: Request for SearchEvents.
+    grdr.api.activity.v1alpha1.SearchEventsResponse:
+      type: object
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.activity.v1alpha1.ActivityEvent'
+          title: events
+          description: Page of events; content fields are always empty.
+        next:
+          title: next
+          description: Cursor for the next page; unset on the last page.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.EventCursor'
+        totalSizeEstimate:
+          type: string
+          title: total_size_estimate
+          format: int64
+          description: Estimated number of matching events.
+        coverage:
+          title: coverage
+          description: Exactness of the answer.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Coverage'
+        revision:
+          title: revision
+          description: Revision of the data read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: SearchEventsResponse
+      additionalProperties: false
+      description: Response for SearchEvents.
+    grdr.api.activity.v1alpha1.SessionMarker:
+      type: object
+      properties:
+        kind:
+          title: kind
+          description: Marker kind.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.SessionMarkerKind'
+        time:
+          type: string
+          title: time
+          description: RFC 3339 time of the event.
+        eventId:
+          type: string
+          title: event_id
+          description: Event the marker points at.
+      title: SessionMarker
+      additionalProperties: false
+      description: A marker on a session's time lane.
+    grdr.api.activity.v1alpha1.SessionMarkerKind:
+      type: string
+      title: SessionMarkerKind
+      enum:
+        - SESSION_MARKER_KIND_UNSPECIFIED
+        - SESSION_MARKER_KIND_BLOCK
+        - SESSION_MARKER_KIND_ASK
+        - SESSION_MARKER_KIND_WATCH_HIT
+        - SESSION_MARKER_KIND_FINDING
+      description: Kind of marker drawn on a session's time lane.
+    grdr.api.activity.v1alpha1.SuggestValuesRequest:
+      type: object
+      properties:
+        field:
+          type: string
+          title: field
+          description: Filterable field to complete.
+        prefix:
+          type: string
+          title: prefix
+          description: Typed prefix.
+        lens:
+          title: lens
+          description: Population to draw values from.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.Lens'
+        limit:
+          type: integer
+          title: limit
+          description: Values to return; zero means the server default.
+      title: SuggestValuesRequest
+      additionalProperties: false
+      description: Request for SuggestValues.
+    grdr.api.activity.v1alpha1.SuggestValuesResponse:
+      type: object
+      properties:
+        values:
+          type: array
+          items:
+            type: string
+          title: values
+          description: Values by wire name, most frequent first.
+        coverage:
+          title: coverage
+          description: Exactness of the answer.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Coverage'
+      title: SuggestValuesResponse
+      additionalProperties: false
+      description: Response for SuggestValues.
+    grdr.api.activity.v1alpha1.TailEventsRequest:
+      type: object
+      properties:
+        lens:
+          title: lens
+          description: Population to watch.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.Lens'
+        since:
+          title: since
+          description: Newest event the caller has; unset counts nothing and returns the head.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.EventCursor'
+      title: TailEventsRequest
+      additionalProperties: false
+      description: Request for TailEvents.
+    grdr.api.activity.v1alpha1.TailEventsResponse:
+      type: object
+      properties:
+        head:
+          title: head
+          description: Newest matching event.
+          $ref: '#/components/schemas/grdr.api.activity.v1alpha1.EventCursor'
+        newCount:
+          type: string
+          title: new_count
+          format: int64
+          description: Matching events after `since`.
+        minIntervalMs:
+          type: integer
+          title: min_interval_ms
+          description: Wait at least this long before asking again.
+        revision:
+          title: revision
+          description: Revision of the data read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: TailEventsResponse
+      additionalProperties: false
+      description: Response for TailEvents.
+    grdr.api.activity.v1alpha1.TimeRange:
+      type: object
+      properties:
+        startTime:
+          type: string
+          title: start_time
+          description: RFC 3339 start time.
+        endTime:
+          type: string
+          title: end_time
+          description: RFC 3339 end time.
+      title: TimeRange
+      additionalProperties: false
+      description: Absolute time range, start inclusive and end exclusive.
+    grdr.api.activity.v1alpha1.TurnIndexEntry:
+      type: object
+      properties:
+        turnIndex:
+          type: integer
+          title: turn_index
+          description: Turn number.
+        firstEventTime:
+          type: string
+          title: first_event_time
+          description: RFC 3339 time of the turn's first event.
+        eventCount:
+          type: string
+          title: event_count
+          format: int64
+          description: Events in the turn.
+      title: TurnIndexEntry
+      additionalProperties: false
+      description: One turn of a session.
+    grdr.api.activity.v1alpha1.ValueShare:
+      type: object
+      properties:
+        value:
+          type: string
+          title: value
+          description: Value by wire name.
+        selectionCount:
+          type: string
+          title: selection_count
+          format: int64
+          description: Selection events with the value.
+        baselineCount:
+          type: string
+          title: baseline_count
+          format: int64
+          description: Baseline events with the value.
+        selectionPpm:
+          type: integer
+          title: selection_ppm
+          description: Share of selection events, in parts per million.
+        baselinePpm:
+          type: integer
+          title: baseline_ppm
+          description: Share of baseline events, in parts per million.
+        suppressed:
+          type: boolean
+          title: suppressed
+          description: Either count is below the organisation threshold on a person-linked field; counts are zero.
+      title: ValueShare
+      additionalProperties: false
+      description: Selection and baseline share of one value.
+    grdr.api.activity.v1alpha1.VerdictCount:
+      type: object
+      properties:
+        verdict:
+          title: verdict
+          description: Verdict.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
+        count:
+          type: string
+          title: count
+          format: int64
+          description: Events with the verdict.
+      title: VerdictCount
+      additionalProperties: false
+      description: Events with one Verdict.
+    grdr.common.v1alpha1.ActionClass:
+      type: string
+      title: ActionClass
+      enum:
+        - ACTION_CLASS_UNSPECIFIED
+        - ACTION_CLASS_EXEC
+        - ACTION_CLASS_FILE_READ
+        - ACTION_CLASS_FILE_WRITE
+        - ACTION_CLASS_FILE_DELETE
+        - ACTION_CLASS_NET_CONNECT
+        - ACTION_CLASS_NET_REQUEST
+        - ACTION_CLASS_LLM_REQUEST
+        - ACTION_CLASS_MCP_CONNECT
+        - ACTION_CLASS_MCP_CALL
+        - ACTION_CLASS_CRED_USE
+        - ACTION_CLASS_AGENT_SPAWN
+        - ACTION_CLASS_CONFIG_CHANGE
+        - ACTION_CLASS_ELEVATE
+        - ACTION_CLASS_UI_ACT
+        - ACTION_CLASS_DATA_FLOW
+      description: High-level agent action classification evaluated by policy (closed enum; Design 04 R-1/13).
+    grdr.common.v1alpha1.AssuranceLevel:
+      type: string
+      title: AssuranceLevel
+      enum:
+        - ASSURANCE_LEVEL_UNSPECIFIED
+        - ASSURANCE_LEVEL_AL0
+        - ASSURANCE_LEVEL_AL1
+        - ASSURANCE_LEVEL_AL2
+        - ASSURANCE_LEVEL_AL3
+        - ASSURANCE_LEVEL_AL4
+      description: Composite endpoint/agent assurance level (AL0..AL4).
+    grdr.common.v1alpha1.ControlPoint:
+      type: string
+      title: ControlPoint
+      enum:
+        - CONTROL_POINT_UNSPECIFIED
+        - CONTROL_POINT_HOOK
+        - CONTROL_POINT_MCP_BROKER
+        - CONTROL_POINT_PROXY
+        - CONTROL_POINT_SANDBOX
+        - CONTROL_POINT_SENSOR
+        - CONTROL_POINT_BROWSER
+        - CONTROL_POINT_GATEWAY
+        - CONTROL_POINT_CONNECTOR
+      description: Enforcement surface where an action attempt was intercepted (closed enum; Design 04).
+    grdr.common.v1alpha1.CouldNotLookReason:
+      type: string
+      title: CouldNotLookReason
+      enum:
+        - COULD_NOT_LOOK_REASON_UNSPECIFIED
+        - COULD_NOT_LOOK_REASON_DEVICE_GAP
+        - COULD_NOT_LOOK_REASON_RETENTION
+        - COULD_NOT_LOOK_REASON_PIPELINE_LAG
+      description: Why a stretch of time could not be read.
+    grdr.common.v1alpha1.Coverage:
+      type: object
+      not:
+        allOf:
+          - anyOf:
+              - required:
+                  - complete
+              - required:
+                  - laggingAfter
+              - required:
+                  - partial
+              - required:
+                  - sampled
+              - required:
+                  - couldNotLook
+          - not:
+              oneOf:
+                - required:
+                    - complete
+                - required:
+                    - laggingAfter
+                - required:
+                    - partial
+                - required:
+                    - sampled
+                - required:
+                    - couldNotLook
+      properties:
+        complete:
+          title: complete
+          description: Every event in range was read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CoverageComplete'
+        laggingAfter:
+          title: lagging_after
+          description: Events after a time are still arriving.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CoverageLaggingAfter'
+        partial:
+          title: partial
+          description: Some shards or stores did not answer.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CoveragePartial'
+        sampled:
+          title: sampled
+          description: Allow events were sampled.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CoverageSampled'
+        couldNotLook:
+          title: could_not_look
+          description: Nothing could be read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CoverageCouldNotLook'
+        source:
+          title: source
+          description: Which store answered.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CoverageSource'
+        gaps:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.CoverageGap'
+          title: gaps
+          description: Stretches inside the range that could not be read, drawn as the could-not-look hatch.
+      title: Coverage
+      additionalProperties: false
+      description: |-
+        How exact an answer is, carried by every Activity read.
+
+        At most one of `complete`, `laggingAfter`, `partial`, `sampled`, `couldNotLook` may be set.
+    grdr.common.v1alpha1.CoverageComplete:
+      type: object
+      title: CoverageComplete
+      additionalProperties: false
+      description: Every event in range was read.
+    grdr.common.v1alpha1.CoverageCouldNotLook:
+      type: object
+      properties:
+        reason:
+          title: reason
+          description: Why nothing could be read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CouldNotLookReason'
+      title: CoverageCouldNotLook
+      additionalProperties: false
+      description: Nothing in range could be read.
+    grdr.common.v1alpha1.CoverageGap:
+      type: object
+      properties:
+        startTime:
+          type: string
+          title: start_time
+          description: RFC 3339 start of the gap.
+        endTime:
+          type: string
+          title: end_time
+          description: RFC 3339 end of the gap.
+        reason:
+          title: reason
+          description: Why the stretch could not be read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CouldNotLookReason'
+        missingEvents:
+          type: string
+          title: missing_events
+          format: int64
+          description: Events known to be missing from the stretch, when the device counted them.
+      title: CoverageGap
+      additionalProperties: false
+      description: A stretch of time inside the answer's range that could not be read.
+    grdr.common.v1alpha1.CoverageLaggingAfter:
+      type: object
+      properties:
+        time:
+          type: string
+          title: time
+          description: RFC 3339 time after which the answer may still grow.
+      title: CoverageLaggingAfter
+      additionalProperties: false
+      description: Events after a point in time are still on their way to the store.
+    grdr.common.v1alpha1.CoveragePartial:
+      type: object
+      properties:
+        answered:
+          type: integer
+          title: answered
+          description: Shards or stores that answered.
+        total:
+          type: integer
+          title: total
+          description: Shards or stores asked.
+      title: CoveragePartial
+      additionalProperties: false
+      description: Only some of the shards or stores asked answered.
+    grdr.common.v1alpha1.CoverageSampled:
+      type: object
+      properties:
+        rate:
+          type: integer
+          title: rate
+          description: One Allow event in every `rate` was read and weighted by `rate`.
+      title: CoverageSampled
+      additionalProperties: false
+      description: Allow events were sampled; Block, Ask, Watch hits and Finding-linked events were counted exactly.
+    grdr.common.v1alpha1.CoverageSource:
+      type: string
+      title: CoverageSource
+      enum:
+        - COVERAGE_SOURCE_UNSPECIFIED
+        - COVERAGE_SOURCE_RAW
+        - COVERAGE_SOURCE_ROLLUP_HOUR
+        - COVERAGE_SOURCE_ROLLUP_DAY
+      description: Which store answered a read.
+    grdr.common.v1alpha1.DecisionReceipt:
+      type: object
+      properties:
+        receiptId:
+          type: string
+          title: receipt_id
+          description: Unique receipt identifier.
+        attemptId:
+          type: string
+          title: attempt_id
+          description: Linked action attempt identifier.
+        sessionId:
+          type: string
+          title: session_id
+          description: Owning session identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Owning device identifier.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name.
+        actionClass:
+          title: action_class
+          description: Action class evaluated.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+        controlPoint:
+          title: control_point
+          description: Interception control point.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlPoint'
+        target:
+          type: string
+          title: target
+          description: Attempt target path, host, or resource.
+        verdict:
+          title: verdict
+          description: Enforced verdict.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
+        wouldBe:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
+            - type: "null"
+          title: would_be
+          description: Counterfactual verdict if Watch mode were promoted.
+        ruleId:
+          type:
+            - string
+            - "null"
+          title: rule_id
+          description: Matched policy rule identifier.
+        packId:
+          type:
+            - string
+            - "null"
+          title: pack_id
+          description: Matched policy pack identifier.
+        modeApplied:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+            - type: "null"
+          title: mode_applied
+          description: Applied enforcement mode.
+        grantId:
+          type:
+            - string
+            - "null"
+          title: grant_id
+          description: Temporary grant identifier if allowed via grant.
+        reason:
+          type: string
+          title: reason
+          description: Human-readable reason explaining the verdict.
+        nextStep:
+          type: string
+          title: next_step
+          description: Actionable next step for the operator or agent.
+        receiptDigest:
+          type: string
+          title: receipt_digest
+          description: Digest of the canonical decision receipt payload.
+        keyId:
+          type:
+            - string
+            - "null"
+          title: key_id
+          description: Signing Ed25519 key identifier.
+        signature:
+          type:
+            - string
+            - "null"
+          title: signature
+          description: Base64 Ed25519 signature over canonical receipt payload.
+        signatureVerified:
+          type:
+            - boolean
+            - "null"
+          title: signature_verified
+          description: Verification flag evaluated by the server or console.
+        decidedAt:
+          type: string
+          title: decided_at
+          description: RFC 3339 decision timestamp.
+        claimedSessionId:
+          type:
+            - string
+            - "null"
+          title: claimed_session_id
+          description: Client-claimed session identifier recorded as a claim before process-tree resolution.
+        rootSessionId:
+          type:
+            - string
+            - "null"
+          title: root_session_id
+          description: Process-tree observed root session identifier resolved by the broker.
+      title: DecisionReceipt
+      additionalProperties: false
+      description: Signed policy evaluation receipt produced for an action attempt.
+    grdr.common.v1alpha1.FacetVisibility:
+      type: string
+      title: FacetVisibility
+      enum:
+        - FACET_VISIBILITY_UNSPECIFIED
+        - FACET_VISIBILITY_SHOWN
+        - FACET_VISIBILITY_COLLAPSED
+      description: Default visibility of a field in the facet rail; the rail orders facets by field declaration order.
+    grdr.common.v1alpha1.Grouping:
+      type: string
+      title: Grouping
+      enum:
+        - GROUPING_UNSPECIFIED
+        - GROUPING_OPEN
+        - GROUPING_PERSON_LINKED
+      description: How a field may be used as a group-by, heatmap axis or comparison dimension.
+    grdr.common.v1alpha1.Mode:
+      type: string
+      title: Mode
+      enum:
+        - MODE_UNSPECIFIED
+        - MODE_OFF
+        - MODE_WATCH
+        - MODE_ASK
+        - MODE_BLOCK
+      description: Enforcement mode applied to a rule or pack (Off, Watch, Ask, Block).
+    grdr.common.v1alpha1.RevisionMeta:
+      type: object
+      properties:
+        etag:
+          type: string
+          title: etag
+          description: Strong or weak ETag value computed from collection revision, filter, and order.
+        highWaterMark:
+          type: string
+          title: high_water_mark
+          format: int64
+          description: Monotonic collection high-water mark sequence number.
+      title: RevisionMeta
+      additionalProperties: false
+      description: Revision and caching metadata for conditional GET and optimistic updates.
+    grdr.common.v1alpha1.RollupGrain:
+      type: string
+      title: RollupGrain
+      enum:
+        - ROLLUP_GRAIN_UNSPECIFIED
+        - ROLLUP_GRAIN_HOUR
+        - ROLLUP_GRAIN_DAY
+      description: Finest roll-up grain that carries a field as a key; coarser grains carry it too.
+    grdr.common.v1alpha1.SchemaDataClass:
+      type: string
+      title: SchemaDataClass
+      enum:
+        - SCHEMA_DATA_CLASS_UNSPECIFIED
+        - SCHEMA_DATA_CLASS_METADATA
+        - SCHEMA_DATA_CLASS_NAMED_IDENTITY
+        - SCHEMA_DATA_CLASS_CONTENT
+        - SCHEMA_DATA_CLASS_SECRET
+      description: Column visibility class exposed by schema introspection.
+    grdr.common.v1alpha1.SessionLabel:
+      type: string
+      title: SessionLabel
+      enum:
+        - SESSION_LABEL_UNSPECIFIED
+        - SESSION_LABEL_CREDENTIAL_ACCESSED
+        - SESSION_LABEL_UNTRUSTED_WEB_FETCHED
+        - SESSION_LABEL_REPEATED_DENIALS
+        - SESSION_LABEL_TAINTED_EXFIL_RISK
+      description: Behavioural classification labels attached to a session or incident.
+    grdr.common.v1alpha1.SessionSummary:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique session identifier.
+        deviceId:
+          type: string
+          title: device_id
+          description: Endpoint device identifier.
+        deviceName:
+          type: string
+          title: device_name
+          description: Endpoint device hostname.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name.
+        userId:
+          type:
+            - string
+            - "null"
+          title: user_id
+          description: Optional user identifier or pseudonym.
+        userDisplay:
+          type:
+            - string
+            - "null"
+          title: user_display
+          description: Optional user display name.
+        turnCount:
+          type: string
+          title: turn_count
+          format: int64
+          description: Distinct conversational turns recorded.
+        parentSessionId:
+          type:
+            - string
+            - "null"
+          title: parent_session_id
+          description: Optional parent session identifier for subagent delegation.
+        startedAt:
+          type: string
+          title: started_at
+          description: RFC 3339 session start timestamp.
+        lastActivity:
+          type: string
+          title: last_activity
+          description: RFC 3339 latest observed activity timestamp.
+        totalActions:
+          type: string
+          title: total_actions
+          format: int64
+          description: Total action attempts recorded.
+        blockedCount:
+          type: string
+          title: blocked_count
+          format: int64
+          description: Count of blocked attempts.
+        stepUpCount:
+          type: string
+          title: step_up_count
+          format: int64
+          description: Count of step-up attempts.
+        watchHits:
+          type: string
+          title: watch_hits
+          format: int64
+          description: Count of watch hits.
+        assuranceLevel:
+          title: assurance_level
+          description: Session assurance level.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.AssuranceLevel'
+        labels:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SessionLabel'
+          title: labels
+          description: Behavioural session labels.
+      title: SessionSummary
+      additionalProperties: false
+      description: Monitored agent execution session summary.
+    grdr.common.v1alpha1.Verdict:
+      type: string
+      title: Verdict
+      enum:
+        - VERDICT_UNSPECIFIED
+        - VERDICT_ALLOW
+        - VERDICT_MODIFY
+        - VERDICT_STEP_UP
+        - VERDICT_DEFER
+        - VERDICT_DENY
+      description: Enforcement verdict returned by policy evaluation.
+security: []
+tags:
+  - name: grdr.api.activity.v1alpha1.ActivityService
+    description: Fleet-wide Activity reads; every read takes a Lens and states its Coverage.

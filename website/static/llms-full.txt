@@ -1132,7 +1132,7 @@ cargo test -p grdr-core -p grdr-engine --locked
 node scripts/licence-lint.mjs
 ```
 
-<!-- source: docs/extending/adding-an-agent-manifest.md sha256:eaab4ee8af3df143607a0d0d449ec71ec6eafd1b6480829e008b0286861ae9c2 -->
+<!-- source: docs/extending/adding-an-agent-manifest.md sha256:f3e4493ffd4e5b2f34b395a6114d756f4718fc5d56ded3b5487797cf7ea63343 -->
 # Adding an Agent Harness Manifest
 
 Each AI coding agent, CLI harness and MCP client is one file, `packs/catalogue/agents/<id>.yaml`, loaded by `crates/grdr-agents`. Nothing else names the agent: its hook format, protected folders, SIEM image names, macOS containment, icon and support tier are all read from that file.
@@ -1141,7 +1141,7 @@ Each AI coding agent, CLI harness and MCP client is one file, `packs/catalogue/a
 
 1. Inspect [crates/grdr-agents/src/catalogue.rs](../../crates/grdr-agents/src/catalogue.rs) and existing harness manifests to confirm field schema.
 2. Add `packs/catalogue/agents/<id>.yaml` with the agent's discovery patterns (binary paths, config files, MCP registry locations), its `icon`, `support_tier` and, for an agent with a native hook, the hook's `response_format`, `default_event` and payload hints. Never include commands to execute, remote URLs to fetch, or environment mutations in a content manifest (`CONTRIBUTING.md`).
-3. Regenerate everything derived from the catalogue (protected paths, L0 images and exports, fast-floor tables, the WASM Essentials pack, sensor tables, icons and the support list): `cargo run -p grdr-interface-gen`. `cargo run -p grdr-interface-gen -- --check` fails while any generated file is stale.
+3. Regenerate everything derived from the catalogue (protected paths, L0 images and exports, fast-floor tables, sensor tables, icons and the support list): `cargo run -p grdr-interface-gen`. `cargo run -p grdr-interface-gen -- --check` fails while any generated file is stale.
 4. Supply at least one benign negative fixture and one positive match fixture with synthetic inputs.
 5. Run full verification:
 
@@ -1276,7 +1276,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:d0e6dc22dbb37b0d2f2b818befb5e06c9680a63bd03527ce2bbb846e297dc3e3 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:d4264fc2d13cb61dec58020ec46d201af756d873ce1a9f3f9eed41b714a50f0b -->
 ---
 id: ref-error-codes
 type: reference
@@ -1298,7 +1298,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (725 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (736 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1389,6 +1389,12 @@ Generated automatically from `contracts/codes/registry.toml` (725 registered cod
 | `GRDR-AUTH-0004` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap.rs` |
 | `GRDR-AUTH-0005` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap_delivery.rs` |
 | `GRDR-AUTH-0006` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap_delivery.rs` |
+| `GRDR-AUTH-0007` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0008` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0009` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0010` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0011` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0012` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
 | `GRDR-AUTH-0403` | `grdr-server` | `programs/grdr-server/src/rpc/mod.rs` |
 | `GRDR-BLOB-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-BLOB-0002` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
@@ -1762,6 +1768,11 @@ Generated automatically from `contracts/codes/registry.toml` (725 registered cod
 | `GRDR-MCP-0006` | `grdr-mcp` | `programs/grdr-mcp/src/lib.rs` |
 | `GRDR-MCP-0007` | `grdr-mcp` | `programs/grdr-mcp/src/lib.rs` |
 | `GRDR-MCP-0008` | `grdr-mcp` | `programs/grdr-mcp/src/lib.rs` |
+| `GRDR-MCPRELAY-0001` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
+| `GRDR-MCPRELAY-0002` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
+| `GRDR-MCPRELAY-0003` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
+| `GRDR-MCPRELAY-0004` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
+| `GRDR-MCPRELAY-0005` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
 | `GRDR-MIGRATE-0001` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0002` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0003` | `grdr` | `programs/grdr/src/server_migrate.rs` |
@@ -1791,7 +1802,7 @@ Generated automatically from `contracts/codes/registry.toml` (725 registered cod
 | `GRDR-NATS-0002` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0003` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0004` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
-| `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger.rs` |
+| `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger_ops.rs` |
 | `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
 | `GRDR-OPERATOR-0003` | `grdr-server` | `programs/grdr-server/src/store/support_access_audit.rs` |
 | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
@@ -2028,7 +2039,7 @@ Generated automatically from `contracts/codes/registry.toml` (725 registered cod
 | `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:99294bbaebe69144fc048f9d012fe5219faa019ebb87ec1660691da5e589b35b -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:8d6995e1a7b8fe15e01146ce658c49d4d55ca48b1722561a7010b5f9c3c45e1b -->
 ---
 id: ref-crate-layers
 type: reference
@@ -2048,7 +2059,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (73 registered crates).
+Generated automatically from `contracts/architecture.toml` (71 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -2059,15 +2070,13 @@ Generated automatically from `contracts/architecture.toml` (73 registered crates
 | `1` | `grdr-core` |
 | `1` | `grdr-crypto` |
 | `1` | `grdr-fastpath` |
-| `1` | `grdr-fastpath-ffi` |
-| `1` | `grdr-ffi` |
 | `1` | `grdr-intel` |
 | `1` | `grdr-llm-proto` |
 | `1` | `grdr-mcp-proto` |
 | `1` | `grdr-model` |
 | `1` | `grdr-review` |
-| `1` | `grdr-wasm` |
 | `2` | `grdr-egress` |
+| `2` | `grdr-mcp-relay` |
 | `2` | `grdr-messages` |
 | `2` | `grdr-ports` |
 | `2` | `grdr-ports-testkit` |
@@ -2126,7 +2135,7 @@ Generated automatically from `contracts/architecture.toml` (73 registered crates
 | `tool` | `grdr-policy-ref` |
 | `tool` | `grdr-schema-lint` |
 
-<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:66f55ef7f5a1ec1a957a6c830d21df81ecff94fefb1f14ddcd3e188c3d13ae46 -->
+<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:c9cfc5b03722a8661322fdbdad61a1ed9b3e1b960baf26819dfa313bb88eda4c -->
 ---
 id: ref-surfaces-and-support
 type: reference
@@ -2159,7 +2168,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (54)
+## Registered Surfaces (52)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
@@ -2170,9 +2179,6 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 | `grdr-core` | `experimental` | `Pure evaluation, session state, fastpath compilation, and audit chain verification; Cedar types tracked.` |
 | `grdr-crypto` | `experimental` | `Sole workspace consumer of sha2, ed25519-dalek, chacha20poly1305, and getrandom.` |
 | `grdr-fastpath` | `experimental` | `no_std floor evaluator and bounded field scanner.` |
-| `grdr-fastpath-ffi` | `experimental` | `C ABI fastpath entrypoints.` |
-| `grdr-ffi` | `experimental` | `C ABI JSON engine facade.` |
-| `grdr-wasm` | `experimental` | `WebAssembly target binding for pure policy evaluation.` |
 | `grdr-compat` | `experimental` | `Protocol and bundle compatibility range resolver.` |
 | `grdr-llm-proto` | `experimental` | `Model-provider metadata extraction without raw prompt retention.` |
 | `grdr-mcp-proto` | `experimental` | `MCP JSON-RPC 2.0 frame parsing and structural argument inspection.` |
@@ -2182,6 +2188,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 | `grdr-ports-testkit` | `experimental` | `In-memory conformance suite and adapters for port implementers.` |
 | `grdr-wire` | `experimental` | `IPC/uplink framing, Ed25519 envelopes, and replay protection.` |
 | `grdr-strings` | `experimental` | `ICU4X localization runtime and MessageFormat2 token formatting.` |
+| `grdr-mcp-relay` | `experimental` | `Decision-free stdio and Streamable HTTP/SSE MCP relay with pass-through call observation.` |
 | `grdr-messages` | `internal` | `Generated typed language token accessors from contracts/interface/.` |
 | `grdr-ui-model` | `experimental` | `Desktop/tray view-models and intents over MessageRef tokens.` |
 | `grdr-approve` | `experimental` | `OS-native out-of-band and local step-up approval prompt binary.` |

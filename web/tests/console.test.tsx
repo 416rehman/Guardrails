@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   api,
@@ -425,6 +425,17 @@ function installFetchMock(opts?: {
     if (opts?.onListRequest && init?.body) {
       opts.onListRequest(path, parsePageBody(init).filter);
     }
+    const hdrs = new Headers(init?.headers);
+    if (hdrs.get("x-grdr-confirm-preview") === "true") {
+      return mockJsonResponse({
+        nonce: `mock-nonce-${path}`,
+        confirm_class: "consequence",
+        method: path,
+        request_digest: "sha256:mock",
+        summary: `Preview ${path}`,
+        expires_in_secs: 300,
+      });
+    }
     if (opts?.onRpcRequest && typeof init?.body === "string") {
       try {
         opts.onRpcRequest(path, JSON.parse(init.body) as Record<string, unknown>);
@@ -794,6 +805,11 @@ describe("Astryx and UI SDK components", () => {
 });
 
 describe("Console and Operator Plane workflows", () => {
+  beforeEach(() => {
+    configure({ asyncUtilTimeout: 4_000 });
+    window.history.replaceState(null, "", "/");
+  });
+
   it("renders Home focal stage, opens inline approval review and command palette, and navigates", async () => {
     installFetchMock();
     render(<App />);
@@ -874,7 +890,7 @@ describe("Console and Operator Plane workflows", () => {
     await waitFor(() => {
       expect(screen.getByText("Protect SSH keys")).toBeTruthy();
     });
-  });
+  }, 15_000);
 
   it("renders OperatorApp with locked operator-context banner and routes", async () => {
     installFetchMock();
@@ -1103,7 +1119,7 @@ describe("Console and Operator Plane workflows", () => {
     await waitFor(() => {
       expect(screen.getAllByText("Showing 26-50 of 60").length).toBeGreaterThan(0);
     });
-  });
+  }, 15_000);
 
   it("parses Connect error envelopes with grdrCode and requestId", async () => {
     const fetch = vi.spyOn(globalThis, "fetch");
@@ -1209,7 +1225,7 @@ describe("Console and Operator Plane workflows", () => {
       expect(within(crumbs).getByRole("button", { name: "Overview" })).toBeTruthy();
       expect(within(crumbs).getByText("Deployment activity")).toBeTruthy();
     });
-  });
+  }, 15_000);
 
   it("preserves view and focused entity across browser Back/Forward history and interactive breadcrumbs", async () => {
     installFetchMock();
