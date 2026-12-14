@@ -1243,6 +1243,8 @@ dependencies = [
 name = "grdr-peer-os"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "grdr-crypto",
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
@@ -1448,6 +1450,7 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
+ "grdr-wire",
  "jiff 1.1.1",
  "serde",
  "serde_json",

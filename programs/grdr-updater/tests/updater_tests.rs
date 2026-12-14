@@ -743,7 +743,8 @@ fn run_slots_and_handover_tests() -> TestResult {
 
     let v2 = b"binary-v2";
     let verified_v2 = verify_signed_binary_fixture("0.2.0", 2, v2, now)?;
-    let slot_b = mgr.activate_verified_binary(&verified_v2, Some(2), now.as_second(), 1_000)?;
+    let slot_b =
+        mgr.activate_verified_binary(&verified_v2, Some(2), now.as_second(), "boot-1", 1_000)?;
     check(slot_b.slot == UpdateSlot::SlotB, "must activate SlotB")?;
     check(
         mgr.security_floor() == 2,
@@ -753,30 +754,46 @@ fn run_slots_and_handover_tests() -> TestResult {
     let verified_v1 = verify_signed_binary_fixture("0.1.0", 1, v1, now)?;
     check(
         matches!(
-            mgr.activate_verified_binary(&verified_v1, None, now.as_second(), 1_000),
+            mgr.activate_verified_binary(&verified_v1, None, now.as_second(), "boot-1", 1_000),
             Err(UpdaterError::SecurityFloorViolation { .. })
         ),
         "downgrade below security floor must fail",
     )?;
     check(
-        mgr.record_startup_crash("crash-1", now.as_second().saturating_add(10), 11_000)?
-            .is_none(),
+        mgr.record_startup_crash(
+            "crash-1",
+            now.as_second().saturating_add(10),
+            "boot-1",
+            11_000,
+        )?
+        .is_none(),
         "crash 1 no revert",
     )?;
     check(
-        mgr.record_startup_crash("crash-2", now.as_second().saturating_add(20), 21_000)?
-            .is_none(),
+        mgr.record_startup_crash(
+            "crash-2",
+            now.as_second().saturating_add(20),
+            "boot-1",
+            21_000,
+        )?
+        .is_none(),
         "crash 2 no revert",
     )?;
     check(
         matches!(
-            mgr.record_startup_crash("crash-3", now.as_second().saturating_add(30), 31_000),
+            mgr.record_startup_crash(
+                "crash-3",
+                now.as_second().saturating_add(30),
+                "boot-1",
+                31_000
+            ),
             Err(UpdaterError::SecurityFloorViolation { .. })
         ),
         "revert below security floor must be blocked",
     )?;
 
-    let pre_commit_err = mgr.confirm_stable_commit(now.as_second().saturating_add(100), 101_000);
+    let pre_commit_err =
+        mgr.confirm_stable_commit(now.as_second().saturating_add(100), "boot-1", 101_000);
     check(
         matches!(
             pre_commit_err,
@@ -793,40 +810,58 @@ fn run_slots_and_handover_tests() -> TestResult {
                 &verified_v3,
                 None,
                 now.as_second().saturating_add(40),
+                "boot-1",
                 41_000
             ),
             Err(UpdaterError::SlotTransitionInvalid { .. })
         ),
         "double activate_verified_binary while pending unconfirmed must be refused",
     )?;
-    mgr.confirm_stable_commit(now.as_second().saturating_add(1_800), 1_801_000)?;
+    mgr.confirm_stable_commit(now.as_second().saturating_add(1_800), "boot-1", 1_801_000)?;
     mgr.activate_verified_binary(
         &verified_v3,
         None,
         now.as_second().saturating_add(1_840),
+        "boot-1",
         1_841_000,
     )?;
     check(
         mgr.record_startup_crash(
             "ntp-backwards",
             now.as_second().saturating_sub(100),
+            "boot-1",
             1_845_000,
         )?
         .is_none(),
         "NTP backward jump prior to stabilization start must not extend crash revert window",
     )?;
     check(
-        mgr.record_startup_crash("crash-1", now.as_second().saturating_add(1_850), 1_851_000)?
-            .is_none(),
+        mgr.record_startup_crash(
+            "crash-1",
+            now.as_second().saturating_add(1_850),
+            "boot-1",
+            1_851_000,
+        )?
+        .is_none(),
         "crash 1",
     )?;
     check(
-        mgr.record_startup_crash("crash-2", now.as_second().saturating_add(1_860), 1_861_000)?
-            .is_none(),
+        mgr.record_startup_crash(
+            "crash-2",
+            now.as_second().saturating_add(1_860),
+            "boot-1",
+            1_861_000,
+        )?
+        .is_none(),
         "crash 2",
     )?;
     let rolled = mgr
-        .record_startup_crash("crash-3", now.as_second().saturating_add(1_870), 1_871_000)?
+        .record_startup_crash(
+            "crash-3",
+            now.as_second().saturating_add(1_870),
+            "boot-1",
+            1_871_000,
+        )?
         .ok_or("reverts cleanly to v2")?;
     check(rolled.version == "0.2.0", "rolled back slot mismatch")?;
 
@@ -950,7 +985,7 @@ fn run_slots_and_handover_tests() -> TestResult {
     )?;
     check(
         matches!(
-            managed.activate_verified_binary(&verified_v3, None, now.as_second(), 1_000),
+            managed.activate_verified_binary(&verified_v3, None, now.as_second(), "boot-1", 1_000),
             Err(UpdaterError::AuthorityDisallowed { .. })
         ),
         "Managed mode must refuse binary slot writes",

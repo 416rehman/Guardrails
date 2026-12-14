@@ -37,6 +37,7 @@ pub mod secret_markers;
 mod secret_spans;
 pub mod signing;
 mod trace;
+pub mod update;
 pub mod yaml;
 mod yaml_scalar;
 
@@ -76,3 +77,7 @@ pub use secret_markers::{
 };
 pub use signing::*;
 pub use trace::{is_target_fingerprint, receipt_target_fingerprint};
+pub use update::{
+    UnknownUpdateAuthority, UnknownUpdateOutcome, UpdateAttemptOutcome, UpdateAuthority,
+    UpdateReport,
+};
