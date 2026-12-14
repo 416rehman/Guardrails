@@ -5,7 +5,7 @@
 //! Protected offline spool bucket resolution, unguessable fallback allocation on canonical
 //! collisions, and caller-private pointer file caching (`docs/design/07`).
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -17,14 +17,12 @@ use grdr_peer_os::fs_open::{
 };
 use grdr_peer_os::hook_spool_fs::{
     allocate_protected_fallback_bucket_dir, current_spool_principal_key,
-    prepare_hook_offline_spool_dir, set_offline_spool_file_mode,
-    verify_open_dropbox_claim_file_trust, verify_protected_dropbox_root,
+    prepare_hook_offline_spool_dir, verify_protected_dropbox_root,
 };
 use grdr_wire::data_dirs::{DirEnv, brand_data_dirs, current_platform, resolve_data_dirs};
 use grdr_wire::endpoint::PlatformKind;
 use grdr_wire::hook_spool::{
-    HOOK_OFFLINE_BUCKET_POINTER_FILE, HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_SPOOL_LOCK_FILE,
-    parse_protected_bucket_name, protected_dropbox_dir_for,
+    HOOK_OFFLINE_BUCKET_POINTER_FILE, parse_protected_bucket_name, protected_dropbox_dir_for,
 };
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::peer_auth::Profile;
@@ -33,7 +31,6 @@ use crate::offline_spool::{is_safe_non_temp_candidate, peer_to_io, unique_tmp_pa
 
 pub(crate) struct PreparedSpoolDir {
     pub dir: PathBuf,
-    pub handle: File,
     pub newly_allocated_fallback_name: Option<String>,
 }
 
@@ -81,9 +78,8 @@ pub(crate) fn prepare_or_fallback_spool_dir(
         prepare_hook_offline_spool_dir(protected, dropbox_dir, spool_dir)
     };
     match primary_result {
-        Ok(handle) => Ok(PreparedSpoolDir {
+        Ok(_handle) => Ok(PreparedSpoolDir {
             dir: spool_dir.to_path_buf(),
-            handle,
             newly_allocated_fallback_name: None,
         }),
         Err(err @ (PeerError::PathForeign | PeerError::PathUnsafe(_))) if protected => {
@@ -101,56 +97,24 @@ pub(crate) fn prepare_or_fallback_spool_dir(
                     && !avoid_dirs
                         .iter()
                         .any(|p| p.as_path() == cached_dir.as_path())
-                    && let Ok(handle) =
-                        prepare_hook_offline_spool_dir(true, Some(dropbox), &cached_dir)
-                    && cached_bucket_entries_usable(&cached_dir, dropbox)
+                    && prepare_hook_offline_spool_dir(true, Some(dropbox), &cached_dir).is_ok()
                 {
                     return Ok(PreparedSpoolDir {
                         dir: cached_dir,
-                        handle,
                         newly_allocated_fallback_name: None,
                     });
                 }
             }
 
-            let (bucket_name, bucket_dir, handle) =
+            let (bucket_name, bucket_dir, _handle) =
                 allocate_protected_fallback_bucket_dir(dropbox, &principal).map_err(peer_to_io)?;
             Ok(PreparedSpoolDir {
                 dir: bucket_dir,
-                handle,
                 newly_allocated_fallback_name: Some(bucket_name),
             })
         }
         Err(err) => Err(peer_to_io(err)),
     }
-}
-
-fn cached_bucket_entries_usable(cached_dir: &Path, dropbox: &Path) -> bool {
-    let lock_path = cached_dir.join(HOOK_OFFLINE_SPOOL_LOCK_FILE);
-    if fs::symlink_metadata(&lock_path).is_ok() {
-        let Ok(lock_file) =
-            open_nofollow_file(&lock_path, OpenNofollowAccess::ReadWriteCreate, 0o600)
-        else {
-            return false;
-        };
-        if set_offline_spool_file_mode(&lock_file, true, Some(dropbox)).is_err() {
-            return false;
-        }
-    }
-    let spool_path = cached_dir.join(HOOK_OFFLINE_SPOOL_FILE);
-    if fs::symlink_metadata(&spool_path).is_ok() {
-        let Ok(spool_file) =
-            open_nofollow_file(&spool_path, OpenNofollowAccess::AppendCreate, 0o600)
-        else {
-            return false;
-        };
-        if set_offline_spool_file_mode(&spool_file, true, Some(dropbox)).is_err()
-            || verify_open_dropbox_claim_file_trust(&spool_file, true).is_err()
-        {
-            return false;
-        }
-    }
-    true
 }
 
 fn read_cached_bucket_name(pointer_dir: &Path, expected_principal: &str) -> Option<String> {

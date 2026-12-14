@@ -16,6 +16,7 @@ mod json_lexer;
 pub mod json_scan;
 pub mod offline_spool;
 mod offline_spool_bucket;
+mod offline_spool_rotate;
 pub mod provider_exec;
 pub mod provider_index;
 mod provider_proc;
