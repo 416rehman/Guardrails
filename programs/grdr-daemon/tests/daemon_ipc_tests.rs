@@ -2395,8 +2395,11 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         let first_rcp = receipts
             .first()
             .ok_or("ListReceipts returned no receipts")?;
+        let claimed_ok = first_rcp.claimed_session_id.as_deref() == Some("sess-e2e");
+        let root_ok = first_rcp.root_session_id.is_some();
         if receipts.len() != 1
-            || first_rcp.session_id != "sess-e2e"
+            || !claimed_ok
+            || !root_ok
             || !first_rcp.target.starts_with("sha256:")
         {
             return Err(format!("ListReceipts scoping/P8 check failed: {receipts:?}").into());
@@ -4771,24 +4774,37 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
         }),
         "expected Connector receipt (never Proxy) for OTLP trace, got: {wal_receipts:?}"
     );
-    assert!(
-        wal_receipts.iter().any(|r| {
-            r.session_id == "sess-claimed-broker"
-                && r.attempt_id == "req-claimed-broker"
+    let broker_receipt = wal_receipts
+        .iter()
+        .find(|r| {
+            r.attempt_id == "req-claimed-broker"
+                && r.session_id.starts_with("obs-")
+                && r.claimed_session_id.as_deref() == Some("sess-claimed-broker")
+                && r.root_session_id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("obs-"))
                 && r.control_point == ControlPoint::Connector
                 && r.action_class == ActionClass::DataFlow
-        }),
-        "expected Connector receipt (never McpBroker) for claimed broker payload, got: {wal_receipts:?}"
-    );
-    assert!(
-        wal_receipts.iter().any(|r| {
-            r.session_id == "sess-unmediated-gateway"
-                && r.attempt_id == "req-unmediated-gateway"
+        })
+        .unwrap_or_else(|| {
+            panic!("expected Connector receipt (never McpBroker) for claimed broker payload, got: {wal_receipts:?}")
+        });
+    let gateway_receipt = wal_receipts
+        .iter()
+        .find(|r| {
+            r.attempt_id == "req-unmediated-gateway"
+                && r.session_id.starts_with("obs-")
+                && r.claimed_session_id.as_deref() == Some("sess-unmediated-gateway")
+                && r.root_session_id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("obs-"))
                 && r.control_point == ControlPoint::Hook
                 && r.action_class == ActionClass::DataFlow
-        }),
-        "expected Hook receipt (never Gateway or Sandbox) for unmediated gateway payload, got: {wal_receipts:?}"
-    );
+        })
+        .unwrap_or_else(|| {
+            panic!("expected Hook receipt (never Gateway or Sandbox) for unmediated gateway payload, got: {wal_receipts:?}")
+        });
+    let mut spoof_receipts = BTreeMap::new();
     for (session_id, req_id) in [
         (
             "sess-interactive-mediated-broker",
@@ -4799,15 +4815,22 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
             "req-interactive-mediated-gateway",
         ),
     ] {
-        assert!(
-            wal_receipts.iter().any(|r| {
-                r.session_id == session_id
-                    && r.attempt_id == req_id
+        let spoof_receipt = wal_receipts
+            .iter()
+            .find(|r| {
+                r.attempt_id == req_id
+                    && r.session_id.starts_with("obs-")
+                    && r.claimed_session_id.as_deref() == Some(session_id)
+                    && r.root_session_id
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("obs-"))
                     && r.control_point == ControlPoint::Hook
                     && r.action_class == ActionClass::DataFlow
-            }),
-            "expected Hook receipt for interactive {req_id}, got: {wal_receipts:?}"
-        );
+            })
+            .unwrap_or_else(|| {
+                panic!("expected Hook receipt for interactive {req_id}, got: {wal_receipts:?}")
+            });
+        spoof_receipts.insert(req_id, spoof_receipt.session_id.clone());
     }
 
     let spool = SegmentedSpool::open(state_dir.join("spool"), SpoolPolicy::from_embedded_limits())
@@ -4833,7 +4856,7 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
     );
     assert!(
         spine_attempts.iter().any(|att| {
-            att.session_id == "sess-claimed-broker"
+            att.session_id == broker_receipt.session_id
                 && att.id == "req-claimed-broker"
                 && att.control_point == ControlPoint::Connector
                 && att.provenance == ProvenanceSource::Claimed
@@ -4842,26 +4865,21 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
     );
     assert!(
         spine_attempts.iter().any(|att| {
-            att.session_id == "sess-unmediated-gateway"
+            att.session_id == gateway_receipt.session_id
                 && att.id == "req-unmediated-gateway"
                 && att.control_point == ControlPoint::Hook
                 && att.provenance == ProvenanceSource::Unverified
         }),
         "expected Unverified Hook Spine ActionAttempt for unmediated gateway request, got: {spine_attempts:?}"
     );
-    for (session_id, req_id) in [
-        (
-            "sess-interactive-mediated-broker",
-            "req-interactive-mediated-broker",
-        ),
-        (
-            "sess-interactive-mediated-gateway",
-            "req-interactive-mediated-gateway",
-        ),
+    for req_id in [
+        "req-interactive-mediated-broker",
+        "req-interactive-mediated-gateway",
     ] {
+        let expected_session = &spoof_receipts[req_id];
         assert!(
             spine_attempts.iter().any(|att| {
-                att.session_id == session_id
+                att.session_id == *expected_session
                     && att.id == req_id
                     && att.control_point == ControlPoint::Hook
                     && att.provenance == ProvenanceSource::Unverified

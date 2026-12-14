@@ -113,11 +113,124 @@ def _fake_cargo_metadata(root_name: str = "grdr") -> dict:
     }
 
 
+def _copy_release_config_fixture(dst_root: Path) -> None:
+    rel_files = [
+        "Cargo.toml",
+        "Cargo.lock",
+        "lifecycle.toml",
+        ".github/workflows/release.yml",
+        "security/fips-policy.toml",
+        "contracts/support.toml",
+        "contracts/upgrade-path.json",
+        "contracts/surfaces.toml",
+        "contracts/limits.toml",
+        "contracts/interface/brand/brand.toml",
+        "deploy/release/VERSION",
+        "deploy/release/release-please-config.json",
+        "deploy/release/.release-please-manifest.json",
+        "deploy/release/dist.toml",
+        "deploy/release/checklist.toml",
+        "deploy/release/components.toml",
+        "deploy/release/release-manifest.schema.json",
+        "deploy/release/tuf/1.root.json",
+        "deploy/release/sigstore/trusted_root.json",
+        "deploy/packaging/wix/Package.wxs",
+        "deploy/packaging/deb/nfpm.yaml",
+        "deploy/packaging/deb/nfpm-server.yaml",
+        "deploy/packaging/rpm/nfpm.yaml",
+        "deploy/packaging/rpm/nfpm-server.yaml",
+        "deploy/packaging/windows/grdr-services.json",
+    ]
+    for manifest in sorted((rt.ROOT / "crates").glob("*/Cargo.toml")) + sorted((rt.ROOT / "programs").glob("*/Cargo.toml")):
+        rel_files.append(manifest.relative_to(rt.ROOT).as_posix())
+    cfg = ct.load_components_config(rt.ROOT)
+    for comp in cfg.get("components", []):
+        mpath = str(comp["manifest_path"])
+        rel_files.append(mpath)
+        if not bool(comp.get("workspace")):
+            rel_files.append((Path(mpath).parent / "Cargo.lock").as_posix())
+
+    for rel in sorted(set(rel_files)):
+        dst = dst_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(rt.ROOT / rel, dst)
+
+    rp_cfg = json.loads((rt.ROOT / "deploy" / "release" / "release-please-config.json").read_text("utf-8"))
+    for pkg_path in rp_cfg.get("packages", {}):
+        pkg_dir = dst_root / pkg_path
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        src_cargo = rt.ROOT / pkg_path / "Cargo.toml"
+        if src_cargo.is_file() and not (pkg_dir / "Cargo.toml").is_file():
+            shutil.copy2(src_cargo, pkg_dir / "Cargo.toml")
+
+
 class ReleaseToolsTests(unittest.TestCase):
     def test_release_configs_and_real_roots_pass(self) -> None:
         summary = rt.check_release_configs()
         self.assertEqual(summary["bundle_version"], "0.1.0")
         self.assertGreaterEqual(summary["package_count"], 20)
+
+    def test_release_configs_reject_unaliased_self_dep_and_bad_bootstrap_sha(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "repo"
+            _copy_release_config_fixture(fake)
+            rt.check_release_configs(fake)
+
+            keys_cargo = fake / "crates" / "grdr-keys" / "Cargo.toml"
+            orig_keys_toml = keys_cargo.read_text("utf-8")
+            keys_cargo.write_text(
+                orig_keys_toml.replace(
+                    'grdr_keys = { package = "grdr-keys", path = ".", features = ["testkit"] }',
+                    'grdr-keys = { path = ".", features = ["testkit"] }',
+                    1,
+                ),
+                "utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "un-aliased self-dependency"):
+                rt.check_release_configs(fake)
+
+            for bad_block in (
+                '\n[dependencies]\ngrdr-keys = { path = "." }\n',
+                '\n[build-dependencies]\ngrdr-keys = { path = "./" }\n',
+                '\n[dev-dependencies]\ngrdr-keys = { package = "grdr-keys", path = "." }\n',
+                '\n[target."cfg(unix)".dev-dependencies]\ngrdr-keys = { path = "." }\n',
+                '\n[dev-dependencies]\ngrdr-keys = { workspace = true }\n',
+            ):
+                base_toml = orig_keys_toml.split("[dependencies]", 1)[0]
+                keys_cargo.write_text(base_toml + bad_block, "utf-8")
+                with self.assertRaisesRegex(ValueError, "un-aliased self-dependency"):
+                    rt.check_release_configs(fake)
+
+            keys_cargo.write_text(orig_keys_toml, "utf-8")
+            rt.check_release_configs(fake)
+
+            desktop_cargo = fake / "desktop" / "grdr-desktop" / "Cargo.toml"
+            orig_desktop_toml = desktop_cargo.read_text("utf-8")
+            desktop_cargo.write_text(
+                orig_desktop_toml.replace(
+                    "[dev-dependencies]\n",
+                    '[dev-dependencies]\ngrdr-desktop = { path = "." }\n',
+                    1,
+                ),
+                "utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "un-aliased self-dependency"):
+                rt.check_release_configs(fake)
+            desktop_cargo.write_text(orig_desktop_toml, "utf-8")
+
+            rp_path = fake / "deploy" / "release" / "release-please-config.json"
+            orig_rp = json.loads(rp_path.read_text("utf-8"))
+            for bad_sha in ("7c09315", "7C093154CE7FFAE6C02D2165C176F4BBEE2A2C3C", "z" * 40, "", 12345, None):
+                broken_rp = copy.deepcopy(orig_rp)
+                broken_rp["bootstrap-sha"] = bad_sha
+                rp_path.write_text(json.dumps(broken_rp, indent=2) + "\n", "utf-8")
+                with self.assertRaisesRegex(ValueError, "bootstrap-sha"):
+                    rt.check_release_configs(fake)
+
+            no_bootstrap_rp = copy.deepcopy(orig_rp)
+            no_bootstrap_rp.pop("bootstrap-sha", None)
+            rp_path.write_text(json.dumps(no_bootstrap_rp, indent=2) + "\n", "utf-8")
+            rt.check_release_configs(fake)
 
     def test_support_matrix_and_semver_prerelease_rules(self) -> None:
         matrix = rt.build_support_matrix()

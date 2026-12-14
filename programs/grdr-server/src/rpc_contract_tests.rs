@@ -862,6 +862,8 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         });
         data.approvals.push(ApprovalRequest {
             id: "apr-alpha-neg-1".into(),
@@ -1776,6 +1778,8 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     };
     next_ep.key.sign_receipt(&mut batch_receipt).expect("sign");
     let ingest_req = next_ep.endpoint_request(&state, INGEST_PATH, b"{}");
@@ -1848,6 +1852,8 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     };
     next_ep
         .key

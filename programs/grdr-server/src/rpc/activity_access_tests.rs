@@ -530,6 +530,8 @@ async fn receipts_past_the_store_horizon_leave_coverage_incomplete() {
                 key_id: None,
                 signature: None,
                 signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
             };
             crate::store::record_attempt_and_receipt(&mut data, attempt, receipt, at);
         }
@@ -808,6 +810,8 @@ async fn shared_session_id_does_not_mix_organisations_in_session_service() {
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         };
         crate::store::record_attempt_and_receipt(&mut data, attempt, receipt, now);
     }
@@ -1066,6 +1070,8 @@ fn far_receipt(i: usize, at: Timestamp) -> DecisionReceipt {
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     }
 }
 
@@ -1184,6 +1190,8 @@ async fn audit_exports_and_rest_never_leak_other_organisations_or_admit_foreign_
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         });
     }
 
@@ -1303,6 +1311,8 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         };
         crate::store::record_attempt_and_receipt(&mut data, attempt, receipt, now);
     }

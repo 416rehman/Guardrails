@@ -7,7 +7,6 @@
 use grdr_store_local::daemon_codecs::{encode_history_entries_json, encode_receipt_list_json};
 use grdr_wire::messages::{LocalRequestFrame, LocalResponseFrame};
 
-use crate::dir_guard::session_recorder_key;
 use crate::local_dispatch::{local_err, local_ok};
 use crate::p8_scrub::scrub_p8_text;
 use crate::state::{CallerPrincipal, DaemonState, now_wall};
@@ -143,7 +142,11 @@ pub(crate) fn handle_list_receipts(
             let owner_ok = guard.receipt_owners.iter().any(|owner| {
                 owner.receipt_id == r.receipt_id && owner.principal.same_account(caller)
             });
-            owner_ok && (session_filter.is_empty() || r.session_id == session_filter)
+            owner_ok
+                && (session_filter.is_empty()
+                    || r.session_id == session_filter
+                    || r.root_session_id.as_deref() == Some(session_filter)
+                    || r.claimed_session_id.as_deref() == Some(session_filter))
         })
         .take(limit)
         .cloned()
@@ -177,10 +180,13 @@ pub(crate) fn handle_query_history(
         let Ok(guard) = state.inner.lock() else {
             return local_err(req, "GRDR-DAEM-0002", "state lock poisoned");
         };
-        let hashed_session = session_recorder_key(&guard.device_id, session_arg);
-        guard
-            .recorder
-            .query_events(from_s, now_s, Some(&hashed_session), limit)
+        crate::session_claims::query_history_entries_for_session(
+            &guard,
+            session_arg,
+            from_s,
+            now_s,
+            limit,
+        )
     };
     match query_res {
         Ok(entries) => match encode_history_entries_json(&entries) {
