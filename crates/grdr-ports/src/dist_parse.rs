@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_model::CodedError;
 
-use crate::dist::{DistManifest, cfg_err};
+use crate::dist::{DistManifest, DistUpdateSource, cfg_err};
 use crate::dist_signing::SigningFields;
 
 #[derive(Clone, Copy)]
@@ -61,6 +61,8 @@ pub(crate) fn parse_dist_manifest_toml(raw: &str) -> Result<DistManifest, CodedE
     let mut tier1_adapters: Option<Vec<String>> = None;
     let mut contrib_adapters: Option<Vec<String>> = None;
     let mut signing = SigningFields::default();
+    let mut update_sources: Vec<DistUpdateSource> = Vec::new();
+    let mut current_source: Option<DistUpdateSourceDraft> = None;
 
     let mut lines = raw.lines().enumerate().peekable();
     while let Some((idx, raw_line)) = lines.next() {
@@ -70,7 +72,13 @@ pub(crate) fn parse_dist_manifest_toml(raw: &str) -> Result<DistManifest, CodedE
             continue;
         }
         if clean.starts_with('[') {
+            if let Some(draft) = current_source.take() {
+                update_sources.push(draft.finish(line_no)?);
+            }
             section = parse_section(clean, line_no, &mut seen_sections)?;
+            if matches!(section, Section::UpdateSource) {
+                current_source = Some(DistUpdateSourceDraft::default());
+            }
             section_keys.clear();
             continue;
         }
@@ -140,8 +148,17 @@ pub(crate) fn parse_dist_manifest_toml(raw: &str) -> Result<DistManifest, CodedE
             (Section::Signing, field) if SigningFields::accepts(field) => {
                 signing.set(field, parse_str(&val_buf, line_no)?)
             }
+            (Section::UpdateSource, field) => {
+                validate_known_dist_field(section, key, &val_buf, line_no)?;
+                if let Some(draft) = current_source.as_mut() {
+                    draft.set(field, &val_buf, line_no)?;
+                }
+            }
             _ => validate_known_dist_field(section, key, &val_buf, line_no)?,
         }
+    }
+    if let Some(draft) = current_source.take() {
+        update_sources.push(draft.finish(lines.count())?);
     }
 
     Ok(DistManifest {
@@ -154,7 +171,41 @@ pub(crate) fn parse_dist_manifest_toml(raw: &str) -> Result<DistManifest, CodedE
         tier1_adapters: req(tier1_adapters, "adapters.tier1")?,
         contrib_adapters: contrib_adapters.unwrap_or_default(),
         signing: signing.finish()?,
+        update_sources,
     })
+}
+
+#[derive(Default)]
+struct DistUpdateSourceDraft {
+    id: Option<String>,
+    role: Option<String>,
+    uri: Option<String>,
+    priority: Option<u32>,
+    immutable_cache: Option<bool>,
+}
+
+impl DistUpdateSourceDraft {
+    fn set(&mut self, field: &str, val: &str, line_no: usize) -> Result<(), CodedError> {
+        match field {
+            "id" => self.id = Some(parse_str(val, line_no)?),
+            "role" => self.role = Some(parse_str(val, line_no)?),
+            "uri" => self.uri = Some(parse_str(val, line_no)?),
+            "priority" => self.priority = Some(parse_u32(val, line_no)?),
+            "immutable_cache" => self.immutable_cache = Some(parse_bool(val, line_no)?),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn finish(self, line_no: usize) -> Result<DistUpdateSource, CodedError> {
+        Ok(DistUpdateSource {
+            id: req(self.id, &format!("updates.sources[{line_no}].id"))?,
+            role: req(self.role, &format!("updates.sources[{line_no}].role"))?,
+            uri: req(self.uri, &format!("updates.sources[{line_no}].uri"))?,
+            priority: self.priority.unwrap_or(100),
+            immutable_cache: self.immutable_cache.unwrap_or(false),
+        })
+    }
 }
 
 pub(crate) fn parse_support_bus_map_strict(

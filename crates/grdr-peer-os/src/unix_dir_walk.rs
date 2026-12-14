@@ -292,13 +292,7 @@ fn try_macos_root_alias(
         return None;
     }
     let target = crate::unix_at_sys::readlinkat_entry(root_fd, seg_cstr).ok()?;
-    let matches_alias = matches!(
-        (cur_path.to_str(), target.to_str()),
-        (Some("/var"), Some("private/var" | "/private/var"))
-            | (Some("/tmp"), Some("private/tmp" | "/private/tmp"))
-            | (Some("/etc"), Some("private/etc" | "/private/etc"))
-    );
-    if !matches_alias {
+    if !crate::fs_open::is_expected_macos_root_alias_target(cur_path, &target) {
         return None;
     }
     let private_fd = openat_dir(root_fd, c"private", DirOpenMode::Traverse).ok()?;

@@ -92,6 +92,8 @@ impl DaemonState {
         workload: Option<&grdr_model::Workload>,
     ) -> Result<DecideVerdictFrame, String> {
         validate_control_point_for_origin(origin, req)?;
+        let _interactive_guard =
+            (origin != DecisionOrigin::BuiltInSensor).then(|| self.enter_interactive_decide());
         // Every step below (engine, Grants, approvals, floor, Receipt) judges this one target.
         let resolved = req.with_resolved_target();
         let req: &DecideRequestFrame = &resolved;
@@ -290,7 +292,16 @@ pub(crate) fn commit_outcome_and_queue(
         }
     }
     let mut frame = match record_decision_audit_with_id(
-        guard, attempt_id, receipt_id, req, out, now, principal, origin, workload,
+        guard,
+        attempt_id,
+        receipt_id,
+        req,
+        out,
+        now,
+        principal,
+        origin,
+        workload,
+        origin != DecisionOrigin::BuiltInSensor,
     ) {
         Ok(frame) => frame,
         Err(err) => {
