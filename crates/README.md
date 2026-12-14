@@ -2,7 +2,7 @@
 
 The Rust libraries of Guardrails. The programs you run are in [`programs/`](../programs/). Every crate here is a member of the root Cargo workspace.
 
-The 19 crates marked `publish = true` in [`contracts/surfaces.toml`](../contracts/surfaces.toml) name their README in `Cargo.toml` (`readme = "README.md"`). `grdr-messages` and the other crates marked `publish = false` do not, because they are not published.
+The 18 crates marked `publish = true` in [`contracts/surfaces.toml`](../contracts/surfaces.toml) name their README in `Cargo.toml` (`readme = "README.md"`). `grdr-messages` and the other crates marked `publish = false` do not, because they are not published.
 
 Run any crate's tests with `cargo test -p <crate> --locked`. The crate map and the dependency rules are in [`docs/crates`](../docs/crates/README.md).
 
@@ -24,8 +24,7 @@ Run any crate's tests with `cargo test -p <crate> --locked`. The crate map and t
 | Crate | What it is |
 | --- | --- |
 | [`grdr-core`](grdr-core/) | The decision engine |
-| [`grdr-fastpath`](grdr-fastpath/), [`grdr-fastpath-ffi`](grdr-fastpath-ffi/) | The small offline checker and its C-compatible function |
-| [`grdr-ffi`](grdr-ffi/), [`grdr-wasm`](grdr-wasm/) | Decisions as JSON in and out, for other languages and for WebAssembly |
+| [`grdr-fastpath`](grdr-fastpath/) | The small offline checker |
 | [`grdr-policy-ref`](grdr-policy-ref/) | A second implementation used to cross-check the engine |
 | [`grdr-intel`](grdr-intel/) | Threat-intelligence feeds and offline lookup |
 | [`grdr-review`](grdr-review/) | Model-assisted review helpers |

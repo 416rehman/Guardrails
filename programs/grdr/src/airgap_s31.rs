@@ -394,6 +394,7 @@ fn s31_clock_bounds_and_openvex(_root: &Path) -> Result<S31ScenarioReport, Airga
                     length: u64::try_from(tgt_bytes.len()).unwrap_or(0),
                 },
             )]),
+            published_unix_s: None,
         },
         &[&proj_k],
     )?;

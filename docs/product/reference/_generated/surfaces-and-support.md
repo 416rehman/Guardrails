@@ -30,7 +30,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (56)
+## Registered Surfaces (53)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
@@ -42,9 +42,6 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 | `grdr-crypto` | `experimental` | `Sole workspace consumer of sha2, ed25519-dalek, chacha20poly1305, and getrandom.` |
 | `grdr-discover` | `experimental` | `Sans-IO 4-pass agent discovery and bounded pure-Rust YAML 1.2 subset parser.` |
 | `grdr-fastpath` | `experimental` | `no_std floor evaluator and bounded field scanner.` |
-| `grdr-fastpath-ffi` | `experimental` | `C ABI fastpath entrypoints.` |
-| `grdr-ffi` | `experimental` | `C ABI JSON engine facade.` |
-| `grdr-wasm` | `experimental` | `WebAssembly target binding for pure policy evaluation.` |
 | `grdr-compat` | `experimental` | `Protocol and bundle compatibility range resolver.` |
 | `grdr-llm-proto` | `experimental` | `Model-provider metadata extraction without raw prompt retention.` |
 | `grdr-mcp-proto` | `experimental` | `MCP JSON-RPC 2.0 frame parsing and structural argument inspection.` |

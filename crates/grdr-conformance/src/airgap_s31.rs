@@ -99,6 +99,7 @@ fn s31_offline_tuf_dsse_bundle_verification() -> Result<ScenarioResult, Conforma
                     length: u64::try_from(tgt_raw.len()).unwrap_or(u64::MAX),
                 },
             )]),
+            published_unix_s: None,
         },
         &[&release_signer],
     )
@@ -472,6 +473,7 @@ fn build_test_project_root(
             expires,
             keys,
             roles,
+            consistent_snapshot: None,
         },
         &[release_signer, rebuilder],
     )

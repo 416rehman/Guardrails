@@ -342,4 +342,43 @@ mod tests {
         visit_policy_list(yaml, "second", &mut |item| second = Some(item));
         assert_eq!(second, Some("d"));
     }
+
+    #[test]
+    fn custom_manifest_overrides_scanner_and_failsafe_tables() {
+        let custom_toml = r#"
+schema = "grdr.fastpath-tables.v1alpha1"
+[tools]
+file_tools = ["custom_read"]
+net_tools = []
+shell_quote_keys = ["command"]
+mcp_target_keys = ["target"]
+file_target_keys = ["file_path"]
+net_target_keys = ["url"]
+default_target_keys = ["target"]
+
+[scanner_patterns]
+entries = [
+  "CONTROL_PATH|.acme-guard/",
+]
+
+[failsafe_rules]
+entries = [
+  "control_file|deny|.acme-guard/|acme.control|Custom brand control path blocked.",
+]
+"#;
+        let manifest = FastpathTablesManifest::from_toml(custom_toml);
+        let payload =
+            br#"{"tool_name":"Bash","tool_input":{"target":"cat .acme-guard/policy.json"}}"#;
+        let scanned = crate::scan_hook_payload_with_manifest(payload, 4096, &manifest);
+        assert_ne!(scanned.flags, 0);
+
+        let hit = crate::evaluate_failsafe_with_manifest(
+            &manifest,
+            FastActionClass::FileWrite,
+            ".acme-guard/policy.json",
+        )
+        .expect("custom failsafe hit expected");
+        assert_eq!(hit.rule_id, "acme.control");
+        assert_eq!(hit.verdict, FastVerdict::Deny);
+    }
 }

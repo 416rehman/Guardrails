@@ -1132,7 +1132,7 @@ cargo test -p grdr-core -p grdr-engine --locked
 node scripts/licence-lint.mjs
 ```
 
-<!-- source: docs/extending/adding-an-agent-manifest.md sha256:eaab4ee8af3df143607a0d0d449ec71ec6eafd1b6480829e008b0286861ae9c2 -->
+<!-- source: docs/extending/adding-an-agent-manifest.md sha256:f3e4493ffd4e5b2f34b395a6114d756f4718fc5d56ded3b5487797cf7ea63343 -->
 # Adding an Agent Harness Manifest
 
 Each AI coding agent, CLI harness and MCP client is one file, `packs/catalogue/agents/<id>.yaml`, loaded by `crates/grdr-agents`. Nothing else names the agent: its hook format, protected folders, SIEM image names, macOS containment, icon and support tier are all read from that file.
@@ -1141,7 +1141,7 @@ Each AI coding agent, CLI harness and MCP client is one file, `packs/catalogue/a
 
 1. Inspect [crates/grdr-agents/src/catalogue.rs](../../crates/grdr-agents/src/catalogue.rs) and existing harness manifests to confirm field schema.
 2. Add `packs/catalogue/agents/<id>.yaml` with the agent's discovery patterns (binary paths, config files, MCP registry locations), its `icon`, `support_tier` and, for an agent with a native hook, the hook's `response_format`, `default_event` and payload hints. Never include commands to execute, remote URLs to fetch, or environment mutations in a content manifest (`CONTRIBUTING.md`).
-3. Regenerate everything derived from the catalogue (protected paths, L0 images and exports, fast-floor tables, the WASM Essentials pack, sensor tables, icons and the support list): `cargo run -p grdr-interface-gen`. `cargo run -p grdr-interface-gen -- --check` fails while any generated file is stale.
+3. Regenerate everything derived from the catalogue (protected paths, L0 images and exports, fast-floor tables, sensor tables, icons and the support list): `cargo run -p grdr-interface-gen`. `cargo run -p grdr-interface-gen -- --check` fails while any generated file is stale.
 4. Supply at least one benign negative fixture and one positive match fixture with synthetic inputs.
 5. Run full verification:
 
@@ -2036,7 +2036,7 @@ Generated automatically from `contracts/codes/registry.toml` (733 registered cod
 | `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:d287361e2463292509c7b0ceed9a26c0991b6dcdd8a19a34472b53a89a65bf59 -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:49671cec4fddafcba363c6c6040d32c76b204190a9487e46d4e06629cfbbdd41 -->
 ---
 id: ref-crate-layers
 type: reference
@@ -2056,7 +2056,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (75 registered crates).
+Generated automatically from `contracts/architecture.toml` (72 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -2068,14 +2068,11 @@ Generated automatically from `contracts/architecture.toml` (75 registered crates
 | `1` | `grdr-crypto` |
 | `1` | `grdr-discover` |
 | `1` | `grdr-fastpath` |
-| `1` | `grdr-fastpath-ffi` |
-| `1` | `grdr-ffi` |
 | `1` | `grdr-intel` |
 | `1` | `grdr-llm-proto` |
 | `1` | `grdr-mcp-proto` |
 | `1` | `grdr-model` |
 | `1` | `grdr-review` |
-| `1` | `grdr-wasm` |
 | `2` | `grdr-egress` |
 | `2` | `grdr-mcp-relay` |
 | `2` | `grdr-messages` |
@@ -2136,7 +2133,7 @@ Generated automatically from `contracts/architecture.toml` (75 registered crates
 | `tool` | `grdr-policy-ref` |
 | `tool` | `grdr-schema-lint` |
 
-<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:58d2295998c7b2af7eef390caa5446ad1f5202ea447c5525a42b3a585c7e2814 -->
+<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:723132e6e79a2cb3073fa0a03f9ffa154581d6a97aeb01c599e279c4237601d5 -->
 ---
 id: ref-surfaces-and-support
 type: reference
@@ -2169,7 +2166,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (56)
+## Registered Surfaces (53)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
@@ -2181,9 +2178,6 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 | `grdr-crypto` | `experimental` | `Sole workspace consumer of sha2, ed25519-dalek, chacha20poly1305, and getrandom.` |
 | `grdr-discover` | `experimental` | `Sans-IO 4-pass agent discovery and bounded pure-Rust YAML 1.2 subset parser.` |
 | `grdr-fastpath` | `experimental` | `no_std floor evaluator and bounded field scanner.` |
-| `grdr-fastpath-ffi` | `experimental` | `C ABI fastpath entrypoints.` |
-| `grdr-ffi` | `experimental` | `C ABI JSON engine facade.` |
-| `grdr-wasm` | `experimental` | `WebAssembly target binding for pure policy evaluation.` |
 | `grdr-compat` | `experimental` | `Protocol and bundle compatibility range resolver.` |
 | `grdr-llm-proto` | `experimental` | `Model-provider metadata extraction without raw prompt retention.` |
 | `grdr-mcp-proto` | `experimental` | `MCP JSON-RPC 2.0 frame parsing and structural argument inspection.` |

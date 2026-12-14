@@ -20,7 +20,7 @@ Domain types: ids, actions, verdicts, the assurance record and `VerifiedBundle` 
 - Ids are minted only by its id constructor from injected clock and entropy (ARCH-020).
 
 ## Allowed dependencies
-Layer 0. Same-layer edges in architecture.toml: none from this crate; every layer 1 crate except `grdr-fastpath` and `grdr-fastpath-ffi` may depend on it.
+Layer 0. Same-layer edges in architecture.toml: none from this crate; every layer 1 crate except `grdr-fastpath` may depend on it.
 
 ## How to test
 - `cargo test --locked -p grdr-model`
