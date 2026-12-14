@@ -36,18 +36,19 @@ impl AppState {
         let now = Timestamp::now();
         let grants = all_grants(&self.operator_kv)?;
         let activity: Vec<_> = self
-            .operator_audit_entries()?
-            .into_iter()
+            .operator_audit_history()
+            .await?
+            .iter()
             .filter(|record| record.kind.starts_with("support."))
             .take(self.limits.server.operator.max_audit_entries)
             .map(|record| AuditEntry {
-                id: record.id,
+                id: record.id.clone(),
                 org_id: None,
                 timestamp: record.recorded_at,
-                kind: record.kind,
-                actor: record.actor,
-                summary: record.summary,
-                target: record.target,
+                kind: record.kind.clone(),
+                actor: record.actor.clone(),
+                summary: record.summary.clone(),
+                target: record.target.clone(),
                 policy_change: None,
             })
             .collect();
@@ -87,7 +88,7 @@ impl AppState {
             now,
         )?;
         self.operator_realm
-            .verified_ledger(&self.operator_kv)
+            .verified_history(&self.operator_kv)
             .map_err(ApiError::from)?;
         Ok((org, PreparedSupportRead { stored, now }))
     }

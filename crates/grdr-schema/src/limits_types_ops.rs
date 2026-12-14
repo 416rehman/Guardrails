@@ -4,6 +4,37 @@
 use serde::{Deserialize, Serialize};
 
 use crate::limits_types::LIMITS_SCHEMA_V1ALPHA1;
+use crate::limits_validate::ensure_range;
+
+pub(crate) const OPERATOR_SECTION: &str = "server.operator";
+pub(crate) const OPERATOR_KEYS: &[&str] = &[
+    "settings_apply_timeout_s",
+    "rto_relational_minutes",
+    "rto_events_hours",
+    "rollback_circuit_breaker_pct",
+    "boot_file_max_bytes",
+    "bootstrap_ttl_s",
+    "bootstrap_holder_lease_s",
+    "max_config_revisions",
+    "max_backup_drills",
+    "max_operator_note_chars",
+    "max_audit_entries",
+    "audit_archive_segment_entries",
+    "ceiling_refresh_interval_ms",
+    "ceiling_stale_after_ms",
+    "cas_attempts",
+    "support_grant_default_hours",
+    "support_grant_max_hours",
+    "break_glass_hours",
+    "support_text_max_chars",
+    "support_requests_per_requester_day",
+    "support_pending_hours",
+    "support_pending_per_requester",
+    "support_decision_attempts",
+    "support_quota_release_attempts",
+    "support_request_window_hours",
+    "support_record_retention_days",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerEnrolmentLimits {
@@ -64,6 +95,10 @@ pub struct ServerOperatorLimits {
     pub max_backup_drills: usize,
     pub max_operator_note_chars: usize,
     pub max_audit_entries: usize,
+    pub audit_archive_segment_entries: usize,
+    pub ceiling_refresh_interval_ms: u64,
+    pub ceiling_stale_after_ms: u64,
+    pub cas_attempts: usize,
     pub support_grant_default_hours: u32,
     pub support_grant_max_hours: u32,
     pub break_glass_hours: u32,
@@ -140,4 +175,65 @@ pub enum LimitsError {
     UnsupportedSchema { found: String },
     #[error("GRDR-LIMITS-0004: invalid limit bound for `{key}`: {reason}")]
     InvalidBound { key: String, reason: String },
+}
+
+pub(crate) fn validate_support_access(o: &ServerOperatorLimits) -> Result<(), LimitsError> {
+    // Organisations are promised grants of at most 72 hours and break-glass of at most 4, so no
+    // deployment setting widens operator access past them.
+    for (key, value, max) in [
+        (
+            "server.operator.support_grant_max_hours",
+            o.support_grant_max_hours,
+            72,
+        ),
+        ("server.operator.break_glass_hours", o.break_glass_hours, 4),
+        (
+            "server.operator.support_text_max_chars",
+            o.support_text_max_chars,
+            4096,
+        ),
+        (
+            "server.operator.support_requests_per_requester_day",
+            o.support_requests_per_requester_day,
+            100,
+        ),
+        (
+            "server.operator.support_pending_hours",
+            o.support_pending_hours,
+            720,
+        ),
+        (
+            "server.operator.support_pending_per_requester",
+            o.support_pending_per_requester,
+            100,
+        ),
+        (
+            "server.operator.support_decision_attempts",
+            u32::try_from(o.support_decision_attempts).unwrap_or(u32::MAX),
+            64,
+        ),
+        (
+            "server.operator.support_quota_release_attempts",
+            u32::try_from(o.support_quota_release_attempts).unwrap_or(u32::MAX),
+            64,
+        ),
+        (
+            "server.operator.support_request_window_hours",
+            o.support_request_window_hours,
+            168,
+        ),
+        (
+            "server.operator.support_record_retention_days",
+            o.support_record_retention_days,
+            2_557,
+        ),
+    ] {
+        ensure_range(key, u64::from(value), 1, max)?;
+    }
+    ensure_range(
+        "server.operator.support_grant_default_hours",
+        u64::from(o.support_grant_default_hours),
+        1,
+        u64::from(o.support_grant_max_hours),
+    )
 }
