@@ -27,12 +27,14 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
+wasmtime = { version = "51.0.1", default-features = false, features = ["async", "component-model", "cranelift", "runtime", "std"] }
 zeroize = { workspace = true }
 
 [dev-dependencies]
 grdr-model = { workspace = true, features = ["testkit"] }
 axum = { workspace = true }
 reqwest = { workspace = true }
+wat = "1.264.0"
 
 [lints]
 workspace = true
