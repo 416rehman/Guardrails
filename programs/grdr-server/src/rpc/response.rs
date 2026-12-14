@@ -76,15 +76,15 @@ pub async fn decide_approval(State(state): State<AppState>, request: Request<Bod
         request,
         |state, auth, req: DecideApprovalRequest| async move {
             let approval = state
-                .decide_approval(
-                    &auth.tenant_id,
+                .decide_approval_as(
                     &req.id,
                     DecideApprovalInput {
                         approve: req.approve,
                         scope: req.scope.and_then(proto_to_grant_scope),
                         note: req.note,
-                        actor: req.actor,
+                        actor: Some(auth.principal_id.clone()),
                     },
+                    &auth,
                 )
                 .await?;
             state.bump_revision(CollectionKind::Approvals);
@@ -262,8 +262,8 @@ pub async fn set_kill_switch(State(state): State<AppState>, request: Request<Bod
                 )
             })?;
             let ks = state
-                .set_kill_switch(
-                    &auth.tenant_id,
+                .set_kill_switch_as(
+                    &auth,
                     KillSwitchInput {
                         action,
                         scope,

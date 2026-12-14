@@ -15,18 +15,33 @@ async fn call(
     extra: &[(&str, &str)],
     body: Value,
 ) -> (StatusCode, axum::http::HeaderMap, Value) {
+    let raw_body = body.to_string();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", "Bearer rest-tok"),
+        ("content-type", "application/json"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        method.clone(),
+        uri,
+        &src,
+        raw_body.as_bytes(),
+    )
+    .await;
     let mut builder = Request::builder()
         .method(method)
         .uri(uri)
         .header(header::AUTHORIZATION, "Bearer rest-tok")
-        .header("x-grdr-confirm", "confirmed")
         .header(header::CONTENT_TYPE, "application/json");
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
     for (name, value) in extra {
         builder = builder.header(*name, *value);
     }
     let resp = app
         .clone()
-        .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+        .oneshot(builder.body(Body::from(raw_body)).unwrap())
         .await
         .unwrap();
     let status = resp.status();

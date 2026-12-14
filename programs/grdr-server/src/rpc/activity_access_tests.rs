@@ -1880,19 +1880,34 @@ async fn inventory_connect_list_devices_and_artifacts_enforce_pseudonymous_mode(
     let artifacts_rev_before = state
         .revisions
         .current(grdr_proto::common::CollectionKind::Artifacts);
-    let update_req = Request::post("/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig")
-        .header(header::AUTHORIZATION, format!("Bearer {ADMIN}"))
+    let update_path = "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig";
+    let update_body = json!({
+        "identityMode": grdr_model::proto_conv::identity_mode_to_proto(IdentityMode::Pseudonymous),
+        "userRiskScoring": false,
+    })
+    .to_string();
+    let auth_header = format!("Bearer {ADMIN}");
+    let update_src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth_header),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let update_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &app,
+        axum::http::Method::POST,
+        update_path,
+        &update_src,
+        update_body.as_bytes(),
+    )
+    .await;
+    let mut update_builder = Request::post(update_path)
+        .header(header::AUTHORIZATION, &auth_header)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("connect-protocol-version", "1")
-        .header("x-grdr-confirm", "confirmed")
-        .body(Body::from(
-            json!({
-                "identityMode": grdr_model::proto_conv::identity_mode_to_proto(IdentityMode::Pseudonymous),
-                "userRiskScoring": false,
-            })
-            .to_string(),
-        ))
-        .unwrap();
+        .header("connect-protocol-version", "1");
+    for (k, v) in update_confirm {
+        update_builder = update_builder.header(k, v);
+    }
+    let update_req = update_builder.body(Body::from(update_body)).unwrap();
     let update_http = app.clone().oneshot(update_req).await.unwrap();
     let status = update_http.status();
     let update_bytes = axum::body::to_bytes(update_http.into_body(), usize::MAX)
