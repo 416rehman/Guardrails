@@ -102,6 +102,7 @@ mod tests {
             },
             now,
             who.clone(),
+            crate::types::DecisionOrigin::Interactive,
         )
         .expect("receipt");
     }

@@ -238,28 +238,22 @@ async fn read_method(
 }
 
 pub async fn filtered_devices_json(state: &AppState, auth: &AuthContext) -> Value {
-    let local = state.outbox_mode() != OutboxMode::Shared;
-    let guard = state.inner.read().await;
-    let devices: Vec<_> = guard
-        .devices
+    let devices: Vec<_> = state
+        .devices_for(&auth.tenant_id)
+        .await
         .iter()
-        .filter(|d| org_owns_device(&guard, &auth.tenant_id, &d.id, local))
         .map(|d| device_to_proto(&filter_device_for_mcp(d, auth)))
         .collect();
     sanitize_json_tree_untrusted(json!({ "devices": devices }), "inventory.devices")
 }
 
 pub async fn search_inventory_filtered(state: &AppState, auth: &AuthContext) -> Value {
-    let local = state.outbox_mode() != OutboxMode::Shared;
-    let devices: Vec<_> = {
-        let guard = state.inner.read().await;
-        guard
-            .devices
-            .iter()
-            .filter(|d| org_owns_device(&guard, &auth.tenant_id, &d.id, local))
-            .map(|d| device_to_proto(&filter_device_for_mcp(d, auth)))
-            .collect()
-    };
+    let devices: Vec<_> = state
+        .devices_for(&auth.tenant_id)
+        .await
+        .iter()
+        .map(|d| device_to_proto(&filter_device_for_mcp(d, auth)))
+        .collect();
     let artifact_count = state
         .artifacts_for(&auth.tenant_id)
         .await

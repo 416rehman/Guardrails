@@ -6,6 +6,7 @@
 pub mod capture_toml;
 pub mod cedar_lint;
 pub mod codegen;
+mod codegen_capture;
 pub mod descriptor_env;
 pub(crate) mod descriptor_env_checks;
 pub mod descriptor_lint;
