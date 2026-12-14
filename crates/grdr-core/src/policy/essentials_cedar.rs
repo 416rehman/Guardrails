@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
+use std::sync::OnceLock;
 
 use cedar_policy::PolicySet;
 use grdr_crypto::sha256_hex;
@@ -71,11 +72,19 @@ pub struct PackTomlMeta {
 
 /// Verifies embedded `packs/essentials/` and compiles the authoritative merged `grdr.essentials` `PolicyPack`.
 pub fn canonical_essentials_pack() -> Result<PolicyPack, PolicyError> {
-    verify_embedded_essentials_signature()?;
-    let disk = compile_cedar_pack_from_sources(ESSENTIALS_DISK_PACK_TOML, ESSENTIALS_DISK_CEDAR)?;
-    let parity =
-        compile_cedar_pack_from_sources(ESSENTIALS_PARITY_PACK_TOML, ESSENTIALS_PARITY_CEDAR)?;
-    Ok(merge_essentials_rules(disk, parity))
+    static CACHE: OnceLock<Result<PolicyPack, PolicyError>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            verify_embedded_essentials_signature()?;
+            let disk =
+                compile_cedar_pack_from_sources(ESSENTIALS_DISK_PACK_TOML, ESSENTIALS_DISK_CEDAR)?;
+            let parity = compile_cedar_pack_from_sources(
+                ESSENTIALS_PARITY_PACK_TOML,
+                ESSENTIALS_PARITY_CEDAR,
+            )?;
+            Ok(merge_essentials_rules(disk, parity))
+        })
+        .clone()
 }
 
 fn verify_embedded_essentials_signature() -> Result<(), PolicyError> {

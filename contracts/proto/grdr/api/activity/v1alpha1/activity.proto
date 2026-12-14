@@ -616,7 +616,7 @@ service ActivityService {
   // Returns the field registry visible to the caller.
   rpc GetActivitySchema(GetActivitySchemaRequest) returns (GetActivitySchemaResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.permission) = "session.metadata.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -625,7 +625,7 @@ service ActivityService {
   // Lists events in time order with keyset paging.
   rpc SearchEvents(SearchEventsRequest) returns (SearchEventsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.permission) = "session.metadata.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -634,7 +634,7 @@ service ActivityService {
   // Counts events over time and by up to two fields.
   rpc AggregateEvents(AggregateEventsRequest) returns (AggregateEventsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.permission) = "session.metadata.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -643,7 +643,7 @@ service ActivityService {
   // Counts the top values of several facets in one request.
   rpc GetFacetCounts(GetFacetCountsRequest) returns (GetFacetCountsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.permission) = "session.metadata.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -652,7 +652,7 @@ service ActivityService {
   // Ranks dimensions by how a selection differs from a baseline.
   rpc CompareEvents(CompareEventsRequest) returns (CompareEventsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.permission) = "session.metadata.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -661,7 +661,7 @@ service ActivityService {
   // Groups events by target template.
   rpc ListEventPatterns(ListEventPatternsRequest) returns (ListEventPatternsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.permission) = "session.metadata.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -670,7 +670,7 @@ service ActivityService {
   // Returns a session's header, turn index, counts, markers and time bounds.
   rpc GetSessionSummary(GetSessionSummaryRequest) returns (GetSessionSummaryResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.permission) = "session.metadata.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -679,7 +679,7 @@ service ActivityService {
   // Pages a session's events from an anchor.
   rpc ListSessionEvents(ListSessionEventsRequest) returns (ListSessionEventsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.permission) = "session.metadata.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -688,7 +688,7 @@ service ActivityService {
   // Returns one event with its receipt and neighbours.
   rpc GetEvent(GetEventRequest) returns (GetEventResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.permission) = "session.metadata.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -697,7 +697,7 @@ service ActivityService {
   // Completes values of a filterable field.
   rpc SuggestValues(SuggestValuesRequest) returns (SuggestValuesResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.permission) = "session.metadata.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -706,7 +706,7 @@ service ActivityService {
   // Counts matching events newer than the caller's newest.
   rpc TailEvents(TailEventsRequest) returns (TailEventsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.permission) = "session.metadata.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;

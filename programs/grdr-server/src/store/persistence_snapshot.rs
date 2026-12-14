@@ -11,8 +11,8 @@ use grdr_model::{AuditEntry, CodedError, Device, Finding, PolicyPack, summarize_
 use grdr_ports::{SingleCtx, TenantCtx, TenantUserRecord};
 
 use super::{
-    EmbeddedStorage, KV_KEY_PACKS_BY_ORG, KV_KEY_RECEIPTS, KV_KEY_RETAINED, KV_KEY_RULE_HITS,
-    KV_NAMESPACE_STATE,
+    EmbeddedStorage, KV_KEY_PACKS_BY_ORG, KV_KEY_RECEIPTS, KV_KEY_RETAINED, KV_KEY_RULE_AUTHORS,
+    KV_KEY_RULE_HITS, KV_NAMESPACE_STATE,
 };
 use crate::store::StoreData;
 use crate::store::adapters::ServerRelational;
@@ -95,6 +95,9 @@ impl EmbeddedStorage {
         }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "device_owners")? {
             data.device_owners = v;
+        }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, KV_KEY_RULE_AUTHORS)? {
+            data.rule_authors = v;
         }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, AUDIT_KEY)? {
             data.audit = v;
@@ -220,6 +223,12 @@ impl EmbeddedStorage {
             &self.org_ctx,
             "device_owners",
             &data.device_owners,
+        )?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            KV_KEY_RULE_AUTHORS,
+            &data.rule_authors,
         )?;
         if !data.audit.is_empty() {
             self.merge_audit(&data.audit)?;
