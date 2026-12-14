@@ -487,6 +487,22 @@ kind = "write"
 widens = false
 summary = "Send telemetry"
 
+[[permission]]
+id = "device.self.report_update"
+realm = "device"
+resource = "Device"
+kind = "write"
+widens = false
+summary = "Report an update attempt outcome"
+
+[[permission]]
+id = "device.self.pending_commands"
+realm = "device"
+resource = "Device"
+kind = "read"
+widens = false
+summary = "Fetch pending response commands"
+
 # Operations that can change state yet are guarded by a `read` permission, each with the reason.
 # `grdr-schema-lint` fails any other RPC method without `NO_SIDE_EFFECTS`, or REST operation other
 # than GET, that names a `read` permission. Operations are `package.Service/Method` or a REST

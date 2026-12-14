@@ -131,6 +131,13 @@ pub enum LocalCommandKind {
     /// An Activity read over the caller's own receipts: `argument` names the `ActivityService`
     /// method and `payload` carries its encoded request.
     ReadActivity = 18,
+    UpdateStatus = 19,
+    UpdateCheck = 20,
+    UpdateApply = 21,
+    UpdateRollback = 22,
+    UpdatePause = 23,
+    UpdateResume = 24,
+    UpdatePin = 25,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

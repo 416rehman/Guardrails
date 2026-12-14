@@ -11,8 +11,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
-use grdr_model::InstallProfile;
+use grdr_model::{InstallProfile, UpdateAuthority};
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
+use grdr_peer_os::win_registry::read_windows_update_authority;
+use grdr_wire::data_dirs::{current_platform, data_dirs};
+use grdr_wire::install_settings::{default_update_authority, resolve_update_environment};
+use grdr_wire::peer_auth::Profile as WireProfile;
 use serde::{Deserialize, Serialize};
 
 use crate::brand::brand_paths;
@@ -175,6 +179,10 @@ pub struct VersionReport {
     pub security_floor: Option<u64>,
     pub pack_channels: Vec<PackDigestSummary>,
     pub components: Vec<ComponentVersionEntry>,
+    #[serde(default)]
+    pub project_root_present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_project_root_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -260,20 +268,60 @@ pub fn collect_version_report(
     state_dir: Option<&Path>,
     daemon_version: Option<&str>,
 ) -> VersionReport {
-    let install_cfg = load_local_install_config(profile, state_dir);
+    let data_dir = effective_data_dir(profile, state_dir);
+    let env_auth = std::env::var("GRDR_UPDATE_AUTHORITY").ok();
+    let registry_auth = read_windows_update_authority();
+    let mut update_env = resolve_update_environment(
+        profile,
+        &data_dir,
+        state_dir,
+        registry_auth,
+        env_auth.as_deref(),
+    );
+    if update_env.project_root_path.is_none()
+        && let Some(sd) = state_dir
+        && sd != data_dir
+    {
+        let fallback_env =
+            resolve_update_environment(profile, sd, state_dir, registry_auth, env_auth.as_deref());
+        if fallback_env.project_root_path.is_some() {
+            update_env.project_root_path = fallback_env.project_root_path;
+            update_env.missing_project_root_reason = None;
+        }
+    }
+    let mut install_cfg = load_local_install_config(profile, state_dir);
+    let env_override = env_auth
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<UpdateAuthority>().ok());
+    if profile == InstallProfile::User
+        && let Some(auth) = env_override
+    {
+        install_cfg.update_authority = Some(from_wire_authority(auth));
+    } else if install_cfg.update_authority.is_none()
+        && (update_env.settings.update_authority.is_some()
+            || registry_auth.is_some()
+            || env_override.is_some())
+    {
+        install_cfg.update_authority = Some(from_wire_authority(update_env.authority));
+    }
     let slot_journal = load_slot_journal_summary(profile, state_dir);
     let manifest = load_release_manifest_summary(profile, state_dir);
     let bin_dir = std::env::current_exe()
         .ok()
         .and_then(|p| crate::version_install::canonical_exe_bin_dir(&p));
-    build_version_report_from_parts(
+    let mut report = build_version_report_from_parts(
         profile,
         &install_cfg,
         slot_journal.as_ref(),
         manifest.as_ref(),
         bin_dir.as_deref(),
         daemon_version,
-    )
+    );
+    report.project_root_present = update_env.project_root_path.is_some();
+    report.missing_project_root_reason = update_env.missing_project_root_reason;
+    report
 }
 
 #[must_use]
@@ -315,6 +363,8 @@ pub fn build_version_report_from_parts(
             .map(|j| j.pack_channels.clone())
             .unwrap_or_default(),
         components,
+        project_root_present: false,
+        missing_project_root_reason: None,
     }
 }
 
@@ -330,10 +380,33 @@ pub fn resolve_update_authority(
     if let Some(journal) = slot_journal {
         return journal.authority;
     }
-    if profile == InstallProfile::Protected && cfg!(target_os = "linux") {
-        return UpdateAuthorityKind::Managed;
+    from_wire_authority(default_update_authority(profile, current_platform()))
+}
+
+const fn from_wire_authority(auth: UpdateAuthority) -> UpdateAuthorityKind {
+    match auth {
+        UpdateAuthority::SelfManaged => UpdateAuthorityKind::SelfManaged,
+        UpdateAuthority::Managed => UpdateAuthorityKind::Managed,
+        UpdateAuthority::Image => UpdateAuthorityKind::Image,
     }
-    UpdateAuthorityKind::SelfManaged
+}
+
+fn effective_data_dir(profile: InstallProfile, state_dir: Option<&Path>) -> PathBuf {
+    if let Some(sd) = state_dir {
+        if sd.file_name().is_some_and(|n| n == "state")
+            && let Some(parent) = sd.parent()
+        {
+            return parent.to_path_buf();
+        }
+        return sd.to_path_buf();
+    }
+    let wire_profile = match profile {
+        InstallProfile::Protected => WireProfile::Protected,
+        InstallProfile::User => WireProfile::User,
+    };
+    data_dirs(wire_profile)
+        .map(|d| d.data_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn inspect_component(
@@ -516,5 +589,24 @@ mod tests {
             crate::version_install::canonical_exe_bin_dir(&link_exe).expect("resolved parent dir");
         assert_eq!(resolved, std::fs::canonicalize(&cellar_bin).expect("canon"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn collect_version_report_tracks_missing_and_present_project_root() {
+        let dir =
+            std::env::temp_dir().join(format!("grdr-version-root-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let missing = collect_version_report(InstallProfile::User, Some(&dir), None);
+        assert!(!missing.project_root_present);
+        assert!(missing.missing_project_root_reason.is_some());
+
+        std::fs::write(dir.join("project-root.json"), b"{}\n").unwrap();
+        let present = collect_version_report(InstallProfile::User, Some(&dir), None);
+        assert!(present.project_root_present);
+        assert!(present.missing_project_root_reason.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

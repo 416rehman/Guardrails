@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use grdr_model::{
     ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, DecisionReceipt, Device, Finding,
     Grant, IntegrationEntry, KillSwitchState, OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack,
+    UpdateReport,
 };
 use grdr_ports::{ErasureReceipt, LakeManifest};
 #[cfg(test)]
@@ -103,6 +104,8 @@ pub struct StoreData {
     pub approvals: Vec<ApprovalRequest>,
     pub grants: Vec<Grant>,
     pub findings: Vec<Finding>,
+    #[serde(default)]
+    pub update_reports: Vec<UpdateReport>,
     #[serde(default)]
     pub device_owners: BTreeMap<String, DeviceOwner>,
     #[serde(default)]
@@ -372,6 +375,7 @@ impl Default for StoreData {
             approvals: Vec::new(),
             grants: Vec::new(),
             findings: Vec::new(),
+            update_reports: Vec::new(),
             device_owners: BTreeMap::new(),
             rule_authors: BTreeMap::new(),
             kill_switch: KillSwitchState::Inactive,

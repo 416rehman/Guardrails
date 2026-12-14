@@ -20,20 +20,22 @@ struct OwnedUnixSocket {
     ino: u64,
 }
 
+struct UnixSocketGuard(Option<OwnedUnixSocket>);
+
 pub struct BoundEndpoint {
     pub auth: AuthContext,
     pub endpoint_label: String,
-    owned_sock: Option<OwnedUnixSocket>,
+    owned_sock: UnixSocketGuard,
     /// Set when an inherited listener sat at the wrong path and was refused.
     pub adoption_gap: Option<SensorReport>,
     pub acceptor: grdr_ipc_os::unix_domain::UnixDomainAcceptor,
 }
 
-impl Drop for BoundEndpoint {
+impl Drop for UnixSocketGuard {
     fn drop(&mut self) {
         use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 
-        if let Some(owned) = &self.owned_sock
+        if let Some(owned) = &self.0
             && let Ok(meta) = std::fs::symlink_metadata(&owned.path)
             && meta.file_type().is_socket()
             && meta.dev() == owned.dev
@@ -42,6 +44,15 @@ impl Drop for BoundEndpoint {
         {
             tracing::warn!(error = %err, "failed removing unix socket");
         }
+    }
+}
+
+impl BoundEndpoint {
+    pub fn disarm_unlink_and_take_listener(
+        mut self,
+    ) -> (EndpointServiceKind, std::os::unix::net::UnixListener) {
+        self.owned_sock.0 = None;
+        (self.auth.service, self.acceptor.into_listener())
     }
 }
 
@@ -128,7 +139,7 @@ pub fn bind_platform_endpoint(
             max_frame_bytes,
         },
         endpoint_label: format!("{:?}", service),
-        owned_sock,
+        owned_sock: UnixSocketGuard(owned_sock),
         adoption_gap,
         acceptor,
     })
