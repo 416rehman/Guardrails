@@ -362,7 +362,10 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
         principal_id: "console-admin".to_owned(),
         tenant_id: crate::auth::DEFAULT_TENANT.to_owned(),
         plane: AuthPlane::Console,
-        scopes: vec!["*".to_owned()],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["owner".to_owned()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
@@ -910,7 +913,8 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
                     principal_id: "opr_admin".to_owned(),
                     tenant_id: org_a.as_str().to_owned(),
                     plane: AuthPlane::Operator,
-                    scopes: vec!["operator:*".to_owned(), "*".to_owned()],
+                    kind: crate::auth::PrincipalKind::ServiceAccount,
+                    roles: vec!["platform-operator".to_owned()],
                     assurance: ConfirmAssertion::ConfirmedIntent,
                 },
             ),
@@ -920,7 +924,8 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
                     principal_id: "acc_b".to_owned(),
                     tenant_id: org_b.as_str().to_owned(),
                     plane: AuthPlane::Console,
-                    scopes: vec!["*".to_owned()],
+                    kind: crate::auth::PrincipalKind::Person,
+                    roles: vec!["owner".to_owned()],
                     assurance: ConfirmAssertion::ConfirmedIntent,
                 },
             ),
@@ -972,7 +977,10 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
         principal_id: "opr_admin".to_owned(),
         tenant_id: org_a.as_str().to_owned(),
         plane: AuthPlane::Operator,
-        scopes: vec!["*".to_owned()],
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: vec!["platform-operator".to_owned()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
     let opr_push_err = state
