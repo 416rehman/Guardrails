@@ -113,6 +113,8 @@ pub struct EmbeddedLimits {
     pub hook_offline_fallback_alloc_rounds: usize,
     pub hook_offline_bucket_pointer_max_bytes: u64,
     pub hook_offline_write_max_attempts: usize,
+    pub hook_offline_lock_timeout_ms: u64,
+    pub hook_offline_lock_poll_ms: u64,
 }
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
@@ -260,6 +262,8 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         hook_offline_fallback_alloc_rounds: cfg.endpoint.hook.offline_fallback_alloc_rounds,
         hook_offline_bucket_pointer_max_bytes: cfg.endpoint.hook.offline_bucket_pointer_max_bytes,
         hook_offline_write_max_attempts: cfg.endpoint.hook.offline_write_max_attempts,
+        hook_offline_lock_timeout_ms: cfg.endpoint.hook.offline_lock_timeout_ms,
+        hook_offline_lock_poll_ms: cfg.endpoint.hook.offline_lock_poll_ms,
     })
 }
 
@@ -311,6 +315,14 @@ mod tests {
         assert_eq!(
             limits.hook_offline_write_max_attempts,
             contract.endpoint.hook.offline_write_max_attempts
+        );
+        assert_eq!(
+            limits.hook_offline_lock_timeout_ms,
+            contract.endpoint.hook.offline_lock_timeout_ms
+        );
+        assert_eq!(
+            limits.hook_offline_lock_poll_ms,
+            contract.endpoint.hook.offline_lock_poll_ms
         );
     }
 }

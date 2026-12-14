@@ -462,6 +462,11 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
     crate::limits_local_identity::validate_local_identity(&ep.local_identity)?;
     crate::limits_hook::validate_hook(&ep.hook)?;
     ensure_le(
+        "endpoint.hook.offline_lock_timeout_ms",
+        ep.hook.offline_lock_timeout_ms,
+        u64::from(ep.latency_ms.shim_hang_max),
+    )?;
+    ensure_le(
         "endpoint.linux_sensor.trampoline_slots_enforce",
         u64::from(ep.linux_sensor.trampoline_slots_enforce),
         u64::from(ep.linux_sensor.trampoline_cap),
