@@ -3,8 +3,8 @@
 
 //! Pure-Rust bounded RFC 1952/1951 gunzip decompressor with CRC-32/ISIZE and multi-member support.
 
-use crate::analyze::huffman::{BitReader, FIXED_TABLES, HuffmanTable, TreeKind};
-use crate::analyze::types::AnalyzeLimits;
+use crate::decode_limits::PayloadDecodeLimits;
+use crate::huffman::{BitReader, FIXED_TABLES, HuffmanTable, TreeKind};
 
 const CL_ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
@@ -41,7 +41,7 @@ struct InflateBudgets {
 
 /// Bounded RFC 1952 multi-member gzip decompression verifying FHCRC, CRC-32, ISIZE, and trailing bytes.
 pub fn gunzip_bounded(input: &[u8], max_output: usize) -> Result<Vec<u8>, GunzipErr> {
-    let limits = AnalyzeLimits::from_schema();
+    let limits = PayloadDecodeLimits::from_schema();
     if max_output == 0 {
         return Err(GunzipErr::LimitExceeded);
     }

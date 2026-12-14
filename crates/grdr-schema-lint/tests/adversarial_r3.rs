@@ -101,6 +101,7 @@ fn sample_field(path: &str, number: i32) -> FieldSnapshot {
         label: "optional".into(),
         type_name: String::new(),
         oneof_index: None,
+        map_entry: None,
     }
 }
 
