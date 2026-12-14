@@ -531,6 +531,7 @@ mod tests {
                 expires,
                 keys: BTreeMap::from([(info.key_id.clone(), info)]),
                 roles,
+                consistent_snapshot: None,
             },
             &[&k],
         )
@@ -610,6 +611,7 @@ mod tests {
                         },
                     ),
                 ]),
+                published_unix_s: Some(now.as_second()),
             },
             &[&k],
         )
@@ -655,7 +657,6 @@ mod tests {
                     channel,
                     target_path,
                     component_name: "grdr-daemon",
-                    snapshot_published_unix_s: now.as_second(),
                     artifact_bytes: bytes,
                     timestamp: &ts,
                     snapshot: &snap,

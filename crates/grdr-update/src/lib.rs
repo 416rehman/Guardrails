@@ -56,7 +56,10 @@ pub use fips_pq::{
 pub use handshake::{
     HandshakeContractOffer, HandshakePolicy, HandshakeResolution, evaluate_offer_handshake,
 };
-pub use mirror::{DEFAULT_PLATFORM_MARKERS, target_matches_platforms};
+pub use mirror::{
+    DEFAULT_PLATFORM_MARKERS, ensure_staged_rel_parent_dir, target_matches_platforms,
+    validate_staged_rel_path,
+};
 pub use project_root_layout::{
     PROJECT_ROOT_KEYS, ProjectCustodian, ProjectRootKey, check_project_root_separation,
 };

@@ -12,7 +12,6 @@ use crate::tuf_helpers::{
     ProjectFreshnessInput, evaluate_deployment_vouch, evaluate_project_freshness,
     verify_timestamp_snapshot_pair,
 };
-use crate::tuf_rotation::roles_to_reset;
 use crate::tuf_types::{
     FreshnessEvaluation, FreshnessStatement, RootMetadata, SignedMetadata, SnapshotMetadata,
     TargetsMetadata, TimestampMetadata, TrustVerificationResult, TufRole, TufRootKind,
@@ -211,26 +210,6 @@ impl UpdateTrust {
         Ok(())
     }
 
-    /// TUF 5.3.11: when the keys of the timestamp, snapshot or targets role change, the trusted
-    /// version counters of the roles they sign are dropped so a recovered signer can publish
-    /// lower version numbers than the compromised key did.
-    fn recover_from_rotated_keys(
-        &mut self,
-        kind: TufRootKind,
-        previous: &RootMetadata,
-        next: &RootMetadata,
-    ) {
-        let reset = roles_to_reset(&previous.roles, &next.roles);
-        if reset.contains(&TufRole::Timestamp) {
-            self.trusted_timestamps.remove(&kind);
-        }
-        if reset.contains(&TufRole::Snapshot) {
-            self.trusted_snapshots.remove(&kind);
-        }
-        self.trusted_targets
-            .retain(|(root_kind, role), _| *root_kind != kind || !reset.contains(role));
-    }
-
     /// Verifies that `snapshot` is non-expired and signed by the project root's `Snapshot` role.
     pub fn verify_snapshot_signed(
         &self,
@@ -350,8 +329,10 @@ impl UpdateTrust {
             root_kind: TufRootKind::Project,
             freshness: eval.freshness,
             enforcement_active: true,
+            timestamp_version: timestamp.signed.version,
             snapshot_version: snapshot.signed.version,
             targets_version: targets.signed.version,
+            binaries_version: binaries.map(|b| b.signed.version),
         })
     }
 
@@ -442,8 +423,10 @@ impl UpdateTrust {
             root_kind: TufRootKind::Deployment,
             freshness: UpdateFreshness::Current,
             enforcement_active: true,
+            timestamp_version: timestamp.signed.version,
             snapshot_version: snapshot.signed.version,
             targets_version: targets.signed.version,
+            binaries_version: None,
         })
     }
 
