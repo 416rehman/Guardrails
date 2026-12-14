@@ -11,6 +11,7 @@ pub(crate) mod descriptor_env_checks;
 pub mod descriptor_lint;
 pub mod descriptor_rules;
 mod descriptor_rules_enum;
+mod descriptor_rules_registry;
 pub(crate) mod io_safe;
 mod io_safe_fs;
 mod manifest_lint;

@@ -404,11 +404,11 @@ pub(crate) fn record_belongs_to_org(
     session_orgs: &BTreeMap<String, String>,
     device_orgs: &BTreeMap<String, String>,
 ) -> bool {
-    if let Some(owner) = session_orgs.get(session_id) {
+    if let Some(owner) = device_orgs.get(device_id) {
         return owner == org_id;
     }
-    device_orgs
-        .get(device_id)
+    session_orgs
+        .get(session_id)
         .is_some_and(|owner| owner == org_id)
 }
 
