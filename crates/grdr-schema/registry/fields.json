@@ -14633,6 +14633,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -14812,6 +14813,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
