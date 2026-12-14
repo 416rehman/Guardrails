@@ -20,7 +20,6 @@ use super::operator_realm::OperatorAuditRecord;
 use super::support_access_store::drop_grants_ended_before;
 
 pub(crate) const CODE_SUPPORT_AUDIT_MISSING: &str = "GRDR-OPERATOR-0003";
-pub(super) const LIVE_SCOPE: &str = "overview:read";
 pub(super) const LIVE_TOPIC: &str = "support.access";
 
 /// Which side(s) of a committed support change still need to be written to an audit log.
@@ -143,7 +142,7 @@ impl AppState {
         });
         self.emit_live(
             org_id,
-            LIVE_SCOPE,
+            crate::access::perm::OVERVIEW_READ,
             LIVE_TOPIC,
             format!("{text} ({CODE_SUPPORT_AUDIT_MISSING}: audit record missing; queued to record later)"),
             None,

@@ -1,0 +1,125 @@
+{
+  "schema": "grdr.docs-rules.v1alpha1",
+  "required_front_matter_keys": [
+    "id",
+    "type",
+    "personas",
+    "shapes",
+    "covers",
+    "owner_squad",
+    "stability"
+  ],
+  "valid_doc_types": [
+    "tutorial",
+    "how-to",
+    "explanation",
+    "reference"
+  ],
+  "required_runbook_headings": [
+    "## Diagnosis",
+    "## Actions",
+    "## Verification",
+    "## Rollback",
+    "## Escalation"
+  ],
+  "design_id_rules": [
+    { "prefix": "D-", "min_digits": 1, "max_digits": 3 },
+    { "prefix": "P", "min_value": 1, "max_value": 17 }
+  ],
+  "design_path_substrings": [
+    "dev-docs/design/",
+    "docs/design/"
+  ],
+  "planning_label_rules": [
+    { "prefix": "W", "digits_dash_digits": true },
+    { "prefix": "OPS-", "min_digits": 1, "optional_trailing_lower": true },
+    { "prefix": "SP-", "min_digits": 1 },
+    { "prefix": "LBC-", "min_digits": 1 },
+    { "prefix": "TRN-", "min_digits": 1 },
+    { "prefix": "LOC-", "min_digits": 1 },
+    { "prefix": "LC-", "min_digits": 1 },
+    { "prefix": "20-X-", "min_digits": 1 },
+    { "prefix": "24-", "min_digits": 1, "forbid_dot_or_digit_edge": true },
+    { "prefix": "30-", "min_digits": 1, "forbid_dot_or_digit_edge": true },
+    { "prefix": "ARCH-", "min_digits": 1 },
+    { "prefix": "DEP-", "min_digits": 4, "max_digits": 4 }
+  ],
+  "third_party_substrings": [
+    "googletagmanager",
+    "google-analytics",
+    "gtag(",
+    "fonts.googleapis",
+    "fonts.gstatic",
+    "use.typekit",
+    "plausible.io",
+    "segment.io",
+    "segment.com",
+    "hotjar",
+    "cdn.jsdelivr",
+    "unpkg.com",
+    "cdnjs.cloudflare"
+  ],
+  "banned_cdn_hosts": [
+    "fonts.googleapis.com",
+    "fonts.gstatic.com",
+    "cdn.jsdelivr.net",
+    "unpkg.com",
+    "www.googletagmanager.com",
+    "www.google-analytics.com"
+  ],
+  "pipe_to_shell": {
+    "kind": "pipe_to_shell",
+    "command": "curl",
+    "shells": ["bash", "zsh", "sh"],
+    "message": "Pipe-to-shell install commands are forbidden"
+  },
+  "hygiene_rules": [
+    {
+      "kind": "substring",
+      "value": "\u2014",
+      "message": "Unicode em dash is forbidden"
+    },
+    {
+      "kind": "word",
+      "value": "posture",
+      "case_insensitive": true,
+      "message": "Use Guardrails vocabulary instead of banned term \"posture\""
+    },
+    {
+      "kind": "substring",
+      "value": "/api/v1/",
+      "message": "Stale prototype /api/v1/ reference detected"
+    },
+    {
+      "kind": "cli_sequence",
+      "tokens": ["grdr-daemon", "--bind"],
+      "message": "Stale grdr-daemon --bind flag (daemon uses IPC, not HTTP TCP bind)"
+    }
+  ],
+  "nonexistent_cli_rules": [
+    {
+      "kind": "cli_line",
+      "command": ["grdr", "server", "preflight"],
+      "required_flag": "--plan",
+      "message": "nonexistent CLI flag 'grdr server preflight --plan'"
+    }
+  ],
+  "internal_identifiers": {
+    "prefixes": [
+      "CODE_SAAS_",
+      "CellRouter::",
+      "TenantLifecycleRecord::",
+      "CellState::"
+    ],
+    "words": [
+      "InMemoryUsageLedger",
+      "CELL_SOFT_CAP_PCT",
+      "LATE_WINDOW_DAYS",
+      "OperationsRunner",
+      "OrgMigrationBundle",
+      "SignedDeviceRedirect",
+      "MonthlyUsageStatement",
+      "MeterPeriod"
+    ]
+  }
+}

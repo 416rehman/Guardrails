@@ -1569,6 +1569,44 @@ tr.selected td {
   }
 }
 
+.roles-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(0, 2fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.roles-row {
+  inline-size: 100%;
+  text-align: start;
+  background: none;
+  border-inline: 0;
+  border-block-start: 0;
+  padding-inline: var(--space-2);
+  cursor: pointer;
+}
+
+.roles-row[aria-current="true"] {
+  background: var(--accent-soft);
+}
+
+.roles-permission-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--space-2);
+}
+
+.roles-editor {
+  padding-block: var(--space-3);
+  border-block: 1px solid var(--border-subtle);
+}
+
+@media (max-width: 760px) {
+  .roles-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* Area sub-navigation (design/27 section 3.2): a row of page links under the area header. */
 .area-subnav {
   display: flex;

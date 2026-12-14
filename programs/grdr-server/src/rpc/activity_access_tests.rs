@@ -17,7 +17,11 @@ use grdr_model::{
 };
 
 use super::tests::{ACTIVITY, VIEWS, grdr_code, post_as, seed};
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::access::custom_roles::{self, RoleDraft};
+use crate::auth::{
+    AuthContext, AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind,
+    ServerSecurityConfig,
+};
 use crate::routes;
 use crate::store::{AppState, MAX_RETAINED_EVENTS, StorageBackend};
 
@@ -32,12 +36,13 @@ const INVENTORY: &str = "/grdr.api.inventory.v1alpha1.InventoryService/";
 const SESSIONS: &str = "/grdr.api.activity.v1alpha1.SessionService/";
 const WINDOW: &str = r#"{ "window": { "relativeWindow": { "seconds": 3600 } } }"#;
 
-fn principal(id: &str, plane: AuthPlane, scopes: &[&str]) -> PrincipalIdentity {
+fn principal(id: &str, plane: AuthPlane, kind: PrincipalKind, roles: &[&str]) -> PrincipalIdentity {
     PrincipalIdentity {
         principal_id: id.into(),
         tenant_id: crate::auth::DEFAULT_TENANT.into(),
         plane,
-        scopes: scopes.iter().map(ToString::to_string).collect(),
+        kind,
+        roles: roles.iter().map(ToString::to_string).collect(),
         assurance: ConfirmAssertion::None,
     }
 }
@@ -47,12 +52,8 @@ fn other_org_principal() -> PrincipalIdentity {
         principal_id: "acc_carol".into(),
         tenant_id: "org_other".into(),
         plane: AuthPlane::Console,
-        scopes: vec![
-            "activity:read".into(),
-            "activity:write".into(),
-            "audit:read".into(),
-            "overview:export".into(),
-        ],
+        kind: PrincipalKind::Person,
+        roles: vec!["policy-author".into()],
         assurance: ConfirmAssertion::None,
     }
 }
@@ -62,7 +63,8 @@ fn bad_org_principal() -> PrincipalIdentity {
         principal_id: "acc_bad".into(),
         tenant_id: "bad org".into(),
         plane: AuthPlane::Console,
-        scopes: vec!["activity:read".into(), "activity:write".into()],
+        kind: PrincipalKind::Person,
+        roles: vec!["auditor".into()],
         assurance: ConfirmAssertion::None,
     }
 }
@@ -71,31 +73,42 @@ const BAD_ORG: &str = "bad-org-token";
 
 fn security() -> ServerSecurityConfig {
     let console = AuthPlane::Console;
+    let person = PrincipalKind::Person;
     ServerSecurityConfig {
         api_token: Some(ADMIN.into()),
         operator_token: Some("test-operator-token".into()),
         principal_tokens: BTreeMap::from([
             (
                 ALICE.into(),
-                principal("acc_alice", console, &["activity:read", "activity:write"]),
+                principal("acc_alice", console, person, &["auditor"]),
             ),
             (
                 BOB.into(),
-                principal("acc_bob", console, &["activity:read", "activity:write"]),
+                principal("acc_bob", console, person, &["auditor"]),
             ),
             (
                 NO_SCOPE.into(),
-                principal("acc_none", console, &["keys:read"]),
+                principal(
+                    "acc_none",
+                    console,
+                    PrincipalKind::ServiceAccount,
+                    &["gateway"],
+                ),
             ),
             (
                 READ_ONLY.into(),
-                principal("acc_reader", console, &["activity:read"]),
+                principal("acc_reader", console, person, &["activity-reader"]),
             ),
             (OTHER_ORG.into(), other_org_principal()),
             (BAD_ORG.into(), bad_org_principal()),
             (
                 OPERATOR.into(),
-                principal("opr_ops", AuthPlane::Operator, &["operator:*"]),
+                principal(
+                    "opr_ops",
+                    AuthPlane::Operator,
+                    person,
+                    &["platform-operator"],
+                ),
             ),
         ]),
         ..ServerSecurityConfig::default()
@@ -127,6 +140,29 @@ async fn app() -> (AppState, Router) {
 
 async fn app_on(backend: StorageBackend) -> (AppState, Router) {
     let state = AppState::init(backend, false).unwrap();
+    let owner_ctx = AuthContext {
+        principal_id: "acc_owner".into(),
+        tenant_id: crate::auth::DEFAULT_TENANT.into(),
+        plane: AuthPlane::Console,
+        kind: PrincipalKind::Person,
+        roles: vec!["owner".into()],
+        token_scopes: None,
+        sponsor: None,
+        confirmation: ConfirmAssertion::StepUpVerified,
+    };
+    custom_roles::create(
+        &state,
+        &owner_ctx,
+        16,
+        RoleDraft {
+            id: "activity-reader".into(),
+            name: "Activity reader".into(),
+            summary: "Reads Activity metadata without saving views".into(),
+            permissions: vec!["session.metadata.read".into()],
+        },
+    )
+    .await
+    .expect("create activity-reader role");
     seed(&state).await;
     let app = routes::build_router_with_security(state.clone(), None, security());
     (state, app)
@@ -210,7 +246,7 @@ async fn other_realms_and_missing_scopes_cannot_read_activity_or_views() {
     assert_eq!(
         status,
         StatusCode::FORBIDDEN,
-        "activity:read cannot save views: {body}"
+        "session.metadata.read without session.saved_view.write cannot save views: {body}"
     );
 
     let endpoint = crate::device_auth_tests::TestEndpoint::named(&state, "activity-reader");

@@ -20,7 +20,7 @@ use crate::store::AppState;
 
 use super::bootstrap::Delivery;
 use super::bootstrap_delivery::host_name;
-use super::{Account, Bff, BrowserPlane, Error, oidc, saml};
+use super::{Account, Bff, BrowserPlane, Error, SignIn, oidc, saml};
 
 pub(crate) struct ParsedConfig {
     inner: Config,
@@ -197,6 +197,8 @@ impl Realm {
         if self.bootstrap {
             bff.webauthn()?;
             bff.bootstrap = Some(Delivery::for_listener(&app.backend, listen, host_name())?);
+            bff.bind_sign_in(&super::bootstrap::account(), &SignIn::OperatorBootstrap)
+                .map_err(|_| Error::Invalid)?;
         }
         Ok(Arc::new(bff))
     }
@@ -347,11 +349,37 @@ pub(super) fn validate_accounts(
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
             })
-            && account.scopes.iter().all(|scope| {
-                crate::principals::is_valid_plane_scope(bff.plane.as_auth_plane(), scope)
-            })
+            && account
+                .roles
+                .iter()
+                .all(|role| crate::access::is_bindable_role(bff.plane.as_auth_plane(), role))
     });
-    if allowed { Ok(()) } else { Err(Error::Invalid) }
+    if !allowed {
+        return Err(Error::Invalid);
+    }
+    for account in accounts.values() {
+        let binding = crate::access::Binding {
+            kind: crate::auth::PrincipalKind::Person,
+            roles: account.roles.clone(),
+        };
+        bff.app
+            .role_bindings
+            .bind(
+                crate::access::BindingSource::BrowserSignIn,
+                &account.tenant,
+                &account.id,
+                binding,
+            )
+            .map_err(|conflict| {
+                tracing::error!(
+                    code = crate::access::CODE_ROLE_BINDING_CONFLICT,
+                    %conflict,
+                    "Refused the browser sign-in accounts"
+                );
+                Error::Invalid
+            })?;
+    }
+    Ok(())
 }
 
 pub(super) fn binding_key(provider: &[&str], subject: &str) -> Result<String, Error> {

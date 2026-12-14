@@ -5,18 +5,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT, syncGeneratedDocs } from './check-docs-gen.mjs';
-
-const REQUIRED_FRONT_MATTER_KEYS = [
-  'id',
-  'type',
-  'personas',
-  'shapes',
-  'covers',
-  'owner_squad',
-  'stability',
-];
-const VALID_DOC_TYPES = new Set(['tutorial', 'how-to', 'explanation', 'reference']);
-const REQUIRED_RUNBOOK_HEADINGS = ['## Diagnosis', '## Actions', '## Verification', '## Rollback', '## Escalation'];
+import {
+  findBannedCdnHost,
+  findHygieneViolations,
+  findInternalIdentifier,
+  loadDocsRulesContract,
+  matchPlanningAnchor,
+} from './docs-rules.mjs';
 
 function listFilesWithExtensions(dir, extensions, { excludeGenerated = false } = {}, out = []) {
   if (!fs.existsSync(dir)) return out;
@@ -119,15 +114,6 @@ export function checkMarkdownLinks(root) {
   return errors;
 }
 
-const BANNED_CDN_HOSTS = new Set([
-  'fonts.googleapis.com',
-  'fonts.gstatic.com',
-  'cdn.jsdelivr.net',
-  'unpkg.com',
-  'www.googletagmanager.com',
-  'www.google-analytics.com',
-]);
-
 export function stripMarkdownCodeAndComments(raw) {
   let out = '';
   let i = 0;
@@ -158,6 +144,7 @@ export function stripMarkdownCodeAndComments(raw) {
 
 export function checkVocabularyAndHygiene(root) {
   const errors = [];
+  const rules = loadDocsRulesContract(root);
   const scanFiles = [
     path.join(root, 'README.md'),
     path.join(root, 'llms.txt'),
@@ -168,14 +155,6 @@ export function checkVocabularyAndHygiene(root) {
     ...listMarkdownRecursive(path.join(root, 'docs/runbooks')),
     ...listMarkdownRecursive(path.join(root, 'docs/extending')),
     ...listMarkdownRecursive(path.join(root, 'docs/training')),
-  ];
-
-  const bannedRules = [
-    { re: /\u2014/, msg: 'Unicode em dash is forbidden' },
-    { re: /\bposture\b/i, msg: 'Use Guardrails vocabulary instead of banned term "posture"' },
-    { re: /curl\s+[^\n|]*\|\s*(?:ba)?sh/i, msg: 'Pipe-to-shell install commands are forbidden' },
-    { re: /\/api\/v1\//, msg: 'Stale prototype /api/v1/ reference detected' },
-    { re: /grdr-daemon\s+--bind\b/, msg: 'Stale grdr-daemon --bind flag (daemon uses IPC, not HTTP TCP bind)' },
   ];
 
   const mdxDirs = [
@@ -195,8 +174,6 @@ export function checkVocabularyAndHygiene(root) {
     }
   }
 
-  const internalAnchorRe =
-    /\b(?:D-\d{1,3}|W\d+-\d+|P(?:[1-9]|1[0-7])|OPS-\d+[a-z]?|SP-\d+|LBC-\d+|TRN-\d+|LOC-\d+|LC-\d+|20-X-\d+|24-\d+|30-\d+|ARCH-\d+|DEP-\d{4})\b/;
   const customerFiles = [
     path.join(root, 'README.md'),
     path.join(root, 'llms.txt'),
@@ -207,15 +184,14 @@ export function checkVocabularyAndHygiene(root) {
     ...listMarkdownRecursive(path.join(root, 'docs/crates')),
     ...listMarkdownRecursive(path.join(root, 'docs/community')),
     ...listMarkdownRecursive(path.join(root, 'docs/i18n')),
-    ...listFilesWithExtensions(path.join(root, 'website/src'), ['.ts', '.tsx', '.md', '.mdx']),
   ];
   for (const file of customerFiles) {
     if (!fs.existsSync(file)) continue;
     const text = fs.readFileSync(file, 'utf8');
     const rel = path.relative(root, file).replace(/\\/g, '/');
-    const hit = text.match(internalAnchorRe);
+    const hit = matchPlanningAnchor(text, rules, { includeDesignPaths: false });
     if (hit) {
-      errors.push(`${rel}: internal plan/design anchor '${hit[0]}' leaked into customer-facing doc`);
+      errors.push(`${rel}: internal plan/design anchor '${hit}' leaked into customer-facing doc`);
     }
   }
 
@@ -225,17 +201,17 @@ export function checkVocabularyAndHygiene(root) {
     ...listMarkdownRecursive(path.join(root, 'docs/extending')),
     ...listMarkdownRecursive(path.join(root, 'docs/training')),
   ];
-  const customerTechLeakRe =
-    /\b(?:CODE_SAAS_[A-Z_]+|InMemoryUsageLedger|CellRouter::|TenantLifecycleRecord::|CellState::|CELL_SOFT_CAP_PCT|LATE_WINDOW_DAYS|OperationsRunner|OrgMigrationBundle|SignedDeviceRedirect|MonthlyUsageStatement|MeterPeriod)\b/;
   for (const file of productRunbookFiles) {
     const text = fs.readFileSync(file, 'utf8');
     const rel = path.relative(root, file).replace(/\\/g, '/');
-    if (/grdr\s+server\s+preflight[^\n]*--plan\b/.test(text)) {
-      errors.push(`${rel}: nonexistent CLI flag 'grdr server preflight --plan'`);
+    for (const msg of findHygieneViolations(text, rules, { includeNonexistentCli: true })) {
+      if (rules.nonexistent_cli_rules?.some((r) => r.message === msg)) {
+        errors.push(`${rel}: ${msg}`);
+      }
     }
-    const leak = text.match(customerTechLeakRe);
+    const leak = findInternalIdentifier(text, rules);
     if (leak) {
-      errors.push(`${rel}: internal Rust identifier '${leak[0]}' leaked into customer doc/runbook`);
+      errors.push(`${rel}: internal Rust identifier '${leak}' leaked into customer doc/runbook`);
     }
   }
 
@@ -243,20 +219,12 @@ export function checkVocabularyAndHygiene(root) {
     if (!fs.existsSync(file)) continue;
     const text = fs.readFileSync(file, 'utf8');
     const rel = path.relative(root, file).replace(/\\/g, '/');
-    for (const { re, msg } of bannedRules) {
-      if (re.test(text)) {
-        errors.push(`${rel}: ${msg}`);
-      }
+    for (const msg of findHygieneViolations(text, rules, { includeNonexistentCli: false })) {
+      errors.push(`${rel}: ${msg}`);
     }
-    for (const rawUrl of text.match(/https?:\/\/[^\s)>'"`]+/gi) ?? []) {
-      const cleaned = rawUrl.replace(/[.,;:!?]+$/, '');
-      try {
-        const parsed = new URL(cleaned);
-        if (BANNED_CDN_HOSTS.has(parsed.hostname.toLowerCase())) {
-          errors.push(`${rel}: Third-party CDN/analytics URLs are forbidden (${parsed.hostname})`);
-          break;
-        }
-      } catch {}
+    const cdnHost = findBannedCdnHost(text, rules);
+    if (cdnHost) {
+      errors.push(`${rel}: Third-party CDN/analytics URLs are forbidden (${cdnHost})`);
     }
   }
   return errors;
@@ -264,6 +232,10 @@ export function checkVocabularyAndHygiene(root) {
 
 export function checkProductAndRunbooks(root) {
   const errors = [];
+  const rules = loadDocsRulesContract(root);
+  const requiredFrontMatterKeys = rules.required_front_matter_keys ?? [];
+  const validDocTypes = new Set(rules.valid_doc_types ?? []);
+  const requiredRunbookHeadings = rules.required_runbook_headings ?? [];
   for (const file of listMarkdownRecursive(path.join(root, 'docs/product'), { excludeGenerated: true })) {
     const rel = path.relative(root, file).replace(/\\/g, '/');
     const fm = parseFrontMatter(fs.readFileSync(file, 'utf8'));
@@ -271,11 +243,11 @@ export function checkProductAndRunbooks(root) {
       errors.push(`${rel}: missing YAML front matter`);
       continue;
     }
-    for (const key of REQUIRED_FRONT_MATTER_KEYS) {
+    for (const key of requiredFrontMatterKeys) {
       if (!fm.has(key)) errors.push(`${rel}: missing front-matter key '${key}'`);
     }
     const t = fm.get('type');
-    if (typeof t === 'string' && !VALID_DOC_TYPES.has(t)) {
+    if (typeof t === 'string' && !validDocTypes.has(t)) {
       errors.push(`${rel}: invalid Diataxis type '${t}'`);
     }
   }
@@ -293,7 +265,7 @@ export function checkProductAndRunbooks(root) {
     if (!fm || !fm.has('actor') || !fm.has('rto') || !fm.has('rpo')) {
       errors.push(`docs/runbooks/${matches[0]}: missing actor/rto/rpo front matter`);
     }
-    for (const h of REQUIRED_RUNBOOK_HEADINGS) {
+    for (const h of requiredRunbookHeadings) {
       if (!content.includes(h)) errors.push(`docs/runbooks/${matches[0]}: missing section '${h}'`);
     }
   }

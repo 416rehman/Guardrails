@@ -105,7 +105,7 @@ service SavedViewService {
   // Lists the caller's private views and the organisation's shared views.
   rpc ListSavedViews(ListSavedViewsRequest) returns (ListSavedViewsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "activity:read";
+    option (grdr.common.v1alpha1.permission) = "session.metadata.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -113,7 +113,7 @@ service SavedViewService {
 
   // Saves a view owned by the caller.
   rpc CreateSavedView(CreateSavedViewRequest) returns (CreateSavedViewResponse) {
-    option (grdr.common.v1alpha1.scope) = "activity:write";
+    option (grdr.common.v1alpha1.permission) = "session.saved_view.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -121,7 +121,7 @@ service SavedViewService {
 
   // Changes one of the caller's views.
   rpc UpdateSavedView(UpdateSavedViewRequest) returns (UpdateSavedViewResponse) {
-    option (grdr.common.v1alpha1.scope) = "activity:write";
+    option (grdr.common.v1alpha1.permission) = "session.saved_view.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -129,7 +129,7 @@ service SavedViewService {
 
   // Deletes one of the caller's views.
   rpc DeleteSavedView(DeleteSavedViewRequest) returns (DeleteSavedViewResponse) {
-    option (grdr.common.v1alpha1.scope) = "activity:write";
+    option (grdr.common.v1alpha1.permission) = "session.saved_view.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;

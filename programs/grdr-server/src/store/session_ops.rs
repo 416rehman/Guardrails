@@ -84,7 +84,7 @@ impl AppState {
 
         self.emit_live(
             &org_id,
-            "activity:read",
+            crate::access::perm::SESSION_METADATA_READ,
             "session.verdict",
             format!(
                 "{:?} {} -> {}",
@@ -317,7 +317,7 @@ impl AppState {
         if committed_records > 0 {
             self.emit_live(
                 &org_id,
-                "activity:read",
+                crate::access::perm::SESSION_METADATA_READ,
                 "uplink.batch",
                 format!("Ingested {committed_records} endpoint trace record(s)"),
                 None,

@@ -1276,7 +1276,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:5430fcff9d4a9c26c9847256d5e1da651c2f68fded79939237ba4642d52d2e4a -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:17e5831d79a043376951672629e097d888bf5b63cf6df4f4555d670f0501062d -->
 ---
 id: ref-error-codes
 type: reference
@@ -1298,7 +1298,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (735 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (738 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1396,6 +1396,9 @@ Generated automatically from `contracts/codes/registry.toml` (735 registered cod
 | `GRDR-AUTH-0011` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
 | `GRDR-AUTH-0012` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
 | `GRDR-AUTH-0403` | `grdr-server` | `programs/grdr-server/src/rpc/mod.rs` |
+| `GRDR-AUTH-0500` | `grdr-server` | `programs/grdr-server/src/access/cedar.rs` |
+| `GRDR-AUTH-0501` | `grdr-server` | `programs/grdr-server/src/access/bindings.rs` |
+| `GRDR-AUTH-0502` | `grdr-server` | `programs/grdr-server/src/access/bindings.rs` |
 | `GRDR-BLOB-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-BLOB-0002` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BLOB-0003` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
@@ -1656,8 +1659,8 @@ Generated automatically from `contracts/codes/registry.toml` (735 registered cod
 | `GRDR-ID-0018` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0019` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0020` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
-| `GRDR-ID-0021` | `grdr-os-keystore` | `crates/grdr-os-keystore/src/device_keystore.rs` |
-| `GRDR-ID-0022` | `grdr-os-keystore` | `crates/grdr-os-keystore/src/device_keystore.rs` |
+| `GRDR-ID-0021` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
+| `GRDR-ID-0022` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-INFER-0001` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0002` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0003` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
@@ -1728,6 +1731,7 @@ Generated automatically from `contracts/codes/registry.toml` (735 registered cod
 | `GRDR-LINT-0007` | `grdr-schema-lint` | `crates/grdr-schema-lint/src/lib.rs` |
 | `GRDR-LINT-0008` | `grdr-schema-lint` | `crates/grdr-schema-lint/src/lib.rs` |
 | `GRDR-LINT-0009` | `grdr-schema-lint` | `crates/grdr-schema-lint/src/lib.rs` |
+| `GRDR-LINT-0010` | `grdr-schema-lint` | `crates/grdr-schema-lint/src/permission_lint.rs` |
 | `GRDR-LLM-0001` | `grdr-llm-proto` | `crates/grdr-llm-proto/src/error.rs` |
 | `GRDR-LLM-0002` | `grdr-llm-proto` | `crates/grdr-llm-proto/src/error.rs` |
 | `GRDR-LLM-0003` | `grdr-llm-proto` | `crates/grdr-llm-proto/src/error.rs` |
@@ -1894,6 +1898,7 @@ Generated automatically from `contracts/codes/registry.toml` (735 registered cod
 | `GRDR-SCHEMA-0005` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0006` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0007` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
+| `GRDR-SCHEMA-0008` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0100` | `grdr-schema` | `crates/grdr-schema/src/special_actions.rs` |
 | `GRDR-SENSOR-0001` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
 | `GRDR-SENSOR-0002` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
@@ -1969,8 +1974,6 @@ Generated automatically from `contracts/codes/registry.toml` (735 registered cod
 | `GRDR-UPDATER-0018` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPDATER-0019` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPDATER-0020` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
-| `GRDR-UPDATER-0021` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
-| `GRDR-UPDATER-0022` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPLINK-0001` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0002` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0003` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
@@ -2038,7 +2041,7 @@ Generated automatically from `contracts/codes/registry.toml` (735 registered cod
 | `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:4ce32b2e8f6f6d41121abea32ed20eb16e5681825880d86495259498a94104a8 -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:8d6995e1a7b8fe15e01146ce658c49d4d55ca48b1722561a7010b5f9c3c45e1b -->
 ---
 id: ref-crate-layers
 type: reference
@@ -2058,7 +2061,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (72 registered crates).
+Generated automatically from `contracts/architecture.toml` (71 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -2095,7 +2098,6 @@ Generated automatically from `contracts/architecture.toml` (72 registered crates
 | `3` | `grdr-keys` |
 | `3` | `grdr-lake` |
 | `3` | `grdr-os-clock` |
-| `3` | `grdr-os-keystore` |
 | `3` | `grdr-os-service` |
 | `3` | `grdr-peer-os` |
 | `3` | `grdr-rel-postgres` |

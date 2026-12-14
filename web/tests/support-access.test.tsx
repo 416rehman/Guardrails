@@ -25,13 +25,13 @@ function renderWithQuery(node: ReactElement) {
 
 function makeOperatorSnapshot(
   id: string,
-  scopes: string[],
+  roles: string[],
   signIn: OperatorSessionSnapshot["signIn"] = "browser",
 ): OperatorSessionSnapshot {
   return {
     signIn,
     session: {
-      account: { id, tenant: "operator", scopes },
+      account: { id, tenant: "operator", roles },
       sign_in_method: "passkey",
       csrf_token: "csrf-test",
       expires_at: 4_102_444_800,
@@ -179,7 +179,7 @@ describe("support access client", () => {
 
     fetchMock.mockResolvedValueOnce(listPayload("opr_bob"));
     const nonOnCall = renderWithQuery(
-      <OperatorSupportView snapshot={makeOperatorSnapshot("opr_bob", ["operator:support"])} />,
+      <OperatorSupportView snapshot={makeOperatorSnapshot("opr_bob", ["support-staff"])} />,
     );
     await screen.findByText(/SUP-PENDING/);
     expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
@@ -193,7 +193,9 @@ describe("support access client", () => {
 
     fetchMock.mockResolvedValueOnce(listPayload("opr_bootstrap_owner"));
     const bootstrapView = renderWithQuery(
-      <OperatorSupportView snapshot={makeOperatorSnapshot("opr_bootstrap_owner", ["operator:*"])} />,
+      <OperatorSupportView
+        snapshot={makeOperatorSnapshot("opr_bootstrap_owner", ["platform-operator", "support-staff", "security-oncall"])}
+      />,
     );
     await screen.findByText(/SUP-PENDING/);
     expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
@@ -201,7 +203,7 @@ describe("support access client", () => {
 
     fetchMock.mockResolvedValueOnce(listPayload("opr_bootstrap_owner"));
     const bootstrapFromServer = renderWithQuery(
-      <OperatorSupportView snapshot={makeOperatorSnapshot("", ["operator:*"])} />,
+      <OperatorSupportView snapshot={makeOperatorSnapshot("", ["platform-operator", "support-staff", "security-oncall"])} />,
     );
     await screen.findByText(/SUP-PENDING/);
     expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
@@ -209,7 +211,7 @@ describe("support access client", () => {
 
     fetchMock.mockResolvedValueOnce(listPayload(""));
     const unknownCallerView = renderWithQuery(
-      <OperatorSupportView snapshot={makeOperatorSnapshot("", ["operator:break_glass"])} />,
+      <OperatorSupportView snapshot={makeOperatorSnapshot("", ["security-oncall"])} />,
     );
     await screen.findByText(/SUP-PENDING/);
     expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
@@ -217,7 +219,7 @@ describe("support access client", () => {
 
     fetchMock.mockResolvedValueOnce(listPayload("opr_Alice"));
     const requesterView = renderWithQuery(
-      <OperatorSupportView snapshot={makeOperatorSnapshot("opr_Alice", ["operator:break_glass"])} />,
+      <OperatorSupportView snapshot={makeOperatorSnapshot("opr_Alice", ["security-oncall"])} />,
     );
     await screen.findByText(/SUP-PENDING/);
     expect(screen.queryByRole("button", { name: "Approve emergency access" })).toBeNull();
@@ -225,14 +227,14 @@ describe("support access client", () => {
 
     fetchMock.mockResolvedValueOnce(listPayload("opr_dave"));
     renderWithQuery(
-      <OperatorSupportView snapshot={makeOperatorSnapshot("opr_dave", ["operator:break_glass"])} />,
+      <OperatorSupportView snapshot={makeOperatorSnapshot("opr_dave", ["security-oncall"])} />,
     );
     expect(await screen.findByRole("button", { name: "Approve emergency access" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Ask for support access" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Send request" })).toBeNull();
   });
 
-  it("lets an operator:break_glass-only session navigate the real OperatorApp router and act without operator:read or operator:support", async () => {
+  it("lets a security-oncall session navigate the real OperatorApp router and act without deployment.read or support_access.request", async () => {
     window.history.replaceState(null, "", "/");
     let pendingState: "pending" | "active" | "revoked" = "pending";
     const pendingRow = () => ({
@@ -272,7 +274,7 @@ describe("support access client", () => {
       const path = (typeof input === "string" ? input : input.toString()).split("?")[0] ?? "";
       if (path === "/bff/session") {
         return jsonResp({
-          account: { id: "opr_dave", tenant: "operator", scopes: ["operator:break_glass"] },
+          account: { id: "opr_dave", tenant: "operator", roles: ["security-oncall"] },
           sign_in_method: "passkey",
           csrf_token: "csrf-test",
           expires_at: 4_102_444_800,
