@@ -488,7 +488,7 @@ service OperatorService {
     option (grdr.common.v1alpha1.mcp_exposed) = false;
   }
   // Reads an organisation's overview under the caller's active grant.
-  rpc GetOrganisationOverview(GetOrganisationOverviewRequest) returns (grdr.api.overview.v1alpha1.GetOverviewResponse) {
+  rpc GetOrganisationOverview(GetOrganisationOverviewRequest) returns (GetOrganisationOverviewResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (grdr.common.v1alpha1.scope) = "operator:support";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;

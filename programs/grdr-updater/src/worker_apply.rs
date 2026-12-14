@@ -15,7 +15,7 @@ use crate::handover::boot_mono_ms;
 use crate::p7_delta::enforce_p7_json_purity;
 use crate::pack_stage::{
     PreparedArtifact, prepare_binary_artifact, resolve_staged_payload_bytes,
-    verify_staged_slot_executable,
+    verify_staged_slot_with_trust,
 };
 use crate::slot_store::DEFAULT_SLOT_ENTRY_BINARY;
 use crate::verify::StagedUpdateBundle;
@@ -185,62 +185,41 @@ impl UpdaterWorkerState {
         let boot_id = clock.boot_id().map_err(|e| UpdaterError::ClockFailed {
             detail: e.to_string(),
         })?;
-        let pgp_keyring = self.pgp_keyring.clone();
-        let timeout_ms = self.self_test_timeout_ms;
-
-        let activated = match prepared {
+        let (files, entry_rel_path, binary_sig_rel_path) = match prepared {
             PreparedArtifact::PackDirectory {
                 files,
                 entry_rel_path,
                 binary_sig_rel_path,
                 ..
-            } => {
-                let sig_rel = binary_sig_rel_path;
-                let preflight = move |slot_dir: &std::path::Path, entry_bin: &std::path::Path| {
-                    verify_staged_slot_executable(
-                        slot_dir,
-                        entry_bin,
-                        sig_rel.as_deref(),
-                        pgp_keyring.as_deref(),
-                        timeout_ms,
-                    )
-                };
-                self.slots.activate_verified_slot_directory(
-                    &verified,
-                    &files,
-                    &entry_rel_path,
-                    Some(&preflight),
-                    signed_stmt.security_floor,
-                    now.as_second(),
-                    &boot_id,
-                    now_mono_ms,
-                )?
-            }
+            } => (files, entry_rel_path, binary_sig_rel_path),
             PreparedArtifact::SingleBinary {
                 files,
                 entry_rel_path,
-            } => {
-                let preflight = move |slot_dir: &std::path::Path, entry_bin: &std::path::Path| {
-                    verify_staged_slot_executable(
-                        slot_dir,
-                        entry_bin,
-                        None,
-                        pgp_keyring.as_deref(),
-                        timeout_ms,
-                    )
-                };
-                self.slots.activate_verified_slot_directory(
-                    &verified,
-                    &files,
-                    &entry_rel_path,
-                    Some(&preflight),
-                    signed_stmt.security_floor,
-                    now.as_second(),
-                    &boot_id,
-                    now_mono_ms,
-                )?
-            }
+            } => (files, entry_rel_path, None),
         };
+        let pgp_keyring = self.pgp_keyring.clone();
+        let dist_trust = self.platform_trust.clone();
+        let timeout_ms = self.self_test_timeout_ms;
+        let preflight = move |slot_dir: &std::path::Path, entry_bin: &std::path::Path| {
+            verify_staged_slot_with_trust(
+                slot_dir,
+                entry_bin,
+                binary_sig_rel_path.as_deref(),
+                pgp_keyring.as_deref(),
+                &dist_trust,
+                timeout_ms,
+            )
+        };
+        let activated = self.slots.activate_verified_slot_directory(
+            &verified,
+            &files,
+            &entry_rel_path,
+            Some(&preflight),
+            signed_stmt.security_floor,
+            now.as_second(),
+            &boot_id,
+            now_mono_ms,
+        )?;
 
         let _ = DEFAULT_SLOT_ENTRY_BINARY;
         let slot_name = slot_label(activated.slot).to_owned();

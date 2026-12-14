@@ -11,6 +11,7 @@ use grdr_crypto::SigningKeypair;
 use grdr_model::InstallProfile;
 use grdr_model::update::UpdateReport;
 use grdr_os_clock::{Clock, SystemClock};
+use grdr_peer_os::binary_sig::{DistTrust, load_embedded_dist_manifest};
 use grdr_update::{RootMetadata, SignedMetadata, canonical_sha256};
 use grdr_wire::messages::{UpdaterCommandFrame, UpdaterEventFrame};
 
@@ -47,6 +48,7 @@ pub struct UpdaterWorkerConfig {
 pub struct UpdaterWorkerRuntimeOptions {
     pub handover_dir: Option<PathBuf>,
     pub pgp_keyring: Option<Vec<u8>>,
+    pub platform_trust: Option<DistTrust>,
     pub self_test_timeout_ms: u64,
     pub channel: String,
     pub device_id: String,
@@ -57,6 +59,7 @@ impl Default for UpdaterWorkerRuntimeOptions {
         Self {
             handover_dir: None,
             pgp_keyring: None,
+            platform_trust: None,
             self_test_timeout_ms: DEFAULT_SELF_TEST_TIMEOUT_MS,
             channel: "stable".to_owned(),
             device_id: "local".to_owned(),
@@ -81,6 +84,7 @@ pub struct UpdaterWorkerState {
     pub(crate) handover: HandoverCoordinator,
     pub(crate) verifier: WorkerVerifierState,
     pub(crate) pgp_keyring: Option<Vec<u8>>,
+    pub(crate) platform_trust: DistTrust,
     pub(crate) self_test_timeout_ms: u64,
     pub(crate) channel: String,
     pub(crate) device_id: String,
@@ -192,6 +196,16 @@ impl UpdaterWorkerState {
         } else {
             WorkerVerifierState::Unpinned
         };
+        let platform_trust = match runtime.platform_trust {
+            Some(trust) => trust,
+            None => {
+                load_embedded_dist_manifest()
+                    .map_err(|e| UpdaterError::TufVerification {
+                        detail: format!("load embedded dist.toml trust policy: {e}"),
+                    })?
+                    .trust
+            }
+        };
         let export_dir = runtime.handover_dir.or_else(|| {
             state_root
                 .parent()
@@ -207,6 +221,7 @@ impl UpdaterWorkerState {
             handover,
             verifier,
             pgp_keyring: runtime.pgp_keyring,
+            platform_trust,
             self_test_timeout_ms: runtime.self_test_timeout_ms,
             channel: runtime.channel,
             device_id: runtime.device_id,

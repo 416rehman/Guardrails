@@ -10,7 +10,7 @@ use rusqlite::types::Value;
 use grdr_model::CodedError;
 use grdr_ports::{KvSnapshotRepo, OperatorKvRepo, SingleCtx, TenantCtx};
 
-use crate::dialect::{PostgresSqlRegistry, PostgresStatementId};
+use crate::dialect::{PostgresSqlRegistry, PostgresStatementId, operator_realm_statements};
 use crate::store::{
     PostgresRelationalStore, StoreBackend, append_org_params, in_placeholders, pg_sql_err,
 };
@@ -245,7 +245,7 @@ impl OperatorKvRepo for PostgresRelationalStore {
                     Some(value_json.to_string()),
                 ],
             }];
-            let _ = self.execute_wire_statements(&[], &stmts)?;
+            let _ = self.execute_wire_statements(&operator_realm_statements(), &stmts)?;
             return Ok(());
         }
 
@@ -287,7 +287,7 @@ impl OperatorKvRepo for PostgresRelationalStore {
                 sql: PostgresSqlRegistry::sql_for(statement),
                 params,
             }];
-            let res = self.execute_wire_statements(&[], &stmts)?;
+            let res = self.execute_wire_statements(&operator_realm_statements(), &stmts)?;
             return Ok(res.first().is_some_and(|rows| !rows.is_empty()));
         }
 
@@ -316,7 +316,7 @@ impl OperatorKvRepo for PostgresRelationalStore {
                 sql: PostgresSqlRegistry::sql_for(PostgresStatementId::GetOperatorKv),
                 params: vec![Some(namespace.to_string()), Some(key.to_string())],
             }];
-            let res = self.execute_wire_statements(&[], &stmts)?;
+            let res = self.execute_wire_statements(&operator_realm_statements(), &stmts)?;
             return Ok(res
                 .first()
                 .and_then(|rows| rows.first())
@@ -363,7 +363,7 @@ impl OperatorKvRepo for PostgresRelationalStore {
                 sql: PostgresSqlRegistry::sql_for(PostgresStatementId::DeleteOperatorKv),
                 params: vec![Some(namespace.to_string()), Some(key.to_string())],
             }];
-            let _ = self.execute_wire_statements(&[], &stmts)?;
+            let _ = self.execute_wire_statements(&operator_realm_statements(), &stmts)?;
             return Ok(());
         }
 
@@ -391,7 +391,7 @@ impl OperatorKvRepo for PostgresRelationalStore {
                     Some(expected.to_string()),
                 ],
             }];
-            let res = self.execute_wire_statements(&[], &stmts)?;
+            let res = self.execute_wire_statements(&operator_realm_statements(), &stmts)?;
             return Ok(res.first().is_some_and(|rows| !rows.is_empty()));
         }
 
@@ -402,6 +402,6 @@ impl OperatorKvRepo for PostgresRelationalStore {
                 rusqlite::params![namespace, key, expected],
             )
             .map_err(pg_sql_err)?;
-        Ok(deleted > 0)
+        Ok(deleted == 1)
     }
 }
