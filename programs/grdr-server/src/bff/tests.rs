@@ -892,7 +892,7 @@ pub(super) mod security_audit_e2e {
         AuthContext, AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig,
     };
     use crate::bff::passkey_proof::Action;
-    use crate::bff::soft_passkey::SoftPasskey;
+    use crate::bff::soft_passkey_tests::SoftPasskey;
     use crate::bff::{Bff, CSRF_HEADER, Error, FETCH_SITE, oidc, saml};
     use crate::routes;
     use crate::step_up::{
@@ -1552,19 +1552,32 @@ pub(super) mod security_audit_e2e {
                 .into(),
             summary: "CLI step-up widening".into(),
         };
-        let stage_resp = send(
+        let stage_body = serde_json::to_string(&stage_req).unwrap();
+        let cli_src = crate::confirm::test_support::pair_headers(&[
+            ("host", OPERATOR),
+            ("authorization", "Bearer cli-op-token"),
+            ("connect-protocol-version", "1"),
+            ("content-type", "application/json"),
+        ]);
+        let stage_confirm = crate::confirm::test_support::preview_confirm_headers(
             &router,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/grdr.operator.v1alpha1.OperatorService/StageConfigRevision")
-                .header(header::HOST, OPERATOR)
-                .header(header::AUTHORIZATION, "Bearer cli-op-token")
-                .header("connect-protocol-version", "1")
-                .header("x-grdr-confirm", "confirmed")
-                .header(header::CONTENT_TYPE, "application/json"),
-            serde_json::to_string(&stage_req).unwrap(),
+            Method::POST,
+            "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+            &cli_src,
+            stage_body.as_bytes(),
         )
         .await;
+        let mut stage_builder = Request::builder()
+            .method(Method::POST)
+            .uri("/grdr.operator.v1alpha1.OperatorService/StageConfigRevision")
+            .header(header::HOST, OPERATOR)
+            .header(header::AUTHORIZATION, "Bearer cli-op-token")
+            .header("connect-protocol-version", "1")
+            .header(header::CONTENT_TYPE, "application/json");
+        for (k, v) in stage_confirm {
+            stage_builder = stage_builder.header(k, v);
+        }
+        let stage_resp = send(&router, stage_builder, stage_body).await;
         assert_eq!(stage_resp.status(), StatusCode::OK);
         let stage_json: Value =
             serde_json::from_slice(&to_bytes(stage_resp.into_body(), 8192).await.unwrap()).unwrap();
@@ -1592,21 +1605,27 @@ pub(super) mod security_audit_e2e {
                 },
             ),
         );
-        let apply_resp = send(
+        let apply_confirm = crate::confirm::test_support::preview_confirm_headers(
             &router,
-            Request::builder()
-                .method(Method::POST)
-                .uri(OPERATOR_APPLY)
-                .header(header::HOST, OPERATOR)
-                .header(header::AUTHORIZATION, "Bearer cli-op-token")
-                .header("connect-protocol-version", "1")
-                .header("x-grdr-confirm", "confirmed")
-                .header(CHALLENGE_HEADER, &challenge.challenge)
-                .header(PROOF_HEADER, sig)
-                .header(header::CONTENT_TYPE, "application/json"),
-            apply_body,
+            Method::POST,
+            OPERATOR_APPLY,
+            &cli_src,
+            apply_body.as_bytes(),
         )
         .await;
+        let mut apply_builder = Request::builder()
+            .method(Method::POST)
+            .uri(OPERATOR_APPLY)
+            .header(header::HOST, OPERATOR)
+            .header(header::AUTHORIZATION, "Bearer cli-op-token")
+            .header("connect-protocol-version", "1")
+            .header(CHALLENGE_HEADER, &challenge.challenge)
+            .header(PROOF_HEADER, sig)
+            .header(header::CONTENT_TYPE, "application/json");
+        for (k, v) in apply_confirm {
+            apply_builder = apply_builder.header(k, v);
+        }
+        let apply_resp = send(&router, apply_builder, apply_body).await;
         assert_eq!(apply_resp.status(), StatusCode::OK);
     }
 
@@ -2299,31 +2318,52 @@ pub(super) mod security_audit_e2e {
         }
 
         // Suspend -> Resume -> 2-operator Delete proposal -> CancelDeletion -> Delete & shred -> Create.
-        let suspend_res = send(
-            &router,
-            request(
-                Method::POST,
-                OPERATOR,
-                SUSPEND,
-                cookie_value(&writer_one_cookie),
-            )
-            .header(CSRF_HEADER, &writer_one_csrf)
-            .header("x-grdr-confirm", "confirmed"),
+        let send_confirmed =
+            |cookie: &HeaderValue, csrf: &str, path: &'static str, body: String| {
+                let router = router.clone();
+                let raw_cookie = cookie_value(cookie).to_owned();
+                let csrf = csrf.to_owned();
+                let origin = format!("https://{OPERATOR}");
+                async move {
+                    let raw_bytes = body.into_bytes();
+                    let src = crate::confirm::test_support::pair_headers(&[
+                        ("host", OPERATOR),
+                        ("origin", &origin),
+                        ("cookie", &raw_cookie),
+                        ("sec-fetch-site", "same-origin"),
+                        ("x-grdr-csrf", &csrf),
+                        ("content-type", "application/json"),
+                    ]);
+                    let confirm = crate::confirm::test_support::preview_confirm_headers(
+                        &router,
+                        Method::POST,
+                        path,
+                        &src,
+                        &raw_bytes,
+                    )
+                    .await;
+                    let mut builder = request(Method::POST, OPERATOR, path, &raw_cookie)
+                        .header(CSRF_HEADER, &csrf);
+                    for (k, v) in confirm {
+                        builder = builder.header(k, v);
+                    }
+                    send(&router, builder, Body::from(raw_bytes)).await
+                }
+            };
+
+        let suspend_res = send_confirmed(
+            &writer_one_cookie,
+            &writer_one_csrf,
+            SUSPEND,
             json!({"organisationId": initial_id.as_str()}).to_string(),
         )
         .await;
         assert_eq!(suspend_res.status(), StatusCode::OK);
 
-        let resume_res = send(
-            &router,
-            request(
-                Method::POST,
-                OPERATOR,
-                RESUME,
-                cookie_value(&writer_one_cookie),
-            )
-            .header(CSRF_HEADER, &writer_one_csrf)
-            .header("x-grdr-confirm", "confirmed"),
+        let resume_res = send_confirmed(
+            &writer_one_cookie,
+            &writer_one_csrf,
+            RESUME,
             json!({"organisationId": initial_id.as_str()}).to_string(),
         )
         .await;
@@ -2335,50 +2375,32 @@ pub(super) mod security_audit_e2e {
         })
         .to_string();
         assert_eq!(
-            send(
-                &router,
-                request(
-                    Method::POST,
-                    OPERATOR,
-                    DELETE,
-                    cookie_value(&writer_one_cookie)
-                )
-                .header(CSRF_HEADER, &writer_one_csrf)
-                .header("x-grdr-confirm", "confirmed"),
-                delete_req.clone(),
+            send_confirmed(
+                &writer_one_cookie,
+                &writer_one_csrf,
+                DELETE,
+                delete_req.clone()
             )
             .await
             .status(),
             StatusCode::OK
         );
         assert_eq!(
-            send(
-                &router,
-                request(
-                    Method::POST,
-                    OPERATOR,
-                    DELETE,
-                    cookie_value(&writer_two_cookie)
-                )
-                .header(CSRF_HEADER, &writer_two_csrf)
-                .header("x-grdr-confirm", "confirmed"),
-                delete_req.clone(),
+            send_confirmed(
+                &writer_two_cookie,
+                &writer_two_csrf,
+                DELETE,
+                delete_req.clone()
             )
             .await
             .status(),
             StatusCode::OK
         );
         assert_eq!(
-            send(
-                &router,
-                request(
-                    Method::POST,
-                    OPERATOR,
-                    CANCEL_DELETION,
-                    cookie_value(&writer_one_cookie),
-                )
-                .header(CSRF_HEADER, &writer_one_csrf)
-                .header("x-grdr-confirm", "confirmed"),
+            send_confirmed(
+                &writer_one_cookie,
+                &writer_one_csrf,
+                CANCEL_DELETION,
                 json!({"organisationId": initial_id.as_str()}).to_string(),
             )
             .await
@@ -2387,37 +2409,20 @@ pub(super) mod security_audit_e2e {
         );
 
         assert_eq!(
-            send(
-                &router,
-                request(
-                    Method::POST,
-                    OPERATOR,
-                    DELETE,
-                    cookie_value(&writer_one_cookie)
-                )
-                .header(CSRF_HEADER, &writer_one_csrf)
-                .header("x-grdr-confirm", "confirmed"),
-                delete_req.clone(),
+            send_confirmed(
+                &writer_one_cookie,
+                &writer_one_csrf,
+                DELETE,
+                delete_req.clone()
             )
             .await
             .status(),
             StatusCode::OK
         );
         assert_eq!(
-            send(
-                &router,
-                request(
-                    Method::POST,
-                    OPERATOR,
-                    DELETE,
-                    cookie_value(&writer_two_cookie)
-                )
-                .header(CSRF_HEADER, &writer_two_csrf)
-                .header("x-grdr-confirm", "confirmed"),
-                delete_req,
-            )
-            .await
-            .status(),
+            send_confirmed(&writer_two_cookie, &writer_two_csrf, DELETE, delete_req)
+                .await
+                .status(),
             StatusCode::OK
         );
         let future = jiff::Timestamp::now()
@@ -2428,16 +2433,10 @@ pub(super) mod security_audit_e2e {
         state.operator_plane.sweep_deletions(future).await.unwrap();
         assert!(dir.join(state_layout::ORGANISATION_DELETED_FILE).is_file());
 
-        let create_res = send(
-            &router,
-            request(
-                Method::POST,
-                OPERATOR,
-                CREATE,
-                cookie_value(&writer_one_cookie),
-            )
-            .header(CSRF_HEADER, &writer_one_csrf)
-            .header("x-grdr-confirm", "confirmed"),
+        let create_res = send_confirmed(
+            &writer_one_cookie,
+            &writer_one_csrf,
+            CREATE,
             json!({"name": "Browser Created Co", "requestId": "bff-org-create-1"}).to_string(),
         )
         .await;

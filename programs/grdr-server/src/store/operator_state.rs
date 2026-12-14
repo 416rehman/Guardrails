@@ -153,6 +153,10 @@ impl RpcState for OperatorPlaneState {
         None
     }
 
+    fn confirm_kv(&self, _plane: crate::auth::AuthPlane) -> &DurableKv {
+        &self.kv
+    }
+
     fn record_access(
         &self,
         read: super::access_audit::AccessRead<'_>,

@@ -227,13 +227,16 @@ impl OperatorPlaneState {
                 let spec = OperatorAuditSpec {
                     actor: actor.clone(),
                     kind: "operator.config.staged".to_owned(),
-                    summary: format!("Staged operator revision {rev_id} (v{next_ver})"),
+                    summary: auth.with_confirm_note(format!(
+                        "Staged operator revision {rev_id} (v{next_ver})"
+                    )),
                     target: rev_id,
                 };
                 Ok((revision_to_proto(&entry), spec))
             })
             .await
             .map(|m| {
+                auth.mark_confirm_audit_recorded();
                 (
                     m.outcome,
                     operator_state_revision(&auth.tenant_id, m.version),
@@ -357,13 +360,16 @@ impl OperatorPlaneState {
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.config.applied".to_owned(),
-                    summary: format!("Applied operator configuration revision {target_id}"),
+                    summary: auth.with_confirm_note(format!(
+                        "Applied operator configuration revision {target_id}"
+                    )),
                     target: target_id.to_owned(),
                 };
                 Ok((slot.clone(), spec))
             })
             .await?;
 
+        auth.mark_confirm_audit_recorded();
         Ok((
             config_to_proto(&mutated.outcome.config),
             revision_to_proto(&mutated.outcome),
@@ -477,16 +483,17 @@ impl OperatorPlaneState {
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.config.rolled_back".to_owned(),
-                    summary: format!(
+                    summary: auth.with_confirm_note(format!(
                         "Rolled back operator config to {}: {reason_clean}",
                         slot.revision_id
-                    ),
+                    )),
                     target: slot.revision_id.clone(),
                 };
                 Ok((slot.clone(), spec))
             })
             .await?;
 
+        auth.mark_confirm_audit_recorded();
         Ok((
             config_to_proto(&mutated.outcome.config),
             revision_to_proto(&mutated.outcome),

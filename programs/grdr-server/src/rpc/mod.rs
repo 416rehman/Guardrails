@@ -43,7 +43,8 @@ use serde::de::DeserializeOwned;
 use grdr_proto::common::{ErrorClass, MethodDescriptor, RevisionMeta, find_method};
 use grdr_schema::limits::LimitsConfig;
 
-use crate::auth::AuthContext;
+use crate::auth::{AuthContext, AuthPlane};
+use crate::confirm::ConfirmRequestTarget;
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_INTERNAL, ConnectCode, WireEncoding, encode_connect_error,
@@ -68,6 +69,7 @@ pub(crate) trait RpcState {
     fn organisation(&self) -> Option<&grdr_ports::OrgId>;
     fn limits(&self) -> &Arc<LimitsConfig>;
     fn app_state(&self) -> Option<&AppState>;
+    fn confirm_kv(&self, plane: AuthPlane) -> &crate::store::kv::DurableKv;
     fn record_access(
         &self,
         read: crate::store::access_audit::AccessRead<'_>,
@@ -75,7 +77,6 @@ pub(crate) trait RpcState {
     fn delete_access_record(&self, operator: bool, key: &str)
     -> Result<(), grdr_model::CodedError>;
 }
-
 /// Post-audit work run only after the handler's `AuditClass::SensitiveRead` entry is persisted.
 pub(crate) type AuditCommitHook = Pin<Box<dyn Future<Output = Result<(), ApiError>> + Send>>;
 
@@ -99,6 +100,13 @@ impl RpcState for AppState {
 
     fn app_state(&self) -> Option<&AppState> {
         Some(self)
+    }
+
+    fn confirm_kv(&self, plane: AuthPlane) -> &crate::store::kv::DurableKv {
+        match plane {
+            AuthPlane::Operator => &self.operator_kv,
+            AuthPlane::Console | AuthPlane::Device => &self.kv,
+        }
     }
 
     fn record_access(
@@ -128,7 +136,7 @@ pub async fn run_rpc_ctx<S, Req, Resp, F, Fut>(
 ) -> Response
 where
     S: RpcState + Clone + Send + Sync + 'static,
-    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
     F: FnOnce(S, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
@@ -155,7 +163,7 @@ pub(crate) async fn run_rpc_scoped<S, Req, Resp, F, Fut>(
 ) -> Response
 where
     S: RpcState + Clone + Send + Sync + 'static,
-    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
     F: FnOnce(S, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
@@ -186,7 +194,7 @@ pub async fn run_rpc_descriptor<Req, Resp, F, Fut>(
     handler: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,

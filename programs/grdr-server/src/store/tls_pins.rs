@@ -287,11 +287,14 @@ impl AppState {
             0 => Expect::Absent,
             version => Expect::Version(version),
         };
+        let summary = auth.with_confirm_note(
+            "Approved serving the staged server certificate before every pinning device confirmed it",
+        );
         let intent = self
             .record_operator_audit(
                 &auth.principal_id,
                 "operator.server_certificate.switch_approved",
-                "Approved serving the staged server certificate before every pinning device confirmed it",
+                &summary,
                 &next,
             )
             .await?;
@@ -313,6 +316,7 @@ impl AppState {
                 return Err(coded(err).into());
             }
         };
+        auth.mark_confirm_audit_recorded();
         self.tls_rotation.set_open(Some(record.opens()));
         let progress = self.count_rotation(Some(&record))?;
         self.tls_rotation.cache_progress(&progress);

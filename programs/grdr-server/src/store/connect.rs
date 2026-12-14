@@ -12,6 +12,8 @@ use grdr_model::{
     IntegrationEntry, IntegrationHealthState, MdmRenderRequest, MdmRenderResponse,
 };
 
+use crate::auth::AuthContext;
+
 use super::AppState;
 use super::connect_mdm::{
     CODE_CONNECT_INVALID, DEMO_ORIGIN, default_installers, render_mdm_artifact,
@@ -57,8 +59,25 @@ impl AppState {
         })
     }
 
+    #[cfg(test)]
     pub async fn create_deployment_key(
         &self,
+        req: CreateDeploymentKeyRequest,
+    ) -> Result<CreateDeploymentKeyResponse, CodedError> {
+        self.create_deployment_key_with_auth(None, req).await
+    }
+
+    pub(crate) async fn create_deployment_key_as(
+        &self,
+        auth: &AuthContext,
+        req: CreateDeploymentKeyRequest,
+    ) -> Result<CreateDeploymentKeyResponse, CodedError> {
+        self.create_deployment_key_with_auth(Some(auth), req).await
+    }
+
+    async fn create_deployment_key_with_auth(
+        &self,
+        auth: Option<&AuthContext>,
         req: CreateDeploymentKeyRequest,
     ) -> Result<CreateDeploymentKeyResponse, CodedError> {
         let key_defaults = &self.defaults.config.deployment_key;
@@ -112,6 +131,9 @@ impl AppState {
         let plaintext_token = format!("grdr_wk_{suffix}");
         let key_id = format!("key-{}", Uuid::now_v7().simple());
 
+        let actor = auth
+            .map(|a| a.principal_id.clone())
+            .unwrap_or_else(|| "console-operator".into());
         let key = DeploymentKey {
             id: key_id,
             label: label.to_string(),
@@ -131,20 +153,25 @@ impl AppState {
             status: DeploymentKeyStatus::Active,
             created_at: now.to_string(),
             expires_at,
-            created_by: "console-operator".into(),
+            created_by: actor.clone(),
         };
 
+        let base_summary = format!(
+            "Issued deployment key `{}` (quota {})",
+            key.label, key.max_uses
+        );
+        let summary = match auth {
+            Some(ctx) => ctx.with_confirm_note(base_summary),
+            None => base_summary,
+        };
         let mut guard = self.inner.write().await;
         self.issue_deployment_credential(&key, &plaintext_token)?;
         let entry = AuditEntry {
             organisation: Some(self.org_id().to_string()),
             id: format!("aud-{}", Uuid::now_v7().simple()),
             kind: "connect.key.created".into(),
-            actor: "console-operator".into(),
-            summary: format!(
-                "Issued deployment key `{}` (quota {})",
-                key.label, key.max_uses
-            ),
+            actor,
+            summary,
             target: key.id.clone(),
             timestamp: now,
             policy_change: None,
@@ -155,6 +182,9 @@ impl AppState {
             }
             return Err(err);
         }
+        if let Some(ctx) = auth {
+            ctx.mark_confirm_audit_recorded();
+        }
 
         Ok(CreateDeploymentKeyResponse {
             key,
@@ -162,7 +192,11 @@ impl AppState {
         })
     }
 
-    pub async fn revoke_deployment_key(&self, id: &str) -> Result<DeploymentKey, CodedError> {
+    pub(crate) async fn revoke_deployment_key_as(
+        &self,
+        auth: &AuthContext,
+        id: &str,
+    ) -> Result<DeploymentKey, CodedError> {
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
         let (updated, previous_status) = self.revoke_deployment_credential(id)?;
@@ -171,8 +205,8 @@ impl AppState {
             organisation: Some(self.org_id().to_string()),
             id: format!("aud-{}", Uuid::now_v7().simple()),
             kind: "connect.key.revoked".into(),
-            actor: "console-operator".into(),
-            summary: format!("Revoked deployment key `{}`", updated.label),
+            actor: auth.principal_id.clone(),
+            summary: auth.with_confirm_note(format!("Revoked deployment key `{}`", updated.label)),
             target: updated.id.clone(),
             timestamp: now,
             policy_change: None,
@@ -183,6 +217,7 @@ impl AppState {
             }
             return Err(err);
         }
+        auth.mark_confirm_audit_recorded();
         Ok(updated)
     }
 

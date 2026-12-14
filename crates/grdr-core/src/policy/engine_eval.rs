@@ -34,25 +34,54 @@ impl Engine {
                     "system",
                     &err.to_string(),
                     "Install a build with valid policy limits.",
+                    &options,
                     now,
                 );
             }
         };
-        let session_frozen = self.frozen_sessions.contains(&attempt.session_id);
+        let state_key = options.scoped_session_key(&attempt.session_id).into_owned();
+        let parent_state_key = options
+            .parent_session_id
+            .as_deref()
+            .map(|p| options.scoped_session_key(p).into_owned());
+        let root_state_key = options
+            .root_session_id
+            .as_deref()
+            .map(|r| options.scoped_session_key(r).into_owned());
+        self.sync_lineage_from_parent(
+            &state_key,
+            parent_state_key.as_deref(),
+            root_state_key.as_deref(),
+            now,
+        );
+        let session_frozen = self.frozen_sessions.contains(&attempt.session_id)
+            || self.frozen_sessions.contains(&state_key)
+            || options
+                .parent_session_id
+                .as_deref()
+                .is_some_and(|p| self.frozen_sessions.contains(p))
+            || parent_state_key
+                .as_deref()
+                .is_some_and(|p| self.frozen_sessions.contains(p))
+            || options
+                .root_session_id
+                .as_deref()
+                .is_some_and(|r| self.frozen_sessions.contains(r))
+            || root_state_key
+                .as_deref()
+                .is_some_and(|r| self.frozen_sessions.contains(r));
         if session_frozen {
             options.session_freeze = SessionFreezeState::Frozen;
         }
         let label_epoch = self
             .session_label_epochs
-            .get(&attempt.session_id)
+            .get(&state_key)
             .copied()
             .unwrap_or(0);
         options.label_epoch = label_epoch;
         // Include event_seq in cache keys only when a rule reads label_epoch dynamically.
         let session_event_seq = if self.compiled.reads_label_epoch {
-            self.sessions
-                .get(&attempt.session_id)
-                .map_or(0, |s| s.event_seq)
+            self.sessions.get(&state_key).map_or(0, |s| s.event_seq)
         } else {
             0
         };
@@ -67,7 +96,15 @@ impl Engine {
         );
         let ks_active =
             self.kill_switch
-                .is_active_for(&attempt.session_id, &attempt.device_id, now);
+                .is_active_for(&attempt.session_id, &attempt.device_id, now)
+                || options
+                    .parent_session_id
+                    .as_deref()
+                    .is_some_and(|p| self.kill_switch.is_active_for(p, &attempt.device_id, now))
+                || options
+                    .root_session_id
+                    .as_deref()
+                    .is_some_and(|r| self.kill_switch.is_active_for(r, &attempt.device_id, now));
         let has_local_grant = options
             .eligible_grant_ids
             .as_ref()
@@ -85,6 +122,7 @@ impl Engine {
                 entry.last_used_seq = self.cache_lru_counter;
             }
             self.record_session_outcome(
+                &state_key,
                 &attempt,
                 options.content_sha256.as_deref(),
                 cached.verdict,
@@ -99,6 +137,8 @@ impl Engine {
                 cached.pack_id,
                 cached.mode_applied,
                 None,
+                options.claimed_session_id.clone(),
+                options.root_session_id.clone(),
                 cached.reason,
                 cached.next_step,
                 now,
@@ -132,6 +172,7 @@ impl Engine {
                         "system",
                         "Bundle compilation failed during evaluation (fail-closed).",
                         "Inspect policy rules and retry.",
+                        &options,
                         now,
                     );
                 }
@@ -151,7 +192,7 @@ impl Engine {
                 &self.effective_packs,
                 &bundle_ref.active_rules,
                 &active_grants,
-                self.sessions.get(&attempt.session_id),
+                self.sessions.get(&state_key),
                 &options,
                 now,
             ) {
@@ -163,6 +204,7 @@ impl Engine {
                         "system",
                         "Policy request construction failed (fail-closed).",
                         "Inspect request attributes and retry.",
+                        &options,
                         now,
                     );
                 }
@@ -184,6 +226,7 @@ impl Engine {
                         "system",
                         "Policy evaluation failed (fail-closed).",
                         "Inspect rule diagnostics before retrying.",
+                        &options,
                         now,
                     );
                 }
@@ -230,7 +273,7 @@ impl Engine {
             working_cmd_status,
             &working_analysis,
             resolved,
-            self.sessions.get(&attempt.session_id),
+            self.sessions.get(&state_key),
             Some(&self.shared_written_files),
             options.content_sha256.as_deref(),
             options.egress_payload.as_deref(),
@@ -250,6 +293,7 @@ impl Engine {
                 "base",
                 "Session frozen after three consecutive denied or unanswered step-ups.",
                 "Ask a human operator to release the session freeze.",
+                &options,
                 now,
             );
         }
@@ -266,19 +310,20 @@ impl Engine {
                 "system",
                 "Spent once-grant tombstone capacity saturated (fail-closed).",
                 "Wait for spent once-grant tombstones to expire before consuming new Once grants.",
+                &options,
                 now,
             );
         }
         if merged.declassification_consumed
             && resolved.verdict == Verdict::Allow
-            && let Some(sess) = self.sessions.get_mut(&attempt.session_id)
+            && let Some(sess) = self.sessions.get_mut(&state_key)
         {
             let payload_bytes = options
                 .egress_payload
                 .as_deref()
                 .unwrap_or(working_attempt.target.as_bytes());
             let _ = sess.taint.consume_egress_declassification(
-                &attempt.session_id,
+                &sess.session_id,
                 working_attempt.action_class,
                 payload_bytes,
                 working_attempt.target.trim(),
@@ -286,6 +331,7 @@ impl Engine {
             );
         }
         self.record_session_outcome(
+            &state_key,
             &attempt,
             options.content_sha256.as_deref(),
             resolved.verdict,
@@ -311,6 +357,8 @@ impl Engine {
             resolved.top_pack_id,
             resolved.mode_applied,
             resolved.grant_id,
+            options.claimed_session_id.clone(),
+            options.root_session_id.clone(),
             resolved.reason,
             resolved.next_step,
             now,
@@ -358,7 +406,7 @@ impl Engine {
             .eligible_grant_ids
             .as_ref()
             .is_some_and(|ids| !ids.is_empty()))
-        .then(|| self.local_approval_context(&attempt.session_id));
+        .then(|| self.local_approval_context(&options.scoped_session_key(&attempt.session_id)));
         self.grants
             .iter()
             .filter(|g| {
@@ -386,7 +434,10 @@ impl Engine {
                     .get(&g.grant_id)
                     .copied()
                     .unwrap_or(0);
-                let last_taint = self.session_last_taint_at.get(&attempt.session_id).copied();
+                let last_taint = self
+                    .session_last_taint_at
+                    .get(options.scoped_session_key(&attempt.session_id).as_ref())
+                    .copied();
                 let label_valid = if matches!(g.scope, GrantScope::Once | GrantScope::Session)
                     || g.session_id == attempt.session_id
                 {

@@ -241,14 +241,15 @@ impl AppState {
                 timestamp: now,
                 kind: format!("review.{decision_norm}"),
                 actor,
-                summary: format!(
+                summary: auth.with_confirm_note(format!(
                     "Review cluster `{}` ({}) marked {}",
                     existing.rule_title, existing.observable_digest, decision_norm
-                ),
+                )),
                 target: existing.rule_id.clone(),
             },
         );
         self.persist_store(&mut guard)?;
+        auth.mark_confirm_audit_recorded();
 
         let updated = build_review_clusters(&guard, &auth.tenant_id, self.org_id().as_str(), local)
             .into_iter()

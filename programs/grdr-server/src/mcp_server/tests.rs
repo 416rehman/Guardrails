@@ -1072,6 +1072,8 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
                     key_id: None,
                     signature: None,
                     signature_verified: None,
+                    claimed_session_id: None,
+                    root_session_id: None,
                 };
                 crate::store::record_attempt_and_receipt(
                     g, attempt, receipt, now, "org-1", "analyst1",

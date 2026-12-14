@@ -43,12 +43,27 @@ const ORGANISATION_SQLITE_FILES: &[&str] = &[
 ];
 
 async fn call(router: &Router, path: &str, token: &str, body: Value) -> (StatusCode, Value) {
-    let request = Request::post(path)
+    let raw_bytes = body.to_string().into_bytes();
+    let auth = format!("Bearer {token}");
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth),
+        ("content-type", "application/json"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        router,
+        axum::http::Method::POST,
+        path,
+        &src,
+        &raw_bytes,
+    )
+    .await;
+    let mut builder = Request::post(path)
         .header("content-type", "application/json")
-        .header("x-grdr-confirm", "confirmed")
-        .header("authorization", format!("Bearer {token}"))
-        .body(Body::from(body.to_string()))
-        .unwrap();
+        .header("authorization", &auth);
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
+    let request = builder.body(Body::from(raw_bytes)).unwrap();
     let response = router.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
@@ -1411,23 +1426,36 @@ async fn embedded_disk_replacement_updates_operator_routes_background_tasks_and_
     assert_eq!(get_resp.status(), StatusCode::OK);
 
     let signer = SigningKeypair::generate().unwrap().public_info();
-    let put_req = Request::put("/v1/gitops-binding")
+    let put_body = json!({
+        "source": "git",
+        "repoUrl": "https://git.example/replacement-policy",
+        "branch": "main",
+        "path": "packs/",
+        "commit": "deadbeef",
+        "signers": [signer],
+    })
+    .to_string()
+    .into_bytes();
+    let put_src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", "Bearer op-step-up"),
+        ("content-type", "application/json"),
+    ]);
+    let put_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &operator,
+        axum::http::Method::PUT,
+        "/v1/gitops-binding",
+        &put_src,
+        &put_body,
+    )
+    .await;
+    let mut put_builder = Request::put("/v1/gitops-binding")
         .header("authorization", "Bearer op-step-up")
         .header("content-type", "application/json")
-        .header("x-grdr-confirm", "confirmed")
-        .header("idempotency-key", "idem-replace-gitops-put")
-        .body(Body::from(
-            json!({
-                "source": "git",
-                "repoUrl": "https://git.example/replacement-policy",
-                "branch": "main",
-                "path": "packs/",
-                "commit": "deadbeef",
-                "signers": [signer],
-            })
-            .to_string(),
-        ))
-        .unwrap();
+        .header("idempotency-key", "idem-replace-gitops-put");
+    for (k, v) in put_confirm {
+        put_builder = put_builder.header(k, v);
+    }
+    let put_req = put_builder.body(Body::from(put_body)).unwrap();
     let put_resp = operator.clone().oneshot(put_req).await.unwrap();
     let put_status = put_resp.status();
     let put_bytes = to_bytes(put_resp.into_body(), 1024 * 1024).await.unwrap();

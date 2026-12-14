@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useEffect, useMemo, useState } from "react";
-import { api, type ConfigRevisionEntry, type OperatorRuntimeConfig } from "@grdr/api";
+import {
+  api,
+  CONNECT_PATHS,
+  previewAction,
+  type ConfigRevisionEntry,
+  type OperatorRuntimeConfig,
+} from "@grdr/api";
 import { capitalizeLabel, formatTimestamp } from "@grdr/i18n";
 import {
   Badge,
@@ -172,15 +178,28 @@ export function OperatorRuntimeConfigPanel({
       summary: `Activate v${rev.version} (${rev.revision_id}): ${rev.summary}`,
       rollbackReason: "",
       requiresStepUp: isRuntimeConfigWidening(cfg, rev.config),
-      stepUpToken: "",
       submitting: false,
     });
+    void previewAction(CONNECT_PATHS.applyConfigRevision, { revisionId: rev.revision_id })
+      .then((prev) => {
+        setDialog((curr) =>
+          curr.kind === "confirming" &&
+          curr.action === "apply" &&
+          curr.revisionId === rev.revision_id &&
+          !curr.submitting &&
+          !curr.error
+            ? { ...curr, previewSummary: prev.summary, previewNonce: prev.nonce }
+            : curr,
+        );
+      })
+      .catch(() => {});
   }
 
   function openRollbackDialog(targetRevisionId?: string) {
     const candidateRev = targetRevisionId
       ? opState.revisions.find((r) => r.revision_id === targetRevisionId)
       : opState.revisions.find((r) => r.revision_id !== cfg.revision_id);
+    const defaultReason = "Reverting to verified runtime revision";
     setDialog({
       kind: "confirming",
       action: "rollback",
@@ -188,17 +207,32 @@ export function OperatorRuntimeConfigPanel({
       summary: candidateRev
         ? `Restore configuration v${candidateRev.version} (${candidateRev.revision_id})`
         : `Restore configuration from active v${cfg.version}`,
-      rollbackReason: "Reverting to verified runtime revision",
+      rollbackReason: defaultReason,
       requiresStepUp: isRuntimeConfigWidening(cfg, candidateRev?.config),
-      stepUpToken: "",
       submitting: false,
     });
+    void previewAction(CONNECT_PATHS.rollbackConfigRevision, {
+      targetRevisionId: targetRevisionId,
+      reason: defaultReason,
+    })
+      .then((prev) => {
+        setDialog((curr) =>
+          curr.kind === "confirming" &&
+          curr.action === "rollback" &&
+          curr.revisionId === targetRevisionId &&
+          curr.rollbackReason === defaultReason &&
+          !curr.submitting &&
+          !curr.error
+            ? { ...curr, previewSummary: prev.summary, previewNonce: prev.nonce }
+            : curr,
+        );
+      })
+      .catch(() => {});
   }
 
   async function executeConfirmedDialog() {
     if (dialog.kind !== "confirming" || dialog.submitting) return;
-    const { action, revisionId, stepUpToken, rollbackReason } = dialog;
-    const token = stepUpToken.trim();
+    const { action, revisionId, rollbackReason, previewNonce } = dialog;
     const cleanReason = rollbackReason.trim();
     setDialog({ ...dialog, submitting: true, error: undefined });
     try {
@@ -206,8 +240,7 @@ export function OperatorRuntimeConfigPanel({
         const res = await api.applyConfigRevision({
           revision_id: revisionId,
           passkey: usesPasskey,
-          step_up: token.length > 0,
-          step_up_token: token || undefined,
+          previewNonce,
         });
         setDialog({ kind: "closed" });
         setPhase({
@@ -219,8 +252,7 @@ export function OperatorRuntimeConfigPanel({
           target_revision_id: revisionId,
           reason: cleanReason,
           passkey: usesPasskey,
-          step_up: token.length > 0,
-          step_up_token: token || undefined,
+          previewNonce,
         });
         setDialog({ kind: "closed" });
         setPhase({
@@ -235,6 +267,7 @@ export function OperatorRuntimeConfigPanel({
           ? {
               ...prev,
               submitting: false,
+              previewNonce: undefined,
               error: err instanceof Error ? err.message : "Configuration transition failed",
             }
           : prev,
@@ -337,7 +370,7 @@ export function OperatorRuntimeConfigPanel({
               description={
                 usesPasskey
                   ? "Activating this staged revision will require passkey confirmation."
-                  : "Activating this staged revision will require explicit confirmation and a fresh step-up token."
+                  : "Activating this staged revision will require explicit confirmation and Ed25519 CLI or passkey step-up."
               }
               collapsible={false}
             />

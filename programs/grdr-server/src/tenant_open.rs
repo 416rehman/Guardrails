@@ -1050,23 +1050,36 @@ mod tests {
         listener.touch_lru(&org_b.id).await;
 
         // Issue a Console deployment key for org_b, verify routing hash exists, then evict org_b by opening org_c.
-        let create_key_req = axum::extract::Request::post(
-            "/grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey",
+        let key_path = "/grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey";
+        let key_body = serde_json::json!({
+            "label": "Secondary Fleet",
+            "installProfile": "user",
+            "maxUses": 3,
+            "ttlDays": 1
+        })
+        .to_string()
+        .into_bytes();
+        let src = crate::confirm::test_support::pair_headers(&[
+            ("authorization", "Bearer tok-b"),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+        ]);
+        let confirm = crate::confirm::test_support::preview_confirm_headers(
+            &router,
+            axum::http::Method::POST,
+            key_path,
+            &src,
+            &key_body,
         )
-        .header("authorization", "Bearer tok-b")
-        .header("content-type", "application/json")
-        .header("connect-protocol-version", "1")
-        .header("x-grdr-confirm", "confirmed")
-        .body(axum::body::Body::from(
-            serde_json::json!({
-                "label": "Secondary Fleet",
-                "installProfile": "user",
-                "maxUses": 3,
-                "ttlDays": 1
-            })
-            .to_string(),
-        ))
-        .unwrap();
+        .await;
+        let mut key_builder = axum::extract::Request::post(key_path)
+            .header("authorization", "Bearer tok-b")
+            .header("content-type", "application/json")
+            .header("connect-protocol-version", "1");
+        for (k, v) in confirm {
+            key_builder = key_builder.header(k, v);
+        }
+        let create_key_req = key_builder.body(axum::body::Body::from(key_body)).unwrap();
         let key_res = router.clone().oneshot(create_key_req).await.unwrap();
         let key_status = key_res.status();
         let key_bytes = axum::body::to_bytes(key_res.into_body(), usize::MAX)
@@ -1218,17 +1231,31 @@ mod tests {
             .lock()
             .await
             .insert(org_b.id.clone(), org_b_router);
-        let revoke_req = axum::extract::Request::post(
-            "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDeploymentKey",
+        let revoke_path = "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDeploymentKey";
+        let revoke_body = serde_json::json!({"id": key_id}).to_string().into_bytes();
+        let revoke_src = crate::confirm::test_support::pair_headers(&[
+            ("authorization", "Bearer tok-b"),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+        ]);
+        let revoke_confirm = crate::confirm::test_support::preview_confirm_headers(
+            &router,
+            axum::http::Method::POST,
+            revoke_path,
+            &revoke_src,
+            &revoke_body,
         )
-        .header("authorization", "Bearer tok-b")
-        .header("content-type", "application/json")
-        .header("connect-protocol-version", "1")
-        .header("x-grdr-confirm", "confirmed")
-        .body(axum::body::Body::from(
-            serde_json::json!({"id": key_id}).to_string(),
-        ))
-        .unwrap();
+        .await;
+        let mut revoke_builder = axum::extract::Request::post(revoke_path)
+            .header("authorization", "Bearer tok-b")
+            .header("content-type", "application/json")
+            .header("connect-protocol-version", "1");
+        for (k, v) in revoke_confirm {
+            revoke_builder = revoke_builder.header(k, v);
+        }
+        let revoke_req = revoke_builder
+            .body(axum::body::Body::from(revoke_body))
+            .unwrap();
         assert_eq!(
             router.clone().oneshot(revoke_req).await.unwrap().status(),
             axum::http::StatusCode::OK

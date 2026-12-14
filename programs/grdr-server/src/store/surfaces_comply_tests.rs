@@ -318,6 +318,8 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         });
         g.approvals.push(ApprovalRequest {
             organisation: None,
@@ -411,6 +413,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
                 legal_basis: "Art. 6(1)(f)".into(),
                 status: ReidLifecycle::Approved,
                 approvers: vec!["a@other.example".into(), "b@other.example".into()],
+                quorum_evidence: Vec::new(),
                 resolved_identity: Some("Other Eva".into()),
                 created_at: now.to_string(),
                 resolved_at: Some(now.to_string()),
@@ -424,6 +427,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
                 legal_basis: "Art. 6(1)(f)".into(),
                 status: ReidLifecycle::Approved,
                 approvers: vec!["dpo@acme.example".into(), "owner@acme.example".into()],
+                quorum_evidence: Vec::new(),
                 resolved_identity: Some("Eva <eva@acme.example>".into()),
                 created_at: now.to_string(),
                 resolved_at: Some(now.to_string()),
@@ -594,6 +598,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
     let dir = test_scratch_dir("grdr-comply-quorum");
     let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
     let dpo_a = test_auth("org-default", "dpo-a@acme.example");
+    let dpo_c = test_auth("org-default", "dpo-c@acme.example");
     let rep_b = test_auth("org-default", "council-rep@acme.example");
     let non_group = test_auth("org-default", "outsider@acme.example");
 
@@ -691,6 +696,17 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
         )
         .await
         .unwrap();
+    let dpo_signed = state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: pending_hold.hold_id.clone(),
+                note: None,
+            },
+            &dpo_c,
+        )
+        .await
+        .unwrap();
+    assert_eq!(dpo_signed.lifecycle, "pending_quorum");
     assert!(
         state
             .approve_legal_hold(
@@ -922,6 +938,17 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
                 pseudonym_or_session: "sess-bob-hold".into(),
             },
             &dpo_a,
+        )
+        .await
+        .unwrap();
+    let counsel_c = test_auth("org-default", "dpo-c@acme.example");
+    let _first = state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: proposed.hold_id.clone(),
+                note: None,
+            },
+            &counsel_c,
         )
         .await
         .unwrap();
@@ -1373,6 +1400,8 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         });
         g.findings.push(Finding {
             organisation: Some(other_org.into()),
@@ -1439,10 +1468,20 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
     other_state
         .approve_legal_hold(
             ApproveLegalHoldRequest {
-                hold_id: hold.hold_id,
+                hold_id: hold.hold_id.clone(),
                 note: Some("Co-signed".into()),
             },
             &auth_2,
+        )
+        .await
+        .unwrap();
+    other_state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: hold.hold_id,
+                note: Some("Second co-sign".into()),
+            },
+            &auth_3,
         )
         .await
         .unwrap();
@@ -1853,6 +1892,8 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
                 key_id: None,
                 signature: None,
                 signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
             });
             g.approvals.push(ApprovalRequest {
                 organisation: None,
@@ -1944,6 +1985,7 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
             legal_basis: "Art. 6(1)(f)".into(),
             status: ReidLifecycle::Approved,
             approvers: vec!["a@alpha.example".into(), "b@alpha.example".into()],
+            quorum_evidence: Vec::new(),
             resolved_identity: Some("Alpha Shared".into()),
             created_at: now.to_string(),
             resolved_at: Some(now.to_string()),
@@ -1958,6 +2000,7 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
             legal_basis: "Art. 6(1)(f)".into(),
             status: ReidLifecycle::Approved,
             approvers: vec!["a@beta.example".into(), "b@beta.example".into()],
+            quorum_evidence: Vec::new(),
             resolved_identity: Some("Beta Shared".into()),
             created_at: now.to_string(),
             resolved_at: Some(now.to_string()),

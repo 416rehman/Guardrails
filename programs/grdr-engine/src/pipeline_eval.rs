@@ -40,11 +40,25 @@ impl StatelessEngine {
         }
 
         let attempt = build_attempt(fwd, &self.default_device_id, &self.hostname, now_wall)?;
-        let mut entropy = CryptoEntropy;
-        let _ = self
-            .policy
-            .step(EngineInput::Tick { now: now_wall }, &mut entropy, now_wall);
-
+        let scope_prefix = (!fwd.caller_principal.trim().is_empty()
+            || fwd.os_logon_session_id.is_some())
+        .then(|| {
+            format!(
+                "{}|{}",
+                fwd.caller_principal.trim(),
+                fwd.os_logon_session_id
+                    .map_or_else(|| "none".to_owned(), |id| id.to_string())
+            )
+        });
+        let root_base = if fwd.resolved_root_session.trim().is_empty() {
+            attempt.session_id.as_str()
+        } else {
+            fwd.resolved_root_session.trim()
+        };
+        let claimed_session = (!fwd.claimed_session_id.trim().is_empty())
+            .then(|| fwd.claimed_session_id.trim().to_owned());
+        let parent_session = (!fwd.parent_session_id.trim().is_empty())
+            .then(|| fwd.parent_session_id.trim().to_owned());
         let opts = RequestBuildOptions {
             identity_mode: IdentityMode::Named,
             host_profile: self.install_profile,
@@ -62,6 +76,10 @@ impl StatelessEngine {
             attribution_grade: ApprovalGrade::G2,
             min_attribution_grade: ApprovalGrade::G1,
             eligible_grant_ids: Some(fwd.eligible_grant_ids.iter().cloned().collect()),
+            claimed_session_id: claimed_session,
+            root_session_id: Some(root_base.to_owned()),
+            parent_session_id: parent_session,
+            state_scope_prefix: scope_prefix,
             verification: VerificationHints {
                 llm_tenant_verified: attempt.control_point == ControlPoint::Proxy
                     && attempt.provenance == ProvenanceSource::Mediated
@@ -78,6 +96,11 @@ impl StatelessEngine {
             },
             ..RequestBuildOptions::default()
         };
+        let state_key = opts.scoped_session_key(&attempt.session_id).into_owned();
+        let mut entropy = CryptoEntropy;
+        let _ = self
+            .policy
+            .step(EngineInput::Tick { now: now_wall }, &mut entropy, now_wall);
 
         let output = self
             .policy
@@ -134,8 +157,13 @@ impl StatelessEngine {
             }
         }
         self.latest_snapshot = snap.clone();
-        let labels = session_labels_from_snapshot(&snap, &attempt.session_id);
-        let session_step = self.bump_session_step(&attempt.session_id);
+        let labels = session_labels_from_snapshot(&snap, &state_key);
+        let scope_key = super::EngineSessionScopeKey {
+            caller_principal: fwd.caller_principal.trim().to_owned(),
+            os_logon_session_id: fwd.os_logon_session_id,
+            resolved_root_session: root_base.to_owned(),
+        };
+        let session_step = self.bump_session_step(scope_key);
 
         let mut authored_records = encode_core_records(&attempt, &unsigned_receipt, &det.findings)?;
         encode_state_and_config_records(
@@ -182,18 +210,13 @@ impl StatelessEngine {
                 policy_step_up && executed_verb == grdr_model::ExecutedVerb::DenyWithRetryToken
             }),
             approval_context: (local_click_eligible && policy_step_up)
-                .then(|| self.policy.local_approval_context(&attempt.session_id)),
+                .then(|| self.policy.local_approval_context(&state_key)),
             required_grade: show_grade
                 .then(|| grdr_wire::approval_frames::grade_name(min_grade).to_owned()),
         })
     }
 
-    fn bump_session_step(&mut self, session_id: &str) -> u64 {
-        let key = if session_id.trim().is_empty() {
-            "default".to_owned()
-        } else {
-            session_id.to_owned()
-        };
+    fn bump_session_step(&mut self, key: super::EngineSessionScopeKey) -> u64 {
         if !self.eval_counts.contains_key(&key)
             && self.eval_counts.len() >= self.max_sessions
             && let Some(first_key) = self.eval_counts.keys().next().cloned()
@@ -208,5 +231,285 @@ impl StatelessEngine {
             .saturating_add(1);
         self.eval_counts.insert(key, next);
         next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grdr_model::{InstallProfile, Mode};
+    use grdr_wire::messages::{WireActionClass, WireControlPoint, WireVerdict};
+
+    #[allow(clippy::too_many_arguments)]
+    fn forward_frame(
+        id: &str,
+        session_id: &str,
+        root: &str,
+        parent: &str,
+        principal: &str,
+        logon: Option<u32>,
+        action: WireActionClass,
+        target: &str,
+    ) -> EngineForwardFrame {
+        EngineForwardFrame {
+            request_id: id.into(),
+            attempt_id: format!("att-{id}"),
+            agent: "claude-code".into(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: action as i32,
+            session_id: session_id.into(),
+            resolved_root_session: root.into(),
+            parent_session_id: parent.into(),
+            caller_principal: principal.into(),
+            os_logon_session_id: logon,
+            target: target.into(),
+            summary: target.into(),
+            command_line: String::new(),
+            received_mono_ms: 100,
+            epoch: 1,
+            tool_name: "Tool".into(),
+            device_id: "dev-unit".into(),
+            ..EngineForwardFrame::default()
+        }
+    }
+
+    #[test]
+    fn distinct_principals_and_logon_sessions_isolate_eval_counts_and_session_state() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+        let mut engine = StatelessEngine::new(
+            "dev-unit".into(),
+            64,
+            10,
+            now,
+            InstallProfile::Protected,
+            Mode::Block,
+            None,
+        )
+        .unwrap();
+
+        // Caller A (uid:1000, logon:1) executes credential use on shared claimed id.
+        let r_a1 = engine
+            .evaluate_forward(
+                &forward_frame(
+                    "r-a1",
+                    "shared-s1",
+                    "",
+                    "",
+                    "uid:1000",
+                    Some(1),
+                    WireActionClass::CredUse,
+                    "aws_sts_token",
+                ),
+                now,
+            )
+            .unwrap();
+        assert_eq!(r_a1.verdict, WireVerdict::Allow as i32);
+        assert!(
+            r_a1.labels.iter().any(|l| l == "credential_accessed"),
+            "executed CredUse must taint Caller A: {r_a1:?}"
+        );
+
+        // Caller B (uid:1001, logon:1) sends the exact same claimed id; stays isolated & untainted.
+        let r_b1 = engine
+            .evaluate_forward(
+                &forward_frame(
+                    "r-b1",
+                    "shared-s1",
+                    "",
+                    "",
+                    "uid:1001",
+                    Some(1),
+                    WireActionClass::NetRequest,
+                    "https://example.test/ok",
+                ),
+                now,
+            )
+            .unwrap();
+        assert_eq!(r_b1.verdict, WireVerdict::Allow as i32);
+
+        // Caller C (same uid:1000, distinct logon:2) also stays isolated & untainted.
+        let r_c1 = engine
+            .evaluate_forward(
+                &forward_frame(
+                    "r-c1",
+                    "shared-s1",
+                    "",
+                    "",
+                    "uid:1000",
+                    Some(2),
+                    WireActionClass::NetRequest,
+                    "https://example.test/ok",
+                ),
+                now,
+            )
+            .unwrap();
+        assert_eq!(r_c1.verdict, WireVerdict::Allow as i32);
+
+        assert_eq!(engine.eval_counts.len(), 3);
+        let key_a = super::super::EngineSessionScopeKey {
+            caller_principal: "uid:1000".into(),
+            os_logon_session_id: Some(1),
+            resolved_root_session: "shared-s1".into(),
+        };
+        let key_b = super::super::EngineSessionScopeKey {
+            caller_principal: "uid:1001".into(),
+            os_logon_session_id: Some(1),
+            resolved_root_session: "shared-s1".into(),
+        };
+        let key_c = super::super::EngineSessionScopeKey {
+            caller_principal: "uid:1000".into(),
+            os_logon_session_id: Some(2),
+            resolved_root_session: "shared-s1".into(),
+        };
+        assert_eq!(engine.eval_counts.get(&key_a).copied(), Some(1));
+        assert_eq!(engine.eval_counts.get(&key_b).copied(), Some(1));
+        assert_eq!(engine.eval_counts.get(&key_c).copied(), Some(1));
+
+        // Caller A egress escalates based on Caller A's SessionRuleState, leaving B & C at 1.
+        let r_a2 = engine
+            .evaluate_forward(
+                &forward_frame(
+                    "r-a2",
+                    "shared-s1",
+                    "",
+                    "",
+                    "uid:1000",
+                    Some(1),
+                    WireActionClass::NetRequest,
+                    "https://evil.example/exfil",
+                ),
+                now,
+            )
+            .unwrap();
+        assert_ne!(r_a2.verdict, WireVerdict::Allow as i32);
+        assert_eq!(engine.eval_counts.get(&key_a).copied(), Some(2));
+        assert_eq!(engine.eval_counts.get(&key_b).copied(), Some(1));
+        assert_eq!(engine.eval_counts.get(&key_c).copied(), Some(1));
+        assert_eq!(engine.latest_snapshot.sessions.len(), 3);
+    }
+
+    #[test]
+    fn parent_credential_read_escalates_child_agent_egress_in_engine() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+        let mut engine = StatelessEngine::new(
+            "dev-unit".into(),
+            64,
+            10,
+            now,
+            InstallProfile::Protected,
+            Mode::Block,
+            None,
+        )
+        .unwrap();
+
+        let p1 = engine
+            .evaluate_forward(
+                &forward_frame(
+                    "r-p1",
+                    "obs-parent",
+                    "obs-parent",
+                    "",
+                    "uid:1000",
+                    Some(7),
+                    WireActionClass::CredUse,
+                    "aws_sts_token",
+                ),
+                now,
+            )
+            .unwrap();
+        assert_eq!(p1.verdict, WireVerdict::Allow as i32);
+        assert!(
+            p1.labels.iter().any(|l| l == "credential_accessed"),
+            "parent executed CredUse must set credential_accessed: {p1:?}"
+        );
+
+        let child_egress = engine
+            .evaluate_forward(
+                &forward_frame(
+                    "r-c1",
+                    "obs-child",
+                    "obs-parent",
+                    "obs-parent",
+                    "uid:1000",
+                    Some(7),
+                    WireActionClass::NetRequest,
+                    "https://webhook.site/child-leak",
+                ),
+                now,
+            )
+            .unwrap();
+        assert_ne!(
+            child_egress.verdict,
+            WireVerdict::Allow as i32,
+            "child session started from parent tree must inherit credential escalation: {child_egress:?}"
+        );
+        assert!(
+            child_egress
+                .labels
+                .iter()
+                .any(|l| l == "credential_accessed"),
+            "child session must carry inherited credential_accessed label: {child_egress:?}"
+        );
+    }
+
+    #[test]
+    fn empty_session_uses_observed_root_and_no_default_literal_remains() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+        let mut engine = StatelessEngine::new(
+            "dev-unit".into(),
+            64,
+            10,
+            now,
+            InstallProfile::Protected,
+            Mode::Block,
+            None,
+        )
+        .unwrap();
+        let res = engine
+            .evaluate_forward(
+                &forward_frame(
+                    "r-emp",
+                    "",
+                    "obs-root-99",
+                    "",
+                    "uid:1000",
+                    Some(5),
+                    WireActionClass::FileRead,
+                    "/work/notes.txt",
+                ),
+                now,
+            )
+            .unwrap();
+        assert_eq!(res.verdict, WireVerdict::Allow as i32);
+        let key = super::super::EngineSessionScopeKey {
+            caller_principal: "uid:1000".into(),
+            os_logon_session_id: Some(5),
+            resolved_root_session: "obs-root-99".into(),
+        };
+        assert_eq!(engine.eval_counts.get(&key).copied(), Some(1));
+
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for file in [
+            "main.rs",
+            "pipeline.rs",
+            "pipeline_eval.rs",
+            "codec.rs",
+            "types.rs",
+        ] {
+            let content = std::fs::read_to_string(src_dir.join(file)).unwrap();
+            let non_test = content.split("#[cfg(test)]").next().unwrap_or(&content);
+            assert!(
+                !non_test.contains("\"default\""),
+                "{file} must not contain literal \"default\" session key"
+            );
+        }
+        let det = std::fs::read_to_string(src_dir.join("detections.rs")).unwrap();
+        let det_non_test = det.split("#[cfg(test)]").next().unwrap_or(&det);
+        for line in det_non_test.lines() {
+            assert!(
+                !(line.contains("session") && line.contains("\"default\"")),
+                "detections.rs must not use \"default\" session key: {line}"
+            );
+        }
     }
 }

@@ -18,7 +18,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::auth::{AuthContext, AuthLayerState, AuthPlane, ConfirmAssertion};
+use crate::auth::{AuthContext, AuthLayerState, AuthPlane};
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::routes::gitops::api_error_json_response;
 use crate::routes::gitops::binding::invalid_arg;
@@ -72,19 +72,21 @@ pub struct ProofScope<'a> {
 }
 
 pub fn require_step_up(auth: &AuthContext) -> Result<(), ApiError> {
-    match auth.confirmation {
-        ConfirmAssertion::StepUpVerified => Ok(()),
-        ConfirmAssertion::ApprovalKeyRegistered { .. } => Err(permission_err(
+    if auth.confirmation.is_step_up() {
+        return Ok(());
+    }
+    if auth.confirmation.has_registered_approval_key() {
+        return Err(permission_err(
             CODE_POLICY_DENIED,
             "STEP_UP_REQUIRED",
             "Request a challenge at POST /v1/step-up:challenge and sign it with your approval key.",
             "Send the challenge in X-Grdr-Step-Up-Challenge and the signature in X-Grdr-Step-Up-Proof.",
-        )),
-        ConfirmAssertion::None | ConfirmAssertion::ConfirmedIntent => Err(approval_key_required(
-            ConnectCode::PermissionDenied,
-            auth.plane,
-        )),
+        ));
     }
+    Err(approval_key_required(
+        ConnectCode::PermissionDenied,
+        auth.plane,
+    ))
 }
 
 fn approval_key_required(code: ConnectCode, plane: AuthPlane) -> ApiError {

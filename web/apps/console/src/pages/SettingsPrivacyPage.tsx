@@ -4,6 +4,8 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   api,
+  CONNECT_PATHS,
+  previewAction,
   type ComplianceWorkspaceResponse,
   type ConfigOption,
   type RetentionStateSummary,
@@ -48,7 +50,13 @@ interface PolicyDraft {
   latestSources?: SettingValueSource[];
 }
 
-type PolicyDialogState = { kind: "closed" } | { kind: "confirming"; stepUpToken: string };
+type PolicyDialogState =
+  | { kind: "closed" }
+  | {
+      kind: "confirming";
+      previewSummary?: string;
+      previewNonce?: string;
+    };
 
 interface ReidFormState {
   pseudonymId?: string;
@@ -159,6 +167,8 @@ export function SettingsPrivacyPage({
     void writeClipboardRequestRef(requestId);
   }
 
+  const usesPasskey = typeof PublicKeyCredential !== "undefined";
+
   function handleSavePolicyClick() {
     if (requiresEthicalStepUp) {
       if (policyDraft.overrideBasis.trim() === "") {
@@ -168,24 +178,40 @@ export function SettingsPrivacyPage({
         });
         return;
       }
-      setPolicyDialog({ kind: "confirming", stepUpToken: "" });
+      const previewPayload = {
+        privacyProfile: privacyProfile,
+        presets: [preset],
+        overrideLegalBasis: policyDraft.overrideBasis.trim() || undefined,
+        captureLevel: captureLevel,
+      };
+      setPolicyDialog({ kind: "confirming" });
+      void previewAction(CONNECT_PATHS.updateCompliancePolicy, previewPayload)
+        .then((prev) => {
+          setPolicyDialog((curr) =>
+            curr.kind === "confirming"
+              ? { kind: "confirming", previewSummary: prev.summary, previewNonce: prev.nonce }
+              : curr,
+          );
+        })
+        .catch(() => {
+          // Non-fatal: commitPolicySave refreshes preview if needed.
+        });
       return;
     }
-    void commitPolicySave("");
+    void commitPolicySave(false);
   }
 
-  async function commitPolicySave(explicitStepUpToken: string) {
+  async function commitPolicySave(withPasskey: boolean, previewNonce?: string) {
     setPolicyDialog({ kind: "closed" });
     setPhase({ kind: "busy" });
     try {
-      const token = explicitStepUpToken.trim();
       const updated = await api.updateCompliancePolicy({
         privacy_profile: privacyProfile,
         presets: [preset],
         override_legal_basis: policyDraft.overrideBasis.trim() || undefined,
         capture_level: captureLevel,
-        step_up: token.length > 0,
-        step_up_token: token || undefined,
+        passkey: withPasskey,
+        previewNonce,
       });
       setPolicyDraft({ overrideBasis: "", latestSources: updated.setting_sources });
       setPhase({
@@ -493,26 +519,25 @@ export function SettingsPrivacyPage({
               <IconButton label="Close" icon={<GrdrIcon name="x" size={14} />} variant="ghost" size="sm" onClick={() => setPolicyDialog({ kind: "closed" })} />
             </HStack>
             <Text size="sm" color="secondary">
-              {`Applying profile "${privacyProfile}" with capture ceiling "${captureLevel}" under legal basis "${policyDraft.overrideBasis.trim()}" increases data visibility and logs a 14-day endpoint notice.`}
+              {policyDialog.previewSummary ??
+                `Applying profile "${privacyProfile}" with capture ceiling "${captureLevel}" under legal basis "${policyDraft.overrideBasis.trim()}" increases data visibility and logs a 14-day endpoint notice.`}
             </Text>
-            <TextInput
-              label="Fresh step-up verification credential"
-              type="password"
-              placeholder="Enter step-up verification token"
-              value={policyDialog.stepUpToken}
-              onChange={(val) => setPolicyDialog({ kind: "confirming", stepUpToken: val })}
-              data-agent-secret="true"
-              autoComplete="off"
-              width="100%"
-            />
+            {!usesPasskey && (
+              <Banner
+                status="warning"
+                title="Browser passkey unavailable"
+                description="Use a browser session with a registered passkey or apply this privacy ceiling change via grdrctl --step-up with an Ed25519 approval key."
+                collapsible={false}
+              />
+            )}
             <HStack justify="end" gap={2}>
               <Button variant="secondary" size="sm" label="Cancel" onClick={() => setPolicyDialog({ kind: "closed" })} />
               <Button
                 variant="primary"
                 size="sm"
-                label="Confirm and apply"
-                isDisabled={policyDialog.stepUpToken.trim() === ""}
-                onClick={() => void commitPolicySave(policyDialog.stepUpToken)}
+                label={usesPasskey ? "Verify with passkey and apply" : "Confirm and apply"}
+                isDisabled={!usesPasskey}
+                onClick={() => void commitPolicySave(usesPasskey, policyDialog.previewNonce)}
               />
             </HStack>
           </VStack>

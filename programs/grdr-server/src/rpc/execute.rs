@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Connect RPC request decoding, idempotent replay execution, write locking, and access auditing.
+//! Execution, replay, confirmation enforcement, and sensitive-read audit orchestration for Connect RPCs.
 
 use std::future::Future;
 
@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+use crate::confirm::{ConfirmRequestTarget, try_preview_rpc, verify_rpc_execution};
 use crate::connect_codec::{
     decode_connect_request, encode_connect_response, extract_request_id, negotiate_encoding,
 };
@@ -48,6 +49,27 @@ struct Execution<S> {
     parts: Parts,
     enc: WireEncoding,
     replay: Replay,
+    canonical_bytes: Vec<u8>,
+}
+
+enum ExecuteFailure {
+    PreExecution(ApiError),
+    Handler(ApiError),
+}
+
+impl ExecuteFailure {
+    fn should_abort_replay(&self) -> bool {
+        match self {
+            Self::PreExecution(_) => true,
+            Self::Handler(err) => err.is_server_fault() || err.is_pre_execution_abort(),
+        }
+    }
+
+    fn into_error(self) -> ApiError {
+        match self {
+            Self::PreExecution(err) | Self::Handler(err) => err,
+        }
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -71,7 +93,7 @@ pub(super) async fn serve_descriptor_request<S, Req, Resp, F, Fut>(
 ) -> Response
 where
     S: RpcState + Clone + Send + Sync + 'static,
-    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
     F: FnOnce(S, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
@@ -94,7 +116,7 @@ pub(super) async fn serve_descriptor_parts<S, Req, Resp, F, Fut>(
 ) -> Response
 where
     S: RpcState + Clone + Send + Sync + 'static,
-    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
     F: FnOnce(S, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
@@ -154,7 +176,7 @@ where
         );
     }
 
-    if let Err(err) = authorize_descriptor(desc, &auth) {
+    if let Err(err) = authorize_descriptor(desc, &auth, &parts.headers) {
         return encode_connect_error(encoding, &request_id, &err);
     }
 
@@ -192,7 +214,13 @@ impl Call {
     ) -> Response
     where
         S: RpcState + Clone + Send + Sync + 'static,
-        Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+        Req: Message
+            + DeserializeOwned
+            + Serialize
+            + ConfirmRequestTarget
+            + Default
+            + Send
+            + 'static,
         Resp: Message + Serialize + Default + Send + 'static,
         F: FnOnce(S, AuthContext, Req) -> Fut + Send + 'static,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
@@ -222,6 +250,17 @@ impl Call {
             Err(err) => return fail(&err),
         };
 
+        let canonical_bytes = req_msg.encode_to_vec();
+        if let Some(preview_res) = try_preview_rpc(
+            &state,
+            &self.auth,
+            self.desc,
+            &parts.headers,
+            &canonical_bytes,
+            &req_msg,
+        ) {
+            return preview_res.unwrap_or_else(|err| fail(&err));
+        }
         let mut replay = Replay::Untracked;
         if self.desc.idempotency != IdempotencyLevel::NoSideEffects {
             if let Err(err) = contract::refuse_validate_only(self.desc, &parts.headers) {
@@ -235,7 +274,7 @@ impl Call {
                     self.desc,
                     &parts.headers,
                     enc,
-                    &req_msg.encode_to_vec(),
+                    &canonical_bytes,
                 )
                 .await
             {
@@ -255,6 +294,7 @@ impl Call {
             parts,
             enc,
             replay,
+            canonical_bytes,
         };
         if !recorded {
             return execution.run(req_msg, handler).await;
@@ -275,12 +315,13 @@ impl Call {
         &self,
         state: &S,
         parts: &Parts,
+        canonical_bytes: &[u8],
         req_msg: Req,
         handler: F,
-    ) -> Result<(Resp, Option<RevisionMeta>), ApiError>
+    ) -> Result<(Resp, Option<RevisionMeta>), ExecuteFailure>
     where
         S: RpcState + Clone,
-        Req: Message + Serialize,
+        Req: Message + Serialize + ConfirmRequestTarget,
         Resp: Message + Serialize,
         F: FnOnce(S, AuthContext, Req) -> Fut,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>>,
@@ -302,15 +343,47 @@ impl Call {
             && !operator_plane
             && let Some(app) = app
         {
-            contract::check_if_match(app, desc, &self.auth, &parts.headers)?;
+            contract::check_if_match(app, desc, &self.auth, &parts.headers)
+                .map_err(ExecuteFailure::PreExecution)?;
         }
+        let confirm_evidence = verify_rpc_execution(
+            state,
+            &self.auth,
+            desc,
+            &parts.headers,
+            canonical_bytes,
+            &req_msg,
+        )
+        .map_err(ExecuteFailure::PreExecution)?;
         let audited_request = (desc.audit == AuditClass::SensitiveRead)
             .then(|| serde_json::to_value(&req_msg).unwrap_or(serde_json::Value::Null));
-        let done = handler(state.clone(), self.auth.clone(), req_msg).await?;
+
+        let mut call_auth = self.auth.clone();
+        if let Some(ev) = &confirm_evidence {
+            call_auth.confirmation = call_auth.confirmation.into_server_confirmed(ev.clone());
+        }
+        let done = handler(state.clone(), call_auth.clone(), req_msg)
+            .await
+            .map_err(ExecuteFailure::Handler)?;
+
         if let (Some(collection), Some(app)) = (writes, app)
             && let Err(err) = app.advance_write_revision(&self.auth.tenant_id, collection)
         {
             tracing::error!(code = %err.code, method = desc.method, "write revision not advanced");
+        }
+        if !operator_plane
+            && let Some(app) = app
+            && let Some(ev) = confirm_evidence
+            && !call_auth.confirmation.was_audit_recorded()
+        {
+            app.record_confirmed_action_audit(
+                &call_auth.tenant_id,
+                &call_auth.principal_id,
+                desc.method,
+                &ev.audit_note(),
+            )
+            .await
+            .map_err(|err| ExecuteFailure::Handler(err.into()))?;
         }
         let audit_entry = if let Some(request) = audited_request {
             let response = serde_json::to_value(&done.response).unwrap_or(serde_json::Value::Null);
@@ -318,18 +391,21 @@ impl Call {
                 .accessed_organisation
                 .as_deref()
                 .unwrap_or(&self.auth.tenant_id);
-            Some(access::record_sensitive_read_for(
-                state,
-                desc,
-                &self.auth,
-                access::SensitiveRead {
-                    organisation,
-                    request_id: Some(&self.request_id),
-                    channel: AccessChannel::Api,
-                    request: &request,
-                    response: &response,
-                },
-            )?)
+            Some(
+                access::record_sensitive_read_for(
+                    state,
+                    desc,
+                    &self.auth,
+                    access::SensitiveRead {
+                        organisation,
+                        request_id: Some(&self.request_id),
+                        channel: AccessChannel::Api,
+                        request: &request,
+                        response: &response,
+                    },
+                )
+                .map_err(ExecuteFailure::Handler)?,
+            )
         } else {
             None
         };
@@ -339,7 +415,7 @@ impl Call {
             if let Some(entry) = audit_entry {
                 access::rollback_sensitive_read(state, entry);
             }
-            return Err(err);
+            return Err(ExecuteFailure::Handler(err));
         }
         Ok((done.response, done.revision))
     }
@@ -348,7 +424,7 @@ impl Call {
 impl<S: RpcState + Clone> Execution<S> {
     async fn run<Req, Resp, F, Fut>(self, req_msg: Req, handler: F) -> Response
     where
-        Req: Message + Serialize,
+        Req: Message + Serialize + ConfirmRequestTarget,
         Resp: Message + Serialize,
         F: FnOnce(S, AuthContext, Req) -> Fut,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>>,
@@ -359,9 +435,14 @@ impl<S: RpcState + Clone> Execution<S> {
             parts,
             enc,
             replay,
+            canonical_bytes,
         } = self;
-        let outcome = call.execute(&state, &parts, req_msg, handler).await;
-        let server_failed = outcome.as_ref().is_err_and(ApiError::is_server_fault);
+        let outcome = call
+            .execute(&state, &parts, &canonical_bytes, req_msg, handler)
+            .await;
+        let abort_replay = outcome
+            .as_ref()
+            .is_err_and(ExecuteFailure::should_abort_replay);
         let response = match outcome {
             Ok((resp_msg, rev)) => encode_connect_response(
                 enc,
@@ -371,7 +452,7 @@ impl<S: RpcState + Clone> Execution<S> {
                 rev.as_ref().map(|r| r.etag.as_str()),
                 &resp_msg,
             ),
-            Err(err) => encode_connect_error(enc, &call.request_id, &err),
+            Err(failure) => encode_connect_error(enc, &call.request_id, &failure.into_error()),
         };
         match replay {
             Replay::Record { composite, request } => {
@@ -381,7 +462,7 @@ impl<S: RpcState + Clone> Execution<S> {
                         &call.auth,
                         &composite,
                         &request,
-                        server_failed,
+                        abort_replay,
                         response,
                     )
                     .await

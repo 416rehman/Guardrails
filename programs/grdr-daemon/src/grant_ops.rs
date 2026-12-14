@@ -9,8 +9,8 @@ use std::collections::VecDeque;
 use std::sync::LazyLock;
 
 use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, KeyPurpose,
-    KillScope, KillSwitchState, Mode, SignatureStatus, keys_for, verify_grant,
+    ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, KeyPurpose, KillScope,
+    KillSwitchState, Mode, SignatureStatus, keys_for, verify_grant,
 };
 use grdr_wire::messages::{DecideRequestFrame, WireActionClass};
 use jiff::Timestamp;
@@ -354,15 +354,20 @@ pub(crate) fn consume_grant(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn verify_matching_active_grant(
     guard: &DaemonData,
     grant_id: &str,
     req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
     rule_id: &str,
     now: Timestamp,
     origin: DecisionOrigin,
     caller: Option<&CallerPrincipal>,
 ) -> Option<String> {
+    if resolved.is_some_and(|res| res.claim_mismatch) {
+        return None;
+    }
     let trimmed = grant_id.trim();
     if trimmed.is_empty() || guard.revoked_grant_ids.iter().any(|r| r == trimmed) {
         return None;
@@ -372,6 +377,7 @@ pub(crate) fn verify_matching_active_grant(
         guard,
         grant,
         req,
+        resolved,
         origin,
         caller,
         &approval_action_digest(req),
@@ -393,41 +399,22 @@ pub(crate) fn verify_matching_active_grant(
     }
     let action_class =
         WireActionClass::from_wire_i32(req.action_class).and_then(WireActionClass::to_model)?;
-    let control_point = crate::decision_outcome::effective_model_control_point(origin, req);
-    let resolved_target = grdr_wire::messages::decision_target(
-        action_class,
-        &req.target,
-        &req.command_line,
-        &req.summary,
-    )
-    .to_owned();
-    let attempt = ActionAttempt {
-        id: req.request_id.clone(),
-        session_id: if req.session_id.is_empty() {
-            "default".to_string()
-        } else {
-            req.session_id.clone()
-        },
-        device_id: guard.device_id.clone(),
-        device_name: guard.hostname.clone(),
-        agent_name: req.agent.clone(),
-        action_class,
-        control_point,
-        target: resolved_target,
-        summary: req.summary.clone(),
-        timestamp: now,
-        ..ActionAttempt::default()
-    };
+    let attempt =
+        crate::session_claims::build_grant_attempt(guard, req, resolved, origin, action_class, now);
     grant.matches(&attempt, now).then(|| trimmed.to_string())
 }
 
 pub(crate) fn eligible_grant_ids(
     guard: &DaemonData,
     req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
     origin: DecisionOrigin,
     caller: Option<&CallerPrincipal>,
     now: Timestamp,
 ) -> Vec<String> {
+    if resolved.is_some_and(|r| r.claim_mismatch) {
+        return Vec::new();
+    }
     let digest = (!guard.local_grant_owners.is_empty()).then(|| approval_action_digest(req));
     guard
         .grants
@@ -438,6 +425,7 @@ pub(crate) fn eligible_grant_ids(
                     guard,
                     grant,
                     req,
+                    resolved,
                     origin,
                     caller,
                     digest.as_deref().unwrap_or_default(),
@@ -451,10 +439,14 @@ fn grant_applies_to_caller(
     guard: &DaemonData,
     grant: &Grant,
     req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
     origin: DecisionOrigin,
     caller: Option<&CallerPrincipal>,
     digest: &str,
 ) -> bool {
+    if !crate::session_claims::grant_lineage_allows(grant, resolved) {
+        return false;
+    }
     if grant.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX) {
         return origin == DecisionOrigin::Interactive
             && caller.is_some_and(|caller| {
@@ -617,21 +609,33 @@ mod tests {
             uid: Some(999),
             windows_sid: None,
             containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let alice = CallerPrincipal {
             uid: Some(1000),
             windows_sid: None,
             containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let alice_contained = CallerPrincipal {
             uid: Some(1000),
             windows_sid: None,
             containment: Containment::Contained,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let bob = CallerPrincipal {
             uid: Some(1001),
             windows_sid: None,
             containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
 
         let rule_id = "proxy.test.ask";
@@ -727,6 +731,7 @@ mod tests {
             eligible_grant_ids(
                 &guard,
                 &unattributed,
+                None,
                 DecisionOrigin::SupervisedProxy,
                 Some(&proxy_service),
                 now,
@@ -738,6 +743,7 @@ mod tests {
                 &guard,
                 &local_grant.grant_id,
                 &unattributed,
+                None,
                 rule_id,
                 now,
                 DecisionOrigin::SupervisedProxy,
@@ -750,6 +756,7 @@ mod tests {
                 &guard,
                 &fleet_once.grant_id,
                 &unattributed,
+                None,
                 rule_id,
                 now,
                 DecisionOrigin::SupervisedProxy,
@@ -765,6 +772,7 @@ mod tests {
             eligible_grant_ids(
                 &guard,
                 &bob_attributed,
+                None,
                 DecisionOrigin::SupervisedProxy,
                 Some(&proxy_service),
                 now,
@@ -778,6 +786,7 @@ mod tests {
         let eligible = eligible_grant_ids(
             &guard,
             &alice_attributed,
+            None,
             DecisionOrigin::SupervisedProxy,
             Some(&proxy_service),
             now,
@@ -789,6 +798,7 @@ mod tests {
                 &guard,
                 &local_grant.grant_id,
                 &alice_attributed,
+                None,
                 rule_id,
                 now,
                 DecisionOrigin::SupervisedProxy,
@@ -802,6 +812,7 @@ mod tests {
                 &guard,
                 &fleet_once.grant_id,
                 &alice_attributed,
+                None,
                 rule_id,
                 now,
                 DecisionOrigin::SupervisedProxy,
@@ -819,6 +830,7 @@ mod tests {
                 &guard,
                 &fleet_one_hour.grant_id,
                 &alice_other_sess,
+                None,
                 rule_id,
                 now,
                 DecisionOrigin::SupervisedProxy,
@@ -834,6 +846,7 @@ mod tests {
                 &guard,
                 &fleet_one_hour.grant_id,
                 &bob_other_sess,
+                None,
                 rule_id,
                 now,
                 DecisionOrigin::SupervisedProxy,
@@ -849,6 +862,7 @@ mod tests {
             eligible_grant_ids(
                 &guard,
                 &claimed,
+                None,
                 DecisionOrigin::SupervisedProxy,
                 Some(&proxy_service),
                 now,
@@ -863,6 +877,7 @@ mod tests {
             eligible_grant_ids(
                 &guard,
                 &alice_contained_req,
+                None,
                 DecisionOrigin::SupervisedProxy,
                 Some(&proxy_service),
                 now,
@@ -894,16 +909,25 @@ mod tests {
             uid: Some(999),
             windows_sid: None,
             containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let alice = CallerPrincipal {
             uid: Some(1000),
             windows_sid: None,
             containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let bob = CallerPrincipal {
             uid: Some(1001),
             windows_sid: None,
             containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let rule_id = "proxy.test.ask";
         let fleet_key = SigningKeypair::generate().expect("fleet key");
@@ -992,6 +1016,7 @@ mod tests {
                 eligible_grant_ids(
                     &guard,
                     &unowned_interactive,
+                    None,
                     DecisionOrigin::Interactive,
                     Some(&bob),
                     now,
@@ -1004,6 +1029,7 @@ mod tests {
                     &guard,
                     &unclaimed_grant.grant_id,
                     &unowned_interactive,
+                    None,
                     rule_id,
                     now,
                     DecisionOrigin::Interactive,
@@ -1023,6 +1049,7 @@ mod tests {
                 eligible_grant_ids(
                     &guard,
                     &cross_account_interactive,
+                    None,
                     DecisionOrigin::Interactive,
                     Some(&bob),
                     now,
@@ -1055,6 +1082,7 @@ mod tests {
         let eligible = eligible_grant_ids(
             &guard,
             &proxy_broker,
+            None,
             DecisionOrigin::SupervisedProxy,
             Some(&proxy_service),
             now,
@@ -1065,6 +1093,7 @@ mod tests {
                 &guard,
                 &once_broker.grant_id,
                 &proxy_broker,
+                None,
                 rule_id,
                 now,
                 DecisionOrigin::SupervisedProxy,
@@ -1127,6 +1156,7 @@ mod tests {
                 &guard,
                 &once_interactive.grant_id,
                 &interactive_gateway,
+                None,
                 rule_id,
                 now,
                 DecisionOrigin::Interactive,

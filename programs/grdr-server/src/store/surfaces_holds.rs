@@ -10,7 +10,7 @@ use grdr_comply::{
     CoApproverQuorumPolicy, HoldNotice, HoldScope, HoldsLedger, PlaceHoldInput, format_utc_quarter,
     validate_works_council_quorum,
 };
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_STEP_UP};
 use grdr_model::{AuditEntry, CodedError};
 use grdr_proto::api::surfaces::{ApproveLegalHoldRequest, CreateLegalHoldRequest, LegalHoldEntry};
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
@@ -20,7 +20,7 @@ use crate::auth::AuthContext;
 use super::surfaces_comply_helpers::comply_to_coded;
 use super::surfaces_comply_seed::ensure_compliance_seeded_for;
 use super::surfaces_exports::{OutboxMode, tenant_evidence_for_org};
-use super::surfaces_types::{DisclosureRecord, PendingLegalHoldRecord};
+use super::surfaces_types::{DisclosureRecord, PendingLegalHoldRecord, QuorumApprovalEvidence};
 use super::{AppState, StoreData};
 
 #[path = "surfaces_reid.rs"]
@@ -92,7 +92,8 @@ impl AppState {
             pseudonyms,
             session_ids,
             created_by: actor.clone(),
-            approvers: vec![actor.clone()],
+            approvers: Vec::new(),
+            quorum_evidence: Vec::new(),
             created_at: now.to_string(),
             review_by: review_by.to_string(),
         };
@@ -106,10 +107,13 @@ impl AppState {
             now,
             "compliance.hold.proposed",
             actor,
-            format!("Proposed legal hold {hold_id} for {target_ref} (1/2 quorum)"),
+            auth.with_confirm_note(format!(
+                "Proposed legal hold {hold_id} for {target_ref} (0/2 quorum)"
+            )),
             hold_id.clone(),
         );
         self.persist_store(&mut guard)?;
+        auth.mark_confirm_audit_recorded();
 
         Ok(LegalHoldEntry {
             hold_id,
@@ -137,6 +141,14 @@ impl AppState {
                 CODE_INVALID_INPUT,
                 "Hold identifier is required.",
                 "Select a pending legal hold to co-sign.",
+            ));
+        }
+
+        if !auth.confirmation.is_step_up() {
+            return Err(CodedError::new(
+                CODE_POLICY_STEP_UP,
+                "Registered passkey or per-principal step-up proof is required to approve a legal hold.",
+                "Confirm with your passkey or per-principal step-up proof.",
             ));
         }
 
@@ -186,12 +198,65 @@ impl AppState {
         let created_ts = pending.created_at.parse::<Timestamp>().unwrap_or(now);
         let mut approvers = pending.approvers.clone();
         approvers.push(auth.principal_id.clone());
+        let mut evidence = pending.quorum_evidence.clone();
+        evidence.push(QuorumApprovalEvidence {
+            principal_id: auth.principal_id.clone(),
+            proof_ref: auth
+                .confirmation
+                .proof_ref()
+                .unwrap_or("step-up-verified")
+                .to_owned(),
+            approved_at: now.to_string(),
+        });
+        if approvers.len() < 2 {
+            if let Some(comp_mut) = guard.compliance_mut(&auth.tenant_id)
+                && let Some(slot) = comp_mut.pending_holds.get_mut(idx)
+            {
+                slot.approvers = approvers.clone();
+                slot.quorum_evidence = evidence.clone();
+            }
+            push_compliance_audit(
+                &mut guard,
+                &pending.organisation,
+                now,
+                "compliance.hold.approval_recorded",
+                auth.principal_id.clone(),
+                auth.with_confirm_note(format!(
+                    "Approval {}/2 recorded for legal hold {} (proof={})",
+                    approvers.len(),
+                    pending.hold_id,
+                    evidence
+                        .last()
+                        .map_or("step-up-verified", |e| e.proof_ref.as_str())
+                )),
+                pending.hold_id.clone(),
+            );
+            self.persist_store(&mut guard)?;
+            auth.mark_confirm_audit_recorded();
+            return Ok(LegalHoldEntry {
+                hold_id: pending.hold_id,
+                matter_ref: pending.matter_ref,
+                reason: pending.reason,
+                lifecycle: "pending_quorum".to_owned(),
+                created_by: pending.created_by,
+                approvers,
+                created_at: pending.created_at,
+                review_by: pending.review_by,
+                notice_mode: "immediate".to_owned(),
+                scope_summary: pending.target_ref,
+            });
+        }
         let quorum_policy = CoApproverQuorumPolicy {
             profile: ceiling.privacy_profile(comp.privacy_profile),
             co_approver_group: comp.co_approver_group.iter().cloned().collect(),
         };
         let distinct_approvers = validate_works_council_quorum(hold_id, &approvers, &quorum_policy)
             .map_err(comply_to_coded)?;
+        let approver_pair = distinct_approvers.join(" + ");
+        let evidence_list: Vec<String> = evidence
+            .iter()
+            .map(|e| format!("{}({})", e.principal_id, e.proof_ref))
+            .collect();
 
         let evidence =
             tenant_evidence_for_org(&guard, &pending.organisation, self.org_id().as_str(), local);
@@ -243,14 +308,15 @@ impl AppState {
                     id: format!("disc_{}", Uuid::now_v7().simple()),
                     organisation: pending.organisation.clone(),
                     kind: "legal_hold".to_owned(),
-                    actor: format!("{} + {}", pending.created_by, auth.principal_id),
+                    actor: approver_pair.clone(),
                     target_ref: pending.target_ref.clone(),
                     legal_basis: hold.matter_ref.clone(),
                     timestamp: now.to_string(),
                     quarter: format_utc_quarter(now),
                     summary: format!(
-                        "Legal hold {} activated by dual approvers {} & {}",
-                        hold.hold_id, pending.created_by, auth.principal_id
+                        "Legal hold {} activated by dual approvers [{}]",
+                        hold.hold_id,
+                        evidence_list.join(", ")
                     ),
                 },
             );
@@ -261,14 +327,17 @@ impl AppState {
             &pending.organisation,
             now,
             "compliance.hold.created",
-            auth.principal_id.clone(),
-            format!(
-                "Co-signed and activated legal hold {} on {}",
-                hold.hold_id, pending.target_ref
-            ),
+            approver_pair,
+            auth.with_confirm_note(format!(
+                "Activated legal hold {} on {} [quorum: {}]",
+                hold.hold_id,
+                pending.target_ref,
+                evidence_list.join(", ")
+            )),
             hold.hold_id.clone(),
         );
         self.persist_store(&mut guard)?;
+        auth.mark_confirm_audit_recorded();
 
         Ok(LegalHoldEntry {
             hold_id: hold.hold_id,
@@ -311,6 +380,14 @@ impl AppState {
                 CODE_INVALID_INPUT,
                 "Authenticated principal must participate in dual-approver hold release.",
                 "Include the active principal and a second distinct co-approver.",
+            ));
+        }
+
+        if !auth.confirmation.is_step_up() {
+            return Err(CodedError::new(
+                CODE_POLICY_STEP_UP,
+                "Registered passkey or per-principal step-up proof is required to approve a legal hold.",
+                "Confirm with your passkey or per-principal step-up proof.",
             ));
         }
 

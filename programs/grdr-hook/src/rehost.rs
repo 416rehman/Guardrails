@@ -11,8 +11,8 @@ use grdr_wire::messages::WireVerdict;
 
 use crate::floor_fallback::HookVerdictOutcome;
 use crate::provider_exec::{
-    ProviderHookOutcome, ProviderIndexEntry, evaluate_command_hook_outcome, execute_command_hook,
-    failure_mode_outcome, lookup_provider_index,
+    ProviderHookOutcome, ProviderIndexEntry, evaluate_command_hook_outcome,
+    execute_command_hook_until, failure_mode_outcome, lookup_provider_index,
 };
 
 pub type Publish<'a> = &'a mut dyn FnMut(Option<&HookVerdictOutcome>);
@@ -120,7 +120,7 @@ fn run_within_budget(
         return failure_mode_outcome(&entry, reason, "provider-budget-exhausted");
     }
     entry.timeout_ms = entry.timeout_ms.min(budget_ms);
-    match execute_command_hook(&entry, raw_bytes, protected) {
+    match execute_command_hook_until(&entry, raw_bytes, protected, provider_deadline) {
         Ok(out) => evaluate_command_hook_outcome(&entry, &out),
         Err(err) => {
             let reason = format!(

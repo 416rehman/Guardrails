@@ -21,6 +21,7 @@ pub(crate) struct PolicyWriter<'a> {
     pub(super) tenant_id: &'a str,
     pub(super) principal: &'a str,
     pub(super) source: PolicyAuditSource,
+    pub(super) auth: Option<&'a AuthContext>,
 }
 
 impl<'a> PolicyWriter<'a> {
@@ -35,7 +36,21 @@ impl<'a> PolicyWriter<'a> {
             tenant_id: &auth.tenant_id,
             principal: &auth.principal_id,
             source,
+            auth: Some(auth),
         })
+    }
+
+    pub(super) fn with_confirm_note(&self, summary: impl Into<String>) -> String {
+        match self.auth {
+            Some(auth) => auth.with_confirm_note(summary),
+            None => summary.into(),
+        }
+    }
+
+    pub(super) fn mark_confirm_audit_recorded(&self) {
+        if let Some(auth) = self.auth {
+            auth.mark_confirm_audit_recorded();
+        }
     }
 
     #[cfg(test)]
@@ -44,6 +59,7 @@ impl<'a> PolicyWriter<'a> {
             tenant_id: super::organisation_tests::FIXTURE_ID,
             principal,
             source: PolicyAuditSource::Api,
+            auth: None,
         }
     }
 
@@ -53,6 +69,7 @@ impl<'a> PolicyWriter<'a> {
             tenant_id,
             principal,
             source: PolicyAuditSource::Api,
+            auth: None,
         }
     }
 }

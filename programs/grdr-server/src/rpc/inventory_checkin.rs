@@ -1,15 +1,116 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{Extension, State};
+use axum::http::Request;
+use axum::response::Response;
+use jiff::Timestamp;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
 use grdr_model::proto_conv::{
     capped_collect, proto_to_agent, proto_to_artifact, proto_to_install_profile, proto_to_key,
     proto_to_mcp, proto_to_refusal, proto_to_spki_pins,
 };
 use grdr_model::{DeviceCheckinRequest as ModelCheckinReq, ServerTlsReport};
-use grdr_proto::api::inventory::DeviceCheckinRequest;
+use grdr_proto::api::inventory::{
+    DeviceCheckinRequest, DeviceCheckinResponse, EnrolDeviceRequest, EnrolDeviceResponse,
+};
+use grdr_proto::common::CollectionKind;
 use grdr_schema::limits::LimitsConfig;
+use grdr_wire::checkin_reply::checkin_reply_to_proto;
+use grdr_wire::device_request::{CHECKIN_PATH, ENROL_DEVICE_PATH};
 
+use crate::confirm::ConfirmRequestTarget;
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
+use crate::device_auth::{EndpointRequest, audit_denial};
+use crate::fleet_reply::{RequestBinding, sign_checkin_response};
+use crate::rpc::run_rpc_ctx;
+use crate::store::AppState;
+
+pub async fn device_checkin(
+    State(state): State<AppState>,
+    Extension(endpoint): Extension<Arc<EndpointRequest>>,
+    request: Request<Body>,
+) -> Response {
+    run_device_checkin::<DeviceCheckinRequest, DeviceCheckinResponse>(
+        CHECKIN_PATH,
+        state,
+        endpoint,
+        request,
+    )
+    .await
+}
+
+pub async fn enrol_device(
+    State(state): State<AppState>,
+    Extension(endpoint): Extension<Arc<EndpointRequest>>,
+    request: Request<Body>,
+) -> Response {
+    run_device_checkin::<EnrolDeviceRequest, EnrolDeviceResponse>(
+        ENROL_DEVICE_PATH,
+        state,
+        endpoint,
+        request,
+    )
+    .await
+}
+
+async fn run_device_checkin<Req, Resp>(
+    path: &'static str,
+    state: AppState,
+    endpoint: Arc<EndpointRequest>,
+    request: Request<Body>,
+) -> Response
+where
+    Req: prost::Message
+        + DeserializeOwned
+        + Serialize
+        + ConfirmRequestTarget
+        + Default
+        + Into<DeviceCheckinRequest>
+        + Send
+        + 'static,
+    Resp: prost::Message + Serialize + Default + From<DeviceCheckinResponse> + Send + 'static,
+{
+    let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
+    let signing_state = state.clone();
+    let server_time = Timestamp::now();
+    let reply = run_rpc_ctx(
+        path,
+        state,
+        request,
+        move |state, _auth, req: Req| async move {
+            let model_req = decode_checkin_request(&state.limits, req.into())?;
+            let kind = if endpoint.enrol_token.is_some() {
+                "device.enrol_denied"
+            } else {
+                "device.checkin_denied"
+            };
+            let res = audit_denial(
+                &state,
+                kind,
+                &endpoint,
+                state
+                    .checkin_device(&endpoint, model_req, server_time)
+                    .await,
+            )
+            .await?;
+            state.bump_revision(CollectionKind::Devices);
+            state.bump_revision(CollectionKind::Agents);
+            state.bump_revision(CollectionKind::McpServers);
+            state.bump_revision(CollectionKind::Artifacts);
+            state.bump_revision(CollectionKind::Users);
+            state.bump_revision(CollectionKind::Keys);
+            Ok((Resp::from(checkin_reply_to_proto(&res)), None))
+        },
+    )
+    .await;
+    sign_checkin_response(&signing_state, &binding, reply, server_time).await
+}
 
 pub(crate) fn decode_checkin_request(
     limits: &LimitsConfig,

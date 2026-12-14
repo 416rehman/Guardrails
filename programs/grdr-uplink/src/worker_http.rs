@@ -77,6 +77,21 @@ pub(crate) struct LiveCheckInOutcome {
     pub(crate) response_body: Vec<u8>,
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct ReportUpdateDirective {
+    pub(crate) server_url: Option<String>,
+    #[serde(default)]
+    pub(crate) resolved_ips: Vec<IpAddr>,
+    pub(crate) report: grdr_model::update::UpdateReport,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct FetchCommandsDirective {
+    pub(crate) server_url: Option<String>,
+    #[serde(default)]
+    pub(crate) resolved_ips: Vec<IpAddr>,
+}
+
 pub(crate) fn validate_worker_config(
     config: &crate::worker::UplinkWorkerConfig,
     now_wall_s: i64,
@@ -463,21 +478,6 @@ pub(crate) fn execute_live_flush_batch(
     apply_connect_ingest_ack(watermarks, lane, batch.max_seq, expected_count, &body)
 }
 
-#[derive(serde::Deserialize)]
-pub(crate) struct ReportUpdateDirective {
-    pub(crate) server_url: Option<String>,
-    #[serde(default)]
-    pub(crate) resolved_ips: Vec<IpAddr>,
-    pub(crate) report: grdr_model::update::UpdateReport,
-}
-
-#[derive(serde::Deserialize)]
-pub(crate) struct FetchCommandsDirective {
-    pub(crate) server_url: Option<String>,
-    #[serde(default)]
-    pub(crate) resolved_ips: Vec<IpAddr>,
-}
-
 #[allow(clippy::too_many_arguments)]
 fn post_signed_fleet_json(
     pool: &mut WorkerHttpPool,
@@ -681,6 +681,8 @@ mod tests {
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         };
         let payload = serde_json::to_vec(&receipt).expect("serialize receipt");
         let rec = QueuedRecord {

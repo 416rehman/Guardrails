@@ -76,8 +76,7 @@ pub async fn decide_approval(State(state): State<AppState>, request: Request<Bod
         request,
         |state, auth, req: DecideApprovalRequest| async move {
             let approval = state
-                .decide_approval(
-                    &auth.tenant_id,
+                .decide_approval_as(
                     &req.id,
                     DecideApprovalInput {
                         approve: req.approve,
@@ -262,8 +261,8 @@ pub async fn set_kill_switch(State(state): State<AppState>, request: Request<Bod
                 )
             })?;
             let ks = state
-                .set_kill_switch(
-                    &auth.tenant_id,
+                .set_kill_switch_as(
+                    &auth,
                     KillSwitchInput {
                         action,
                         scope,

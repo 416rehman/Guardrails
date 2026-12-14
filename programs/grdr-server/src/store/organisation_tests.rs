@@ -99,15 +99,31 @@ async fn post_with_headers<const N: usize>(
     headers: [(&str, String); N],
     body: Value,
 ) -> (StatusCode, Value) {
-    let mut request = Request::post(path)
-        .header("content-type", "application/json")
-        .header("x-grdr-confirm", "confirmed");
-    for (name, value) in headers {
+    let raw_bytes = body.to_string().into_bytes();
+    let mut src_pairs: Vec<(&str, &str)> = Vec::with_capacity(N + 1);
+    src_pairs.push(("content-type", "application/json"));
+    for (name, value) in &headers {
+        src_pairs.push((*name, value.as_str()));
+    }
+    let src = crate::confirm::test_support::pair_headers(&src_pairs);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        router,
+        axum::http::Method::POST,
+        path,
+        &src,
+        &raw_bytes,
+    )
+    .await;
+    let mut request = Request::post(path).header("content-type", "application/json");
+    for (name, value) in &headers {
+        request = request.header(*name, value.as_str());
+    }
+    for (name, value) in confirm {
         request = request.header(name, value);
     }
     let response = router
         .clone()
-        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .oneshot(request.body(Body::from(raw_bytes)).unwrap())
         .await
         .unwrap();
     let status = response.status();

@@ -15,7 +15,7 @@ use tower::ServiceExt as _;
 
 use crate::auth::{AuthPlane, ServerSecurityConfig};
 use crate::bff::bootstrap_delivery::TOKEN_FILE;
-use crate::bff::soft_passkey::SoftPasskey;
+use crate::bff::soft_passkey_tests::SoftPasskey;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 

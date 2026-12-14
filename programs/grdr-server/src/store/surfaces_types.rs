@@ -52,6 +52,13 @@ pub enum ReidLifecycle {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuorumApprovalEvidence {
+    pub principal_id: String,
+    pub proof_ref: String,
+    pub approved_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReidentificationRecord {
     pub request_id: String,
     pub organisation: String,
@@ -61,6 +68,8 @@ pub struct ReidentificationRecord {
     pub legal_basis: String,
     pub status: ReidLifecycle,
     pub approvers: Vec<String>,
+    #[serde(default)]
+    pub quorum_evidence: Vec<QuorumApprovalEvidence>,
     pub resolved_identity: Option<String>,
     pub created_at: String,
     pub resolved_at: Option<String>,
@@ -114,6 +123,8 @@ pub struct PendingLegalHoldRecord {
     pub session_ids: Vec<String>,
     pub created_by: String,
     pub approvers: Vec<String>,
+    #[serde(default)]
+    pub quorum_evidence: Vec<QuorumApprovalEvidence>,
     pub created_at: String,
     pub review_by: String,
 }

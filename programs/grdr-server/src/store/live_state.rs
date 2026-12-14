@@ -230,6 +230,10 @@ impl RpcState for LiveAppState {
         None
     }
 
+    fn confirm_kv(&self, _plane: crate::auth::AuthPlane) -> &crate::store::kv::DurableKv {
+        &self.cell.operator_plane.kv
+    }
+
     fn record_access(&self, read: AccessRead<'_>) -> Result<String, CodedError> {
         if read.operator {
             return record_kv_access(

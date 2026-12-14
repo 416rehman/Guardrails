@@ -504,7 +504,7 @@ pub(crate) mod tests {
         now: Timestamp,
         origin: DecisionOrigin,
     ) -> Vec<String> {
-        crate::grant_ops::eligible_grant_ids(data, req, origin, Some(caller), now)
+        crate::grant_ops::eligible_grant_ids(data, req, None, origin, Some(caller), now)
     }
 
     pub(crate) fn prove(
@@ -652,6 +652,9 @@ pub(crate) mod tests {
             uid: Some(101),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let req = DecideRequestFrame {
             session_id: "review-files".into(),
@@ -719,11 +722,17 @@ pub(crate) mod tests {
             uid: Some(101),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let other = CallerPrincipal {
             uid: Some(102),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = now_wall_checked().unwrap();
         let mut req = DecideRequestFrame {
@@ -1132,6 +1141,9 @@ pub(crate) mod tests {
             uid: Some(101),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let resolved_target = "/srv/vault/release-notes.txt";
         let relative = DecideRequestFrame {
@@ -1277,11 +1289,17 @@ pub(crate) mod tests {
             uid: Some(10),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let other = CallerPrincipal {
             uid: Some(11),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = now_wall_checked().unwrap();
         let req = DecideRequestFrame {
@@ -1412,11 +1430,17 @@ pub(crate) mod tests {
             uid: Some(10),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let other = CallerPrincipal {
             uid: Some(11),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = now_wall_checked().unwrap();
         let old = now
@@ -1482,6 +1506,9 @@ pub(crate) mod tests {
             uid: Some(201),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = now_wall_checked().unwrap();
         let mut req_a = DecideRequestFrame {
@@ -1738,11 +1765,17 @@ pub(crate) mod tests {
             uid: Some(301),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let victim = CallerPrincipal {
             uid: Some(302),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = now_wall_checked().unwrap();
         let limits = embedded_limits().unwrap();
@@ -1980,11 +2013,17 @@ pub(crate) mod tests {
             uid: Some(401),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let other = CallerPrincipal {
             uid: Some(402),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let now = now_wall_checked().unwrap();
 
@@ -2292,6 +2331,9 @@ pub(crate) mod tests {
             uid: Some(501),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let payload = approvable(&state, &caller);
         let t0 = now_wall_checked().expect("clock");
@@ -2356,6 +2398,9 @@ pub(crate) mod tests {
             uid: Some(502),
             windows_sid: None,
             containment: crate::types::Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let payload = approvable(&state, &caller);
 

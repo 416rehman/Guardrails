@@ -7,7 +7,8 @@ use grdr_intel::index::{IntelCircuitBreaker, IntelIndex, ReputationVerdict};
 use grdr_intel::pack::validate_intel_pack_json;
 use grdr_intel::record::ObservableKind;
 use grdr_model::{
-    ActionAttempt, Finding, FindingClass, FindingLifecycle, FindingSeverity, Mode, Verdict,
+    ActionAttempt, ActionClass, Finding, FindingClass, FindingLifecycle, FindingSeverity, Mode,
+    Verdict,
 };
 use grdr_wire::messages::EngineForwardFrame;
 use jiff::Timestamp;
@@ -55,6 +56,25 @@ pub(crate) fn evaluate_intel_observables<'a>(
             }
         }
     }
+}
+
+pub(crate) fn derive_target_classes<'a>(
+    attempt: &ActionAttempt,
+    tags: &'a [String],
+) -> Vec<&'a str> {
+    let mut out: Vec<&'a str> = tags.iter().map(String::as_str).collect();
+    if matches!(
+        attempt.action_class,
+        ActionClass::FileRead | ActionClass::CredUse
+    ) {
+        let lower = attempt.target.to_ascii_lowercase();
+        if (lower.contains(".ssh") || lower.contains(".aws") || lower.contains("id_rsa"))
+            && !out.contains(&"credential-store")
+        {
+            out.push("credential-store");
+        }
+    }
+    out
 }
 
 pub(crate) fn pick_stricter(a: Option<Verdict>, b: Option<Verdict>) -> Option<Verdict> {

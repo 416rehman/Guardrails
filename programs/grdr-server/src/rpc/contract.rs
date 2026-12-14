@@ -151,19 +151,18 @@ impl RpcContract {
         }
     }
 
-    /// Keeps the response under the key, or frees the key when the call failed on the server's
-    /// side, or the response is larger than `server.rpc.idempotency_body_max_bytes`, so a retry
-    /// runs it again.
+    /// Keeps the response under the key, or frees the key when the call failed before
+    /// execution, failed on the server's side, or exceeded `idempotency_body_max_bytes`.
     pub(crate) async fn finish_replay(
         &self,
         limits: &LimitsConfig,
         auth: &AuthContext,
         composite: &str,
         request: &[u8],
-        server_failed: bool,
+        abort_replay: bool,
         response: Response,
     ) -> Response {
-        if server_failed {
+        if abort_replay {
             let freed = self.idempotency.abort(&auth.tenant_id, composite).await;
             return flag_unrecorded(response, freed.is_err());
         }
