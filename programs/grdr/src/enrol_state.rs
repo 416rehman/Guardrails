@@ -23,6 +23,7 @@ use crate::fs_safe::{
 
 const LOCAL_AUDIT_FILE_NAME: &str = "audit.log.jsonl";
 const ENROL_VOUCHER_DOMAIN: &str = "grdr.enrol.voucher.v1";
+const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0007";
 
 #[derive(Deserialize)]
 struct EnrolVoucherDoc {
@@ -335,18 +336,34 @@ pub fn discover_final_policy_rules(packs_dir: Option<&Path>) -> Vec<String> {
     Vec::new()
 }
 
-pub fn resolve_state_dir(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliError> {
-    let dir = match override_dir {
-        Some(d) => d.to_path_buf(),
-        None => {
-            data_dirs(crate::cli_term::detect_wire_profile())
-                .ok_or_else(|| {
-                    EnrolCliError::Invalid("brand manifest names no data directory".to_owned())
-                })?
-                .state_dir
+fn pick_state_dir_path(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliError> {
+    match override_dir {
+        Some(d) => {
+            if d.as_os_str().is_empty() {
+                return Err(EnrolCliError::Invalid(
+                    "--state-dir must not be empty".to_owned(),
+                ));
+            }
+            Ok(d.to_path_buf())
         }
-    };
-    crate::fs_safe::ensure_private_target_dir(&dir).map_err(|e| io_err(&dir, &e.to_string()))?;
+        None => Ok(data_dirs(crate::cli_term::detect_wire_profile())
+            .ok_or_else(|| {
+                EnrolCliError::Invalid("brand manifest names no data directory".to_owned())
+            })?
+            .state_dir),
+    }
+}
+
+pub fn resolve_state_dir_readonly(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliError> {
+    let dir = pick_state_dir_path(override_dir)?;
+    crate::fs_safe::reject_symlinks_on_existing_prefixes(&dir)
+        .map_err(|e| map_fs_safe_err(&dir, e))?;
+    Ok(dir)
+}
+
+pub fn resolve_state_dir(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliError> {
+    let dir = pick_state_dir_path(override_dir)?;
+    crate::fs_safe::ensure_private_target_dir(&dir).map_err(|e| map_fs_safe_err(&dir, e))?;
     Ok(dir)
 }
 
@@ -408,7 +425,7 @@ pub fn load_enrolment_root_pins(state_dir: &Path) -> Result<EnrolmentRootPins, E
                 ));
             }
             let raw = read_bounded_utf8(&path, limits()?.enrolment_record_max_bytes)
-                .map_err(|e| io_err(&path, &e.to_string()))?;
+                .map_err(|e| map_fs_safe_err(&path, e))?;
             let state: DeviceLifecycleState = serde_json::from_str(&raw).map_err(|e| {
                 EnrolCliError::Invalid(format!("corrupt enrolment state `{}`: {e}", path.display()))
             })?;
@@ -425,12 +442,18 @@ pub fn load_enrolment_root_pins(state_dir: &Path) -> Result<EnrolmentRootPins, E
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(EnrolmentRootPins::default()),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            Err(EnrolCliError::ProtectRefused {
+                code: CODE_ENROL_PROTECT_VERIFY,
+                detail: format!("permission denied reading `{}`: {err}", path.display()),
+            })
+        }
         Err(err) => Err(io_err(&path, &err.to_string())),
     }
 }
 
 pub fn load_enrolled_server(state_dir: Option<&Path>) -> Option<String> {
-    let dir = resolve_state_dir(state_dir).ok()?;
+    let dir = resolve_state_dir_readonly(state_dir).ok()?;
     let path = dir.join(ENROLMENT_RECORD_FILE);
     let raw = read_bounded_utf8(&path, limits().ok()?.enrolment_record_max_bytes).ok()?;
     match serde_json::from_str::<DeviceLifecycleState>(&raw).ok()? {
@@ -448,6 +471,26 @@ pub fn count_local_audit_entries(dir: &Path) -> usize {
         return 0;
     };
     raw.lines().filter(|l| !l.trim().is_empty()).count()
+}
+
+pub(crate) fn is_permission_denied_detail(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("permission denied")
+        || lower.contains("access is denied")
+        || lower.contains("operation not permitted")
+        || lower.contains("os error 5)")
+        || lower.contains("os error 13)")
+}
+
+fn map_fs_safe_err(path: &Path, err: crate::fs_safe::FsSafeError) -> EnrolCliError {
+    if matches!(&err, crate::fs_safe::FsSafeError::Io { detail, .. } if is_permission_denied_detail(detail))
+    {
+        return EnrolCliError::ProtectRefused {
+            code: CODE_ENROL_PROTECT_VERIFY,
+            detail: err.to_string(),
+        };
+    }
+    io_err(path, &err.to_string())
 }
 
 fn io_err(path: &Path, detail: &str) -> EnrolCliError {
@@ -561,5 +604,35 @@ mod tests {
             other => panic!("expected standalone state, got {other:?}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn readonly_state_dir_skips_creation_and_allows_relative_path() {
+        let rel = std::path::PathBuf::from(format!(
+            "rel-readonly-state-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        assert!(!rel.exists());
+        let resolved = resolve_state_dir_readonly(Some(&rel))
+            .expect("read-only resolution must allow absent relative path");
+        assert_eq!(resolved, rel);
+        assert!(
+            !rel.exists(),
+            "resolve_state_dir_readonly must not create absent state_dir"
+        );
+        let pins = load_enrolment_root_pins(&resolved)
+            .expect("absent state_dir yields empty pins cleanly");
+        assert!(pins.project_root_fingerprint.is_none());
+        assert!(pins.deployment_root_fingerprint.is_none());
+
+        let parent_escape = std::path::Path::new("bad/../state");
+        assert!(matches!(
+            resolve_state_dir_readonly(Some(parent_escape)),
+            Err(EnrolCliError::Io { .. })
+        ));
+        assert!(matches!(
+            resolve_state_dir_readonly(Some(std::path::Path::new(""))),
+            Err(EnrolCliError::Invalid(_))
+        ));
     }
 }

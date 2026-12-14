@@ -54,7 +54,7 @@ pub(crate) fn print_enrol_error(kind: &str, err: &EnrolCliError, json: bool) -> 
 fn classify_enrol_error(err: &EnrolCliError) -> (ExitStatusCode, CliErrorDetail) {
     let msg = err.to_string();
     match err {
-        EnrolCliError::Invalid(_) | EnrolCliError::Io { .. } => (
+        EnrolCliError::Invalid(_) => (
             ExitStatusCode::Usage,
             CliErrorDetail {
                 code: CODE_ENROL_INVALID,
@@ -65,6 +65,33 @@ fn classify_enrol_error(err: &EnrolCliError) -> (ExitStatusCode, CliErrorDetail)
                 fix: "Check the CLI arguments, paths, and options with `--help`.",
             },
         ),
+        EnrolCliError::Io { detail, .. } => {
+            if crate::enrol_state::is_permission_denied_detail(detail) {
+                (
+                    ExitStatusCode::Refused,
+                    CliErrorDetail {
+                        code: CODE_ENROL_INVALID,
+                        reason: "PERMISSION_DENIED",
+                        class: "PERMISSION_DENIED",
+                        message: msg,
+                        message_id: "PERMISSION_DENIED",
+                        fix: "Verify permissions on the target state directory and files.",
+                    },
+                )
+            } else {
+                (
+                    ExitStatusCode::NegativeAnswer,
+                    CliErrorDetail {
+                        code: CODE_ENROL_INVALID,
+                        reason: "IO_ERROR",
+                        class: "IO_ERROR",
+                        message: msg,
+                        message_id: "IO_ERROR",
+                        fix: "Check filesystem paths, permissions, and available disk space.",
+                    },
+                )
+            }
+        }
         EnrolCliError::ProtectSourceUnavailable(_) => (
             ExitStatusCode::NegativeAnswer,
             CliErrorDetail {
@@ -181,5 +208,20 @@ mod tests {
             classify_enrol_error(&EnrolCliError::ProtectSourceUnavailable("none".to_owned()));
         assert_eq!(no_src_status, ExitStatusCode::NegativeAnswer);
         assert_eq!(no_src_detail.code, "GRDR-ENROL-0006");
+
+        let (io_status, io_detail) = classify_enrol_error(&EnrolCliError::Io {
+            path: "/var/lib/grdr/state".to_owned(),
+            detail: "disk full".to_owned(),
+        });
+        assert_eq!(io_status, ExitStatusCode::NegativeAnswer);
+        assert_eq!(io_detail.code, "GRDR-ENROL-0001");
+        assert_eq!(io_detail.reason, "IO_ERROR");
+
+        let (perm_status, perm_detail) = classify_enrol_error(&EnrolCliError::Io {
+            path: "/var/lib/grdr/state".to_owned(),
+            detail: "Permission denied (os error 13)".to_owned(),
+        });
+        assert_eq!(perm_status, ExitStatusCode::Refused);
+        assert_eq!(perm_detail.reason, "PERMISSION_DENIED");
     }
 }

@@ -11,7 +11,7 @@ use jiff::Timestamp;
 
 use crate::airgap::airgap_update_import::{ImportSource, classify_source};
 use crate::airgap::verify_artefact::{
-    VerifyArtefactRequest, embedded_release_identity, verify_artefact_offline,
+    VerifyArtefactRequest, embedded_release_identity, verify_artefact_offline_deferred,
 };
 use crate::airgap::verify_artefact_tuf::{
     VerifyArtefactTufInputs, load_pinned_tuf_root, verify_tuf_targets_chain,
@@ -45,6 +45,12 @@ pub(crate) struct TempStagingGuard {
 }
 
 #[derive(Debug)]
+pub enum PendingProtectCommit {
+    TufWatermarks(crate::airgap::verify_artefact_tuf::PendingTufWatermarks),
+    AirgapState(crate::airgap::airgap_verify_flow::PendingAirgapState),
+}
+
+#[derive(Debug)]
 pub struct VerifiedProtectPackage {
     pub installer_path: PathBuf,
     pub platform: HostPackagePlatform,
@@ -52,8 +58,18 @@ pub struct VerifiedProtectPackage {
     pub source_label: &'static str,
     pub source_display: String,
     pub verification_detail: String,
-    pub pending_watermarks: Option<crate::airgap::verify_artefact_tuf::PendingTufWatermarks>,
+    pub pending_commit: Option<PendingProtectCommit>,
     _staging: Option<TempStagingGuard>,
+}
+
+impl PendingProtectCommit {
+    pub fn commit(self) -> Result<(), EnrolCliError> {
+        let res = match self {
+            Self::TufWatermarks(pending) => pending.commit(),
+            Self::AirgapState(pending) => pending.commit(),
+        };
+        res.map_err(map_airgap_err)
+    }
 }
 
 impl HostPackagePlatform {
@@ -165,6 +181,20 @@ pub(crate) fn verify_err(err: impl ToString) -> EnrolCliError {
     EnrolCliError::ProtectVerificationFailed(err.to_string())
 }
 
+pub(crate) fn map_airgap_err(err: crate::airgap::AirgapCliError) -> EnrolCliError {
+    if matches!(
+        &err,
+        crate::airgap::AirgapCliError::Io { detail, .. }
+            if crate::enrol_state::is_permission_denied_detail(detail)
+    ) {
+        return EnrolCliError::ProtectRefused {
+            code: "GRDR-ENROL-0007",
+            detail: err.to_string(),
+        };
+    }
+    verify_err(err)
+}
+
 pub(crate) fn stage_verified_package(
     pkg_path: &Path,
     package_sha256: String,
@@ -182,7 +212,7 @@ pub(crate) fn stage_verified_package(
         source_label,
         source_display,
         verification_detail,
-        pending_watermarks: None,
+        pending_commit: None,
         _staging: staging,
     })
 }
@@ -308,7 +338,7 @@ fn verify_explicit_package(
                 (Some(stage), root_file, Some(sha))
             }
         };
-        let report = verify_artefact_offline(&VerifyArtefactRequest {
+        let (report, pending_wm) = verify_artefact_offline_deferred(&VerifyArtefactRequest {
             artefact: package,
             bundle: bundle_path,
             trusted_root: &trusted_root_path,
@@ -319,22 +349,24 @@ fn verify_explicit_package(
             identity: &identity,
             require_platform_signature: opts.platform_sig.is_some(),
         })
-        .map_err(|e| verify_err(format!("offline package verification failed: {e}")))?;
+        .map_err(map_airgap_err)?;
 
-        return stage_verified_package(
+        let mut pkg = stage_verified_package(
             package,
             report.artefact_sha256,
             "package file",
             package.display().to_string(),
             format!("sigstore ({})", bundle_path.display()),
             None,
-        );
+        )?;
+        pkg.pending_commit = pending_wm.map(PendingProtectCommit::TufWatermarks);
+        return Ok(pkg);
     }
 
     if let (Some(root_path), Some(targets_path)) = (tuf.tuf_root, tuf.tuf_targets) {
         let now = Timestamp::now();
         let pinned = load_pinned_tuf_root(root_path, tuf.expected_root_fingerprint, now)
-            .map_err(verify_err)?;
+            .map_err(map_airgap_err)?;
         let chain = verify_tuf_targets_chain(
             targets_path,
             &pinned,
@@ -343,7 +375,7 @@ fn verify_explicit_package(
             &package_sha256,
             now,
         )
-        .map_err(verify_err)?;
+        .map_err(map_airgap_err)?;
         let mut pkg = stage_verified_package(
             package,
             package_sha256,
@@ -352,7 +384,9 @@ fn verify_explicit_package(
             "tuf target digest".to_owned(),
             None,
         )?;
-        pkg.pending_watermarks = chain.pending_watermarks;
+        pkg.pending_commit = chain
+            .pending_watermarks
+            .map(PendingProtectCommit::TufWatermarks);
         return Ok(pkg);
     }
 
@@ -408,7 +442,7 @@ fn verify_package_in_airgap_bundle(
     let cfg = load_protect_install_config(opts.state_dir.as_deref());
     let (resolved_state_dir, effective_pin) = resolve_effective_tuf_pin_and_state_dir(opts, &cfg)?;
     let staging = TempStagingGuard::create("bundle-extract")?;
-    let (bundle_id, entries) = verify_protect_bundle_extracted(
+    let (bundle_id, entries, pending_airgap) = verify_protect_bundle_extracted(
         bundle_path,
         opts.root.as_deref().or(cfg.project_root_path.as_deref()),
         effective_pin.as_deref(),
@@ -425,14 +459,16 @@ fn verify_package_in_airgap_bundle(
     let limits = airgap_limits().map_err(verify_err)?;
     let bytes =
         read_bounded_regular(&installer_path, limits.max_artefact_bytes).map_err(verify_err)?;
-    stage_verified_package(
+    let mut pkg = stage_verified_package(
         &installer_path,
         canonical_sha256(&bytes),
         "offline bundle",
         bundle_path.display().to_string(),
         format!("airgap bundle `{bundle_id}`"),
         Some(staging),
-    )
+    )?;
+    pkg.pending_commit = pending_airgap.map(PendingProtectCommit::AirgapState);
+    Ok(pkg)
 }
 
 fn verify_package_in_flat_directory(

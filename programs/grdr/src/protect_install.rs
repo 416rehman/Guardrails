@@ -4,7 +4,7 @@
 //! Host OS package installer invocation and Protected service confirmation for `grdr protect`.
 
 use std::path::Path;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(all(unix, not(target_os = "macos")), all(unix, test)))]
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
@@ -31,7 +31,7 @@ enum ProbeProtectedError {
     InvalidState(String),
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(all(unix, not(target_os = "macos")), all(unix, test)))]
 struct AptHandoffGuard {
     dir: PathBuf,
 }
@@ -55,7 +55,7 @@ impl ProtectHost for OsProtectHost {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(all(unix, not(target_os = "macos")), all(unix, test)))]
 impl Drop for AptHandoffGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
@@ -64,6 +64,23 @@ impl Drop for AptHandoffGuard {
 
 fn activation_err(msg: impl Into<String>) -> EnrolCliError {
     EnrolCliError::ProtectActivationFailed(msg.into())
+}
+
+fn refused_activate_err(msg: impl Into<String>) -> EnrolCliError {
+    EnrolCliError::ProtectRefused {
+        code: CODE_ENROL_PROTECT_ACTIVATE,
+        detail: msg.into(),
+    }
+}
+
+fn map_installer_spawn_err(label: &str, err: &std::io::Error) -> EnrolCliError {
+    if err.kind() == std::io::ErrorKind::PermissionDenied
+        || (cfg!(windows) && err.raw_os_error() == Some(740))
+    {
+        refused_activate_err(format!("launch {label} refused: {err}"))
+    } else {
+        activation_err(format!("launch {label}: {err}"))
+    }
 }
 
 #[cfg(windows)]
@@ -105,7 +122,7 @@ fn run_os_package_installer(
     let status = Command::new(&msiexec)
         .args(["/i", &msi_arg])
         .status()
-        .map_err(|e| activation_err(format!("launch Windows Installer (`msiexec.exe`): {e}")))?;
+        .map_err(|e| map_installer_spawn_err("Windows Installer (`msiexec.exe`)", &e))?;
     drop(exe_handle);
     if !status.success() {
         let detail = status.code().map_or_else(
@@ -140,7 +157,11 @@ fn run_os_package_installer(
     } else {
         let osascript =
             grdr_peer_os::fs_open::resolve_pinned_posix_binary(&["/usr/bin/osascript"])
-                .ok_or_else(|| activation_err("pinned `/usr/bin/osascript` is unavailable"))?;
+                .ok_or_else(|| {
+                    refused_activate_err(
+                        "elevated privileges are required (`osascript` unavailable); re-run with `sudo`",
+                    )
+                })?;
         Command::new(osascript)
             .args([
                 "-e",
@@ -153,7 +174,7 @@ fn run_os_package_installer(
             ])
             .status()
     }
-    .map_err(|e| activation_err(format!("launch macOS installer: {e}")))?;
+    .map_err(|e| map_installer_spawn_err("macOS installer", &e))?;
 
     if !status.success() {
         let detail = status.code().map_or_else(
@@ -203,32 +224,7 @@ fn run_os_package_installer(
         grdr_peer_os::fs_open::resolve_pinned_posix_binary(tool_candidates).ok_or_else(|| {
             activation_err("system package manager (`apt-get`/`dpkg`/`dnf`/`rpm`) is unavailable")
         })?;
-    let tool_str = tool
-        .to_str()
-        .ok_or_else(|| activation_err("system package manager path must be valid UTF-8"))?;
-
-    let status = if is_effective_root() {
-        Command::new(&tool).args(&args).status()
-    } else if let Some(pkexec) =
-        grdr_peer_os::fs_open::resolve_pinned_posix_binary(&["/usr/bin/pkexec"])
-    {
-        let mut full_args = Vec::with_capacity(args.len().saturating_add(1));
-        full_args.push(tool_str);
-        full_args.append(&mut args);
-        Command::new(pkexec).args(&full_args).status()
-    } else if let Some(sudo) =
-        grdr_peer_os::fs_open::resolve_pinned_posix_binary(&["/usr/bin/sudo"])
-    {
-        let mut full_args = Vec::with_capacity(args.len().saturating_add(1));
-        full_args.push(tool_str);
-        full_args.append(&mut args);
-        Command::new(sudo).args(&full_args).status()
-    } else {
-        return Err(activation_err(
-            "cannot elevate package install (`pkexec` and `sudo` unavailable); re-run as root",
-        ));
-    }
-    .map_err(|e| activation_err(format!("launch Linux package installer: {e}")))?;
+    let status = run_elevated_linux_tool(&tool, &args, "Linux package installer")?;
 
     if !status.success() {
         let detail = status.code().map_or_else(
@@ -258,27 +254,84 @@ fn is_effective_root() -> bool {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn run_apt_deb_with_verified_handoff(verified_deb: &Path) -> Result<(), EnrolCliError> {
-    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+fn run_elevated_linux_tool(
+    tool: &Path,
+    args: &[&str],
+    label: &str,
+) -> Result<std::process::ExitStatus, EnrolCliError> {
+    let tool_str = tool
+        .to_str()
+        .ok_or_else(|| activation_err("system package manager path must be valid UTF-8"))?;
+    let status = if is_effective_root() {
+        Command::new(tool).args(args).status()
+    } else if let Some(pkexec) =
+        grdr_peer_os::fs_open::resolve_pinned_posix_binary(&["/usr/bin/pkexec"])
+    {
+        let mut full_args = Vec::with_capacity(args.len().saturating_add(1));
+        full_args.push(tool_str);
+        full_args.extend_from_slice(args);
+        Command::new(pkexec).args(&full_args).status()
+    } else if let Some(sudo) =
+        grdr_peer_os::fs_open::resolve_pinned_posix_binary(&["/usr/bin/sudo"])
+    {
+        let mut full_args = Vec::with_capacity(args.len().saturating_add(1));
+        full_args.push(tool_str);
+        full_args.extend_from_slice(args);
+        Command::new(sudo).args(&full_args).status()
+    } else {
+        return Err(refused_activate_err(
+            "elevated privileges are required to install the system package; re-run with `sudo`",
+        ));
+    };
+    status.map_err(|e| map_installer_spawn_err(label, &e))
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), all(unix, test)))]
+fn stage_apt_deb_for_handoff(
+    verified_deb: &Path,
+) -> Result<(AptHandoffGuard, PathBuf), EnrolCliError> {
+    use std::os::unix::fs::PermissionsExt as _;
 
     let handoff_dir = std::env::temp_dir().join(format!(
         "grdr-apt-handoff-{}",
         uuid::Uuid::now_v7().simple()
     ));
-    let mut builder = std::fs::DirBuilder::new();
-    builder.mode(0o755);
-    builder
-        .create(&handoff_dir)
+    crate::fs_safe::reject_symlinks_on_existing_prefixes(&handoff_dir)
+        .map_err(|e| activation_err(format!("unsafe apt deb handoff parent: {e}")))?;
+    crate::fs_safe::ensure_safe_dir_all(&handoff_dir, false)
         .map_err(|e| activation_err(format!("create apt deb handoff dir: {e}")))?;
-    let _guard = AptHandoffGuard {
+    let guard = AptHandoffGuard {
         dir: handoff_dir.clone(),
     };
-    let deb_dest = handoff_dir.join("package.deb");
-    std::fs::copy(verified_deb, &deb_dest)
-        .map_err(|e| activation_err(format!("stage verified `.deb` for apt-get: {e}")))?;
-    std::fs::set_permissions(&deb_dest, std::fs::Permissions::from_mode(0o644))
-        .map_err(|e| activation_err(format!("set apt `.deb` permissions: {e}")))?;
+    let dir_handle = grdr_peer_os::fs_open::open_nofollow_dir(&handoff_dir)
+        .map_err(|e| activation_err(format!("open apt deb handoff dir: {e}")))?;
+    grdr_peer_os::fs_open::restrict_dir_mode_value(&dir_handle, 0o755)
+        .map_err(|e| activation_err(format!("set apt handoff dir permissions: {e}")))?;
+    drop(dir_handle);
 
+    let deb_dest = handoff_dir.join("package.deb");
+    let limits = crate::airgap_limits::airgap_limits()
+        .map_err(|e| activation_err(format!("load artefact limits: {e}")))?;
+    let bytes = crate::fs_safe::read_bounded_regular(verified_deb, limits.max_artefact_bytes)
+        .map_err(|e| activation_err(format!("read verified `.deb`: {e}")))?;
+    crate::fs_safe::atomic_write_bytes(&deb_dest, &bytes, false)
+        .map_err(|e| activation_err(format!("stage verified `.deb` for apt-get: {e}")))?;
+    let file_handle = grdr_peer_os::fs_open::open_nofollow_file(
+        &deb_dest,
+        grdr_peer_os::fs_open::OpenNofollowAccess::ReadOnly,
+        0o644,
+    )
+    .map_err(|e| activation_err(format!("open staged `.deb` handle: {e}")))?;
+    file_handle
+        .set_permissions(std::fs::Permissions::from_mode(0o644))
+        .map_err(|e| activation_err(format!("set apt `.deb` permissions: {e}")))?;
+    drop(file_handle);
+    Ok((guard, deb_dest))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn run_apt_deb_with_verified_handoff(verified_deb: &Path) -> Result<(), EnrolCliError> {
+    let (_guard, deb_dest) = stage_apt_deb_for_handoff(verified_deb)?;
     let deb_str = deb_dest
         .to_str()
         .ok_or_else(|| activation_err("staged `.deb` path must be valid UTF-8"))?;
@@ -286,41 +339,7 @@ fn run_apt_deb_with_verified_handoff(verified_deb: &Path) -> Result<(), EnrolCli
         .ok_or_else(|| {
             activation_err("system package manager `/usr/bin/apt-get` is unavailable")
         })?;
-    let apt_str = apt
-        .to_str()
-        .ok_or_else(|| activation_err("`/usr/bin/apt-get` path must be valid UTF-8"))?;
-    let status = if is_effective_root() {
-        Command::new(&apt).args(["install", "-y", deb_str]).status()
-    } else if let Some(pkexec) =
-        grdr_peer_os::fs_open::resolve_pinned_posix_binary(&["/usr/bin/pkexec"])
-    {
-        Command::new(pkexec)
-            .args([apt_str, "install", "-y", deb_str])
-            .status()
-    } else if let Some(sudo) =
-        grdr_peer_os::fs_open::resolve_pinned_posix_binary(&["/usr/bin/sudo"])
-    {
-        Command::new(sudo)
-            .args([apt_str, "install", "-y", deb_str])
-            .status()
-    } else {
-        return Err(EnrolCliError::ProtectRefused {
-            code: CODE_ENROL_PROTECT_ACTIVATE,
-            detail:
-                "elevated privileges are required to install the system package; re-run with `sudo`"
-                    .to_owned(),
-        });
-    };
-    let status = status.map_err(|e| {
-        if e.kind() == std::io::ErrorKind::PermissionDenied {
-            EnrolCliError::ProtectRefused {
-                code: CODE_ENROL_PROTECT_ACTIVATE,
-                detail: format!("launch `/usr/bin/apt-get` refused: {e}"),
-            }
-        } else {
-            activation_err(format!("launch `/usr/bin/apt-get`: {e}"))
-        }
-    })?;
+    let status = run_elevated_linux_tool(&apt, &["install", "-y", deb_str], "`/usr/bin/apt-get`")?;
     if !status.success() {
         return Err(activation_err(format!(
             "`apt-get` failed with status {status}; re-run with administrator privileges"
@@ -505,6 +524,77 @@ mod tests {
         assert_eq!(valid.device_id, "dev-disk-1");
         assert_eq!(valid.daemon_version, "1.2.3");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn installer_permission_errors_map_uniformly_to_protect_refused() {
+        let perm_err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        assert!(matches!(
+            map_installer_spawn_err("installer", &perm_err),
+            EnrolCliError::ProtectRefused {
+                code: CODE_ENROL_PROTECT_ACTIVATE,
+                ..
+            }
+        ));
+        let not_found = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
+        assert!(matches!(
+            map_installer_spawn_err("installer", &not_found),
+            EnrolCliError::ProtectActivationFailed(_)
+        ));
+        #[cfg(windows)]
+        {
+            let elev_err = std::io::Error::from_raw_os_error(740);
+            assert!(matches!(
+                map_installer_spawn_err("msiexec.exe", &elev_err),
+                EnrolCliError::ProtectRefused {
+                    code: CODE_ENROL_PROTECT_ACTIVATE,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_apt_deb_for_handoff_sets_explicit_modes_and_refuses_symlinks() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-apt-stage-{}", uuid::Uuid::now_v7().simple()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::fs_safe::ensure_safe_dir_all(&dir, true).expect("create test dir");
+
+        let src_deb = dir.join("source.deb");
+        std::fs::write(&src_deb, b"deb-payload").expect("write source deb");
+        let link_deb = dir.join("link.deb");
+        symlink(&src_deb, &link_deb).expect("create symlink deb");
+        assert!(matches!(
+            stage_apt_deb_for_handoff(&link_deb),
+            Err(EnrolCliError::ProtectActivationFailed(_))
+        ));
+
+        let (guard, staged_deb) = stage_apt_deb_for_handoff(&src_deb).expect("stage deb");
+        let dir_mode = std::fs::symlink_metadata(&guard.dir)
+            .expect("handoff dir meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = std::fs::symlink_metadata(&staged_deb)
+            .expect("staged deb meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o755);
+        assert_eq!(file_mode, 0o644);
+        assert_eq!(
+            std::fs::read(&staged_deb).expect("read staged deb"),
+            b"deb-payload"
+        );
+
+        let handoff_path = guard.dir.clone();
+        drop(guard);
+        assert!(!handoff_path.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

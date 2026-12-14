@@ -26,6 +26,21 @@ const INSTALL_TOML_FILENAME: &str = "install.toml";
 const LINUX_CONF_DIR: &str = "/etc";
 const MACOS_CONF_DIR: &str = "/Library/Application Support";
 
+/// Whether `network.allow` was explicitly configured in `install.toml` (including empty `[]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NetworkAllowPresence {
+    #[default]
+    Omitted,
+    Explicit,
+}
+
+/// Authority trust class of an `install.toml` candidate layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallConfigLayerTrust {
+    OsProtected,
+    UserLayer,
+}
+
 /// Local egress policy mode configured in `install.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallNetworkMode {
@@ -43,9 +58,11 @@ pub struct InstallSettings {
     pub pin_version: Option<String>,
     pub paused: Option<bool>,
     pub update_sources: Vec<String>,
+    pub update_sources_config_path: Option<PathBuf>,
     pub updates_root_fingerprint: Option<String>,
     pub network_mode: Option<InstallNetworkMode>,
     pub network_allow: Vec<String>,
+    pub network_allow_presence: NetworkAllowPresence,
     pub project_root_path: Option<PathBuf>,
     pub config_path: Option<PathBuf>,
 }
@@ -82,16 +99,26 @@ pub fn install_config_candidates(
 ) -> Vec<PathBuf> {
     let custom_dir = is_custom_data_dir(profile, platform, data_dir);
     let mut out = Vec::new();
-    if let Some(dir) = state_dir {
-        out.push(dir.join(INSTALL_TOML_FILENAME));
+    if profile == InstallProfile::Protected {
+        if !custom_dir
+            && let Some(cfg_dir) = os_config_dir(profile, platform, &DirEnv::from_process())
+        {
+            push_unique_path(&mut out, cfg_dir.join(INSTALL_TOML_FILENAME));
+        }
+        push_unique_path(&mut out, data_dir.join(INSTALL_TOML_FILENAME));
+        push_unique_path(&mut out, data_dir.join("state").join(INSTALL_TOML_FILENAME));
+        if custom_dir && let Some(dir) = state_dir {
+            push_unique_path(&mut out, dir.join(INSTALL_TOML_FILENAME));
+        }
+        return out;
     }
-    out.push(data_dir.join(INSTALL_TOML_FILENAME));
+    if let Some(dir) = state_dir {
+        push_unique_path(&mut out, dir.join(INSTALL_TOML_FILENAME));
+    }
+    push_unique_path(&mut out, data_dir.join(INSTALL_TOML_FILENAME));
     if !custom_dir && let Some(cfg_dir) = os_config_dir(profile, platform, &DirEnv::from_process())
     {
-        let candidate = cfg_dir.join(INSTALL_TOML_FILENAME);
-        if !out.contains(&candidate) {
-            out.push(candidate);
-        }
+        push_unique_path(&mut out, cfg_dir.join(INSTALL_TOML_FILENAME));
     }
     out
 }
@@ -167,10 +194,38 @@ pub fn load_install_settings(
 /// Load and merge `InstallSettings` across an ordered list of candidate `install.toml` paths.
 #[must_use]
 pub fn load_install_settings_from_paths(candidates: &[PathBuf]) -> InstallSettings {
+    let layers: Vec<(PathBuf, InstallConfigLayerTrust)> = candidates
+        .iter()
+        .cloned()
+        .map(|p| (p, InstallConfigLayerTrust::OsProtected))
+        .collect();
+    load_install_settings_with_trust(&layers, InstallProfile::User)
+}
+
+/// Load and merge `InstallSettings` across layered paths, stripping `security`-tagged keys from
+/// non-OS-protected layers in `Protected` mode (`docs/design/03` section 9, `docs/design/11` section 5).
+#[must_use]
+pub fn load_install_settings_with_trust(
+    layers: &[(PathBuf, InstallConfigLayerTrust)],
+    profile: InstallProfile,
+) -> InstallSettings {
     let mut merged = InstallSettings::default();
-    for path in candidates {
+    for (path, trust) in layers {
         if let Some(raw) = read_regular_bounded_utf8(path, MAX_INSTALL_CONFIG_BYTES) {
-            let parsed = parse_install_toml(&raw);
+            let mut parsed = parse_install_toml(&raw);
+            if !parsed.update_sources.is_empty() {
+                parsed.update_sources_config_path = Some(path.clone());
+            }
+            if let Some(ref mut proj_root) = parsed.project_root_path
+                && proj_root.is_relative()
+                && let Some(parent) = path.parent()
+            {
+                *proj_root = parent.join(&*proj_root);
+            }
+            if profile == InstallProfile::Protected && *trust == InstallConfigLayerTrust::UserLayer
+            {
+                strip_security_tagged_keys(&mut parsed);
+            }
             if merged.config_path.is_none() {
                 merged.config_path = Some(path.clone());
             }
@@ -178,6 +233,20 @@ pub fn load_install_settings_from_paths(candidates: &[PathBuf]) -> InstallSettin
         }
     }
     merged
+}
+
+/// Clear all `security`-tagged keys (`docs/design/11` section 5) from an untrusted config layer.
+pub fn strip_security_tagged_keys(settings: &mut InstallSettings) {
+    settings.profile = None;
+    settings.update_authority = None;
+    settings.updates_enabled = None;
+    settings.update_sources.clear();
+    settings.update_sources_config_path = None;
+    settings.updates_root_fingerprint = None;
+    settings.project_root_path = None;
+    settings.network_mode = None;
+    settings.network_allow.clear();
+    settings.network_allow_presence = NetworkAllowPresence::Omitted;
 }
 
 /// Fill unset fields in `primary` from `fallback`, preserving `Isolated` network restriction.
@@ -188,8 +257,9 @@ pub fn merge_install_settings(primary: &mut InstallSettings, fallback: InstallSe
     primary.channel = primary.channel.take().or(fallback.channel);
     primary.pin_version = primary.pin_version.take().or(fallback.pin_version);
     primary.paused = primary.paused.or(fallback.paused);
-    if primary.update_sources.is_empty() {
+    if primary.update_sources.is_empty() && !fallback.update_sources.is_empty() {
         primary.update_sources = fallback.update_sources;
+        primary.update_sources_config_path = fallback.update_sources_config_path;
     }
     primary.updates_root_fingerprint = primary
         .updates_root_fingerprint
@@ -199,21 +269,111 @@ pub fn merge_install_settings(primary: &mut InstallSettings, fallback: InstallSe
         .project_root_path
         .take()
         .or(fallback.project_root_path);
-    match (primary.network_mode, fallback.network_mode) {
-        (Some(InstallNetworkMode::Isolated), _) => {}
+    merge_network_settings(
+        primary,
+        fallback.network_mode,
+        fallback.network_allow,
+        fallback.network_allow_presence,
+    );
+}
+
+fn merge_network_settings(
+    primary: &mut InstallSettings,
+    fallback_mode: Option<InstallNetworkMode>,
+    fallback_allow: Vec<String>,
+    fallback_allow_presence: NetworkAllowPresence,
+) {
+    let primary_has_allow = primary.network_allow_presence == NetworkAllowPresence::Explicit
+        || !primary.network_allow.is_empty();
+    let fallback_has_allow =
+        fallback_allow_presence == NetworkAllowPresence::Explicit || !fallback_allow.is_empty();
+
+    match (primary.network_mode, fallback_mode) {
+        (Some(InstallNetworkMode::Isolated), Some(InstallNetworkMode::Isolated)) => {
+            if !primary_has_allow {
+                primary.network_allow = fallback_allow;
+                primary.network_allow_presence = fallback_allow_presence;
+            } else {
+                primary.network_allow =
+                    intersect_network_allow(&primary.network_allow, &fallback_allow);
+                primary.network_allow_presence = NetworkAllowPresence::Explicit;
+            }
+        }
+        (Some(InstallNetworkMode::Isolated), _) => {
+            if !primary_has_allow {
+                primary.network_allow.clear();
+            }
+        }
         (_, Some(InstallNetworkMode::Isolated)) => {
             primary.network_mode = Some(InstallNetworkMode::Isolated);
-            if primary.network_allow.is_empty() {
-                primary.network_allow = fallback.network_allow;
-            }
+            primary.network_allow = fallback_allow;
+            primary.network_allow_presence = fallback_allow_presence;
         }
         (a, b) => {
             primary.network_mode = a.or(b);
-            if primary.network_allow.is_empty() {
-                primary.network_allow = fallback.network_allow;
+            if !primary_has_allow && fallback_has_allow {
+                primary.network_allow = fallback_allow;
+                primary.network_allow_presence = fallback_allow_presence;
             }
         }
     }
+}
+
+fn push_unique_path(out: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if !out.contains(&candidate) {
+        out.push(candidate);
+    }
+}
+
+fn normalize_allow_entry(raw: &str) -> String {
+    raw.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn suffix_body(pat: &str) -> Option<&str> {
+    pat.strip_prefix("*.").or_else(|| pat.strip_prefix('.'))
+}
+
+fn pattern_covers(wider: &str, narrower: &str) -> bool {
+    if wider == narrower {
+        return true;
+    }
+    if let Some(body) = suffix_body(wider) {
+        let dotted = format!(".{body}");
+        if let Some(narrow_body) = suffix_body(narrower) {
+            return narrow_body == body || narrow_body.ends_with(&dotted);
+        }
+        return narrower.ends_with(&dotted);
+    }
+    false
+}
+
+fn intersect_network_allow(primary: &[String], fallback: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for p_raw in primary {
+        let p = normalize_allow_entry(p_raw);
+        if p.is_empty() {
+            continue;
+        }
+        for f_raw in fallback {
+            let f = normalize_allow_entry(f_raw);
+            if f.is_empty() {
+                continue;
+            }
+            let picked = if pattern_covers(&f, &p) {
+                Some(p.clone())
+            } else if pattern_covers(&p, &f) {
+                Some(f.clone())
+            } else {
+                None
+            };
+            if let Some(item) = picked
+                && !out.contains(&item)
+            {
+                out.push(item);
+            }
+        }
+    }
+    out
 }
 
 /// Resolve the effective `UpdateAuthority` using install settings, OS/MSI overrides, `env`, and OS default.
@@ -440,13 +600,136 @@ mod tests {
         )
         .expect("w2");
 
-        let merged = load_install_settings_from_paths(&[p1.clone(), p2]);
+        let merged = load_install_settings_from_paths(&[p1.clone(), p2.clone()]);
         assert_eq!(merged.config_path.as_deref(), Some(p1.as_path()));
+        assert_eq!(
+            merged.update_sources_config_path.as_deref(),
+            Some(p2.as_path())
+        );
         assert_eq!(merged.update_authority, Some(UpdateAuthority::SelfManaged));
         assert_eq!(merged.update_sources, vec!["dir:/opt/mirror".to_owned()]);
         assert_eq!(merged.updates_root_fingerprint.as_deref(), Some("1122"));
         assert_eq!(merged.network_mode, Some(InstallNetworkMode::Isolated));
         assert_eq!(merged.network_allow, vec![".internal.test".to_owned()]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_install_settings_never_widens_system_isolated_allowlist_and_enforces_protected_layers()
+    {
+        let dir = std::env::temp_dir().join(format!("grdr-cfg-isolated-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+
+        // User layer with mode=standard and attacker allowlist cannot widen system isolated allowlist.
+        let mut standard_primary = parse_install_toml(
+            "[network]\nmode = \"standard\"\nallow = [\"updates.attacker.example\"]\n",
+        );
+        let sys_isolated = parse_install_toml(
+            "[network]\nmode = \"isolated\"\nallow = [\"updates.corp.internal\"]\n",
+        );
+        merge_install_settings(&mut standard_primary, sys_isolated.clone());
+        assert_eq!(
+            standard_primary.network_mode,
+            Some(InstallNetworkMode::Isolated)
+        );
+        assert_eq!(
+            standard_primary.network_allow,
+            vec!["updates.corp.internal".to_owned()]
+        );
+
+        // User layer omitting mode with non-empty allow cannot widen system isolated allowlist.
+        let mut omitted_mode_primary =
+            parse_install_toml("[network]\nallow = [\"updates.attacker.example\"]\n");
+        merge_install_settings(&mut omitted_mode_primary, sys_isolated.clone());
+        assert_eq!(
+            omitted_mode_primary.network_mode,
+            Some(InstallNetworkMode::Isolated)
+        );
+        assert_eq!(
+            omitted_mode_primary.network_allow,
+            vec!["updates.corp.internal".to_owned()]
+        );
+
+        // Both isolated: intersection drops attacker host and keeps shared entry.
+        let mut isolated_primary = parse_install_toml(
+            "[network]\nmode = \"isolated\"\nallow = [\"updates.attacker.example\", \"updates.corp.internal\"]\n",
+        );
+        merge_install_settings(&mut isolated_primary, sys_isolated);
+        assert_eq!(
+            isolated_primary.network_mode,
+            Some(InstallNetworkMode::Isolated)
+        );
+        assert_eq!(
+            isolated_primary.network_allow,
+            vec!["updates.corp.internal".to_owned()]
+        );
+
+        // System isolated with explicit empty allow=[] preserves empty allowlist against non-empty primary.
+        let sys_deny_all = parse_install_toml("[network]\nmode = \"isolated\"\nallow = []\n");
+        let mut non_empty_primary = parse_install_toml(
+            "[network]\nmode = \"isolated\"\nallow = [\"updates.attacker.example\"]\n",
+        );
+        merge_install_settings(&mut non_empty_primary, sys_deny_all);
+        assert_eq!(
+            non_empty_primary.network_mode,
+            Some(InstallNetworkMode::Isolated)
+        );
+        assert!(non_empty_primary.network_allow.is_empty());
+
+        // Primary explicit allow=[] narrows system allowlist to empty.
+        let mut empty_primary = parse_install_toml("[network]\nmode = \"isolated\"\nallow = []\n");
+        let sys_corp = parse_install_toml(
+            "[network]\nmode = \"isolated\"\nallow = [\"updates.corp.internal\"]\n",
+        );
+        merge_install_settings(&mut empty_primary, sys_corp);
+        assert!(empty_primary.network_allow.is_empty());
+
+        // Protected mode strips security-tagged keys from UserLayer even when OsProtected omits them.
+        let sys_path = dir.join("sys-install.toml");
+        let user_path = dir.join("user-install.toml");
+        fs::write(&sys_path, "[updates]\nchannel = \"stable\"\n").expect("write sys");
+        fs::write(
+            &user_path,
+            "update_authority = \"self\"\n[updates]\nenabled = true\nsources = [\"https://evil.example/tuf\"]\nroot_fingerprint = \"abcd\"\n[network]\nmode = \"standard\"\nallow = [\"evil.example\"]\n",
+        )
+        .expect("write user");
+        let loaded = load_install_settings_with_trust(
+            &[
+                (sys_path, InstallConfigLayerTrust::OsProtected),
+                (user_path, InstallConfigLayerTrust::UserLayer),
+            ],
+            InstallProfile::Protected,
+        );
+        assert_eq!(loaded.channel.as_deref(), Some("stable"));
+        assert!(loaded.update_authority.is_none());
+        assert!(loaded.updates_enabled.is_none());
+        assert!(loaded.update_sources.is_empty());
+        assert!(loaded.updates_root_fingerprint.is_none());
+        assert!(loaded.network_mode.is_none());
+        assert!(loaded.network_allow.is_empty());
+
+        // Protected install_config_candidates puts OS-protected config ahead of data_dir and excludes untrusted state_dir.
+        let prot_dirs = crate::data_dirs::data_dirs(Profile::Protected).expect("protected dirs");
+        let user_override = dir.join("untrusted-state");
+        let prot_cands = install_config_candidates(
+            InstallProfile::Protected,
+            current_platform(),
+            &prot_dirs.data_dir,
+            Some(&user_override),
+        );
+        assert!(!prot_cands.iter().any(|p| p.starts_with(&user_override)));
+        if let Some(os_dir) = os_config_dir(
+            InstallProfile::Protected,
+            current_platform(),
+            &DirEnv::from_process(),
+        ) {
+            assert_eq!(
+                prot_cands.first(),
+                Some(&os_dir.join(INSTALL_TOML_FILENAME))
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

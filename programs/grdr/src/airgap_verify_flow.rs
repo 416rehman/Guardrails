@@ -3,7 +3,7 @@
 //! Offline verification flow for one air-gap bundle: trust anchor, DSSE and TUF checks, terms
 //! acceptance, rollback watermarks and extraction.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use grdr_update::{
     AirgapBundlePayload, AirgapStateJournal, AirgapVerificationOutcome, BundleApprovalState,
@@ -11,8 +11,9 @@ use grdr_update::{
 };
 
 use crate::airgap::airgap_state::{
-    checked_now, commit_airgap_state, load_airgap_journal, read_installed_channel_manifest_sha,
-    read_installed_channel_version, resolve_trust_anchor, validate_incoming_security_floor,
+    ResolvedTrustAnchor, checked_now, commit_airgap_state, load_airgap_journal,
+    read_installed_channel_manifest_sha, read_installed_channel_version, resolve_trust_anchor,
+    validate_incoming_security_floor,
 };
 use crate::airgap::{AirgapCliError, AirgapRootReport};
 use crate::airgap_bundle::{PATH_MANIFEST_JSON, root_fingerprint};
@@ -37,6 +38,16 @@ pub struct AirgapVerifyRequest<'a> {
     pub extract_dir: Option<&'a Path>,
 }
 
+#[derive(Debug)]
+pub struct PendingAirgapState {
+    state_dir: PathBuf,
+    anchor: ResolvedTrustAnchor,
+    journal: AirgapStateJournal,
+    bundle_id: String,
+    security_floor: Option<String>,
+    manifest_sha256: String,
+}
+
 impl<'a> AirgapVerifyRequest<'a> {
     pub const fn new(bundle_path: &'a Path, operator_id: &'a str) -> Self {
         Self {
@@ -51,6 +62,28 @@ impl<'a> AirgapVerifyRequest<'a> {
             yanks_file: None,
             extract_dir: None,
         }
+    }
+}
+
+impl PendingAirgapState {
+    pub fn commit(self) -> Result<(), AirgapCliError> {
+        let _state_lock =
+            acquire_state_dir_lock(&self.state_dir).map_err(|e| AirgapCliError::Io {
+                path: self.state_dir.display().to_string(),
+                detail: e.to_string(),
+            })?;
+        self.write_committed()
+    }
+
+    fn write_committed(mut self) -> Result<(), AirgapCliError> {
+        commit_airgap_state(
+            &self.state_dir,
+            &self.anchor,
+            &mut self.journal,
+            &self.bundle_id,
+            self.security_floor.as_deref(),
+            &self.manifest_sha256,
+        )
     }
 }
 
@@ -78,15 +111,46 @@ pub fn inspect_bundle_root(
 pub fn verify_airgap_tar(
     req: &AirgapVerifyRequest<'_>,
 ) -> Result<(AirgapVerificationOutcome, String), AirgapCliError> {
-    let _state_lock = req
-        .state_dir
-        .map(|dir| {
-            acquire_state_dir_lock(dir).map_err(|e| AirgapCliError::Io {
-                path: dir.display().to_string(),
-                detail: e.to_string(),
+    let (outcome, manifest_sha, _pending) = verify_airgap_tar_core(req, true)?;
+    Ok((outcome, manifest_sha))
+}
+
+pub fn verify_airgap_tar_deferred(
+    req: &AirgapVerifyRequest<'_>,
+) -> Result<
+    (
+        AirgapVerificationOutcome,
+        String,
+        Option<PendingAirgapState>,
+    ),
+    AirgapCliError,
+> {
+    verify_airgap_tar_core(req, false)
+}
+
+fn verify_airgap_tar_core(
+    req: &AirgapVerifyRequest<'_>,
+    commit_now: bool,
+) -> Result<
+    (
+        AirgapVerificationOutcome,
+        String,
+        Option<PendingAirgapState>,
+    ),
+    AirgapCliError,
+> {
+    let _state_lock = if commit_now {
+        req.state_dir
+            .map(|dir| {
+                acquire_state_dir_lock(dir).map_err(|e| AirgapCliError::Io {
+                    path: dir.display().to_string(),
+                    detail: e.to_string(),
+                })
             })
-        })
-        .transpose()?;
+            .transpose()?
+    } else {
+        None
+    };
     let parsed = load_parsed_tar_bundle(req.bundle_path)?;
     let now = checked_now(req.state_dir)?;
     let resolved_anchor = resolve_trust_anchor(
@@ -169,17 +233,25 @@ pub fn verify_airgap_tar(
     if let Some(dest) = req.extract_dir {
         extract_verified_artifacts(dest, &parsed.artifacts)?;
     }
-    if let Some(dir) = req.state_dir {
-        commit_airgap_state(
-            dir,
-            &resolved_anchor,
-            &mut journal,
-            &outcome.bundle_id,
-            security_floor,
-            &parsed.manifest_sha256,
-        )?;
-    }
-    Ok((outcome, parsed.manifest_sha256))
+    let pending = if let Some(dir) = req.state_dir {
+        let state = PendingAirgapState {
+            state_dir: dir.to_path_buf(),
+            anchor: resolved_anchor,
+            journal,
+            bundle_id: outcome.bundle_id.clone(),
+            security_floor: security_floor.map(str::to_owned),
+            manifest_sha256: parsed.manifest_sha256.clone(),
+        };
+        if commit_now {
+            state.write_committed()?;
+            None
+        } else {
+            Some(state)
+        }
+    } else {
+        None
+    };
+    Ok((outcome, parsed.manifest_sha256, pending))
 }
 
 #[cfg(test)]

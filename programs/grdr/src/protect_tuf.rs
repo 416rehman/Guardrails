@@ -25,20 +25,19 @@ use crate::airgap::verify_artefact_tuf::{
 };
 use crate::airgap_limits::airgap_limits;
 use crate::enrol::{EnrolCliError, ProtectOptions};
-use crate::enrol_state::{load_enrolment_root_pins, resolve_state_dir};
+use crate::enrol_state::{load_enrolment_root_pins, resolve_state_dir_readonly};
 use crate::fs_safe::{
     atomic_write_bytes, ensure_safe_dir_all, reject_symlinks_on_existing_prefixes,
 };
-use crate::protect_http::validate_and_pin_remote_origin;
+use crate::protect_http::{PinnedRemoteOrigin, validate_and_pin_remote_origin};
 use crate::protect_source::{
-    TempStagingGuard, VerifiedProtectPackage, no_package_source_error, stage_verified_package,
-    verify_err,
+    PendingProtectCommit, TempStagingGuard, VerifiedProtectPackage, map_airgap_err,
+    no_package_source_error, stage_verified_package, verify_err,
 };
 use crate::tar_archive::{read_tar_file, validate_archive_rel_path};
 use crate::version::LocalInstallConfig;
 
 const DEPLOY_INITIAL_TUF_ROOT: &str = include_str!("../../../deploy/release/tuf/1.root.json");
-const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0007";
 
 struct ParsedRootMetadata {
     meta: SignedMetadata<RootMetadata>,
@@ -99,6 +98,23 @@ pub(crate) fn resolve_from_configured_update_source(
     opts: &ProtectOptions,
 ) -> Result<VerifiedProtectPackage, EnrolCliError> {
     let cfg = load_protect_install_config(opts.state_dir.as_deref());
+    resolve_from_configured_update_source_with(opts, &cfg, |origin_url, cfg, opts| {
+        validate_and_pin_remote_origin(origin_url, opts, cfg)
+    })
+}
+
+fn resolve_from_configured_update_source_with<F>(
+    opts: &ProtectOptions,
+    cfg: &LocalInstallConfig,
+    mut pin_remote: F,
+) -> Result<VerifiedProtectPackage, EnrolCliError>
+where
+    F: FnMut(
+        &str,
+        &LocalInstallConfig,
+        &ProtectOptions,
+    ) -> Result<PinnedRemoteOrigin, EnrolCliError>,
+{
     if cfg.updates_enabled == Some(false)
         || cfg.update_authority == Some(crate::version::UpdateAuthorityKind::Managed)
     {
@@ -120,7 +136,7 @@ pub(crate) fn resolve_from_configured_update_source(
                 "updates.sources contains an empty entry".to_owned(),
             ));
         }
-        match resolve_single_configured_source(entry, &cfg, opts) {
+        match resolve_single_configured_source(entry, cfg, opts, &mut pin_remote) {
             Ok(pkg) => return Ok(pkg),
             Err(
                 err @ (EnrolCliError::ProtectSourceUnavailable(_)
@@ -142,7 +158,7 @@ pub(crate) fn resolve_effective_tuf_pin_and_state_dir(
     opts: &ProtectOptions,
     cfg: &LocalInstallConfig,
 ) -> Result<(PathBuf, Option<String>), EnrolCliError> {
-    let state_dir = resolve_state_dir(opts.state_dir.as_deref())?;
+    let state_dir = resolve_state_dir_readonly(opts.state_dir.as_deref())?;
     let enrolled = load_enrolment_root_pins(&state_dir)?;
     let pin = agree_root_fingerprints(&[
         (
@@ -161,11 +177,23 @@ pub(crate) fn resolve_effective_tuf_pin_and_state_dir(
     Ok((state_dir, pin))
 }
 
-fn resolve_single_configured_source(
+fn resolve_single_configured_source<F>(
     entry: &str,
     cfg: &LocalInstallConfig,
     opts: &ProtectOptions,
-) -> Result<VerifiedProtectPackage, EnrolCliError> {
+    pin_remote: &mut F,
+) -> Result<VerifiedProtectPackage, EnrolCliError>
+where
+    F: FnMut(
+        &str,
+        &LocalInstallConfig,
+        &ProtectOptions,
+    ) -> Result<PinnedRemoteOrigin, EnrolCliError>,
+{
+    let sources_cfg_path = cfg
+        .update_sources_config_path
+        .as_deref()
+        .or(cfg.config_path.as_deref());
     if let Some(dir_raw) = entry.strip_prefix("dir:") {
         let trimmed = dir_raw.trim();
         if trimmed.is_empty() {
@@ -173,14 +201,16 @@ fn resolve_single_configured_source(
                 "updates.sources `dir:` entry must specify a path".to_owned(),
             ));
         }
-        let resolved = resolve_dir_entry_path(trimmed, cfg.config_path.as_deref());
+        let resolved = resolve_dir_entry_path(trimmed, sources_cfg_path);
         return verify_dir_update_source(&resolved, opts, cfg);
     }
     if !entry.contains("://") {
-        let resolved = resolve_dir_entry_path(entry, cfg.config_path.as_deref());
+        let resolved = resolve_dir_entry_path(entry, sources_cfg_path);
         return verify_dir_update_source(&resolved, opts, cfg);
     }
-    fetch_and_verify_remote_tuf_package(entry, cfg, opts)
+    let pinned = pin_remote(entry, cfg, opts)?;
+    let remote_origin = RemoteTufOrigin::new(pinned, entry);
+    verify_tuf_origin_package(&remote_origin, opts, cfg)
 }
 
 fn resolve_dir_entry_path(raw: &str, config_path: Option<&str>) -> PathBuf {
@@ -258,16 +288,6 @@ fn embedded_tuf_origins_from_dist() -> Result<Vec<String>, EnrolCliError> {
     Ok(uris)
 }
 
-fn fetch_and_verify_remote_tuf_package(
-    origin_url: &str,
-    cfg: &LocalInstallConfig,
-    opts: &ProtectOptions,
-) -> Result<VerifiedProtectPackage, EnrolCliError> {
-    let pinned = validate_and_pin_remote_origin(origin_url, opts, cfg)?;
-    let remote_origin = RemoteTufOrigin::new(pinned, origin_url);
-    verify_tuf_origin_package(&remote_origin, opts, cfg)
-}
-
 fn verify_tuf_origin_package(
     origin: &dyn ProtectTufOrigin,
     opts: &ProtectOptions,
@@ -287,7 +307,8 @@ fn verify_tuf_origin_package(
     )?;
 
     let mut trust = UpdateTrust::new(initial_root.metadata.clone(), now).map_err(verify_err)?;
-    let synced = sync_tuf_metadata(&mut trust, origin, now, true).map_err(verify_err)?;
+    let synced = sync_tuf_metadata(&mut trust, origin, now, true)
+        .map_err(|err| origin.take_last_error().unwrap_or_else(|| verify_err(err)))?;
 
     let final_pinned = if synced.rotated_roots > 0 {
         let rotated_bytes = origin
@@ -318,7 +339,7 @@ fn verify_tuf_origin_package(
     let ts_meta: SignedMetadata<TimestampMetadata> =
         serde_json::from_slice(&ts_raw).map_err(|e| verify_err(format!("parse timestamp: {e}")))?;
 
-    let wm = load_watermarks(&state_dir).map_err(verify_err)?;
+    let wm = load_watermarks(&state_dir).map_err(map_airgap_err)?;
     check_watermarks(
         &wm,
         &final_pinned,
@@ -368,7 +389,7 @@ fn verify_tuf_origin_package(
         format!("TUF verified target `{target_rel}`"),
         Some(staging),
     )?;
-    pkg.pending_watermarks = Some(pending_wm);
+    pkg.pending_commit = Some(PendingProtectCommit::TufWatermarks(pending_wm));
     Ok(pkg)
 }
 
@@ -381,7 +402,7 @@ fn resolve_initial_tuf_root(
     now: Timestamp,
 ) -> Result<PinnedTufRoot, EnrolCliError> {
     if let Some(explicit) = opts.root.as_deref().or(cfg.project_root_path.as_deref()) {
-        return load_pinned_tuf_root(explicit, expected_fp, now).map_err(verify_err);
+        return load_pinned_tuf_root(explicit, expected_fp, now).map_err(map_airgap_err);
     }
 
     let embedded_meta: SignedMetadata<RootMetadata> = serde_json::from_str(DEPLOY_INITIAL_TUF_ROOT)
@@ -396,13 +417,10 @@ fn resolve_initial_tuf_root(
                 && root.meta.signed.version <= embedded_meta.signed.version
                 && !constant_time_eq(root.fingerprint.as_bytes(), pin.as_bytes())
             {
-                return Err(EnrolCliError::ProtectRefused {
-                    code: CODE_ENROL_PROTECT_VERIFY,
-                    detail: format!(
-                        "TUF root fingerprint mismatch on `tuf/root.json`: expected {pin}, got {}",
-                        root.fingerprint
-                    ),
-                });
+                return Err(verify_err(format!(
+                    "TUF root fingerprint mismatch on `tuf/root.json`: expected {pin}, got {}",
+                    root.fingerprint
+                )));
             }
             return Ok(PinnedTufRoot {
                 metadata: embedded_meta,
@@ -467,6 +485,7 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
+    use super::origin::{capture_origin_err, record_captured_metadata};
     use super::*;
     use grdr_crypto::SigningKeypair;
     use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, FleetTrust};
@@ -481,6 +500,7 @@ mod tests {
         files: BTreeMap<String, Vec<u8>>,
         captured_ts: RefCell<Option<Vec<u8>>>,
         captured_root: RefCell<Option<Vec<u8>>>,
+        last_error: RefCell<Option<EnrolCliError>>,
     }
 
     impl TufOriginReader for MemTufRepo {
@@ -489,20 +509,16 @@ mod tests {
             rel_path: &str,
             max_bytes: usize,
         ) -> Result<Option<Vec<u8>>, UpdateError> {
-            let found = self::origin::read_metadata_with_fallbacks(
-                rel_path,
-                |probe| Ok(self.files.get(probe).cloned()),
-                || self.read_root_json_opt(max_bytes),
+            *self.last_error.borrow_mut() = None;
+            let found = capture_origin_err(
+                &self.last_error,
+                self::origin::read_metadata_with_fallbacks(
+                    rel_path,
+                    |probe| Ok(self.files.get(probe).cloned()),
+                    || self.read_root_json_opt(max_bytes),
+                ),
             )?;
-            if let Some(ref bytes) = found {
-                if self::origin::is_timestamp_rel(rel_path) {
-                    *self.captured_ts.borrow_mut() = Some(bytes.clone());
-                } else if self::origin::parse_versioned_root_rel(rel_path.trim_start_matches('/'))
-                    .is_some()
-                {
-                    *self.captured_root.borrow_mut() = Some(bytes.clone());
-                }
-            }
+            record_captured_metadata(rel_path, &found, &self.captured_ts, &self.captured_root);
             Ok(found)
         }
 
@@ -512,9 +528,12 @@ mod tests {
             expected_sha256: &str,
             expected_len: u64,
         ) -> Result<Vec<u8>, UpdateError> {
+            *self.last_error.borrow_mut() = None;
             let cands = build_target_candidates(rel_path, expected_sha256)?;
-            self.read_target_candidates(&cands, expected_sha256, expected_len, expected_len)
-                .map_err(|e| UpdateError::MalformedMetadata(e.to_string()))
+            capture_origin_err(
+                &self.last_error,
+                self.read_target_candidates(&cands, expected_sha256, expected_len, expected_len),
+            )
         }
     }
 
@@ -565,6 +584,10 @@ mod tests {
 
         fn take_latest_rotated_root(&self) -> Option<Vec<u8>> {
             self.captured_root.borrow_mut().take()
+        }
+
+        fn take_last_error(&self) -> Option<EnrolCliError> {
+            self.last_error.borrow_mut().take()
         }
     }
 
@@ -679,6 +702,7 @@ mod tests {
                 files,
                 captured_ts: RefCell::new(None),
                 captured_root: RefCell::new(None),
+                last_error: RefCell::new(None),
             },
             r1_fp,
             sha,
@@ -738,6 +762,7 @@ mod tests {
                 .collect(),
             captured_ts: RefCell::new(None),
             captured_root: RefCell::new(None),
+            last_error: RefCell::new(None),
         };
         let fallback_bypass_err = verify_tuf_origin_package(
             &embedded_only_repo,
@@ -821,6 +846,238 @@ mod tests {
             ..ProtectOptions::default()
         })
         .expect("updates.sources list with missing primary + valid dir: fallback must verify");
+        assert_eq!(verified.package_sha256, pkg_sha);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn write_mem_repo_to_dir(mem: &MemTufRepo, dir: &Path) {
+        for (rel, bytes) in &mem.files {
+            let dest = dir.join(rel);
+            ensure_safe_dir_all(dest.parent().unwrap(), false).unwrap();
+            fs::write(dest, bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn project_root_with_unreachable_https_source_preserves_error_and_fails_over() {
+        let dir = crate::fs_safe::private_test_base_dir().join(format!(
+            "grdr-protect-unreach-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let mirror = dir.join("fallback-mirror");
+        ensure_safe_dir_all(&mirror, false).unwrap();
+
+        let ext = crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
+        let (mem, root_fp, pkg_sha) =
+            build_mem_repo(&format!("grdr-unreach{ext}"), b"fallback-ok", false);
+        let root_file = dir.join("project-root.json");
+        fs::write(&root_file, mem.files.get("tuf/root.json").unwrap()).unwrap();
+        write_mem_repo_to_dir(&mem, &mirror);
+
+        let probe_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = probe_listener.local_addr().unwrap();
+        drop(probe_listener);
+
+        let dummy_ca = rcgen::generate_simple_self_signed(vec!["updates.example.test".to_owned()])
+            .expect("generate test cert");
+        let ca_der = dummy_ca.cert.der().to_vec();
+
+        let cfg = LocalInstallConfig {
+            updates_enabled: Some(true),
+            updates_root_fingerprint: Some(root_fp.clone()),
+            project_root_path: Some(root_file.clone()),
+            update_sources: vec![
+                format!("https://updates.example.test:{}/tuf", closed_addr.port()),
+                format!("dir:{}", mirror.display()),
+            ],
+            ..LocalInstallConfig::default()
+        };
+        let opts = ProtectOptions {
+            root: Some(root_file.clone()),
+            expected_fingerprint: Some(root_fp.clone()),
+            state_dir: Some(dir.join("absent-state")),
+            ..ProtectOptions::default()
+        };
+        let verified = resolve_from_configured_update_source_with(&opts, &cfg, |url, _, _| {
+            PinnedRemoteOrigin::for_test_tls_on_loopback(
+                url.to_owned(),
+                "updates.example.test",
+                closed_addr,
+                &ca_der,
+            )
+        })
+        .expect("unreachable HTTPS primary with project_root must fail over to dir: mirror");
+        assert_eq!(verified.package_sha256, pkg_sha);
+        assert!(
+            !dir.join("absent-state").exists(),
+            "read-only verification must not create absent state_dir"
+        );
+
+        let no_fallback_cfg = LocalInstallConfig {
+            update_sources: vec![format!(
+                "https://updates.example.test:{}/tuf",
+                closed_addr.port()
+            )],
+            ..cfg
+        };
+        let unreach_err =
+            resolve_from_configured_update_source_with(&opts, &no_fallback_cfg, |url, _, _| {
+                PinnedRemoteOrigin::for_test_tls_on_loopback(
+                    url.to_owned(),
+                    "updates.example.test",
+                    closed_addr,
+                    &ca_der,
+                )
+            })
+            .expect_err("sole unreachable HTTPS source must fail with ProtectUnreachable");
+        assert!(
+            matches!(unreach_err, EnrolCliError::ProtectUnreachable { .. }),
+            "expected ProtectUnreachable, got {unreach_err:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_root_with_https_redirect_preserves_protect_refused_without_failover() {
+        use std::io::{Read as _, Write as _};
+        use std::sync::Arc;
+
+        let dir = crate::fs_safe::private_test_base_dir().join(format!(
+            "grdr-protect-redir-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let mirror = dir.join("fallback-mirror");
+        ensure_safe_dir_all(&mirror, false).unwrap();
+
+        let ext = crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
+        let (mem, root_fp, _pkg_sha) =
+            build_mem_repo(&format!("grdr-redir{ext}"), b"redirect-fallback", false);
+        let root_file = dir.join("project-root.json");
+        fs::write(&root_file, mem.files.get("tuf/root.json").unwrap()).unwrap();
+        write_mem_repo_to_dir(&mem, &mirror);
+
+        let certified = rcgen::generate_simple_self_signed(vec!["updates.example.test".to_owned()])
+            .expect("generate loopback TLS cert");
+        let ca_der = certified.cert.der().to_vec();
+        let key_der =
+            rustls_pki_types::PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let srv_cfg = Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("TLS versions")
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![rustls_pki_types::CertificateDer::from(ca_der.clone())],
+                    rustls_pki_types::PrivateKeyDer::Pkcs8(key_der),
+                )
+                .expect("server cert"),
+        );
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..8 {
+                let Ok((mut tcp, _)) = listener.accept() else {
+                    break;
+                };
+                let conn = rustls::ServerConnection::new(Arc::clone(&srv_cfg)).unwrap();
+                let mut stream = rustls::StreamOwned::new(conn, &mut tcp);
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("GET /tuf/tuf/timestamp.json")
+                    || req.starts_with("GET /tuf/timestamp.json")
+                {
+                    "HTTP/1.1 302 Found\r\nLocation: https://evil.example/ts.json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                if req.contains("timestamp.json") {
+                    break;
+                }
+            }
+        });
+
+        let cfg = LocalInstallConfig {
+            updates_enabled: Some(true),
+            updates_root_fingerprint: Some(root_fp.clone()),
+            project_root_path: Some(root_file.clone()),
+            update_sources: vec![
+                format!("https://updates.example.test:{}/tuf", addr.port()),
+                format!("dir:{}", mirror.display()),
+            ],
+            ..LocalInstallConfig::default()
+        };
+        let opts = ProtectOptions {
+            root: Some(root_file),
+            expected_fingerprint: Some(root_fp),
+            state_dir: Some(dir.join("absent-state")),
+            ..ProtectOptions::default()
+        };
+        let err = resolve_from_configured_update_source_with(&opts, &cfg, |url, _, _| {
+            PinnedRemoteOrigin::for_test_tls_on_loopback(
+                url.to_owned(),
+                "updates.example.test",
+                addr,
+                &ca_der,
+            )
+        })
+        .expect_err("HTTP redirect on TUF metadata must abort with ProtectRefused");
+        assert!(
+            matches!(err, EnrolCliError::ProtectRefused { .. }),
+            "expected ProtectRefused (must not flatten or fail over), got {err:?}"
+        );
+
+        let _ = handle.join();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relative_dir_source_resolves_against_defining_config_path_across_merged_files() {
+        let dir = crate::fs_safe::private_test_base_dir().join(format!(
+            "grdr-protect-relsrc-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let user_dir = dir.join("user");
+        let sys_dir = dir.join("sys");
+        let sys_mirror = sys_dir.join("mirror");
+        ensure_safe_dir_all(&user_dir, false).unwrap();
+        ensure_safe_dir_all(&sys_mirror, false).unwrap();
+
+        let ext = crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
+        let (mem, root_fp, pkg_sha) =
+            build_mem_repo(&format!("grdr-relcfg{ext}"), b"relative-sys-dir", false);
+        write_mem_repo_to_dir(&mem, &sys_mirror);
+
+        let user_cfg = user_dir.join("install.toml");
+        let sys_cfg = sys_dir.join("install.toml");
+        let cfg = LocalInstallConfig {
+            config_path: Some(user_cfg.display().to_string()),
+            updates_enabled: Some(true),
+            updates_root_fingerprint: Some(root_fp),
+            update_sources: vec!["dir:./mirror".to_owned()],
+            update_sources_config_path: Some(sys_cfg.display().to_string()),
+            ..LocalInstallConfig::default()
+        };
+        let opts = ProtectOptions {
+            state_dir: Some(dir.join("absent-state")),
+            ..ProtectOptions::default()
+        };
+        let verified = resolve_from_configured_update_source_with(&opts, &cfg, |url, c, o| {
+            validate_and_pin_remote_origin(url, o, c)
+        })
+        .expect("relative dir:./mirror must resolve relative to update_sources_config_path");
         assert_eq!(verified.package_sha256, pkg_sha);
 
         let _ = fs::remove_dir_all(&dir);

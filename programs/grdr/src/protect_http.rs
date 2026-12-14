@@ -5,6 +5,7 @@
 
 use std::io::Read as _;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::sync::Arc;
 use std::time::Duration;
 
 use grdr_crypto::constant_time_eq;
@@ -15,6 +16,7 @@ use grdr_wire::dialer::{
 };
 use reqwest::Url;
 use reqwest::blocking::Client;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 use crate::egress::{NetworkMode, check_destination_allowed};
 use crate::enrol::{EnrolCliError, ProtectOptions};
@@ -31,10 +33,63 @@ pub(crate) struct PinnedRemoteOrigin {
     client: Client,
 }
 
+#[derive(Debug)]
+struct PinnedDnsResolver {
+    allowed_host: String,
+    pinned_addrs: Vec<SocketAddr>,
+}
+
+impl Resolve for PinnedDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        if name.as_str() == self.allowed_host {
+            let addrs: Addrs = Box::new(self.pinned_addrs.clone().into_iter());
+            return Box::pin(std::future::ready(Ok(addrs)));
+        }
+        let err: Box<dyn std::error::Error + Send + Sync> = Box::new(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing unpinned DNS resolution for `{}` (only `{}` is permitted)",
+                name.as_str(),
+                self.allowed_host
+            ),
+        ));
+        Box::pin(std::future::ready(Err(err)))
+    }
+}
+
 impl PinnedRemoteOrigin {
     #[cfg(test)]
     pub(crate) fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_tls_on_loopback(
+        base_url: String,
+        host: &str,
+        addr: SocketAddr,
+        ca_der: &[u8],
+    ) -> Result<Self, EnrolCliError> {
+        let cert = reqwest::Certificate::from_der(ca_der)
+            .map_err(|e| verify_err(format!("parse test TLS certificate: {e}")))?;
+        let pinned_resolver = Arc::new(PinnedDnsResolver {
+            allowed_host: host.to_owned(),
+            pinned_addrs: vec![addr],
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(HTTP_FETCH_TIMEOUT_SECS))
+            .tls_certs_only([cert])
+            .dns_resolver(pinned_resolver)
+            .resolve_to_addrs(host, &[addr])
+            .build()
+            .map_err(|e| verify_err(format!("build test HTTP client: {e}")))?;
+        Ok(Self {
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            client,
+        })
     }
 
     pub(crate) fn fetch_optional_bounded(
@@ -161,7 +216,13 @@ where
         return Err(verify_err(format!("update source `{origin}` has no host")));
     };
     let port = parsed.port_or_known_default().unwrap_or(443);
-    let host = normalize_url_host(&host_parsed)?;
+    let host = normalize_url_host(origin, &host_parsed)?;
+    let mut normalized_url = parsed.clone();
+    if matches!(host_parsed, url::Host::Domain(_)) {
+        normalized_url
+            .set_host(Some(&host))
+            .map_err(|e| verify_err(format!("normalize update source host: {e}")))?;
+    }
     if is_forbidden_hostname(&host) {
         return Err(EnrolCliError::ProtectRefused {
             code: CODE_ENROL_PROTECT_VERIFY,
@@ -203,16 +264,21 @@ where
     };
     validate_egress_request(&wire_mode, &dial_req, &resolved_ips).map_err(map_dialer_error)?;
 
+    let pinned_resolver = Arc::new(PinnedDnsResolver {
+        allowed_host: host.clone(),
+        pinned_addrs: pinned_addrs.clone(),
+    });
     let client = Client::builder()
         .no_proxy()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(HTTP_FETCH_TIMEOUT_SECS))
+        .dns_resolver(pinned_resolver)
         .resolve_to_addrs(&host, &pinned_addrs)
         .build()
         .map_err(|e| verify_err(format!("build pinned HTTP client: {e}")))?;
     Ok(PinnedRemoteOrigin {
-        base_url: origin.trim().trim_end_matches('/').to_owned(),
+        base_url: normalized_url.as_str().trim_end_matches('/').to_owned(),
         client,
     })
 }
@@ -265,9 +331,24 @@ fn map_dialer_error(err: EgressRouteError) -> EnrolCliError {
     }
 }
 
-fn normalize_url_host(host: &url::Host<&str>) -> Result<String, EnrolCliError> {
+fn normalize_url_host(origin: &str, host: &url::Host<&str>) -> Result<String, EnrolCliError> {
     let raw = match host {
-        url::Host::Domain(d) => (*d).trim().trim_end_matches('.').to_ascii_lowercase(),
+        url::Host::Domain(d) => {
+            let trimmed = d.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with('.')
+                || trimmed.ends_with('.')
+                || trimmed.contains("..")
+            {
+                return Err(EnrolCliError::ProtectRefused {
+                    code: CODE_ENROL_PROTECT_VERIFY,
+                    detail: format!(
+                        "update source `{origin}` host `{trimmed}` must not contain leading/trailing dots or empty DNS labels"
+                    ),
+                });
+            }
+            trimmed.to_ascii_lowercase()
+        }
         url::Host::Ipv4(ip) => ip.to_string(),
         url::Host::Ipv6(ip) => ip.to_string(),
     };
@@ -349,6 +430,9 @@ mod tests {
             "https://127.0.0.1/tuf",
             "https://user:pass@updates.example.com/tuf",
             "https://localhost/tuf",
+            "https://updates.example.com./tuf",
+            "https://.updates.example.com/tuf",
+            "https://updates..example.com/tuf",
         ] {
             let err = validate_and_pin_remote_origin_with(
                 bad_url,
@@ -367,6 +451,61 @@ mod tests {
                 "expected ProtectRefused for {bad_url}, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn pinned_dns_resolver_rejects_trailing_dot_and_unpinned_hosts() {
+        let pinned_ip = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 443);
+        let resolver = PinnedDnsResolver {
+            allowed_host: "updates.example.com".to_owned(),
+            pinned_addrs: vec![pinned_ip],
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("build current-thread runtime");
+        let exact: Vec<SocketAddr> = rt
+            .block_on(resolver.resolve("updates.example.com".parse().expect("valid host")))
+            .expect("pinned host resolves")
+            .collect();
+        assert_eq!(exact, vec![pinned_ip]);
+
+        for rejected in ["updates.example.com.", "other.example.com"] {
+            let err = rt
+                .block_on(resolver.resolve(rejected.parse().expect("valid host")))
+                .err()
+                .expect("unpinned host must be rejected fail-closed");
+            assert!(
+                err.to_string().contains("refusing unpinned DNS resolution"),
+                "unexpected error for {rejected}: {err}"
+            );
+        }
+        drop(rt);
+
+        let dummy_ca = rcgen::generate_simple_self_signed(vec!["updates.example.com".to_owned()])
+            .expect("generate test cert");
+        let dotted = PinnedRemoteOrigin::for_test_tls_on_loopback(
+            "https://updates.example.com.".to_owned(),
+            "updates.example.com",
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1),
+            dummy_ca.cert.der(),
+        )
+        .expect("build test remote origin");
+        let fetch_err = dotted
+            .fetch_optional_bounded("tuf/timestamp.json", 4096)
+            .expect_err("trailing-dot client lookup must fail closed via PinnedDnsResolver");
+        assert!(matches!(
+            fetch_err,
+            EnrolCliError::ProtectUnreachable { .. }
+        ));
+
+        let origin = validate_and_pin_remote_origin_with(
+            "https://Updates.Example.COM/tuf/",
+            &ProtectOptions::default(),
+            &LocalInstallConfig::default(),
+            |_, port| Ok(vec![SocketAddr::new(pinned_ip.ip(), port)]),
+        )
+        .expect("mixed-case public host succeeds");
+        assert_eq!(origin.base_url(), "https://updates.example.com/tuf");
     }
 
     #[test]

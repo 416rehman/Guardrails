@@ -18,8 +18,9 @@ use crate::airgap::verify_artefact_refusal::SigstoreRefusal;
 use crate::airgap::verify_artefact_sigstore::{ReleaseIdentity, verify_sigstore_bundle};
 pub use crate::airgap::verify_artefact_tuf::VerifyArtefactTufInputs;
 use crate::airgap::verify_artefact_tuf::{
-    ManifestBinding, load_pinned_tuf_root, read_file_bounded, resolve_platform_sig_status,
-    trusted_root_is_pinned_by_targets, verify_release_manifest_binding, verify_tuf_targets_chain,
+    ManifestBinding, PendingTufWatermarks, load_pinned_tuf_root, read_file_bounded,
+    resolve_platform_sig_status, trusted_root_is_pinned_by_targets,
+    verify_release_manifest_binding, verify_tuf_targets_chain,
 };
 use crate::airgap::verify_artefact_types::{ArtefactVerificationReport, PlatformSignatureStatus};
 use crate::airgap_limits::airgap_limits;
@@ -229,6 +230,16 @@ fn run_verify_artefact(
 pub fn verify_artefact_offline(
     req: &VerifyArtefactRequest<'_>,
 ) -> Result<ArtefactVerificationReport, AirgapCliError> {
+    let (report, pending) = verify_artefact_offline_deferred(req)?;
+    if let Some(pending) = pending {
+        pending.commit()?;
+    }
+    Ok(report)
+}
+
+pub fn verify_artefact_offline_deferred(
+    req: &VerifyArtefactRequest<'_>,
+) -> Result<(ArtefactVerificationReport, Option<PendingTufWatermarks>), AirgapCliError> {
     let limits = airgap_limits()?;
     let now = Timestamp::now();
     let artefact_bytes = read_file_bounded(req.artefact, limits.max_artefact_bytes)?;
@@ -323,22 +334,23 @@ pub fn verify_artefact_offline(
         .into());
     }
 
-    if let Some(pending) = verified_chain.and_then(|chain| chain.pending_watermarks) {
-        pending.commit()?;
-    }
+    let pending_watermarks = verified_chain.and_then(|chain| chain.pending_watermarks);
 
-    Ok(ArtefactVerificationReport {
-        verified: true,
-        artefact_path: req.artefact.display().to_string(),
-        artefact_sha256,
-        verified_at_signed_timestamp: evidence.signed_at,
-        oidc_issuer: evidence.issuer,
-        repository: evidence.repository,
-        workflow_path: evidence.workflow_path,
-        source_ref: evidence.source_ref,
-        platform_signature_status,
-        offline_mode: true,
-    })
+    Ok((
+        ArtefactVerificationReport {
+            verified: true,
+            artefact_path: req.artefact.display().to_string(),
+            artefact_sha256,
+            verified_at_signed_timestamp: evidence.signed_at,
+            oidc_issuer: evidence.issuer,
+            repository: evidence.repository,
+            workflow_path: evidence.workflow_path,
+            source_ref: evidence.source_ref,
+            platform_signature_status,
+            offline_mode: true,
+        },
+        pending_watermarks,
+    ))
 }
 
 /// The `--json` failure document. A Sigstore refusal carries its code and reason name, so a script

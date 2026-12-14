@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use grdr_model::InstallProfile;
 
-use super::{InstallNetworkMode, InstallSettings, UpdateAuthority};
+use super::{InstallNetworkMode, InstallSettings, NetworkAllowPresence, UpdateAuthority};
 
 /// Parse strict minimal TOML keys defined by `install.toml` without pulling an extra parser crate.
 #[must_use]
@@ -153,9 +153,10 @@ fn apply_install_kv(cfg: &mut InstallSettings, section: &str, key: &str, val: &s
             }
         }
         ("network", "allow") | ("" | "install", "network.allow") => {
-            let items = parse_toml_string_array(val);
-            if !items.is_empty() {
-                cfg.network_allow = items;
+            let trimmed = val.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                cfg.network_allow = parse_toml_string_array(trimmed);
+                cfg.network_allow_presence = NetworkAllowPresence::Explicit;
             }
         }
         _ => {}

@@ -10,7 +10,9 @@ use clap::Args;
 use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, FleetTrust, InstallModeRecord};
 use jiff::Timestamp;
 
-use crate::airgap::airgap_verify_flow::{AirgapVerifyRequest, verify_airgap_tar};
+use crate::airgap::airgap_verify_flow::{
+    AirgapVerifyRequest, PendingAirgapState, verify_airgap_tar_deferred,
+};
 use crate::cli_contract::emit_json_success;
 use crate::cli_term::ExitStatusCode;
 use crate::egress::{NetworkMode, check_destination_allowed, parse_endpoint_host_port};
@@ -401,10 +403,8 @@ pub fn execute_protect_with_host(
     }
     host.run_package_installer(&verified)?;
     let install_mode = host.confirm_service_protected()?;
-    if let Some(pending) = verified.pending_watermarks {
-        pending
-            .commit()
-            .map_err(|e| EnrolCliError::ProtectVerificationFailed(e.to_string()))?;
+    if let Some(pending) = verified.pending_commit {
+        pending.commit()?;
     }
     Ok(ProtectOutcome {
         applied: true,
@@ -423,18 +423,19 @@ pub(crate) fn verify_protect_bundle_extracted(
     state_dir: Option<&Path>,
     accept_terms: Option<&str>,
     extract_dir: &Path,
-) -> Result<(String, Vec<String>), EnrolCliError> {
-    let (outcome, _manifest_sha) = verify_airgap_tar(&AirgapVerifyRequest {
-        override_root,
-        expected_fingerprint: expected_fp,
-        state_dir,
-        accept_terms_digest: accept_terms,
-        extract_dir: Some(extract_dir),
-        ..AirgapVerifyRequest::new(bundle, "local-operator")
-    })
-    .map_err(|e| EnrolCliError::ProtectVerificationFailed(e.to_string()))?;
+) -> Result<(String, Vec<String>, Option<PendingAirgapState>), EnrolCliError> {
+    let (outcome, _manifest_sha, pending_state) =
+        verify_airgap_tar_deferred(&AirgapVerifyRequest {
+            override_root,
+            expected_fingerprint: expected_fp,
+            state_dir,
+            accept_terms_digest: accept_terms,
+            extract_dir: Some(extract_dir),
+            ..AirgapVerifyRequest::new(bundle, "local-operator")
+        })
+        .map_err(crate::protect_source::map_airgap_err)?;
     let rel_paths = collect_regular_rel_paths(extract_dir, extract_dir)?;
-    Ok((outcome.bundle_id, rel_paths))
+    Ok((outcome.bundle_id, rel_paths, pending_state))
 }
 
 fn collect_regular_rel_paths(root: &Path, current: &Path) -> Result<Vec<String>, EnrolCliError> {
@@ -1077,6 +1078,193 @@ mod tests {
         assert_eq!(rec.device_id, "dev-x");
         assert_eq!(rec.daemon_version, "0.9.9");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn protect_preview_and_rejected_bundle_never_mutate_absent_or_relative_state_dir() {
+        use crate::airgap::airgap_s31_authority::{build_with_authority, create_authority};
+        use crate::airgap::airgap_s31_extended::{empty_s31_req, write_s31_packs};
+
+        let dir = crate::fs_safe::private_test_base_dir().join(format!(
+            "grdr-protect-readonly-preview-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let ext = crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
+        let mirror = dir.join("tuf-mirror");
+        let (root_path, root_fp, _) =
+            build_test_tuf_pkg_dir(&mirror, &format!("grdr-prev{ext}"), b"tuf-bin");
+
+        let rel_tuf_state = PathBuf::from(format!(
+            "rel-protect-tuf-state-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        assert!(!rel_tuf_state.exists());
+        let preview_host = FakeProtectHost::succeeding();
+        let preview = execute_protect_with_host(
+            &ProtectOptions {
+                from: Some(mirror.clone()),
+                root: Some(root_path.clone()),
+                expected_fingerprint: Some(root_fp.clone()),
+                state_dir: Some(rel_tuf_state.clone()),
+                apply: false,
+                ..ProtectOptions::default()
+            },
+            &preview_host,
+        )
+        .expect("preview with absent relative state_dir must succeed");
+        assert!(!preview.applied);
+        assert!(
+            !rel_tuf_state.exists(),
+            "read-only preview must not create state_dir or watermarks"
+        );
+
+        let mut fail_confirm = FakeProtectHost::succeeding();
+        fail_confirm.confirm_res = Err(EnrolCliError::ProtectActivationFailed(
+            "not protected".into(),
+        ));
+        let abs_tuf_state = dir.join("tuf-state");
+        assert!(
+            execute_protect_with_host(
+                &ProtectOptions {
+                    from: Some(mirror.clone()),
+                    root: Some(root_path.clone()),
+                    expected_fingerprint: Some(root_fp.clone()),
+                    state_dir: Some(abs_tuf_state.clone()),
+                    apply: true,
+                    ..ProtectOptions::default()
+                },
+                &fail_confirm,
+            )
+            .is_err()
+        );
+        assert!(
+            !abs_tuf_state.exists(),
+            "TUF watermarks must not commit when confirm_service_protected fails"
+        );
+
+        let apply_ok = FakeProtectHost::succeeding();
+        execute_protect_with_host(
+            &ProtectOptions {
+                from: Some(mirror),
+                root: Some(root_path),
+                expected_fingerprint: Some(root_fp),
+                state_dir: Some(abs_tuf_state.clone()),
+                apply: true,
+                ..ProtectOptions::default()
+            },
+            &apply_ok,
+        )
+        .expect("apply after confirm must commit TUF watermarks");
+        assert!(
+            abs_tuf_state
+                .join("verify-artefact-watermarks.json")
+                .is_file()
+        );
+
+        let packs_dir = dir.join("packs");
+        write_s31_packs(&packs_dir).unwrap();
+        let authority = create_authority(&dir.join("authority"), "protect-bundle").unwrap();
+        let packs_only_tar = dir.join("packs-only.tar");
+        let packs_summary = build_with_authority(
+            &empty_s31_req(&packs_dir, &packs_only_tar, "packs-only", "1.0.0"),
+            &authority,
+        )
+        .unwrap();
+
+        let bundle_state = dir.join("bundle-state");
+        let packs_only_err = execute_protect_with_host(
+            &ProtectOptions {
+                from: Some(packs_only_tar),
+                root: Some(authority.root_path.clone()),
+                expected_fingerprint: Some(packs_summary.root_fingerprint),
+                accept_terms: Some(packs_summary.manifest_sha256),
+                state_dir: Some(bundle_state.clone()),
+                apply: true,
+                ..ProtectOptions::default()
+            },
+            &FakeProtectHost::succeeding(),
+        )
+        .expect_err("packs-only bundle must be rejected");
+        assert!(matches!(
+            packs_only_err,
+            EnrolCliError::ProtectVerificationFailed(_)
+        ));
+        assert!(
+            !bundle_state.exists(),
+            "rejected packs-only bundle must not create state_dir, .grdr-state.lock, or airgap state"
+        );
+
+        let bin_dir = dir.join("bins");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::write(
+            bin_dir.join(format!("grdr-bundle{ext}")),
+            b"bundle-installer",
+        )
+        .unwrap();
+        let pkg_tar = dir.join("with-pkg.tar");
+        let mut pkg_req = empty_s31_req(&packs_dir, &pkg_tar, "with-pkg", "1.0.0");
+        pkg_req.binaries_dir = Some(&bin_dir);
+        let pkg_summary = build_with_authority(&pkg_req, &authority).unwrap();
+
+        let preview_bundle = execute_protect_with_host(
+            &ProtectOptions {
+                from: Some(pkg_tar.clone()),
+                root: Some(authority.root_path.clone()),
+                expected_fingerprint: Some(pkg_summary.root_fingerprint.clone()),
+                accept_terms: Some(pkg_summary.manifest_sha256.clone()),
+                state_dir: Some(bundle_state.clone()),
+                apply: false,
+                ..ProtectOptions::default()
+            },
+            &FakeProtectHost::succeeding(),
+        )
+        .expect("airgap bundle preview must succeed");
+        assert!(!preview_bundle.applied);
+        assert!(
+            !bundle_state.exists(),
+            "airgap bundle preview must not create state_dir, lock, or airgap-watermarks.json"
+        );
+
+        assert!(
+            execute_protect_with_host(
+                &ProtectOptions {
+                    from: Some(pkg_tar.clone()),
+                    root: Some(authority.root_path.clone()),
+                    expected_fingerprint: Some(pkg_summary.root_fingerprint.clone()),
+                    accept_terms: Some(pkg_summary.manifest_sha256.clone()),
+                    state_dir: Some(bundle_state.clone()),
+                    apply: true,
+                    ..ProtectOptions::default()
+                },
+                &fail_confirm,
+            )
+            .is_err()
+        );
+        assert!(
+            !bundle_state.exists(),
+            "airgap state must not commit before confirm_service_protected succeeds"
+        );
+
+        execute_protect_with_host(
+            &ProtectOptions {
+                from: Some(pkg_tar),
+                root: Some(authority.root_path),
+                expected_fingerprint: Some(pkg_summary.root_fingerprint),
+                accept_terms: Some(pkg_summary.manifest_sha256),
+                state_dir: Some(bundle_state.clone()),
+                apply: true,
+                ..ProtectOptions::default()
+            },
+            &FakeProtectHost::succeeding(),
+        )
+        .expect("airgap bundle apply must commit airgap state after confirm");
+        assert!(bundle_state.join("airgap-watermarks.json").is_file());
+
+        let _ = fs::remove_dir_all(&rel_tuf_state);
         let _ = fs::remove_dir_all(&dir);
     }
 }

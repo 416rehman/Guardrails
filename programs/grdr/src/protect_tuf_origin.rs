@@ -33,6 +33,7 @@ pub(crate) trait ProtectTufOrigin: TufOriginReader {
     ) -> Result<Vec<u8>, EnrolCliError>;
     fn take_captured_timestamp(&self) -> Option<Vec<u8>>;
     fn take_latest_rotated_root(&self) -> Option<Vec<u8>>;
+    fn take_last_error(&self) -> Option<EnrolCliError>;
 }
 
 pub(crate) struct LocalTufOrigin {
@@ -40,6 +41,7 @@ pub(crate) struct LocalTufOrigin {
     display: String,
     captured_timestamp: RefCell<Option<Vec<u8>>>,
     captured_root: RefCell<Option<Vec<u8>>>,
+    last_error: RefCell<Option<EnrolCliError>>,
 }
 
 pub(crate) struct RemoteTufOrigin {
@@ -47,6 +49,7 @@ pub(crate) struct RemoteTufOrigin {
     display: String,
     captured_timestamp: RefCell<Option<Vec<u8>>>,
     captured_root: RefCell<Option<Vec<u8>>>,
+    last_error: RefCell<Option<EnrolCliError>>,
 }
 
 impl LocalTufOrigin {
@@ -56,6 +59,7 @@ impl LocalTufOrigin {
             display: root_dir.display().to_string(),
             captured_timestamp: RefCell::new(None),
             captured_root: RefCell::new(None),
+            last_error: RefCell::new(None),
         }
     }
 
@@ -90,19 +94,22 @@ impl TufOriginReader for LocalTufOrigin {
         rel_path: &str,
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, UpdateError> {
+        *self.last_error.borrow_mut() = None;
         let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
-        let found = read_metadata_with_fallbacks(
-            rel_path,
-            |probe| self.read_rel_opt(probe, max_u64),
-            || self.read_root_json_opt(max_bytes),
+        let found = capture_origin_err(
+            &self.last_error,
+            read_metadata_with_fallbacks(
+                rel_path,
+                |probe| self.read_rel_opt(probe, max_u64),
+                || self.read_root_json_opt(max_bytes),
+            ),
         )?;
-        if let Some(ref bytes) = found {
-            if is_timestamp_rel(rel_path) {
-                *self.captured_timestamp.borrow_mut() = Some(bytes.clone());
-            } else if parse_versioned_root_rel(rel_path.trim_start_matches('/')).is_some() {
-                *self.captured_root.borrow_mut() = Some(bytes.clone());
-            }
-        }
+        record_captured_metadata(
+            rel_path,
+            &found,
+            &self.captured_timestamp,
+            &self.captured_root,
+        );
         Ok(found)
     }
 
@@ -112,12 +119,15 @@ impl TufOriginReader for LocalTufOrigin {
         expected_sha256: &str,
         expected_len: u64,
     ) -> Result<Vec<u8>, UpdateError> {
+        *self.last_error.borrow_mut() = None;
         let max_u64 = airgap_limits()
             .map(|l| l.max_artefact_bytes)
             .unwrap_or(expected_len);
         let candidates = build_target_candidates(rel_path, expected_sha256)?;
-        self.read_target_candidates(&candidates, expected_sha256, expected_len, max_u64)
-            .map_err(|e| UpdateError::MalformedMetadata(e.to_string()))
+        capture_origin_err(
+            &self.last_error,
+            self.read_target_candidates(&candidates, expected_sha256, expected_len, max_u64),
+        )
     }
 }
 
@@ -172,6 +182,10 @@ impl ProtectTufOrigin for LocalTufOrigin {
     fn take_latest_rotated_root(&self) -> Option<Vec<u8>> {
         self.captured_root.borrow_mut().take()
     }
+
+    fn take_last_error(&self) -> Option<EnrolCliError> {
+        self.last_error.borrow_mut().take()
+    }
 }
 
 impl RemoteTufOrigin {
@@ -181,6 +195,7 @@ impl RemoteTufOrigin {
             display: origin_url.to_owned(),
             captured_timestamp: RefCell::new(None),
             captured_root: RefCell::new(None),
+            last_error: RefCell::new(None),
         }
     }
 }
@@ -191,22 +206,25 @@ impl TufOriginReader for RemoteTufOrigin {
         rel_path: &str,
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, UpdateError> {
+        *self.last_error.borrow_mut() = None;
         let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
-        let found = read_metadata_with_fallbacks(
-            rel_path,
-            |probe| {
-                let candidate = probe.trim_start_matches('/');
-                self.remote.fetch_optional_bounded(candidate, max_u64)
-            },
-            || self.read_root_json_opt(max_bytes),
+        let found = capture_origin_err(
+            &self.last_error,
+            read_metadata_with_fallbacks(
+                rel_path,
+                |probe| {
+                    let candidate = probe.trim_start_matches('/');
+                    self.remote.fetch_optional_bounded(candidate, max_u64)
+                },
+                || self.read_root_json_opt(max_bytes),
+            ),
         )?;
-        if let Some(ref bytes) = found {
-            if is_timestamp_rel(rel_path) {
-                *self.captured_timestamp.borrow_mut() = Some(bytes.clone());
-            } else if parse_versioned_root_rel(rel_path.trim_start_matches('/')).is_some() {
-                *self.captured_root.borrow_mut() = Some(bytes.clone());
-            }
-        }
+        record_captured_metadata(
+            rel_path,
+            &found,
+            &self.captured_timestamp,
+            &self.captured_root,
+        );
         Ok(found)
     }
 
@@ -216,12 +234,15 @@ impl TufOriginReader for RemoteTufOrigin {
         expected_sha256: &str,
         expected_len: u64,
     ) -> Result<Vec<u8>, UpdateError> {
+        *self.last_error.borrow_mut() = None;
         let max_u64 = airgap_limits()
             .map(|l| l.max_artefact_bytes)
             .unwrap_or(expected_len);
         let candidates = build_target_candidates(rel_path, expected_sha256)?;
-        self.read_target_candidates(&candidates, expected_sha256, expected_len, max_u64)
-            .map_err(|e| UpdateError::MalformedMetadata(e.to_string()))
+        capture_origin_err(
+            &self.last_error,
+            self.read_target_candidates(&candidates, expected_sha256, expected_len, max_u64),
+        )
     }
 }
 
@@ -262,28 +283,55 @@ impl ProtectTufOrigin for RemoteTufOrigin {
     fn take_latest_rotated_root(&self) -> Option<Vec<u8>> {
         self.captured_root.borrow_mut().take()
     }
+
+    fn take_last_error(&self) -> Option<EnrolCliError> {
+        self.last_error.borrow_mut().take()
+    }
+}
+
+pub(crate) fn capture_origin_err<T>(
+    slot: &RefCell<Option<EnrolCliError>>,
+    res: Result<T, EnrolCliError>,
+) -> Result<T, UpdateError> {
+    res.map_err(|err| {
+        let msg = err.to_string();
+        *slot.borrow_mut() = Some(err);
+        UpdateError::MalformedMetadata(msg)
+    })
+}
+
+pub(crate) fn record_captured_metadata(
+    rel_path: &str,
+    found: &Option<Vec<u8>>,
+    captured_timestamp: &RefCell<Option<Vec<u8>>>,
+    captured_root: &RefCell<Option<Vec<u8>>>,
+) {
+    if let Some(bytes) = found {
+        if is_timestamp_rel(rel_path) {
+            *captured_timestamp.borrow_mut() = Some(bytes.clone());
+        } else if parse_versioned_root_rel(rel_path.trim_start_matches('/')).is_some() {
+            *captured_root.borrow_mut() = Some(bytes.clone());
+        }
+    }
 }
 
 pub(crate) fn read_metadata_with_fallbacks<F, R>(
     rel_path: &str,
     probe: F,
     read_root_json: R,
-) -> Result<Option<Vec<u8>>, UpdateError>
+) -> Result<Option<Vec<u8>>, EnrolCliError>
 where
     F: Fn(&str) -> Result<Option<Vec<u8>>, EnrolCliError>,
     R: Fn() -> Result<Option<Vec<u8>>, EnrolCliError>,
 {
     let clean = rel_path.trim_start_matches('/');
     for candidate in metadata_probe_paths(clean) {
-        if let Some(bytes) =
-            probe(&candidate).map_err(|e| UpdateError::MalformedMetadata(e.to_string()))?
-        {
+        if let Some(bytes) = probe(&candidate)? {
             return Ok(Some(bytes));
         }
     }
     if let Some(wanted_ver) = parse_versioned_root_rel(clean)
-        && let Some(root_bytes) =
-            read_root_json().map_err(|e| UpdateError::MalformedMetadata(e.to_string()))?
+        && let Some(root_bytes) = read_root_json()?
         && let Ok(parsed) = serde_json::from_slice::<SignedMetadata<RootMetadata>>(&root_bytes)
         && parsed.signed.version == wanted_ver
     {

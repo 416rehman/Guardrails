@@ -162,6 +162,9 @@ fn from_wire_install_settings(
         network_allow: settings.network_allow,
         updates_enabled: settings.updates_enabled,
         update_sources: settings.update_sources,
+        update_sources_config_path: settings
+            .update_sources_config_path
+            .map(|p| p.display().to_string()),
         updates_root_fingerprint: settings.updates_root_fingerprint,
         project_root_path: settings.project_root_path,
         config_path: settings.config_path.map(|p| p.display().to_string()),
@@ -204,6 +207,15 @@ fn install_config_candidates(profile: InstallProfile, state_dir: Option<&Path>) 
         &data_dir,
         state_dir,
     );
+    if profile == InstallProfile::Protected {
+        for dir in candidate_state_dirs(profile, None) {
+            let cfg = dir.join("install.toml");
+            if !out.contains(&cfg) {
+                out.push(cfg);
+            }
+        }
+        return out;
+    }
     for dir in candidate_state_dirs(profile, state_dir) {
         let cfg = dir.join("install.toml");
         if !out.contains(&cfg) {
@@ -263,6 +275,7 @@ fn candidate_state_dirs(profile: InstallProfile, state_dir: Option<&Path>) -> Ve
                 dirs.push(linux_state);
             }
         }
+        return dirs;
     }
     if let Some(home) = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -278,4 +291,33 @@ fn candidate_state_dirs(profile: InstallProfile, state_dir: Option<&Path>) -> Ve
         }
     }
     dirs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_install_config_candidates_omit_user_state_and_home_paths() {
+        let untrusted = std::env::temp_dir().join("untrusted-state-dir");
+        let cands = install_config_candidates(InstallProfile::Protected, Some(&untrusted));
+        assert!(
+            !cands.iter().any(|p| p.starts_with(&untrusted)),
+            "Protected config candidates must not include unprivileged --state-dir: {cands:?}"
+        );
+        let state_cands = candidate_state_dirs(InstallProfile::Protected, None);
+        assert!(
+            !state_cands
+                .iter()
+                .any(|p| p.to_string_lossy().replace('\\', "/").contains("/.local/")),
+            "Protected state candidates must omit $HOME/.local/... paths: {state_cands:?}"
+        );
+        if let Some(os_dir) = grdr_wire::install_settings::os_config_dir(
+            InstallProfile::Protected,
+            grdr_wire::data_dirs::current_platform(),
+            &grdr_wire::data_dirs::DirEnv::from_process(),
+        ) {
+            assert_eq!(cands.first(), Some(&os_dir.join("install.toml")));
+        }
+    }
 }
