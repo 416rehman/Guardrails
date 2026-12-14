@@ -342,15 +342,6 @@ fn run_engine_stream_loop<L: ProtoTransportIo>(
     };
     let pending = accept(stream, &OsPeerClaims::Inherited, 0, &policy)
         .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
-    let (mut chan, _hello) = pending
-        .first_frame(
-            EndpointServiceKind::ProviderEngine,
-            "",
-            1,
-            HandoverStage::Normal,
-            max_frame_bytes,
-        )
-        .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
 
     let clock = SystemClock::new();
     let initial_mono = mono_ms_checked(&clock)?;
@@ -366,6 +357,19 @@ fn run_engine_stream_loop<L: ProtoTransportIo>(
         detect_mode,
         infer_bin,
     )?;
+
+    // Send ReadyFrame only after engine initialization completes so the daemon's
+    // post-handshake request budget never expires while rules compile on loaded hosts.
+    let (mut chan, _hello) = pending
+        .first_frame(
+            EndpointServiceKind::ProviderEngine,
+            "",
+            1,
+            HandoverStage::Normal,
+            max_frame_bytes,
+        )
+        .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
+    engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
 
     loop {
         if shutdown_requested() {

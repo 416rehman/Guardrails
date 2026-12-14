@@ -98,7 +98,7 @@ export default defineConfig({
     tailwindcss(),
     tanstackStart({
       router: {
-        basepath: runtimeConfig.basePath,
+        basepath: runtimeConfig.basePath || "/",
         routeTreeFileHeader: [
           spdxHeader.join("\n"),
           "/* eslint-disable */",

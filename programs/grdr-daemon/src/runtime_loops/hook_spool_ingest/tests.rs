@@ -406,7 +406,7 @@ fn protected_dropbox_claims_per_principal_and_direct_batches_into_spine() {
 
     let mut scheduler = crate::runtime_loops::SchedulerCadence::new("dev-prot-test");
     scheduler.tick_with_ingest_budget(1, &fx.state, &fx.state_dir, default_test_budget());
-    scheduler.finish_hook_spool_ingest();
+    scheduler.finish();
 
     let sealed = fx.of_type(RECORD_TYPE);
     assert_eq!(
@@ -1109,7 +1109,7 @@ fn protected_scheduler_cadence_rotates_and_reaps_across_multiple_passes() {
 
     drop(clock);
     scheduler.tick_with_ingest_budget(91, &fx.state, &fx.state_dir, default_test_budget());
-    scheduler.finish_hook_spool_ingest();
+    scheduler.finish();
     assert_eq!(
         fx.of_type(RECORD_TYPE).len(),
         7,

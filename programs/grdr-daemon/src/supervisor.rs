@@ -246,14 +246,7 @@ impl SupervisedChild {
             budget.startup_handshake,
             budget.startup_handshake,
         );
-        let channel = match open_child_channel(spec.role, stream).and_then(|mut ch| {
-            ch.stream_mut()
-                .set_timeouts(budget.frame_io, budget.frame_io)
-                .map_err(|err| {
-                    SupervisorError::ChildError(format!("{}: {err}", spec.role.name()))
-                })?;
-            Ok(ch)
-        }) {
+        let mut channel = match open_child_channel(spec.role, stream) {
             Ok(channel) => channel,
             Err(err) => {
                 let _ = child.kill();
@@ -261,6 +254,16 @@ impl SupervisedChild {
                 return Err(err);
             }
         };
+        if let Err(err) = channel
+            .stream_mut()
+            .set_timeouts(budget.frame_io, budget.frame_io)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SupervisorError::ChildError(format!(
+                "configure child stream timeouts: {err}"
+            )));
+        }
         let mut supervised = Self::from_contained_channel(spec, child, channel, budget, now)?;
         supervised.sandbox_partial_reason = containment
             .as_ref()
