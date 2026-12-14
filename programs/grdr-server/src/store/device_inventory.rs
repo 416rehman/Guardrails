@@ -253,6 +253,8 @@ impl AppState {
         let _ = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
         report.reported_at = report.reported_at.min(now);
 
+        let mut guard = self.inner.write().await;
+        let device_org = guard.org_for_device(&device_id).to_owned();
         let audit = AuditEntry {
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
@@ -267,10 +269,10 @@ impl AppState {
                 report.active_slot
             ),
             target: device_id.clone(),
+            org_id: Some(device_org.clone()),
             policy_change: None,
         };
 
-        let mut guard = self.inner.write().await;
         self.append_endpoint_audit(&mut guard, &[audit])?;
         if !guard
             .update_reports
@@ -292,7 +294,7 @@ impl AppState {
         drop(guard);
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            &device_org,
             "inventory:read",
             "inventory.update_report",
             format!(
