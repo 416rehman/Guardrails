@@ -1,0 +1,85 @@
+openapi: 3.1.0
+info:
+  title: grdr.common.v1alpha1
+  description: API documentation for grdr.common.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    grdr.common.v1alpha1.AuditClass:
+      type: string
+      title: AuditClass
+      enum:
+        - AUDIT_CLASS_UNSPECIFIED
+        - AUDIT_CLASS_NONE
+        - AUDIT_CLASS_READ
+        - AUDIT_CLASS_SENSITIVE_READ
+        - AUDIT_CLASS_MUTATION
+        - AUDIT_CLASS_CRITICAL_MUTATION
+      description: Audit trail classification attached to every RPC method.
+    grdr.common.v1alpha1.ConfirmClass:
+      type: string
+      title: ConfirmClass
+      enum:
+        - CONFIRM_CLASS_UNSPECIFIED
+        - CONFIRM_CLASS_NONE
+        - CONFIRM_CLASS_CONSEQUENCE
+        - CONFIRM_CLASS_TYPED
+        - CONFIRM_CLASS_PROPOSE
+        - CONFIRM_CLASS_QUORUM
+      description: Confirmation friction tier expected by Console, CLI, and MCP clients.
+    grdr.common.v1alpha1.ContentKind:
+      type: string
+      title: ContentKind
+      enum:
+        - CONTENT_KIND_UNSPECIFIED
+        - CONTENT_KIND_ARGUMENT
+        - CONTENT_KIND_BODY
+      description: Sub-classification required on every DATA_CLASS_CONTENT field and forbidden elsewhere.
+    grdr.common.v1alpha1.DataClass:
+      type: string
+      title: DataClass
+      enum:
+        - DATA_CLASS_UNSPECIFIED
+        - DATA_CLASS_IDENTIFIER
+        - DATA_CLASS_STRUCTURAL
+        - DATA_CLASS_DERIVED
+        - DATA_CLASS_CONTENT
+      description: Sensitivity data classification attached to every schema field (P8, D-51, RFC 0006).
+    grdr.common.v1alpha1.FacetVisibility:
+      type: string
+      title: FacetVisibility
+      enum:
+        - FACET_VISIBILITY_UNSPECIFIED
+        - FACET_VISIBILITY_SHOWN
+        - FACET_VISIBILITY_COLLAPSED
+      description: Default visibility of a field in the facet rail; the rail orders facets by field declaration order.
+    grdr.common.v1alpha1.Grouping:
+      type: string
+      title: Grouping
+      enum:
+        - GROUPING_UNSPECIFIED
+        - GROUPING_OPEN
+        - GROUPING_PERSON_LINKED
+      description: How a field may be used as a group-by, heatmap axis or comparison dimension.
+    grdr.common.v1alpha1.RateClass:
+      type: string
+      title: RateClass
+      enum:
+        - RATE_CLASS_UNSPECIFIED
+        - RATE_CLASS_HEALTH
+        - RATE_CLASS_STANDARD
+        - RATE_CLASS_INTERACTIVE
+        - RATE_CLASS_CRITICAL
+        - RATE_CLASS_BULK
+        - RATE_CLASS_INGEST
+      description: Priority and throttling bucket assigned to every RPC method.
+    grdr.common.v1alpha1.RollupGrain:
+      type: string
+      title: RollupGrain
+      enum:
+        - ROLLUP_GRAIN_UNSPECIFIED
+        - ROLLUP_GRAIN_HOUR
+        - ROLLUP_GRAIN_DAY
+      description: Finest roll-up grain that carries a field as a key; coarser grains carry it too.
+security: []

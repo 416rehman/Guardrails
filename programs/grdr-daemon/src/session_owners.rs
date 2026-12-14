@@ -276,6 +276,9 @@ pub(crate) fn parse_carried_proxy_principal(
         uid: req.session_owner_uid,
         windows_sid: req.session_owner_windows_sid.clone(),
         containment: Containment::Standard,
+        process_key: None,
+        logon_session: None,
+        peer_hold: None,
     }))
 }
 
@@ -395,6 +398,9 @@ mod tests {
             uid: Some(uid),
             windows_sid: None,
             containment,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         }
     }
 
@@ -420,6 +426,9 @@ mod tests {
             uid: None,
             windows_sid: None,
             containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         assert_eq!(
             owners.claim("sess-2", &anonymous, 11, none),

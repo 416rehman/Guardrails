@@ -100,7 +100,7 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
         privacy: data.org_privacy(org).clone(),
         kill_switch: data.kill_switch_for(org).clone(),
         integrations: data.integrations_for(org).to_vec(),
-        operator_ceiling: data.operator_ceiling,
+        held_ceiling: data.held_ceiling,
         ..StoreData::default()
     };
     scoped.devices.extend(
@@ -479,10 +479,13 @@ impl AppState {
             now,
             "compliance.grc.requested",
             auth.principal_id.clone(),
-            format!("GRC evidence delivery requested for envelope {envelope_id}"),
+            auth.with_confirm_note(format!(
+                "GRC evidence delivery requested for envelope {envelope_id}"
+            )),
             target_norm.clone(),
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
         drop(guard);
 
         let _job_id = worker.enqueue_dispatch(

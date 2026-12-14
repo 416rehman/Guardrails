@@ -249,6 +249,10 @@ impl Engine {
             .map(|s| SessionSnapshotEntry {
                 session_id: s.session_id.clone(),
                 labels: s.labels.clone(),
+                inherited_labels: s.inherited_labels.clone(),
+                inherited_extra_labels: s.inherited_extra_labels.clone(),
+                parent_session_id: s.parent_session_id.clone(),
+                root_session_id: s.root_session_id.clone(),
                 extra_labels: s.extra_labels.clone(),
                 taint: s.taint.clone(),
                 baseline: s.baseline.clone(),
@@ -347,7 +351,11 @@ impl Engine {
                 entry.session_id.clone(),
                 SessionRuleState {
                     session_id: entry.session_id,
+                    parent_session_id: entry.parent_session_id,
+                    root_session_id: entry.root_session_id,
                     labels: entry.labels,
+                    inherited_labels: entry.inherited_labels,
+                    inherited_extra_labels: entry.inherited_extra_labels,
                     extra_labels: entry.extra_labels,
                     taint: entry.taint,
                     action_history: entry.action_history,

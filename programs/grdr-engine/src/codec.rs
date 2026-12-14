@@ -59,19 +59,24 @@ pub(crate) fn build_verified_bundle(
     .map_err(|err| EngineError::InvalidBundle(format!("bundle validation failed: {err}")))
 }
 
-pub(crate) fn session_labels_from_snapshot(snap: &EngineSnapshot, session_id: &str) -> Vec<String> {
-    let key = if session_id.trim().is_empty() {
-        "default"
-    } else {
-        session_id
-    };
+pub(crate) fn session_labels_from_snapshot(
+    snap: &EngineSnapshot,
+    session_key: &str,
+) -> Vec<String> {
+    if session_key.trim().is_empty() {
+        return Vec::new();
+    }
     snap.sessions
         .iter()
-        .find(|entry| entry.session_id == key)
+        .find(|entry| entry.session_id == session_key)
         .map(|entry| {
+            let mut labels = entry.labels.clone();
+            labels.extend(entry.inherited_labels.iter().copied());
+            let mut extra_labels = entry.extra_labels.clone();
+            extra_labels.extend(entry.inherited_extra_labels.iter().cloned());
             grdr_core::session::file_labels::collect_enforcing_labels_from_parts(
-                &entry.labels,
-                &entry.extra_labels,
+                &labels,
+                &extra_labels,
                 &entry.taint,
                 entry.breaker_state,
             )
@@ -146,17 +151,29 @@ pub(crate) fn build_attempt(
     } else {
         fwd.device_id.clone()
     };
+    let derived_session = if !fwd.session_id.trim().is_empty() {
+        fwd.session_id.trim().to_owned()
+    } else if !fwd.resolved_root_session.trim().is_empty() {
+        fwd.resolved_root_session.trim().to_owned()
+    } else if !fwd.parent_session_id.trim().is_empty() {
+        fwd.parent_session_id.trim().to_owned()
+    } else if let Some(pid) = fwd.peer_pid {
+        format!(
+            "obs-pid:{}:{}:{}",
+            fwd.peer_boot_id,
+            pid,
+            fwd.peer_started_at_ticks.unwrap_or(0)
+        )
+    } else {
+        format!("obs-req:{}", fwd.request_id)
+    };
     Ok(ActionAttempt {
         id: if fwd.attempt_id.is_empty() {
             fwd.request_id.clone()
         } else {
             fwd.attempt_id.clone()
         },
-        session_id: if fwd.session_id.is_empty() {
-            "default".to_owned()
-        } else {
-            fwd.session_id.clone()
-        },
+        session_id: derived_session,
         device_id,
         device_name: hostname.to_owned(),
         agent_name: fwd.agent.clone(),

@@ -215,6 +215,7 @@ impl AppState {
                 policy::DowngradeProposal {
                     tenant_id: &auth.tenant_id,
                     actor: &actor,
+                    auth,
                     presets: &presets,
                     caller_basis: &caller_basis,
                     requested_capture_str: &requested_capture_str,
@@ -223,6 +224,7 @@ impl AppState {
             )?;
             if let Some(summary) = staged_summary {
                 self.persist_store(&guard)?;
+                auth.mark_confirm_audit_recorded();
                 drop(guard);
                 self.emit_live(
                     &auth.tenant_id,
@@ -293,15 +295,16 @@ impl AppState {
                 timestamp: now,
                 kind: "compliance.retention.updated".to_owned(),
                 actor,
-                summary: format!(
+                summary: auth.with_confirm_note(format!(
                     "Privacy profile `{}` applied ({}d activity ceiling){notice_note}",
                     summary.privacy_profile, summary.activity_days
-                ),
+                )),
                 target: "compliance-retention".to_owned(),
                 org_id: Some(auth.tenant_id.clone()),
             },
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
         drop(guard);
         self.emit_live(
             &auth.tenant_id,
@@ -357,15 +360,16 @@ impl AppState {
                 timestamp: now,
                 kind: "onboarding.profile.updated".to_owned(),
                 actor: auth.principal_id.clone(),
-                summary: format!(
+                summary: auth.with_confirm_note(format!(
                     "First-run profile set to {profile} (confirmed={}, step_up={})",
                     req.confirm_protection, req.step_up_enabled
-                ),
+                )),
                 target: "first-run".to_owned(),
                 org_id: Some(auth.tenant_id.clone()),
             },
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
         let evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
         let out = build_first_run_state(&guard, &evidence, &auth.tenant_id);
         drop(guard);
@@ -464,9 +468,13 @@ impl AppState {
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
         let profile = guard
-            .compliance_for(&auth.tenant_id)
+            .effective_compliance_for(&auth.tenant_id)
             .map(|c| c.privacy_profile)
-            .unwrap_or(PrivacyCeilingProfile::Standard);
+            .unwrap_or_else(|| {
+                guard
+                    .operator_ceiling()
+                    .privacy_profile(PrivacyCeilingProfile::Standard)
+            });
         let rec = validate_purpose_bound_drill_down(
             profile,
             &auth.principal_id,

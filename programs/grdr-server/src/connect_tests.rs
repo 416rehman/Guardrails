@@ -61,17 +61,30 @@ async fn rpc_post_json<Req: Serialize, Resp: DeserializeOwned>(
     path: &str,
     req: &Req,
 ) -> (StatusCode, Resp) {
+    let body_bytes = serde_json::to_vec(req).unwrap();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", "Bearer test-console-token"),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        path,
+        &src,
+        &body_bytes,
+    )
+    .await;
+    let mut builder = Request::post(path)
+        .header(header::AUTHORIZATION, "Bearer test-console-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1");
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
     let resp = app
         .clone()
-        .oneshot(
-            Request::post(path)
-                .header(header::AUTHORIZATION, "Bearer test-console-token")
-                .header("x-grdr-confirm", "confirmed")
-                .header(header::CONTENT_TYPE, "application/json")
-                .header("connect-protocol-version", "1")
-                .body(Body::from(serde_json::to_vec(req).unwrap()))
-                .unwrap(),
-        )
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
         .await
         .unwrap();
     let status = resp.status();
@@ -92,17 +105,30 @@ async fn rpc_post_raw<Req: Serialize>(
     path: &str,
     req: &Req,
 ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+    let body_bytes = serde_json::to_vec(req).unwrap();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", "Bearer test-console-token"),
+        ("content-type", "application/json"),
+        ("connect-protocol-version", "1"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        path,
+        &src,
+        &body_bytes,
+    )
+    .await;
+    let mut builder = Request::post(path)
+        .header(header::AUTHORIZATION, "Bearer test-console-token")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1");
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
     let resp = app
         .clone()
-        .oneshot(
-            Request::post(path)
-                .header(header::AUTHORIZATION, "Bearer test-console-token")
-                .header("x-grdr-confirm", "confirmed")
-                .header(header::CONTENT_TYPE, "application/json")
-                .header("connect-protocol-version", "1")
-                .body(Body::from(serde_json::to_vec(req).unwrap()))
-                .unwrap(),
-        )
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
         .await
         .unwrap();
     let status = resp.status();
@@ -1348,18 +1374,18 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     std::fs::create_dir_all(&contract_dir).unwrap();
     let db_path = contract_dir.join("relational.sqlite3");
     const NEXT_EXPAND: grdr_ports::MigrationStep = grdr_ports::MigrationStep {
-        version: 7,
-        name: "0007_expand_future",
+        version: 8,
+        name: "0008_expand_future",
         phase: grdr_ports::MigrationPhase::Expand,
         release: "0.2.0",
         requires: 0,
     };
     const NEXT_CONTRACT: grdr_ports::MigrationStep = grdr_ports::MigrationStep {
-        version: 8,
-        name: "0008_contract_future",
+        version: 9,
+        name: "0009_contract_future",
         phase: grdr_ports::MigrationPhase::Contract,
         release: "0.3.0",
-        requires: 7,
+        requires: 8,
     };
     let mut future = grdr_rel_sqlite::SQLITE_MIGRATIONS.to_vec();
     future.push(grdr_ports::DialectMigration {

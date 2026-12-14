@@ -3,6 +3,8 @@
 
 //! Scalar YAML field parsers and fail-closed fallback ruleset for `session/rules.rs`.
 
+use std::collections::BTreeMap;
+
 use grdr_model::{ActionClass, ApprovalGrade, SessionLabel, Verdict};
 
 use super::rules::{DynamicLabelKey, SessionRuleSet, SessionRuleSpec};
@@ -78,6 +80,7 @@ pub(super) fn fail_closed_fallback_ruleset() -> SessionRuleSet {
         rules: vec![SessionRuleSpec {
             id: FALLBACK_FAIL_CLOSED_RULE_ID.into(),
             when_label: DynamicLabelKey::Always,
+            label_scope: None,
             action_classes: vec![
                 ActionClass::Exec,
                 ActionClass::FileWrite,
@@ -99,5 +102,6 @@ pub(super) fn fail_closed_fallback_ruleset() -> SessionRuleSet {
             reason: "Session rules failed validation; failing closed on sensitive actions.".into(),
             next_step: "Inspect embedded session-rules pack integrity.".into(),
         }],
+        label_scopes: BTreeMap::new(),
     }
 }

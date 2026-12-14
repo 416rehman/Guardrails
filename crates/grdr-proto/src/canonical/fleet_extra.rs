@@ -137,7 +137,7 @@ pub mod fleet_defs {
 
     #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", default)]
-    pub struct UpdateReport {
+    pub struct ReportUpdateRequest {
         #[prost(string, tag = "1")]
         pub device_id: String,
         #[prost(string, tag = "2")]

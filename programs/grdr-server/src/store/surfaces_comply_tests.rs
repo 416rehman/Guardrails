@@ -315,6 +315,8 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         });
         g.approvals.push(ApprovalRequest {
             id: "apr-eva-1".into(),
@@ -405,6 +407,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
                 legal_basis: "Art. 6(1)(f)".into(),
                 status: ReidLifecycle::Approved,
                 approvers: vec!["a@other.example".into(), "b@other.example".into()],
+                quorum_evidence: Vec::new(),
                 resolved_identity: Some("Other Eva".into()),
                 created_at: now.to_string(),
                 resolved_at: Some(now.to_string()),
@@ -418,6 +421,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
                 legal_basis: "Art. 6(1)(f)".into(),
                 status: ReidLifecycle::Approved,
                 approvers: vec!["dpo@acme.example".into(), "owner@acme.example".into()],
+                quorum_evidence: Vec::new(),
                 resolved_identity: Some("Eva <eva@acme.example>".into()),
                 created_at: now.to_string(),
                 resolved_at: Some(now.to_string()),
@@ -588,6 +592,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
     let dir = test_scratch_dir("grdr-comply-quorum");
     let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
     let dpo_a = test_auth("org-default", "dpo-a@acme.example");
+    let dpo_c = test_auth("org-default", "dpo-c@acme.example");
     let rep_b = test_auth("org-default", "council-rep@acme.example");
     let non_group = test_auth("org-default", "outsider@acme.example");
 
@@ -685,6 +690,17 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
         )
         .await
         .unwrap();
+    let dpo_signed = state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: pending_hold.hold_id.clone(),
+                note: None,
+            },
+            &dpo_c,
+        )
+        .await
+        .unwrap();
+    assert_eq!(dpo_signed.lifecycle, "pending_quorum");
     assert!(
         state
             .approve_legal_hold(
@@ -919,6 +935,17 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         )
         .await
         .unwrap();
+    let counsel_c = test_auth("org-default", "dpo-c@acme.example");
+    let _first = state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: proposed.hold_id.clone(),
+                note: None,
+            },
+            &counsel_c,
+        )
+        .await
+        .unwrap();
     let active = state
         .approve_legal_hold(
             ApproveLegalHoldRequest {
@@ -1037,7 +1064,8 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             None,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .0;
     assert_eq!(op_rev_eu.config.unwrap().privacy_profile, "standard");
 
     let wc_rev = state
@@ -1054,7 +1082,8 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             None,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .0;
     state
         .apply_config_revision(&wc_rev.revision_id, &dpo_a, None)
         .await
@@ -1146,6 +1175,119 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+async fn apply_operator_profile(
+    state: &AppState,
+    auth: &AuthContext,
+    capture_level: &str,
+    privacy_profile: &str,
+) {
+    let rev = state
+        .stage_config_revision(
+            StageConfigRevisionRequest {
+                capture_level: capture_level.to_owned(),
+                privacy_profile: privacy_profile.to_owned(),
+                retention_preset: "default".into(),
+                otlp_enabled: false,
+                release_channel: "stable".into(),
+                summary: format!("Operator {privacy_profile}"),
+            },
+            auth,
+            None,
+        )
+        .await
+        .unwrap()
+        .0;
+    state
+        .apply_config_revision(&rev.revision_id, auth, None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn drill_down_enforces_active_operator_works_council_ceiling() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let auth = test_auth("org-default", "responder@acme.example");
+    let _ = state.get_compliance_workspace("org-default").await;
+
+    apply_operator_profile(&state, &auth, "metadata-and-signals", "standard").await;
+
+    let baseline = state
+        .validate_and_log_drill_down("prn_alice", None, None, "Baseline review", &auth)
+        .await
+        .unwrap();
+    assert_eq!(baseline.audit_kind, "audit.access");
+
+    // Raw tenant profile remains Standard while operator applies WorksCouncil.
+    apply_operator_profile(&state, &auth, "metadata-only", "works-council").await;
+    assert_eq!(
+        state
+            .inner
+            .read()
+            .await
+            .compliance_for("org-default")
+            .unwrap()
+            .privacy_profile,
+        PrivacyCeilingProfile::Standard
+    );
+
+    assert!(
+        state
+            .validate_and_log_drill_down("prn_alice", None, None, "Unscoped check", &auth)
+            .await
+            .is_err(),
+        "operator WorksCouncil ceiling must block unscoped drill-down"
+    );
+
+    let open_fnd_id = "fnd-op-ceiling-open".to_owned();
+    {
+        let mut g = state.inner.write().await;
+        g.findings.push(Finding {
+            id: open_fnd_id.clone(),
+            session_id: "sess-op-ceiling".into(),
+            device_id: "dev-op".into(),
+            device_name: "host-op".into(),
+            agent_name: "claude-code".into(),
+            class: FindingClass::Threat,
+            finding_class_other: None,
+            severity: FindingSeverity::High,
+            lifecycle: FindingLifecycle::Open,
+            rule_id: None,
+            title: "Active leak".into(),
+            summary: "Open finding for operator ceiling drill-down test".into(),
+            target: ".env".into(),
+            detected_at: Timestamp::now(),
+        });
+    }
+    let scoped = state
+        .validate_and_log_drill_down(
+            "prn_alice",
+            None,
+            Some(&open_fnd_id),
+            "Triage open finding",
+            &auth,
+        )
+        .await
+        .unwrap();
+    assert_eq!(scoped.audit_kind, "audit.access");
+
+    apply_operator_profile(&state, &auth, "metadata-and-signals", "standard").await;
+    assert!(
+        state
+            .validate_and_log_drill_down("prn_alice", None, None, "Standard restored", &auth)
+            .await
+            .is_ok()
+    );
+
+    state.mark_operator_ceiling_stale().await;
+    assert!(
+        state
+            .validate_and_log_drill_down("prn_alice", None, None, "Blocked when stale", &auth)
+            .await
+            .is_err(),
+        "stale operator ceiling must fall back fail-closed to WorksCouncil"
+    );
+}
+
 #[tokio::test]
 async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scoped() {
     use grdr_egress::OrgEgressSettings;
@@ -1218,6 +1360,8 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         });
         g.findings.push(Finding {
             id: "fnd-other-open".into(),
@@ -1281,10 +1425,20 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
     state
         .approve_legal_hold(
             ApproveLegalHoldRequest {
-                hold_id: hold.hold_id,
+                hold_id: hold.hold_id.clone(),
                 note: Some("Co-signed".into()),
             },
             &auth_2,
+        )
+        .await
+        .unwrap();
+    state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: hold.hold_id,
+                note: Some("Second co-sign".into()),
+            },
+            &auth_3,
         )
         .await
         .unwrap();
@@ -1688,6 +1842,8 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
                 key_id: None,
                 signature: None,
                 signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
             });
             g.approvals.push(ApprovalRequest {
                 id: apr_id.into(),
@@ -1776,6 +1932,7 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
             legal_basis: "Art. 6(1)(f)".into(),
             status: ReidLifecycle::Approved,
             approvers: vec!["a@alpha.example".into(), "b@alpha.example".into()],
+            quorum_evidence: Vec::new(),
             resolved_identity: Some("Alpha Shared".into()),
             created_at: now.to_string(),
             resolved_at: Some(now.to_string()),
@@ -1790,6 +1947,7 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
             legal_basis: "Art. 6(1)(f)".into(),
             status: ReidLifecycle::Approved,
             approvers: vec!["a@beta.example".into(), "b@beta.example".into()],
+            quorum_evidence: Vec::new(),
             resolved_identity: Some("Beta Shared".into()),
             created_at: now.to_string(),
             resolved_at: Some(now.to_string()),

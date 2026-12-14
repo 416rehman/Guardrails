@@ -8,7 +8,7 @@ use crate::limits_parse::validate_broker;
 use crate::limits_types::{
     LIMITS_SCHEMA_V1ALPHA1, LimitsConfig, LimitsError, PackLimits, ServerLimits, UplinkLimits,
 };
-use crate::limits_types_ops::ServerOperatorLimits;
+use crate::limits_types_ops::validate_support_access;
 use crate::limits_updater::validate_updater;
 use crate::limits_validate_endpoint::validate_endpoint;
 use crate::limits_validate_outbox::{validate_integrations, validate_outbox, validate_retry};
@@ -390,72 +390,44 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             1,
             100_000,
         ),
+        (
+            "server.operator.audit_archive_segment_entries",
+            u64::try_from(s.operator.audit_archive_segment_entries).unwrap_or(u64::MAX),
+            1,
+            100_000,
+        ),
+        (
+            "server.operator.ceiling_refresh_interval_ms",
+            s.operator.ceiling_refresh_interval_ms,
+            100,
+            60_000,
+        ),
+        (
+            "server.operator.ceiling_stale_after_ms",
+            s.operator.ceiling_stale_after_ms,
+            200,
+            600_000,
+        ),
+        (
+            "server.operator.cas_attempts",
+            u64::try_from(s.operator.cas_attempts).unwrap_or(u64::MAX),
+            1,
+            64,
+        ),
     ] {
         ensure_range(k, v, min, max)?;
     }
-    validate_support_access(&s.operator)
-}
-
-fn validate_support_access(o: &ServerOperatorLimits) -> Result<(), LimitsError> {
-    // Organisations are promised grants of at most 72 hours and break-glass of at most 4, so no
-    // deployment setting widens operator access past them.
-    for (key, value, max) in [
-        (
-            "server.operator.support_grant_max_hours",
-            o.support_grant_max_hours,
-            72,
-        ),
-        ("server.operator.break_glass_hours", o.break_glass_hours, 4),
-        (
-            "server.operator.support_text_max_chars",
-            o.support_text_max_chars,
-            4096,
-        ),
-        (
-            "server.operator.support_requests_per_requester_day",
-            o.support_requests_per_requester_day,
-            100,
-        ),
-        (
-            "server.operator.support_pending_hours",
-            o.support_pending_hours,
-            720,
-        ),
-        (
-            "server.operator.support_pending_per_requester",
-            o.support_pending_per_requester,
-            100,
-        ),
-        (
-            "server.operator.support_decision_attempts",
-            u32::try_from(o.support_decision_attempts).unwrap_or(u32::MAX),
-            64,
-        ),
-        (
-            "server.operator.support_quota_release_attempts",
-            u32::try_from(o.support_quota_release_attempts).unwrap_or(u32::MAX),
-            64,
-        ),
-        (
-            "server.operator.support_request_window_hours",
-            o.support_request_window_hours,
-            168,
-        ),
-        (
-            "server.operator.support_record_retention_days",
-            o.support_record_retention_days,
-            2_557,
-        ),
-    ] {
-        ensure_range(key, u64::from(value), 1, max)?;
-    }
-    ensure_range(
-        "server.operator.support_grant_default_hours",
-        u64::from(o.support_grant_default_hours),
-        1,
-        u64::from(o.support_grant_max_hours),
+    ensure_le(
+        "server.operator.audit_archive_segment_entries",
+        u64::try_from(s.operator.audit_archive_segment_entries).unwrap_or(u64::MAX),
+        u64::try_from(s.operator.max_audit_entries).unwrap_or(u64::MAX),
     )?;
-    Ok(())
+    ensure_le(
+        "server.operator.ceiling_refresh_interval_ms",
+        s.operator.ceiling_refresh_interval_ms.saturating_mul(2),
+        s.operator.ceiling_stale_after_ms,
+    )?;
+    validate_support_access(&s.operator)
 }
 
 pub(crate) fn bound_err(key: &str, reason: &str) -> LimitsError {
@@ -465,7 +437,7 @@ pub(crate) fn bound_err(key: &str, reason: &str) -> LimitsError {
     }
 }
 
-fn ensure_range(key: &str, value: u64, min: u64, max: u64) -> Result<(), LimitsError> {
+pub(crate) fn ensure_range(key: &str, value: u64, min: u64, max: u64) -> Result<(), LimitsError> {
     if !(min..=max).contains(&value) {
         return Err(bound_err(key, &format!("must be in {min}..={max}")));
     }

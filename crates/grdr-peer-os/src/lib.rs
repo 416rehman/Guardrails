@@ -3,6 +3,8 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod binary_sig;
+#[cfg(any(windows, target_os = "macos"))]
+mod binary_sig_os;
 pub mod decision;
 pub mod fs_open;
 mod fs_open_trust;
@@ -24,6 +26,7 @@ mod macos_tcp_peer;
 pub mod openpgp;
 mod parent_chain;
 pub mod path_check;
+pub mod peer_hold;
 pub mod process_name;
 mod scm_probe;
 pub mod tcp_peer;
@@ -43,6 +46,8 @@ pub mod unix_peer;
 mod unix_peer_hold;
 #[cfg(unix)]
 mod unix_peer_ids;
+#[cfg(unix)]
+pub mod unix_proc;
 #[cfg(windows)]
 pub mod win_account_domain;
 #[cfg(windows)]

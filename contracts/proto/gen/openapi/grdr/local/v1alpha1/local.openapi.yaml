@@ -1,0 +1,1034 @@
+openapi: 3.1.0
+info:
+  title: grdr.local.v1alpha1
+  description: API documentation for grdr.local.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.local.v1alpha1.BrokerService/RequestLease:
+    post:
+      tags:
+        - grdr.local.v1alpha1.BrokerService
+      summary: RequestLease
+      description: Requests a scoped credential lease after kernel peer and lineage validation.
+      operationId: grdr.local.v1alpha1.BrokerService.RequestLease
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.local.v1alpha1.RequestLeaseRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.local.v1alpha1.RequestLeaseResponse'
+  /grdr.local.v1alpha1.LocalService/Explain:
+    post:
+      tags:
+        - grdr.local.v1alpha1.LocalService
+      summary: Explain
+      description: Returns explanation details for a receipt reference.
+      operationId: grdr.local.v1alpha1.LocalService.Explain
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.local.v1alpha1.ExplainRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.local.v1alpha1.ExplainResponse'
+  /grdr.local.v1alpha1.LocalService/GetStatus:
+    post:
+      tags:
+        - grdr.local.v1alpha1.LocalService
+      summary: GetStatus
+      description: Returns current device health, assurance, and stale flags.
+      operationId: grdr.local.v1alpha1.LocalService.GetStatus
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.local.v1alpha1.GetStatusRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.local.v1alpha1.GetStatusResponse'
+  /grdr.local.v1alpha1.LocalService/LocalQuery:
+    post:
+      tags:
+        - grdr.local.v1alpha1.LocalService
+      summary: LocalQuery
+      description: Queries bounded local endpoint metadata tables.
+      operationId: grdr.local.v1alpha1.LocalService.LocalQuery
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.local.v1alpha1.LocalQueryRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.local.v1alpha1.LocalQueryResponse'
+  /grdr.local.v1alpha1.LocalService/Propose:
+    post:
+      tags:
+        - grdr.local.v1alpha1.LocalService
+      summary: Propose
+      description: Submits a non-authoritative widening or mode-change proposal.
+      operationId: grdr.local.v1alpha1.LocalService.Propose
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.local.v1alpha1.ProposeRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.local.v1alpha1.ProposeResponse'
+  /grdr.local.v1alpha1.McpRelayService/OpenRelay:
+    post:
+      tags:
+        - grdr.local.v1alpha1.McpRelayService
+      summary: OpenRelay
+      description: Opens a relay channel bound to a pinned MCP server launch digest.
+      operationId: grdr.local.v1alpha1.McpRelayService.OpenRelay
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.local.v1alpha1.OpenRelayRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.local.v1alpha1.OpenRelayResponse'
+  /grdr.local.v1alpha1.McpRelayService/SendFrame:
+    post:
+      tags:
+        - grdr.local.v1alpha1.McpRelayService
+      summary: SendFrame
+      description: Sends a chunked MCP JSON-RPC frame for inspection and routing.
+      operationId: grdr.local.v1alpha1.McpRelayService.SendFrame
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.local.v1alpha1.SendFrameRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.local.v1alpha1.SendFrameResponse'
+components:
+  schemas:
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    google.protobuf.Duration:
+      type: string
+      pattern: ^-?[0-9]+(\.[0-9]{1,9})?s$
+      description: A signed duration in seconds, with up to nine fractional digits and an `s` suffix (for example, `3s` or `-0.001s`).
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.assurance.v1alpha1.AssuranceRecord:
+      type: object
+      properties:
+        sessionId:
+          type:
+            - string
+            - "null"
+          title: session_id
+          description: Linked session identifier when scoped to a session.
+        deviceId:
+          type: string
+          title: device_id
+          description: Endpoint device identifier.
+        agentInstanceId:
+          type: string
+          title: agent_instance_id
+          description: Agent instance identifier.
+        visibility:
+          title: visibility
+          description: Rolled-up visibility tier readable by Cedar policy.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Visibility'
+        control:
+          title: control
+          description: Rolled-up control strength readable by Cedar policy.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlStrength'
+        onFailure:
+          title: on_failure
+          description: Rolled-up failure behaviour readable by Cedar policy.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.OnFailure'
+        tamper:
+          title: tamper
+          description: Endpoint tamper resistance tier readable by Cedar policy.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.TamperGrade'
+        level:
+          title: level
+          description: Human summary level AL0..AL4 (display only; policy never reads level).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.AssuranceLevel'
+        capabilities:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.assurance.v1alpha1.ControlPointCapability'
+          title: capabilities
+          description: Per-control-point capabilities backing this assurance calculation.
+        probes:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.assurance.v1alpha1.CapabilityProbeResult'
+          title: probes
+          description: Probe outcomes backing this record.
+        nextLevelBlockers:
+          type: array
+          items:
+            type: string
+          title: next_level_blockers
+          description: Blocker codes preventing elevation to the next assurance level.
+        evaluatedAt:
+          title: evaluated_at
+          description: Timestamp when the record was computed.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: AssuranceRecord
+      additionalProperties: false
+      description: Evaluated four-axis assurance state and computed level emitted as assurance.record (07 section 11).
+    grdr.assurance.v1alpha1.CapabilityProbeResult:
+      type: object
+      properties:
+        probeName:
+          type: string
+          title: probe_name
+          description: Registered probe name (for example hook-canary or lsm-attach).
+        passed:
+          type: boolean
+          title: passed
+          description: True when probe passed within budget.
+        detailCode:
+          type: string
+          title: detail_code
+          description: Diagnostic reason code when failed or downgraded.
+        measuredAt:
+          title: measured_at
+          description: Timestamp when probe executed.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: CapabilityProbeResult
+      additionalProperties: false
+      description: Single capability or canary self-test result contributing to assurance calculation.
+    grdr.assurance.v1alpha1.ControlPointCapability:
+      type: object
+      properties:
+        controlPoint:
+          title: control_point
+          description: Control point reporting capability.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlPoint'
+        actionClass:
+          title: action_class
+          description: Action class governed by this capability row.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+        attached:
+          type: boolean
+          title: attached
+          description: True when listener or sensor attachment succeeded.
+        enforcing:
+          type: boolean
+          title: enforcing
+          description: True when enforcing rather than monitor-only.
+        visibility:
+          title: visibility
+          description: Effective visibility grade for this action class.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Visibility'
+        control:
+          title: control
+          description: Effective control strength for this action class.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlStrength'
+        onFailure:
+          title: on_failure
+          description: Effective failure handling mode proven for this control point.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.OnFailure'
+      title: ControlPointCapability
+      additionalProperties: false
+      description: Per-(control_point, action_class) enforcement capability state measured on the endpoint.
+    grdr.common.v1alpha1.ActionClass:
+      type: string
+      title: ActionClass
+      enum:
+        - ACTION_CLASS_UNSPECIFIED
+        - ACTION_CLASS_EXEC
+        - ACTION_CLASS_FILE_READ
+        - ACTION_CLASS_FILE_WRITE
+        - ACTION_CLASS_FILE_DELETE
+        - ACTION_CLASS_NET_CONNECT
+        - ACTION_CLASS_NET_REQUEST
+        - ACTION_CLASS_LLM_REQUEST
+        - ACTION_CLASS_MCP_CONNECT
+        - ACTION_CLASS_MCP_CALL
+        - ACTION_CLASS_CRED_USE
+        - ACTION_CLASS_AGENT_SPAWN
+        - ACTION_CLASS_CONFIG_CHANGE
+        - ACTION_CLASS_ELEVATE
+        - ACTION_CLASS_UI_ACT
+        - ACTION_CLASS_DATA_FLOW
+      description: High-level agent action classification evaluated by policy (closed enum; Design 04 R-1/13).
+    grdr.common.v1alpha1.ApprovalGrade:
+      type: string
+      title: ApprovalGrade
+      enum:
+        - APPROVAL_GRADE_UNSPECIFIED
+        - APPROVAL_GRADE_G0
+        - APPROVAL_GRADE_G1
+        - APPROVAL_GRADE_G2
+        - APPROVAL_GRADE_G3
+      description: Approval grade required to grant an Ask/StepUp request.
+    grdr.common.v1alpha1.AssuranceLevel:
+      type: string
+      title: AssuranceLevel
+      enum:
+        - ASSURANCE_LEVEL_UNSPECIFIED
+        - ASSURANCE_LEVEL_AL0
+        - ASSURANCE_LEVEL_AL1
+        - ASSURANCE_LEVEL_AL2
+        - ASSURANCE_LEVEL_AL3
+        - ASSURANCE_LEVEL_AL4
+      description: Composite endpoint/agent assurance level (AL0..AL4).
+    grdr.common.v1alpha1.ControlPoint:
+      type: string
+      title: ControlPoint
+      enum:
+        - CONTROL_POINT_UNSPECIFIED
+        - CONTROL_POINT_HOOK
+        - CONTROL_POINT_MCP_BROKER
+        - CONTROL_POINT_PROXY
+        - CONTROL_POINT_SANDBOX
+        - CONTROL_POINT_SENSOR
+        - CONTROL_POINT_BROWSER
+        - CONTROL_POINT_GATEWAY
+        - CONTROL_POINT_CONNECTOR
+      description: Enforcement surface where an action attempt was intercepted (closed enum; Design 04).
+    grdr.common.v1alpha1.ControlStrength:
+      type: string
+      title: ControlStrength
+      enum:
+        - CONTROL_STRENGTH_UNSPECIFIED
+        - CONTROL_STRENGTH_NONE
+        - CONTROL_STRENGTH_REQUEST
+        - CONTROL_STRENGTH_SCOPED_BOUNDARY
+        - CONTROL_STRENGTH_MANDATORY_BOUNDARY
+      description: Enforcement boundary control strength.
+    grdr.common.v1alpha1.DataClass:
+      type: string
+      title: DataClass
+      enum:
+        - DATA_CLASS_UNSPECIFIED
+        - DATA_CLASS_IDENTIFIER
+        - DATA_CLASS_STRUCTURAL
+        - DATA_CLASS_DERIVED
+        - DATA_CLASS_CONTENT
+      description: Sensitivity data classification attached to every schema field (P8, D-51, RFC 0006).
+    grdr.common.v1alpha1.DecimalInput:
+      type: object
+      properties:
+        raw:
+          type: string
+          title: raw
+          description: Canonical decimal ASCII string without lossy floating-point conversion.
+        scale:
+          type: integer
+          title: scale
+          description: Fractional scale digits preserved during rendering.
+      title: DecimalInput
+      additionalProperties: false
+      description: Exact fixed-point decimal string representation passed into MessageFormat2 tokens.
+    grdr.common.v1alpha1.FindingSeverity:
+      type: string
+      title: FindingSeverity
+      enum:
+        - FINDING_SEVERITY_UNSPECIFIED
+        - FINDING_SEVERITY_LOW
+        - FINDING_SEVERITY_MEDIUM
+        - FINDING_SEVERITY_HIGH
+        - FINDING_SEVERITY_CRITICAL
+      description: Severity level of a finding or incident.
+    grdr.common.v1alpha1.InstallProfile:
+      type: string
+      title: InstallProfile
+      enum:
+        - INSTALL_PROFILE_UNSPECIFIED
+        - INSTALL_PROFILE_USER
+        - INSTALL_PROFILE_PROTECTED
+      description: Endpoint daemon installation profile.
+    grdr.common.v1alpha1.MessageArg:
+      type: object
+      not:
+        allOf:
+          - anyOf:
+              - required:
+                  - textStructural
+              - required:
+                  - textIdentifier
+              - required:
+                  - textContent
+              - required:
+                  - integer
+              - required:
+                  - decimal
+              - required:
+                  - timestamp
+              - required:
+                  - duration
+          - not:
+              oneOf:
+                - required:
+                    - textStructural
+                - required:
+                    - textIdentifier
+                - required:
+                    - textContent
+                - required:
+                    - integer
+                - required:
+                    - decimal
+                - required:
+                    - timestamp
+                - required:
+                    - duration
+      properties:
+        name:
+          type: string
+          title: name
+          description: Placeholder argument name matching the language-token catalogue schema.
+        valueClass:
+          title: value_class
+          description: Data classification inherited by this specific argument value.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.DataClass'
+        textStructural:
+          type: string
+          title: text_structural
+          description: Structural metadata text argument.
+        textIdentifier:
+          type: string
+          title: text_identifier
+          description: Subject or identifier text argument subject to privacy profile masking.
+        textContent:
+          type: string
+          title: text_content
+          description: Content argument gated by capture policy and content grants.
+        integer:
+          type: string
+          title: integer
+          format: int64
+          description: Integer quantity formatted per negotiated locale.
+        decimal:
+          title: decimal
+          description: Exact fixed-point decimal quantity.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.DecimalInput'
+        timestamp:
+          title: timestamp
+          description: Timestamp formatted in caller timezone.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        duration:
+          title: duration
+          description: Bounded duration formatted for human readers.
+          $ref: '#/components/schemas/google.protobuf.Duration'
+      title: MessageArg
+      additionalProperties: false
+      description: |-
+        Single typed placeholder argument supplied to a MessageRef language token.
+
+        At most one of `textStructural`, `textIdentifier`, `textContent`, `integer`, `decimal`, `timestamp`, `duration` may be set.
+    grdr.common.v1alpha1.MessageRef:
+      type: object
+      properties:
+        tokenId:
+          type: string
+          title: token_id
+          description: Registered language-token identifier (for example "verdict.block.headline").
+        args:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.MessageArg'
+          title: args
+          description: Typed named arguments bound to the language token.
+        sourceHash:
+          type: string
+          title: source_hash
+          description: Digest of the token catalogue source from which this reference was constructed.
+      title: MessageRef
+      additionalProperties: false
+      description: Localisable message reference rendered by UI kits without leaking raw English templates.
+    grdr.common.v1alpha1.OnFailure:
+      type: string
+      title: OnFailure
+      enum:
+        - ON_FAILURE_UNSPECIFIED
+        - ON_FAILURE_OPEN
+        - ON_FAILURE_CLOSED
+      description: Failure disposition when an enforcer is unreachable.
+    grdr.common.v1alpha1.TamperGrade:
+      type: string
+      title: TamperGrade
+      enum:
+        - TAMPER_GRADE_UNSPECIFIED
+        - TAMPER_GRADE_USER
+        - TAMPER_GRADE_ADMIN
+        - TAMPER_GRADE_PLATFORM
+      description: Tamper-resistance grade of the deployed boundary.
+    grdr.common.v1alpha1.Verdict:
+      type: string
+      title: Verdict
+      enum:
+        - VERDICT_UNSPECIFIED
+        - VERDICT_ALLOW
+        - VERDICT_MODIFY
+        - VERDICT_STEP_UP
+        - VERDICT_DEFER
+        - VERDICT_DENY
+      description: Enforcement verdict returned by policy evaluation.
+    grdr.common.v1alpha1.Visibility:
+      type: string
+      title: Visibility
+      enum:
+        - VISIBILITY_UNSPECIFIED
+        - VISIBILITY_NONE
+        - VISIBILITY_CLAIMED
+        - VISIBILITY_OBSERVED
+        - VISIBILITY_CROSS_CHECKED
+      description: Agent telemetry visibility strength.
+    grdr.local.v1alpha1.ExplainRequest:
+      type: object
+      properties:
+        reference:
+          type: string
+          title: reference
+          description: Receipt identifier or digest prefix to explain.
+      title: ExplainRequest
+      additionalProperties: false
+      description: Request explaining a local decision or receipt reference (`grdr why`).
+    grdr.local.v1alpha1.ExplainResponse:
+      type: object
+      properties:
+        receiptId:
+          type: string
+          title: receipt_id
+          description: Matched receipt identifier.
+        verdict:
+          title: verdict
+          description: Enforced policy verdict.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
+        explanation:
+          title: explanation
+          description: Localised explanation message reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.MessageRef'
+        ruleId:
+          type:
+            - string
+            - "null"
+          title: rule_id
+          description: Rule identifier when triggered.
+      title: ExplainResponse
+      additionalProperties: false
+      description: Structured explanation response for a decision receipt.
+    grdr.local.v1alpha1.GetStatusRequest:
+      type: object
+      title: GetStatusRequest
+      additionalProperties: false
+      description: Request for local daemon health, version, and active assurance status.
+    grdr.local.v1alpha1.GetStatusResponse:
+      type: object
+      properties:
+        summaryState:
+          type: string
+          title: summary_state
+          description: Overall endpoint state (`protected`, `degraded`, `safe_mode`).
+        stale:
+          type: boolean
+          title: stale
+          description: True when update metadata or certificates exceeded freshness window.
+        installProfile:
+          title: install_profile
+          description: Active install privilege profile.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.InstallProfile'
+        daemonVersion:
+          type: string
+          title: daemon_version
+          description: Running daemon software version.
+        conditions:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.local.v1alpha1.HealthCondition'
+          title: conditions
+          description: Active endpoint health conditions.
+        assuranceRecords:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.assurance.v1alpha1.AssuranceRecord'
+          title: assurance_records
+          description: Active session assurance snapshots.
+      title: GetStatusResponse
+      additionalProperties: false
+      description: Local daemon snapshot status response.
+    grdr.local.v1alpha1.HealthCondition:
+      type: object
+      properties:
+        code:
+          type: string
+          title: code
+          description: Registered health condition code (for example spool-shedding, handover).
+        severity:
+          title: severity
+          description: Condition severity tier.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingSeverity'
+        summary:
+          title: summary
+          description: Localised human summary token reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.MessageRef'
+        firstSeenAt:
+          title: first_seen_at
+          description: First-seen timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: HealthCondition
+      additionalProperties: false
+      description: Local health condition entry exposed by `grdr status` and tray clients (11 section 11).
+    grdr.local.v1alpha1.LocalQueryRequest:
+      type: object
+      properties:
+        entity:
+          type: string
+          title: entity
+          description: Target entity name (sessions, attempts, receipts, findings).
+        limit:
+          type: integer
+          title: limit
+          description: Maximum rows to return.
+      title: LocalQueryRequest
+      additionalProperties: false
+      description: Local SQLite history metadata query request scoped to caller principal.
+    grdr.local.v1alpha1.LocalQueryResponse:
+      type: object
+      properties:
+        rowsJson:
+          type: array
+          items:
+            type: string
+          title: rows_json
+          description: Returned JSON-encoded metadata summaries.
+      title: LocalQueryResponse
+      additionalProperties: false
+      description: Local query response returning bounded serialized rows without secret fields.
+    grdr.local.v1alpha1.OpenRelayRequest:
+      type: object
+      properties:
+        mcpId:
+          type: string
+          title: mcp_id
+          description: Target MCP server identifier.
+        launchDigest:
+          type: string
+          title: launch_digest
+          description: SHA-256 digest of server launch specification.
+      title: OpenRelayRequest
+      additionalProperties: false
+      description: Request opening an unopened MCP relay session through the daemon toward `grdr-proxy` (17).
+    grdr.local.v1alpha1.OpenRelayResponse:
+      type: object
+      properties:
+        relayId:
+          type: string
+          title: relay_id
+          description: Relay stream identifier.
+      title: OpenRelayResponse
+      additionalProperties: false
+      description: Response confirming relay session handle establishment.
+    grdr.local.v1alpha1.ProposeRequest:
+      type: object
+      properties:
+        proposalKind:
+          type: string
+          title: proposal_kind
+          description: Proposal kind (mode_change, grant_request, containment_toggle, capture_level_change).
+        targetId:
+          type: string
+          title: target_id
+          description: Target rule, pack, or setting identifier.
+        desiredValue:
+          type: string
+          title: desired_value
+          description: Proposed new mode or setting value.
+        rationale:
+          type: string
+          title: rationale
+          description: Caller-supplied rationale text.
+      title: ProposeRequest
+      additionalProperties: false
+      description: Non-authoritative proposal request from CLI, tray, or desktop awaiting step-up verification (D-31).
+    grdr.local.v1alpha1.ProposeResponse:
+      type: object
+      properties:
+        proposalId:
+          type: string
+          title: proposal_id
+          description: Created proposal identifier.
+        requiredGrade:
+          title: required_grade
+          description: Minimum approval grade needed to enact the change.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalGrade'
+        requiresStepUp:
+          type: boolean
+          title: requires_step_up
+          description: True when waiting on `grdr-approve` step-up.
+      title: ProposeResponse
+      additionalProperties: false
+      description: Response registering a pending proposal (never directly activating a widening change).
+    grdr.local.v1alpha1.RelayDisposition:
+      type: string
+      title: RelayDisposition
+      enum:
+        - RELAY_DISPOSITION_UNSPECIFIED
+        - RELAY_DISPOSITION_FORWARD
+        - RELAY_DISPOSITION_REPLACE
+        - RELAY_DISPOSITION_REPLY
+        - RELAY_DISPOSITION_DROP
+      description: Instruction disposition returned by MCP relay inspection.
+    grdr.local.v1alpha1.RequestLeaseRequest:
+      type: object
+      properties:
+        helper:
+          type: string
+          title: helper
+          description: Helper identifier making the request.
+        protocolFrame:
+          type: string
+          title: protocol_frame
+          format: byte
+          description: Framed upstream token exchange or helper payload.
+        attestation:
+          type: string
+          title: attestation
+          format: byte
+          description: Signed boot-key attestation for caller lineage verification.
+      title: RequestLeaseRequest
+      additionalProperties: false
+      description: Credential broker release/inject request routed from helper spokes through the daemon (15 section 15).
+    grdr.local.v1alpha1.RequestLeaseResponse:
+      type: object
+      properties:
+        leaseId:
+          type: string
+          title: lease_id
+          description: Issued lease identifier (Empty if denied).
+        expiresAt:
+          title: expires_at
+          description: Lease expiration timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        responseFrame:
+          type: string
+          title: response_frame
+          format: byte
+          description: Opaque protocol frame returned to helper process.
+      title: RequestLeaseResponse
+      additionalProperties: false
+      description: Credential broker response indicating lease grant or denial (never plaintext secret in metadata logs).
+    grdr.local.v1alpha1.SendFrameRequest:
+      type: object
+      properties:
+        relayId:
+          type: string
+          title: relay_id
+          description: Relay stream identifier.
+        payload:
+          type: string
+          title: payload
+          format: byte
+          description: Raw frame chunk bytes.
+        endOfFrame:
+          type: boolean
+          title: end_of_frame
+          description: True on the final chunk of an MCP frame.
+      title: SendFrameRequest
+      additionalProperties: false
+      description: Chunked MCP JSON-RPC relay frame bounded below 2 MiB IPC limit.
+    grdr.local.v1alpha1.SendFrameResponse:
+      type: object
+      properties:
+        disposition:
+          title: disposition
+          description: Instruction deciding frame fate.
+          $ref: '#/components/schemas/grdr.local.v1alpha1.RelayDisposition'
+        payload:
+          type:
+            - string
+            - "null"
+          title: payload
+          format: byte
+          description: Replacement or synthetic reply bytes when disposition is REPLACE or REPLY.
+      title: SendFrameResponse
+      additionalProperties: false
+      description: Relay disposition returned after proxy inspection.
+    grdr.local.v1alpha1.SubscribeRequest:
+      type: object
+      properties:
+        topics:
+          type: array
+          items:
+            type: string
+          title: topics
+          description: Topic filter (decisions, health, approvals).
+        credit:
+          type: integer
+          title: credit
+          description: Initial flow-control receive credit count.
+      title: SubscribeRequest
+      additionalProperties: false
+      description: Request opening a credit-flow-controlled local notification subscription.
+    grdr.local.v1alpha1.SubscribeResponse:
+      type: object
+      properties:
+        topic:
+          type: string
+          title: topic
+          description: Notification topic name.
+        message:
+          title: message
+          description: Localised message reference describing the update.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.MessageRef'
+        seq:
+          type: string
+          title: seq
+          format: int64
+          description: Monotonic stream sequence number.
+      title: SubscribeResponse
+      additionalProperties: false
+      description: Local notification event delivered under credit flow control.
+security: []
+tags:
+  - name: grdr.local.v1alpha1.LocalService
+    description: Local control and read service exposed on `grdr-daemon`'s `local` socket/pipe.
+  - name: grdr.local.v1alpha1.BrokerService
+    description: Endpoint credential broker IPC service mediated exclusively by the daemon.
+  - name: grdr.local.v1alpha1.McpRelayService
+    description: Unopened MCP framing relay between `grdr-mcp` and `grdr-proxy` via the daemon.

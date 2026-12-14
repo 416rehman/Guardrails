@@ -92,6 +92,10 @@ struct CanonicalReceipt<'a> {
     session_state_seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bundle_digest: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claimed_session_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root_session_id: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -360,6 +364,8 @@ pub fn canonical_receipt_payload(
         provenance: ctx.provenance.as_deref(),
         session_state_seq: ctx.session_state_seq,
         bundle_digest: ctx.bundle_digest.as_deref(),
+        claimed_session_id: receipt.claimed_session_id.as_deref(),
+        root_session_id: receipt.root_session_id.as_deref(),
     })
 }
 
@@ -482,6 +488,8 @@ mod tests {
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         };
         let ctx = ReceiptReplayContext {
             provenance: Some("hook-broker".into()),
@@ -543,6 +551,8 @@ mod tests {
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         };
 
         for bad in ["", "   ", "\t\n"] {

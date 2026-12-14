@@ -445,13 +445,18 @@ pub(crate) fn build_updater_args(
     let registry_authority = grdr_peer_os::win_registry::read_windows_update_authority();
     #[cfg(not(windows))]
     let registry_authority = None;
+    let dist_keyring = grdr_ports::dist::load_embedded_dist_manifest()
+        .map_err(|e| DaemonError::InitFailed(format!("load embedded dist.toml: {e}")))?
+        .trust
+        .linux_pgp_keyring_path;
     let env_authority = std::env::var("GRDR_UPDATE_AUTHORITY").ok();
-    let update_env = grdr_wire::install_settings::resolve_update_environment(
+    let update_env = grdr_wire::install_settings::resolve_update_environment_with_dist_keyring(
         install_profile,
         data_dir,
         Some(state_dir),
         registry_authority,
         env_authority.as_deref(),
+        (!dist_keyring.is_empty()).then_some(dist_keyring.as_str()),
     );
     let channel = update_env
         .settings
@@ -496,6 +501,10 @@ pub(crate) fn build_updater_args(
     if let Some(dep_root) = update_env.deployment_root_path {
         args.push("--deployment-root-json".to_string());
         args.push(dep_root.display().to_string());
+    }
+    if let Some(keyring_path) = update_env.pgp_keyring_path {
+        args.push("--pgp-keyring".to_string());
+        args.push(keyring_path.display().to_string());
     }
     if let Some(dep_id) = deployment_id {
         if !grdr_model::enrolment::is_valid_deployment_id(dep_id) {
@@ -760,6 +769,70 @@ mod tests {
                 "recovered spec must carry new deployment_id"
             );
         }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn build_updater_args_passes_discovered_and_configured_pgp_keyring() {
+        let base = std::env::temp_dir().join(format!(
+            "grdr-daemon-keyring-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state_dir = base.join("state");
+        let data_dir = base.join("data");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let no_keyring_args = build_updater_args(
+            &state_dir,
+            &data_dir,
+            None,
+            InstallProfile::Protected,
+            UpdateAuthorityKind::SelfManaged,
+        )
+        .unwrap();
+        assert!(!no_keyring_args.iter().any(|a| a == "--pgp-keyring"));
+
+        let default_keyring = data_dir.join("release-signing.asc");
+        std::fs::write(&default_keyring, b"default-asc-keyring").unwrap();
+        let discovered_args = build_updater_args(
+            &state_dir,
+            &data_dir,
+            None,
+            InstallProfile::Protected,
+            UpdateAuthorityKind::SelfManaged,
+        )
+        .unwrap();
+        assert!(
+            discovered_args
+                .windows(2)
+                .any(|w| { w == ["--pgp-keyring", &default_keyring.display().to_string(),] })
+        );
+
+        let configured_keyring = data_dir.join("pinned-signing.asc");
+        std::fs::write(&configured_keyring, b"configured-asc-keyring").unwrap();
+        let install_toml = format!(
+            "[updates]\npgp_keyring_path = \"{}\"\n",
+            configured_keyring
+                .display()
+                .to_string()
+                .replace('\\', "\\\\")
+        );
+        std::fs::write(state_dir.join("install.toml"), install_toml).unwrap();
+        let configured_args = build_updater_args(
+            &state_dir,
+            &data_dir,
+            None,
+            InstallProfile::Protected,
+            UpdateAuthorityKind::SelfManaged,
+        )
+        .unwrap();
+        assert!(
+            configured_args
+                .windows(2)
+                .any(|w| { w == ["--pgp-keyring", &configured_keyring.display().to_string(),] })
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }

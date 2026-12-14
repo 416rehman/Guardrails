@@ -68,6 +68,7 @@ SHA256_PREFIX_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
 KID_RE = re.compile(r"^kid_[0-9a-f]{16}\Z")
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+CARGO_DEP_SECTIONS = ("dependencies", "dev-dependencies", "build-dependencies")
 TUF_ROLE_ORDER = (
     "root",
     "timestamp",
@@ -812,6 +813,96 @@ def render_user_install(
     return script_out, unit_out
 
 
+def _expand_workspace_paths(
+    root_resolved: Path, raw_patterns: Any, *, require_existing: bool
+) -> list[Path]:
+    if not isinstance(raw_patterns, list):
+        raise ValueError("Cargo.toml [workspace] members/exclude must be lists")
+    paths: list[Path] = []
+    for raw in raw_patterns:
+        pattern = str(raw).strip()
+        if not pattern:
+            continue
+        if any(ch in pattern for ch in "*?["):
+            for match in sorted(root_resolved.glob(pattern)):
+                resolved = match.resolve()
+                if resolved.is_relative_to(root_resolved):
+                    paths.append(resolved)
+            continue
+        candidate = _confine_repo_path(root_resolved, pattern)
+        if require_existing and not candidate.exists():
+            raise ValueError(f"configured Cargo workspace member does not exist: {pattern}")
+        if candidate.exists():
+            paths.append(candidate)
+    return paths
+
+
+def _collect_cargo_manifests(root: Path, pkg_paths: list[str]) -> list[Path]:
+    root_resolved = root.resolve()
+    root_cargo_path = root_resolved / "Cargo.toml"
+    if not root_cargo_path.is_file():
+        raise FileNotFoundError(f"missing root Cargo.toml at {root_cargo_path}")
+    root_cargo = tomllib.loads(root_cargo_path.read_text("utf-8"))
+    workspace = root_cargo.get("workspace", {})
+    if not isinstance(workspace, dict):
+        raise ValueError("root Cargo.toml [workspace] must be a table")
+    excluded = set(_expand_workspace_paths(root_resolved, workspace.get("exclude", []), require_existing=False))
+
+    manifests: dict[Path, Path] = {}
+    if isinstance(root_cargo.get("package"), dict):
+        manifests[root_cargo_path] = root_cargo_path
+    for member_dir in _expand_workspace_paths(root_resolved, workspace.get("members", []), require_existing=True):
+        if member_dir in excluded or not member_dir.is_dir():
+            continue
+        manifest = (member_dir / "Cargo.toml").resolve()
+        if manifest.is_file():
+            manifests[manifest] = manifest
+    for pkg_path in pkg_paths:
+        manifest = (_confine_repo_path(root_resolved, pkg_path) / "Cargo.toml").resolve()
+        if manifest.is_file():
+            manifests[manifest] = manifest
+    return [manifests[path] for path in sorted(manifests)]
+
+
+def _iter_cargo_dep_tables(cargo_doc: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    scopes: list[tuple[str, dict[str, Any]]] = [("", cargo_doc)]
+    target_table = cargo_doc.get("target")
+    if isinstance(target_table, dict):
+        for target_cfg, target_sections in target_table.items():
+            if isinstance(target_sections, dict):
+                scopes.append((f"target.{target_cfg}.", target_sections))
+    return [
+        (f"{prefix}{section}", scope[section])
+        for prefix, scope in scopes
+        for section in CARGO_DEP_SECTIONS
+        if isinstance(scope.get(section), dict)
+    ]
+
+
+def _check_cargo_self_dependencies(root: Path, pkg_paths: list[str]) -> None:
+    root_resolved = root.resolve()
+    for manifest_path in _collect_cargo_manifests(root_resolved, pkg_paths):
+        cargo_doc = tomllib.loads(manifest_path.read_text("utf-8"))
+        pkg_name = cargo_doc.get("package", {}).get("name")
+        if not isinstance(pkg_name, str) or not pkg_name:
+            continue
+        manifest_dir = manifest_path.parent.resolve()
+        rel_manifest = manifest_path.relative_to(root_resolved).as_posix()
+        for section_label, dep_table in _iter_cargo_dep_tables(cargo_doc):
+            for dep_key, dep_spec in dep_table.items():
+                if dep_key != pkg_name or not isinstance(dep_spec, dict):
+                    continue
+                if dep_spec.get("package", dep_key) != pkg_name:
+                    continue
+                raw_path = dep_spec.get("path")
+                same_dir = isinstance(raw_path, str) and (manifest_dir / raw_path).resolve() == manifest_dir
+                if same_dir or dep_spec.get("workspace") is True:
+                    raise ValueError(
+                        f"{rel_manifest} [{section_label}] declares un-aliased self-dependency '{dep_key}' "
+                        f"(use a distinct dependency key with package = \"{pkg_name}\" to prevent release-please cycles)"
+                    )
+
+
 def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
     version_file = (root / "deploy" / "release" / "VERSION").read_text("utf-8").strip()
     if not SEMVER_RE.match(version_file):
@@ -819,6 +910,13 @@ def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
 
     rp_cfg = json.loads((root / "deploy" / "release" / "release-please-config.json").read_text("utf-8"))
     rp_manifest = json.loads((root / "deploy" / "release" / ".release-please-manifest.json").read_text("utf-8"))
+
+    if "bootstrap-sha" in rp_cfg:
+        bootstrap_sha = rp_cfg["bootstrap-sha"]
+        if not isinstance(bootstrap_sha, str) or not COMMIT_SHA_RE.match(bootstrap_sha):
+            raise ValueError(
+                f"release-please-config.json bootstrap-sha must be a 40-char lowercase hex commit SHA: {bootstrap_sha!r}"
+            )
 
     packages = rp_cfg.get("packages", {})
     if not packages or "." not in packages:
@@ -840,6 +938,8 @@ def check_release_configs(root: Path = ROOT) -> dict[str, Any]:
             meta = surfaces.get(crate_name, {})
             if meta.get("publish") is False or not meta:
                 raise ValueError(f"unpublished/internal crate '{pkg_path}' must not be in release-please-config.json")
+
+    _check_cargo_self_dependencies(root, list(packages))
 
     dist = tomllib.loads((root / "deploy" / "release" / "dist.toml").read_text("utf-8"))
     _extract_dist_oidc(dist, root=root)
