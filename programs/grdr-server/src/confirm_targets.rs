@@ -59,6 +59,7 @@ use grdr_proto::api::tenancy::{
     GetPrivacyConfigRequest, GetUserRequest, ListUsersRequest, UpdatePrivacyConfigRequest,
 };
 use grdr_proto::api::verdict::{EvaluateBrowserRequest, EvaluateRequest, IngestBatchRequest};
+use grdr_proto::canonical::fleet::{PendingCommandsRequest, UpdateReport};
 use grdr_proto::canonical::operator::ListOperatorAuditRequest;
 use grdr_proto::common::{ConfirmClass, KillAction, MethodDescriptor};
 use serde::{Deserialize, Serialize};
@@ -152,6 +153,8 @@ impl_non_typed_confirm_target!(
     ListDevicesRequest,
     DeviceCheckinRequest,
     RotateDeviceKeyRequest,
+    PendingCommandsRequest,
+    UpdateReport,
     ListAgentsRequest,
     ListMcpServersRequest,
     ListArtifactsRequest,

@@ -33,13 +33,13 @@ use std::pin::Pin;
 
 use axum::RequestExt as _;
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{Request, request::Parts};
 use axum::response::Response;
 use prost::Message;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use grdr_proto::common::{ErrorClass, RevisionMeta, find_method};
+use grdr_proto::common::{ErrorClass, MethodDescriptor, RevisionMeta, find_method};
 
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT};
 use crate::confirm::ConfirmRequestTarget;
@@ -135,11 +135,9 @@ where
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
 {
-    let (parts, body) = request.with_limited_body().into_parts();
-    let request_id = extract_request_id(&parts.headers);
-    let encoding = match negotiate_encoding(&parts.method, &parts.headers, &parts.uri) {
-        Ok(enc) => enc,
-        Err(err) => return encode_connect_error(WireEncoding::Json, &request_id, &err),
+    let (parts, body, request_id, encoding) = match parse_rpc_request(request) {
+        Ok(parsed) => parsed,
+        Err(resp) => return resp,
     };
 
     let Some(desc) = find_method(method_path) else {
@@ -157,6 +155,74 @@ where
             }),
         );
     };
+    serve_descriptor_parts(desc, state, parts, body, request_id, encoding, handler).await
+}
+
+pub async fn run_rpc_descriptor<Req, Resp, F, Fut>(
+    desc: &'static MethodDescriptor,
+    state: AppState,
+    request: Request<Body>,
+    handler: F,
+) -> Response
+where
+    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
+    Resp: Message + Serialize + Default + Send + 'static,
+    F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
+{
+    let (parts, body, request_id, encoding) = match parse_rpc_request(request) {
+        Ok(parsed) => parsed,
+        Err(resp) => return resp,
+    };
+    serve_descriptor_parts(
+        desc,
+        state,
+        parts,
+        body,
+        request_id,
+        encoding,
+        |state, auth, req| async move {
+            let (response, revision) = handler(state, auth, req).await?;
+            Ok(AuditedResponse {
+                response,
+                revision,
+                accessed_organisation: None,
+                on_audited: None,
+            })
+        },
+    )
+    .await
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_rpc_request(
+    request: Request<Body>,
+) -> Result<(Parts, Body, String, WireEncoding), Response> {
+    let (parts, body) = request.with_limited_body().into_parts();
+    let request_id = extract_request_id(&parts.headers);
+    let encoding = match negotiate_encoding(&parts.method, &parts.headers, &parts.uri) {
+        Ok(enc) => enc,
+        Err(err) => return Err(encode_connect_error(WireEncoding::Json, &request_id, &err)),
+    };
+    Ok((parts, body, request_id, encoding))
+}
+
+async fn serve_descriptor_parts<Req, Resp, F, Fut>(
+    desc: &'static MethodDescriptor,
+    state: AppState,
+    parts: Parts,
+    body: Body,
+    request_id: String,
+    encoding: WireEncoding,
+    handler: F,
+) -> Response
+where
+    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
+    Resp: Message + Serialize + Default + Send + 'static,
+    F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
+{
+    let method_path = desc.path;
 
     let auth = if method_path == PUBLIC_HEALTH_PATH {
         AuthContext {

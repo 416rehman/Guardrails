@@ -17,6 +17,8 @@ pub const CHECKIN_PATH: &str = "/grdr.api.inventory.v1alpha1.InventoryService/De
 pub const INGEST_PATH: &str = "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch";
 pub const ROTATE_DEVICE_KEY_PATH: &str =
     "/grdr.api.inventory.v1alpha1.InventoryService/RotateDeviceKey";
+pub const REPORT_UPDATE_PATH: &str = "/grdr.fleet.v1alpha1.FleetService/ReportUpdate";
+pub const PENDING_COMMANDS_PATH: &str = "/grdr.fleet.v1alpha1.FleetService/PendingCommands";
 pub const ENROL_TOKEN_HEADER: &str = "x-guardrails-enroll-token";
 pub const DEVICE_JSON_CONTENT_TYPE: &str = "application/json";
 pub const REQUEST_SIGNATURE_TTL_S: i64 = 300;
