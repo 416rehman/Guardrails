@@ -150,28 +150,33 @@ pub(crate) fn supervise_children(state: &DaemonState, clock: &SystemClock, hb_se
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
     let now = now_wall();
     let now_s = now.as_second();
-    let (epoch, active_digests) = state.inner.lock().map_or((1, Vec::new()), |g| {
-        let digests = g
-            .packs
-            .iter()
-            .map(|p| format!("{}:{}", p.id, p.version))
-            .collect();
-        (g.epoch, digests)
-    });
+    // Never block heartbeats behind a slow policy compile or snapshot write holding `state.inner`.
+    let epoch_opt = state.inner.try_lock().ok().map(|g| g.epoch);
 
-    supervise_engine_slot(state, hb_seq, mono, epoch, now, now_s, &active_digests);
-    supervise_auxiliary_slot(&state.uplink_child, hb_seq, mono, epoch, now, now_s);
-    supervise_auxiliary_slot(&state.updater_child, hb_seq, mono, epoch, now, now_s);
+    supervise_engine_slot(state, hb_seq, mono, epoch_opt, now, now_s);
+    supervise_auxiliary_slot(&state.uplink_child, hb_seq, mono, epoch_opt, now, now_s);
+    supervise_auxiliary_slot(&state.updater_child, hb_seq, mono, epoch_opt, now, now_s);
+}
+
+fn read_active_digests(state: &DaemonState) -> Vec<String> {
+    state.inner.lock().map_or_else(
+        |_| Vec::new(),
+        |g| {
+            g.packs
+                .iter()
+                .map(|p| format!("{}:{}", p.id, p.version))
+                .collect()
+        },
+    )
 }
 
 fn supervise_engine_slot(
     state: &DaemonState,
     hb_seq: u64,
     mono: u64,
-    epoch: u64,
+    epoch_opt: Option<u64>,
     now: Timestamp,
     now_s: i64,
-    active_digests: &[String],
 ) {
     let Ok(mut slot) = state.engine.lock() else {
         return;
@@ -181,13 +186,14 @@ fn supervise_engine_slot(
     let mut owed_engine_epoch = None;
     let mut failed_child = None;
     if let Some(child) = slot.child.as_mut() {
-        if !child.heartbeat_tick(hb_seq, mono, epoch, now) {
+        let hb_epoch = epoch_opt.unwrap_or_else(|| child.acked_epoch().unwrap_or(1));
+        if !child.heartbeat_tick(hb_seq, mono, hb_epoch, now) {
             let reason = child
                 .unhealthy_reason
                 .clone()
                 .unwrap_or_else(|| "child-unresponsive".to_string());
             failed_child = slot.child.take().map(|c| (reason, c));
-        } else {
+        } else if let Some(epoch) = epoch_opt {
             resend_action = child.resend_action(epoch, Instant::now());
             owed_engine_epoch = child.acked_epoch();
             if resend_action == ResendAction::Escalate {
@@ -204,7 +210,8 @@ fn supervise_engine_slot(
     }
 
     if let Some((reason, mut child)) = failed_child {
-        let transition = child.record_crash_event(now, active_digests);
+        let active_digests = read_active_digests(state);
+        let transition = child.record_crash_event(now, &active_digests);
         let fail_closed_ids = child.ladder.effective_floor().fail_closed_rule_ids.clone();
         slot.last_ladder_rung = transition.to;
         if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
@@ -229,7 +236,7 @@ fn supervise_engine_slot(
         if state.resend_bundle_in_background() {
             tracing::warn!(
                 engine_epoch = ?owed_engine_epoch,
-                daemon_epoch = epoch,
+                daemon_epoch = ?epoch_opt,
                 "engine missed a policy change; sending the bundle again"
             );
         }
@@ -282,7 +289,7 @@ fn supervise_auxiliary_slot(
     slot_mutex: &Arc<Mutex<ChildSlot>>,
     hb_seq: u64,
     mono: u64,
-    epoch: u64,
+    epoch_opt: Option<u64>,
     now: Timestamp,
     now_s: i64,
 ) {
@@ -291,7 +298,8 @@ fn supervise_auxiliary_slot(
     };
     let mut respawn_needed = false;
     if let Some(child) = slot.child.as_mut() {
-        if !child.heartbeat_tick(hb_seq, mono, epoch, now) {
+        let hb_epoch = epoch_opt.unwrap_or_else(|| child.acked_epoch().unwrap_or(1));
+        if !child.heartbeat_tick(hb_seq, mono, hb_epoch, now) {
             let transition = child.record_crash_event(now, &[]);
             slot.last_ladder_rung = transition.to;
             if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {

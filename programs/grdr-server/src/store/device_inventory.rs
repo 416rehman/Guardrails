@@ -233,7 +233,7 @@ impl AppState {
         }
         self.emit_live(
             &device_org,
-            "inventory:read",
+            crate::access::perm::INVENTORY_READ,
             "inventory.device",
             format!(
                 "Endpoint {} checked in ({} agents)",
@@ -379,7 +379,7 @@ impl AppState {
 
         self.emit_live(
             &device_org,
-            "inventory:read",
+            crate::access::perm::INVENTORY_READ,
             "inventory.update_report",
             format!(
                 "Endpoint {} update report ({}): {} -> {}",

@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthContext;
 
-use super::runtime::{api_bad_request, require_console_scope};
+use super::runtime::{api_bad_request, console_caller};
 use super::types::{
     FedError, FederationState, ScimGroupRecord, ScimUserRecord, ServerEnrolmentState,
     TenantFederationState,
@@ -77,7 +77,7 @@ pub async fn list_scim_groups(
     Query(q): Query<ScimListQuery>,
 ) -> Result<Json<ScimListResponse<serde_json::Value>>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:read")?;
+    let ctx = console_caller(auth.as_deref())?;
     let rt = st.runtime.read().await;
     let groups: Vec<serde_json::Value> = rt
         .tenant(&ctx.tenant_id)
@@ -104,7 +104,7 @@ pub async fn create_scim_group(
     Json(req): Json<ScimGroupCreateInput>,
 ) -> Result<Json<ScimGroupRecord>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:write")?;
+    let ctx = console_caller(auth.as_deref())?;
     if req.display_name.trim().is_empty() {
         return Err(api_bad_request("SCIM group displayName required"));
     }
@@ -128,7 +128,7 @@ pub async fn list_scim_agents(
     Query(q): Query<ScimListQuery>,
 ) -> Result<Json<ScimListResponse<ScimAgentResource>>, FedError> {
     st.ensure_healthy()?;
-    let ctx = require_console_scope(auth.as_deref(), "identity:read")?;
+    let ctx = console_caller(auth.as_deref())?;
     let rt = st.runtime.read().await;
     let all: Vec<ScimAgentResource> = rt
         .tenant(&ctx.tenant_id)

@@ -10,7 +10,9 @@ use grdr_model::eval::FourBucketSummary;
 use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, JobPort, JobState, OrgId, SingleCtx};
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+use grdr_schema::access::Realm;
+
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
 use crate::store::operations::OperationJournal;
 use crate::store::{EmbeddedStorage, LeaseConfig};
 
@@ -21,7 +23,10 @@ fn operator(tenant: &str) -> AuthContext {
         principal_id: format!("{tenant}-admin"),
         tenant_id: tenant.into(),
         plane: AuthPlane::Console,
-        scopes: vec!["*".into()],
+        kind: PrincipalKind::ServiceAccount,
+        roles: crate::access::all_builtin_roles(Realm::Console),
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     }
 }
