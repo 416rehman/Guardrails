@@ -446,7 +446,7 @@ fn stop_service_on_err_runs_proxy_identity_rollback_when_post_hook_launch_fails(
 
     let slot = Arc::new(Mutex::new(SupervisedProxyIdentity::Inactive));
     let rollback_slot = Arc::clone(&slot);
-    let post_hook_result: Result<(), SupervisorError> = (|| {
+    let post_hook_result: Result<(), SupervisorError> = {
         let _rollback = super::worker_process::StopServiceOnErr {
             service_name: "GuardrailsNonExistentServiceForUnitTest".to_owned(),
             timeout_ms: 50,
@@ -464,7 +464,7 @@ fn stop_service_on_err_runs_proxy_identity_rollback_when_post_hook_launch_fails(
         Err(SupervisorError::ChildError(
             "post-hook open_worker_process_for_job failed".to_owned(),
         ))
-    })();
+    };
 
     assert!(post_hook_result.is_err());
     assert_eq!(
