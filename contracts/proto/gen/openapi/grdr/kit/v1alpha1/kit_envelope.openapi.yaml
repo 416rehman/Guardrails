@@ -1,0 +1,251 @@
+openapi: 3.1.0
+info:
+  title: grdr.kit.v1alpha1
+  description: API documentation for grdr.kit.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.common.v1alpha1.CaptureLevel:
+      type: string
+      title: CaptureLevel
+      enum:
+        - CAPTURE_LEVEL_UNSPECIFIED
+        - CAPTURE_LEVEL_METADATA
+        - CAPTURE_LEVEL_REDACTED_ARGUMENTS
+        - CAPTURE_LEVEL_REDACTED_CONTENT
+        - CAPTURE_LEVEL_FULL_CONTENT
+      description: Endpoint capture ceiling controlling what field sensitivity classes leave the device (04, D-51).
+    grdr.common.v1alpha1.ChannelKind:
+      type: string
+      title: ChannelKind
+      enum:
+        - CHANNEL_KIND_UNSPECIFIED
+        - CHANNEL_KIND_HOOK_CALLBACK
+        - CHANNEL_KIND_SENSOR_EXEC
+        - CHANNEL_KIND_PROXY_HTTP
+        - CHANNEL_KIND_MCP_BROKER
+        - CHANNEL_KIND_OTLP
+        - CHANNEL_KIND_TRANSCRIPT_TAIL
+        - CHANNEL_KIND_OTHER
+      description: Telemetry capture channel used by a sensor or adapter (open enum).
+    grdr.common.v1alpha1.ControlPoint:
+      type: string
+      title: ControlPoint
+      enum:
+        - CONTROL_POINT_UNSPECIFIED
+        - CONTROL_POINT_HOOK
+        - CONTROL_POINT_MCP_BROKER
+        - CONTROL_POINT_PROXY
+        - CONTROL_POINT_SANDBOX
+        - CONTROL_POINT_SENSOR
+        - CONTROL_POINT_BROWSER
+        - CONTROL_POINT_GATEWAY
+        - CONTROL_POINT_CONNECTOR
+      description: Enforcement surface where an action attempt was intercepted (closed enum; Design 04).
+    grdr.common.v1alpha1.ExecutableRef:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Basename or catalogue executable label.
+        identity:
+          type: string
+          title: identity
+          description: Typed executable identity such as exe_sha256:... digest.
+        signer:
+          type:
+            - string
+            - "null"
+          title: signer
+          description: Signing subject or bundle identifier when verified on the endpoint.
+        executablePath:
+          type:
+            - string
+            - "null"
+          title: executable_path
+          description: Full executable path gated by capture level and sealable under D-35.
+      title: ExecutableRef
+      additionalProperties: false
+      description: Executable identity reference keyed by basename and content/identity digest.
+    grdr.common.v1alpha1.ProvenanceKind:
+      type: string
+      title: ProvenanceKind
+      enum:
+        - PROVENANCE_KIND_UNSPECIFIED
+        - PROVENANCE_KIND_OBSERVED
+        - PROVENANCE_KIND_CLAIMED
+        - PROVENANCE_KIND_INFERRED
+        - PROVENANCE_KIND_DERIVED
+      description: Trust tier classifying how an observation or claim was obtained.
+    grdr.common.v1alpha1.Redaction:
+      type: object
+      properties:
+        withheldClasses:
+          type: array
+          items:
+            type: string
+          title: withheld_classes
+          description: Wire names of withheld commitment data classes (for example "content.argument").
+        withheldFields:
+          type: array
+          items:
+            type: string
+          title: withheld_fields
+          description: Field paths stripped before leaving the device capture boundary.
+        reason:
+          type: string
+          title: reason
+          description: Policy or capture reason explaining why fields were withheld.
+        captureLevel:
+          type: string
+          title: capture_level
+          description: Active capture level applied at the boundary.
+      title: Redaction
+      additionalProperties: false
+      description: Explicit metadata recording what fields or classes were withheld under capture policy.
+    grdr.event.v1alpha1.Source:
+      type: object
+      properties:
+        controlPoint:
+          title: control_point
+          description: Control point emitting the observation.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlPoint'
+        channel:
+          title: channel
+          description: Acquisition channel inside the control point.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ChannelKind'
+        channelOther:
+          type:
+            - string
+            - "null"
+          title: channel_other
+          description: Custom channel label when channel is CHANNEL_KIND_OTHER.
+        provenance:
+          title: provenance
+          description: Trust provenance of this observation (observed, claimed, inferred, derived).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ProvenanceKind'
+        component:
+          type: string
+          title: component
+          description: Guardrails binary component name.
+        adapter:
+          type:
+            - string
+            - "null"
+          title: adapter
+          description: Adapter dialect identifier when translated from host signals.
+        agentVersion:
+          type:
+            - string
+            - "null"
+          title: agent_version
+          description: Observed agent harness version string.
+      title: Source
+      additionalProperties: false
+      description: Originating control point, transport channel, and harness provenance.
+    grdr.kit.v1alpha1.KitEnvelope:
+      type: object
+      properties:
+        eventId:
+          type: string
+          title: event_id
+          description: Unique event identifier for deduplication and stream correlation (evt_...).
+        schemaRev:
+          type: integer
+          title: schema_rev
+          description: Published schema revision number governing payload semantics (D-71).
+        kitVersion:
+          type: string
+          title: kit_version
+          description: Guardrails telemetry kit semantic version string (for example "0.1.0").
+        hostPseudonym:
+          type: string
+          title: host_pseudonym
+          description: Vendor-keyed HMAC-SHA256 pseudonym identifying the endpoint host (P8).
+        observedTime:
+          title: observed_time
+          description: UTC wall-clock observation timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        monotonicNs:
+          type: string
+          title: monotonic_ns
+          format: int64
+          description: Endpoint monotonic clock reading in nanoseconds.
+        seq:
+          type: string
+          title: seq
+          format: int64
+          description: Monotonic per-stream sequence number; gaps are reported explicitly through KitHealth.
+        source:
+          title: source
+          description: Originating control point, transport channel, and observation provenance.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.Source'
+        captureLevel:
+          title: capture_level
+          description: Effective P8 capture ceiling applied before queuing this event.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CaptureLevel'
+        redaction:
+          title: redaction
+          description: Explicit redaction metadata recording withheld commitment classes and field paths (P9).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Redaction'
+      title: KitEnvelope
+      additionalProperties: false
+      description: Shared telemetry kit event header omitting tenant, lane, epoch, integrity chain, and verdict fields.
+    grdr.kit.v1alpha1.KitIdentity:
+      type: object
+      properties:
+        agentTypeId:
+          type: string
+          title: agent_type_id
+          description: Catalogued or vendor-declared agent type identifier (agt_...).
+        agentInstanceId:
+          type: string
+          title: agent_instance_id
+          description: Concrete observed agent instance identifier (agi_...).
+        sessionStack:
+          type: array
+          items:
+            type: string
+          title: session_stack
+          description: Nested session identifier stack ordered root-to-leaf (ses_...).
+        toolCallId:
+          type:
+            - string
+            - "null"
+          title: tool_call_id
+          description: Active harness tool call identifier when the observation occurs inside a tool call (tc_...).
+        pid:
+          type:
+            - integer
+            - "null"
+          title: pid
+          description: Operating system process identifier when observed by host sensors or hooks.
+        parentPid:
+          type:
+            - integer
+            - "null"
+          title: parent_pid
+          description: Operating system parent process identifier when observed.
+        executable:
+          title: executable
+          description: Normalised executable binary reference when observed.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ExecutableRef'
+        userPseudonym:
+          type:
+            - string
+            - "null"
+          title: user_pseudonym
+          description: Vendor-keyed HMAC-SHA256 pseudonym of the initiating OS or harness user, if observed.
+      title: KitIdentity
+      additionalProperties: false
+      description: Agent, session-lineage, and OS process identity attached to every KitEvent.
+security: []

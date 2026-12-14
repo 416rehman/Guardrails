@@ -1,0 +1,1199 @@
+openapi: 3.1.0
+info:
+  title: grdr.decide.v1alpha1
+  description: API documentation for grdr.decide.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.decide.v1alpha1.DecisionService/Decide:
+    post:
+      tags:
+        - grdr.decide.v1alpha1.DecisionService
+      summary: Decide
+      description: Evaluates an intent action synchronously under control-point deadline.
+      operationId: grdr.decide.v1alpha1.DecisionService.Decide
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.decide.v1alpha1.DecideRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.decide.v1alpha1.DecideResponse'
+  /grdr.decide.v1alpha1.DecisionService/Hello:
+    post:
+      tags:
+        - grdr.decide.v1alpha1.DecisionService
+      summary: Hello
+      description: Registers control-point capabilities and retrieves current policy interest filters.
+      operationId: grdr.decide.v1alpha1.DecisionService.Hello
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.decide.v1alpha1.HelloRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.decide.v1alpha1.HelloResponse'
+  /grdr.decide.v1alpha1.DecisionService/Report:
+    post:
+      tags:
+        - grdr.decide.v1alpha1.DecisionService
+      summary: Report
+      description: Records post-action or lifecycle observations without verdict evaluation.
+      operationId: grdr.decide.v1alpha1.DecisionService.Report
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.decide.v1alpha1.ReportRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.decide.v1alpha1.ReportResponse'
+components:
+  schemas:
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    google.protobuf.Duration:
+      type: string
+      pattern: ^-?[0-9]+(\.[0-9]{1,9})?s$
+      description: A signed duration in seconds, with up to nine fractional digits and an `s` suffix (for example, `3s` or `-0.001s`).
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.common.v1alpha1.ActionClass:
+      type: string
+      title: ActionClass
+      enum:
+        - ACTION_CLASS_UNSPECIFIED
+        - ACTION_CLASS_EXEC
+        - ACTION_CLASS_FILE_READ
+        - ACTION_CLASS_FILE_WRITE
+        - ACTION_CLASS_FILE_DELETE
+        - ACTION_CLASS_NET_CONNECT
+        - ACTION_CLASS_NET_REQUEST
+        - ACTION_CLASS_LLM_REQUEST
+        - ACTION_CLASS_MCP_CONNECT
+        - ACTION_CLASS_MCP_CALL
+        - ACTION_CLASS_CRED_USE
+        - ACTION_CLASS_AGENT_SPAWN
+        - ACTION_CLASS_CONFIG_CHANGE
+        - ACTION_CLASS_ELEVATE
+        - ACTION_CLASS_UI_ACT
+        - ACTION_CLASS_DATA_FLOW
+      description: High-level agent action classification evaluated by policy (closed enum; Design 04 R-1/13).
+    grdr.common.v1alpha1.ActionOutcome:
+      type: string
+      title: ActionOutcome
+      enum:
+        - ACTION_OUTCOME_UNSPECIFIED
+        - ACTION_OUTCOME_ATTEMPTED
+        - ACTION_OUTCOME_COMPLETED
+        - ACTION_OUTCOME_DENIED
+        - ACTION_OUTCOME_FAILED
+        - ACTION_OUTCOME_UNKNOWN
+      description: Observed or enforced outcome of an action attempt.
+    grdr.common.v1alpha1.ActionPhase:
+      type: string
+      title: ActionPhase
+      enum:
+        - ACTION_PHASE_UNSPECIFIED
+        - ACTION_PHASE_INTENT
+        - ACTION_PHASE_OUTCOME
+      description: Lifecycle phase of an evaluated or observed action.
+    grdr.common.v1alpha1.ApprovalGrade:
+      type: string
+      title: ApprovalGrade
+      enum:
+        - APPROVAL_GRADE_UNSPECIFIED
+        - APPROVAL_GRADE_G0
+        - APPROVAL_GRADE_G1
+        - APPROVAL_GRADE_G2
+        - APPROVAL_GRADE_G3
+      description: Approval grade required to grant an Ask/StepUp request.
+    grdr.common.v1alpha1.ControlPoint:
+      type: string
+      title: ControlPoint
+      enum:
+        - CONTROL_POINT_UNSPECIFIED
+        - CONTROL_POINT_HOOK
+        - CONTROL_POINT_MCP_BROKER
+        - CONTROL_POINT_PROXY
+        - CONTROL_POINT_SANDBOX
+        - CONTROL_POINT_SENSOR
+        - CONTROL_POINT_BROWSER
+        - CONTROL_POINT_GATEWAY
+        - CONTROL_POINT_CONNECTOR
+      description: Enforcement surface where an action attempt was intercepted (closed enum; Design 04).
+    grdr.common.v1alpha1.DataClass:
+      type: string
+      title: DataClass
+      enum:
+        - DATA_CLASS_UNSPECIFIED
+        - DATA_CLASS_IDENTIFIER
+        - DATA_CLASS_STRUCTURAL
+        - DATA_CLASS_DERIVED
+        - DATA_CLASS_CONTENT
+      description: Sensitivity data classification attached to every schema field (P8, D-51, RFC 0006).
+    grdr.common.v1alpha1.DecimalInput:
+      type: object
+      properties:
+        raw:
+          type: string
+          title: raw
+          description: Canonical decimal ASCII string without lossy floating-point conversion.
+        scale:
+          type: integer
+          title: scale
+          description: Fractional scale digits preserved during rendering.
+      title: DecimalInput
+      additionalProperties: false
+      description: Exact fixed-point decimal string representation passed into MessageFormat2 tokens.
+    grdr.common.v1alpha1.ExecutableRef:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Basename or catalogue executable label.
+        identity:
+          type: string
+          title: identity
+          description: Typed executable identity such as exe_sha256:... digest.
+        signer:
+          type:
+            - string
+            - "null"
+          title: signer
+          description: Signing subject or bundle identifier when verified on the endpoint.
+        executablePath:
+          type:
+            - string
+            - "null"
+          title: executable_path
+          description: Full executable path gated by capture level and sealable under D-35.
+      title: ExecutableRef
+      additionalProperties: false
+      description: Executable identity reference keyed by basename and content/identity digest.
+    grdr.common.v1alpha1.FactOrigin:
+      type: string
+      title: FactOrigin
+      enum:
+        - FACT_ORIGIN_UNSPECIFIED
+        - FACT_ORIGIN_DETERMINISTIC
+        - FACT_ORIGIN_HEURISTIC
+        - FACT_ORIGIN_MODEL
+      description: Origin classification for extracted action analysis facts (P2).
+    grdr.common.v1alpha1.MessageArg:
+      type: object
+      not:
+        allOf:
+          - anyOf:
+              - required:
+                  - textStructural
+              - required:
+                  - textIdentifier
+              - required:
+                  - textContent
+              - required:
+                  - integer
+              - required:
+                  - decimal
+              - required:
+                  - timestamp
+              - required:
+                  - duration
+          - not:
+              oneOf:
+                - required:
+                    - textStructural
+                - required:
+                    - textIdentifier
+                - required:
+                    - textContent
+                - required:
+                    - integer
+                - required:
+                    - decimal
+                - required:
+                    - timestamp
+                - required:
+                    - duration
+      properties:
+        name:
+          type: string
+          title: name
+          description: Placeholder argument name matching the language-token catalogue schema.
+        valueClass:
+          title: value_class
+          description: Data classification inherited by this specific argument value.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.DataClass'
+        textStructural:
+          type: string
+          title: text_structural
+          description: Structural metadata text argument.
+        textIdentifier:
+          type: string
+          title: text_identifier
+          description: Subject or identifier text argument subject to privacy profile masking.
+        textContent:
+          type: string
+          title: text_content
+          description: Content argument gated by capture policy and content grants.
+        integer:
+          type: string
+          title: integer
+          format: int64
+          description: Integer quantity formatted per negotiated locale.
+        decimal:
+          title: decimal
+          description: Exact fixed-point decimal quantity.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.DecimalInput'
+        timestamp:
+          title: timestamp
+          description: Timestamp formatted in caller timezone.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        duration:
+          title: duration
+          description: Bounded duration formatted for human readers.
+          $ref: '#/components/schemas/google.protobuf.Duration'
+      title: MessageArg
+      additionalProperties: false
+      description: |-
+        Single typed placeholder argument supplied to a MessageRef language token.
+
+        At most one of `textStructural`, `textIdentifier`, `textContent`, `integer`, `decimal`, `timestamp`, `duration` may be set.
+    grdr.common.v1alpha1.MessageRef:
+      type: object
+      properties:
+        tokenId:
+          type: string
+          title: token_id
+          description: Registered language-token identifier (for example "verdict.block.headline").
+        args:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.MessageArg'
+          title: args
+          description: Typed named arguments bound to the language token.
+        sourceHash:
+          type: string
+          title: source_hash
+          description: Digest of the token catalogue source from which this reference was constructed.
+      title: MessageRef
+      additionalProperties: false
+      description: Localisable message reference rendered by UI kits without leaking raw English templates.
+    grdr.common.v1alpha1.Mode:
+      type: string
+      title: Mode
+      enum:
+        - MODE_UNSPECIFIED
+        - MODE_OFF
+        - MODE_WATCH
+        - MODE_ASK
+        - MODE_BLOCK
+      description: Enforcement mode applied to a rule or pack (Off, Watch, Ask, Block).
+    grdr.common.v1alpha1.OnFailure:
+      type: string
+      title: OnFailure
+      enum:
+        - ON_FAILURE_UNSPECIFIED
+        - ON_FAILURE_OPEN
+        - ON_FAILURE_CLOSED
+      description: Failure disposition when an enforcer is unreachable.
+    grdr.common.v1alpha1.PathClass:
+      type: string
+      title: PathClass
+      enum:
+        - PATH_CLASS_UNSPECIFIED
+        - PATH_CLASS_WORKSPACE
+        - PATH_CLASS_HOME
+        - PATH_CLASS_SYSTEM
+        - PATH_CLASS_TEMP
+        - PATH_CLASS_SENSITIVE
+        - PATH_CLASS_EXTERNAL
+      description: Normalised path category preserving structure while hiding local home paths.
+    grdr.common.v1alpha1.PathRef:
+      type: object
+      properties:
+        pathClass:
+          title: path_class
+          description: Path classification (workspace, home, system, temp, sensitive, external).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PathClass'
+        prefixTemplate:
+          type: string
+          title: prefix_template
+          description: Templated path prefix with home/workspace variables rather than user names.
+        pathDigest:
+          type: string
+          title: path_digest
+          description: HMAC-SHA256 digest of the canonicalised full path under the device/org key.
+        displayPath:
+          type:
+            - string
+            - "null"
+          title: display_path
+          description: Clear or redacted target path gated by capture level and sealable under D-35.
+      title: PathRef
+      additionalProperties: false
+      description: Privacy-minimised filesystem path reference with reserved sealed twin slot.
+    grdr.common.v1alpha1.ResolutionKind:
+      type: string
+      title: ResolutionKind
+      enum:
+        - RESOLUTION_KIND_UNSPECIFIED
+        - RESOLUTION_KIND_RESOLVED
+        - RESOLUTION_KIND_UNDETERMINED
+        - RESOLUTION_KIND_UNRESOLVED
+      description: Attribution confidence state for resolving an event to a specific agent session (D-25).
+    grdr.common.v1alpha1.TargetRef:
+      type: object
+      properties:
+        targetDigest:
+          type: string
+          title: target_digest
+          description: Domain-separated digest of the canonical target value.
+        classification:
+          type: string
+          title: classification
+          description: Structural host, scheme, or path class safe for metadata tier.
+        value:
+          type:
+            - string
+            - "null"
+          title: value
+          description: Raw or redacted target string gated by capture level and sealable under D-35.
+      title: TargetRef
+      additionalProperties: false
+      description: Policy-safe target locator shared across events, verdicts, and findings.
+    grdr.common.v1alpha1.Verdict:
+      type: string
+      title: Verdict
+      enum:
+        - VERDICT_UNSPECIFIED
+        - VERDICT_ALLOW
+        - VERDICT_MODIFY
+        - VERDICT_STEP_UP
+        - VERDICT_DEFER
+        - VERDICT_DENY
+      description: Enforcement verdict returned by policy evaluation.
+    grdr.decide.v1alpha1.AgentNext:
+      type: string
+      title: AgentNext
+      enum:
+        - AGENT_NEXT_UNSPECIFIED
+        - AGENT_NEXT_WAIT_FOR_GRANT
+        - AGENT_NEXT_ASK_USER
+        - AGENT_NEXT_USE_REWRITTEN
+        - AGENT_NEXT_ABORT_ACTION
+      description: Guidance code instructing the governed agent how to proceed after a block (34 section 5).
+    grdr.decide.v1alpha1.BlockNotice:
+      type: object
+      properties:
+        reasonCode:
+          type: string
+          title: reason_code
+          description: Registered reason code (`GRDR-*`).
+        headline:
+          title: headline
+          description: Headline language-token reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.MessageRef'
+        detail:
+          title: detail
+          description: Human remediation detail token reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.MessageRef'
+        personRoute:
+          title: person_route
+          description: Next route offered to the person.
+          $ref: '#/components/schemas/grdr.decide.v1alpha1.PersonRoute'
+        agentNext:
+          title: agent_next
+          description: Structured non-widening instruction delivered to the agent harness.
+          $ref: '#/components/schemas/grdr.decide.v1alpha1.AgentNext'
+        docsAnchor:
+          type: string
+          title: docs_anchor
+          description: Documentation slug relative to configured docs host.
+      title: BlockNotice
+      additionalProperties: false
+      description: Typed non-widening block/step-up notice filled by the engine (design/34).
+    grdr.decide.v1alpha1.ControlPointCapability:
+      type: object
+      properties:
+        controlPoint:
+          title: control_point
+          description: Control point type.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlPoint'
+        enforceableClasses:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+          title: enforceable_classes
+          description: Action classes this control point can enforce before execution.
+        observableClasses:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+          title: observable_classes
+          description: Action classes only observable after execution.
+        onFailure:
+          title: on_failure
+          description: Failure mode configured on timeout or daemon unavailability.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.OnFailure'
+      title: ControlPointCapability
+      additionalProperties: false
+      description: Control-point verbs and failure mode declared during Hello handshake.
+    grdr.decide.v1alpha1.DecideAck:
+      type: object
+      properties:
+        decisionId:
+          type: string
+          title: decision_id
+          description: Server/daemon assigned decision identifier.
+        daemonBootId:
+          type: string
+          title: daemon_boot_id
+          description: Current daemon boot identifier.
+        receivedAt:
+          title: received_at
+          description: Receipt timestamp proving liveness within 250 ms budget.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: DecideAck
+      additionalProperties: false
+      description: Fast peer-authenticated acknowledgement returned before engine evaluation completes (D-14).
+    grdr.decide.v1alpha1.DecideRequest:
+      type: object
+      properties:
+        requestId:
+          type: string
+          title: request_id
+          description: Idempotency request identifier.
+        sessionId:
+          type: string
+          title: session_id
+          description: Active monitored session identifier.
+        toolCallId:
+          type:
+            - string
+            - "null"
+          title: tool_call_id
+          description: Active tool call identifier when inside a tool loop.
+        controlPoint:
+          title: control_point
+          description: Calling control point.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlPoint'
+        action:
+          title: action
+          description: Typed action intent to evaluate.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.Action'
+        deadline:
+          title: deadline
+          description: Control-point evaluation deadline (D-14).
+          $ref: '#/components/schemas/google.protobuf.Duration'
+      title: DecideRequest
+      additionalProperties: false
+      description: Pre-execution decision request sent by shims, MCP broker, and proxy over local IPC.
+    grdr.decide.v1alpha1.DecideResponse:
+      type: object
+      properties:
+        decisionId:
+          type: string
+          title: decision_id
+          description: Assigned decision identifier.
+        ack:
+          title: ack
+          description: Fast acknowledgement frame data.
+          $ref: '#/components/schemas/grdr.decide.v1alpha1.DecideAck'
+        verdict:
+          title: verdict
+          description: Canonical policy verdict prior to control-point degradation.
+          $ref: '#/components/schemas/grdr.decision.v1alpha1.Verdict'
+        degradedVerdict:
+          title: degraded_verdict
+          description: Effective verdict degraded per control-point capability table (07 section 3).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
+        blockNotice:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.decide.v1alpha1.BlockNotice'
+            - type: "null"
+          title: block_notice
+          description: Typed non-widening explanation notice when denied or stepped up.
+        rewrittenAction:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.event.v1alpha1.Action'
+            - type: "null"
+          title: rewritten_action
+          description: Rewritten safe action payload when verdict is VERDICT_MODIFY.
+        receiptDigest:
+          type: string
+          title: receipt_digest
+          description: Signed decision receipt digest.
+      title: DecideResponse
+      additionalProperties: false
+      description: Enforced verdict response delivered back to the calling control point.
+    grdr.decide.v1alpha1.HelloRequest:
+      type: object
+      properties:
+        component:
+          type: string
+          title: component
+          description: Control point identifier and adapter version.
+        capability:
+          title: capability
+          description: Declared control-point capabilities.
+          $ref: '#/components/schemas/grdr.decide.v1alpha1.ControlPointCapability'
+        sessionId:
+          type:
+            - string
+            - "null"
+          title: session_id
+          description: Endpoint session or process key when available.
+      title: HelloRequest
+      additionalProperties: false
+      description: Control-point registration request opening a session or long-lived channel.
+    grdr.decide.v1alpha1.HelloResponse:
+      type: object
+      properties:
+        daemonBootId:
+          type: string
+          title: daemon_boot_id
+          description: Unique identifier for the live daemon boot epoch.
+        interestDigest:
+          type: string
+          title: interest_digest
+          description: Digest of active compiled policy interest set.
+        activeClasses:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+          title: active_classes
+          description: Action classes currently watched or enforced by policy.
+      title: HelloResponse
+      additionalProperties: false
+      description: Daemon registration response delivering active interest filters (D-05).
+    grdr.decide.v1alpha1.PersonRoute:
+      type: string
+      title: PersonRoute
+      enum:
+        - PERSON_ROUTE_UNSPECIFIED
+        - PERSON_ROUTE_APPROVE_PROMPT
+        - PERSON_ROUTE_CONSOLE_REVIEW
+        - PERSON_ROUTE_CLI_WHY
+        - PERSON_ROUTE_NO_EXCEPTION
+      description: Route directing an operator or developer toward resolution when blocked or stepped up.
+    grdr.decide.v1alpha1.ReportRequest:
+      type: object
+      properties:
+        controlPoint:
+          title: control_point
+          description: Control point emitting the outcome notification.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ControlPoint'
+        sessionId:
+          type: string
+          title: session_id
+          description: Session identifier.
+        action:
+          title: action
+          description: Observed action outcome.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.Action'
+        decisionId:
+          type:
+            - string
+            - "null"
+          title: decision_id
+          description: Linked decision identifier when paired with an earlier Decide call.
+      title: ReportRequest
+      additionalProperties: false
+      description: Post-action outcome or lifecycle notification requiring acknowledgement only.
+    grdr.decide.v1alpha1.ReportResponse:
+      type: object
+      properties:
+        accepted:
+          type: boolean
+          title: accepted
+          description: True when spooled durably on the daemon.
+        seq:
+          type: string
+          title: seq
+          format: int64
+          description: Assigned event sequence number on the active lane.
+      title: ReportResponse
+      additionalProperties: false
+      description: Acknowledgement confirming durable local spool write for Report.
+    grdr.decision.v1alpha1.Verdict:
+      type: object
+      properties:
+        code:
+          title: code
+          description: Five-value verdict code (ALLOW, MODIFY, STEP_UP, DEFER, DENY).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
+        ruleId:
+          type:
+            - string
+            - "null"
+          title: rule_id
+          description: Matched rule identifier if any rule triggered.
+        packId:
+          type:
+            - string
+            - "null"
+          title: pack_id
+          description: Owning policy pack identifier.
+        modeApplied:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+            - type: "null"
+          title: mode_applied
+          description: Rule mode evaluated (Off, Watch, Ask, Block).
+        reasonCode:
+          type: string
+          title: reason_code
+          description: Registered machine-readable reason code (GRDR-*).
+        minGrade:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalGrade'
+            - type: "null"
+          title: min_grade
+          description: Required approval grade when code is VERDICT_STEP_UP.
+      title: Verdict
+      additionalProperties: false
+      description: Deterministic verdict derived by policy evaluation before control-point degradation.
+    grdr.event.v1alpha1.Action:
+      type: object
+      not:
+        allOf:
+          - anyOf:
+              - required:
+                  - exec
+              - required:
+                  - file
+              - required:
+                  - net
+              - required:
+                  - mcp
+              - required:
+                  - llm
+              - required:
+                  - cred
+              - required:
+                  - elevate
+          - not:
+              oneOf:
+                - required:
+                    - exec
+                - required:
+                    - file
+                - required:
+                    - net
+                - required:
+                    - mcp
+                - required:
+                    - llm
+                - required:
+                    - cred
+                - required:
+                    - elevate
+      properties:
+        actionId:
+          type: string
+          title: action_id
+          description: Unique action identifier (act_...).
+        actionClass:
+          title: action_class
+          description: Coarse action category.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+        phase:
+          title: phase
+          description: Lifecycle phase (intent before execution vs outcome after).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionPhase'
+        outcome:
+          title: outcome
+          description: Observed or enforced execution outcome.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionOutcome'
+        nativeTool:
+          type:
+            - string
+            - "null"
+          title: native_tool
+          description: Agent harness tool name when triggered from a harness hook.
+        resolution:
+          title: resolution
+          description: Attribution resolution status.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ResolutionKind'
+        target:
+          title: target
+          description: Canonical target reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.TargetRef'
+        facts:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.event.v1alpha1.DeterministicFact'
+          title: facts
+          description: Correlated deterministic analysis facts readable by policy rules.
+        actionDigest:
+          type: string
+          title: action_digest
+          description: Domain-separated digest over canonicalised action parameters and target.
+        decisionId:
+          type:
+            - string
+            - "null"
+          title: decision_id
+          description: Linked policy decision identifier when policy evaluated this action.
+        secondaryActions:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.event.v1alpha1.SecondaryActionRef'
+          title: secondary_actions
+          description: Correlated secondary actions derived from this intent.
+        exec:
+          title: exec
+          description: Execution action details.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.ExecAction'
+        file:
+          title: file
+          description: Filesystem action details.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.FileAction'
+        net:
+          title: net
+          description: Network action details.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.NetAction'
+        mcp:
+          title: mcp
+          description: MCP action details.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.McpAction'
+        llm:
+          title: llm
+          description: LLM request details.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.LlmAction'
+        cred:
+          title: cred
+          description: Credential broker details.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.CredAction'
+        elevate:
+          title: elevate
+          description: Elevation details.
+          $ref: '#/components/schemas/grdr.event.v1alpha1.ElevateAction'
+      title: Action
+      additionalProperties: false
+      description: |-
+        Canonical action payload attached to action.* events across control points.
+
+        At most one of `exec`, `file`, `net`, `mcp`, `llm`, `cred`, `elevate` may be set.
+    grdr.event.v1alpha1.CredAction:
+      type: object
+      properties:
+        credentialRef:
+          type: string
+          title: credential_ref
+          description: Stable pseudonymised credential reference (crd_...).
+        credentialClass:
+          type: string
+          title: credential_class
+          description: Credential sensitivity tier (production, model, cloud, forge, ssh, publish).
+        leaseId:
+          type: string
+          title: lease_id
+          description: Active broker lease identifier reserved under 15-01 (design/15 section 15).
+        peerVerified:
+          type: boolean
+          title: peer_verified
+          description: True when kernel peer identity verified the requesting caller.
+        scopeClasses:
+          type: array
+          items:
+            type: string
+          title: scope_classes
+          description: Granted scope classes bound to this lease.
+      title: CredAction
+      additionalProperties: false
+      description: Typed details for brokered credential access and leasing (action.cred.use).
+    grdr.event.v1alpha1.DeterministicFact:
+      type: object
+      not:
+        anyOf:
+          - required:
+              - flag
+              - count
+          - required:
+              - flag
+              - tag
+          - required:
+              - count
+              - tag
+      properties:
+        key:
+          type: string
+          title: key
+          description: Fact key name (for example "exec.pipe_to_interpreter").
+        origin:
+          title: origin
+          description: Origin of the fact (deterministic vs heuristic vs model).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FactOrigin'
+        analyser:
+          type: string
+          title: analyser
+          description: Analyser module identifier and version.
+        flag:
+          type: boolean
+          title: flag
+          description: Boolean assertion result.
+        count:
+          type: string
+          title: count
+          format: int64
+          description: Deterministic count or numeric threshold.
+        tag:
+          type: string
+          title: tag
+          description: Bounded categorical label value.
+      title: DeterministicFact
+      additionalProperties: false
+      description: |-
+        Deterministic fact extracted by analysers and safely readable by Cedar policy rules.
+
+        At most one of `flag`, `count`, `tag` may be set.
+    grdr.event.v1alpha1.ElevateAction:
+      type: object
+      properties:
+        mechanism:
+          type: string
+          title: mechanism
+          description: Elevation mechanism (sudo, uac, container_socket, service_control).
+        requestedPrivilege:
+          type: string
+          title: requested_privilege
+          description: Requested target privilege or role.
+        target:
+          title: target
+          description: Normalised target binary or unit.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.TargetRef'
+      title: ElevateAction
+      additionalProperties: false
+      description: Typed details for privilege escalation or system boundary crossings (action.elevate).
+    grdr.event.v1alpha1.ExecAction:
+      type: object
+      properties:
+        executable:
+          title: executable
+          description: Target binary reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ExecutableRef'
+        commandClasses:
+          type: array
+          items:
+            type: string
+          title: command_classes
+          description: Deterministic command risk tags emitted by normalisers.
+        argvCount:
+          type: integer
+          title: argv_count
+          description: Argument vector length.
+        argvDigest:
+          type: string
+          title: argv_digest
+          description: HMAC digest over normalised argv tokens.
+        cwd:
+          title: cwd
+          description: Working directory reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PathRef'
+        exitCode:
+          type:
+            - integer
+            - "null"
+          title: exit_code
+          format: int32
+          description: Exit code when phase is ACTION_PHASE_OUTCOME.
+        argvRedacted:
+          type: array
+          items:
+            type: string
+          title: argv_redacted
+          description: Redacted argv array safe only at redacted_arguments or higher.
+        commandLine:
+          type:
+            - string
+            - "null"
+          title: command_line
+          description: Raw shell command line gated by full_content and sealable under D-35.
+      title: ExecAction
+      additionalProperties: false
+      description: Typed details for process execution actions (action.exec).
+    grdr.event.v1alpha1.FileAction:
+      type: object
+      properties:
+        path:
+          title: path
+          description: Normalised path reference.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PathRef'
+        byteCount:
+          type:
+            - string
+            - "null"
+          title: byte_count
+          format: int64
+          description: Target size in bytes when observed.
+        contentDigest:
+          type:
+            - string
+            - "null"
+          title: content_digest
+          description: Digest of content read or written.
+        protectedCategory:
+          type:
+            - string
+            - "null"
+          title: protected_category
+          description: Protected path rule class hit if any.
+      title: FileAction
+      additionalProperties: false
+      description: Typed details for filesystem read/write/delete actions (action.file.*).
+    grdr.event.v1alpha1.LlmAction:
+      type: object
+      properties:
+        providerHost:
+          type: string
+          title: provider_host
+          description: Inference provider host or endpoint class.
+        model:
+          type: string
+          title: model
+          description: Requested model identifier.
+        tenantEndpoint:
+          type: boolean
+          title: tenant_endpoint
+          description: True when endpoint belongs to tenant-approved boundary.
+        inputTokens:
+          type: string
+          title: input_tokens
+          format: int64
+          description: Prompt and completion token counts when returned.
+        promptExcerpt:
+          type:
+            - string
+            - "null"
+          title: prompt_excerpt
+          description: Redacted prompt excerpt gated by capture policy.
+      title: LlmAction
+      additionalProperties: false
+      description: Typed details for LLM inference request metadata (action.llm.request).
+    grdr.event.v1alpha1.McpAction:
+      type: object
+      properties:
+        mcpId:
+          type: string
+          title: mcp_id
+          description: Target MCP server identifier.
+        toolName:
+          type: string
+          title: tool_name
+          description: Invoked MCP method or tool name.
+        manifestDigest:
+          type: string
+          title: manifest_digest
+          description: SHA-256 digest of the pinned or observed tool manifest.
+        writeCapable:
+          type: boolean
+          title: write_capable
+          description: Derived write capability indicator.
+        argumentsPreview:
+          type:
+            - string
+            - "null"
+          title: arguments_preview
+          description: Redacted JSON-RPC arguments gated by capture policy.
+      title: McpAction
+      additionalProperties: false
+      description: Typed details for MCP server connection and tool call actions (action.mcp.*).
+    grdr.event.v1alpha1.NetAction:
+      type: object
+      properties:
+        host:
+          type: string
+          title: host
+          description: Remote hostname or SNI domain.
+        port:
+          type: integer
+          title: port
+          description: Destination TCP/UDP port.
+        protocol:
+          type: string
+          title: protocol
+          description: Transport scheme or protocol (https, tls, ssh, dns).
+        method:
+          type:
+            - string
+            - "null"
+          title: method
+          description: HTTP method when applicable.
+        destinationClass:
+          type:
+            - string
+            - "null"
+          title: destination_class
+          description: Host reputation or tenant classification tag.
+        requestTarget:
+          type:
+            - string
+            - "null"
+          title: request_target
+          description: Redacted URL path and query string gated by capture policy.
+      title: NetAction
+      additionalProperties: false
+      description: Typed details for network connection and HTTP request actions (action.net.*).
+    grdr.event.v1alpha1.SecondaryActionRef:
+      type: object
+      properties:
+        actionId:
+          type: string
+          title: action_id
+          description: Correlated secondary action identifier (act_...).
+        actionClass:
+          title: action_class
+          description: Action class of the secondary action.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+      title: SecondaryActionRef
+      additionalProperties: false
+      description: Reference to a correlated secondary action triggered by a composite command.
+security: []
+tags:
+  - name: grdr.decide.v1alpha1.DecisionService
+    description: Synchronous endpoint decision service hosted on the local daemon `decide` socket/pipe.

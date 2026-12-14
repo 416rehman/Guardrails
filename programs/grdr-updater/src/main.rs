@@ -340,7 +340,7 @@ fn run_cli(cli: Cli) -> Result<CliExit, String> {
             };
             let keyring_bytes = match pgp_keyring {
                 Some(path) => {
-                    Some(read_bounded_bytes(&path, 1_048_576).map_err(|e| e.to_string())?)
+                    Some(read_bounded_bytes(&path, max_root_bytes).map_err(|e| e.to_string())?)
                 }
                 None => None,
             };
