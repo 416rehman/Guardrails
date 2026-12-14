@@ -10,7 +10,9 @@ import {
   buildMergePrArgs,
   classifyPrAction,
   DEFAULT_GH_TIMEOUT_MS,
+  isReleasePr,
   runGh,
+  shouldIncludeOpenPr,
 } from "./merge-queue.mjs";
 
 test("classifyPrAction merges green PRs, updates behind PRs, queues failing/conflicting, and waits on pending", () => {
@@ -396,4 +398,58 @@ test("classifyPrAction falls back to timestamps when detailsUrl lacks workflow r
     }).action,
     "merge",
   );
+});
+
+test("isReleasePr, classifyPrAction, and shouldIncludeOpenPr exclude release-please and dependabot discovery", () => {
+  assert.equal(isReleasePr({ headRefName: "release-please--branches--main", labels: [] }), true);
+  assert.equal(isReleasePr({ headRefName: "release-please--branches--v0.1", labels: [] }), true);
+  assert.equal(isReleasePr({ headRefName: "chore/custom-release", labels: [{ name: "autorelease: pending" }] }), true);
+  assert.equal(isReleasePr({ headRefName: "chore/custom-release", labels: ["autorelease: tagged"] }), true);
+  assert.equal(isReleasePr({ headRefName: "feat/sample", labels: [{ name: "priority:p1" }] }), false);
+  assert.equal(isReleasePr({}), false);
+
+  for (const scenario of [
+    { mergeStateStatus: "BEHIND", statusCheckRollup: [] },
+    {
+      mergeStateStatus: "CLEAN",
+      statusCheckRollup: [{ name: "verify", status: "COMPLETED", conclusion: "SUCCESS" }],
+    },
+  ]) {
+    assert.deepEqual(
+      classifyPrAction({
+        state: "OPEN",
+        isDraft: false,
+        mergeable: "MERGEABLE",
+        headRefName: "release-please--branches--main",
+        labels: [{ name: "autorelease: pending" }],
+        ...scenario,
+      }),
+      { action: "skip", reason: "release-pr" },
+    );
+  }
+
+  assert.equal(shouldIncludeOpenPr({ number: 1, isDraft: true, headRefName: "feat/ok", labels: [] }), false);
+  assert.equal(
+    shouldIncludeOpenPr({ number: 1143, isDraft: false, headRefName: "release-please--branches--main", labels: [] }),
+    false,
+  );
+  assert.equal(
+    shouldIncludeOpenPr({
+      number: 1143,
+      isDraft: false,
+      headRefName: "chore/other",
+      labels: [{ name: "autorelease: pending" }],
+    }),
+    false,
+  );
+  assert.equal(
+    shouldIncludeOpenPr({
+      number: 1119,
+      isDraft: false,
+      headRefName: "dependabot/cargo/cargo-major-ae642bb3ae",
+      labels: [],
+    }),
+    false,
+  );
+  assert.equal(shouldIncludeOpenPr({ number: 1139, isDraft: false, headRefName: "fix/1130-tuf", labels: [] }), true);
 });

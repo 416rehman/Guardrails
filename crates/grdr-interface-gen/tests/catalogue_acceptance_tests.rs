@@ -8,10 +8,8 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use grdr_fastpath::{FastActionClass, FastVerdict, FloorRuleRef, evaluate_floor_entries};
 use grdr_interface_gen::{RunMode, run};
-use grdr_wasm::eval::rule_matches_attempt;
-use grdr_wasm::{WasmActionAttempt, WasmPolicyPack, WasmSessionState};
-use serde_json::json;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -71,24 +69,30 @@ fn copy_dir(src: &Path, dst: &Path) -> TestResult {
     Ok(())
 }
 
-/// Whether the WASM Essentials agent control rule, matched the way the WASM evaluator matches it,
-/// covers a write to `target`.
-fn write_denied(pack: &WasmPolicyPack, target: &str) -> TestResult<bool> {
-    let attempt: WasmActionAttempt = serde_json::from_value(json!({
-        "agent_name": "acme-coder",
-        "action_class": "file.write",
-        "target": target,
-    }))?;
-    let rule = pack
-        .rules
-        .iter()
-        .find(|rule| rule.id == "essentials.agent-control-files")
-        .ok_or("the WASM Essentials pack has no agent control rule")?;
-    Ok(rule_matches_attempt(
-        rule,
-        &attempt,
-        &WasmSessionState::default(),
-    ))
+/// Parses the `AGENT_CONTROL_FLOOR_NEEDLES` string array generated in `catalogue_generated.rs`.
+fn parse_generated_needles(rust_src: &str) -> Vec<String> {
+    rust_src
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            let quoted = trimmed.strip_suffix(',')?;
+            serde_json::from_str::<String>(quoted).ok()
+        })
+        .collect()
+}
+
+/// Whether the fast floor rule derived from the generated needles denies a write to `target`.
+fn write_denied(needles: &[&str], target: &str) -> bool {
+    let entries = [FloorRuleRef {
+        rule_id: "essentials.agent-control-files",
+        action_mask: FastActionClass::FileWrite.bit(),
+        prefixes: &[],
+        contains: needles,
+        agents: &[],
+        verdict: FastVerdict::Deny,
+    }];
+    evaluate_floor_entries(&entries, FastActionClass::FileWrite, "acme-coder", target)
+        .is_some_and(|hit| hit.verdict == FastVerdict::Deny)
 }
 
 #[test]
@@ -120,35 +124,38 @@ fn one_new_entry_and_one_run_protect_the_new_agent_everywhere() -> TestResult {
     run(&temp_root, RunMode::Check)?;
 
     let read = |rel: &str| fs::read_to_string(temp_root.join(rel));
-    let pack: WasmPolicyPack =
-        serde_json::from_str(&read("crates/grdr-wasm/manifests/essentials-pack.json")?)?;
+    let model_table = read("crates/grdr-model/src/catalogue_generated.rs")?;
+    let fastpath_table = read("crates/grdr-fastpath/src/catalogue_generated.rs")?;
+    let needles = parse_generated_needles(&model_table);
+    let needle_refs: Vec<&str> = needles.iter().map(String::as_str).collect();
     ensure(
-        write_denied(&pack, "/home/u/.acme-coder/settings.json")?,
-        "the WASM Essentials pack denies a write to the new agent's settings",
+        write_denied(&needle_refs, "/home/u/.acme-coder/settings.json"),
+        "the generated fast floor denies a write to the new agent's settings",
     )?;
     ensure(
-        write_denied(&pack, "/work/repo/ACME.md")?
-            && write_denied(&pack, "ACME.md")?
-            && write_denied(&pack, "/work/repo/.acme-coder")?,
-        "the WASM Essentials pack denies writes to the new agent's rules file and state dir",
+        write_denied(&needle_refs, "/work/repo/ACME.md")
+            && write_denied(&needle_refs, "ACME.md")
+            && write_denied(&needle_refs, "/work/repo/.acme-coder"),
+        "the generated fast floor denies writes to the new agent's rules file and state dir",
     )?;
     ensure(
-        !write_denied(&pack, "/work/repo/docs/NOT-ACME.md.txt")?,
-        "the WASM Essentials pack leaves unrelated files alone",
+        !write_denied(&needle_refs, "/work/repo/docs/NOT-ACME.md.txt"),
+        "the generated fast floor leaves unrelated files alone",
     )?;
-    for rel in [
-        "crates/grdr-model/src/catalogue_generated.rs",
-        "crates/grdr-fastpath/src/catalogue_generated.rs",
+    for (rel, table) in [
+        ("crates/grdr-model/src/catalogue_generated.rs", &model_table),
+        (
+            "crates/grdr-fastpath/src/catalogue_generated.rs",
+            &fastpath_table,
+        ),
     ] {
-        let table = read(rel)?;
         ensure(
             table.contains("\".acme-coder/\"") && table.contains("\"ACME.md\""),
             format!("{rel} carries the new agent's floor needles"),
         )?;
     }
     ensure(
-        read("crates/grdr-fastpath/src/catalogue_generated.rs")?
-            .contains("(\"acme-coder\", &[\"acme\", \"Acme Coder\"])"),
+        fastpath_table.contains("(\"acme-coder\", &[\"acme\", \"Acme Coder\"])"),
         "the fast path names the new agent",
     )?;
     ensure(
