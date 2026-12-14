@@ -524,9 +524,12 @@ async fn unenrolled_signed_checkin_returns_signed_404_that_verifies_for_enrolmen
     let rep_key = replacement
         .key
         .public_info_for(&grdr_model::KeyPurpose::DEVICE_REPORTED);
-    state.revoke_endpoint(&candidate.id).await.unwrap();
     state
-        .allow_endpoint_reenrolment(&candidate.id, &rep_key)
+        .revoke_endpoint(crate::auth::DEFAULT_TENANT, &candidate.id)
+        .await
+        .unwrap();
+    state
+        .allow_endpoint_reenrolment(crate::auth::DEFAULT_TENANT, &candidate.id, &rep_key)
         .await
         .unwrap();
     let rep_report = replacement.report("candidate-host-2");

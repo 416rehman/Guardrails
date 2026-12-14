@@ -47,3 +47,4 @@ workspace = true
 grdr-crypto = { workspace = true, features = ["test-keys"] }
 grdr-identity = { workspace = true, features = ["test-support"] }
 grdr-model = { workspace = true, features = ["testkit"] }
+grdr-proto = { workspace = true }

@@ -274,7 +274,7 @@ pub(crate) async fn export_bundle(
     if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
         return api_error_json_response(&err);
     }
-    match gitops.export_bundle(&state).await {
+    match gitops.export_bundle(&state, &auth.tenant_id).await {
         Ok(bundle) => (StatusCode::OK, Json(bundle)).into_response(),
         Err(err) => api_error_json_response(&err),
     }
