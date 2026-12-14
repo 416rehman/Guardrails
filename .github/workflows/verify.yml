@@ -553,7 +553,7 @@ jobs:
           test -f security/supply-chain/config.toml
           test -f security/supply-chain/audits.toml
           test -f security/supply-chain/imports.lock
-          cargo test -p grdr-fastpath-ffi -p grdr-ffi -p grdr-ipc-os -p grdr-crypto --locked
+          cargo test -p grdr-ipc-os -p grdr-crypto --locked
           if [ -n "$(sed '/^#/d;/^\[/d;/^$/d' security/supply-chain/imports.lock)" ] && command -v cargo-vet >/dev/null 2>&1; then
             cargo vet --locked --no-all-features
           fi

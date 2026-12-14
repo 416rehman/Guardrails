@@ -155,31 +155,43 @@ impl DualRootVerifier {
             now,
             consistent_snapshots,
         };
+        let mut staged_trust = self.trust.clone();
         let synced =
-            sync_and_verify_tuf_repository(&mut self.trust, &reader, &req).map_err(|e| {
+            sync_and_verify_tuf_repository(&mut staged_trust, &reader, &req).map_err(|e| {
                 UpdaterError::TufVerification {
                     detail: e.to_string(),
                 }
             })?;
+        if let Some(pers) = &self.persistence {
+            crate::tuf_journal::check_persisted_versions(
+                &pers.state,
+                TufRootKind::Project,
+                synced.verification.timestamp_version,
+                synced.verification.snapshot_version,
+                synced.verification.targets_version,
+                synced.verification.binaries_version,
+            )?;
+        }
+        self.trust = staged_trust;
         self.project_root = self.trust.project_root().clone();
-        let bin_ver = (synced.descriptor.role == grdr_update::TufRole::Binaries)
-            .then_some(synced.descriptor.generation);
         if let Some(pers) = &mut self.persistence {
-            let prev_ts = pers.state.timestamps.get("project").copied().unwrap_or(0);
-            let ts_ver = prev_ts.max(synced.verification.snapshot_version);
             crate::tuf_journal::persist_bundle_versions(
                 &pers.state_root,
                 &pers.signer,
                 &mut pers.state,
                 TufRootKind::Project,
                 (
-                    ts_ver,
+                    synced.verification.timestamp_version,
                     synced.verification.snapshot_version,
                     synced.verification.targets_version,
-                    bin_ver,
+                    synced.verification.binaries_version,
                 ),
             )?;
         }
         Ok(synced)
     }
 }
+
+#[cfg(test)]
+#[path = "verify_sync_tests.rs"]
+mod tests;

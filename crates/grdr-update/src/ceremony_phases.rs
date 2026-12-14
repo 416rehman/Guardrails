@@ -459,6 +459,7 @@ fn finish_draft(
             expires,
             keys,
             roles,
+            consistent_snapshot: None,
         },
         contributions: normalized,
         online_keys: Vec::new(),

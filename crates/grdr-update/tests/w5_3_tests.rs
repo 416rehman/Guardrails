@@ -869,6 +869,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
                 length: u64::try_from(targets_bytes.len())?,
             },
         )]),
+        published_unix_s: None,
     };
 
     check(
@@ -1025,6 +1026,7 @@ fn run_fips_pq_test() -> Result<(), Box<dyn Error>> {
                 },
             ),
         ]),
+        consistent_snapshot: None,
     };
     let targets = TargetsMetadata {
         role: TufRole::Targets,
@@ -1365,6 +1367,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
                     length: plan_len,
                 },
             )]),
+            published_unix_s: None,
         },
         &[snapshot_key],
     )?;
@@ -1386,6 +1389,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
                     length: plan_len,
                 },
             )]),
+            published_unix_s: None,
         },
         &[snapshot_key],
     )?;
@@ -1408,6 +1412,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
             version: 4,
             expires,
             meta: BTreeMap::new(),
+            published_unix_s: None,
         },
         &[snapshot_key],
     )?;
@@ -1479,6 +1484,7 @@ fn run_judge_regression_guards() -> Result<(), Box<dyn Error>> {
                     length: u64::try_from(tgt_airgap_raw.len())?,
                 },
             )]),
+            published_unix_s: None,
         },
         &[snapshot_key],
     )?;

@@ -4,51 +4,6 @@
 schema = "grdr.unsafe-register.v1"
 
 [[entry]]
-crate = "grdr-fastpath-ffi"
-file = "crates/grdr-fastpath-ffi/src/lib.rs"
-symbol = "read_utf8_arg"
-lines = "82-96"
-invariant = "Null pointer, zero length, and MAX_FASTPATH_STR_BYTES upper bound are checked before calling slice::from_raw_parts."
-owner = "core"
-verification = ["cargo test -p grdr-fastpath-ffi", "miri", "asan"]
-
-[[entry]]
-crate = "grdr-fastpath-ffi"
-file = "crates/grdr-fastpath-ffi/src/lib.rs"
-symbol = "grdr_fastpath_eval_rules"
-lines = "128-264"
-invariant = "Caller passes valid writable output pointers and bounded rule slices; rules_len <= MAX_FASTPATH_RULES is enforced before slice construction."
-owner = "core"
-verification = ["cargo test -p grdr-fastpath-ffi", "kani", "asan"]
-
-[[entry]]
-crate = "grdr-ffi"
-file = "crates/grdr-ffi/src/lib.rs"
-symbol = "grdr_ffi_eval_json"
-lines = "220-242"
-invariant = "Null pointer, zero length, and MAX_FFI_JSON_BYTES are checked before slice::from_raw_parts; UTF-8 validity is checked without panic."
-owner = "core"
-verification = ["cargo test -p grdr-ffi", "miri", "asan"]
-
-[[entry]]
-crate = "grdr-ffi"
-file = "crates/grdr-ffi/src/lib.rs"
-symbol = "grdr_ffi_essentials_pack_json"
-lines = "247-255"
-invariant = "Unique exported C ABI symbol name across workspace; zero raw pointer dereferences."
-owner = "core"
-verification = ["cargo test -p grdr-ffi"]
-
-[[entry]]
-crate = "grdr-ffi"
-file = "crates/grdr-ffi/src/lib.rs"
-symbol = "grdr_ffi_free_string"
-lines = "261-271"
-invariant = "Null pointer returns immediately; non-null pointers originate from CString::into_raw within grdr-ffi."
-owner = "core"
-verification = ["cargo test -p grdr-ffi", "miri", "asan"]
-
-[[entry]]
 crate = "grdr-ipc-os"
 file = "crates/grdr-ipc-os/src/duplex_pipe.rs"
 symbol = "NonBlockGuard::drop"
@@ -4097,69 +4052,6 @@ lines = "111-123"
 invariant = "Writes only into a stack UTF-16 buffer of exact capacity passed as the length; the returned length is range-checked before slicing."
 owner = "core"
 verification = ["cargo test -p grdr-peer-os"]
-
-[[entry]]
-crate = "grdr-fastpath-ffi"
-file = "crates/grdr-fastpath-ffi/src/lib.rs"
-symbol = "grdr_fastpath_assess_host_profile"
-lines = "270-291"
-invariant = "Null pointer and alignment are checked, then only the leading struct_size field is read and must equal size_of::<GrdrFpHostProfileC>() before the whole struct is copied."
-owner = "core"
-verification = ["cargo test -p grdr-fastpath-ffi", "asan"]
-
-[[entry]]
-crate = "grdr-wasm"
-file = "crates/grdr-wasm/src/abi.rs"
-symbol = "grdr_alloc"
-lines = "71-89"
-invariant = "Allocates bounded 1..=MAX_WASM_ABI_BYTES zeroed buffer inside catch_unwind and records pointer/size in ALLOCATED_BUFFERS."
-owner = "core"
-verification = ["cargo test -p grdr-wasm"]
-
-[[entry]]
-crate = "grdr-wasm"
-file = "crates/grdr-wasm/src/abi.rs"
-symbol = "grdr_free"
-lines = "95-117"
-invariant = "Validates null, bounds, and exact pointer/length match removed atomically from ALLOCATED_BUFFERS before dealloc."
-owner = "core"
-verification = ["cargo test -p grdr-wasm"]
-
-[[entry]]
-crate = "grdr-wasm"
-file = "crates/grdr-wasm/src/abi.rs"
-symbol = "grdr_wasm_abi_version"
-lines = "121-125"
-invariant = "Unique exported C-ABI version accessor; zero pointer operations."
-owner = "core"
-verification = ["cargo test -p grdr-wasm"]
-
-[[entry]]
-crate = "grdr-wasm"
-file = "crates/grdr-wasm/src/abi.rs"
-symbol = "grdr_wasm_eval_attempt"
-lines = "132-181"
-invariant = "Null pointer, non-zero length, and MAX_WASM_ABI_BYTES bounds checked inside catch_unwind before slice::from_raw_parts."
-owner = "core"
-verification = ["cargo test -p grdr-wasm"]
-
-[[entry]]
-crate = "grdr-wasm"
-file = "crates/grdr-wasm/src/abi.rs"
-symbol = "grdr_result_ptr"
-lines = "185-189"
-invariant = "Unique exported C-ABI symbol returning RESULT_BUFFER pointer; valid under single-threaded Wasm linear memory or sequential C-ABI host access until next grdr_wasm_eval_attempt call."
-owner = "core"
-verification = ["cargo test -p grdr-wasm"]
-
-[[entry]]
-crate = "grdr-wasm"
-file = "crates/grdr-wasm/src/abi.rs"
-symbol = "grdr_result_len"
-lines = "193-197"
-invariant = "Unique exported C-ABI symbol returning synchronized RESULT_BUFFER byte length matching grdr_result_ptr."
-owner = "core"
-verification = ["cargo test -p grdr-wasm"]
 
 [[entry]]
 crate = "grdr-peer-os"

@@ -42,6 +42,7 @@ pub struct InstallSettings {
     pub channel: Option<String>,
     pub pin_version: Option<String>,
     pub paused: Option<bool>,
+    pub consistent_snapshots: Option<bool>,
     pub update_sources: Vec<String>,
     pub network_mode: Option<InstallNetworkMode>,
     pub network_allow: Vec<String>,
@@ -375,6 +376,7 @@ mod tests {
             channel = "canary"
             pin = "1.2.3"
             paused = true
+            consistent_snapshots = true
             [network]
             mode = "isolated"
             allow = ["https://updates.example.com"]
@@ -385,6 +387,7 @@ mod tests {
         assert_eq!(parsed.channel.as_deref(), Some("canary"));
         assert_eq!(parsed.pin_version.as_deref(), Some("1.2.3"));
         assert_eq!(parsed.paused, Some(true));
+        assert_eq!(parsed.consistent_snapshots, Some(true));
         assert_eq!(parsed.network_mode, Some(InstallNetworkMode::Isolated));
         assert_eq!(
             resolve_effective_authority(
