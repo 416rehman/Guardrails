@@ -118,6 +118,9 @@ pub struct PolicyChangeRecord {
     pub state: PolicyChangeState,
     pub proposer_id: String,
     pub proposer_kind: ProposerKind,
+    /// The person the proposing agent session acts for, who may not approve the change either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposer_sponsor: Option<String>,
     pub source_ref: String,
     pub operations: Vec<PolicyChangeOp>,
     pub diff: Option<PolicyDiffSummary>,

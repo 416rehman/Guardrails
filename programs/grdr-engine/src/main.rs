@@ -241,35 +241,40 @@ fn run_inherited_loop(
     };
     let pending = accept(stream, &OsPeerClaims::Inherited, 0, &policy)
         .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
-    let (mut chan, _hello) = pending
-        .first_frame(
-            EndpointServiceKind::ProviderEngine,
-            "",
-            1,
-            HandoverStage::Normal,
-            max_frame_bytes,
-        )
-        .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
 
     run_authenticated_engine_loop(
-        &mut chan,
         device_id,
         max_sessions,
         profile,
         detect_mode,
         infer_bin,
         max_frame_bytes,
+        || {
+            // Send ReadyFrame only after engine initialization completes so the daemon's
+            // post-handshake request budget never expires while rules compile on loaded hosts.
+            let (chan, _hello) = pending
+                .first_frame(
+                    EndpointServiceKind::ProviderEngine,
+                    "",
+                    1,
+                    HandoverStage::Normal,
+                    max_frame_bytes,
+                )
+                .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
+            Ok(chan)
+        },
     )
 }
 
 pub(crate) fn run_authenticated_engine_loop<S: grdr_wire::peer_auth::FrameStream>(
-    chan: &mut grdr_wire::peer_auth::AuthenticatedChannel<S>,
     device_id: &str,
     max_sessions: usize,
     profile: InstallProfile,
     detect_mode: Mode,
     infer_bin: Option<PathBuf>,
     max_frame_bytes: usize,
+    finish_handshake: impl FnOnce()
+        -> Result<grdr_wire::peer_auth::AuthenticatedChannel<S>, EngineError>,
 ) -> Result<(), EngineError> {
     let limits = grdr_wire::limits::embedded_limits()
         .map_err(|err| EngineError::IpcFrame(err.to_string()))?;
@@ -288,6 +293,9 @@ pub(crate) fn run_authenticated_engine_loop<S: grdr_wire::peer_auth::FrameStream
         detect_mode,
         infer_bin,
     )?;
+
+    let mut chan = finish_handshake()?;
+    engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
 
     loop {
         if grdr_os_service::unix_control::shutdown_requested() {
@@ -342,7 +350,7 @@ pub(crate) fn run_authenticated_engine_loop<S: grdr_wire::peer_auth::FrameStream
                         epoch: engine.epoch,
                     }),
                 );
-                send_with_credit_grant(chan, reply)?;
+                send_with_credit_grant(&mut chan, reply)?;
             }
             Some(WirePayload::CreditGrant(_)) => {
                 engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
@@ -380,13 +388,13 @@ pub(crate) fn run_authenticated_engine_loop<S: grdr_wire::peer_auth::FrameStream
                         health: None,
                     }),
                 );
-                send_with_credit_grant(chan, reply)?;
+                send_with_credit_grant(&mut chan, reply)?;
             }
             Some(WirePayload::EngineForward(fwd)) => {
                 engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
                 let res = engine.evaluate_forward(&fwd, now_wall)?;
                 let reply = fit_engine_result(frame.stream_id, res, max_frame_bytes);
-                send_with_credit_grant(chan, reply)?;
+                send_with_credit_grant(&mut chan, reply)?;
             }
             Some(_) => {
                 return Err(EngineError::ProtocolError(

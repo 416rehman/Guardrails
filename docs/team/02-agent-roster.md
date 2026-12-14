@@ -69,7 +69,7 @@ One lead per squad; each squad activates when its prerequisite exists. A lead is
 
 | Squad (`lead-<id>`, alias) | Design docs | Activates when | Trust-core paths in scope (D-63) |
 |---|---|---|---|
-| `core` (SQ-01) | 03, 04, 12 | The repository exists | Policy evaluator semantics, `unsafe` in `grdr-ffi` and `grdr-fastpath-ffi`, the TOML gate files |
+| `core` (SQ-01) | 03, 04, 12 | The repository exists | Policy evaluator semantics, the TOML gate files |
 | `security` (SQ-18) | 02, 35 | The repository exists | Cryptography, approval helper, IPC peer authentication, `security/trust-core.paths`; private triage of security candidates (D-62) |
 | `discovery` (SQ-02) | 05, 06 | `grdr-core` exists | None |
 | `adapters` (SQ-03) | 07 | `grdr-core` exists | None; managed-settings writers are high tier (D-49) |
@@ -186,7 +186,7 @@ Work on a row starts when its prerequisites exist.
 | Schemas, `grdr-proto`, `grdr-schema` | core | impl-rust | api, diff, architecture, docs | High; RFC (D-61) |
 | `grdr-core` policy evaluator semantics | core | impl-rust | acceptance, diff, security, adversarial, performance, architecture | Trust core |
 | Normalisers, `analyze` | core | impl-rust | acceptance, diff, security, adversarial | High |
-| `grdr-fastpath`, `grdr-fastpath-ffi`, `grdr-ffi`, `grdr-wasm` | core | impl-rust | api, performance, security | Trust core for `unsafe` |
+| `grdr-fastpath` | core | impl-rust | api, performance, security | Offline floor checker |
 | `grdr-crypto`, peer authentication, `grdr-approve` | security | impl-rust | security, adversarial, platform | Trust core |
 | Discovery, attribution, `session` module | discovery | impl-rust, impl-content | acceptance, adversarial, platform | Medium |
 | Hook shim, broker, agent adapters | adapters | impl-rust, impl-content | acceptance, platform, performance, security | High for managed-settings writers |
@@ -261,7 +261,7 @@ Agent changes are `squad:agent-kit` issues. Triggers: each model release, or a c
 
 None raised against the spine. One reading, still open: D-63's "low merges on evaluator evidence" is narrowed until the incident eval set reaches 50 cases (section 6), following h09; this tightens and does not contradict it.
 
-Conflicts settled in earlier passes: browser extension ownership (R-55), operations agents (R-56), council start (R-42), judge timing (R-34), `grdr-fastpath-ffi` and crate timing (R-22), content approvals (spine v3, D-61, amended by owner instruction 7).
+Conflicts settled in earlier passes: browser extension ownership (R-55), operations agents (R-56), council start (R-42), judge timing (R-34), fastpath FFI crate timing (R-22), content approvals (spine v3, D-61, amended by owner instruction 7).
 
 ## Sources
 

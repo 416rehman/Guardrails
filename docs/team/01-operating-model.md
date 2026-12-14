@@ -69,7 +69,7 @@ A squad owns paths and a design-document set. Its lead is spawned when one of it
 
 | Id | Alias | Owns (crates, paths) | Design docs | Requires |
 |---|---|---|---|---|
-| `core` | SQ-01 | `contracts/proto/`, `contracts/cedar/`, `crates/grdr-{proto,schema,model,core,fastpath,ffi,wasm,ports,ports-testkit,wire}` (except modules owned below), `crates/grdr-llm-proto` while `gateway` is not active, `architecture.toml`, `contracts/limits.toml`, `surfaces.toml`, `contracts/support.toml`, `security/supply-chain/`, `third_party/`, the Cargo workspace files | 03, 04, 12 | Nothing |
+| `core` | SQ-01 | `contracts/proto/`, `contracts/cedar/`, `crates/grdr-{proto,schema,model,core,fastpath,ports,ports-testkit,wire}` (except modules owned below), `crates/grdr-llm-proto` while `gateway` is not active, `architecture.toml`, `contracts/limits.toml`, `surfaces.toml`, `contracts/support.toml`, `security/supply-chain/`, `third_party/`, the Cargo workspace files | 03, 04, 12 | Nothing |
 | `security` | SQ-18 | `crates/grdr-crypto`, `programs/grdr-approve`, the peer-authentication module of `grdr-wire`, `security/`, `governance/`, `SECURITY.md`, `GOVERNANCE.md`, `AI_POLICY.md`, `COVENANT.md`, `docs/governance/MAINTAINERS.md` | 02, 35 | Nothing |
 | `discovery` | SQ-02 | `discover` and `session` modules of `grdr-core`, attribution probes, content-repository `catalogue/` | 05, 06 | Core |
 | `adapters` | SQ-03 | `crates/grdr-agents`, `crates/grdr-broker`, `programs/grdr-hook`, `grdr-conformance`, content-repository `agents/` | 07 | Core |
@@ -83,7 +83,7 @@ A squad owns paths and a design-document set. Its lead is spawned when one of it
 | `fleet` | SQ-12 | `crates/grdr-update`, `programs/grdr-{uplink,updater}` | 22 | Daemon |
 | `server` | SQ-13 | `programs/grdr-server`, `crates/grdr-{rel-*,lake,bus-*,blob}`, API SDKs in `sdk/` | 18, 20, 21, 23, 32 | Core; wire; S-02 and S-03 (D-33, D-34) |
 | `interfaces` | SQ-14 | `contracts/interface/` (D-69), `web/` including `web/extension/` (R-55), `resources/`, `desktop/`, `programs/grdr-{tray,desktop}` | 27, 28 | Daemon local API; view-model crate and S-19 for the Rune desktop app; server for the full web console |
-| `ecosystem` | SQ-15 | `crates/grdr-{export,integrations}`, `docs/spec/`, `conformance/` | 25, 26 | Core (`grdr-ffi` seams); S-21 and an embedding partner for L3 to L6 (D-41, D-60) |
+| `ecosystem` | SQ-15 | `crates/grdr-{export,integrations}`, `docs/spec/`, `conformance/` | 25, 26 | Core (embedding seams); S-21 and an embedding partner for L3 to L6 (D-41, D-60) |
 | `release` | SQ-16 (release part) | `deploy/`, `contracts/interface/brand/`, `security/deny.toml`, `deploy/release/dist.toml`, `deploy/release/release-please-config.json`, `deploy/release/.release-please-manifest.json`, `deploy/release/`, `.github/workflows/release-please.yml` | 24 | Nothing |
 | `lab` | SQ-16 (lab part) | `deploy/qa/`, matrix jobs, the held-out evaluator client | Spine D-45, D-64 | Core; replay model endpoint |
 | `agent-kit` | SQ-17 | `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.github/` except `release-please.yml`, `audits/`, `docs/team/` | team 01 to 06 | Nothing |
@@ -94,7 +94,7 @@ A path has exactly one owning squad in `.claude/owners.toml`. An issue whose wri
 
 ## 4. Risk tiers and the trust core (D-63)
 
-`.claude/risk-tiers.toml` is the one table. The issue's `tier:` label is a floor; `eval-tier` may raise it when the diff matches a higher path rule or trigger, and nothing lowers it. The trust-core list is `design/02`'s `security/trust-core.paths`, which holds the D-63 list (eBPF programs, the Windows driver, the macOS extension shell, `grdr-daemon`, IPC peer authentication, `grdr-update` and `grdr-updater`, `grdr-crypto`, evaluator semantics, tenant context and row-level security, `unsafe` in `grdr-ffi`, `grdr-approve`, and gate, CI and release configuration).
+`.claude/risk-tiers.toml` is the one table. The issue's `tier:` label is a floor; `eval-tier` may raise it when the diff matches a higher path rule or trigger, and nothing lowers it. The trust-core list is `design/02`'s `security/trust-core.paths`, which holds the D-63 list (eBPF programs, the Windows driver, the macOS extension shell, `grdr-daemon`, IPC peer authentication, `grdr-update` and `grdr-updater`, `grdr-crypto`, evaluator semantics, tenant context and row-level security, `grdr-approve`, and gate, CI and release configuration).
 
 | Tier | Evaluators (`team/02` section 10 adds specialists by kind) |
 |---|---|

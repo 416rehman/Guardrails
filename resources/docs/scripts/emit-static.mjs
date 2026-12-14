@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -197,6 +198,7 @@ export function collectDocsCorpus(contentDir, config) {
       rawPages.push({
         ...parsed,
         fullPath: full,
+        frontmatter: fm.data ?? {},
         title: String(fm.data?.title ?? parsed.slugs[parsed.slugs.length - 1] ?? ""),
         description:
           typeof fm.data?.description === "string" ? fm.data.description : "",
@@ -230,6 +232,8 @@ export function collectDocsCorpus(contentDir, config) {
         routePath,
         publicUrl: `${config.basePath}${routePath}`,
         markdownRelPath: `${routePath.replace(/^\//, "")}.md`,
+        sourceFullPath: picked.fullPath,
+        frontmatter: picked.frontmatter,
         title: picked.title,
         description: picked.description,
         body: picked.body,
@@ -332,6 +336,7 @@ export async function emitStaticDocsArtifacts({
 
   const fullParts = [];
   const llmsLines = [`# Guardrails Documentation (${config.version})`, ""];
+  const generatedDocs = [];
 
   for (const entry of entries) {
     const fallbackTemplate = entry.isFallback
@@ -344,27 +349,62 @@ export async function emitStaticDocsArtifacts({
     writeFileSync(mdTarget, mdText, "utf8");
 
     const mdUrl = `${config.basePath}/${entry.markdownRelPath}`;
+    const sha256 = createHash("sha256").update(mdText, "utf8").digest("hex");
+    const sourcePath = relative(repoRoot, entry.sourceFullPath).replace(/\\/g, "/");
     llmsLines.push(
       `- [${entry.title} (${entry.locale})](${mdUrl})${entry.description ? `: ${entry.description}` : ""}`,
     );
     fullParts.push(`<!-- ${entry.publicUrl} (${entry.locale}) -->\n\n${mdText}`);
+    generatedDocs.push({
+      entry,
+      sourcePath,
+      sha256,
+      bytes: Buffer.byteLength(mdText, "utf8"),
+      mdUrl,
+    });
   }
 
   writeFileSync(resolve(distVersionDir, "llms.txt"), `${llmsLines.join("\n")}\n`, "utf8");
   writeFileSync(resolve(distVersionDir, "llms-full.txt"), `${fullParts.join("\n---\n\n")}\n`, "utf8");
 
   const docsIndex = {
+    schema: "grdr.docs-index.v1alpha1",
     version: config.version,
     basePath: config.basePath,
     locales: config.locales,
-    pages: entries.map((e) => ({
-      locale: e.locale,
-      url: e.publicUrl,
-      markdownUrl: `${config.basePath}/${e.markdownRelPath}`,
-      title: e.title,
-      description: e.description,
-      isFallback: e.isFallback,
-      headings: e.structuredData.headings,
+    total_documents: generatedDocs.length,
+    documents: generatedDocs.map(({ sourcePath, entry, sha256, bytes, mdUrl }) => ({
+      path: sourcePath,
+      url: entry.publicUrl,
+      markdownUrl: mdUrl,
+      locale: entry.locale,
+      title: entry.title,
+      sha256,
+      bytes,
+    })),
+    pages: generatedDocs.map(({ entry, sourcePath, sha256, mdUrl }) => ({
+      id: typeof entry.frontmatter?.id === "string" ? entry.frontmatter.id : entry.slugKey,
+      type: typeof entry.frontmatter?.type === "string" ? entry.frontmatter.type : "",
+      personas: Array.isArray(entry.frontmatter?.personas)
+        ? entry.frontmatter.personas.map(String)
+        : [],
+      shapes: Array.isArray(entry.frontmatter?.shapes)
+        ? entry.frontmatter.shapes.map(String)
+        : [],
+      covers: Array.isArray(entry.frontmatter?.covers)
+        ? entry.frontmatter.covers.map(String)
+        : [],
+      stability:
+        typeof entry.frontmatter?.stability === "string" ? entry.frontmatter.stability : "",
+      locale: entry.locale,
+      url: entry.publicUrl,
+      markdownUrl: mdUrl,
+      title: entry.title,
+      description: entry.description,
+      isFallback: entry.isFallback,
+      source_path: sourcePath,
+      content_sha256: sha256,
+      headings: entry.structuredData.headings,
     })),
   };
   writeFileSync(

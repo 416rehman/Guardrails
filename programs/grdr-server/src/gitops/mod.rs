@@ -37,7 +37,7 @@ use serde_json::{Value, json};
 
 use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
-use crate::routes::rest::authz::{ActorRule, AssuranceRule, PlaneRule, RestPolicy, authorize_rest};
+use crate::routes::rest::authz::{ActorRule, AssuranceRule, RestPolicy, authorize_rest};
 use crate::routes::rest::etag::{check_if_match, with_etag};
 use crate::routes::rest::json_scan::{JsonBounds, obj_opt_str, parse_json_bytes};
 use crate::store::AppState;
@@ -46,15 +46,6 @@ pub use store::GitopsStore;
 pub use types::{
     ApproveChangeRequest, CreatePolicyChangeRequest, DenyChangeRequest, PolicyChangeState,
 };
-
-const READ_POLICY: RestPolicy = RestPolicy {
-    scope: "policy:read",
-    alt_scope: Some("mcp:propose"),
-    assurance: AssuranceRule::None,
-    actor: ActorRule::AnyAuthenticated,
-    plane: PlaneRule::ConsoleOnly,
-};
-pub(crate) const PROPOSAL_SCOPE: &str = "policy:propose";
 
 pub async fn enforce_gitops_lock_middleware(
     Extension(gitops): Extension<GitopsStore>,
@@ -83,6 +74,8 @@ pub fn api_error_json_response(err: &ApiError) -> Response {
     }
     resp
 }
+
+const READ_POLICY: RestPolicy = RestPolicy::READ;
 
 fn change_response(change: types::PolicyChangeRecord) -> Response {
     let version = change.version;
@@ -124,15 +117,9 @@ pub(crate) async fn create_change(
     Extension(auth): Extension<AuthContext>,
     Json(req): Json<CreatePolicyChangeRequest>,
 ) -> Response {
-    let scope = if auth.allows_scope(PROPOSAL_SCOPE) {
-        PROPOSAL_SCOPE
-    } else {
-        "policy:write"
-    };
     if let Err(err) = authorize_rest(
         &auth,
         RestPolicy {
-            scope,
             assurance: AssuranceRule::Confirmed,
             ..READ_POLICY
         },
@@ -146,22 +133,18 @@ pub(crate) async fn create_change(
 }
 
 fn action_policy(action: &str) -> Option<RestPolicy> {
-    let write = RestPolicy {
-        scope: "policy:write",
-        ..READ_POLICY
-    };
+    let write = READ_POLICY;
     match action {
-        "check" | "simulate" => Some(write),
+        "check" | "simulate" => Some(RestPolicy {
+            actor: ActorRule::HumanOnly,
+            ..write
+        }),
         "apply" => Some(RestPolicy {
             assurance: AssuranceRule::Confirmed,
             ..write
         }),
-        "approve" => Some(RestPolicy::human_write(
-            "policy:approve",
-            AssuranceRule::Confirmed,
-        )),
+        "approve" => Some(RestPolicy::human_write(AssuranceRule::Confirmed)),
         "deny" | "cancel" | "resume" => Some(RestPolicy {
-            alt_scope: Some("policy:approve"),
             assurance: AssuranceRule::Confirmed,
             actor: ActorRule::HumanOnly,
             ..write
@@ -258,7 +241,7 @@ pub(crate) async fn get_binding(
     Extension(gitops): Extension<GitopsStore>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     match gitops.get_binding(&state).await {
@@ -278,7 +261,7 @@ pub(crate) async fn export_bundle(
     Extension(gitops): Extension<GitopsStore>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     match gitops.export_bundle(&state, &auth.tenant_id).await {

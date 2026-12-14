@@ -134,7 +134,7 @@ pub(crate) fn run_resolved_pipe_loop(cfg: ResolvedEngineConfig) -> Result<(), En
             .read_timeout_ms
             .clamp(limits.scm_min_wait_ms, watchdog_ms),
     );
-    let mut chan = open_verified_named_pipe(
+    let chan = open_verified_named_pipe(
         pipe_name,
         cfg.profile,
         cfg.notify_scm_running,
@@ -143,13 +143,13 @@ pub(crate) fn run_resolved_pipe_loop(cfg: ResolvedEngineConfig) -> Result<(), En
         &limits,
     )?;
     crate::run_authenticated_engine_loop(
-        &mut chan,
         &cfg.device_id,
         cfg.max_sessions,
         cfg.profile,
         cfg.detect_mode,
         cfg.infer_bin,
         limits.max_frame_bytes,
+        || Ok(chan),
     )
 }
 

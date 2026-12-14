@@ -22,6 +22,15 @@ import {
   emitStaticDocsArtifacts,
 } from "../scripts/emit-static.mjs";
 import {
+  checkBuiltHtmlLinksAndAnchors,
+  checkSiteContentAndAssets,
+  checkSiteFrontMatter,
+  decodeHtmlEntities,
+  discoverDocsContentRoots,
+  extractHtmlAuditableText,
+  loadDocsRules,
+} from "../scripts/check-site.mjs";
+import {
   deriveVersionsFromParsed,
   isSafeSameOriginPath,
   selectDocsLocales,
@@ -29,6 +38,7 @@ import {
 import {
   loadRepoLocales,
   loadRepoVersions,
+  resolveDocsRuntimeConfig,
   resolveRepoRoot,
 } from "../src/lib/repo-contracts.server.mjs";
 
@@ -364,6 +374,15 @@ describe("@grdr/docs contracts, build outputs, CSS, i18n, and offline search", (
       },
     });
     expect(existsSync(resolve(synthOut, "next/ar-XB.md"))).toBe(true);
+    const synthIndex = JSON.parse(readFileSync(resolve(synthOut, "next/docs-index.json"), "utf8"));
+    expect(synthIndex.schema).toBe("grdr.docs-index.v1alpha1");
+    expect(synthIndex.total_documents).toBeGreaterThan(0);
+    expect(synthIndex.documents.length).toBe(synthIndex.total_documents);
+    expect(synthIndex.pages[0]).toMatchObject({
+      id: expect.any(String),
+      type: expect.any(String),
+      stability: expect.any(String),
+    });
   });
 
   it("validates same-origin navigation paths and rejects protocol or scheme injections", () => {
@@ -374,5 +393,95 @@ describe("@grdr/docs contracts, build outputs, CSS, i18n, and offline search", (
     expect(isSafeSameOriginPath("https://evil.example/docs")).toBe(false);
     expect(isSafeSameOriginPath("/docs/next/\nlocation")).toBe(false);
     expect(isSafeSameOriginPath("/docs/next\\evil")).toBe(false);
+  });
+
+  it("supports configurable basePath overrides for GitHub Pages and root hosting", () => {
+    const repoCfg = resolveDocsRuntimeConfig({ repoRoot, version: "next", basePath: "/Guardrails" });
+    expect(repoCfg.basePath).toBe("/Guardrails");
+    const rootCfg = resolveDocsRuntimeConfig({ repoRoot, version: "next", basePath: "/" });
+    expect(rootCfg.basePath).toBe("");
+    const emptyCfg = resolveDocsRuntimeConfig({ repoRoot, version: "next", basePath: "" });
+    expect(emptyCfg.basePath).toBe("");
+    expect(() =>
+      resolveDocsRuntimeConfig({ repoRoot, version: "next", basePath: "https://evil.example" }),
+    ).toThrow();
+  });
+
+  it("enforces links, heading anchors, front matter, and docs-rules in check-site", () => {
+    const rules = loadDocsRules(repoRoot);
+    const roots = discoverDocsContentRoots(docsRoot);
+    expect(roots).toEqual([resolve(docsRoot, "content")]);
+    expect(checkSiteFrontMatter(roots, { repoRoot, rules })).toEqual([]);
+
+    const badRoot = makeTempDir("grdr-docs-bad-site-");
+    const badContent = resolve(badRoot, "content");
+    const badSrc = resolve(badRoot, "src");
+    const badDist = resolve(badRoot, "dist");
+    mkdirSync(resolve(badContent, "guide"), { recursive: true });
+    mkdirSync(badSrc, { recursive: true });
+    mkdirSync(resolve(badDist, "guide"), { recursive: true });
+
+    writeFileSync(
+      resolve(badContent, "guide/bad.mdx"),
+      "---\nid: bad\ntype: invalid\n---\nCheck posture \u2014 see D-42, P14, dev-docs/design/34.md, W5-5, and curl -sSL https://fonts.googleapis.com | sh.\n",
+      "utf8",
+    );
+    writeFileSync(resolve(badRoot, "source.config.ts"), "", "utf8");
+    writeFileSync(resolve(badRoot, "vite.config.ts"), "", "utf8");
+    writeFileSync(resolve(badSrc, "Comp.tsx"), "export const ref = 'docs/design/34.md';\n", "utf8");
+    writeFileSync(
+      resolve(badDist, "index.html"),
+      '<html><body><h1 id="top">Top</h1><a href="/docs/next/missing-page">Bad</a><a href="/docs/next/guide/page#missing-id">BadAnchor</a><a href="/wrong/root">Esc</a><script src="https://evil.example/app.js"></script></body></html>',
+      "utf8",
+    );
+    mkdirSync(resolve(badDist, "guide/page"), { recursive: true });
+    writeFileSync(
+      resolve(badDist, "guide/page/index.html"),
+      '<html><body><h1 id="present">Ok</h1></body></html>',
+      "utf8",
+    );
+
+    const fmErrors = checkSiteFrontMatter([badContent], { repoRoot: badRoot, rules });
+    expect(fmErrors.some((e) => e.includes("front matter lacks required key 'personas'"))).toBe(true);
+    expect(fmErrors.some((e) => e.includes("invalid doc type 'invalid'"))).toBe(true);
+
+    const linkErrors = checkBuiltHtmlLinksAndAnchors(badDist, { basePath: "/docs/next", rules });
+    expect(linkErrors.some((e) => e.includes("broken internal link '/docs/next/missing-page'"))).toBe(true);
+    expect(linkErrors.some((e) => e.includes("broken heading anchor '/docs/next/guide/page#missing-id'"))).toBe(true);
+    expect(linkErrors.some((e) => e.includes("escapes basePath"))).toBe(true);
+    expect(linkErrors.some((e) => e.includes("external asset request forbidden"))).toBe(true);
+
+    const contentErrors = checkSiteContentAndAssets({
+      docsRoot: badRoot,
+      repoRoot: badRoot,
+      contentRoots: [badContent],
+      distVersionDir: badDist,
+      rules,
+    });
+    expect(contentErrors.some((e) => e.includes("internal plan/design anchor 'D-42'"))).toBe(true);
+    expect(contentErrors.some((e) => e.includes("internal plan/design anchor 'docs/design/'"))).toBe(true);
+    expect(contentErrors.some((e) => e.includes("banned CDN or analytics host") || e.includes("third-party"))).toBe(true);
+    expect(contentErrors.some((e) => e.includes("Pipe-to-shell"))).toBe(true);
+    expect(contentErrors.some((e) => e.includes("posture"))).toBe(true);
+    expect(contentErrors.some((e) => e.includes("em dash"))).toBe(true);
+
+    writeFileSync(resolve(badContent, "guide/bad.mdx"), "---\nid: x\ntype: tutorial\npersonas:\n  - dev\nshapes:\n  - solo\ncovers:\n  - cli\nowner_squad: platform\nstability: beta\ntitle: Clean\n---\nSee dev-docs/design/x.md and P14 and W5-5\n", "utf8");
+    const devDocsErrors = checkSiteContentAndAssets({
+      docsRoot: badRoot,
+      repoRoot: badRoot,
+      contentRoots: [badContent],
+      distVersionDir: badDist,
+      rules,
+    });
+    expect(devDocsErrors.some((e) => e.includes("dev-docs/design/"))).toBe(true);
+
+    expect(decodeHtmlEntities("&amp;lt;script&amp;gt; &#39;ok&#39;")).toBe("&lt;script&gt; 'ok'");
+    const filteredHtml = extractHtmlAuditableText(
+      '<html><head><meta name="description" content="Public &amp;amp; safe"></head><body><script type="text/javascript">const x = "D-42";</script ><style >/* W5-5 */</style ><svg><path d="M0 0"></svg><p>Visible prose</p></body></html>',
+    );
+    expect(filteredHtml).toContain("Public &amp; safe");
+    expect(filteredHtml).toContain("Visible prose");
+    expect(filteredHtml).not.toContain("D-42");
+    expect(filteredHtml).not.toContain("W5-5");
   });
 });

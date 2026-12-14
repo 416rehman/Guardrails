@@ -173,7 +173,6 @@
     "crates/grdr-fastpath/src/catalogue_generated.rs",
     "crates/grdr-sandbox-engine/src/catalogue_env_markers.rs",
     "crates/grdr-sensor-macos/src/catalogue_generated.rs",
-    "crates/grdr-wasm/manifests/essentials-pack.json",
     "contracts/interface/generated/agent-support.json",
     "packs/l0/compiled-kql.kql",
     "packs/l0/compiled-logscale.logscale",

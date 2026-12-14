@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use grdr_os_clock::SystemClock;
 use grdr_os_service::unix_control::{
@@ -38,6 +38,8 @@ use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild};
 use crate::update_handover;
 use crate::uplink_launch::UplinkLauncher;
 use crate::{Args, DaemonError};
+
+const SUPERVISION_TICK_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(crate) fn launch_daemon(args: Args) -> Result<(), DaemonError> {
     let brand = brand_identity().map_err(DaemonError::InitFailed)?;
@@ -260,6 +262,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     }
 
     let mut scheduler = SchedulerCadence::new(&device_id);
+    let mut next_tick = advance_tick(Instant::now());
     while loop_err.is_none() && !shutdown_requested() && !stop.load(Ordering::SeqCst) {
         let failure = listeners
             .iter()
@@ -270,6 +273,8 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             loop_err = Some(DaemonError::RuntimeFailed(err));
             break;
         }
+        // Keep child heartbeats ahead of periodic config/scheduler work on every tick.
+        supervise_children(&state, &clock, hb_seq);
         if take_reload_requested() {
             if let Err(err) = notify_systemd_msg("RELOADING=1\n") {
                 tracing::warn!(error = %err, "systemd RELOADING notify failed");
@@ -302,7 +307,6 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
                 retire_slot(&state.updater_child);
             }
         }
-        supervise_children(&state, &clock, hb_seq);
         proxy_slot.start_or_supervise(&state, now_wall().as_second());
         scheduler.tick(hb_seq, &state, &state_dir);
         let local_handover = state.pending_handover.lock().is_ok_and(|g| g.is_some());
@@ -314,7 +318,13 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             break;
         }
         hb_seq = hb_seq.saturating_add(1);
-        std::thread::sleep(Duration::from_secs(1));
+        let now_tick = Instant::now();
+        if let Some(remaining) = next_tick.checked_duration_since(now_tick) {
+            std::thread::sleep(remaining);
+            next_tick = advance_tick(next_tick);
+        } else {
+            next_tick = advance_tick(now_tick);
+        }
     }
 
     let handover_plan = if loop_err.is_none() && preserve_for_handover.load(Ordering::SeqCst) {
@@ -336,9 +346,8 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     });
     state.finish_bundle_resend();
     kill_slot(&state.uplink_child);
-    scheduler.finish_checkin();
-    scheduler.finish_hook_spool_ingest();
     kill_slot(&state.updater_child);
+    scheduler.finish();
     if let Some(plan) = handover_plan {
         let handover_params = update_handover::HandoverChildParams {
             profile,
@@ -378,6 +387,10 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     }
     listener_result?;
     stopping
+}
+
+fn advance_tick(from: Instant) -> Instant {
+    from.checked_add(SUPERVISION_TICK_INTERVAL).unwrap_or(from)
 }
 
 fn notify_systemd_msg(msg: &str) -> Result<(), DaemonError> {
