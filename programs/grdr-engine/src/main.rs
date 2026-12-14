@@ -223,8 +223,11 @@ fn run_inherited_loop(
     let pipe = inherited_stdio_pipe().map_err(|err| EngineError::IpcFrame(err.to_string()))?;
     let limits = grdr_wire::limits::embedded_limits()
         .map_err(|err| EngineError::IpcFrame(err.to_string()))?;
-    let hb_dur = Duration::from_millis(limits.daemon_heartbeat_watchdog_ms());
-    let stream = ProtoIpcStream::with_timeouts(pipe, hb_dur, hb_dur);
+    let read_timeout = Duration::from_millis(limits.read_timeout_ms.clamp(
+        limits.scm_min_wait_ms,
+        limits.daemon_heartbeat_watchdog_ms(),
+    ));
+    let stream = ProtoIpcStream::with_timeouts(pipe, read_timeout, read_timeout);
 
     let policy = ServerIdentityPolicy {
         profile: Profile::Inherited,
