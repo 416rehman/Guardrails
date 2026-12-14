@@ -210,7 +210,7 @@ impl SupervisedChild {
         let (mut child, containment) = match launch {
             ChildLaunchSpec::Contained(cmd) => {
                 let (child, launch) = binary
-                    .spawn_contained(*cmd, ContainedStdio::piped())
+                    .spawn_contained(*cmd, ContainedStdio::piped_inherit_stderr())
                     .map_err(|err| {
                         SupervisorError::ChildError(format!("{}: {err}", spec.role.name()))
                     })?;

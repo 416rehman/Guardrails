@@ -292,6 +292,10 @@ def build_macos_pkg(
                 _copy_mode(src, core_bin_dir / fname, 0o755)
 
         _copy_mode(daemon_plist_src, core_daemon_dir / daemon_plist_src.name, 0o644)
+        project_root_src = _ROOT / "deploy" / "release" / "tuf" / "1.root.json"
+        if not project_root_src.is_file():
+            raise FileNotFoundError(f"TUF project root metadata not found: {project_root_src}")
+        _copy_mode(project_root_src, core_root / "Library" / "Application Support" / ns / "project-root.json", 0o644)
         _copy_mode(agent_plist_src, agent_dir / agent_plist_src.name, 0o644)
 
         stamped_info = dict(info_plist)

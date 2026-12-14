@@ -57,6 +57,13 @@ enum ChildHandle {
 pub struct ContainedLaunch {
     pub sandbox_report: SandboxReport,
     pub enforced_mechanisms: Vec<EnforcedMechanism>,
+    #[cfg_attr(
+        not(windows),
+        allow(
+            dead_code,
+            reason = "Windows job/token handles are read at spawn; macOS Seatbelt profile file outlives launch until drop"
+        )
+    )]
     keep: PlatformKeep,
 }
 
@@ -201,10 +208,11 @@ impl ContainedCommand {
     }
 
     pub fn spawn_contained(
-        mut self,
+        self,
         stdio: ContainedStdio,
     ) -> Result<(ContainedChild, ContainedLaunch), SandboxError> {
-        match self.backend {
+        let Self { backend, launch } = self;
+        match backend {
             SpawnBackend::Std(mut cmd) => {
                 cmd.stdin(if stdio.stdin_piped() {
                     Stdio::piped()
@@ -224,16 +232,17 @@ impl ContainedCommand {
                 let child = cmd
                     .spawn()
                     .map_err(|err| SandboxError::ProcessLaunch(err.to_string()))?;
-                Ok((ContainedChild(ChildHandle::Std(child)), self.launch))
+                Ok((ContainedChild(ChildHandle::Std(child)), launch))
             }
             #[cfg(windows)]
             SpawnBackend::Win32(plan) => {
+                let mut launch = launch;
                 let proc = crate::windows_spawn::spawn_windows_contained_worker(
                     *plan,
                     stdio,
-                    &mut self.launch.keep.win,
+                    &mut launch.keep.win,
                 )?;
-                Ok((ContainedChild(ChildHandle::Win32(proc)), self.launch))
+                Ok((ContainedChild(ChildHandle::Win32(proc)), launch))
             }
         }
     }
@@ -259,15 +268,10 @@ pub fn prepare_contained_spawn(
     let mut outcome = contain_for_platform(program, args, spec, &env_pairs)?;
     let mut mechanisms = outcome.mechanisms;
     if let Some(dir) = &spec.workdir {
-        if let SpawnBackend::Std(ref mut command) = outcome.backend {
-            command.current_dir(dir);
-        }
+        outcome.backend.set_workdir(dir);
         push_unique(&mut mechanisms, EnforcedMechanism::WorkdirScoped);
     }
-    if let SpawnBackend::Std(ref mut command) = outcome.backend {
-        command.env_clear();
-        command.envs(env_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    }
+    outcome.backend.set_filtered_env(&env_pairs);
     push_unique(&mut mechanisms, EnforcedMechanism::EnvSanitized);
 
     let (effective_assurance, partial_reason) = summarize(spec.mode, &outcome.missing);

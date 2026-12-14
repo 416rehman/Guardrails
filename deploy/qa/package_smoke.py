@@ -194,6 +194,10 @@ def _macos_pkg_diagnostics(daemon_label: str) -> str:
     launchctl_out = "\n".join(p.strip() for p in (proc.stdout, proc.stderr) if p and p.strip())
     if launchctl_out:
         parts.append(f"=== launchctl print system/{daemon_label} (rc={proc.returncode}) ===\n{launchctl_out}")
+    pgrep = _run(["pgrep", "-fl", "grdr"], check=False, timeout=10)
+    pgrep_out = "\n".join(p.strip() for p in (pgrep.stdout, pgrep.stderr) if p and p.strip())
+    if pgrep_out:
+        parts.append(f"=== pgrep -fl grdr (rc={pgrep.returncode}) ===\n{pgrep_out}")
     for log_path in (Path("/Library/Logs/grdr/daemon.log"), Path("/Library/Logs/grdr/daemon.err.log")):
         chunk = _tail_file_lines(log_path)
         if chunk:
@@ -476,13 +480,16 @@ def run_linux_container_smoke(
     }
 
 
-def _wait_until(predicate: Any, timeout_s: int, error_msg: str) -> Any:
+def _wait_until(predicate: Any, timeout_s: int, error_msg: str, diagnostic_fn: Any = None) -> Any:
     deadline = time.monotonic() + timeout_s
     while True:
         val = predicate()
         if val:
             return val
         if time.monotonic() >= deadline:
+            diag = diagnostic_fn() if diagnostic_fn is not None else ""
+            if diag:
+                raise RuntimeError(f"{error_msg}\n{diag}")
             raise RuntimeError(error_msg)
         time.sleep(1)
 
@@ -514,17 +521,19 @@ def run_windows_msi_smoke(
 
     def engine_running() -> bool:
         procs = _powershell_json(
+            "ConvertTo-Json -Compress -InputObject @("
             "Get-Process -Name 'grdr-engine' -ErrorAction SilentlyContinue | "
-            "Select-Object -ExpandProperty Id | ConvertTo-Json -Compress"
+            "Select-Object -ExpandProperty Id)"
         )
         return bool(procs)
 
     def reg_version() -> str:
         val = _powershell_json(
+            f"if (Test-Path -LiteralPath '{reg_key}') {{ "
             f"$pc = (Get-ItemProperty -LiteralPath '{reg_key}' -ErrorAction SilentlyContinue).ProductCode; "
             "if ($pc) { "
             "$p = Get-ItemProperty -Path \"HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\$pc\" -ErrorAction SilentlyContinue; "
-            "$p.DisplayVersion | ConvertTo-Json -Compress }"
+            "if ($p) { $p.DisplayVersion | ConvertTo-Json -Compress } } }"
         )
         return str(val or "")
 
@@ -541,6 +550,7 @@ def run_windows_msi_smoke(
             lambda: (info := service_info()) and info.get("State") == "Running" and engine_running(),
             30,
             f"Windows service {svc} and grdr-engine did not enter Running state after fresh MSI install",
+            diagnostic_fn=lambda: _windows_msi_diagnostics(svc, data_dir),
         )
         if reg_version() != v_old:
             raise AssertionError(f"expected MSI DisplayVersion {v_old!r}, got {reg_version()!r}")
@@ -556,6 +566,7 @@ def run_windows_msi_smoke(
             lambda: (info := service_info()) and info.get("State") == "Running" and engine_running(),
             30,
             f"Windows service {svc} and grdr-engine did not stay Running after MSI upgrade",
+            diagnostic_fn=lambda: _windows_msi_diagnostics(svc, data_dir),
         )
         if reg_version() != v_new:
             raise AssertionError(f"expected upgraded MSI DisplayVersion {v_new!r}, got {reg_version()!r}")
@@ -571,6 +582,7 @@ def run_windows_msi_smoke(
             else None,
             30,
             f"Windows service {svc} or grdr-engine did not restart cleanly",
+            diagnostic_fn=lambda: _windows_msi_diagnostics(svc, data_dir),
         )
         assert info_after["ProcessId"] != old_pid
         _wait_doctor_protected(
@@ -585,6 +597,7 @@ def run_windows_msi_smoke(
             lambda: service_info() is None and not engine_running(),
             30,
             f"Windows service {svc} or grdr-engine remained after MSI uninstall",
+            diagnostic_fn=lambda: _windows_msi_diagnostics(svc, data_dir),
         )
         for leftover in (install_dir, data_dir):
             if leftover.exists():
@@ -651,6 +664,7 @@ def run_macos_pkg_smoke(
             lambda: launchd_pid() > 0 and proc_running("grdr-engine"),
             30,
             f"LaunchDaemon {daemon_label} or grdr-engine not running after fresh pkg install",
+            diagnostic_fn=lambda: _macos_pkg_diagnostics(daemon_label),
         )
         if pkg_version(core_pkg_id) != v_old:
             raise AssertionError(f"expected pkg version {v_old!r}, got {pkg_version(core_pkg_id)!r}")
@@ -666,6 +680,7 @@ def run_macos_pkg_smoke(
             lambda: launchd_pid() > 0 and proc_running("grdr-engine"),
             30,
             f"LaunchDaemon {daemon_label} or grdr-engine not running after pkg upgrade",
+            diagnostic_fn=lambda: _macos_pkg_diagnostics(daemon_label),
         )
         if pkg_version(core_pkg_id) != v_new:
             raise AssertionError(f"expected upgraded pkg version {v_new!r}, got {pkg_version(core_pkg_id)!r}")
@@ -676,6 +691,7 @@ def run_macos_pkg_smoke(
             lambda: (pid := launchd_pid()) > 0 and pid != old_pid and proc_running("grdr-engine"),
             30,
             f"LaunchDaemon {daemon_label} or grdr-engine did not restart cleanly",
+            diagnostic_fn=lambda: _macos_pkg_diagnostics(daemon_label),
         )
         _wait_doctor_protected(
             grdr_bin,

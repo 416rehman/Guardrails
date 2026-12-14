@@ -20,6 +20,29 @@ pub(crate) enum SpawnBackend {
     Win32(Box<crate::windows_spawn::WinSpawnPlan>),
 }
 
+impl SpawnBackend {
+    pub(crate) fn set_workdir(&mut self, dir: &std::path::Path) {
+        match self {
+            Self::Std(command) => {
+                command.current_dir(dir);
+            }
+            #[cfg(windows)]
+            Self::Win32(_) => {}
+        }
+    }
+
+    pub(crate) fn set_filtered_env(&mut self, env_pairs: &[(String, String)]) {
+        match self {
+            Self::Std(command) => {
+                command.env_clear();
+                command.envs(env_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+            }
+            #[cfg(windows)]
+            Self::Win32(_) => {}
+        }
+    }
+}
+
 /// What the platform step enforced, what it could not, and the OS objects the launch keeps.
 pub(crate) struct PlatformOutcome {
     pub backend: SpawnBackend,

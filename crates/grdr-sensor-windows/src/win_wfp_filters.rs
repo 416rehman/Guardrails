@@ -349,32 +349,33 @@ pub(crate) fn deterministic_persistent_filter_key(rule: &WfpFilterRule) -> GUID 
 }
 
 fn find_existing_filter_id(engine: HANDLE, filter_key: &GUID) -> Option<u64> {
-    let mut existing: *mut FWPM_FILTER0 = null_mut();
+    let mut existing = std::mem::MaybeUninit::<*mut FWPM_FILTER0>::uninit();
     #[allow(
         unsafe_code,
         reason = "Query BFE for existing persistent WFP filter by deterministic key."
     )]
     // SAFETY: engine is open and existing receives an optional BFE-allocated FWPM_FILTER0.
-    let rc = unsafe { FwpmFilterGetByKey0(engine, filter_key, &mut existing) };
-    let found = if rc == 0 && !existing.is_null() {
-        #[allow(
-            unsafe_code,
-            reason = "Read filterId from validated non-null FWPM_FILTER0 returned by BFE."
-        )]
-        // SAFETY: existing is non-null from FwpmFilterGetByKey0 success and freed immediately below.
-        Some(unsafe { (*existing).filterId })
-    } else {
-        None
-    };
-    if !existing.is_null() {
-        #[allow(unsafe_code, reason = "Free FWPM_FILTER0 allocated by BFE.")]
-        // SAFETY: existing was returned by FwpmFilterGetByKey0 and freed once.
-        unsafe {
-            let mut free_target = existing as *mut core::ffi::c_void;
-            FwpmFreeMemory0(&mut free_target);
-        }
+    let rc = unsafe { FwpmFilterGetByKey0(engine, filter_key, existing.as_mut_ptr()) };
+    if rc != 0 {
+        return None;
     }
-    found
+    #[allow(
+        unsafe_code,
+        reason = "Read filter pointer written by successful FwpmFilterGetByKey0 call."
+    )]
+    // SAFETY: rc == 0 guarantees FwpmFilterGetByKey0 initialized the out-pointer.
+    let existing_ptr = std::ptr::NonNull::new(unsafe { existing.assume_init() })?;
+    #[allow(
+        unsafe_code,
+        reason = "Read filterId from validated non-null FWPM_FILTER0 and free BFE allocation."
+    )]
+    // SAFETY: existing_ptr is non-null from FwpmFilterGetByKey0 success and freed once below.
+    unsafe {
+        let id = existing_ptr.as_ref().filterId;
+        let mut free_target = existing_ptr.as_ptr().cast::<core::ffi::c_void>();
+        FwpmFreeMemory0(&mut free_target);
+        Some(id)
+    }
 }
 
 pub(crate) fn install_single_filter(

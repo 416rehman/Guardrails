@@ -610,6 +610,9 @@ class DeployManifestTests(unittest.TestCase):
                 self.assertIn("|| true", pre_txt)
         macos_ep_post = (ROOT / "deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
         self.assertIn("/Library/Application Support/grdr/project-root.json", macos_ep_post)
+        pkg_tools_txt = (ROOT / "deploy/packaging/package_tools.py").read_text("utf-8")
+        self.assertIn("project-root.json", pkg_tools_txt)
+        self.assertIn("1.root.json", pkg_tools_txt)
 
     def test_wix_generator_handles_dollar_sid_types_order_and_service_dacls(self) -> None:
         import subprocess
@@ -1754,6 +1757,17 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                 doctor_fn=always_fail,
             )
         self.assertIn("daemon.err.log tail here", str(ctx.exception))
+
+        with self.assertRaises(RuntimeError) as wait_ctx:
+            ps._wait_until(
+                lambda: False,
+                0,
+                "service timed out",
+                diagnostic_fn=lambda: "launchctl print details",
+            )
+        self.assertIn("launchctl print details", str(wait_ctx.exception))
+        ps_src = (ROOT / "deploy/qa/package_smoke.py").read_text("utf-8")
+        self.assertIn("ConvertTo-Json -Compress -InputObject @(", ps_src)
 
     def test_homebrew_formula_template_release_tap_and_smoke_cell(self) -> None:
         qa_dir = str(ROOT / "deploy" / "qa")

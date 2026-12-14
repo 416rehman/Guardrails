@@ -111,6 +111,7 @@ fn resolve_profile_and_mode(args: &Args) -> Result<(InstallProfile, Mode), Engin
     Ok((profile, detect_mode))
 }
 
+#[cfg(any(windows, test))]
 fn merge_service_args(cli_argv: &[String], scm_args: &[String]) -> Result<Args, EngineError> {
     let mut combined: Vec<String> = if cli_argv.is_empty() {
         vec!["grdr-engine".to_owned()]
