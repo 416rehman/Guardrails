@@ -15,7 +15,7 @@ schema = "grdr.architecture.v1"
   "grdr-model",
   "grdr-review",
 ]
-2 = ["grdr-egress", "grdr-mcp-relay", "grdr-messages", "grdr-ports", "grdr-ports-testkit", "grdr-strings", "grdr-wire"]
+2 = ["grdr-egress", "grdr-hook-capture", "grdr-mcp-relay", "grdr-messages", "grdr-ports", "grdr-ports-testkit", "grdr-strings", "grdr-wire"]
 3 = [
   "grdr-agents",
   "grdr-blob",

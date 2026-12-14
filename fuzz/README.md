@@ -14,6 +14,7 @@ Ten targets in `fuzz_targets/`, registered with their schedule in [`security/fuz
 | --- | --- |
 | `fuzz_normalizers` | Shell, PowerShell and path normalisation (also on every pull request) |
 | `fuzz_hook_codec` | Hook event formats and process parsers |
+| `fuzz_hook_capture` | Bounded capture-only hook JSON parser across all catalogued dialects |
 | `fuzz_wire_frame` | Wire frames between local programs |
 | `fuzz_cedar_compile` | Cedar policy compilation and layering |
 | `fuzz_mcp_jsonrpc` | Model Context Protocol (MCP) messages |

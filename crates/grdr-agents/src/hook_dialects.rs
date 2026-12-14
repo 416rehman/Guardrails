@@ -16,16 +16,18 @@ use grdr_core::detect::yaml::{YamlValue, parse_yaml};
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 
-use crate::catalogue::{AgentCatalogue, AgentManifest};
+use crate::catalogue::{AgentCatalogue, AgentManifest, ObserveResponse};
 
 pub const HOOK_CLASSIFICATION_SCHEMA: &str = "grdr.hook-classification/v1alpha1";
 /// The `grdr-hook --agent` value that asks the shim to detect the format from the payload.
 pub const AUTO_DETECT_NAME: &str = "auto";
 
-pub const CLASSIFICATION_KEYS: [&str; 16] = [
+pub const CLASSIFICATION_KEYS: [&str; 18] = [
     "mcp_prefixes",
     "mcp_events",
     "prompt_events",
+    "session_start_events",
+    "session_end_events",
     "post_event_prefixes",
     "exec_exact",
     "exec_substrings",
@@ -40,6 +42,7 @@ pub const CLASSIFICATION_KEYS: [&str; 16] = [
     "net_substrings",
     "mcp_substrings",
 ];
+const REQUIRED_CLASSIFICATION_KEYS: [&str; 2] = ["session_start_events", "session_end_events"];
 
 /// The facts a hook payload carries; `fields` in the classification document names the keys of each.
 pub const FIELD_SLOTS: [&str; 10] = [
@@ -84,6 +87,7 @@ pub struct HookDialectSpec {
     pub event_hints: Vec<String>,
     pub tool_hints: Vec<String>,
     pub response_format: HookResponseFormat,
+    pub observe_response: ObserveResponse,
     pub modify_field: String,
     pub default_event: String,
 }
@@ -197,6 +201,7 @@ impl HookDialectTable {
                 event_hints: format.event_hints.clone(),
                 tool_hints: format.tool_hints.clone(),
                 response_format: format.response_format,
+                observe_response: format.observe_response.clone(),
                 modify_field: format.modify_field.clone(),
                 default_event: format.default_event.clone(),
             });
@@ -277,7 +282,12 @@ fn parse_classification_doc(raw: &str) -> Result<ClassificationDoc, CodedError> 
     reject_unknown_keys(body, &CLASSIFICATION_KEYS, "classification")?;
     let mut classification = BTreeMap::new();
     for key in CLASSIFICATION_KEYS {
-        classification.insert(key, string_list(body, key)?);
+        let items = if REQUIRED_CLASSIFICATION_KEYS.contains(&key) {
+            req_non_empty_string_list(body, key)?
+        } else {
+            string_list(body, key)?
+        };
+        classification.insert(key, items);
     }
     let fields = match map.get("fields") {
         None => BTreeMap::new(),
@@ -390,6 +400,22 @@ fn reject_unknown_keys(
     }
 }
 
+fn req_non_empty_string_list(
+    map: &BTreeMap<String, YamlValue>,
+    key: &str,
+) -> Result<Vec<String>, CodedError> {
+    if !map.contains_key(key) {
+        return Err(table_err(format!(
+            "classification missing required `{key}`"
+        )));
+    }
+    let items = string_list(map, key)?;
+    if items.is_empty() {
+        return Err(table_err(format!("classification `{key}` cannot be empty")));
+    }
+    Ok(items)
+}
+
 fn string_list(map: &BTreeMap<String, YamlValue>, key: &str) -> Result<Vec<String>, CodedError> {
     let Some(val) = map.get(key) else {
         return Ok(Vec::new());
@@ -413,10 +439,9 @@ fn string_list(map: &BTreeMap<String, YamlValue>, key: &str) -> Result<Vec<Strin
 mod tests {
     use super::*;
 
-    const CLASSIFICATION: &str =
-        "schema: grdr.hook-classification/v1alpha1\nclassification:\n  mcp_prefixes: [\"mcp__\"]\n";
+    const CLASSIFICATION: &str = "schema: grdr.hook-classification/v1alpha1\nclassification:\n  mcp_prefixes: [\"mcp__\"]\n  session_start_events: [\"SessionStart\"]\n  session_end_events: [\"SessionEnd\"]\n";
     const ACME: &str = "schema: grdr.catalogue/v1alpha1\nid: acme-bot\naliases: [acme, bot99]\nname: Acme Bot\nroutes:
-  binaries: [acme]\nhook:\n  supported: true\n  config_rel: .acme/hooks.json\n  payload_session_keys: [run_id]\n  response_format: decision-reason\n  modify_field: rewrittenInput\n  default_event: AcmePreTool\n";
+  binaries: [acme]\nhook:\n  supported: true\n  config_rel: .acme/hooks.json\n  payload_session_keys: [run_id]\n  response_format: decision-reason\n  observe_response:\n    stdout: \"\"\n    exit_code: 0\n  modify_field: rewrittenInput\n  default_event: AcmePreTool\n";
 
     fn table_for(docs: &[&str]) -> Result<HookDialectTable, CodedError> {
         let catalogue = AgentCatalogue::from_agent_yamls(docs.iter().copied())?;
@@ -453,6 +478,10 @@ mod tests {
     fn an_entry_without_a_response_format_has_no_hook_format() {
         let bare = ACME
             .replace("  response_format: decision-reason\n", "")
+            .replace(
+                "  observe_response:\n    stdout: \"\"\n    exit_code: 0\n",
+                "",
+            )
             .replace("  modify_field: rewrittenInput\n", "")
             .replace("  default_event: AcmePreTool\n", "");
         let table = table_for(&[&bare]).unwrap();
@@ -471,6 +500,17 @@ mod tests {
         assert!(err.message.contains("claude-ish"), "{}", err.message);
         let no_event = ACME.replace("  default_event: AcmePreTool\n", "");
         assert!(AgentCatalogue::from_agent_yamls([no_event.as_str()]).is_err());
+        let no_observe = ACME.replace(
+            "  observe_response:\n    stdout: \"\"\n    exit_code: 0\n",
+            "",
+        );
+        assert!(AgentCatalogue::from_agent_yamls([no_observe.as_str()]).is_err());
+        let no_stdout = ACME.replace("    stdout: \"\"\n", "");
+        assert!(AgentCatalogue::from_agent_yamls([no_stdout.as_str()]).is_err());
+        let no_exit = ACME.replace("    exit_code: 0\n", "");
+        assert!(AgentCatalogue::from_agent_yamls([no_exit.as_str()]).is_err());
+        let bad_exit = ACME.replace("    exit_code: 0\n", "    exit_code: 300\n");
+        assert!(AgentCatalogue::from_agent_yamls([bad_exit.as_str()]).is_err());
         let stray = ACME.replace("  response_format: decision-reason\n", "");
         assert!(AgentCatalogue::from_agent_yamls([stray.as_str()]).is_err());
         let unsupported = ACME.replace("supported: true", "supported: false");
@@ -484,6 +524,13 @@ mod tests {
         assert!(HookDialectTable::from_catalogue(&catalogue, &typo).is_err());
         let schema = CLASSIFICATION.replace("v1alpha1", "v9");
         assert!(HookDialectTable::from_catalogue(&catalogue, &schema).is_err());
+        let missing_start =
+            CLASSIFICATION.replace("  session_start_events: [\"SessionStart\"]\n", "");
+        assert!(HookDialectTable::from_catalogue(&catalogue, &missing_start).is_err());
+        let missing_end = CLASSIFICATION.replace("  session_end_events: [\"SessionEnd\"]\n", "");
+        assert!(HookDialectTable::from_catalogue(&catalogue, &missing_end).is_err());
+        let empty_start = CLASSIFICATION.replace("[\"SessionStart\"]", "[]");
+        assert!(HookDialectTable::from_catalogue(&catalogue, &empty_start).is_err());
     }
 
     #[test]

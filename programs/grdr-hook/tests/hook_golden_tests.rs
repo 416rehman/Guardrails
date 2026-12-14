@@ -99,16 +99,15 @@ fn temp_state_dir(tag: &str) -> Result<PathBuf, Box<dyn Error>> {
     Ok(dir)
 }
 
+type MockDecideServer = (
+    String,
+    std::thread::JoinHandle<Result<DecideRequestFrame, String>>,
+);
+
 fn spawn_mock_decide_server(
     seq: u64,
     verdict_template: DecideVerdictFrame,
-) -> Result<
-    (
-        String,
-        std::thread::JoinHandle<Result<DecideRequestFrame, String>>,
-    ),
-    Box<dyn Error>,
-> {
+) -> Result<MockDecideServer, Box<dyn Error>> {
     #[cfg(windows)]
     {
         use grdr_ipc_os::windows_pipe_server::{WindowsNamedPipeAcceptor, WindowsServerPipeStream};
@@ -346,11 +345,29 @@ fn verdict_frame(verdict: WireVerdict, rule_id: &str, reason: &str) -> DecideVer
         approval_request_id: None,
         required_grade: None,
         binding_code: None,
+        claimed_session_id: None,
+        root_session_id: None,
     }
 }
 
 #[test]
-fn golden_hook_stdout_and_exit_codes_claude_cursor_gemini() -> Result<(), Box<dyn Error>> {
+fn golden_hook_stdout_and_exit_codes_claude_cursor_gemini() {
+    let res = run_golden_checks();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+fn check_eq<T: PartialEq + std::fmt::Debug>(
+    actual: T,
+    expected: T,
+    label: &str,
+) -> Result<(), Box<dyn Error>> {
+    if actual != expected {
+        return Err(format!("{label}: expected {expected:?}, got {actual:?}").into());
+    }
+    Ok(())
+}
+
+fn run_golden_checks() -> Result<(), Box<dyn Error>> {
     let state_dir = temp_state_dir("golden")?;
 
     let claude_payload = br#"{"session_id":"golden-cl-1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":"/repo"}"#;
@@ -469,25 +486,39 @@ fn golden_hook_stdout_and_exit_codes_claude_cursor_gemini() -> Result<(), Box<dy
         let (addr, srv) = spawn_mock_decide_server(seq, reply)?;
         let (code, stdout) = run_cli_case(agent, payload, Some(&addr), &state_dir)?;
         let req = srv.join().map_err(|_| "mock server panicked")??;
-        assert_eq!(code, expected_code, "{label}: exit code mismatch");
-        assert_eq!(
-            stdout.as_slice(),
-            expected_stdout,
-            "{label}: stdout mismatch: {}",
-            String::from_utf8_lossy(&stdout)
-        );
-        assert_eq!(req.agent, expected_agent, "{label}: decide agent");
-        assert_eq!(req.session_id, expected_session, "{label}: decide session");
-        assert_eq!(
-            req.action_class, expected_class as i32,
-            "{label}: decide action_class"
-        );
-        assert_eq!(req.target, expected_target, "{label}: decide target");
-        assert_eq!(
+        check_eq(code, expected_code, &format!("{label}: exit code"))?;
+        if stdout.as_slice() != expected_stdout {
+            return Err(format!(
+                "{label}: stdout mismatch: {}",
+                String::from_utf8_lossy(&stdout)
+            )
+            .into());
+        }
+        check_eq(
+            req.agent.as_str(),
+            expected_agent,
+            &format!("{label}: decide agent"),
+        )?;
+        check_eq(
+            req.session_id.as_str(),
+            expected_session,
+            &format!("{label}: decide session"),
+        )?;
+        check_eq(
+            req.action_class,
+            expected_class as i32,
+            &format!("{label}: decide action_class"),
+        )?;
+        check_eq(
+            req.target.as_str(),
+            expected_target,
+            &format!("{label}: decide target"),
+        )?;
+        check_eq(
             req.control_point,
             WireControlPoint::Hook as i32,
-            "{label}: control_point"
-        );
+            &format!("{label}: control_point"),
+        )?;
     }
 
     for (label, agent, expected_stdout) in [
@@ -508,13 +539,14 @@ fn golden_hook_stdout_and_exit_codes_claude_cursor_gemini() -> Result<(), Box<dy
         ),
     ] {
         let (code, stdout) = run_cli_case(agent, b"{not-json", None, &state_dir)?;
-        assert_eq!(code, Some(2), "{label}: exit code mismatch");
-        assert_eq!(
-            stdout.as_slice(),
-            expected_stdout,
-            "{label}: stdout mismatch: {}",
-            String::from_utf8_lossy(&stdout)
-        );
+        check_eq(code, Some(2), &format!("{label}: exit code"))?;
+        if stdout.as_slice() != expected_stdout {
+            return Err(format!(
+                "{label}: stdout mismatch: {}",
+                String::from_utf8_lossy(&stdout)
+            )
+            .into());
+        }
     }
 
     let _ = fs::remove_dir_all(&state_dir);

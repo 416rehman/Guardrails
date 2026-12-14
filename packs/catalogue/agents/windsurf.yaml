@@ -50,6 +50,9 @@ hook:
   all_events: [pre_run_command, pre_write_code, pre_mcp_tool_use, post_run_command]
   payload_session_keys: [session_id]
   response_format: decision-reason
+  observe_response:
+    stdout: ""
+    exit_code: 0
   modify_field: updatedInput
   default_event: pre_run_command
   event_hints: [pre_run_command, pre_write_code, pre_mcp_tool_use, post_run_command]

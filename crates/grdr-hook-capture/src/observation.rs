@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+#![deny(clippy::arithmetic_side_effects)]
+
+//! Typed hook observations and error codes emitted by `grdr-hook-capture`.
+
+use grdr_model::ActionClass;
+use thiserror::Error;
+
+use crate::classify::{HookDialect, ToolPhase};
+use crate::dialect_pack::NativeResponse;
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum HookCodecError {
+    #[error("GRDR-HOOK-0001: hook payload exceeds {max} byte bound")]
+    PayloadTooLarge { max: usize },
+    #[error("GRDR-HOOK-0002: empty or non-JSON hook stdin payload")]
+    EmptyPayload,
+    #[error("GRDR-HOOK-0003: malformed JSON hook payload: {detail}")]
+    MalformedJson { detail: String },
+    #[error("GRDR-HOOK-0004: hook payload missing required action target or command")]
+    MissingTarget,
+    #[error("GRDR-HOOK-0005: no hook format is declared for this agent; failing closed")]
+    NoHookFormat,
+    #[error("GRDR-HOOK-0006: ambiguous hook payload: {detail}")]
+    AmbiguousPayload { detail: String },
+    #[error("GRDR-HOOK-0007: hook operational limits unavailable: {detail}")]
+    LimitsUnavailable { detail: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HookObservation {
+    SessionStarted {
+        dialect: HookDialect,
+        session_id: String,
+        event_name: String,
+        cwd: String,
+        payload_sha256: String,
+        raw_payload: String,
+    },
+    SessionEnded {
+        dialect: HookDialect,
+        session_id: String,
+        event_name: String,
+        cwd: String,
+        payload_sha256: String,
+        raw_payload: String,
+    },
+    PromptSubmitted {
+        dialect: HookDialect,
+        session_id: String,
+        event_name: String,
+        prompt_bytes: usize,
+        prompt_sha256: String,
+        cwd: String,
+        payload_sha256: String,
+        raw_payload: String,
+    },
+    ToolCall {
+        dialect: HookDialect,
+        session_id: String,
+        event_name: String,
+        phase: ToolPhase,
+        tool_name: String,
+        target: String,
+        command_line: String,
+        cwd: String,
+        payload_sha256: String,
+        raw_payload: String,
+        action_class: ActionClass,
+    },
+    Other {
+        dialect: HookDialect,
+        session_id: String,
+        event_name: String,
+        cwd: String,
+        payload_sha256: String,
+        raw_payload: String,
+    },
+}
+
+impl HookObservation {
+    #[must_use]
+    pub const fn dialect(&self) -> HookDialect {
+        match self {
+            Self::SessionStarted { dialect, .. }
+            | Self::SessionEnded { dialect, .. }
+            | Self::PromptSubmitted { dialect, .. }
+            | Self::ToolCall { dialect, .. }
+            | Self::Other { dialect, .. } => *dialect,
+        }
+    }
+
+    #[must_use]
+    pub const fn dialect_id(&self) -> &'static str {
+        self.dialect().id()
+    }
+
+    #[must_use]
+    pub const fn agent_id(&self) -> &'static str {
+        self.dialect().id()
+    }
+
+    #[must_use]
+    pub fn session_id(&self) -> &str {
+        match self {
+            Self::SessionStarted { session_id, .. }
+            | Self::SessionEnded { session_id, .. }
+            | Self::PromptSubmitted { session_id, .. }
+            | Self::ToolCall { session_id, .. }
+            | Self::Other { session_id, .. } => session_id,
+        }
+    }
+
+    #[must_use]
+    pub fn event_name(&self) -> &str {
+        match self {
+            Self::SessionStarted { event_name, .. }
+            | Self::SessionEnded { event_name, .. }
+            | Self::PromptSubmitted { event_name, .. }
+            | Self::ToolCall { event_name, .. }
+            | Self::Other { event_name, .. } => event_name,
+        }
+    }
+
+    #[must_use]
+    pub fn cwd(&self) -> &str {
+        match self {
+            Self::SessionStarted { cwd, .. }
+            | Self::SessionEnded { cwd, .. }
+            | Self::PromptSubmitted { cwd, .. }
+            | Self::ToolCall { cwd, .. }
+            | Self::Other { cwd, .. } => cwd,
+        }
+    }
+
+    #[must_use]
+    pub fn payload_sha256(&self) -> &str {
+        match self {
+            Self::SessionStarted { payload_sha256, .. }
+            | Self::SessionEnded { payload_sha256, .. }
+            | Self::PromptSubmitted { payload_sha256, .. }
+            | Self::ToolCall { payload_sha256, .. }
+            | Self::Other { payload_sha256, .. } => payload_sha256,
+        }
+    }
+
+    #[must_use]
+    pub fn raw_payload(&self) -> &str {
+        match self {
+            Self::SessionStarted { raw_payload, .. }
+            | Self::SessionEnded { raw_payload, .. }
+            | Self::PromptSubmitted { raw_payload, .. }
+            | Self::ToolCall { raw_payload, .. }
+            | Self::Other { raw_payload, .. } => raw_payload,
+        }
+    }
+
+    #[must_use]
+    pub const fn observe_response(&self) -> NativeResponse {
+        self.dialect().observe_response()
+    }
+}

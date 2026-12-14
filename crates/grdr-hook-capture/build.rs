@@ -16,6 +16,8 @@ use grdr_agents::{
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
+    println!("cargo:rerun-if-env-changed=CARGO_MANIFEST_DIR");
+    println!("cargo:rerun-if-changed=build.rs");
     let table = HookDialectTable::embedded()
         .map_err(|e| format!("{}: {} ({})", e.code, e.message, e.next_step))?;
     let out = PathBuf::from(env::var("OUT_DIR")?).join("hook_dialects.rs");
@@ -70,6 +72,11 @@ fn render(table: &HookDialectTable) -> Result<String, std::fmt::Error> {
             code,
             "        response_format: ResponseEnvelope::{},",
             envelope_variant(d.response_format)
+        )?;
+        writeln!(
+            code,
+            "        observe_response: NativeResponse {{ stdout: {:?}, exit_code: {} }},",
+            d.observe_response.stdout, d.observe_response.exit_code
         )?;
         writeln!(code, "        modify_field: {:?},", d.modify_field)?;
         writeln!(code, "        default_event: {:?},", d.default_event)?;

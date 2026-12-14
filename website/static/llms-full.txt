@@ -1276,7 +1276,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:074056a201d58833e34b7c3c69eafe44d81e778fba3299f3726e167abdf17593 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:30a989a636b74bc7179061cbf19b6cd189b1cc42d71a6ee5ae60229f6e9c716e -->
 ---
 id: ref-error-codes
 type: reference
@@ -1627,13 +1627,13 @@ Generated automatically from `contracts/codes/registry.toml` (733 registered cod
 | `GRDR-GEN-0005` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/model.rs` |
 | `GRDR-GEN-0006` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/lib.rs` |
 | `GRDR-GEN-0007` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/toml_doc.rs` |
-| `GRDR-HOOK-0001` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0002` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0003` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0004` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0005` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0006` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0007` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0001` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0002` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0003` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0004` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0005` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0006` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0007` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
 | `GRDR-HOOK-0008` | `grdr-hook` | `programs/grdr-hook/src/ipc_client.rs` |
 | `GRDR-HOOK-0009` | `grdr-hook` | `programs/grdr-hook/benches/hook_lookup.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
@@ -2036,7 +2036,7 @@ Generated automatically from `contracts/codes/registry.toml` (733 registered cod
 | `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:8d6995e1a7b8fe15e01146ce658c49d4d55ca48b1722561a7010b5f9c3c45e1b -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:726d00bcfdb421198df271dc9844122452d6eaa40a3eb40ac4b6359678355a3c -->
 ---
 id: ref-crate-layers
 type: reference
@@ -2056,7 +2056,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (71 registered crates).
+Generated automatically from `contracts/architecture.toml` (72 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -2073,6 +2073,7 @@ Generated automatically from `contracts/architecture.toml` (71 registered crates
 | `1` | `grdr-model` |
 | `1` | `grdr-review` |
 | `2` | `grdr-egress` |
+| `2` | `grdr-hook-capture` |
 | `2` | `grdr-mcp-relay` |
 | `2` | `grdr-messages` |
 | `2` | `grdr-ports` |
@@ -2132,7 +2133,7 @@ Generated automatically from `contracts/architecture.toml` (71 registered crates
 | `tool` | `grdr-policy-ref` |
 | `tool` | `grdr-schema-lint` |
 
-<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:c9cfc5b03722a8661322fdbdad61a1ed9b3e1b960baf26819dfa313bb88eda4c -->
+<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:c96a7ada881ddf5785a4b2593010a2e88215d124e86d43d9e145515a96f09d3c -->
 ---
 id: ref-surfaces-and-support
 type: reference
@@ -2165,7 +2166,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (52)
+## Registered Surfaces (53)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
@@ -2185,6 +2186,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 | `grdr-ports-testkit` | `experimental` | `In-memory conformance suite and adapters for port implementers.` |
 | `grdr-wire` | `experimental` | `IPC/uplink framing, Ed25519 envelopes, and replay protection.` |
 | `grdr-strings` | `experimental` | `ICU4X localization runtime and MessageFormat2 token formatting.` |
+| `grdr-hook-capture` | `experimental` | `Capture-only hook stdin parser, classifier, and native observe_response table.` |
 | `grdr-mcp-relay` | `experimental` | `Decision-free stdio and Streamable HTTP/SSE MCP relay with pass-through call observation.` |
 | `grdr-messages` | `internal` | `Generated typed language token accessors from contracts/interface/.` |
 | `grdr-ui-model` | `experimental` | `Desktop/tray view-models and intents over MessageRef tokens.` |
