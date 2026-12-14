@@ -121,21 +121,21 @@ fn attach_v1_layers(
     app: AppState,
 ) -> Router<AppState> {
     router
-        .layer(Extension(auth_state.clone()))
-        .layer(middleware::from_fn_with_state(
+        .route_layer(Extension(auth_state.clone()))
+        .route_layer(middleware::from_fn_with_state(
             app.clone(),
             access_audit::sensitive_read_audit_middleware,
         ))
-        .layer(middleware::from_fn_with_state(app, if_match_middleware))
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(app, if_match_middleware))
+        .route_layer(middleware::from_fn_with_state(
             auth_state.limits.clone(),
             idempotency_middleware,
         ))
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             auth_state.limits.clone(),
             rate_limit_middleware,
         ))
-        .layer(middleware::from_fn(access_audit::request_id_middleware))
+        .route_layer(middleware::from_fn(access_audit::request_id_middleware))
 }
 
 /// AIP-154, as on the Connect API: a mutation of a resource with an etag runs under its

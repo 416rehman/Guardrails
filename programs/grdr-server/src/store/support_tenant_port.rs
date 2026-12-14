@@ -353,6 +353,7 @@ impl AppState {
     }
 
     pub(crate) async fn prune_support_audit_across_tenants(&self) {
+        self.prune_expired_support_audit().await;
         let Ok(cutoff) = self.support_audit_cutoff(Timestamp::now()) else {
             return;
         };
@@ -377,8 +378,6 @@ impl AppState {
         }
         if let Ok(port) = self.operator_plane.tenant_port() {
             let _ = port.prune_support_audit(cutoff, &orgs).await;
-        } else {
-            self.prune_expired_support_audit().await;
         }
     }
 }
