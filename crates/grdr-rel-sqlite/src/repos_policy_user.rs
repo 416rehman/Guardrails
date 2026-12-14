@@ -24,8 +24,7 @@ impl SqliteRelationalStore {
         ctx: &SingleCtx,
         packs: &[PolicyPack],
         removed_pack_ids: &[&str],
-        (audit_namespace, audit_key): (&str, &str),
-        audit_json: &str,
+        kv_entries: &[(&str, &str, &str)],
         finding: Option<&Finding>,
     ) -> Result<(), CodedError> {
         let org = ctx.organisation_id().as_str();
@@ -45,7 +44,9 @@ impl SqliteRelationalStore {
         if let Some(finding) = finding {
             crate::store::write_finding(&tx, org, finding)?;
         }
-        write_kv(&tx, org, audit_namespace, audit_key, audit_json)?;
+        kv_entries
+            .iter()
+            .try_for_each(|&(ns, key, val)| write_kv(&tx, org, ns, key, val))?;
         tx.commit().map_err(sql_io_err)
     }
 }
