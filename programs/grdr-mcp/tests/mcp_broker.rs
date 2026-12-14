@@ -447,7 +447,7 @@ async fn stdio_wrapper_filters_poisoned_tools_and_blocks_denied_calls_before_chi
 #[tokio::test]
 async fn http_2026_07_28_enforces_mcp_method_and_mcp_name_headers_or_emits_32020() {
     use grdr_mcp::http_upstream::HttpUpstreamConfig;
-    use grdr_mcp::ssrf::SsrfPolicy;
+    use grdr_mcp_relay::SsrfPolicy;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let up_addr = listener.local_addr().unwrap();
@@ -794,10 +794,15 @@ async fn http_rejects_malformed_or_duplicate_host_and_evicts_sessions_fifo() {
             .is_ok()
     );
 
-    // Oversize HTTP MCP payloads > MAX_HTTP_MCP_BODY_BYTES fail closed with 413 PAYLOAD_TOO_LARGE.
+    // Oversize HTTP MCP payloads > endpoint.mcp.http_body_max_bytes fail closed with 413 PAYLOAD_TOO_LARGE.
+    let http_body_limit = grdr_schema::limits::load_embedded_limits()
+        .expect("embedded limits.toml must load")
+        .endpoint
+        .mcp
+        .http_body_max_bytes;
     let huge_body = format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"initialize\",\"params\":{{\"pad\":\"{}\"}}}}",
-        "a".repeat(grdr_mcp::revisions::MAX_HTTP_MCP_BODY_BYTES + 64)
+        "a".repeat(http_body_limit + 64)
     );
     let huge_resp = app
         .oneshot(

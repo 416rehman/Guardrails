@@ -3,6 +3,9 @@
 
 //! Incremental bounded SSE decoder and schema-driven streaming delta inspector.
 
+use std::borrow::Cow;
+
+use grdr_schema::limits::MAX_MCP_FRAME_CEILING_BYTES;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ProtoError;
@@ -71,25 +74,34 @@ impl SseLineDecoder {
             event_id: None,
             data_lines: Vec::new(),
             retry_ms: None,
-            max_event_bytes: max_event_bytes.min(MAX_SSE_EVENT_BYTES),
+            max_event_bytes: max_event_bytes.min(MAX_MCP_FRAME_CEILING_BYTES),
             done_payload: done_payload.to_string(),
         }
     }
 
+    #[must_use]
+    pub const fn max_event_bytes(&self) -> usize {
+        self.max_event_bytes
+    }
+
     pub fn push_chunk(&mut self, chunk: &[u8]) -> Result<Vec<SseFrame>, ProtoError> {
-        if self.pending.len().saturating_add(chunk.len()) > self.max_event_bytes {
-            return Err(ProtoError::PayloadTooLarge);
-        }
-        self.pending.extend_from_slice(chunk);
         let mut frames = Vec::new();
-        while let Some(line_bytes) = take_next_sse_line(&mut self.pending) {
-            let line = std::str::from_utf8(&line_bytes)
-                .map_err(|_| ProtoError::Parse("non-UTF8 SSE line".to_string()))?;
-            if let Some(frame) = self.consume_line(line)? {
+        let mut rest = chunk;
+        while let Some(raw_line) =
+            next_raw_sse_line(&mut self.pending, &mut rest, self.max_event_bytes)?
+        {
+            if let Some(frame) = self.push_raw_line(&raw_line)? {
                 frames.push(frame);
             }
         }
         Ok(frames)
+    }
+
+    pub fn push_raw_line(&mut self, raw_line: &[u8]) -> Result<Option<SseFrame>, ProtoError> {
+        let content = strip_sse_line_ending(raw_line);
+        let line = std::str::from_utf8(content)
+            .map_err(|_| ProtoError::Parse("non-UTF8 SSE line".to_string()))?;
+        self.consume_line(line)
     }
 
     #[must_use]
@@ -100,10 +112,7 @@ impl SseLineDecoder {
     pub fn finish(&mut self) -> Result<Option<SseFrame>, ProtoError> {
         if !self.pending.is_empty() {
             let raw = std::mem::take(&mut self.pending);
-            let s = std::str::from_utf8(&raw)
-                .map_err(|_| ProtoError::Parse("non-UTF8 SSE trailing bytes".to_string()))?;
-            let line = s.strip_suffix('\r').unwrap_or(s);
-            if let Some(frame) = self.consume_line(line)? {
+            if let Some(frame) = self.push_raw_line(&raw)? {
                 return Ok(Some(frame));
             }
         }
@@ -235,35 +244,95 @@ impl LlmStreamInspector {
     }
 }
 
-fn take_next_sse_line(pending: &mut Vec<u8>) -> Option<Vec<u8>> {
+/// Returns the exclusive byte index ending the next complete SSE line (`\r\n`, bare `\r`, or `\n`).
+#[must_use]
+pub fn next_sse_line_end(buf: &[u8]) -> Option<usize> {
     let mut i = 0usize;
-    while let Some(&b) = pending.get(i) {
+    while let Some(&b) = buf.get(i) {
         if b == b'\n' {
-            let mut line: Vec<u8> = pending.drain(..i.saturating_add(1)).collect();
-            line.truncate(line.len().saturating_sub(1));
-            if line.last().copied() == Some(b'\r') {
-                line.truncate(line.len().saturating_sub(1));
-            }
-            return Some(line);
+            return Some(i.saturating_add(1));
         }
         if b == b'\r' {
-            if let Some(&next) = pending.get(i.saturating_add(1)) {
-                let drain_len = if next == b'\n' {
-                    i.saturating_add(2)
-                } else {
-                    i.saturating_add(1)
-                };
-                let mut line: Vec<u8> = pending.drain(..drain_len).collect();
-                while matches!(line.last().copied(), Some(b'\r' | b'\n')) {
-                    line.truncate(line.len().saturating_sub(1));
-                }
-                return Some(line);
-            }
-            return None;
+            let next_idx = i.saturating_add(1);
+            let &next = buf.get(next_idx)?;
+            return Some(if next == b'\n' {
+                i.saturating_add(2)
+            } else {
+                next_idx
+            });
         }
         i = i.saturating_add(1);
     }
     None
+}
+
+/// Strips a single trailing `\r\n`, `\r`, or `\n` SSE line terminator.
+#[must_use]
+pub fn strip_sse_line_ending(raw_line: &[u8]) -> &[u8] {
+    if let Some(stripped) = raw_line.strip_suffix(b"\r\n") {
+        stripped
+    } else if let Some(stripped) = raw_line.strip_suffix(b"\r") {
+        stripped
+    } else if let Some(stripped) = raw_line.strip_suffix(b"\n") {
+        stripped
+    } else {
+        raw_line
+    }
+}
+
+/// Extracts the next complete raw SSE line (preserving its terminator) from `pending` and `rest`.
+pub fn next_raw_sse_line<'a>(
+    pending: &mut Vec<u8>,
+    rest: &mut &'a [u8],
+    max_line_bytes: usize,
+) -> Result<Option<Cow<'a, [u8]>>, ProtoError> {
+    if !pending.is_empty() {
+        if pending.last().copied() == Some(b'\r') {
+            let Some(&first) = rest.first() else {
+                return Ok(None);
+            };
+            let mut line = std::mem::take(pending);
+            if first == b'\n' {
+                if line.len().saturating_add(1) > max_line_bytes {
+                    return Err(ProtoError::PayloadTooLarge);
+                }
+                line.push(b'\n');
+                *rest = rest.get(1..).unwrap_or_default();
+            }
+            return Ok(Some(Cow::Owned(line)));
+        }
+        if let Some(end) = next_sse_line_end(rest) {
+            if pending.len().saturating_add(end) > max_line_bytes {
+                return Err(ProtoError::PayloadTooLarge);
+            }
+            let mut line = std::mem::take(pending);
+            if let Some(slice) = rest.get(..end) {
+                line.extend_from_slice(slice);
+            }
+            *rest = rest.get(end..).unwrap_or_default();
+            return Ok(Some(Cow::Owned(line)));
+        }
+        if pending.len().saturating_add(rest.len()) > max_line_bytes {
+            return Err(ProtoError::PayloadTooLarge);
+        }
+        pending.extend_from_slice(rest);
+        *rest = &[];
+        return Ok(None);
+    }
+    if let Some(end) = next_sse_line_end(rest) {
+        if end > max_line_bytes {
+            return Err(ProtoError::PayloadTooLarge);
+        }
+        let slice = rest.get(..end).unwrap_or_default();
+        *rest = rest.get(end..).unwrap_or_default();
+        return Ok(Some(Cow::Borrowed(slice)));
+    }
+    if rest.len() > max_line_bytes {
+        return Err(ProtoError::PayloadTooLarge);
+    }
+    pending.extend_from_slice(rest);
+    *rest = &[];
+    Ok(None)
 }
 
 fn empty_delta(provider_id: &str, event_type: Option<String>, finished: bool) -> LlmStreamDelta {

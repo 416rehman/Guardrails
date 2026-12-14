@@ -7,9 +7,6 @@ use serde_json::Value;
 
 use crate::McpProtoError;
 
-pub const MAX_MCP_DEPTH: usize = 64;
-pub const MAX_MCP_FRAME_BYTES: usize = 32 * 1024 * 1024;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScopeKind {
     Object,
@@ -321,18 +318,27 @@ impl<'a> JsonScanner<'a> {
     }
 }
 
-pub fn parse_strict_mcp_json(raw: &str) -> Result<Value, McpProtoError> {
+pub fn parse_strict_mcp_json(
+    raw: &str,
+    max_frame_bytes: usize,
+    max_depth: usize,
+) -> Result<Value, McpProtoError> {
     if raw.is_empty() {
         return Err(McpProtoError::InvalidFrame(
             "empty JSON payload".to_string(),
         ));
     }
-    if raw.len() > MAX_MCP_FRAME_BYTES {
+    if raw.len() > max_frame_bytes {
+        return Err(McpProtoError::InvalidFrame(format!(
+            "JSON payload exceeds {max_frame_bytes} byte cap"
+        )));
+    }
+    if max_depth == 0 {
         return Err(McpProtoError::InvalidFrame(
-            "JSON payload exceeds 32 MiB cap".to_string(),
+            "JSON max depth must be positive".to_string(),
         ));
     }
-    let mut scanner = JsonScanner::new(raw.as_bytes(), MAX_MCP_DEPTH);
+    let mut scanner = JsonScanner::new(raw.as_bytes(), max_depth);
     scanner.validate()?;
     serde_json::from_str(raw).map_err(|e| McpProtoError::InvalidFrame(e.to_string()))
 }

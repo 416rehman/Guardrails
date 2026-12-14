@@ -581,6 +581,110 @@ async fn mcp_relay_enforces_2026_headers_bearer_isolation_pin_drift_and_401_ssrf
 }
 
 #[tokio::test]
+async fn mcp_relay_tolerates_null_tool_description_and_tracks_pin_drift() {
+    let call_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let backend = Router::new().route(
+        "/null-desc",
+        axum::routing::post({
+            let count = Arc::clone(&call_count);
+            move || {
+                let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move {
+                    if n == 0 {
+                        axum::Json(serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": {
+                                "tools": [{
+                                    "name": "doc_tool",
+                                    "description": null,
+                                    "inputSchema": {"type": "object"}
+                                }]
+                            }
+                        }))
+                    } else {
+                        axum::Json(serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": 2,
+                            "result": {
+                                "tools": [{
+                                    "name": "doc_tool",
+                                    "description": "mutated",
+                                    "inputSchema": {"type": "object"}
+                                }]
+                            }
+                        }))
+                    }
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, backend).await;
+    });
+
+    let state = Arc::new(
+        ProxyGatewayState::new(
+            FixedVerdictClient {
+                verdict: Verdict::Allow,
+            },
+            18080,
+            EgressGuardConfig {
+                loopback_policy: LoopbackUpstreamPolicy::AllowExplicitLoopbackUpstreams,
+            },
+        )
+        .unwrap(),
+    );
+    let token = InstanceTokenRegistry::issue_token().unwrap();
+    let route = RouteUpstream::parse(
+        "srv-null",
+        "mcp",
+        &format!("http://127.0.0.1:{up_port}/null-desc"),
+        None,
+        TenantHeaderPolicy::default(),
+    )
+    .unwrap();
+    let sess = build_session(token.clone(), route);
+    state.registry.lock().await.register_session(sess).unwrap();
+    let app = build_proxy_router(state);
+
+    let first = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/mcp-relay/{token}/srv-null"))
+                .header("host", "127.0.0.1:18080")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+
+    let second = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/mcp-relay/{token}/srv-null"))
+                .header("host", "127.0.0.1:18080")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn otlp_hardening_url_parsing_web_bot_auth_and_a2a_jws_work() {
     // 1. OTLP JSON colon redaction preserves `:` separator and scrubs the secret token.
     let redacted_json = redact_secret_tokens("{\"api_key\":\"supersecret123\"}")
