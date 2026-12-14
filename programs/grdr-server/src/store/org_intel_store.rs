@@ -281,6 +281,7 @@ impl AppState {
                 actor: "console-operator".to_owned(),
                 summary,
                 target: target.to_owned(),
+                org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
                 policy_change: None,
             },
         );

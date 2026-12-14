@@ -147,6 +147,7 @@ impl FederationState {
 
     pub async fn append_audit(
         &self,
+        org_id: &str,
         kind: &str,
         actor: &str,
         summary: String,
@@ -163,6 +164,7 @@ impl FederationState {
                 summary,
                 target,
                 timestamp: Timestamp::now(),
+                org_id: Some(org_id.to_owned()),
             },
         );
         self.app.persist_store(&guard).map_err(|err| {

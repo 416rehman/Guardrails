@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+// How exact an answer is: which data it read and which data it could not read (D-56, P9).
+syntax = "proto3";
+
+package grdr.common.v1alpha1;
+
+import "grdr/common/v1alpha1/options.proto";
+
+// Which store answered a read.
+enum CoverageSource {
+  // Unspecified source.
+  COVERAGE_SOURCE_UNSPECIFIED = 0;
+  // Raw event rows.
+  COVERAGE_SOURCE_RAW = 1 [(wire_name) = "raw"];
+  // Hourly roll-ups.
+  COVERAGE_SOURCE_ROLLUP_HOUR = 2 [(wire_name) = "rollup_hour"];
+  // Daily roll-ups.
+  COVERAGE_SOURCE_ROLLUP_DAY = 3 [(wire_name) = "rollup_day"];
+}
+
+// Why a stretch of time could not be read.
+enum CouldNotLookReason {
+  // Unspecified reason.
+  COULD_NOT_LOOK_REASON_UNSPECIFIED = 0;
+  // The device dropped events it could not store, so they never reached the store.
+  COULD_NOT_LOOK_REASON_DEVICE_GAP = 1 [(wire_name) = "device_gap"];
+  // The range is older than the retention the organisation keeps.
+  COULD_NOT_LOOK_REASON_RETENTION = 2 [(wire_name) = "retention"];
+  // The ingest pipeline has not yet written events from this stretch.
+  COULD_NOT_LOOK_REASON_PIPELINE_LAG = 3 [(wire_name) = "pipeline_lag"];
+}
+
+// Every event in range was read.
+message CoverageComplete {
+  reserved 900 to 999;
+}
+
+// Events after a point in time are still on their way to the store.
+message CoverageLaggingAfter {
+  // RFC 3339 time after which the answer may still grow.
+  string time = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Only some of the shards or stores asked answered.
+message CoveragePartial {
+  // Shards or stores that answered.
+  uint32 answered = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Shards or stores asked.
+  uint32 total = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Allow events were sampled; Block, Ask, Watch hits and Finding-linked events were counted exactly.
+message CoverageSampled {
+  // One Allow event in every `rate` was read and weighted by `rate`.
+  uint32 rate = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Nothing in range could be read.
+message CoverageCouldNotLook {
+  // Why nothing could be read.
+  CouldNotLookReason reason = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// A stretch of time inside the answer's range that could not be read.
+message CoverageGap {
+  // RFC 3339 start of the gap.
+  string start_time = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 end of the gap.
+  string end_time = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Why the stretch could not be read.
+  CouldNotLookReason reason = 3 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Events known to be missing from the stretch, when the device counted them.
+  uint64 missing_events = 4 [(data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// How exact an answer is, carried by every Activity read.
+message Coverage {
+  // The answer's exactness; when several apply, the least exact one is reported.
+  oneof state {
+    // Every event in range was read.
+    CoverageComplete complete = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+    // Events after a time are still arriving.
+    CoverageLaggingAfter lagging_after = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+    // Some shards or stores did not answer.
+    CoveragePartial partial = 3 [(data_class) = DATA_CLASS_STRUCTURAL];
+    // Allow events were sampled.
+    CoverageSampled sampled = 4 [(data_class) = DATA_CLASS_STRUCTURAL];
+    // Nothing could be read.
+    CoverageCouldNotLook could_not_look = 5 [(data_class) = DATA_CLASS_STRUCTURAL];
+  }
+  // Which store answered.
+  CoverageSource source = 6 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Stretches inside the range that could not be read, drawn as the could-not-look hatch.
+  repeated CoverageGap gaps = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}

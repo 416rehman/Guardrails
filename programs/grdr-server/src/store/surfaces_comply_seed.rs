@@ -16,8 +16,8 @@ use super::defaults_source::{
 };
 use super::surfaces_types::{ComplianceGovernanceState, ConnectorRuntimeRecord};
 
-pub(crate) fn ensure_compliance_seeded(data: &mut StoreData, _now: Timestamp) {
-    if data.surfaces.compliance.is_some() {
+pub(crate) fn ensure_compliance_seeded_for(data: &mut StoreData, org_id: &str, _now: Timestamp) {
+    if data.surfaces.compliance_by_org.contains_key(org_id) {
         return;
     }
 
@@ -25,7 +25,7 @@ pub(crate) fn ensure_compliance_seeded(data: &mut StoreData, _now: Timestamp) {
     let default_capture = defaults.config.capture.level.clone();
 
     let mut connectors: Vec<ConnectorRuntimeRecord> = data
-        .integrations
+        .integrations_for(org_id)
         .iter()
         .map(|entry| ConnectorRuntimeRecord {
             id: entry.id.clone(),
@@ -75,28 +75,31 @@ pub(crate) fn ensure_compliance_seeded(data: &mut StoreData, _now: Timestamp) {
         }
     }
 
-    let privacy_profile = if data.privacy.identity_mode == IdentityMode::Pseudonymous {
+    let privacy_profile = if data.org_privacy(org_id).identity_mode == IdentityMode::Pseudonymous {
         PrivacyCeilingProfile::WorksCouncil
     } else {
         privacy_profile_from_defaults(&defaults)
     };
 
-    data.surfaces.compliance = Some(ComplianceGovernanceState {
-        privacy_profile,
-        presets: vec![retention_preset_from_defaults(&defaults)],
-        override_legal_basis: None,
-        capture_level: default_capture,
-        legal_holds: Vec::new(),
-        pending_holds: Vec::new(),
-        subject_requests: Vec::new(),
-        connectors,
-        reid_requests: Vec::new(),
-        disclosures: Vec::new(),
-        co_approver_group: Vec::new(),
-        recorded_legal_bases: BTreeMap::new(),
-        exclusions: Vec::new(),
-        pending_capture_change: None,
-        pending_profile_downgrade: None,
-        field_sources: seeded_compliance_sources(&defaults),
-    });
+    data.surfaces.compliance_by_org.insert(
+        org_id.to_owned(),
+        ComplianceGovernanceState {
+            privacy_profile,
+            presets: vec![retention_preset_from_defaults(&defaults)],
+            override_legal_basis: None,
+            capture_level: default_capture,
+            legal_holds: Vec::new(),
+            pending_holds: Vec::new(),
+            subject_requests: Vec::new(),
+            connectors,
+            reid_requests: Vec::new(),
+            disclosures: Vec::new(),
+            co_approver_group: Vec::new(),
+            recorded_legal_bases: BTreeMap::new(),
+            exclusions: Vec::new(),
+            pending_capture_change: None,
+            pending_profile_downgrade: None,
+            field_sources: seeded_compliance_sources(&defaults),
+        },
+    );
 }
