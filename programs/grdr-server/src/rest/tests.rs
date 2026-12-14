@@ -1554,7 +1554,17 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
         )
         .await
         .unwrap();
-    assert_eq!(enc_etag_mismatch.status(), StatusCode::PRECONDITION_FAILED);
+    assert_eq!(enc_etag_mismatch.status(), StatusCode::CONFLICT);
+    let enc_etag_val: Value = serde_json::from_slice(
+        &axum::body::to_bytes(enc_etag_mismatch.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        enc_etag_val["details"][0]["debug"]["reason"],
+        "ETAG_MISMATCH"
+    );
 
     for bad_uri in [
         "/v1/rules/r1%ZZ:replay",
