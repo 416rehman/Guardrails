@@ -60,10 +60,7 @@ pub fn generate_capture_rs(
         capture.default_level
     );
     let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]"
-    );
+    let _ = writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq)]");
     let _ = writeln!(out, "pub enum CaptureDisposition {{");
     let _ = writeln!(out, "    Withheld,");
     let _ = writeln!(out, "    Redacted,");
@@ -145,6 +142,50 @@ pub fn generate_capture_rs(
         }
         let _ = writeln!(out, "];");
     }
+    let _ = writeln!(out);
+    let _ = writeln!(out, "impl CaptureDisposition {{");
+    let _ = writeln!(
+        out,
+        "    /// Returns the strictest lattice meet of two dispositions, converging incomparable protections to `Withheld`."
+    );
+    let _ = writeln!(
+        out,
+        "    pub const fn meet_strictest(self, other: Self) -> Self {{"
+    );
+    let _ = writeln!(out, "        match (self, other) {{");
+    let _ = writeln!(
+        out,
+        "            (Self::Withheld, _) | (_, Self::Withheld) => Self::Withheld,"
+    );
+    let _ = writeln!(out, "            (Self::Full, x) | (x, Self::Full) => x,");
+    let _ = writeln!(
+        out,
+        "            (Self::Redacted, Self::Redacted) => Self::Redacted,"
+    );
+    let _ = writeln!(
+        out,
+        "            (Self::DigestOnly, Self::DigestOnly) => Self::DigestOnly,"
+    );
+    let _ = writeln!(
+        out,
+        "            (Self::Pseudonymous, Self::Pseudonymous) => Self::Pseudonymous,"
+    );
+    let _ = writeln!(
+        out,
+        "            (Self::Redacted, Self::DigestOnly | Self::Pseudonymous)"
+    );
+    let _ = writeln!(
+        out,
+        "            | (Self::DigestOnly | Self::Pseudonymous, Self::Redacted)"
+    );
+    let _ = writeln!(out, "            | (Self::DigestOnly, Self::Pseudonymous)");
+    let _ = writeln!(
+        out,
+        "            | (Self::Pseudonymous, Self::DigestOnly) => Self::Withheld,"
+    );
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
     let _ = writeln!(out);
     let _ = writeln!(out, "impl CaptureLevelSpec {{");
     let _ = writeln!(

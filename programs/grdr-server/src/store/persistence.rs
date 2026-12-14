@@ -62,6 +62,13 @@ struct StoreAdapters {
 pub(crate) struct StoreWriterRelease(super::AppState);
 
 impl super::AppState {
+    /// Whether this replica holds the event-store writer lease (or has no shared store).
+    pub(crate) fn holds_store_writer(&self) -> bool {
+        self.storage
+            .as_ref()
+            .is_none_or(|storage| storage.claim_store_writer().is_ok())
+    }
+
     /// Frees the event-store lease as the server stops; its successor then writes at once.
     pub(crate) fn release_store_writer(&self) {
         if let Some(storage) = &self.storage {
@@ -257,6 +264,53 @@ impl EmbeddedStorage {
     pub(crate) fn kv_list(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError> {
         let ctx = TenantCtx::Single(self.org_ctx.clone());
         self.relational.list_kv(&ctx, namespace)
+    }
+
+    pub(crate) fn operator_kv_get(
+        &self,
+        namespace: &str,
+        key: &str,
+    ) -> Result<Option<String>, CodedError> {
+        self.relational.get_operator_kv(namespace, key)
+    }
+
+    pub(crate) fn operator_kv_put_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<bool, CodedError> {
+        self.claim_store_writer()?;
+        self.relational
+            .put_operator_kv_if_unchanged(namespace, key, expected, value)
+    }
+
+    pub(crate) fn operator_kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
+        self.relational.delete_operator_kv(namespace, key)
+    }
+
+    pub(crate) fn operator_kv_delete_if_unchanged(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: &str,
+    ) -> Result<bool, CodedError> {
+        self.claim_store_writer()?;
+        self.relational
+            .delete_operator_kv_if_unchanged(namespace, key, expected)
+    }
+
+    pub(crate) fn operator_kv_list(
+        &self,
+        namespace: &str,
+    ) -> Result<Vec<(String, String)>, CodedError> {
+        self.relational.list_operator_kv(namespace)
+    }
+
+    pub(crate) fn trusted_clock_ms(&self) -> Result<Option<i64>, CodedError> {
+        self.relational.trusted_clock_ms()
     }
 
     pub(crate) fn jobs(&self) -> &(dyn JobPort + Send + Sync) {

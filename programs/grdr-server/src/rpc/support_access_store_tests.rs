@@ -23,7 +23,7 @@ use super::support_access_tests::{
     planes, planes_on, read_audit, read_overview, request,
 };
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
-use crate::store::kv::{DurableKv, Expect};
+use crate::store::kv::{DurableKv, Expect, KvError};
 use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 use crate::store::support_access::{
     Approval, Decision, GrantKind, GrantLifecycle, SupportGrantRecord,
@@ -195,7 +195,13 @@ async fn support_rows_stay_out_of_the_organisation_rows_on_a_relational_store() 
     assert_eq!(rows(operator, OPERATOR_AUDIT), 1);
     let tenant = &planes.state.kv;
     for namespace in OPERATOR_NAMESPACES {
-        assert_eq!(rows(tenant, namespace), 0, "{namespace} in the tenant rows");
+        assert!(
+            matches!(
+                tenant.list::<Value>(namespace, ""),
+                Err(KvError::Storage(ref err)) if err.code == grdr_model::error::CODE_POLICY_DENIED
+            ),
+            "{namespace} must be refused through the tenant KV handle"
+        );
     }
     let storage = planes.state.storage.as_deref().unwrap();
     for namespace in OPERATOR_NAMESPACES {
@@ -261,14 +267,14 @@ async fn the_organisation_never_sees_the_operator_ticket_or_reason() {
     for finding in planes.state.inner.read().await.findings.iter() {
         assert!(!leaks(&finding.summary), "{}", finding.summary);
     }
-    let operator: Vec<_> = planes
+    let operator = planes
         .state
         .operator_audit_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|r| r.target == grant)
-        .collect();
-    assert_eq!(operator.len(), 2, "the operator chain keeps its own record");
+        .count();
+    assert_eq!(operator, 2, "the operator chain keeps its own record");
 }
 
 #[tokio::test]
@@ -1255,7 +1261,7 @@ async fn refused_sensitive_read_on_access_audit_failure_leaves_read_state_clean_
         .state
         .operator_audit_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|e| e.kind.ends_with(".read"))
         .count();
     assert_eq!(op_entries, 0);
@@ -1347,7 +1353,7 @@ async fn failed_support_read_commit_rolls_back_operator_access_audit() {
             .state
             .operator_audit_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .all(|e| !e.kind.ends_with(".read")),
         "failed SUPPORT_READS commit must not write support.*.read into operator audit log"
     );
@@ -1380,7 +1386,7 @@ async fn failed_support_read_commit_rolls_back_operator_access_audit() {
             .state
             .operator_audit_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .filter(|e| e.kind == "support.access.read")
             .count(),
         1
@@ -1403,7 +1409,7 @@ async fn failed_support_read_commit_rolls_back_operator_access_audit() {
             .state
             .operator_audit_entries()
             .unwrap()
-            .into_iter()
+            .iter()
             .filter(|e| e.kind == "support.access.read")
             .count(),
         1,

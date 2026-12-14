@@ -32,7 +32,7 @@ use crate::rpc::RpcState;
 
 use super::StorageBackend;
 use super::kv::{DurableKv, KvError};
-use super::operator_ceiling::{CeilingCell, OperatorCeiling};
+use super::operator_ceiling::{HeldCeiling, OperatorCeiling};
 use super::operator_realm::OperatorRealmStore;
 use super::organisation::OrganisationDirectory;
 
@@ -110,13 +110,19 @@ pub(crate) trait TenantPort: Send + Sync {
 }
 
 pub(crate) type TenantAppsRegistry = Mutex<BTreeMap<OrgId, super::AppState>>;
+pub(crate) type WeakCeilingTarget = (
+    Weak<tokio::sync::RwLock<super::StoreData>>,
+    Weak<RevisionTable>,
+);
 
 #[derive(Clone)]
 pub struct OperatorPlaneState {
     pub(crate) organisation_directory: Arc<OrganisationDirectory>,
     pub(crate) kv: DurableKv,
     pub(crate) realm: Arc<OperatorRealmStore>,
-    pub(crate) ceiling: CeilingCell,
+    pub(crate) ceiling: Arc<std::sync::RwLock<HeldCeiling>>,
+    pub(crate) ceiling_epoch: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) ceiling_targets: Arc<Mutex<Vec<WeakCeilingTarget>>>,
     pub(crate) revisions: Arc<RevisionTable>,
     pub(crate) cookie_key: AeadKey,
     pub(crate) limits: Arc<LimitsConfig>,
@@ -202,19 +208,24 @@ impl OperatorPlaneState {
             )?,
             None => grdr_jobs::SqliteJobJournal::open_in_memory()?,
         });
-        let kv = DurableKv::new_operator(organisation_directory.clone(), jobs);
+        let kv = DurableKv::for_operator_directory(organisation_directory.clone(), jobs);
         let realm = Arc::new(OperatorRealmStore::load_or_init(
             &kv,
             &operator_key,
-            limits.server.operator.max_audit_entries,
+            &limits.server.operator,
             &defaults,
         )?);
-        let (_, governance) = realm.snapshot_governance(&kv)?;
+        let (version, governance) = realm.snapshot_governance(&kv)?;
         Ok(Self {
             organisation_directory,
             kv,
             realm,
-            ceiling: CeilingCell::new(OperatorCeiling::from_snapshot(&governance.current)),
+            ceiling: Arc::new(std::sync::RwLock::new(HeldCeiling::current(
+                version,
+                &governance.current,
+            ))),
+            ceiling_epoch: Arc::default(),
+            ceiling_targets: Arc::default(),
             revisions: Arc::new(RevisionTable::new()),
             cookie_key: operator_key.derive_aead_key(OPERATOR_COOKIE_REALM),
             limits,
@@ -254,7 +265,16 @@ impl OperatorPlaneState {
 
     /// The deployment-wide ceiling every organisation's effective settings are narrowed by.
     pub(crate) fn ceiling(&self) -> OperatorCeiling {
-        self.ceiling.get()
+        self.ceiling
+            .read()
+            .map_or(OperatorCeiling::MOST_PRIVATE, |held| held.effective())
+    }
+
+    pub(crate) fn register_ceiling_target(&self, app: &super::AppState) {
+        if let Ok(mut guard) = self.ceiling_targets.lock() {
+            guard.retain(|(data, revs)| data.strong_count() > 0 && revs.strong_count() > 0);
+            guard.push((Arc::downgrade(&app.inner), Arc::downgrade(&app.revisions)));
+        }
     }
 
     pub(crate) fn revision_for(

@@ -43,8 +43,9 @@ pub(super) struct IntegrationDeclarations {
 }
 
 impl RuntimeServices {
-    /// Starts outbox delivery, the server certificate pin gate, support retention and the pollers,
-    /// and hands back where to find the bootstrap credential, if one is open.
+    /// Starts outbox delivery, the server certificate pin gate, the operator ceiling sync,
+    /// the stuck GitOps operation sweep, support retention and the pollers, and hands back where
+    /// to find the bootstrap credential, if one is open.
     pub(crate) fn start(self, state: &AppState) -> Option<Notice> {
         let live = crate::store::LiveAppState::from_app(state);
         state.start_outbox_delivery(self.outbox.as_ref());
@@ -52,6 +53,10 @@ impl RuntimeServices {
             live.clone(),
         ));
         state.operator_plane.start_deletion_sweep();
+        tokio::spawn(crate::store::operator_ceiling::run_operator_ceiling_sync(
+            live.clone(),
+        ));
+        tokio::spawn(crate::routes::gitops::lock_sweep::run_stuck_operation_sweep(live.clone()));
         tokio::spawn(crate::store::support_access_audit::run_support_retention(
             live,
         ));

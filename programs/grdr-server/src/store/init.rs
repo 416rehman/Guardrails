@@ -368,9 +368,12 @@ impl AppState {
         }
 
         data.bind_organisation(org)?;
-        data.operator_ceiling = operator_plane.ceiling.clone();
+        let (gov_version, governance) = operator_plane
+            .realm
+            .snapshot_governance(&operator_plane.kv)?;
+        data.held_ceiling =
+            super::operator_ceiling::HeldCeiling::current(gov_version, &governance.current);
         let revisions = Arc::new(RevisionTable::new());
-        operator_plane.ceiling.add_reader(&revisions);
         let page_key = signing_key.derive_aead_key("aip158.page_token");
         let (live_tx, _) = broadcast::channel(256);
         let limits = operator_plane.limits.clone();
@@ -413,7 +416,7 @@ impl AppState {
         ));
         let tls_rotation = Arc::clone(&operator_plane.tls_rotation);
         let policy_gate = Arc::clone(&operator_plane.policy_gate);
-        Ok(Self {
+        let app = Self {
             organisation: Arc::new(organisation),
             organisation_directory,
             operator_kv: operator_plane.kv.clone(),
@@ -456,7 +459,9 @@ impl AppState {
             feed: Arc::new(EventFeed::new()),
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),
-        })
+        };
+        app.operator_plane.register_ceiling_target(&app);
+        Ok(app)
     }
 }
 

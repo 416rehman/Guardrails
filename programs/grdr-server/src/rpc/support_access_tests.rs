@@ -569,14 +569,14 @@ async fn metadata_reads_need_an_approved_grant_held_by_the_caller_until_revoked(
             .iter()
             .all(|e| e["actor"] != crate::auth::OPERATOR_ADMIN_ID)
     );
-    let chain: Vec<_> = planes
+    let chain = planes
         .state
         .operator_audit_entries()
         .unwrap()
-        .into_iter()
+        .iter()
         .filter(|record| record.kind.starts_with("support."))
-        .collect();
-    assert_eq!(chain.len(), 5, "one chain holds every support record");
+        .count();
+    assert_eq!(chain, 5, "one chain holds every support record");
 }
 
 #[tokio::test]

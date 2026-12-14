@@ -15,7 +15,9 @@ use grdr_ports::operator_namespaces::OPERATOR_HEALTH;
 use grdr_proto::api::operator::{
     BackupDrillRecord, CompatCheckEntry, RunUpgradePreflightResponse, TargetHealthEntry,
 };
-use grdr_proto::common::{BackupDrillStatus, CompatOutcomeKind, ErrorClass, TargetHealthStatus};
+use grdr_proto::common::{
+    BackupDrillStatus, CompatOutcomeKind, ErrorClass, RevisionMeta, TargetHealthStatus,
+};
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::AuthContext;
@@ -23,7 +25,7 @@ use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 
 use super::kv::Expect;
 use super::operator_realm::seed::{TargetProbe, target_spec, unchecked_target};
-use super::operator_realm::{OperatorAuditSpec, OperatorPrecondition};
+use super::operator_realm::{OperatorAuditSpec, OperatorPrecondition, operator_state_revision};
 use super::operator_state::OperatorPlaneState;
 use super::surfaces_operator_helpers::validate_operator_text_len;
 use super::surfaces_types::{
@@ -51,7 +53,7 @@ impl OperatorPlaneState {
         target_version: &str,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<RunUpgradePreflightResponse, ApiError> {
+    ) -> Result<(RunUpgradePreflightResponse, RevisionMeta), ApiError> {
         let trimmed = validate_operator_text_len(
             target_version.trim(),
             self.limits.server.operator.max_operator_note_chars,
@@ -70,7 +72,7 @@ impl OperatorPlaneState {
             if_match,
         });
 
-        let ((matrix, overall), _) = self
+        let mutated = self
             .realm
             .mutate_with_audit(&self.kv, precondition, |op| {
                 let (matrix, overall) = compute_compat_matrix(op, &trimmed)?;
@@ -85,11 +87,15 @@ impl OperatorPlaneState {
             })
             .await?;
 
-        Ok(RunUpgradePreflightResponse {
-            target_version: trimmed,
-            overall_compatible: overall,
-            preflight_matrix: matrix,
-        })
+        let (matrix, overall) = mutated.outcome;
+        Ok((
+            RunUpgradePreflightResponse {
+                target_version: trimmed,
+                overall_compatible: overall,
+                preflight_matrix: matrix,
+            },
+            operator_state_revision(&auth.tenant_id, mutated.version),
+        ))
     }
 
     pub async fn reset_target_breaker(
@@ -97,7 +103,7 @@ impl OperatorPlaneState {
         target_id: &str,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<TargetHealthEntry, ApiError> {
+    ) -> Result<(TargetHealthEntry, RevisionMeta), ApiError> {
         let now = Timestamp::now();
         let needle = validate_operator_text_len(
             target_id.trim(),
@@ -127,7 +133,7 @@ impl OperatorPlaneState {
             if_match,
         });
 
-        let (updated, _) = self
+        let mutated = self
             .realm
             .mutate_with_audit(&self.kv, precondition, |op| {
                 if !op.targets.iter().any(|t| t.id == spec.id) {
@@ -167,7 +173,10 @@ impl OperatorPlaneState {
             })
             .await?;
 
-        Ok(target_to_proto(&updated))
+        Ok((
+            target_to_proto(&mutated.outcome),
+            operator_state_revision(&auth.tenant_id, mutated.version),
+        ))
     }
 
     /// Runs one live probe. `Ok` says what was checked; `Err` says why the target is degraded.
@@ -175,9 +184,9 @@ impl OperatorPlaneState {
         match probe {
             TargetProbe::OperatorStore => self.probe_operator_store(),
             TargetProbe::OperatorAudit => self
-                .realm
-                .verified_ledger(&self.kv)
-                .map(|ledger| format!("{} audit entries verified", ledger.entry_count()))
+                .operator_audit_history()
+                .await
+                .map(|history| format!("{} audit entries verified", history.len()))
                 .map_err(|e| e.message),
             TargetProbe::EventLake => self.probe_object_store(),
             TargetProbe::TelemetryExporter => {
@@ -236,7 +245,12 @@ impl OperatorPlaneState {
         let governance_ok = governance_bytes
             .as_deref()
             .is_some_and(|b| serde_json::from_slice::<OperatorGovernanceState>(b).is_ok());
-        let ledger = self.realm.verified_ledger(&self.kv);
+        let ledger = self.realm.verified_history(&self.kv);
+        let ledger_head = ledger
+            .as_ref()
+            .ok()
+            .and_then(|history| history.first())
+            .map(|newest| (newest.chain_digest.clone(), newest.seq));
         let store_ok = self.probe_operator_store().is_ok();
         let objects_ok = self.probe_object_store().is_ok();
 
@@ -248,16 +262,15 @@ impl OperatorPlaneState {
         });
         let total = u64::try_from(governance_records)
             .unwrap_or(u64::MAX)
-            .saturating_add(ledger.as_ref().map_or(0, |l| l.entry_count()));
+            .saturating_add(
+                ledger
+                    .as_ref()
+                    .map_or(0, |l| u64::try_from(l.len()).unwrap_or(u64::MAX)),
+            );
         let checks = [governance_ok, ledger.is_ok(), store_ok, objects_ok];
-        let digest_input = serde_json::to_vec(&(
-            governance_bytes.as_deref().map(sha256_hex),
-            ledger
-                .as_ref()
-                .ok()
-                .map(|l| (l.head_digest().to_owned(), l.entry_count())),
-        ))
-        .unwrap_or_default();
+        let digest_input =
+            serde_json::to_vec(&(governance_bytes.as_deref().map(sha256_hex), ledger_head))
+                .unwrap_or_default();
         BackupCheck {
             snapshot_digest: domain_sha256_hex(SNAPSHOT_DOMAIN, &digest_input),
             record_count: u32::try_from(total).unwrap_or(u32::MAX),
@@ -273,7 +286,7 @@ impl OperatorPlaneState {
         note: Option<&str>,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<BackupDrillRecord, ApiError> {
+    ) -> Result<(BackupDrillRecord, RevisionMeta), ApiError> {
         let now = Timestamp::now();
         match kind.trim().to_ascii_lowercase().as_str() {
             "backup" => {}
@@ -305,7 +318,7 @@ impl OperatorPlaneState {
             if_match,
         });
 
-        let (rec, _) = self
+        let mutated = self
             .realm
             .mutate_with_audit(&self.kv, precondition, |op| {
                 let rec = BackupDrillStateRecord {
@@ -339,7 +352,10 @@ impl OperatorPlaneState {
             })
             .await?;
 
-        Ok(drill_to_proto(&rec))
+        Ok((
+            drill_to_proto(&mutated.outcome),
+            operator_state_revision(&auth.tenant_id, mutated.version),
+        ))
     }
 }
 

@@ -68,6 +68,37 @@ impl LiveAppState {
         &self.cell.limits
     }
 
+    pub(crate) fn operator_plane(&self) -> &Arc<OperatorPlaneState> {
+        &self.cell.operator_plane
+    }
+
+    pub(crate) async fn active_apps(&self) -> Vec<AppState> {
+        let mut apps = Vec::new();
+        if let Ok(primary) = self.resolve().await {
+            apps.push(primary);
+        }
+        let open: Vec<AppState> = self
+            .cell
+            .operator_plane
+            .tenant_apps
+            .lock()
+            .ok()
+            .and_then(|guard| guard.upgrade())
+            .and_then(|registry| {
+                registry
+                    .lock()
+                    .ok()
+                    .map(|map| map.values().cloned().collect())
+            })
+            .unwrap_or_default();
+        for app in open {
+            if !apps.iter().any(|seen| Arc::ptr_eq(&seen.inner, &app.inner)) {
+                apps.push(app);
+            }
+        }
+        apps
+    }
+
     pub(crate) fn current_in_cell(cell: &LivePrimaryCell) -> Option<AppState> {
         cell.state.try_read().ok().map(|guard| guard.clone())
     }

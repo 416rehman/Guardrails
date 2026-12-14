@@ -31,7 +31,7 @@ mod integrity_tests;
 pub(crate) mod kv;
 pub(crate) mod live_state;
 pub(crate) mod operations;
-mod operator_ceiling;
+pub(crate) mod operator_ceiling;
 mod operator_deployments;
 mod operator_realm;
 pub(crate) mod operator_state;
@@ -184,7 +184,9 @@ use crate::feed::EventFeed;
 use crate::fleet_reply::FleetReplySigner;
 use crate::vpa::VpaHooks;
 pub(crate) use connect::CODE_CONNECT_NOT_FOUND;
-pub(crate) use operator_realm::{CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditRecord};
+pub(crate) use operator_realm::{
+    AuditHistory, CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditRecord, SERVER_ACTOR,
+};
 use organisation::{Organisation, OrganisationDirectory};
 pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
 #[cfg(test)]

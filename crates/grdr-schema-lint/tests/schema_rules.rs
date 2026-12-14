@@ -12,8 +12,9 @@ use grdr_proto::descriptor::{DescriptorSet, FieldLabel, FieldType, load_embedded
 use grdr_schema::{BrandManifest, DataClass, SchemaKind, schema_base_uri, schema_for};
 use grdr_schema_lint::{
     CaptureConfig, CaptureLevelRow, EnumValueSnapshot, FieldSnapshot, LintError, ReclassKind,
-    ReclassificationEntry, check_descriptor_set, compare_schemas_sl12, parse_capture_toml,
-    parse_reclassifications_toml, sync_or_check_generated_artifacts, validate_capture_sl13,
+    ReclassificationEntry, check_descriptor_set, compare_schemas_sl12, generate_capture_rs,
+    generate_fields_json, generate_registry_rs, parse_capture_toml, parse_reclassifications_toml,
+    sync_or_check_generated_artifacts, validate_capture_sl13,
 };
 
 type TestRes = Result<(), Box<dyn Error>>;
@@ -1014,5 +1015,77 @@ fn toml_compare_and_codegen_adversarial_inputs_fail_closed() -> TestRes {
         generate_registry_rs(&ctx).is_err(),
         "codegen must reject unsafe identifier",
     )?;
+    Ok(())
+}
+
+#[test]
+fn codegen_emits_scalar_type_and_lattice_meet_without_ord() -> TestRes {
+    let (set, disk_paths, foreign_toml, brand_toml, surfaces_toml, capture_cfg) = live_inputs()?;
+    let mut findings = Vec::new();
+    let mut ctx = check_descriptor_set(
+        &set,
+        &disk_paths,
+        &foreign_toml,
+        &brand_toml,
+        &surfaces_toml,
+        &mut findings,
+    )?;
+    check(findings.is_empty(), "live descriptor check must be clean")?;
+
+    let capture_rs = generate_capture_rs(&capture_cfg, &[])?;
+    check(
+        capture_rs.contains("pub const fn meet_strictest(self, other: Self) -> Self"),
+        "capture.rs must emit meet_strictest",
+    )?;
+    check(
+        !capture_rs.contains("PartialOrd, Ord"),
+        "CaptureDisposition must not derive PartialOrd or Ord",
+    )?;
+
+    let registry_rs = generate_registry_rs(&ctx)?;
+    check(
+        registry_rs.contains("pub scalar_type: Option<&'static str>,"),
+        "RegistryFieldSpec must expose scalar_type",
+    )?;
+    check(
+        registry_rs.contains("scalar_type: Some(\"string\"),"),
+        "string fields must emit scalar_type Some(\"string\")",
+    )?;
+    check(
+        registry_rs.contains("scalar_type: Some(\"uint64\"),"),
+        "uint64 fields must emit scalar_type Some(\"uint64\")",
+    )?;
+    check(
+        registry_rs.contains("scalar_type: Some(\"bytes\"),"),
+        "bytes fields must emit scalar_type Some(\"bytes\")",
+    )?;
+    check(
+        registry_rs.contains("scalar_type: Some(\"bool\"),"),
+        "bool fields must emit scalar_type Some(\"bool\")",
+    )?;
+    check(
+        registry_rs.contains("scalar_type: Some(\"enum\"),"),
+        "enum fields must emit scalar_type Some(\"enum\")",
+    )?;
+
+    let fields_json = generate_fields_json(&ctx)?;
+    check(
+        fields_json.contains("\"scalar_type\": \"string\""),
+        "fields.json must include scalar_type for scalar fields",
+    )?;
+
+    if let Some(first_scalar) = ctx
+        .fields
+        .iter_mut()
+        .find(|f| f.wire_type != 11 && f.map_entry.is_none())
+    {
+        first_scalar.wire_type = 0;
+        check(
+            generate_registry_rs(&ctx).is_err(),
+            "codegen must reject non-message field lacking scalar_type",
+        )?;
+    } else {
+        return Err("expected at least one scalar field in descriptor context".into());
+    }
     Ok(())
 }

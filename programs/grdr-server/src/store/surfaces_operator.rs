@@ -23,8 +23,9 @@ use crate::connect_error::ApiError;
 use super::defaults_source::{
     config_options_to_proto, operator_setting_sources_proto, validate_option_value,
 };
-use super::operator_ceiling::OperatorCeiling;
-use super::operator_realm::{OperatorAuditSpec, OperatorPrecondition, operator_state_revision};
+use super::operator_realm::{
+    Mutated, OperatorAuditSpec, OperatorPrecondition, operator_state_revision,
+};
 use super::operator_state::OperatorPlaneState;
 use super::surfaces_comply_helpers::{comply_to_coded, profile_str};
 use super::surfaces_operator_helpers::{
@@ -32,7 +33,9 @@ use super::surfaces_operator_helpers::{
     validate_operator_text_len,
 };
 use super::surfaces_operator_ops::{compute_compat_matrix, drill_to_proto, target_to_proto};
-use super::surfaces_types::{ConfigRevLifecycle, OperatorConfigSnapshot, OperatorRevisionRecord};
+use super::surfaces_types::{
+    ConfigRevLifecycle, OperatorConfigSnapshot, OperatorGovernanceState, OperatorRevisionRecord,
+};
 
 pub(crate) enum OperatorView {
     Configuration,
@@ -78,12 +81,6 @@ fn prune_revisions(revisions: &mut Vec<OperatorRevisionRecord>, max_keep: usize)
 }
 
 impl OperatorPlaneState {
-    /// Publishes the applied operator revision as the tenant-plane ceiling. Every organisation
-    /// reads the same cell; no tenant row or tenant audit entry is written.
-    pub(crate) fn refresh_operator_ceiling(&self, current: &OperatorConfigSnapshot) {
-        self.ceiling.set(OperatorCeiling::from_snapshot(current));
-    }
-
     pub(crate) async fn get_operator_state(
         &self,
         view: OperatorView,
@@ -119,7 +116,7 @@ impl OperatorPlaneState {
         req: StageConfigRevisionRequest,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<ConfigRevisionEntry, ApiError> {
+    ) -> Result<(ConfigRevisionEntry, RevisionMeta), ApiError> {
         let now = Timestamp::now();
         let capture = validate_option_value(
             &self.defaults.config.options.operator_capture_levels,
@@ -236,7 +233,45 @@ impl OperatorPlaneState {
                 Ok((revision_to_proto(&entry), spec))
             })
             .await
-            .map(|(entry, _)| entry)
+            .map(|m| {
+                (
+                    m.outcome,
+                    operator_state_revision(&auth.tenant_id, m.version),
+                )
+            })
+    }
+
+    async fn mutate_governance_with_ceiling<F, R>(
+        &self,
+        single_target: Option<&super::AppState>,
+        precondition: Option<OperatorPrecondition<'_>>,
+        mutate: F,
+    ) -> Result<Mutated<R>, ApiError>
+    where
+        F: FnMut(&mut OperatorGovernanceState) -> Result<(R, OperatorAuditSpec), ApiError>,
+    {
+        let apply_to_plane = single_target.is_none();
+        self.realm
+            .mutate_with_audit_with_hooks(
+                &self.kv,
+                precondition,
+                || self.commit_ceiling_snapshot(single_target),
+                mutate,
+                |before_put, mutated| {
+                    let version = mutated.version;
+                    let current = mutated.governance.current.clone();
+                    async move {
+                        self.refresh_ceiling_after_commit(
+                            apply_to_plane,
+                            before_put,
+                            version,
+                            &current,
+                        )
+                        .await;
+                    }
+                },
+            )
+            .await
     }
 
     pub async fn apply_config_revision(
@@ -244,7 +279,18 @@ impl OperatorPlaneState {
         revision_id: &str,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry), ApiError> {
+    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry, RevisionMeta), ApiError> {
+        self.apply_config_revision_scoped(None, revision_id, auth, if_match)
+            .await
+    }
+
+    pub(crate) async fn apply_config_revision_scoped(
+        &self,
+        single_target: Option<&super::AppState>,
+        revision_id: &str,
+        auth: &AuthContext,
+        if_match: Option<&str>,
+    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry, RevisionMeta), ApiError> {
         let now = Timestamp::now();
         let target_id = revision_id.trim();
         if target_id.is_empty() {
@@ -260,9 +306,8 @@ impl OperatorPlaneState {
             if_match,
         });
 
-        let (applied_record, governance) = self
-            .realm
-            .mutate_with_audit(&self.kv, precondition, |op| {
+        let mutated = self
+            .mutate_governance_with_ceiling(single_target, precondition, |op| {
                 let idx = op
                     .revisions
                     .iter()
@@ -319,10 +364,10 @@ impl OperatorPlaneState {
             })
             .await?;
 
-        self.refresh_operator_ceiling(&governance.current);
         Ok((
-            config_to_proto(&applied_record.config),
-            revision_to_proto(&applied_record),
+            config_to_proto(&mutated.outcome.config),
+            revision_to_proto(&mutated.outcome),
+            operator_state_revision(&auth.tenant_id, mutated.version),
         ))
     }
 
@@ -332,7 +377,19 @@ impl OperatorPlaneState {
         reason: &str,
         auth: &AuthContext,
         if_match: Option<&str>,
-    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry), ApiError> {
+    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry, RevisionMeta), ApiError> {
+        self.rollback_config_revision_scoped(None, target_revision_id, reason, auth, if_match)
+            .await
+    }
+
+    pub(crate) async fn rollback_config_revision_scoped(
+        &self,
+        single_target: Option<&super::AppState>,
+        target_revision_id: Option<&str>,
+        reason: &str,
+        auth: &AuthContext,
+        if_match: Option<&str>,
+    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry, RevisionMeta), ApiError> {
         let now = Timestamp::now();
         let reason_clean = validate_operator_text_len(
             &sanitize_inert_text(reason.trim()),
@@ -353,9 +410,8 @@ impl OperatorPlaneState {
             tenant_id: &auth.tenant_id,
             if_match,
         });
-        let (restored_record, governance) = self
-            .realm
-            .mutate_with_audit(&self.kv, precondition, |op| {
+        let mutated = self
+            .mutate_governance_with_ceiling(single_target, precondition, |op| {
                 let restore_idx = if let Some(tid) = explicit_target {
                     let idx = op
                         .revisions
@@ -431,11 +487,58 @@ impl OperatorPlaneState {
             })
             .await?;
 
-        self.refresh_operator_ceiling(&governance.current);
         Ok((
-            config_to_proto(&restored_record.config),
-            revision_to_proto(&restored_record),
+            config_to_proto(&mutated.outcome.config),
+            revision_to_proto(&mutated.outcome),
+            operator_state_revision(&auth.tenant_id, mutated.version),
         ))
+    }
+}
+
+#[cfg(test)]
+impl super::AppState {
+    pub(crate) async fn get_operator_state(
+        &self,
+        view: OperatorView,
+        tenant_id: &str,
+    ) -> Result<(GetOperatorStateResponse, RevisionMeta), CodedError> {
+        self.operator_plane
+            .get_operator_state(view, tenant_id)
+            .await
+    }
+
+    pub async fn stage_config_revision(
+        &self,
+        req: StageConfigRevisionRequest,
+        auth: &AuthContext,
+        if_match: Option<&str>,
+    ) -> Result<(ConfigRevisionEntry, RevisionMeta), ApiError> {
+        self.operator_plane
+            .stage_config_revision(req, auth, if_match)
+            .await
+    }
+
+    pub async fn apply_config_revision(
+        &self,
+        revision_id: &str,
+        auth: &AuthContext,
+        if_match: Option<&str>,
+    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry, RevisionMeta), ApiError> {
+        self.operator_plane
+            .apply_config_revision_scoped(Some(self), revision_id, auth, if_match)
+            .await
+    }
+
+    pub async fn rollback_config_revision(
+        &self,
+        target_revision_id: Option<&str>,
+        reason: &str,
+        auth: &AuthContext,
+        if_match: Option<&str>,
+    ) -> Result<(OperatorRuntimeConfig, ConfigRevisionEntry, RevisionMeta), ApiError> {
+        self.operator_plane
+            .rollback_config_revision_scoped(Some(self), target_revision_id, reason, auth, if_match)
+            .await
     }
 }
 

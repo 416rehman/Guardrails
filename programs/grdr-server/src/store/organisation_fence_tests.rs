@@ -50,8 +50,8 @@ fn audit_kinds(app: &AppState) -> Vec<String> {
     app.operator_plane
         .operator_audit_entries()
         .unwrap()
-        .into_iter()
-        .map(|entry| entry.kind)
+        .iter()
+        .map(|entry| entry.kind.clone())
         .collect()
 }
 

@@ -442,7 +442,7 @@ impl OperatorKvRepo for SqliteRelationalStore {
                 rusqlite::params![namespace, key, expected],
             )
             .map_err(sql_io_err)?;
-        Ok(deleted > 0)
+        Ok(deleted == 1)
     }
 }
 

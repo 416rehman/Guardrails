@@ -106,6 +106,26 @@ const PG_RUNTIME_ROLE_SQL: &str = "SELECT (
           AND pg_table_is_visible(oid)
           AND relname = 'grdr_job_fence'
     )
+    AND EXISTS (
+        SELECT FROM pg_class AS op_tbl
+        JOIN pg_policy AS op_pol ON op_pol.polrelid = op_tbl.oid
+        WHERE op_tbl.relnamespace = to_regnamespace(current_schema())
+          AND op_tbl.relkind = 'r'
+          AND pg_table_is_visible(op_tbl.oid)
+          AND op_tbl.relname = 'operator_kv'
+          AND op_tbl.relrowsecurity
+          AND op_tbl.relforcerowsecurity
+          AND op_pol.polname = 'operator_kv_realm_rls'
+          AND op_pol.polcmd = '*'
+          AND op_pol.polpermissive
+          AND pg_get_expr(op_pol.polqual, op_tbl.oid) = '(current_setting(''grdr.realm''::text, true) = ''operator''::text)'
+          AND pg_get_expr(op_pol.polwithcheck, op_tbl.oid) = '(current_setting(''grdr.realm''::text, true) = ''operator''::text)'
+          AND NOT EXISTS (
+              SELECT FROM pg_policy AS extra_pol
+              WHERE extra_pol.polrelid = op_tbl.oid
+                AND extra_pol.polname <> 'operator_kv_realm_rls'
+          )
+    )
     AND NOT EXISTS (
         SELECT FROM pg_class
         WHERE (relnamespace = to_regnamespace(current_schema()) OR pg_table_is_visible(oid))

@@ -253,6 +253,7 @@ mod tests {
         assert_eq!(cfg.server.preflight.max_pg_wire_frame_bytes, 65_536);
         assert_eq!(cfg.server.operator.rollback_circuit_breaker_pct, 15);
         assert_eq!(cfg.server.operator.boot_file_max_bytes, 65_536);
+        assert_eq!(cfg.server.operator.cas_attempts, 4);
         assert_eq!(cfg.server.rest.rate_limit_default_per_min, 120);
         assert_eq!(cfg.server.mcp.read_limit_per_min, 60);
         assert_eq!(cfg.server.mcp.propose_limit_per_hour, 10);
@@ -686,6 +687,8 @@ mod tests {
                 "wfp_bfe_lag_rearm_max_attempts = 3",
                 "wfp_bfe_lag_rearm_max_attempts = 0",
             ),
+            ("cas_attempts = 4", "cas_attempts = 0"),
+            ("cas_attempts = 4", "cas_attempts = 65"),
         ] {
             let bad = EMBEDDED_LIMITS_TOML.replace(needle, bad_val);
             assert!(
@@ -719,6 +722,7 @@ mod tests {
             "driver_floor_pattern_max_chars = 64\n",
             "driver_max_payload_bytes = 65536\n",
             "wfp_bfe_lag_rearm_max_attempts = 3\n",
+            "cas_attempts = 4\n",
         ] {
             let missing = EMBEDDED_LIMITS_TOML.replace(preflight_line, "");
             assert!(
