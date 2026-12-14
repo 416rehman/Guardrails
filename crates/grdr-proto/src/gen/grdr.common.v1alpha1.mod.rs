@@ -102,6 +102,7 @@ pub mod __buffa {
         reg.register_json_ext(super::__buffa::ext::__RATE_CLASS_JSON_EXT);
         reg.register_json_ext(super::__buffa::ext::__CONFIRM_JSON_EXT);
         reg.register_json_ext(super::__buffa::ext::__MCP_EXPOSED_JSON_EXT);
+        reg.register_json_ext(super::__buffa::ext::__PERMISSION_JSON_EXT);
     }
 }
 #[doc(inline)]
@@ -136,5 +137,7 @@ pub use self::__buffa::ext::RATE_CLASS;
 pub use self::__buffa::ext::CONFIRM;
 #[doc(inline)]
 pub use self::__buffa::ext::MCP_EXPOSED;
+#[doc(inline)]
+pub use self::__buffa::ext::PERMISSION;
 #[doc(inline)]
 pub use self::__buffa::register_types;

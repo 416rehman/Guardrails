@@ -895,7 +895,7 @@ pub struct ListActiveSupportAccessResponse {
         deserialize_with = "::buffa::json_helpers::null_as_default"
     )]
     pub grants: ::buffa::alloc::vec::Vec<SupportGrant>,
-    /// Pending standard support grants awaiting owner decision, populated only when caller holds support:read.
+    /// Pending standard support grants awaiting owner decision, populated only when caller holds support_access.read.
     ///
     /// Field 2: `pending_support_count`
     #[serde(

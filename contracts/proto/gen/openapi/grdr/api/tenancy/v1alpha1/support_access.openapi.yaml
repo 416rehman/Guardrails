@@ -523,7 +523,7 @@ components:
         pendingSupportCount:
           type: integer
           title: pending_support_count
-          description: Pending standard support grants awaiting owner decision, populated only when caller holds support:read.
+          description: Pending standard support grants awaiting owner decision, populated only when caller holds support_access.read.
       title: ListActiveSupportAccessResponse
       additionalProperties: false
       description: Support and break-glass grants that give operator staff access now, for the console banner.

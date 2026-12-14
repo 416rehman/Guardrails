@@ -122,7 +122,7 @@ service OperationsService {
   // Returns one operation.
   rpc GetOperation(GetOperationRequest) returns (GetOperationResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operations:read";
+    option (grdr.common.v1alpha1.permission) = "policy.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -131,7 +131,7 @@ service OperationsService {
   // Lists the organisation's operations, newest first.
   rpc ListOperations(ListOperationsRequest) returns (ListOperationsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operations:read";
+    option (grdr.common.v1alpha1.permission) = "policy.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -139,7 +139,7 @@ service OperationsService {
 
   // Stops an operation that has not finished.
   rpc CancelOperation(CancelOperationRequest) returns (CancelOperationResponse) {
-    option (grdr.common.v1alpha1.scope) = "operations:write";
+    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -148,7 +148,7 @@ service OperationsService {
   // Returns the operation once it is done or the timeout passes, whichever comes first.
   rpc WaitOperation(WaitOperationRequest) returns (WaitOperationResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operations:read";
+    option (grdr.common.v1alpha1.permission) = "policy.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;

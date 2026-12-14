@@ -19,7 +19,7 @@ use super::AppState;
 use super::support_access::{
     Approval, Decision, GrantKind, GrantLifecycle, add_hours, conflict, denied, not_found,
 };
-use super::support_access_audit::{LIVE_SCOPE, LIVE_TOPIC, org_audit_entry};
+use super::support_access_audit::{LIVE_TOPIC, org_audit_entry};
 use super::support_access_ops::{CommitEffect, Planned};
 use super::support_access_store::{
     SupportSettings, all_grants, organisation_grants, put_settings, raced, settings,
@@ -87,16 +87,17 @@ impl AppState {
                 ..grant.to_proto(now)
             })
             .collect();
-        let pending_support_count = if auth.allows_scope("support:read") {
-            u32::try_from(
-                all.iter()
-                    .filter(|grant| grant.kind == GrantKind::Support && grant.is_pending(now))
-                    .count(),
-            )
-            .unwrap_or(u32::MAX)
-        } else {
-            0
-        };
+        let pending_support_count =
+            if crate::access::permits(self, auth, crate::access::perm::SUPPORT_ACCESS_READ) {
+                u32::try_from(
+                    all.iter()
+                        .filter(|grant| grant.kind == GrantKind::Support && grant.is_pending(now))
+                        .count(),
+                )
+                .unwrap_or(u32::MAX)
+            } else {
+                0
+            };
         Ok(ListActiveSupportAccessResponse {
             grants,
             pending_support_count,
@@ -244,7 +245,13 @@ impl AppState {
             return Err(err.into());
         }
         auth.mark_confirm_audit_recorded();
-        self.emit_live(org, LIVE_SCOPE, LIVE_TOPIC, text, None);
+        self.emit_live(
+            org,
+            crate::access::perm::OVERVIEW_READ,
+            LIVE_TOPIC,
+            text,
+            None,
+        );
         Ok(())
     }
 
@@ -288,7 +295,13 @@ impl AppState {
             .await;
         auth.mark_confirm_audit_recorded();
         if both_logged {
-            self.emit_live(org, LIVE_SCOPE, LIVE_TOPIC, text, None);
+            self.emit_live(
+                org,
+                crate::access::perm::OVERVIEW_READ,
+                LIVE_TOPIC,
+                text,
+                None,
+            );
         }
         Ok(())
     }

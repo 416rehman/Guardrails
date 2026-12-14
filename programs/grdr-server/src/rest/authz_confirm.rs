@@ -8,7 +8,6 @@ use grdr_proto::common::ConfirmClass;
 
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
-use crate::routes::gitops::PROPOSAL_SCOPE;
 use crate::routes::rest::endpoints::EndpointSpec;
 
 use super::authz::{ActorRule, AssuranceRule, PlaneRule, RestPolicy, authorize_rest_caller};
@@ -18,103 +17,41 @@ pub(super) fn authorize_confirmed_spec(
     auth: &AuthContext,
 ) -> Result<(), ApiError> {
     let policy_spec = match spec.operation_id.as_str() {
-        "decide_approval" => Some((
-            "response:approve",
-            None,
-            ActorRule::HumanOnly,
-            PlaneRule::ConsoleOnly,
-            false,
-        )),
-        "put_kill_switch" => Some((
-            "response:kill",
-            None,
-            ActorRule::HumanOnly,
-            PlaneRule::ConsoleOnly,
-            false,
-        )),
-        "update_browser_policy"
+        "decide_approval"
+        | "put_kill_switch"
+        | "update_browser_policy"
         | "create_rule"
         | "update_rule"
         | "delete_rule"
         | "set_rule_mode"
-        | "cancel_operation" => Some((
-            "policy:write",
-            None,
-            ActorRule::HumanOnly,
-            PlaneRule::ConsoleOnly,
-            false,
-        )),
-        "create_deployment_key" | "delete_deployment_key" => Some((
-            "keys:write",
-            None,
-            ActorRule::HumanOnly,
-            PlaneRule::ConsoleOnly,
-            true,
-        )),
-        "update_webhook_endpoint" | "delete_webhook_endpoint" | "rotate_webhook_key" => Some((
-            "webhooks:write",
-            None,
-            ActorRule::HumanOnly,
-            PlaneRule::ConsoleOnly,
-            false,
-        )),
-        "create_policy_change" => {
-            let scope = if auth.allows_scope(PROPOSAL_SCOPE) {
-                PROPOSAL_SCOPE
-            } else {
-                "policy:write"
-            };
-            Some((
-                scope,
-                Some("mcp:propose"),
-                ActorRule::AnyAuthenticated,
-                PlaneRule::ConsoleOnly,
-                false,
-            ))
+        | "cancel_operation"
+        | "update_webhook_endpoint"
+        | "delete_webhook_endpoint"
+        | "rotate_webhook_key"
+        | "approve_policy_change"
+        | "deny_policy_change"
+        | "cancel_policy_change"
+        | "resume_policy_change" => Some((ActorRule::HumanOnly, PlaneRule::ConsoleOnly, false)),
+        "create_deployment_key" | "delete_deployment_key" => {
+            Some((ActorRule::HumanOnly, PlaneRule::ConsoleOnly, true))
         }
-        "apply_policy_change" => Some((
-            "policy:write",
-            Some("mcp:propose"),
-            ActorRule::AnyAuthenticated,
-            PlaneRule::ConsoleOnly,
-            false,
-        )),
-        "approve_policy_change" => Some((
-            "policy:approve",
-            None,
-            ActorRule::HumanOnly,
-            PlaneRule::ConsoleOnly,
-            false,
-        )),
-        "deny_policy_change" | "cancel_policy_change" | "resume_policy_change" => Some((
-            "policy:write",
-            Some("policy:approve"),
-            ActorRule::HumanOnly,
-            PlaneRule::ConsoleOnly,
-            false,
-        )),
+        "create_policy_change" | "apply_policy_change" => {
+            Some((ActorRule::AnyAuthenticated, PlaneRule::ConsoleOnly, false))
+        }
         "upsert_gitops_binding"
         | "request_edit_anyway"
         | "reconcile_gitops_binding"
         | "request_binding_change"
         | "challenge_gitops_operation"
-        | "attest_gitops_operation" => Some((
-            "operator:write",
-            None,
-            ActorRule::HumanOnly,
-            PlaneRule::OperatorOnly,
-            false,
-        )),
+        | "attest_gitops_operation" => Some((ActorRule::HumanOnly, PlaneRule::OperatorOnly, false)),
         _ => None,
     };
-    let Some((scope, alt_scope, actor, plane, org_tenant)) = policy_spec else {
+    let Some((actor, plane, org_tenant)) = policy_spec else {
         return Ok(());
     };
     authorize_rest_caller(
         auth,
         RestPolicy {
-            scope,
-            alt_scope,
             assurance: AssuranceRule::None,
             actor,
             plane,

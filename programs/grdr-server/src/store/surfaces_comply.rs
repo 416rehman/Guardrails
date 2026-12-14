@@ -228,7 +228,7 @@ impl AppState {
                 drop(guard);
                 self.emit_live(
                     &auth.tenant_id,
-                    "privacy:read",
+                    crate::access::perm::PRIVACY_SETTINGS_READ,
                     "privacy.updated",
                     "Proposed works-council downgrade awaiting co-approver quorum".to_owned(),
                     None,
@@ -308,7 +308,7 @@ impl AppState {
         drop(guard);
         self.emit_live(
             &auth.tenant_id,
-            "privacy:read",
+            crate::access::perm::PRIVACY_SETTINGS_READ,
             "privacy.updated",
             "Updated compliance privacy profile and retention windows".to_owned(),
             None,
@@ -375,7 +375,7 @@ impl AppState {
         drop(guard);
         self.emit_live(
             &auth.tenant_id,
-            "inventory:read",
+            crate::access::perm::INVENTORY_READ,
             "inventory.device",
             "Updated local endpoint protection profile".to_owned(),
             None,

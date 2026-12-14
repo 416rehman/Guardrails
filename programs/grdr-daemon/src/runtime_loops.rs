@@ -6,6 +6,9 @@
 //! scheduler ticks for discovery, uplink check-in, spool flush, offline hook spool ingest, and
 //! updater handover.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use grdr_crypto::{encode_lower_hex, sha256_hex};
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_wire::frame::WirePayload;
@@ -49,6 +52,47 @@ struct FlushSpoolWire<'a> {
     resolved_ips: Vec<String>,
 }
 
+struct BackgroundSlot<T = ()> {
+    name: &'static str,
+    handle: Option<std::thread::JoinHandle<T>>,
+}
+
+impl<T: Send + 'static> BackgroundSlot<T> {
+    const fn empty(name: &'static str) -> Self {
+        Self { name, handle: None }
+    }
+
+    fn is_running(&self) -> bool {
+        self.handle.as_ref().is_some_and(|h| !h.is_finished())
+    }
+
+    fn spawn_if_idle(&mut self, task: impl FnOnce() -> T + Send + 'static) {
+        if self.is_running() {
+            return;
+        }
+        self.finish();
+        match std::thread::Builder::new()
+            .name(self.name.into())
+            .spawn(task)
+        {
+            Ok(handle) => self.handle = Some(handle),
+            Err(err) => {
+                tracing::warn!(worker = self.name, error = %err, "could not start scheduler worker")
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Option<T> {
+        let handle = self.handle.take()?;
+        match handle.join() {
+            Ok(val) => Some(val),
+            Err(_) => {
+                tracing::warn!(worker = self.name, "scheduler worker ended abnormally");
+                None
+            }
+        }
+    }
+}
 pub(crate) struct SchedulerCadence {
     device_jitter_s: u64,
     next_discovery_tick: u64,
@@ -58,8 +102,12 @@ pub(crate) struct SchedulerCadence {
     next_hook_spool_tick: u64,
     hook_spool_cursor: hook_spool_ingest::DropboxScanCursor,
     pub(crate) handover_requested: bool,
-    checkin_worker: Option<std::thread::JoinHandle<()>>,
-    hook_spool_worker: Option<std::thread::JoinHandle<hook_spool_ingest::DropboxScanCursor>>,
+    handover_flag: Arc<AtomicBool>,
+    discovery_worker: BackgroundSlot,
+    checkin_worker: BackgroundSlot,
+    flush_worker: BackgroundSlot,
+    hook_spool_worker: BackgroundSlot<hook_spool_ingest::DropboxScanCursor>,
+    updater_worker: BackgroundSlot,
 }
 
 impl SchedulerCadence {
@@ -81,102 +129,82 @@ impl SchedulerCadence {
             next_hook_spool_tick: 1,
             hook_spool_cursor: hook_spool_ingest::DropboxScanCursor::default(),
             handover_requested: false,
-            checkin_worker: None,
-            hook_spool_worker: None,
+            handover_flag: Arc::new(AtomicBool::new(false)),
+            discovery_worker: BackgroundSlot::empty("agent-discovery"),
+            checkin_worker: BackgroundSlot::empty("uplink-checkin"),
+            flush_worker: BackgroundSlot::empty("uplink-flush"),
+            hook_spool_worker: BackgroundSlot::empty("hook-spool-ingest"),
+            updater_worker: BackgroundSlot::empty("updater-handover"),
         }
     }
 
     pub(crate) fn tick(&mut self, seq: u64, state: &DaemonState, state_dir: &std::path::Path) {
+        if self.handover_flag.load(Ordering::Acquire) {
+            self.handover_requested = true;
+        }
         if seq >= self.next_discovery_tick {
             self.next_discovery_tick = seq.saturating_add(DISCOVERY_CADENCE_SECS);
-            refresh_state_discovery(state);
+            let state = state.clone();
+            self.discovery_worker
+                .spawn_if_idle(move || refresh_state_discovery(&state));
         }
         if seq >= self.next_checkin_tick {
             self.next_checkin_tick = seq
                 .saturating_add(CHECKIN_BASE_CADENCE_SECS)
                 .saturating_add(self.device_jitter_s);
-            self.start_checkin_tick(seq, state);
+            let state = state.clone();
+            self.checkin_worker
+                .spawn_if_idle(move || run_uplink_checkin_tick(seq, &state));
         }
         if seq >= self.next_flush_tick {
             self.next_flush_tick = seq
                 .saturating_add(FLUSH_BASE_CADENCE_SECS)
                 .saturating_add(self.device_jitter_s);
-            run_uplink_flush_tick(seq, state);
+            let state = state.clone();
+            self.flush_worker
+                .spawn_if_idle(move || run_uplink_flush_tick(seq, &state));
         }
         if seq >= self.next_hook_spool_tick {
             self.next_hook_spool_tick = seq.saturating_add(hook_spool_ingest_cadence_secs());
-            self.start_hook_spool_ingest_tick(state, state_dir);
+            if !self.hook_spool_worker.is_running() {
+                self.finish_hook_spool_ingest();
+                let state = state.clone();
+                let dir = state_dir.to_path_buf();
+                let cursor = std::mem::take(&mut self.hook_spool_cursor);
+                self.hook_spool_worker
+                    .spawn_if_idle(move || run_hook_spool_ingest(&state, &dir, cursor));
+            }
         }
         if seq >= self.next_updater_tick {
             self.next_updater_tick = seq
                 .saturating_add(UPDATER_CHECK_CADENCE_SECS)
                 .saturating_add(self.device_jitter_s);
-            if run_updater_tick(seq, state, state_dir) {
-                self.handover_requested = true;
-            }
+            let state = state.clone();
+            let dir = state_dir.to_path_buf();
+            let handover_flag = Arc::clone(&self.handover_flag);
+            self.updater_worker.spawn_if_idle(move || {
+                if run_updater_tick(seq, &state, &dir) {
+                    handover_flag.store(true, Ordering::Release);
+                }
+            });
         }
-    }
-
-    pub(crate) fn finish_checkin(&mut self) {
-        if let Some(handle) = self.checkin_worker.take()
-            && handle.join().is_err()
-        {
-            tracing::warn!("scheduled check-in worker ended abnormally");
+        if self.handover_flag.load(Ordering::Acquire) {
+            self.handover_requested = true;
         }
     }
 
     pub(crate) fn finish_hook_spool_ingest(&mut self) {
-        if let Some(handle) = self.hook_spool_worker.take() {
-            match handle.join() {
-                Ok(cursor) => self.hook_spool_cursor = cursor,
-                Err(_) => {
-                    tracing::warn!("scheduled offline hook spool ingest worker ended abnormally");
-                    self.hook_spool_cursor = hook_spool_ingest::DropboxScanCursor::default();
-                }
-            }
+        if let Some(cursor) = self.hook_spool_worker.finish() {
+            self.hook_spool_cursor = cursor;
         }
     }
 
-    fn start_checkin_tick(&mut self, seq: u64, state: &DaemonState) {
-        if self
-            .checkin_worker
-            .as_ref()
-            .is_some_and(|running| !running.is_finished())
-        {
-            return;
-        }
-        self.finish_checkin();
-        let state = state.clone();
-        match std::thread::Builder::new()
-            .name("uplink-checkin".into())
-            .spawn(move || run_uplink_checkin_tick(seq, &state))
-        {
-            Ok(handle) => self.checkin_worker = Some(handle),
-            Err(err) => tracing::warn!(error = %err, "could not start scheduled check-in"),
-        }
-    }
-
-    fn start_hook_spool_ingest_tick(&mut self, state: &DaemonState, state_dir: &std::path::Path) {
-        if self
-            .hook_spool_worker
-            .as_ref()
-            .is_some_and(|running| !running.is_finished())
-        {
-            return;
-        }
+    pub(crate) fn finish(&mut self) {
+        self.discovery_worker.finish();
+        self.checkin_worker.finish();
+        self.flush_worker.finish();
         self.finish_hook_spool_ingest();
-        let state = state.clone();
-        let state_dir = state_dir.to_path_buf();
-        let cursor = std::mem::take(&mut self.hook_spool_cursor);
-        match std::thread::Builder::new()
-            .name("hook-spool-ingest".into())
-            .spawn(move || run_hook_spool_ingest(&state, &state_dir, cursor))
-        {
-            Ok(handle) => self.hook_spool_worker = Some(handle),
-            Err(err) => {
-                tracing::warn!(error = %err, "could not start offline hook spool ingest");
-            }
-        }
+        self.updater_worker.finish();
     }
 }
 

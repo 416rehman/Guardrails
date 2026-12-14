@@ -1,31 +1,49 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-"""CycloneDX 1.6 workspace SBOM generation, cross-check, binary arch, and fuzz parity checks."""
+"""CycloneDX 1.6 workspace SBOM generation and FIPS cross-check validation."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 from pathlib import Path
-import platform
-import re
-import shutil
-import struct
 import subprocess
-import tarfile
-import tempfile
+import sys
 import tomllib
 from typing import Any
-import urllib.request
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from security_tools import (
+    FUZZ_TARGET_BLOCK_RE,
+    GRYPE_PINNED_DIGESTS,
+    check_fuzz_targets_parity,
+    check_grype_report,
+    install_grype_verified,
+    verify_binary_architecture,
+    verify_containerfile_hardening,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
-FUZZ_TARGET_BLOCK_RE = re.compile(r"for\s+target\s+in\s+(?P<body>.*?)\bdo\b", re.S)
-GRYPE_PINNED_DIGESTS: dict[tuple[str, str], str] = {
-    ("v0.121.3", "linux_amd64"): "e9da18cc1429e786722e32161288103600efffd8e483c90761f90485bd1bec85",
-    ("v0.121.3", "linux_arm64"): "b7815598d48da78bfd16f5b98ef28e1bb09c03d34fc8c3e350f99b6ccb3c7cba",
-}
+
+__all__ = [
+    "FUZZ_TARGET_BLOCK_RE",
+    "GRYPE_PINNED_DIGESTS",
+    "ROOT",
+    "check_fuzz_targets_parity",
+    "check_grype_report",
+    "cross_check_sbom",
+    "generate_workspace_sbom",
+    "install_grype_verified",
+    "load_cargo_metadata",
+    "load_fips_policy",
+    "validate_fips_sbom_document",
+    "verify_binary_architecture",
+    "verify_containerfile_hardening",
+]
 
 
 def load_fips_policy(root: Path = ROOT) -> dict[str, Any]:
@@ -362,202 +380,3 @@ def cross_check_sbom(
         if hashes.get("SHA-256") != expected_hash:
             raise ValueError(f"Cargo.lock SHA-256 mismatch in SBOM for {nv[0]}@{nv[1]}")
     return len(expected)
-
-
-def verify_binary_architecture(binary_path: Path, target_triple: str) -> str:
-    data = binary_path.read_bytes()
-    if len(data) < 64:
-        raise ValueError(f"{binary_path} is too small to hold an executable header")
-
-    want_arch = "aarch64" if target_triple.startswith("aarch64-") else "x86_64"
-    if "linux" in target_triple:
-        if data[:4] != b"\x7fELF":
-            raise ValueError(f"{binary_path} is not an ELF binary for {target_triple}")
-        endian = "<" if data[5] == 1 else ">"
-        e_machine = struct.unpack_from(f"{endian}H", data, 18)[0]
-        actual = {62: "x86_64", 183: "aarch64"}.get(e_machine, f"elf-0x{e_machine:x}")
-    elif "windows" in target_triple:
-        if data[:2] != b"MZ":
-            raise ValueError(f"{binary_path} is not a PE binary for {target_triple}")
-        pe_off = struct.unpack_from("<I", data, 0x3C)[0]
-        if pe_off + 6 > len(data) or data[pe_off : pe_off + 4] != b"PE\x00\x00":
-            raise ValueError(f"{binary_path} has malformed PE signature")
-        machine = struct.unpack_from("<H", data, pe_off + 4)[0]
-        actual = {0x8664: "x86_64", 0xAA64: "aarch64"}.get(machine, f"pe-0x{machine:x}")
-    elif "apple-darwin" in target_triple:
-        magic = data[:4]
-        if magic in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf"):
-            fmt = "<I" if magic == b"\xcf\xfa\xed\xfe" else ">I"
-            cputype = struct.unpack_from(fmt, data, 4)[0]
-            actual = {0x01000007: "x86_64", 0x0100000C: "aarch64"}.get(cputype, f"macho-0x{cputype:x}")
-        elif magic in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
-            nfat = struct.unpack_from(">I", data, 4)[0]
-            stride = 20 if magic == b"\xca\xfe\xba\xbe" else 32
-            cputypes = [struct.unpack_from(">I", data, 8 + i * stride)[0] for i in range(nfat)]
-            wanted_cpu = 0x0100000C if want_arch == "aarch64" else 0x01000007
-            actual = want_arch if wanted_cpu in cputypes else f"fat-{cputypes}"
-        else:
-            raise ValueError(f"{binary_path} is not a Mach-O binary for {target_triple}")
-    else:
-        raise ValueError(f"unsupported target triple for binary inspection: {target_triple}")
-
-    if actual != want_arch:
-        raise ValueError(f"{binary_path} architecture mismatch: expected {want_arch} for {target_triple}, got {actual}")
-    return actual
-
-
-def verify_containerfile_hardening(path: Path) -> None:
-    text = path.read_text("utf-8")
-    from_lines = [line.strip() for line in text.splitlines() if line.strip().startswith("ARG ") and "IMAGE=" in line]
-    for line in from_lines:
-        if "@sha256:" not in line:
-            raise ValueError(f"{path} base image pin missing @sha256 digest: {line}")
-    if "USER 65532:65532" not in text:
-        raise ValueError(f"{path} must drop privileges to USER 65532:65532")
-    if "--locked" not in text:
-        raise ValueError(f"{path} cargo build must use --locked")
-    if "server" in path.name.lower():
-        if "/src/web/dist-operator" not in text:
-            raise ValueError(
-                f"{path} server Containerfile missing operator plane requirement: /src/web/dist-operator"
-            )
-        uses_boot_file = (
-            "ENV GRDR_CONFIG=/etc/grdr/server.toml" in text
-            and "deploy/docker/server.toml /etc/grdr/server.toml" in text
-        )
-        if uses_boot_file:
-            boot_toml = next(
-                (
-                    parent / "deploy" / "docker" / "server.toml"
-                    for parent in path.resolve().parents
-                    if (parent / "deploy" / "docker" / "server.toml").is_file()
-                ),
-                ROOT / "deploy" / "docker" / "server.toml",
-            )
-            boot = tomllib.loads(boot_toml.read_text("utf-8"))
-            srv = boot.get("server", {})
-            api = srv.get("api", {})
-            op = srv.get("operator", {})
-            if not isinstance(api.get("listen"), str) or not api["listen"].strip():
-                raise ValueError(f"{boot_toml} missing server.api.listen")
-            if not isinstance(api.get("web_dir"), str) or not api["web_dir"].strip():
-                raise ValueError(f"{boot_toml} missing server.api.web_dir")
-            if not isinstance(op.get("listen"), str) or not op["listen"].strip():
-                raise ValueError(f"{boot_toml} missing server.operator.listen")
-            if not isinstance(op.get("web_dir"), str) or not op["web_dir"].strip():
-                raise ValueError(f"{boot_toml} missing server.operator.web_dir")
-            if api["listen"].strip() == op["listen"].strip():
-                raise ValueError(f"{boot_toml} server.api.listen collides with server.operator.listen")
-            if api["web_dir"].strip() == op["web_dir"].strip():
-                raise ValueError(f"{boot_toml} server.api.web_dir collides with server.operator.web_dir")
-        else:
-            for req_token in (
-                "GRDR_OPERATOR_BIND",
-                "--operator-bind",
-                "GRDR_OPERATOR_WEB_DIR",
-                "--operator-web-dir",
-            ):
-                if req_token not in text:
-                    raise ValueError(
-                        f"{path} server Containerfile missing operator plane requirement: {req_token}"
-                    )
-    if "fips" in path.name.lower():
-        if "--features fips" not in text:
-            raise ValueError(f"{path} FIPS Containerfile must compile with --features fips")
-        if "GRDR_FIPS_REQUIRE_VALIDATED_MODULE=1" in text:
-            raise ValueError(f"{path} must not hardcode GRDR_FIPS_REQUIRE_VALIDATED_MODULE=1 before SP-24-2 admission")
-        if "/src/web/apps/console/dist" in text or "/src/web/dist" not in text:
-            raise ValueError(f"{path} must copy Vite console bundle from /src/web/dist")
-
-
-def install_grype_verified(version: str, dest_dir: Path, arch: str | None = None) -> Path:
-    norm_ver = version.strip()
-    if not norm_ver.startswith("v"):
-        norm_ver = f"v{norm_ver}"
-    if arch is None:
-        mach = platform.machine().lower()
-        arch_key = "linux_arm64" if mach in ("aarch64", "arm64") else "linux_amd64"
-    else:
-        arch_key = arch
-    expected_sha256 = GRYPE_PINNED_DIGESTS.get((norm_ver, arch_key))
-    if not expected_sha256:
-        raise ValueError(f"no pinned SHA-256 digest configured for grype {norm_ver} ({arch_key})")
-
-    bare_ver = norm_ver.lstrip("v")
-    filename = f"grype_{bare_ver}_{arch_key}.tar.gz"
-    url = f"https://github.com/anchore/grype/releases/download/{norm_ver}/{filename}"
-    raw = urllib.request.urlopen(url, timeout=60).read()
-    actual_sha256 = hashlib.sha256(raw).hexdigest()
-    if actual_sha256 != expected_sha256:
-        raise ValueError(
-            f"grype archive SHA-256 mismatch for {filename}: expected {expected_sha256}, got {actual_sha256}"
-        )
-
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    out_bin = dest_dir / "grype"
-    with tempfile.TemporaryDirectory() as tmp:
-        archive_path = Path(tmp) / filename
-        archive_path.write_bytes(raw)
-        with tarfile.open(archive_path, "r:gz") as tf:
-            for member in tf.getmembers():
-                member_name = member.name.lstrip("./")
-                if member_name == "grype" and member.isfile():
-                    src_f = tf.extractfile(member)
-                    if src_f is None:
-                        raise ValueError("failed extracting grype binary from archive")
-                    fd = os.open(out_bin, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o755)
-                    with os.fdopen(fd, "wb") as dst_f:
-                        shutil.copyfileobj(src_f, dst_f)
-                    return out_bin
-    raise ValueError(f"grype binary not found inside {filename}")
-
-
-def check_grype_report(report_doc: dict[str, Any]) -> int:
-    matches = report_doc.get("matches", [])
-    if not isinstance(matches, list):
-        raise ValueError("grype report 'matches' must be a list")
-
-    kev_hits: list[str] = []
-    high_crit_hits: list[str] = []
-    for match in matches:
-        vuln = match.get("vulnerability", {}) if isinstance(match, dict) else {}
-        vid = str(vuln.get("id", "unknown"))
-        severity = str(vuln.get("severity", "")).lower()
-
-        is_kev = bool(vuln.get("knownExploited") or vuln.get("kev"))
-        for rel in match.get("relatedVulnerabilities", []) if isinstance(match, dict) else []:
-            if isinstance(rel, dict) and (rel.get("knownExploited") or rel.get("kev")):
-                is_kev = True
-        if is_kev:
-            kev_hits.append(f"{vid} ({severity or 'unknown'})")
-        if severity in ("high", "critical"):
-            high_crit_hits.append(f"{vid} ({severity})")
-
-    if kev_hits:
-        raise ValueError(f"Grype detected CISA KEV vulnerabilities regardless of severity: {kev_hits}")
-    if high_crit_hits:
-        raise ValueError(f"Grype detected High/Critical vulnerabilities: {high_crit_hits}")
-    return len(matches)
-
-
-def check_fuzz_targets_parity(targets_toml: Path, build_sh: Path) -> list[str]:
-    cfg = tomllib.loads(targets_toml.read_text("utf-8"))
-    toml_targets = [str(entry["name"]) for entry in cfg.get("target", [])]
-    if not toml_targets:
-        raise ValueError(f"{targets_toml} declares no [[target]] entries")
-
-    build_text = build_sh.read_text("utf-8")
-    m = FUZZ_TARGET_BLOCK_RE.search(build_text)
-    if not m:
-        raise ValueError(f"{build_sh} missing 'for target in ... do' build loop")
-    cleaned = m.group("body").replace("\\\n", " ").replace("\\", " ")
-    script_targets = [tok.strip() for tok in cleaned.split() if tok.strip()]
-
-    missing_in_script = sorted(set(toml_targets) - set(script_targets))
-    extra_in_script = sorted(set(script_targets) - set(toml_targets))
-    if missing_in_script or extra_in_script:
-        raise ValueError(
-            f"fuzz-targets.toml mismatch with {build_sh}: "
-            f"missing_in_script={missing_in_script}, extra_in_script={extra_in_script}"
-        )
-    return toml_targets

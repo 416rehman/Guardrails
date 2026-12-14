@@ -51,10 +51,10 @@ const STATE_TONE: Record<SupportGrantState, "allow" | "ask" | "block" | "neutral
   unknown: "neutral",
 };
 
-/** Scopes that let an operator end any break-glass access: the security on-call rota. */
-const ON_CALL_SCOPES = ["operator:break_glass", "operator:*"];
-/** Scopes that allow requesting, ending, or reading under operator support grants. */
-const SUPPORT_SCOPES = ["operator:support", "operator:*"];
+/** Roles that let an operator end any break-glass access: the security on-call rota. */
+const ON_CALL_ROLES = ["security-oncall"];
+/** Roles that allow requesting, ending, or reading under operator support grants. */
+const SUPPORT_ROLES = ["support-staff"];
 const BOOTSTRAP_PRINCIPAL_ID = "opr_bootstrap_owner";
 
 interface RequestDraft {
@@ -146,9 +146,9 @@ function GrantRowActions({
 export function OperatorSupportView({ snapshot }: { snapshot: Pick<OperatorSessionSnapshot, "signIn" | "session"> }) {
   const queryClient = useQueryClient();
   const passkey = snapshot.signIn === "browser";
-  const scopes = snapshot.session?.account.scopes ?? [];
-  const onCall = scopes.some((scope) => ON_CALL_SCOPES.includes(scope));
-  const canSupport = snapshot.signIn === "bearer" || scopes.some((scope) => SUPPORT_SCOPES.includes(scope));
+  const roles = snapshot.session?.account.roles ?? [];
+  const onCall = roles.some((role) => ON_CALL_ROLES.includes(role));
+  const canSupport = snapshot.signIn === "bearer" || roles.some((role) => SUPPORT_ROLES.includes(role));
   const [draft, setDraft] = useState<RequestDraft>({ org_id: "", kind: "support", ticket_ref: "", reason: "", duration_hours: 0 });
   const [error, setError] = useState<string>();
   const [reading, setReading] = useState<SupportGrant | null>(null);

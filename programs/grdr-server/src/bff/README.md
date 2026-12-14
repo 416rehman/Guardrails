@@ -13,7 +13,7 @@ Set `GRDR_BROWSER_AUTH_FILE` or pass `--browser-auth-file` with the path to a JS
 | `oidc.issuer`, `oidc.authorization_endpoint`, `oidc.token_endpoint`, `oidc.jwks_uri` | Values from the provider's OpenID Connect configuration. Create an authorization-code client with S256 PKCE. Register `/auth/callback` on the listener's origin as the exact redirect URI. |
 | `oidc.client_id`, `oidc.client_secret_env` | The provider's client ID and, for confidential clients, the environment variable containing the client secret. The default `client_secret_method` is `basic`. Set it to `post` when the provider requires `client_secret_post`. |
 | `saml.idp_entity_id`, `saml.idp_metadata_file` | The identity provider's entity ID and a local, administrator-installed metadata file containing its signing certificate. Import `/auth/saml/metadata` from the configured origin into your provider. Configure it to issue persistent NameIDs and send signed assertions to `/auth/saml/acs` with HTTP POST. |
-| `oidc.accounts`, `saml.accounts` | Maps from the provider's stable subject or NameID to objects with an `id`, `tenant`, and `scopes`. Use an `acc_` ID and `org-default` for the Console, or an `opr_` ID and `operator-realm` for the Operator Plane. The Operator Plane has its own provider. |
+| `oidc.accounts`, `saml.accounts` | Maps from the provider's stable subject or NameID to objects with an `id`, `tenant`, and `roles` (built-in role ids such as `auditor` or `policy-approver`, or the organisation's custom role ids; `platform-operator` or `platform-observer` on the Operator Plane). Use an `acc_` ID and `org-default` for the Console, or an `opr_` ID and `operator-realm` for the Operator Plane. The Operator Plane has its own provider. |
 
 Send the browser to `/auth/login` for OIDC or `/auth/saml/login` for SAML. The proxy must forward the browser-facing host without rewriting it. Serve the Console and Operator sites over HTTPS and use authenticated, private links from each proxy to its server listener.
 
@@ -33,8 +33,8 @@ A deployment that has no Operator passkey yet and was last run on a build from b
 
 ## Use a session
 
-- The browser sends its session cookie automatically on same-origin requests. By default, sessions expire after 12 hours or one hour of inactivity. `GET /bff/session` returns the account, scopes, expiry times and the CSRF token. Send that token as `X-Grdr-Csrf` on mutations.
+- The browser sends its session cookie automatically on same-origin requests. By default, sessions expire after 12 hours or one hour of inactivity. `GET /bff/session` returns the account, its roles, expiry times and the CSRF token. Send that token as `X-Grdr-Csrf` on mutations.
 - Removing a provider account or changing its configured permissions ends sessions issued under that binding when the updated configuration is loaded. In HA, load the updated configuration across every serving replica.
-- `GET /bff/live` streams Console events for the authenticated organisation and scopes. The stream closes after session expiry or revocation.
+- `GET /bff/live` streams Console events for the authenticated organisation that the account's roles allow it to read. The stream closes after session expiry or revocation.
 - `POST /auth/logout` with an empty JSON object ends the current session. Send `{"all_sessions":true}` to end every session for the same principal in that plane.
 - Signed-in users can register a passkey via `/auth/webauthn/register/start` and `/auth/webauthn/register/finish`. To confirm a protected action, send its method, path and query, `if_match` and `content_type` values if present, and `body_sha256` to `/auth/webauthn/step-up/start`. Submit the credential and challenge ID to `/auth/webauthn/step-up/finish`. Use the returned value once as `X-Grdr-Passkey-Proof` on that exact operation. Registration, step-up, and logout all require the CSRF header.
