@@ -191,7 +191,11 @@ async fn create(app: &Router, title: &str) -> String {
 
 async fn latest_change(state: &AppState, rule_id: &str, actor: &str) -> AuditEntry {
     let data = state.inner.read().await;
-    let entry = data.audit.first().unwrap();
+    let entry = data
+        .audit
+        .iter()
+        .find(|entry| entry.policy_change.is_some())
+        .unwrap();
     let change = entry.policy_change.as_ref().unwrap();
     let pack = data
         .packs_for(crate::auth::DEFAULT_TENANT)

@@ -664,7 +664,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
     let kill_bytes = serde_json::to_vec(&SetKillSwitchRequest {
         action: KillAction::Kill as i32,
         scope: KillScope::Organisation as i32,
-        target_id: "fleet".into(),
+        target_id: "*".into(),
         reason: "Containment drill".into(),
         duration_minutes: Some(15),
     })

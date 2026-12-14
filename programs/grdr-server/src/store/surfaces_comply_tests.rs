@@ -1306,10 +1306,20 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
     state
         .approve_legal_hold(
             ApproveLegalHoldRequest {
-                hold_id: hold.hold_id,
+                hold_id: hold.hold_id.clone(),
                 note: Some("Co-signed".into()),
             },
             &auth_2,
+        )
+        .await
+        .unwrap();
+    state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: hold.hold_id,
+                note: Some("Second co-sign".into()),
+            },
+            &auth_3,
         )
         .await
         .unwrap();

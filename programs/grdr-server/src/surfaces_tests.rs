@@ -3030,25 +3030,37 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
     assert_eq!(policy_b0.block_file_uploads, orig_uploads_b);
 
     // Org B updates the same policy ID via REST PUT to Watch without uploads blocking.
+    let put_b_path = format!("/v1/browser-policies/{}", first.id);
+    let put_b_auth = format!("Bearer {TENANT_B_TOK}");
+    let put_b_body = serde_json::to_vec(&serde_json::json!({
+        "mode": "watch",
+        "blockFileUploads": false,
+        "blockSecretPaste": false,
+        "managedExtensionOnly": false
+    }))
+    .unwrap();
+    let put_b_src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &put_b_auth),
+        ("content-type", "application/json"),
+    ]);
+    let put_b_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &console_app,
+        axum::http::Method::PUT,
+        &put_b_path,
+        &put_b_src,
+        &put_b_body,
+    )
+    .await;
+    let mut put_b_builder = Request::put(&put_b_path)
+        .header(header::AUTHORIZATION, &put_b_auth)
+        .header("idempotency-key", "idem-bp-tenant-b-watch")
+        .header(header::CONTENT_TYPE, "application/json");
+    for (k, v) in put_b_confirm {
+        put_b_builder = put_b_builder.header(k, v);
+    }
     let put_b_resp = console_app
         .clone()
-        .oneshot(
-            Request::put(format!("/v1/browser-policies/{}", first.id))
-                .header(header::AUTHORIZATION, format!("Bearer {TENANT_B_TOK}"))
-                .header("x-grdr-confirm", "confirmed")
-                .header("idempotency-key", "idem-bp-tenant-b-watch")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    serde_json::to_vec(&serde_json::json!({
-                        "mode": "watch",
-                        "blockFileUploads": false,
-                        "blockSecretPaste": false,
-                        "managedExtensionOnly": false
-                    }))
-                    .unwrap(),
-                ))
-                .unwrap(),
-        )
+        .oneshot(put_b_builder.body(Body::from(put_b_body)).unwrap())
         .await
         .unwrap();
     assert_eq!(put_b_resp.status(), StatusCode::OK);
