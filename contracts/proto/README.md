@@ -19,7 +19,15 @@ The server speaks these over Connect (HTTP with Protobuf or JSON); the Rust type
 
 ## Use it
 
-Check the files against their compiled descriptor and the rules:
+Run the protobuf gate (lint, breaking comparison against `main`, descriptor rebuild, OpenAPI regeneration, and generated-file drift check):
+
+```sh
+node scripts/dev/proto-gate.mjs
+```
+
+The gate installs the pinned `buf` and generator plugins into `target/tools/bin` when absent, checks `STANDARD` and `COMMENTS` lint rules (`disallow_comment_ignores` is enabled so inline ignores do not silence findings), checks `WIRE_JSON` compatibility across all packages (`FILE` for `grdr/kit`), rebuilds [`proto.binpb`](../../crates/grdr-proto/descriptors/proto.binpb), regenerates OpenAPI specifications under `gen/openapi/`, and fails if generated files drift from committed output. Deliberate pre-release breaking changes fail locally and require the `contract:breaking` pull request label in CI.
+
+Check the files against their compiled descriptor and schema rules:
 
 ```sh
 cargo run -p grdr-schema-lint -- check

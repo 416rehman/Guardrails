@@ -1,0 +1,163 @@
+openapi: 3.1.0
+info:
+  title: grdr.common.v1alpha1
+  description: API documentation for grdr.common.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    grdr.common.v1alpha1.CouldNotLookReason:
+      type: string
+      title: CouldNotLookReason
+      enum:
+        - COULD_NOT_LOOK_REASON_UNSPECIFIED
+        - COULD_NOT_LOOK_REASON_DEVICE_GAP
+        - COULD_NOT_LOOK_REASON_RETENTION
+        - COULD_NOT_LOOK_REASON_PIPELINE_LAG
+      description: Why a stretch of time could not be read.
+    grdr.common.v1alpha1.Coverage:
+      type: object
+      not:
+        allOf:
+          - anyOf:
+              - required:
+                  - complete
+              - required:
+                  - laggingAfter
+              - required:
+                  - partial
+              - required:
+                  - sampled
+              - required:
+                  - couldNotLook
+          - not:
+              oneOf:
+                - required:
+                    - complete
+                - required:
+                    - laggingAfter
+                - required:
+                    - partial
+                - required:
+                    - sampled
+                - required:
+                    - couldNotLook
+      properties:
+        complete:
+          title: complete
+          description: Every event in range was read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CoverageComplete'
+        laggingAfter:
+          title: lagging_after
+          description: Events after a time are still arriving.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CoverageLaggingAfter'
+        partial:
+          title: partial
+          description: Some shards or stores did not answer.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CoveragePartial'
+        sampled:
+          title: sampled
+          description: Allow events were sampled.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CoverageSampled'
+        couldNotLook:
+          title: could_not_look
+          description: Nothing could be read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CoverageCouldNotLook'
+        source:
+          title: source
+          description: Which store answered.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CoverageSource'
+        gaps:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.CoverageGap'
+          title: gaps
+          description: Stretches inside the range that could not be read, drawn as the could-not-look hatch.
+      title: Coverage
+      additionalProperties: false
+      description: |-
+        How exact an answer is, carried by every Activity read.
+
+        At most one of `complete`, `laggingAfter`, `partial`, `sampled`, `couldNotLook` may be set.
+    grdr.common.v1alpha1.CoverageComplete:
+      type: object
+      title: CoverageComplete
+      additionalProperties: false
+      description: Every event in range was read.
+    grdr.common.v1alpha1.CoverageCouldNotLook:
+      type: object
+      properties:
+        reason:
+          title: reason
+          description: Why nothing could be read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CouldNotLookReason'
+      title: CoverageCouldNotLook
+      additionalProperties: false
+      description: Nothing in range could be read.
+    grdr.common.v1alpha1.CoverageGap:
+      type: object
+      properties:
+        startTime:
+          type: string
+          title: start_time
+          description: RFC 3339 start of the gap.
+        endTime:
+          type: string
+          title: end_time
+          description: RFC 3339 end of the gap.
+        reason:
+          title: reason
+          description: Why the stretch could not be read.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CouldNotLookReason'
+        missingEvents:
+          type: string
+          title: missing_events
+          format: int64
+          description: Events known to be missing from the stretch, when the device counted them.
+      title: CoverageGap
+      additionalProperties: false
+      description: A stretch of time inside the answer's range that could not be read.
+    grdr.common.v1alpha1.CoverageLaggingAfter:
+      type: object
+      properties:
+        time:
+          type: string
+          title: time
+          description: RFC 3339 time after which the answer may still grow.
+      title: CoverageLaggingAfter
+      additionalProperties: false
+      description: Events after a point in time are still on their way to the store.
+    grdr.common.v1alpha1.CoveragePartial:
+      type: object
+      properties:
+        answered:
+          type: integer
+          title: answered
+          description: Shards or stores that answered.
+        total:
+          type: integer
+          title: total
+          description: Shards or stores asked.
+      title: CoveragePartial
+      additionalProperties: false
+      description: Only some of the shards or stores asked answered.
+    grdr.common.v1alpha1.CoverageSampled:
+      type: object
+      properties:
+        rate:
+          type: integer
+          title: rate
+          description: One Allow event in every `rate` was read and weighted by `rate`.
+      title: CoverageSampled
+      additionalProperties: false
+      description: Allow events were sampled; Block, Ask, Watch hits and Finding-linked events were counted exactly.
+    grdr.common.v1alpha1.CoverageSource:
+      type: string
+      title: CoverageSource
+      enum:
+        - COVERAGE_SOURCE_UNSPECIFIED
+        - COVERAGE_SOURCE_RAW
+        - COVERAGE_SOURCE_ROLLUP_HOUR
+        - COVERAGE_SOURCE_ROLLUP_DAY
+      description: Which store answered a read.
+security: []

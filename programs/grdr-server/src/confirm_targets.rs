@@ -14,9 +14,10 @@ use grdr_proto::api::activity::{
 };
 use grdr_proto::api::inventory::{
     AllowDeviceReenrolmentRequest, CheckIntegrationReadinessRequest, CreateDeploymentKeyRequest,
-    DeviceCheckinRequest, GetConnectConfigRequest, ListAgentsRequest, ListArtifactsRequest,
-    ListDevicesRequest, ListIntegrationsRequest, ListMcpServersRequest, RenderMdmConfigRequest,
-    RevokeDeploymentKeyRequest, RevokeDeviceRequest, RotateDeviceKeyRequest,
+    DeviceCheckinRequest, EnrolDeviceRequest, GetConnectConfigRequest, ListAgentsRequest,
+    ListArtifactsRequest, ListDevicesRequest, ListIntegrationsRequest, ListMcpServersRequest,
+    RenderMdmConfigRequest, RevokeDeploymentKeyRequest, RevokeDeviceRequest,
+    RotateDeviceKeyRequest,
 };
 use grdr_proto::api::operations::{
     CancelOperationRequest, GetOperationRequest, ListOperationsRequest, WaitOperationRequest,
@@ -59,7 +60,7 @@ use grdr_proto::api::tenancy::{
     GetPrivacyConfigRequest, GetUserRequest, ListUsersRequest, UpdatePrivacyConfigRequest,
 };
 use grdr_proto::api::verdict::{EvaluateBrowserRequest, EvaluateRequest, IngestBatchRequest};
-use grdr_proto::canonical::fleet::{PendingCommandsRequest, UpdateReport};
+use grdr_proto::canonical::fleet::{PendingCommandsRequest, ReportUpdateRequest};
 use grdr_proto::canonical::operator::ListOperatorAuditRequest;
 use grdr_proto::common::{ConfirmClass, KillAction, MethodDescriptor};
 use serde::{Deserialize, Serialize};
@@ -152,9 +153,10 @@ impl_non_typed_confirm_target!(
     // Inventory (non-typed)
     ListDevicesRequest,
     DeviceCheckinRequest,
+    EnrolDeviceRequest,
     RotateDeviceKeyRequest,
     PendingCommandsRequest,
-    UpdateReport,
+    ReportUpdateRequest,
     ListAgentsRequest,
     ListMcpServersRequest,
     ListArtifactsRequest,

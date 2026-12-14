@@ -10,6 +10,8 @@ pub mod clock;
 pub mod dist;
 mod dist_parse;
 mod dist_signing;
+mod dist_toml;
+mod dist_trust;
 pub mod dlp;
 pub mod events;
 pub mod fs;
@@ -45,9 +47,10 @@ pub use bus::{
 };
 pub use clock::Clock;
 pub use dist::{
-    CODE_CFG_PROFILE_CLOSURE, DistManifest, DistSigning, DistUpdateSource, ProfileAdapterRule,
-    ProfileClosureRequest, ResolvedProfileClosure, load_embedded_dist_manifest, parse_dist_toml,
-    resolve_profile_closure,
+    CODE_CFG_PROFILE_CLOSURE, DistManifest, DistSigning, DistTrust, DistUpdateSource,
+    ProfileAdapterRule, ProfileClosureRequest, ResolvedProfileClosure, is_valid_apple_team_id,
+    is_valid_macos_signing_id_prefix, is_valid_sha256_lower_hex, load_embedded_dist_manifest,
+    parse_dist_toml, resolve_profile_closure,
 };
 pub use dlp::{
     BaselineLifecycle, CODE_DLP_BASELINE_FAILED, CODE_DLP_DECLASSIFY_MISMATCH, CODE_DLP_HONEYTOKEN,
