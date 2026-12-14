@@ -15,7 +15,7 @@ use grdr_model::{KeyPurpose, SigningKeypairExt as _, TrustedKeyInfo, keys_withou
 use grdr_peer_os::fs_open::check_no_ancestor_symlinks;
 use grdr_store_local::daemon_codecs::encode_pack_json;
 use grdr_store_local::fs_hardening::{
-    atomic_write_private_in_verified_dir, is_symlink_or_reparse, redact_path_label,
+    atomic_write_private_in_verified_dir_with_sync, is_symlink_or_reparse, redact_path_label,
 };
 use grdr_wire::messages::EngineAuthoredRecord;
 use serde::{Deserialize, Serialize};
@@ -90,6 +90,29 @@ pub(crate) fn persist_encrypted_engine_snapshot(
     dir_trust: DirTrust,
     plaintext_snapshot_json: &[u8],
 ) -> Result<(), String> {
+    persist_encrypted_engine_snapshot_with_sync(
+        data_dir,
+        state_dir,
+        signing_key,
+        device_id,
+        epoch,
+        dir_trust,
+        plaintext_snapshot_json,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn persist_encrypted_engine_snapshot_with_sync(
+    data_dir: &Path,
+    state_dir: &Path,
+    signing_key: &SigningKeypair,
+    device_id: &str,
+    epoch: u64,
+    dir_trust: DirTrust,
+    plaintext_snapshot_json: &[u8],
+    fsync: bool,
+) -> Result<(), String> {
     let eng_dir = engine_state_dir(state_dir);
     ensure_data_dir_for_state(data_dir, state_dir, dir_trust)?;
     ensure_dir_secure(&eng_dir, false, dir_trust)?;
@@ -116,7 +139,7 @@ pub(crate) fn persist_encrypted_engine_snapshot(
     let snapshot_sha256 = sha256_hex(body.as_bytes());
 
     let snap_path = eng_dir.join(ENGINE_SNAPSHOT_FILE);
-    atomic_write_private_in_verified_dir(&snap_path, body.as_bytes())?;
+    atomic_write_private_in_verified_dir_with_sync(&snap_path, body.as_bytes(), fsync)?;
 
     let hwm_msg = format!("{device_id}\0{lineage_id}\0{epoch}\0{next_seq}\0{snapshot_sha256}");
     let hwm = EngineSnapshotHwm {
@@ -128,7 +151,11 @@ pub(crate) fn persist_encrypted_engine_snapshot(
         signature: signing_key.sign_bytes(SNAPSHOT_HWM_DOMAIN, hwm_msg.as_bytes()),
     };
     let hwm_json = serde_json::to_vec(&hwm).map_err(|e| format!("serialize snapshot HWM: {e}"))?;
-    atomic_write_private_in_verified_dir(&data_dir.join(ENGINE_SNAPSHOT_HWM_FILE), &hwm_json)
+    atomic_write_private_in_verified_dir_with_sync(
+        &data_dir.join(ENGINE_SNAPSHOT_HWM_FILE),
+        &hwm_json,
+        fsync,
+    )
 }
 
 pub(crate) fn load_encrypted_engine_snapshot(
@@ -368,10 +395,20 @@ pub(crate) fn sync_engine_trust_keys(
     Ok(())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn persist_auxiliary_authored_record(
     guard: &DaemonData,
     allow_snapshot_writes: bool,
     rec: &EngineAuthoredRecord,
+) -> Result<(), String> {
+    persist_auxiliary_authored_record_with_sync(guard, allow_snapshot_writes, rec, true)
+}
+
+pub(crate) fn persist_auxiliary_authored_record_with_sync(
+    guard: &DaemonData,
+    allow_snapshot_writes: bool,
+    rec: &EngineAuthoredRecord,
+    fsync: bool,
 ) -> Result<(), String> {
     let eng_dir = engine_state_dir(&guard.state_dir);
     match rec.record_type.as_str() {
@@ -379,7 +416,7 @@ pub(crate) fn persist_auxiliary_authored_record(
             if !allow_snapshot_writes {
                 return Ok(());
             }
-            persist_encrypted_engine_snapshot(
+            persist_encrypted_engine_snapshot_with_sync(
                 &guard.data_dir,
                 &guard.state_dir,
                 &guard.signing_key,
@@ -387,6 +424,7 @@ pub(crate) fn persist_auxiliary_authored_record(
                 guard.epoch,
                 guard.dir_trust,
                 &rec.payload,
+                fsync,
             )
         }
         "compiled_down" => {
@@ -394,9 +432,10 @@ pub(crate) fn persist_auxiliary_authored_record(
                 return Ok(());
             }
             ensure_dir_secure(&eng_dir, false, guard.dir_trust)?;
-            atomic_write_private_in_verified_dir(
+            atomic_write_private_in_verified_dir_with_sync(
                 &eng_dir.join(COMPILED_DOWN_FILE_NAME),
                 &rec.payload,
+                fsync,
             )
         }
         "detection_finding" => {

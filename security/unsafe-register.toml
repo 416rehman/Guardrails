@@ -799,8 +799,26 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-os-clock"
 file = "crates/grdr-os-clock/src/lib.rs"
 symbol = "probe_os_boot_uptime_ns"
-lines = "280-286, 288-310"
+lines = "302-308, 310-332"
 invariant = "Win32 GetTickCount64 accepts no pointers; POSIX/Darwin clock_gettime uses valid stack libc::timespec and checks rc != 0 before reading."
+owner = "endpoint"
+verification = ["cargo test -p grdr-os-clock"]
+
+[[entry]]
+crate = "grdr-os-clock"
+file = "crates/grdr-os-clock/src/lib.rs"
+symbol = "HkeyGuard::drop"
+lines = "362-373"
+invariant = "Calls Win32 RegCloseKey only when HKEY handle opened by RegOpenKeyExW is non-null, once on Drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-os-clock"]
+
+[[entry]]
+crate = "grdr-os-clock"
+file = "crates/grdr-os-clock/src/lib.rs"
+symbol = "probe_os_boot_id"
+lines = "376-429, 431-461"
+invariant = "Windows queries volatile HKLM\\HARDWARE timestamp using NUL-terminated UTF-16 key and stack FILETIME; macOS queries fixed c\"kern.bootsessionuuid\" into stack buffer with bounded slice length check."
 owner = "endpoint"
 verification = ["cargo test -p grdr-os-clock"]
 
@@ -3040,8 +3058,98 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/unix_adopt.rs"
 symbol = "adopt_unix_listener_fd"
-lines = "9-112"
-invariant = "Rejects fd < 3, sets FD_CLOEXEC, validates S_IFSOCK, AF_UNIX, SOCK_STREAM, and SO_ACCEPTCONN before transferring ownership to UnixListener via from_raw_fd."
+lines = "9-95"
+invariant = "Rejects fd < 3, sets FD_CLOEXEC, validates S_IFSOCK, AF_UNIX, SOCK_STREAM, and listening state before transferring ownership to UnixListener via from_raw_fd."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_adopt.rs"
+symbol = "verify_unix_stream_listening_state"
+lines = "97-130"
+invariant = "Queries SO_ACCEPTCONN and rejects accept_conn == 0; falls back only on macOS ENOPROTOOPT because XNU does not expose SO_ACCEPTCONN on AF_UNIX."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_adopt.rs"
+symbol = "verify_macos_listening_fallback"
+lines = "132-186"
+invariant = "Validates AF_UNIX bound sun_path via getsockname and verifies unconnected state via getpeername returning ENOTCONN into stack buffers."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_adopt.rs"
+symbol = "prepare_fd_for_exec"
+lines = "190-226"
+invariant = "Rejects fd < 3, validates socket fd via fstat S_IFMT == S_IFSOCK, and clears FD_CLOEXEC without taking descriptor ownership."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_adopt.rs"
+symbol = "prepare_listeners_for_exec"
+lines = "230-290"
+invariant = "Duplicates valid listening socket descriptors to disjoint temporary fds >= 3+N before atomic dup2 onto 3..3+N and wrapping resulting fds once with OwnedFd::from_raw_fd."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_registry.rs"
+symbol = "RegKeyGuard::drop"
+lines = "14-22"
+invariant = "Closes a non-null HKEY opened via RegOpenKeyExW at most once on drop via RegCloseKey."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_registry.rs"
+symbol = "read_hklm_update_authority"
+lines = "38-85"
+invariant = "Passes null-terminated UTF-16 subkey and value strings to RegOpenKeyExW and RegQueryValueExW into a stack 256-byte buffer bounded by buf_len while RegKeyGuard owns hkey."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/binary_sig.rs"
+symbol = "WvtGuard::drop"
+lines = "199-216"
+invariant = "Calls WinVerifyTrust with WTD_STATEACTION_CLOSE using valid mutable WinTrustData only when active is true and h_wvt_state_data is non-null, then clears active."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/binary_sig.rs"
+symbol = "verify_windows_authenticode_cache_only"
+lines = "134-314"
+invariant = "Opens a non-reparse regular file handle and passes live stack Guid, WinTrustFileInfo, and WinTrustData structures to WinVerifyTrust with WvtGuard closing any state handle."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/binary_sig.rs"
+symbol = "CfGuard::drop"
+lines = "358-364"
+invariant = "Releases a non-null retained CoreFoundation or Security object pointer via CFRelease once on drop."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/binary_sig.rs"
+symbol = "verify_macos_sec_static_code"
+lines = "316-430"
+invariant = "Passes validated binary path bytes and non-null CFURL and SecStaticCode handles to CoreFoundation and Security.framework FFI APIs with every retained object owned by CfGuard."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
@@ -3976,7 +4084,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "open_win32_handle"
-lines = "111-158"
+lines = "122-169"
 invariant = "Passes NUL-terminated UTF-16 path and optional valid SECURITY_ATTRIBUTES to CreateFileW with caller-selected reparse flags and wraps non-INVALID handles in HandleGuard."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -3985,7 +4093,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "read_verified_windows"
-lines = "160-202"
+lines = "171-213"
 invariant = "Opens UTF-16 NUL-terminated path with FILE_FLAG_OPEN_REPARSE_POINT and Read Control, verifies handle security before wrapping unique handle in File, and bounds read bytes."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -3994,7 +4102,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "open_private_rw_windows"
-lines = "218-260"
+lines = "229-271"
 invariant = "Opens or creates private file handle with FILE_FLAG_OPEN_REPARSE_POINT and scope SDDL security descriptor, verifies handle security via GetSecurityInfo, and transfers ownership from HandleGuard to File."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -4012,7 +4120,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "create_scoped_dir_windows"
-lines = "262-285"
+lines = "273-296"
 invariant = "Creates missing key ancestor directory via CreateDirectoryW with NUL-terminated UTF-16 path and valid SDDL security descriptor."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -4021,7 +4129,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "write_private_windows"
-lines = "287-370"
+lines = "298-385"
 invariant = "Creates temporary file with CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, and valid scope SDDL security descriptor before atomic MoveFileExW and handle re-verification."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -4030,7 +4138,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "LocalFreeGuard::drop"
-lines = "59-71"
+lines = "70-82"
 invariant = "Releases non-null Win32 LocalAlloc pointer once and clears inner field to null."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -4039,7 +4147,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "HandleGuard::drop"
-lines = "90-102"
+lines = "101-113"
 invariant = "Closes open non-null Win32 HANDLE once when owned by HandleGuard and resets field to INVALID_HANDLE_VALUE."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -4048,7 +4156,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "parse_sddl_descriptor"
-lines = "480-502"
+lines = "541-563"
 invariant = "Converts NUL-terminated UTF-16 SDDL string into owned LocalFreeGuard via ConvertStringSecurityDescriptorToSecurityDescriptorW."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -4084,7 +4192,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "sid_to_string"
-lines = "372-405"
+lines = "433-466"
 invariant = "Frees ConvertSidToStringSidW output via LocalFreeGuard and scans NUL-terminated UTF-16 buffer within MAX_SID_CHARS cap."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -4093,7 +4201,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "equal_sid"
-lines = "407-416"
+lines = "468-477"
 invariant = "Checks non-null and IsValidSid on both SID pointers prior to calling EqualSid."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -4102,7 +4210,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "is_well_known"
-lines = "418-430"
+lines = "479-491"
 invariant = "Checks non-null and IsValidSid prior to calling IsWellKnownSid."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]

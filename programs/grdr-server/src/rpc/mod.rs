@@ -63,6 +63,7 @@ pub use paging::{
     CollectionPageSpec, PageBinding, PageParams, page_collection_at, page_collection_bound,
     page_collection_ctx, revision_for_ctx,
 };
+pub(crate) use paging::{check_filter_privacy, privacy_page_binding};
 
 pub(crate) const PUBLIC_HEALTH_PRINCIPAL_ID: &str = "public-health";
 const PUBLIC_HEALTH_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth";
@@ -159,11 +160,9 @@ where
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
 {
-    let (parts, body) = request.with_limited_body().into_parts();
-    let request_id = extract_request_id(&parts.headers);
-    let encoding = match negotiate_encoding(&parts.method, &parts.headers, &parts.uri) {
-        Ok(enc) => enc,
-        Err(err) => return encode_connect_error(WireEncoding::Json, &request_id, &err),
+    let (parts, body, request_id, encoding) = match parse_rpc_request(request) {
+        Ok(parsed) => parsed,
+        Err(resp) => return resp,
     };
 
     let Some(desc) = find_method(method_path) else {
@@ -181,6 +180,74 @@ where
             }),
         );
     };
+    serve_descriptor_parts(desc, state, parts, body, request_id, encoding, handler).await
+}
+
+pub async fn run_rpc_descriptor<Req, Resp, F, Fut>(
+    desc: &'static MethodDescriptor,
+    state: AppState,
+    request: Request<Body>,
+    handler: F,
+) -> Response
+where
+    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Resp: Message + Serialize + Default + Send + 'static,
+    F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
+{
+    let (parts, body, request_id, encoding) = match parse_rpc_request(request) {
+        Ok(parsed) => parsed,
+        Err(resp) => return resp,
+    };
+    serve_descriptor_parts(
+        desc,
+        state,
+        parts,
+        body,
+        request_id,
+        encoding,
+        |state, auth, req| async move {
+            let (response, revision) = handler(state, auth, req).await?;
+            Ok(AuditedResponse {
+                response,
+                revision,
+                accessed_organisation: None,
+                on_audited: None,
+            })
+        },
+    )
+    .await
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_rpc_request(
+    request: Request<Body>,
+) -> Result<(Parts, Body, String, WireEncoding), Response> {
+    let (parts, body) = request.with_limited_body().into_parts();
+    let request_id = extract_request_id(&parts.headers);
+    let encoding = match negotiate_encoding(&parts.method, &parts.headers, &parts.uri) {
+        Ok(enc) => enc,
+        Err(err) => return Err(encode_connect_error(WireEncoding::Json, &request_id, &err)),
+    };
+    Ok((parts, body, request_id, encoding))
+}
+
+async fn serve_descriptor_parts<Req, Resp, F, Fut>(
+    desc: &'static MethodDescriptor,
+    state: AppState,
+    parts: Parts,
+    body: Body,
+    request_id: String,
+    encoding: WireEncoding,
+    handler: F,
+) -> Response
+where
+    Req: Message + DeserializeOwned + Serialize + Default + Send + 'static,
+    Resp: Message + Serialize + Default + Send + 'static,
+    F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
+{
+    let method_path = desc.path;
 
     let auth = if method_path == PUBLIC_HEALTH_PATH {
         AuthContext {

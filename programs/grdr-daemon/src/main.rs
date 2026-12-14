@@ -70,6 +70,10 @@ mod supervisor;
 mod types;
 #[cfg(unix)]
 mod unix_endpoint;
+mod update_commands;
+mod update_handover;
+mod update_ops;
+mod update_stage;
 mod uplink;
 mod uplink_launch;
 mod uplink_transport;
@@ -80,10 +84,13 @@ use clap::Parser;
 use grdr_model::InstallProfile;
 use thiserror::Error;
 
+use grdr_wire::peer_auth::Profile;
+
 pub(crate) use crate::cli::{Args, CliProfile};
 #[cfg(test)]
 pub(crate) use crate::cli_startup::has_protected_override;
 use crate::cli_startup::{resolve_dirs, resolve_profile};
+use crate::runtime_loops::discover_trusted_worker_for_state_dir;
 use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -117,6 +124,8 @@ fn main() -> ExitCode {
         run_self_test(&args)
     } else if args.reset_state {
         run_state_reset(&args)
+    } else if args.prepare_handover {
+        run_prepare_handover_cmd(&args)
     } else {
         daemon_runtime::launch_daemon(args)
     };
@@ -159,6 +168,28 @@ fn run_state_reset(args: &Args) -> Result<(), DaemonError> {
         backup_dir.display()
     );
     Ok(())
+}
+
+fn run_prepare_handover_cmd(args: &Args) -> Result<(), DaemonError> {
+    grdr_crypto::startup_crypto_self_test_from_env()
+        .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
+    let (install_profile, profile) = resolve_profile(args)?;
+    let (data_dir, state_dir) = resolve_dirs(args, profile)?;
+    let updater_bin = args.updater_bin.clone().or_else(|| {
+        discover_trusted_worker_for_state_dir(
+            "grdr-updater",
+            profile == Profile::Protected,
+            Some(&state_dir),
+        )
+        .ok()
+    });
+    update_handover::run_cli_prepare_handover(
+        updater_bin.as_deref(),
+        &state_dir,
+        &data_dir,
+        args.deployment_id.as_deref(),
+        install_profile,
+    )
 }
 
 #[cfg(test)]
