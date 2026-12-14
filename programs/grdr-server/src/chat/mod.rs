@@ -10,7 +10,6 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use axum::Router;
-use axum::routing::MethodRouter;
 use grdr_integrations::manifest::SecretRef;
 use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
@@ -18,14 +17,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::DEFAULT_TENANT;
 use crate::http_routes::{
-    ListenerKind, OwnerModule, RouteBinding, RouteHandlerTable, RoutePlane, binding_from_table,
-    ids_from_table, mount_owner_routes,
+    ListenerKind, OwnerModule, RouteBinding, RouteHandlerTable, RoutePlane, RouteTableError,
+    binding_from_table, ids_from_table, mount_owner_routes,
 };
 use crate::store::AppState;
 use crate::store::outbox::bootstrap::read_trusted_file;
 use crate::store::outbox::tuning::tuning;
 
 const CALLBACKS_FILE_ENV: &str = "GRDR_CHAT_CALLBACKS_FILE";
+const HANDLERS: RouteHandlerTable<AppState> =
+    &[("callback", || RouteBinding::post(handler::callback))];
 
 /// One chat integration whose buttons may approve a pending Ask, declared by the operator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,9 +109,6 @@ pub(crate) fn parse_callbacks(text: &str) -> Result<Vec<ChatCallbackSpec>, Coded
     Ok(specs)
 }
 
-const HANDLERS: RouteHandlerTable<AppState> =
-    &[("callback", || RouteBinding::post(handler::callback))];
-
 pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
     ids_from_table(HANDLERS)
 }
@@ -119,14 +117,9 @@ pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<AppState>> {
     binding_from_table(HANDLERS, id)
 }
 
-#[allow(dead_code)]
-pub(crate) fn handler_for(id: &str) -> Option<MethodRouter<AppState>> {
-    binding_for(id).map(|binding| binding.router)
-}
-
 /// The route a chat vendor calls when someone presses an approve button. The call carries no
 /// console token: the handler checks the vendor's signature before it reads anything.
-pub fn routes() -> Router<AppState> {
+pub fn try_routes() -> Result<Router<AppState>, RouteTableError> {
     mount_owner_routes(
         OwnerModule::Chat,
         ListenerKind::Api,

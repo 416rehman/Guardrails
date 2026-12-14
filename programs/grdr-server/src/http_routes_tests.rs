@@ -20,7 +20,10 @@ use serde_json::Value;
 use tower::ServiceExt as _;
 
 use super::*;
-use crate::auth::{AuthPlane, DEFAULT_TENANT, ServerSecurityConfig};
+use crate::auth::{
+    AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalIdentity, PrincipalKind,
+    ServerSecurityConfig,
+};
 use crate::bff::Bff;
 use crate::chat::ChatCallbackSpec;
 use crate::console_launch::{ConsoleLaunch, LaunchCode};
@@ -180,15 +183,57 @@ fn build_console_router(state: &AppState, bff: Option<Arc<Bff>>, with_launch: bo
     } else {
         None
     };
+    let mut principal_tokens = BTreeMap::new();
+    principal_tokens.insert(
+        "no-roles-token".into(),
+        PrincipalIdentity {
+            principal_id: "usr_no_roles".into(),
+            tenant_id: DEFAULT_TENANT.into(),
+            plane: AuthPlane::Console,
+            kind: PrincipalKind::ServiceAccount,
+            roles: Vec::new(),
+            assurance: ConfirmAssertion::None,
+        },
+    );
     let security = ServerSecurityConfig {
         api_token: Some("test-console-token".into()),
         operator_token: Some("test-operator-token".into()),
         bff,
         console_launch,
+        principal_tokens,
         ..Default::default()
     };
     let fed_state = FederationState::from_app(state.clone());
     routes::build_console_router_with_federation(state.clone(), None, security, fed_state)
+}
+
+async fn send_authed_probe(
+    router: &Router,
+    method: HttpMethod,
+    path: &str,
+    token: &str,
+    extra_headers: &[(&str, &str)],
+) -> StatusCode {
+    let mut builder = Request::builder()
+        .method(to_axum_method(method))
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    for &(name, value) in extra_headers {
+        builder = builder.header(name, value);
+    }
+    let body = match method {
+        HttpMethod::Post | HttpMethod::Patch | HttpMethod::Put => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from("{}")
+        }
+        HttpMethod::Get | HttpMethod::Delete => Body::empty(),
+    };
+    router
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap()
+        .status()
 }
 
 fn build_operator_router(state: &AppState, bff: Option<Arc<Bff>>) -> Router {
@@ -220,25 +265,26 @@ fn boot_table_validates_against_all_owning_module_handlers() {
             );
         }
         let has_handler = match entry.owner {
-            OwnerModule::Federation => crate::federation::handler_for(&entry.handler).is_some(),
-            OwnerModule::Bff => crate::bff::handler_for(&entry.handler).is_some(),
-            OwnerModule::Oidc => crate::bff::oidc::handler_for(&entry.handler).is_some(),
-            OwnerModule::Saml => crate::bff::saml::handler_for(&entry.handler).is_some(),
-            OwnerModule::Passkeys => crate::bff::passkeys::handler_for(&entry.handler).is_some(),
-            OwnerModule::Bootstrap => crate::bff::bootstrap::handler_for(&entry.handler).is_some(),
+            OwnerModule::Federation => crate::federation::binding_for(&entry.handler).is_some(),
+            OwnerModule::Bff => crate::bff::binding_for(&entry.handler).is_some(),
+            OwnerModule::Oidc => crate::bff::oidc::binding_for(&entry.handler).is_some(),
+            OwnerModule::Saml => crate::bff::saml::binding_for(&entry.handler).is_some(),
+            OwnerModule::Passkeys => crate::bff::passkeys::binding_for(&entry.handler).is_some(),
+            OwnerModule::Bootstrap => crate::bff::bootstrap::binding_for(&entry.handler).is_some(),
             OwnerModule::McpServer => {
-                crate::routes::mcp_server::handler_for(&entry.handler).is_some()
+                crate::routes::mcp_server::binding_for(&entry.handler).is_some()
             }
-            OwnerModule::Vpa => crate::vpa::handler_for(&entry.handler).is_some(),
-            OwnerModule::Chat => crate::chat::handler_for(&entry.handler).is_some(),
+            OwnerModule::Vpa => crate::vpa::binding_for(&entry.handler).is_some(),
+            OwnerModule::Chat => crate::chat::binding_for(&entry.handler).is_some(),
             OwnerModule::ConsoleLaunch => {
-                crate::console_launch::handler_for(&entry.handler).is_some()
+                crate::console_launch::binding_for(&entry.handler).is_some()
             }
-            OwnerModule::Listeners => crate::listeners::handler_for(&entry.handler).is_some(),
+            OwnerModule::Listeners => crate::listeners::binding_for(&entry.handler).is_some(),
         };
-        assert!(has_handler, "handler_for failed for `{}`", entry.id);
+        assert!(has_handler, "binding_for failed for `{}`", entry.id);
     }
     assert_eq!(owners_seen.len(), OwnerModule::ALL.len());
+    assert!(crate::startup::preflight_contracts().is_ok());
 
     // Negative: removing any entry fails boot with GRDR-API-0023 (orphan handler).
     let truncated = EMBEDDED_ROUTES_TOML
@@ -272,6 +318,15 @@ fn boot_table_validates_against_all_owning_module_handlers() {
     let err_mgmt = validate_manifest_with_catalog(&bad_mgmt, live_catalog).unwrap_err();
     assert!(err_mgmt.to_string().contains(CODE_API_ROUTE_TABLE));
 
+    // Negative: management listener route must declare plane = "both".
+    let bad_mgmt_plane = EMBEDDED_ROUTES_TOML.replacen(
+        "id = \"listeners.livez\"\npath = \"/livez\"\nmethods = [\"GET\"]\nlistener = \"management\"\nplane = \"both\"",
+        "id = \"listeners.livez\"\npath = \"/livez\"\nmethods = [\"GET\"]\nlistener = \"management\"\nplane = \"console\"",
+        1,
+    );
+    let err_mgmt_plane = validate_manifest_with_catalog(&bad_mgmt_plane, live_catalog).unwrap_err();
+    assert!(err_mgmt_plane.to_string().contains(CODE_API_ROUTE_TABLE));
+
     // Negative: operator listener on console plane fails with GRDR-API-0023.
     let bad_plane = EMBEDDED_ROUTES_TOML.replacen(
         "id = \"bootstrap.operator.enroll_start\"\npath = \"/auth/operator/bootstrap/start\"\nmethods = [\"POST\"]\nlistener = \"operator\"\nplane = \"operator\"",
@@ -280,6 +335,74 @@ fn boot_table_validates_against_all_owning_module_handlers() {
     );
     let err_plane = validate_manifest_with_catalog(&bad_plane, live_catalog).unwrap_err();
     assert!(err_plane.to_string().contains(CODE_API_ROUTE_TABLE));
+
+    // Negative: (api, both) path colliding with (operator, operator) fails on Operator target router.
+    let bad_op_collision = EMBEDDED_ROUTES_TOML.replacen(
+        "id = \"bootstrap.operator.enroll_start\"\npath = \"/auth/operator/bootstrap/start\"",
+        "id = \"bootstrap.operator.enroll_start\"\npath = \"/bff/auth-methods\"",
+        1,
+    );
+    let err_op_collision =
+        validate_manifest_with_catalog(&bad_op_collision, live_catalog).unwrap_err();
+    assert!(err_op_collision.to_string().contains(CODE_API_ROUTE_TABLE));
+    assert!(err_op_collision.to_string().contains("Operator"));
+
+    // Negative: parameter-only path difference collides on target router.
+    let bad_param_collision = EMBEDDED_ROUTES_TOML.replacen(
+        "id = \"scim.agents.collection\"\npath = \"/scim/v2/Agents\"",
+        "id = \"scim.agents.collection\"\npath = \"/scim/v2/Users/{user_id}\"",
+        1,
+    );
+    let err_param_collision =
+        validate_manifest_with_catalog(&bad_param_collision, live_catalog).unwrap_err();
+    assert!(
+        err_param_collision
+            .to_string()
+            .contains(CODE_API_ROUTE_TABLE)
+    );
+
+    // Negative: serves_plane(RoutePlane::Both) matches only RoutePlane::Both entries.
+    let console_spec = manifest
+        .routes()
+        .iter()
+        .find(|r| r.plane == RoutePlane::Console)
+        .unwrap();
+    let operator_spec = manifest
+        .routes()
+        .iter()
+        .find(|r| r.plane == RoutePlane::Operator)
+        .unwrap();
+    let shared_spec = manifest
+        .routes()
+        .iter()
+        .find(|r| r.plane == RoutePlane::Both)
+        .unwrap();
+    assert!(!console_spec.serves_plane(RoutePlane::Both));
+    assert!(!operator_spec.serves_plane(RoutePlane::Both));
+    assert!(shared_spec.serves_plane(RoutePlane::Both));
+
+    // Negative: unknown route id returns RouteTableError, never empty string.
+    let missing_path_err = try_path_for("missing.route").unwrap_err();
+    assert!(missing_path_err.to_string().contains(CODE_API_ROUTE_TABLE));
+
+    // Negative: duplicate HTTP method in RouteBinding fails catalog collection.
+    let err_dup_method = validate::collect_methods(["dup"], |_| {
+        Some(RouteBinding::<()>::post(|| async {}).and_post(|| async {}))
+    })
+    .unwrap_err();
+    assert!(err_dup_method.to_string().contains(CODE_API_ROUTE_TABLE));
+
+    // Negative: missing handler in mount_owner_routes_from propagates Err (no merged .fallback panics).
+    let mount_err = mount_owner_routes_from::<(), _, _>(
+        manifest,
+        OwnerModule::Listeners,
+        ListenerKind::Management,
+        RoutePlane::Both,
+        |_| true,
+        |_| None,
+    )
+    .unwrap_err();
+    assert!(mount_err.to_string().contains(CODE_API_ROUTE_TABLE));
 }
 
 #[tokio::test]
@@ -438,6 +561,64 @@ async fn all_conditions_enabled_coverage_and_realm_isolation() {
             operator_only.1
         );
     }
+
+    // Negative auth, permission, and confirmation probes on fed_protected routes.
+    for (method, path) in [
+        (HttpMethod::Post, "/oauth2/device_authorize"),
+        (HttpMethod::Get, "/oauth2/status-list"),
+        (HttpMethod::Get, "/scim/v2/Users"),
+    ] {
+        assert_eq!(
+            send_probe(&console_router, method, path).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send_authed_probe(&console_router, method, path, "test-operator-token", &[]).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send_authed_probe(&console_router, method, path, "no-roles-token", &[]).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send_authed_probe(&operator_router, method, path, "test-operator-token", &[]).await,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        send_authed_probe(
+            &console_router,
+            HttpMethod::Post,
+            "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
+            "test-console-token",
+            &[("x-grdr-confirm-preview", "true")],
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_authed_probe(
+            &console_router,
+            HttpMethod::Post,
+            "/oauth2/device_authorize",
+            "test-console-token",
+            &[],
+        )
+        .await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    // Top-level fail_closed_router answers 500 HTTP_ROUTE_TABLE_INVALID without Axum fallback panics.
+    let closed_resp = fail_closed_router(RouteTableError::new("simulated boot mismatch"))
+        .oneshot(Request::get("/livez").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(closed_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let closed_bytes = axum::body::to_bytes(closed_resp.into_body(), 4096)
+        .await
+        .unwrap();
+    let closed_json: Value = serde_json::from_slice(&closed_bytes).unwrap();
+    assert_eq!(closed_json["reason"], "HTTP_ROUTE_TABLE_INVALID");
 }
 
 #[tokio::test]
@@ -575,11 +756,11 @@ fn non_test_sources_declare_no_unlisted_routes() {
     collect_rs_files(&src_dir, &mut files);
     files.sort();
 
-    let mut consts = BTreeMap::new();
+    let mut wire_consts = BTreeMap::new();
     for wire_file in ["device_request.rs", "enrolment_file.rs"] {
         let p = wire_dir.join(wire_file);
         if let Ok(text) = std::fs::read_to_string(&p) {
-            extract_str_consts(&strip_comments_and_tests(&text), &mut consts);
+            extract_str_consts(&strip_comments_and_tests(&text), &mut wire_consts);
         }
     }
 
@@ -595,19 +776,20 @@ fn non_test_sources_declare_no_unlisted_routes() {
         }
         let text = std::fs::read_to_string(path).unwrap();
         let stripped = strip_comments_and_tests(&text);
-        extract_str_consts(&stripped, &mut consts);
-        non_test_sources.push((rel, stripped));
+        let mut file_consts = wire_consts.clone();
+        extract_str_consts(&stripped, &mut file_consts);
+        non_test_sources.push((rel, stripped, file_consts));
     }
 
     let mut violations = Vec::new();
-    for (rel, stripped) in &non_test_sources {
+    for (rel, stripped, file_consts) in &non_test_sources {
         if rel == "http_routes.rs" {
             continue;
         }
         if rest_manifest_exists && rel.starts_with("rest/") {
             continue;
         }
-        violations.extend(find_unlisted_route_calls(rel, stripped, &consts));
+        violations.extend(find_unlisted_route_calls(rel, stripped, file_consts));
     }
     assert!(
         violations.is_empty(),
@@ -615,20 +797,49 @@ fn non_test_sources_declare_no_unlisted_routes() {
         violations.join("\n")
     );
 
-    // Self-test: verify planted unlisted calls are caught by the scanner.
+    // Self-test: verify planted unlisted calls and cross-file const leakage are caught.
+    let mut file_a_consts = wire_consts.clone();
+    extract_str_consts(
+        r#"const RPC_PATH: &str = "/grdr.a.Svc/Call";"#,
+        &mut file_a_consts,
+    );
+    assert!(
+        find_unlisted_route_calls(
+            "a.rs",
+            r#"fn r() -> Router { Router::new().route(RPC_PATH, post(h)) }"#,
+            &file_a_consts
+        )
+        .is_empty()
+    );
+    let file_b_src = r#"const RPC_PATH: &str = "/rogue/path"; fn r() -> Router { Router::new().route(RPC_PATH, post(h)) }"#;
+    let mut file_b_consts = wire_consts.clone();
+    extract_str_consts(file_b_src, &mut file_b_consts);
+    assert_eq!(
+        find_unlisted_route_calls("b.rs", file_b_src, &file_b_consts).len(),
+        1
+    );
+    assert_eq!(
+        find_unlisted_route_calls(
+            "c.rs",
+            r#"fn r() -> Router { Router::new().route(RPC_PATH, post(h)) }"#,
+            &wire_consts
+        )
+        .len(),
+        1
+    );
     let rogue_literal = r#"fn r() -> Router { Router::new().route("/x", get(h)) }"#;
     assert_eq!(
-        find_unlisted_route_calls("rogue.rs", rogue_literal, &consts).len(),
+        find_unlisted_route_calls("rogue.rs", rogue_literal, &wire_consts).len(),
         1
     );
     let rogue_nest = r#"fn r() -> Router { Router::new().nest("/x", sub()) }"#;
     assert_eq!(
-        find_unlisted_route_calls("rogue.rs", rogue_nest, &consts).len(),
+        find_unlisted_route_calls("rogue.rs", rogue_nest, &wire_consts).len(),
         1
     );
     let rogue_service = r#"fn r() -> Router { Router::new().route_service("/x", svc) }"#;
     assert_eq!(
-        find_unlisted_route_calls("rogue.rs", rogue_service, &consts).len(),
+        find_unlisted_route_calls("rogue.rs", rogue_service, &wire_consts).len(),
         1
     );
 }
@@ -725,6 +936,24 @@ fn openapi_documents_match_http_routes_table() {
         );
     }
 
+    for entry in manifest.routes() {
+        if entry.path.starts_with("/oauth2/") {
+            assert_eq!(
+                entry.openapi,
+                Some(OpenApiGroup::OauthOidc),
+                "OAuth route `{}` must declare openapi = \"oauth-oidc\"",
+                entry.id
+            );
+        } else if entry.path.starts_with("/scim/") {
+            assert_eq!(
+                entry.openapi,
+                Some(OpenApiGroup::Scim),
+                "SCIM route `{}` must declare openapi = \"scim\"",
+                entry.id
+            );
+        }
+    }
+
     let oauth: Value = serde_json::from_str(
         &std::fs::read_to_string(
             manifest_dir.join("../../contracts/openapi/oauth-oidc.openapi.json"),
@@ -732,6 +961,17 @@ fn openapi_documents_match_http_routes_table() {
         .unwrap(),
     )
     .unwrap();
+    assert!(oauth["paths"]["/oauth2/device_authorize"]["post"].is_object());
+    assert!(oauth["paths"]["/oauth2/token"]["post"]["responses"]["404"].is_object());
+    for required in [
+        "DeviceAuthorizeConfirmRequest",
+        "DeviceAuthorizeConfirmResponse",
+    ] {
+        assert!(
+            oauth["components"]["schemas"][required].is_object(),
+            "missing OAuth/OIDC schema {required}"
+        );
+    }
     let grants =
         oauth["components"]["schemas"]["OAuthTokenRequest"]["properties"]["grant_type"]["enum"]
             .as_array()

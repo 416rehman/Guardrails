@@ -7,10 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, Form, FromRequest, Request, State};
+use axum::extract::{Form, FromRequest, Request, State};
 use axum::http::header;
 use axum::response::Response;
-use axum::routing::MethodRouter;
 use grdr_crypto::sha256_hex;
 use jiff::Timestamp;
 use saml_rs::constants::CertUse;
@@ -25,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::http_routes::{
     ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable, RoutePlane,
-    binding_from_table, ids_from_table, mount_owner_routes, try_path_for,
+    RouteTableError, binding_from_table, ids_from_table, mount_owner_routes, try_path_for,
 };
 use crate::store::kv::{Expect, KvError};
 
@@ -40,24 +39,10 @@ pub(super) const REPLAY_PREFIX: &str = "replay/saml/";
 const HANDLERS: RouteHandlerTable<(Arc<Bff>, Arc<Service>)> = &[
     ("login", || RouteBinding::get(login)),
     ("acs", || {
-        RouteBinding::post(callback)
-            .map_router(|router| router.layer(DefaultBodyLimit::max(MAX_FORM_BYTES)))
+        RouteBinding::post(callback).with_body_limit(MAX_FORM_BYTES)
     }),
     ("metadata", || RouteBinding::get(metadata)),
 ];
-
-pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
-    ids_from_table(HANDLERS)
-}
-
-pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<(Arc<Bff>, Arc<Service>)>> {
-    binding_from_table(HANDLERS, id)
-}
-
-#[allow(dead_code)]
-pub(crate) fn handler_for(id: &str) -> Option<MethodRouter<(Arc<Bff>, Arc<Service>)>> {
-    binding_for(id).map(|binding| binding.router)
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -177,15 +162,27 @@ impl ReplayCache for Replay<'_> {
     }
 }
 
-pub(super) fn router(bff: Arc<Bff>, sp: Arc<Service>, plane: RoutePlane) -> Router {
-    mount_owner_routes(
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
+}
+
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<(Arc<Bff>, Arc<Service>)>> {
+    binding_from_table(HANDLERS, id)
+}
+
+pub(super) fn try_router(
+    bff: Arc<Bff>,
+    sp: Arc<Service>,
+    plane: RoutePlane,
+) -> Result<Router, RouteTableError> {
+    Ok(mount_owner_routes(
         OwnerModule::Saml,
         ListenerKind::Api,
         plane,
         |spec| matches!(spec.condition, None | Some(RouteCondition::Saml)),
         binding_for,
-    )
-    .with_state((bff, sp))
+    )?
+    .with_state((bff, sp)))
 }
 
 async fn metadata(State((_, sp)): State<(Arc<Bff>, Arc<Service>)>) -> Response {

@@ -14,7 +14,6 @@ use std::sync::{Arc, OnceLock};
 use axum::Router;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::MethodRouter;
 use grdr_integrations::IntegrationError;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{CodedError, PolicyPack};
@@ -25,13 +24,21 @@ pub use declared::{VpaInstanceSpec, declared_instances};
 
 use crate::auth::DEFAULT_TENANT;
 use crate::http_routes::{
-    ListenerKind, OwnerModule, RouteBinding, RouteHandlerTable, RoutePlane, binding_from_table,
-    ids_from_table, mount_owner_routes,
+    ListenerKind, OwnerModule, RouteBinding, RouteHandlerTable, RoutePlane, RouteTableError,
+    binding_from_table, ids_from_table, mount_owner_routes,
 };
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::outbox::tuning::tuning;
+
+const HANDLERS: RouteHandlerTable<AppState> = &[
+    ("anthropic_inference_hook", || {
+        RouteBinding::post(anthropic::inference_hook)
+    }),
+    ("copilot_validate", || RouteBinding::post(copilot::validate)),
+    ("copilot_analyze", || RouteBinding::post(copilot::analyze)),
+];
 
 /// The vendor hook instances this server answers for, set once at startup.
 pub struct VpaHooks {
@@ -125,14 +132,6 @@ impl Context {
     }
 }
 
-const HANDLERS: RouteHandlerTable<AppState> = &[
-    ("anthropic_inference_hook", || {
-        RouteBinding::post(anthropic::inference_hook)
-    }),
-    ("copilot_validate", || RouteBinding::post(copilot::validate)),
-    ("copilot_analyze", || RouteBinding::post(copilot::analyze)),
-];
-
 pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
     ids_from_table(HANDLERS)
 }
@@ -141,14 +140,9 @@ pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<AppState>> {
     binding_from_table(HANDLERS, id)
 }
 
-#[allow(dead_code)]
-pub(crate) fn handler_for(id: &str) -> Option<MethodRouter<AppState>> {
-    binding_for(id).map(|binding| binding.router)
-}
-
 /// The routes vendors call. They carry no console token: each call proves itself with the
 /// vendor's own signature or token, which the handler checks before acting on the body.
-pub fn routes() -> Router<AppState> {
+pub fn try_routes() -> Result<Router<AppState>, RouteTableError> {
     mount_owner_routes(
         OwnerModule::Vpa,
         ListenerKind::Api,

@@ -9,16 +9,20 @@ use std::process::ExitCode;
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::MethodRouter;
 use grdr_server_config::{BootConfig, CODE_BOOT_CONFIG_INVALID};
 use tokio::net::TcpListener;
 use tracing::error;
 
 use crate::http_routes::{
     ListenerKind, OwnerModule, RouteBinding, RouteHandlerTable, RoutePlane, RouteReason,
-    binding_from_table, ids_from_table, mount_owner_routes,
+    RouteTableError, binding_from_table, ids_from_table, mount_owner_routes,
 };
 use crate::store::AppState;
+
+const HANDLERS: RouteHandlerTable<AppState> = &[
+    ("livez", || RouteBinding::get(status_ok)),
+    ("readyz", || RouteBinding::get(readyz_status)),
+];
 
 /// Every listen address, resolved before any port opens so start-up checks judge the exact
 /// address the server then binds.
@@ -141,7 +145,8 @@ pub async fn serve_management(
 ) -> io::Result<()> {
     match listener {
         Some(listener) => {
-            axum::serve(listener, management_router(state))
+            let router = try_management_router(state).map_err(io::Error::other)?;
+            axum::serve(listener, router)
                 .with_graceful_shutdown(stop)
                 .await
         }
@@ -152,11 +157,6 @@ pub async fn serve_management(
     }
 }
 
-const HANDLERS: RouteHandlerTable<AppState> = &[
-    ("livez", || RouteBinding::get(status_ok)),
-    ("readyz", || RouteBinding::get(readyz_status)),
-];
-
 pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
     ids_from_table(HANDLERS)
 }
@@ -165,20 +165,20 @@ pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<AppState>> {
     binding_from_table(HANDLERS, id)
 }
 
-#[allow(dead_code)]
-pub(crate) fn handler_for(id: &str) -> Option<MethodRouter<AppState>> {
-    binding_for(id).map(|binding| binding.router)
-}
-
-pub(crate) fn management_router(state: AppState) -> Router {
-    mount_owner_routes(
+pub(crate) fn try_management_router(state: AppState) -> Result<Router, RouteTableError> {
+    Ok(mount_owner_routes(
         OwnerModule::Listeners,
         ListenerKind::Management,
         RoutePlane::Both,
         |spec| spec.reason == RouteReason::Probe,
         binding_for,
-    )
-    .with_state(state)
+    )?
+    .with_state(state))
+}
+
+#[cfg(test)]
+pub(crate) fn management_router(state: AppState) -> Router {
+    try_management_router(state).unwrap_or_else(crate::http_routes::fail_closed_router)
 }
 
 async fn resolve_one<F, Fut>(

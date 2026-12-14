@@ -8,7 +8,6 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::{Query, Request, State};
 use axum::response::Response;
-use axum::routing::MethodRouter;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use grdr_crypto::sha256_digest;
@@ -24,7 +23,7 @@ use zeroize::Zeroizing;
 use crate::auth::constant_time_eq;
 use crate::http_routes::{
     ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable, RoutePlane,
-    binding_from_table, ids_from_table, mount_owner_routes, try_path_for,
+    RouteTableError, binding_from_table, ids_from_table, mount_owner_routes, try_path_for,
 };
 
 use super::pending::{begin_flow, flow_key, redirect};
@@ -37,19 +36,6 @@ const HANDLERS: RouteHandlerTable<(Arc<Bff>, Arc<Rp>)> = &[
     ("login", || RouteBinding::get(login)),
     ("callback", || RouteBinding::get(callback)),
 ];
-
-pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
-    ids_from_table(HANDLERS)
-}
-
-pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<(Arc<Bff>, Arc<Rp>)>> {
-    binding_from_table(HANDLERS, id)
-}
-
-#[allow(dead_code)]
-pub(crate) fn handler_for(id: &str) -> Option<MethodRouter<(Arc<Bff>, Arc<Rp>)>> {
-    binding_for(id).map(|binding| binding.router)
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -374,15 +360,27 @@ fn form_component(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
-pub(super) fn router(bff: Arc<Bff>, rp: Arc<Rp>, plane: RoutePlane) -> Router {
-    mount_owner_routes(
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
+}
+
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<(Arc<Bff>, Arc<Rp>)>> {
+    binding_from_table(HANDLERS, id)
+}
+
+pub(super) fn try_router(
+    bff: Arc<Bff>,
+    rp: Arc<Rp>,
+    plane: RoutePlane,
+) -> Result<Router, RouteTableError> {
+    Ok(mount_owner_routes(
         OwnerModule::Oidc,
         ListenerKind::Api,
         plane,
         |spec| matches!(spec.condition, None | Some(RouteCondition::Oidc)),
         binding_for,
-    )
-    .with_state((bff, rp))
+    )?
+    .with_state((bff, rp)))
 }
 
 async fn login(
@@ -486,7 +484,7 @@ mod tests {
                     Account {
                         id: "acc_signed_in".into(),
                         tenant: DEFAULT_TENANT.into(),
-                        scopes: vec![],
+                        roles: vec![],
                     },
                 )]),
             },

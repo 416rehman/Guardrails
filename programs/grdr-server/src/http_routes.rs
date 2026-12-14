@@ -10,6 +10,7 @@ use std::fmt;
 use std::sync::OnceLock;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::handler::Handler;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -204,7 +205,7 @@ impl OwnerModule {
 
 impl HttpRouteSpec {
     pub(crate) fn serves_plane(&self, plane: RoutePlane) -> bool {
-        self.plane == RoutePlane::Both || self.plane == plane || plane == RoutePlane::Both
+        self.plane == RoutePlane::Both || self.plane == plane
     }
 }
 
@@ -259,13 +260,27 @@ impl<S: Clone + Send + Sync + 'static> RouteBinding<S> {
         }
     }
 
+    pub(crate) fn and_get<H, T>(mut self, handler: H) -> Self
+    where
+        H: Handler<T, S>,
+        T: 'static,
+    {
+        if !self.methods.contains(&HttpMethod::Get) {
+            self.router = self.router.get(handler);
+        }
+        self.methods.push(HttpMethod::Get);
+        self
+    }
+
     pub(crate) fn and_post<H, T>(mut self, handler: H) -> Self
     where
         H: Handler<T, S>,
         T: 'static,
     {
+        if !self.methods.contains(&HttpMethod::Post) {
+            self.router = self.router.post(handler);
+        }
         self.methods.push(HttpMethod::Post);
-        self.router = self.router.post(handler);
         self
     }
 
@@ -274,8 +289,10 @@ impl<S: Clone + Send + Sync + 'static> RouteBinding<S> {
         H: Handler<T, S>,
         T: 'static,
     {
+        if !self.methods.contains(&HttpMethod::Patch) {
+            self.router = self.router.patch(handler);
+        }
         self.methods.push(HttpMethod::Patch);
-        self.router = self.router.patch(handler);
         self
     }
 
@@ -284,13 +301,15 @@ impl<S: Clone + Send + Sync + 'static> RouteBinding<S> {
         H: Handler<T, S>,
         T: 'static,
     {
+        if !self.methods.contains(&HttpMethod::Delete) {
+            self.router = self.router.delete(handler);
+        }
         self.methods.push(HttpMethod::Delete);
-        self.router = self.router.delete(handler);
         self
     }
 
-    pub(crate) fn map_router(mut self, f: impl FnOnce(MethodRouter<S>) -> MethodRouter<S>) -> Self {
-        self.router = f(self.router);
+    pub(crate) fn with_body_limit(mut self, max_bytes: usize) -> Self {
+        self.router = self.router.layer(DefaultBodyLimit::max(max_bytes));
         self
     }
 }
@@ -328,26 +347,35 @@ pub(crate) fn try_path_for(id: &str) -> Result<&'static str, RouteTableError> {
     })
 }
 
-pub(crate) fn path_for(id: &str) -> &'static str {
-    try_path_for(id).unwrap_or("")
-}
-
 pub(crate) fn mount_owner_routes<S, P, F>(
     owner: OwnerModule,
     listener: ListenerKind,
     plane: RoutePlane,
     predicate: P,
     binding_for: F,
-) -> Router<S>
+) -> Result<Router<S>, RouteTableError>
 where
     S: Clone + Send + Sync + 'static,
     P: Fn(&HttpRouteSpec) -> bool,
     F: Fn(&str) -> Option<RouteBinding<S>>,
 {
-    let manifest = match validate_boot_routes() {
-        Ok(manifest) => manifest,
-        Err(err) => return fail_closed_router(err.to_string()),
-    };
+    let manifest = validate_boot_routes()?;
+    mount_owner_routes_from(manifest, owner, listener, plane, predicate, binding_for)
+}
+
+pub(crate) fn mount_owner_routes_from<S, P, F>(
+    manifest: &HttpRoutesManifest,
+    owner: OwnerModule,
+    listener: ListenerKind,
+    plane: RoutePlane,
+    predicate: P,
+    binding_for: F,
+) -> Result<Router<S>, RouteTableError>
+where
+    S: Clone + Send + Sync + 'static,
+    P: Fn(&HttpRouteSpec) -> bool,
+    F: Fn(&str) -> Option<RouteBinding<S>>,
+{
     let mut router = Router::new();
     for entry in manifest.routes().iter().filter(|entry| {
         entry.owner == owner
@@ -356,24 +384,30 @@ where
             && predicate(entry)
     }) {
         let Some(binding) = binding_for(&entry.handler) else {
-            return fail_closed_router(format!(
-                "{CODE_API_ROUTE_TABLE}: missing handler `{}` for `{}`",
+            return Err(RouteTableError::new(format!(
+                "missing handler `{}` for `{}`",
                 entry.handler, entry.id
-            ));
+            )));
         };
         router = router.route(&entry.path, binding.router);
     }
-    router
+    Ok(router)
 }
 
-fn fail_closed_router<S: Clone + Send + Sync + 'static>(message: String) -> Router<S> {
+pub(crate) fn route_table_error_response(err: &RouteTableError) -> Response {
+    let body = json!({
+        "code": "internal",
+        "reason": "HTTP_ROUTE_TABLE_INVALID",
+        "message": err.to_string(),
+    });
+    (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(body)).into_response()
+}
+
+#[cfg(test)]
+pub(crate) fn fail_closed_router(err: RouteTableError) -> Router {
     Router::new().fallback(move || {
-        let body = json!({
-            "code": "internal",
-            "reason": "HTTP_ROUTE_TABLE_INVALID",
-            "message": message,
-        });
-        async move { (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(body)).into_response() as Response }
+        let err = err.clone();
+        async move { route_table_error_response(&err) }
     })
 }
 

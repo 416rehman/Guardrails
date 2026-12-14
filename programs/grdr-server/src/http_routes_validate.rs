@@ -21,7 +21,14 @@ struct HttpRoutesFile {
 
 type RegisteredCatalog = BTreeMap<String, Vec<HttpMethod>>;
 
-fn collect_methods<S, F>(
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum TargetRouter {
+    Console,
+    Operator,
+    Management,
+}
+
+pub(super) fn collect_methods<S, F>(
     ids: impl IntoIterator<Item = &'static str>,
     lookup: F,
 ) -> Result<RegisteredCatalog, RouteTableError>
@@ -33,6 +40,15 @@ where
         let binding = lookup(id).ok_or_else(|| {
             RouteTableError::new(format!("handler id `{id}` missing from binding table"))
         })?;
+        let mut seen_methods = BTreeSet::new();
+        for &method in &binding.methods {
+            if !seen_methods.insert(method) {
+                return Err(RouteTableError::new(format!(
+                    "duplicate HTTP method `{}` on handler id `{id}`",
+                    method.as_str()
+                )));
+            }
+        }
         if catalog.insert(id.to_owned(), binding.methods).is_some() {
             return Err(RouteTableError::new(format!(
                 "duplicate handler id `{id}` in module registry"
@@ -108,7 +124,7 @@ where
     }
 
     let mut seen_ids = BTreeSet::new();
-    let mut seen_paths: BTreeMap<(ListenerKind, String), Vec<RoutePlane>> = BTreeMap::new();
+    let mut seen_paths: BTreeMap<(TargetRouter, String), String> = BTreeMap::new();
     let mut matched_handlers: BTreeMap<OwnerModule, BTreeSet<String>> = BTreeMap::new();
 
     for entry in &file.route {
@@ -173,7 +189,7 @@ fn method_names(methods: &BTreeSet<HttpMethod>) -> Vec<&'static str> {
 fn validate_entry_fields(
     entry: &HttpRouteSpec,
     seen_ids: &mut BTreeSet<String>,
-    seen_paths: &mut BTreeMap<(ListenerKind, String), Vec<RoutePlane>>,
+    seen_paths: &mut BTreeMap<(TargetRouter, String), String>,
 ) -> Result<(), RouteTableError> {
     if entry.id.trim().is_empty() || entry.handler.trim().is_empty() {
         return Err(RouteTableError::new(
@@ -224,27 +240,51 @@ fn validate_entry_fields(
     }
     validate_listener_and_plane(entry)?;
 
-    let planes = seen_paths
-        .entry((entry.listener, entry.path.clone()))
-        .or_default();
-    if planes.iter().any(|existing| {
-        *existing == entry.plane || *existing == RoutePlane::Both || entry.plane == RoutePlane::Both
-    }) {
-        return Err(RouteTableError::new(format!(
-            "overlapping route path `{}` on listener `{:?}`",
-            entry.path, entry.listener
-        )));
+    let norm_path = normalize_route_path(&entry.path);
+    for &target in target_routers(entry) {
+        if let Some(existing_id) = seen_paths.insert((target, norm_path.clone()), entry.id.clone())
+        {
+            return Err(RouteTableError::new(format!(
+                "overlapping route path `{}` on {:?} router between `{}` and `{}`",
+                entry.path, target, existing_id, entry.id
+            )));
+        }
     }
-    planes.push(entry.plane);
     Ok(())
+}
+
+fn target_routers(entry: &HttpRouteSpec) -> &'static [TargetRouter] {
+    match (entry.listener, entry.plane) {
+        (ListenerKind::Management, _) => &[TargetRouter::Management],
+        (ListenerKind::Operator, _) => &[TargetRouter::Operator],
+        (ListenerKind::Api, RoutePlane::Console) => &[TargetRouter::Console],
+        (ListenerKind::Api, RoutePlane::Both) => &[TargetRouter::Console, TargetRouter::Operator],
+        (ListenerKind::Api, RoutePlane::Operator) => &[],
+    }
+}
+
+fn normalize_route_path(path: &str) -> String {
+    path.split('/')
+        .map(|seg| {
+            if seg.starts_with('{') && seg.ends_with('}') {
+                "{}"
+            } else {
+                seg
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn validate_listener_and_plane(entry: &HttpRouteSpec) -> Result<(), RouteTableError> {
     match entry.listener {
         ListenerKind::Management => {
-            if entry.reason != RouteReason::Probe || entry.auth != RouteAuth::Public {
+            if entry.reason != RouteReason::Probe
+                || entry.auth != RouteAuth::Public
+                || entry.plane != RoutePlane::Both
+            {
                 return Err(RouteTableError::new(format!(
-                    "management listener route `{}` must have reason = \"probe\" and auth = \"public\"",
+                    "management listener route `{}` must have plane = \"both\", reason = \"probe\", and auth = \"public\"",
                     entry.id
                 )));
             }

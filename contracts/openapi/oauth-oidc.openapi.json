@@ -110,6 +110,67 @@
         }
       }
     },
+    "/oauth2/device_authorize": {
+      "post": {
+        "operationId": "postDeviceAuthorize",
+        "summary": "Confirm or deny an OAuth 2.0 Device Authorization request (RFC 8628 section 3.3)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DeviceAuthorizeConfirmRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Device authorization confirmation status",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DeviceAuthorizeConfirmResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing os_username or idp_subject",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "403": {
+            "description": "Device code expired, denied, or insufficient permission",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown user_code or missing device_code record",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/oauth2/token": {
       "post": {
         "operationId": "postOAuthToken",
@@ -158,6 +219,14 @@
           },
           "403": {
             "description": "Authorization pending, denied, revoked, or expired",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "404": {
+            "description": "Invalid or already consumed device_code",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Error" }
@@ -391,6 +460,27 @@
           "verification_uri_complete": { "type": "string", "format": "uri" },
           "expires_in": { "type": "integer" },
           "interval": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "DeviceAuthorizeConfirmRequest": {
+        "type": "object",
+        "required": ["user_code", "os_username", "idp_subject"],
+        "properties": {
+          "user_code": { "type": "string" },
+          "os_username": { "type": "string" },
+          "idp_subject": { "type": "string" },
+          "approve": { "type": ["boolean", "null"] }
+        }
+      },
+      "DeviceAuthorizeConfirmResponse": {
+        "type": "object",
+        "required": ["status", "org_pseudonym"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["authorization_pending", "authorized", "denied", "expired"]
+          },
+          "org_pseudonym": { "type": "string" }
         }
       },
       "OAuthTokenRequest": {

@@ -1,7 +1,7 @@
 # Inventory of standards-fixed, non-Connect HTTP routes served by grdr-server.
 # Every HTTP route outside `/grdr.*` Connect RPC services (and the temporary `/v1` hand REST
 # endpoints pending removal in #954) MUST be declared here. grdr-server parses this manifest at
-# boot, verifies bidirectional 1:1 parity with owning-module `handler_for` registries, and
+# boot, verifies bidirectional 1:1 parity with owning-module `binding_for` registries, and
 # refuses to start (`GRDR-API-0023`) on missing handlers, orphan handlers, or method mismatches.
 #
 # Qualification (`reason`, closed enum):
@@ -25,7 +25,7 @@
 #      `auth` (`public` | `console_session` | `bearer` | `client_auth` | `vendor_signature` |
 #      `device_proof`), optional `condition`, `reason`, `standard` (required for `standard`),
 #      `owner` (module name), optional `openapi` (`scim` | `oauth-oidc`), and `handler`.
-#   3. Register the handler in `<owner>::handler_for(id)` and, if `openapi` is set, update the
+#   3. Register the handler in `<owner>::binding_for(id)` and, if `openapi` is set, update the
 #      matching document under `contracts/openapi/`.
 #   4. Verify with `cargo test --locked -p grdr-server http_routes`.
 
@@ -147,6 +147,7 @@ auth = "bearer"
 reason = "standard"
 standard = "RFC 8628 section 3.3"
 owner = "federation"
+openapi = "oauth-oidc"
 handler = "oauth_device_authorize"
 
 [[route]]
@@ -544,7 +545,7 @@ handler = "register"
 [[route]]
 id = "mcp.rpc"
 path = "/mcp"
-methods = ["POST"]
+methods = ["POST", "GET", "DELETE"]
 listener = "api"
 plane = "console"
 auth = "bearer"

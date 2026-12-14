@@ -8,7 +8,6 @@ use axum::body::to_bytes;
 use axum::extract::{FromRequest, Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use axum::routing::MethodRouter;
 use axum::{Json, Router};
 use grdr_crypto::sha256_hex;
 use grdr_strings::sanitize_untrusted_text;
@@ -19,7 +18,7 @@ use webauthn_rs::prelude::*;
 
 use crate::http_routes::{
     ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable, RoutePlane,
-    binding_from_table, ids_from_table, mount_owner_routes,
+    RouteTableError, binding_from_table, ids_from_table, mount_owner_routes,
 };
 use crate::store::kv::{Expect, KvError, Versioned};
 
@@ -40,19 +39,6 @@ const HANDLERS: RouteHandlerTable<Arc<Bff>> = &[
     ("step_up_start", || RouteBinding::post(step_up_start)),
     ("step_up_finish", || RouteBinding::post(step_up_finish)),
 ];
-
-pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
-    ids_from_table(HANDLERS)
-}
-
-pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<Arc<Bff>>> {
-    binding_from_table(HANDLERS, id)
-}
-
-#[allow(dead_code)]
-pub(crate) fn handler_for(id: &str) -> Option<MethodRouter<Arc<Bff>>> {
-    binding_for(id).map(|binding| binding.router)
-}
 
 #[derive(Deserialize)]
 pub(super) struct Finish<T> {
@@ -161,18 +147,26 @@ impl Bff {
     }
 }
 
-pub(super) fn router(bff: Arc<Bff>, plane: RoutePlane) -> Router {
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
+}
+
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<Arc<Bff>>> {
+    binding_from_table(HANDLERS, id)
+}
+
+pub(super) fn try_router(bff: Arc<Bff>, plane: RoutePlane) -> Result<Router, RouteTableError> {
     let mut router = mount_owner_routes(
         OwnerModule::Passkeys,
         ListenerKind::Api,
         plane,
         |spec| matches!(spec.condition, None | Some(RouteCondition::Passkeys)),
         binding_for,
-    );
+    )?;
     if bff.plane == BrowserPlane::Operator && bff.bootstrap.is_some() {
-        router = router.merge(super::bootstrap::router());
+        router = router.merge(super::bootstrap::try_router()?);
     }
-    router.with_state(bff)
+    Ok(router.with_state(bff))
 }
 
 pub(super) async fn json<T: DeserializeOwned>(request: Request) -> Result<T, Error> {

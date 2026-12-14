@@ -130,6 +130,8 @@ pub struct RootMetadata {
     pub expires: Timestamp,
     pub keys: BTreeMap<String, TrustedKeyInfo>,
     pub roles: BTreeMap<TufRole, RootKeyRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consistent_snapshot: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +153,8 @@ pub struct SnapshotMetadata {
     pub version: u64,
     pub expires: Timestamp,
     pub meta: BTreeMap<TufRole, SnapshotTargetRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_unix_s: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,8 +212,10 @@ pub struct TrustVerificationResult {
     pub root_kind: TufRootKind,
     pub freshness: UpdateFreshness,
     pub enforcement_active: bool,
+    pub timestamp_version: u64,
     pub snapshot_version: u64,
     pub targets_version: u64,
+    pub binaries_version: Option<u64>,
 }
 
 #[must_use]

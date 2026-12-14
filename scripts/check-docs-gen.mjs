@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,32 +11,6 @@ export const REPO_ROOT = path.resolve(THIS_DIR, '..');
 
 function normalizeLf(text) {
   return `${text.replace(/\r\n/g, '\n').trimEnd()}\n`;
-}
-
-function sha256Hex(content) {
-  return createHash('sha256').update(content, 'utf8').digest('hex');
-}
-
-function walkMarkdownFiles(dir, out = []) {
-  if (!fs.existsSync(dir)) return out;
-  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-  for (const entry of entries) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (entry.name === '_generated' || entry.name === 'node_modules' || entry.name === 'build') {
-        continue;
-      }
-      walkMarkdownFiles(full, out);
-    } else if (entry.isFile() && entry.name.endsWith('.md')) {
-      out.push(full);
-    }
-  }
-  return out;
-}
-
-function extractTitle(markdown, fallback) {
-  const match = markdown.match(/^#\s+(.+)$/m);
-  return match ? match[1].trim() : fallback;
 }
 
 function parseCodesRegistry(root) {
@@ -344,58 +318,6 @@ export function buildGeneratedArtifacts(root = REPO_ROOT) {
   for (const [rel, body] of Object.entries(genFiles)) {
     outputs.set(rel, body);
   }
-
-  const rootLlms = normalizeLf(fs.readFileSync(path.join(root, 'llms.txt'), 'utf8'));
-  outputs.set('website/static/llms.txt', rootLlms);
-
-  const corpusRoots = ['docs/product', 'docs/runbooks', 'docs/extending', 'docs/training'];
-  const docFiles = [];
-  for (const cr of corpusRoots) {
-    for (const full of walkMarkdownFiles(path.join(root, cr))) {
-      docFiles.push(full);
-    }
-  }
-  for (const [rel, content] of Object.entries(genFiles)) {
-    docFiles.push({ virtualRel: rel, content });
-  }
-
-  const indexEntries = [];
-  const fullChunks = ['# Guardrails ADR Complete Offline Corpus', ''];
-
-  for (const item of docFiles) {
-    const relPath =
-      typeof item === 'string'
-        ? path.relative(root, item).replace(/\\/g, '/')
-        : item.virtualRel;
-    const raw = typeof item === 'string' ? normalizeLf(fs.readFileSync(item, 'utf8')) : item.content;
-    const title = extractTitle(raw, relPath);
-    const digest = sha256Hex(raw);
-    indexEntries.push({
-      path: relPath,
-      title,
-      sha256: digest,
-      bytes: Buffer.byteLength(raw, 'utf8'),
-    });
-    fullChunks.push(`<!-- source: ${relPath} sha256:${digest} -->`);
-    fullChunks.push(raw.trimEnd());
-    fullChunks.push('');
-  }
-
-  outputs.set('website/static/llms-full.txt', normalizeLf(fullChunks.join('\n')));
-  outputs.set(
-    'website/static/docs-index.json',
-    normalizeLf(
-      JSON.stringify(
-        {
-          schema: 'grdr.docs-index.v1alpha1',
-          total_documents: indexEntries.length,
-          documents: indexEntries,
-        },
-        null,
-        2,
-      ),
-    ),
-  );
 
   return outputs;
 }

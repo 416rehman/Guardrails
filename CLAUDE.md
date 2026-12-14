@@ -9,4 +9,5 @@
 - Use the LSP tool (definition, references, hover, symbols) from the `grdr-dev` plugin (`.claude/skills/grdr-dev/`) before falling back to Grep for a symbol.
 - Skills with `paths` are offered only after you touch a matching file; for issue-kind skills, see "Issue-kind skills" in `grdr-work-issue`.
 - Review gates: `review-check.mjs` runs in Claude Code `PreToolUse` (`Bash|PowerShell` and `Edit|Write|MultiEdit`) plus `githooks/pre-commit` to enforce the 3-round reconsider gate; use `node .claude/hooks/review-check.mjs --scope` and `--record` for delta-only follow-up reviews and bug grouping per `.claude/hooks/review-rules.json`.
+- Documentation site changes under `resources/docs/` are gated by `.github/workflows/docs-site.yml` and the `docs` verify area in `scripts/dev/verify-areas.json` (`node scripts/dev/build-pool.mjs verify --cwd <wt>`).
 - The end-of-turn context hook stays quiet in SDK and `claude -p` runs (`CLAUDE_CODE_ENTRYPOINT` starting `sdk`).

@@ -25,7 +25,6 @@ use std::sync::Arc;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::MethodRouter;
 use axum::{Json, Router};
 pub(crate) use bootstrap::{BOOTSTRAP_PRINCIPAL_ID, first_operator_enrolled};
 pub(crate) use bootstrap_delivery::Notice;
@@ -33,11 +32,13 @@ use grdr_crypto::{AeadKey, encode_lower_hex, fill_random};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, single_header};
+use crate::auth::{
+    AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind, single_header,
+};
 use crate::auth_principals::parse_confirm_assertion;
 use crate::http_routes::{
     ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable, RoutePlane,
-    binding_from_table, ids_from_table, mount_owner_routes,
+    RouteTableError, binding_from_table, ids_from_table, mount_owner_routes,
 };
 use crate::routes::rest::rate_limit::{RateLimitConfig, TenantRateLimiter};
 use crate::store::AppState;
@@ -50,13 +51,20 @@ const OPERATOR_REALM: &str = grdr_ports::operator_namespaces::BFF_OPERATOR_REALM
 const CONSOLE_COOKIE: &str = "__Host-grdr_console_session";
 const OPERATOR_COOKIE: &str = "__Host-grdr_operator_session";
 pub(crate) const OPERATOR_TENANT: &str = "operator-realm";
+const HANDLERS: RouteHandlerTable<Arc<Bff>> = &[
+    ("auth_methods", || RouteBinding::get(auth_methods)),
+    ("session_info", || RouteBinding::get(session_info)),
+    ("logout", || RouteBinding::post(logout)),
+    ("live", || RouteBinding::get(session::live)),
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Account {
     pub id: String,
     pub tenant: String,
-    pub scopes: Vec<String>,
+    /// Built-in or custom roles bound to the account.
+    pub roles: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -169,26 +177,6 @@ impl SignIn {
     }
 }
 
-const HANDLERS: RouteHandlerTable<Arc<Bff>> = &[
-    ("auth_methods", || RouteBinding::get(auth_methods)),
-    ("session_info", || RouteBinding::get(session_info)),
-    ("logout", || RouteBinding::post(logout)),
-    ("live", || RouteBinding::get(session::live)),
-];
-
-pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
-    ids_from_table(HANDLERS)
-}
-
-pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<Arc<Bff>>> {
-    binding_from_table(HANDLERS, id)
-}
-
-#[allow(dead_code)]
-pub(crate) fn handler_for(id: &str) -> Option<MethodRouter<Arc<Bff>>> {
-    binding_for(id).map(|binding| binding.router)
-}
-
 impl Bff {
     pub(crate) fn new(app: AppState, plane: AuthPlane, origin: Url) -> Result<Self, Error> {
         let plane = BrowserPlane::from_auth_plane(plane)?;
@@ -216,14 +204,14 @@ impl Bff {
         })
     }
 
-    pub(crate) fn router(self: Arc<Self>, plane: AuthPlane) -> Router {
+    pub(crate) fn try_router(self: Arc<Self>, plane: AuthPlane) -> Result<Router, RouteTableError> {
         if self.plane.as_auth_plane() != plane {
-            return Router::new();
+            return Ok(Router::new());
         }
         let route_plane = match plane {
             AuthPlane::Console => RoutePlane::Console,
             AuthPlane::Operator => RoutePlane::Operator,
-            AuthPlane::Device => return Router::new(),
+            AuthPlane::Device => return Ok(Router::new()),
         };
         let mut router = mount_owner_routes(
             OwnerModule::Bff,
@@ -231,21 +219,27 @@ impl Bff {
             route_plane,
             |spec| matches!(spec.condition, None | Some(RouteCondition::Bff)),
             binding_for,
-        )
+        )?
         .with_state(self.clone());
         if self.origin.domain().is_some() {
-            router = router.merge(passkeys::router(self.clone(), route_plane));
+            router = router.merge(passkeys::try_router(self.clone(), route_plane)?);
         }
         if let Some(rp) = &self.oidc {
-            router = router.merge(oidc::router(self.clone(), rp.clone(), route_plane));
+            router = router.merge(oidc::try_router(self.clone(), rp.clone(), route_plane)?);
         }
         if let Some(sp) = &self.saml {
-            router = router.merge(saml::router(self.clone(), sp.clone(), route_plane));
+            router = router.merge(saml::try_router(self.clone(), sp.clone(), route_plane)?);
         }
-        router.route_layer(axum::middleware::from_fn_with_state(
+        Ok(router.route_layer(axum::middleware::from_fn_with_state(
             self,
             pending::limit_ceremony_requests,
-        ))
+        )))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn router(self: Arc<Self>, plane: AuthPlane) -> Router {
+        self.try_router(plane)
+            .unwrap_or_else(crate::http_routes::fail_closed_router)
     }
 
     pub(crate) fn has_sign_in(&self) -> bool {
@@ -262,12 +256,12 @@ impl Bff {
             BrowserPlane::Console => Account {
                 id: "acc_test_routes".into(),
                 tenant: DEFAULT_TENANT.into(),
-                scopes: vec!["identity:read".into()],
+                roles: vec!["auditor".into()],
             },
             BrowserPlane::Operator => Account {
                 id: "opr_test_routes".into(),
                 tenant: OPERATOR_TENANT.into(),
-                scopes: vec!["operator:read".into()],
+                roles: vec!["platform-observer".into()],
             },
         };
         let mut accounts = std::collections::BTreeMap::new();
@@ -355,18 +349,28 @@ impl Bff {
         } else {
             base_confirm
         };
+        let account = session.value.account;
+        let roles = self.app.role_bindings.roles(&account.tenant, &account.id);
         let auth = AuthContext {
-            principal_id: session.value.account.id,
-            tenant_id: session.value.account.tenant,
-            scopes: session.value.account.scopes,
+            principal_id: account.id,
+            tenant_id: account.tenant,
             plane,
+            kind: PrincipalKind::Person,
+            roles,
+            token_scopes: None,
+            sponsor: None,
             confirmation,
         };
         if !is_preview
             && plane == AuthPlane::Operator
             && operator_policy::requires_passkey(request.uri().path())
         {
-            operator_policy::authorize_passkey_action(&auth, request.uri().path(), proof_age)?;
+            operator_policy::authorize_passkey_action(
+                &self.app,
+                &auth,
+                request.uri().path(),
+                proof_age,
+            )?;
         }
         Ok(Some(auth))
     }
@@ -393,6 +397,39 @@ impl Bff {
             BrowserPlane::Console => account.tenant == DEFAULT_TENANT,
             BrowserPlane::Operator => account.tenant == OPERATOR_TENANT,
         }
+    }
+
+    /// Registers the roles of the account a sign-in names in the one binding store. Accounts of
+    /// the sign-in providers were registered when their configuration loaded, so this only adds
+    /// the built-in sign-ins, and refuses an account whose roles differ from its binding.
+    pub(crate) fn bind_sign_in(&self, account: &Account, source: &SignIn) -> Result<(), Error> {
+        let binding = crate::access::Binding {
+            kind: PrincipalKind::Person,
+            roles: account.roles.clone(),
+        };
+        let source = match source {
+            SignIn::LocalConsole => crate::access::BindingSource::LocalConsole,
+            SignIn::OperatorBootstrap => crate::access::BindingSource::OperatorBootstrap,
+            SignIn::Oidc(_) | SignIn::Saml(_) => crate::access::BindingSource::BrowserSignIn,
+            #[cfg(test)]
+            SignIn::Test => {
+                self.app
+                    .role_bindings
+                    .rebind(&account.tenant, &account.id, binding);
+                return Ok(());
+            }
+        };
+        self.app
+            .role_bindings
+            .bind(source, &account.tenant, &account.id, binding)
+            .map_err(|conflict| {
+                tracing::error!(
+                    code = crate::access::CODE_ROLE_BINDING_CONFLICT,
+                    %conflict,
+                    "Refused a sign-in"
+                );
+                Error::Forbidden
+            })
     }
 
     fn accepts_sign_in(&self, account: &Account, source: &SignIn) -> bool {
@@ -482,6 +519,14 @@ impl IntoResponse for Error {
             Json(serde_json::json!({ "code": code, "message": message })),
         ))
     }
+}
+
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
+}
+
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<Arc<Bff>>> {
+    binding_from_table(HANDLERS, id)
 }
 
 async fn auth_methods(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
