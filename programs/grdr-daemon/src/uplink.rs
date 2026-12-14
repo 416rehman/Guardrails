@@ -959,6 +959,7 @@ mod tests {
         let link =
             crate::enrolment_record::FleetLink::Enrolled(crate::enrolment_record::EnrolledLink {
                 server_url: server.to_owned(),
+                server_org_id: None,
                 trust: grdr_model::enrolment::FleetTrust {
                     spki_pins: vec!["a".repeat(64)],
                     ..Default::default()
