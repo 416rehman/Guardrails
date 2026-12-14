@@ -237,6 +237,7 @@ fn org_intel_targets_and_dsse_verify_under_deployment_root() {
                 },
             ),
         ]),
+        consistent_snapshot: None,
     };
     let proj_root = sign_metadata(proj_root_meta, &[&proj_signer]).expect("sign proj root");
 
@@ -281,6 +282,7 @@ fn org_intel_targets_and_dsse_verify_under_deployment_root() {
                 },
             ),
         ]),
+        consistent_snapshot: None,
     };
     let root = sign_metadata(root_meta, &[&root_signer]).expect("sign root");
     let targets = sign_metadata(
@@ -317,6 +319,7 @@ fn org_intel_targets_and_dsse_verify_under_deployment_root() {
                     length: u64::try_from(t_bytes.len()).unwrap_or(0),
                 },
             )]),
+            published_unix_s: Some(now.as_second()),
         },
         &[&targets_signer],
     )
