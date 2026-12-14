@@ -245,9 +245,9 @@ fn is_canonical_decimal_segment(seg: &str) -> bool {
 /// Returns the branded Windows daemon service name from the embedded manifest.
 #[must_use]
 pub fn daemon_windows_service_name() -> Option<String> {
-    grdr_schema::load_embedded_brand_windows()
+    grdr_schema::brand::embedded()
         .ok()
-        .map(|win| win.daemon_service)
+        .map(|brand| brand.os_identity.windows_daemon_service.clone())
         .filter(|name| !name.is_empty())
 }
 

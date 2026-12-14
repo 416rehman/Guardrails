@@ -10,6 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { handleHookPayload } from "../../.agents/hooks/agy-pre-tool-use.mjs";
+import { BRAND_ALLOW_FILE, BRAND_LITERALS_FILE } from "../../scripts/brand-literals.mjs";
 import { COMMIT_CREATING_GIT_COMMANDS, matchCommitCreatingGitCommand } from "./commit-commands.mjs";
 import { evaluateDesignToolPayload } from "./design-check.mjs";
 import { evaluateEngineeringPayload } from "./docs-check.mjs";
@@ -21,6 +22,7 @@ import { evaluateVisualAuditToolPayload, recordVisualAudit } from "./visual-audi
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const GITHOOKS_DIR = resolve(HERE, "githooks");
+const REPO_ROOT = resolve(HERE, "../..");
 
 function makeRepo(t) {
   const dir = mkdtempSync(join(tmpdir(), "grdr-commit-cmd-"));
@@ -32,7 +34,12 @@ function makeRepo(t) {
   writeFileSync(join(dir, "README.md"), "# Init\n", "utf8");
   mkdirSync(join(dir, "crates/grdr-core/src"), { recursive: true });
   writeFileSync(join(dir, "crates/grdr-core/src/lib.rs"), "pub fn base() -> u32 { 1 }\n", "utf8");
-  git("add", "README.md", "crates/grdr-core/src/lib.rs");
+  // The ARCH-009 inputs every product repository carries; the commit gate refuses source without them.
+  for (const file of [BRAND_LITERALS_FILE, BRAND_ALLOW_FILE]) {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), readFileSync(resolve(REPO_ROOT, file)));
+  }
+  git("add", "README.md", "crates/grdr-core/src/lib.rs", BRAND_LITERALS_FILE, BRAND_ALLOW_FILE);
   assert.equal(git("commit", "-m", "chore: init").status, 0);
   return { dir, git };
 }
@@ -396,4 +403,20 @@ test("real githooks hold a folder CLAUDE.md to its single AGENTS.md import", (t)
   git("add", "web");
   const ok = git("commit", "-m", "docs(web): add context");
   assert.equal(ok.status, 0, ok.stderr);
+});
+
+test("real githooks scan the staged blob for brand literals, not the working tree", (t) => {
+  const { dir, git } = makeRepo(t);
+  installGitHooks({ cwd: dir, hooksPath: GITHOOKS_DIR });
+  const brand = JSON.parse(readFileSync(resolve(REPO_ROOT, BRAND_LITERALS_FILE), "utf8")).literals[0].value;
+  const file = "crates/grdr-core/src/name.rs";
+  writeFileSync(join(dir, file), `pub const NAME: &str = ${JSON.stringify(brand)};\n`, "utf8");
+  git("add", file);
+  writeFileSync(join(dir, file), "pub const NAME: &str = \"x\";\n", "utf8");
+  const refused = git("commit", "-m", "feat(core): name");
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /ARCH-009: crates\/grdr-core\/src\/name\.rs:1/);
+  git("add", file);
+  const clean = git("commit", "-m", "feat(core): name");
+  assert.doesNotMatch(clean.stderr, /ARCH-009/);
 });

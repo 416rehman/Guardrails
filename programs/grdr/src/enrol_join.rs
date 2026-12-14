@@ -356,19 +356,22 @@ where
             Err(err) if is_service_not_listening(&err) && started.elapsed() < wait => {
                 let remaining = wait.saturating_sub(started.elapsed());
                 if remaining.is_zero() {
-                    return Err(EnrolCliError::Service(format!(
-                        "the Guardrails service is not reachable ({err}); start it and try again"
-                    )));
+                    return Err(service_unreachable(&err));
                 }
                 std::thread::sleep(poll.min(remaining));
             }
             Err(err) => {
-                return Err(EnrolCliError::Service(format!(
-                    "the Guardrails service is not reachable ({err}); start it and try again"
-                )));
+                return Err(service_unreachable(&err));
             }
         }
     }
+}
+
+fn service_unreachable(err: &str) -> EnrolCliError {
+    let brand = crate::brand::brand_short_name();
+    EnrolCliError::Service(format!(
+        "the {brand} service is not reachable ({err}); start it and try again"
+    ))
 }
 
 fn ask_service(

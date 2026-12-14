@@ -45,7 +45,7 @@ pub fn generate_capture_rs(
         })?;
 
     let mut out = String::new();
-    write_generated_header(&mut out);
+    write_generated_header(&mut out)?;
     let _ = writeln!(out);
     let _ = writeln!(out, "use crate::CommitmentClass;");
     let _ = writeln!(out);

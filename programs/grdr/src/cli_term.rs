@@ -410,15 +410,19 @@ pub fn send_daemon_ipc(
 pub fn detect_install_profile() -> InstallProfile {
     #[cfg(windows)]
     {
-        let scm_hit = crate::brand::brand_paths().is_ok_and(|paths| {
-            let refs: Vec<&str> = paths.scm_service_names.iter().map(String::as_str).collect();
-            grdr_peer_os::win_peer::probe_scm_services(&refs)
-                .into_iter()
-                .any(|p| p.is_some())
-        });
-        let data_hit = grdr_wire::data_dirs::data_dirs(grdr_wire::peer_auth::Profile::Protected)
-            .is_some_and(|dirs| trusted_protected_dir_exists(&dirs.data_dir));
-        if scm_hit || data_hit {
+        let Ok(paths) = crate::brand::brand_paths() else {
+            return InstallProfile::Protected;
+        };
+        let Some(dirs) = grdr_wire::data_dirs::data_dirs(grdr_wire::peer_auth::Profile::Protected)
+        else {
+            return InstallProfile::Protected;
+        };
+        let refs: Vec<&str> = paths.scm_service_names.iter().map(String::as_str).collect();
+        if grdr_peer_os::win_peer::probe_scm_services(&refs)
+            .into_iter()
+            .any(|p| p.is_some())
+            || trusted_protected_dir_exists(&dirs.data_dir)
+        {
             return InstallProfile::Protected;
         }
     }

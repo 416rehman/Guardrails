@@ -67,7 +67,6 @@ mod vpa;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::Parser;
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_ports::ProfileKind;
 use grdr_server_config::{BootReferences, CODE_BOOT_CONFIG_INVALID};
@@ -91,7 +90,7 @@ async fn main() -> ExitCode {
         )
         .init();
 
-    let args = Args::parse();
+    let args = Args::parse_branded();
     let Some((fips_report, tls_policy)) = startup::verify_startup_crypto() else {
         return ExitCode::FAILURE;
     };
@@ -468,6 +467,9 @@ async fn main() -> ExitCode {
     );
     state.monitor_storage_schema();
 
+    let brand_name = grdr_schema::brand::embedded().map_or(grdr_strings::BRAND_NAME, |b| {
+        b.identity.product_name.as_str()
+    });
     info!(
         bind = %console_address,
         operator_bind = %operator_address,
@@ -477,7 +479,7 @@ async fn main() -> ExitCode {
         outbox = state.outbox_mode().status(),
         web_dir = ?boot.api.web_dir,
         operator_web_dir = ?boot.operator.web_dir,
-        "Guardrails ADR Console and isolated Operator Plane listeners ready"
+        "{brand_name} Console and isolated Operator Plane listeners ready"
     );
     if let Some(notice) = bootstrap_notice {
         notice.announce();

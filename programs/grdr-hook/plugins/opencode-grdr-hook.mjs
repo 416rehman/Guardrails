@@ -21,7 +21,7 @@ const STRUCTURED_ARG_PRIORITY = [
  * Create an OpenCode `tool.execute.before` plugin forwarder that delegates every
  * tool invocation to `grdr-hook` in exec form (zero shell expansion).
  */
-export function createGuardrailsOpenCodePlugin(options = {}) {
+export function createGrdrOpenCodePlugin(options = {}) {
   const hookBin = options.hookBin || "grdr-hook";
   const dialect = options.dialect || "opencode";
   const spawnSync = options.execFileSync || execFileSync;

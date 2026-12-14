@@ -34,10 +34,10 @@ fn join<'a>(program: &'a str, enrol_file: &'a str) -> JoinCommand<'a> {
 #[test]
 fn every_script_runs_the_join_command_with_the_installed_program() {
     let cli = InstalledCli::from_brand().expect("brand");
-    let brand = load_embedded_brand_display().expect("brand");
-    assert!(cli.linux.starts_with('/') && cli.linux.ends_with(&brand.namespace));
+    let brand = grdr_schema::brand::embedded().expect("brand");
+    assert!(cli.linux.starts_with('/') && cli.linux.ends_with(&brand.identity.namespace));
     assert!(cli.macos.starts_with('/'));
-    assert!(cli.windows.contains(&brand.windows_program_dir));
+    assert!(cli.windows.contains(&brand.os_identity.windows_program_dir));
     for format in ALL_FORMATS {
         let rendered = render_join_script(format, &material(false)).expect("render");
         let expected: Vec<String> = match format {
@@ -128,7 +128,7 @@ fn posix_scripts_remove_the_enrolment_file_and_keep_it_private() {
 #[test]
 fn the_scripts_name_the_path_every_package_installs_the_cli_at() {
     let cli = InstalledCli::from_brand().expect("brand");
-    let brand = load_embedded_brand_display().expect("brand");
+    let brand = grdr_schema::brand::embedded().expect("brand");
     let packaging = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/packaging");
     let read = |file: &str| std::fs::read_to_string(packaging.join(file)).expect(file);
     for nfpm in ["deb/nfpm.yaml", "rpm/nfpm.yaml"] {
@@ -140,17 +140,17 @@ fn the_scripts_name_the_path_every_package_installs_the_cli_at() {
     }
     let macos_bin = cli
         .macos
-        .strip_suffix(&format!("/{}", brand.namespace))
+        .strip_suffix(&format!("/{}", brand.identity.namespace))
         .expect("macOS CLI path ends with the program");
     assert!(
         read("launchd/com.guardrailshq.grdr.daemon.plist.in")
-            .contains(&format!("{macos_bin}/{}-daemon", brand.namespace)),
+            .contains(&format!("{macos_bin}/{}-daemon", brand.identity.namespace)),
         "the macOS package installs its programs outside {macos_bin}"
     );
     let wix = read("wix/Package.wxs");
     let wix_gen = read("wix/generate-services-wxi.mjs");
     let win_services = read("windows/grdr-services.json");
-    let cli_exe = format!("{}.exe", brand.namespace);
+    let cli_exe = format!("{}.exe", brand.identity.namespace);
     assert!(
         wix.contains("<StandardDirectory Id=\"ProgramFiles64Folder\">")
             && wix.contains("<Directory Id=\"INSTALLDIR\" Name=\"$(var.WindowsProgramDir)\">")
@@ -162,7 +162,7 @@ fn the_scripts_name_the_path_every_package_installs_the_cli_at() {
             && wix_gen.contains(r#"wixDefine("WindowsProgramDir", windowsProgramDir)"#)
             && win_services.contains(&format!(
                 r#""program_dir": "%ProgramFiles%\\{}""#,
-                brand.windows_program_dir
+                brand.os_identity.windows_program_dir
             )),
         "the MSI installs its programs outside {}",
         cli.windows

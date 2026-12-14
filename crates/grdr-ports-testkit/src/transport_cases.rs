@@ -82,7 +82,7 @@ impl BackendTransportCase {
     }
 }
 
-const PG_VERIFY_FULL: &str = "postgres://grdr@127.0.0.1:1/guardrails?sslmode=verify-full";
+const PG_VERIFY_FULL: &str = "postgres://grdr@127.0.0.1:1/grdr?sslmode=verify-full";
 const NATS_TLS: Option<&str> = Some("tls://127.0.0.1:1");
 const ACCEPTED: &[&str] = &[];
 const REFUSED: &[&str] = &[CODE_BACKEND_TLS];
@@ -92,42 +92,42 @@ pub const BACKEND_TRANSPORT_CASES: &[BackendTransportCase] = &[
     case(ProfileKind::Ha, PG_VERIFY_FULL, None, None, ACCEPTED),
     case(
         ProfileKind::Ha,
-        "postgres://grdr@127.0.0.1:1/guardrails?sslmode=verify-ca&sslrootcert={pinned_ca_file}",
+        "postgres://grdr@127.0.0.1:1/grdr?sslmode=verify-ca&sslrootcert={pinned_ca_file}",
         None,
         None,
         ACCEPTED,
     ),
     case(
         ProfileKind::Ha,
-        "postgres://grdr@127.0.0.1:1/guardrails?sslmode=verify-ca&sslrootcert={deployment_ca_file}",
+        "postgres://grdr@127.0.0.1:1/grdr?sslmode=verify-ca&sslrootcert={deployment_ca_file}",
         None,
         None,
         REFUSED,
     ),
     case(
         ProfileKind::Ha,
-        "postgres://grdr@127.0.0.1:1/guardrails?sslmode=verify-ca",
+        "postgres://grdr@127.0.0.1:1/grdr?sslmode=verify-ca",
         None,
         None,
         REFUSED,
     ),
     case(
         ProfileKind::Ha,
-        "postgres://grdr@127.0.0.1:1/guardrails?sslmode=require",
+        "postgres://grdr@127.0.0.1:1/grdr?sslmode=require",
         None,
         None,
         REFUSED,
     ),
     case(
         ProfileKind::Ha,
-        "postgres://grdr@127.0.0.1:1/guardrails?sslmode=prefer",
+        "postgres://grdr@127.0.0.1:1/grdr?sslmode=prefer",
         None,
         None,
         REFUSED,
     ),
     case(
         ProfileKind::Ha,
-        "postgres://grdr@127.0.0.1:1/guardrails?sslmode=disable",
+        "postgres://grdr@127.0.0.1:1/grdr?sslmode=disable",
         None,
         None,
         REFUSED,
@@ -162,7 +162,7 @@ pub const BACKEND_TRANSPORT_CASES: &[BackendTransportCase] = &[
     ),
     case(
         ProfileKind::Distributed,
-        "postgres://grdr@127.0.0.1:1/guardrails?sslmode=require",
+        "postgres://grdr@127.0.0.1:1/grdr?sslmode=require",
         NATS_TLS,
         None,
         REFUSED,
@@ -176,7 +176,7 @@ pub const BACKEND_TRANSPORT_CASES: &[BackendTransportCase] = &[
     ),
     case(
         ProfileKind::Ha,
-        "postgres://grdr@127.0.0.1:1/guardrails?sslmode=require",
+        "postgres://grdr@127.0.0.1:1/grdr?sslmode=require",
         None,
         Some("http://127.0.0.1:9000"),
         REFUSED_TWICE,

@@ -190,10 +190,10 @@ pub fn execute_protect(
     };
 
     if opts.apply {
-        return Err(EnrolCliError::Invalid(
-            "switching to the Protected profile requires installing the Guardrails system package; the CLI does not write the service's enrolment record"
-                .into(),
-        ));
+        let brand = crate::brand::brand_short_name();
+        return Err(EnrolCliError::Invalid(format!(
+            "switching to the Protected profile requires installing the {brand} system package; the CLI does not write the service's enrolment record"
+        )));
     }
 
     let dir = resolve_state_dir(opts.state_dir.as_deref())?;

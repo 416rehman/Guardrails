@@ -9,7 +9,6 @@
 
 use grdr_model::enrolment_join::{JOIN_KEY_ENV, JoinCommand};
 use grdr_model::{CodedError, MdmFormat, MdmRenderResponse};
-use grdr_schema::brand::load_embedded_brand_display;
 
 use super::connect_mdm::CODE_CONNECT_INVALID;
 
@@ -33,11 +32,12 @@ pub(crate) struct ScriptMaterial<'a> {
     pub(crate) key_in_file: bool,
 }
 
-/// The installed CLI, named from the brand.
+/// The installed CLI and filename slug, named from the brand.
 struct InstalledCli {
     linux: String,
     macos: String,
     windows: String,
+    slug: String,
 }
 
 /// How a POSIX script obtains the key when the enrolment file does not carry it.
@@ -51,22 +51,46 @@ enum PosixKeySource {
 
 impl InstalledCli {
     fn from_brand() -> Result<Self, CodedError> {
-        let brand = load_embedded_brand_display().map_err(|e| {
+        let brand = grdr_schema::brand::embedded().map_err(|e| {
             CodedError::new(
                 CODE_CONNECT_INVALID,
                 format!("The brand manifest is unreadable: {e}"),
                 "Rebuild the server from a release with a valid brand manifest.",
             )
         })?;
-        let ns = brand.namespace;
+        let ns = &brand.identity.namespace;
+        let slug = brand_file_slug(&brand.identity.short_name, ns);
         Ok(Self {
             linux: format!("{LINUX_BIN_DIR}/{ns}"),
             macos: format!("{MACOS_SUPPORT_DIR}/{ns}/{PACKAGE_BIN_DIR}/{ns}"),
             windows: format!(
                 r"$env:ProgramFiles\{}\{PACKAGE_BIN_DIR}\{ns}.exe",
-                brand.windows_program_dir
+                brand.os_identity.windows_program_dir
             ),
+            slug,
         })
+    }
+}
+
+fn brand_file_slug(short_name: &str, fallback_namespace: &str) -> String {
+    let mut slug = String::with_capacity(short_name.len());
+    let mut prev_dash = false;
+    for ch in short_name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !slug.is_empty() && !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        fallback_namespace.to_owned()
+    } else {
+        slug
     }
 }
 
@@ -164,18 +188,24 @@ pub(crate) fn render_join_script(
             deployment_notes: notes,
         }
     };
+    let prefix = &cli.slug;
+    let intune_file = format!("{prefix}-intune-install.ps1");
+    let jamf_file = format!("{prefix}-jamf-enrol.sh");
+    let hexnode_file = format!("{prefix}-hexnode-enrol.sh");
+    let tanium_file = format!("{prefix}-tanium-enrol.sh");
+    let linux_file = format!("{prefix}-linux-enrol.sh");
     let rendered = match format {
         MdmFormat::IntuneWin32 => response(
-            "guardrails-intune-install.ps1",
+            &intune_file,
             "text/plain",
             intune_script(material, &cli),
             vec![
-                "Package this script with the installer MSI as one .intunewin; set the install command to `powershell.exe -ExecutionPolicy Bypass -File guardrails-intune-install.ps1`.".into(),
+                format!("Package this script with the installer MSI as one .intunewin; set the install command to `powershell.exe -ExecutionPolicy Bypass -File {intune_file}`."),
                 key_note(material, "Intune Win32 apps have no secret parameter, so render the script with the enrolment key."),
             ],
         ),
         MdmFormat::JamfMobileconfig => response(
-            "guardrails-jamf-enrol.sh",
+            &jamf_file,
             "text/x-shellscript",
             posix_script(material, &[("Darwin", &cli.macos)], PosixKeySource::Parameter(4)),
             vec![
@@ -184,7 +214,7 @@ pub(crate) fn render_join_script(
             ],
         ),
         MdmFormat::Hexnode => response(
-            "guardrails-hexnode-enrol.sh",
+            &hexnode_file,
             "text/x-shellscript",
             posix_script(
                 material,
@@ -197,7 +227,7 @@ pub(crate) fn render_join_script(
             ],
         ),
         MdmFormat::Tanium => response(
-            "guardrails-tanium-enrol.sh",
+            &tanium_file,
             "text/x-shellscript",
             posix_script(
                 material,
@@ -210,7 +240,7 @@ pub(crate) fn render_join_script(
             ],
         ),
         MdmFormat::LinuxRepo => response(
-            "guardrails-linux-enrol.sh",
+            &linux_file,
             "text/x-shellscript",
             posix_script(material, &[("Linux", &cli.linux)], PosixKeySource::Environment),
             vec![

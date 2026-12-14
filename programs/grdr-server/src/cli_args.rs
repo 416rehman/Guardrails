@@ -11,7 +11,7 @@ use crate::boot_config::BootFlags;
 #[derive(Parser)]
 #[command(
     name = "grdr-server",
-    about = "Guardrails ADR API server and isolated Operator Plane host"
+    about = "API server and isolated Operator Plane host"
 )]
 // grdr:allow-s4 clap parses independent CLI flags
 pub(crate) struct Args {
@@ -79,4 +79,16 @@ pub(crate) struct Args {
     /// `contracts/limits.toml` when unset.
     #[arg(long, env = "GRDR_MAX_BODY_BYTES")]
     pub(crate) max_body_bytes: Option<usize>,
+}
+
+impl Args {
+    pub(crate) fn parse_branded() -> Self {
+        let brand = grdr_schema::brand::embedded().map_or(grdr_strings::BRAND_NAME, |b| {
+            b.identity.product_name.as_str()
+        });
+        let about = format!("{brand} API server and isolated Operator Plane host");
+        let cmd = <Self as clap::CommandFactory>::command().about(about);
+        let matches = cmd.get_matches();
+        <Self as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|err| err.exit())
+    }
 }
