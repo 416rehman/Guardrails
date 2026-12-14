@@ -104,6 +104,7 @@ fn project_root() -> TestResult<SignedMetadata<RootMetadata>> {
             expires,
             keys,
             roles,
+            consistent_snapshot: None,
         },
         &[&signer],
     )?)

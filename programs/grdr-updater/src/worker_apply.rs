@@ -131,7 +131,6 @@ impl UpdaterWorkerState {
                 channel: &directive.channel,
                 target_path: &directive.target_path,
                 component_name: &directive.component_name,
-                snapshot_published_unix_s: directive.snapshot_published_unix_s,
                 artifact_bytes: &payload_bytes,
                 timestamp: &directive.timestamp,
                 snapshot: &directive.snapshot,

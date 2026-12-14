@@ -57,6 +57,8 @@ impl DualRootVerifier {
         if let Some(ref dep_id) = state.deployment_id {
             verifier = verifier.with_deployment_id(dep_id.clone())?;
         }
+        let (ts_wm, snap_wm, tgt_wm) = crate::tuf_journal::journal_watermarks(&state);
+        verifier.trust.restore_watermarks(&ts_wm, &snap_wm, &tgt_wm);
         verifier.persistence = Some(VerifierPersistence {
             state_root: state_root.to_path_buf(),
             signer: signer.clone(),
@@ -169,6 +171,8 @@ impl DualRootVerifier {
             final_root.clone(),
             &reset,
         )?;
+        let (ts_wm, snap_wm, tgt_wm) = crate::tuf_journal::journal_watermarks(&state);
+        trust.restore_watermarks(&ts_wm, &snap_wm, &tgt_wm);
         let dep_meta = state.deployment_root.as_ref().map(|d| d.signed.clone());
         let dep_id = state.deployment_id.clone();
         Self::build_from_trust(

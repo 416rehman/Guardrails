@@ -55,7 +55,6 @@ pub struct StagedUpdateBundle<'a> {
     pub channel: &'a str,
     pub target_path: &'a str,
     pub component_name: &'a str,
-    pub snapshot_published_unix_s: i64,
     pub artifact_bytes: &'a [u8],
     pub timestamp: &'a SignedMetadata<TimestampMetadata>,
     pub snapshot: &'a SignedMetadata<SnapshotMetadata>,
@@ -83,7 +82,7 @@ pub(crate) struct VerifierPersistence {
 
 /// Dual-root TUF + DSSE + compatibility gate verifier (`ARCH-004`).
 pub struct DualRootVerifier {
-    trust: UpdateTrust,
+    pub(crate) trust: UpdateTrust,
     project_root: RootMetadata,
     deployment_root: Option<RootMetadata>,
     deployment_id: Option<String>,

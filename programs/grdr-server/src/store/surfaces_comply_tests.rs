@@ -315,6 +315,8 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         });
         g.approvals.push(ApprovalRequest {
             id: "apr-eva-1".into(),
@@ -1358,6 +1360,8 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         });
         g.findings.push(Finding {
             id: "fnd-other-open".into(),
@@ -1838,6 +1842,8 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
                 key_id: None,
                 signature: None,
                 signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
             });
             g.approvals.push(ApprovalRequest {
                 id: apr_id.into(),

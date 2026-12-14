@@ -70,6 +70,9 @@ mod tests {
             uid,
             windows_sid: uid.map(|u| format!("S-1-5-21-7-8-9-{u}")),
             containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         }
     }
 
