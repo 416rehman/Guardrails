@@ -25,54 +25,18 @@ use grdr_proto::api::activity::{
 use grdr_proto::common::{CollectionKind, Coverage};
 
 use crate::aip::collections::{SESSION_DEFAULT_ORDER, SESSION_FILTERS, SESSION_SORT};
-use crate::aip::filter::{FilterExpr, parse_filter};
-use crate::aip::pagination::PaginationError;
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 use crate::rpc::activity_reads::{audit_access, read_activity_with_sessions, tenant_ctx};
 use crate::rpc::{
-    AuditedResponse, CollectionPageSpec, PageBinding, PageParams, page_collection_bound,
-    revision_for_ctx, run_rpc_ctx, run_rpc_scoped,
+    AuditedResponse, CollectionPageSpec, PageBinding, PageParams, check_filter_privacy,
+    page_collection_bound, revision_for_ctx, run_rpc_ctx, run_rpc_scoped,
 };
 use crate::store::AppState;
 
 const LIST_SESSIONS: &str = "/grdr.api.activity.v1alpha1.SessionService/ListSessions";
 const GET_SESSION: &str = "/grdr.api.activity.v1alpha1.SessionService/GetSession";
 const SAMPLE_QUERY: &str = "/grdr.api.activity.v1alpha1.SessionService/SampleQuery";
-
-fn filter_mentions_field(expr: &FilterExpr, target: &str) -> bool {
-    match expr {
-        FilterExpr::And(lhs, rhs) | FilterExpr::Or(lhs, rhs) => {
-            filter_mentions_field(lhs, target) || filter_mentions_field(rhs, target)
-        }
-        FilterExpr::Not(inner) => filter_mentions_field(inner, target),
-        FilterExpr::Compare { field, .. } => field == target,
-    }
-}
-
-pub(crate) fn check_session_filter_privacy(
-    identity_mode: grdr_model::IdentityMode,
-    filter_text: &str,
-    filter_limits: &grdr_schema::limits::FilterLimits,
-) -> Result<(), ApiError> {
-    if identity_mode != grdr_model::IdentityMode::Pseudonymous || filter_text.trim().is_empty() {
-        return Ok(());
-    }
-    let Some(expr) = parse_filter(filter_text, SESSION_FILTERS, filter_limits)
-        .map_err(PaginationError::InvalidFilter)?
-    else {
-        return Ok(());
-    };
-    if filter_mentions_field(&expr, "user_id") {
-        return Err(ApiError::invalid_argument(
-            grdr_model::activity::CODE_ACTIVITY_PERSON_REFUSED,
-            "INVALID_ARGUMENT",
-            "`user_id` cannot be filtered while the organisation shows people as pseudonyms.",
-            "Filter on another session field instead.",
-        ));
-    }
-    Ok(())
-}
 
 pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_scoped(
@@ -87,7 +51,12 @@ pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>
                 .await
                 .effective_privacy_for(&auth.tenant_id)
                 .identity_mode;
-            check_session_filter_privacy(identity_mode, &req.filter, &state.limits.filter)?;
+            check_filter_privacy(
+                identity_mode,
+                &req.filter,
+                SESSION_FILTERS,
+                &state.limits.filter,
+            )?;
             let (sessions, lens) = match &req.lens {
                 Some(lens) => {
                     let (mut sessions, counts, coverage) =

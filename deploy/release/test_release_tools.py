@@ -504,6 +504,74 @@ class ReleaseToolsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "grdr-bogus-wsl\\.dll"):
                 ct.check_component_manifest_drift(root=fake_root)
 
+    def test_brand_and_dist_contracts_drive_release_uris_and_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp) / "repo"
+            for rel in (
+                "deploy/release/components.toml",
+                "deploy/release/dist.toml",
+                "contracts/interface/brand/brand.toml",
+            ):
+                dst = fake_root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text((rt.ROOT / rel).read_text("utf-8"), "utf-8")
+
+            self.assertEqual(
+                ct.release_uri_for_asset("grdr-v0.4.0.tar.zst", "0.4.0", "416rehman/Guardrails", root=fake_root),
+                "https://github.com/416rehman/Guardrails/releases/download/grdr-v0.4.0/grdr-v0.4.0.tar.zst",
+            )
+            self.assertEqual(
+                ct.release_uri_for_asset("grdr-v0.4.0.tar.zst", "0.4.0", "fork-org/Guardrails", root=fake_root),
+                "https://github.com/fork-org/Guardrails/releases/download/grdr-v0.4.0/grdr-v0.4.0.tar.zst",
+            )
+
+            brand_path = fake_root / "contracts" / "interface" / "brand" / "brand.toml"
+            orig_brand = brand_path.read_text("utf-8")
+            brand_path.write_text(orig_brand + '\n[repository]\nfull = "416rehman/Guardrails"\n', "utf-8")
+            with self.assertRaisesRegex(ValueError, "must not define \\[repository\\]"):
+                ct.load_brand_contract(root=fake_root)
+            brand_path.write_text(
+                orig_brand.replace(
+                    "[hosts]\n",
+                    '[hosts]\nreleases = { value = "github.com/416rehman/Guardrails/releases", on_domain = false }\n',
+                    1,
+                ),
+                "utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "must not define hosts\\.releases"):
+                ct.load_brand_contract(root=fake_root)
+            brand_path.write_text(orig_brand, "utf-8")
+
+            dist_path = fake_root / "deploy" / "release" / "dist.toml"
+            orig_dist = dist_path.read_text("utf-8")
+            dist_path.write_text(
+                orig_dist.replace(
+                    'brand_manifest = "contracts/interface/brand/brand.toml"',
+                    'brand_manifest = "contracts/interface/brand/other.toml"',
+                    1,
+                ),
+                "utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "brand_manifest"):
+                ct.load_dist_contract(root=fake_root)
+
+            custom_dist = orig_dist.replace(
+                'release_origin = "https://github.com/416rehman/Guardrails/releases/download"',
+                'release_origin = "https://downloads.shield.example/releases"',
+                1,
+            ).replace(
+                'workflow_repository = "416rehman/Guardrails"',
+                'workflow_repository = "acme/Shield"',
+                1,
+            )
+            dist_path.write_text(custom_dist, "utf-8")
+            self.assertEqual(
+                ct.release_uri_for_asset("grdr-v0.4.0.tar.zst", "0.4.0", "acme/Shield", root=fake_root),
+                "https://downloads.shield.example/releases/grdr-v0.4.0/grdr-v0.4.0.tar.zst",
+            )
+            with self.assertRaisesRegex(ValueError, "cannot substitute repo"):
+                ct.release_uri_for_asset("grdr-v0.4.0.tar.zst", "0.4.0", "other/Shield", root=fake_root)
+
     def test_sbom_merges_out_of_workspace_manifest_packages(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

@@ -152,6 +152,13 @@ def build_nfpm_package(
     return out_path
 
 
+def _product_stem(brand: dict[str, object]) -> str:
+    identity = brand["identity"]
+    if not isinstance(identity, dict):
+        raise ValueError("brand identity must be a table")
+    return "".join(str(identity["product_name"]).split())
+
+
 def build_msi_package(
     version: str,
     arch: str,
@@ -161,6 +168,8 @@ def build_msi_package(
     verify_arch: bool = True,
 ) -> Path:
     cfg = load_components_config(_ROOT)
+    brand = load_brand_contract(_ROOT, cfg)
+    product_stem = _product_stem(brand)
     out_dir.mkdir(parents=True, exist_ok=True)
     wixproj = _ROOT / "deploy" / "packaging" / "wix" / "Package.wixproj"
     if not wixproj.is_file():
@@ -196,10 +205,11 @@ def build_msi_package(
                 f"-p:BaseIntermediateOutputPath={wix_obj}{os.sep}",
             ]
         )
-        built_msi = wix_out / "GuardrailsADR.msi"
+        output_name = (ET.parse(wixproj).findtext(".//OutputName") or "").strip() or product_stem
+        built_msi = wix_out / f"{output_name}.msi"
         if not built_msi.is_file():
             raise FileNotFoundError(f"WiX build succeeded without producing {built_msi}")
-        dest_msi = out_dir / f"GuardrailsADR-{version}-{arch}.msi"
+        dest_msi = out_dir / f"{product_stem}-{version}-{arch}.msi"
         shutil.copy2(built_msi, dest_msi)
     return dest_msi
 
@@ -243,11 +253,13 @@ def build_macos_pkg(
     agent_label = str(os_ident["macos_agent_label"])
     app_components = {str(name) for name in spec.get("app_components", [])}
 
+    product_name = str(brand["identity"]["product_name"])
+    product_stem = _product_stem(brand)
     info_plist_src = _ROOT / "platform" / "macos" / "ContainerApp" / "Info.plist"
     with info_plist_src.open("rb") as fh:
         info_plist = plistlib.load(fh)
-    bundle_name = str(info_plist.get("CFBundleName", "Guardrails ADR"))
-    bundle_exec = str(info_plist.get("CFBundleExecutable", "GuardrailsADR"))
+    bundle_name = str(info_plist.get("CFBundleName") or product_name)
+    bundle_exec = str(info_plist.get("CFBundleExecutable") or product_stem)
 
     daemon_plist_src = _ROOT / "deploy" / "packaging" / "launchd" / f"{daemon_label}.plist"
     agent_plist_src = _ROOT / "deploy" / "packaging" / "launchd" / f"{agent_label}.plist"
@@ -361,7 +373,7 @@ def build_macos_pkg(
         )
         dist_out = tmp_path / "distribution.xml"
         dist_out.write_text('<?xml version="1.0" encoding="utf-8"?>\n' + dist_xml_text + "\n", "utf-8")
-        out_pkg = out_dir / f"GuardrailsADR-{version}-{arch}.pkg"
+        out_pkg = out_dir / f"{product_stem}-{version}-{arch}.pkg"
         _run_checked(
             [
                 "productbuild",
@@ -391,7 +403,7 @@ def compute_smoke_versions(root: Path = _ROOT) -> tuple[str, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build Guardrails OS installer packages.")
+    parser = argparse.ArgumentParser(description="Build OS installer packages.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sv = sub.add_parser("smoke-versions")

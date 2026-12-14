@@ -101,6 +101,7 @@ fn sample_field(path: &str, number: i32) -> FieldSnapshot {
         label: "optional".into(),
         type_name: String::new(),
         oneof_index: None,
+        map_entry: None,
     }
 }
 
@@ -541,8 +542,8 @@ fn rejects_codegen_fallbacks_emits_r17b_holds_and_rejects_bad_manifests_or_paths
     )?;
 
     fs::write(
-        tmp.join("contracts/interface/brand/brand.toml"),
-        "[identity]\nnamespace = \"grdr\"\ndomain = \"guardrails.dev\"\n",
+        tmp.join(grdr_schema::brand::MANIFEST_PATH),
+        fs::read_to_string(repo_root().join(grdr_schema::brand::MANIFEST_PATH))?,
     )?;
     fs::write(
         tmp.join("crates/grdr-schema/capture.toml"),

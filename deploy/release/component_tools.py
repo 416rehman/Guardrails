@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tomllib
 from typing import Any, Callable
+from urllib.parse import urlsplit, urlunsplit
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -69,13 +70,42 @@ def load_brand_contract(
         raise ValueError("components.toml missing brand.contract path")
     brand_path = confine_repo_path(root, rel)
     brand = tomllib.loads(brand_path.read_text("utf-8"))
+    if brand.get("schema") != "grdr.brand.v1alpha1":
+        raise ValueError(f"unexpected brand schema: {brand.get('schema')!r}")
     if not brand.get("identity", {}).get("namespace"):
         raise ValueError("brand contract missing identity.namespace")
-    if not brand.get("hosts", {}).get("releases", {}).get("value"):
-        raise ValueError("brand contract missing hosts.releases.value")
-    if not brand.get("repository", {}).get("full"):
-        raise ValueError("brand contract missing repository.full")
+    if not brand.get("identity", {}).get("domain"):
+        raise ValueError("brand contract missing identity.domain")
+    if "repository" in brand:
+        raise ValueError("brand contract must not define [repository] (moved to dist.toml)")
+    if "releases" in brand.get("hosts", {}):
+        raise ValueError("brand contract must not define hosts.releases (moved to dist.toml)")
     return brand
+
+
+def load_dist_contract(
+    root: Path = ROOT, components_cfg: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    cfg = components_cfg or load_components_config(root)
+    rel = str(cfg.get("dist", {}).get("contract", ""))
+    if not rel:
+        raise ValueError("components.toml missing dist.contract path")
+    dist_path = confine_repo_path(root, rel)
+    dist = tomllib.loads(dist_path.read_text("utf-8"))
+    if dist.get("schema") != "grdr.dist.v1alpha1":
+        raise ValueError(f"unexpected dist schema: {dist.get('schema')!r}")
+    brand_rel = str(cfg.get("brand", {}).get("contract", ""))
+    if brand_rel and dist.get("brand_manifest") != brand_rel:
+        raise ValueError(
+            f"dist.toml brand_manifest ({dist.get('brand_manifest')!r}) != components.toml ({brand_rel!r})"
+        )
+    release_origin = str(dist.get("endpoints", {}).get("release_origin", "")).strip()
+    if not release_origin.startswith("https://"):
+        raise ValueError(f"dist.toml missing https:// endpoints.release_origin: {release_origin!r}")
+    workflow_repo = str(dist.get("signing", {}).get("workflow_repository", "")).strip()
+    if not REPO_SLUG_RE.match(workflow_repo):
+        raise ValueError(f"dist.toml signing.workflow_repository invalid: {workflow_repo!r}")
+    return dist
 
 
 def bundle_tag_for_version(
@@ -98,15 +128,17 @@ def release_uri_for_asset(
     if not REPO_SLUG_RE.match(repo):
         raise ValueError(f"invalid repository slug: {repo!r}")
     cfg = components_cfg or load_components_config(root)
-    brand = load_brand_contract(root, cfg)
-    brand_repo = str(brand["repository"]["full"])
-    releases_base = str(brand["hosts"]["releases"]["value"]).rstrip("/")
-    if repo != brand_repo:
-        if brand_repo not in releases_base:
-            raise ValueError(f"cannot substitute repo {repo!r} in releases base {releases_base!r}")
-        releases_base = releases_base.replace(brand_repo, repo, 1)
+    dist = load_dist_contract(root, cfg)
+    dist_repo = str(dist["signing"]["workflow_repository"]).strip()
+    release_origin = str(dist["endpoints"]["release_origin"]).strip().rstrip("/")
+    if repo != dist_repo:
+        parsed = urlsplit(release_origin)
+        if f"/{dist_repo}/" not in f"{parsed.path}/":
+            raise ValueError(f"cannot substitute repo {repo!r} in endpoints.release_origin {release_origin!r}")
+        new_path = parsed.path.replace(dist_repo, repo, 1)
+        release_origin = urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, parsed.fragment)).rstrip("/")
     tag = bundle_tag_for_version(bundle_version, root=root, components_cfg=cfg)
-    return f"https://{releases_base}/download/{tag}/{asset_name}"
+    return f"{release_origin}/{tag}/{asset_name}"
 
 
 def component_filename(
@@ -633,6 +665,7 @@ def validate_components_config(
 ) -> dict[str, Any]:
     cfg = load_components_config(root, components_path=components_path)
     load_brand_contract(root, cfg)
+    load_dist_contract(root, cfg)
     targets = cfg.get("targets", {})
     archives = cfg.get("archives", {})
     if not targets or not archives or not cfg.get("artefact_kinds"):

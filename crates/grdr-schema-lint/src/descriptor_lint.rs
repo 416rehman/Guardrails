@@ -25,14 +25,13 @@ pub fn check_descriptor_set(
     surfaces_toml_raw: &str,
     findings: &mut Vec<LintFinding>,
 ) -> Result<ResolvedSchemaContext, LintError> {
-    let brand = grdr_schema::parse_brand_identity_toml(brand_toml_raw);
-    if !grdr_schema::is_valid_brand_identity(&brand) {
-        return Err(LintError::ForeignDescriptorViolation {
-            file: "contracts/interface/brand/brand.toml".into(),
-            detail: "invalid or missing [identity].namespace or [identity].domain".into(),
-        });
-    }
-    let ns = brand.namespace;
+    let brand = grdr_schema::BrandManifest::parse_source(brand_toml_raw).map_err(|err| {
+        LintError::ForeignDescriptorViolation {
+            file: grdr_schema::brand::MANIFEST_PATH.into(),
+            detail: err.to_string(),
+        }
+    })?;
+    let ns = brand.identity.namespace;
     let foreign_pins = parse_foreign_files_toml(foreign_toml_raw)?;
     let ns_path_prefix = format!("{ns}/");
     let ns_pkg_prefix = format!("{ns}.");
@@ -59,6 +58,7 @@ pub fn check_descriptor_set(
     let foreign_leaves = collect_foreign_message_leaves(set, &ns_path_prefix);
     let open_enum_full_names = collect_open_enum_full_names(set);
     let mut fields = Vec::new();
+    let mut empty_messages = Vec::new();
     let mut enums = Vec::new();
     let mut options_class_wire_names = BTreeSet::new();
 
@@ -105,11 +105,15 @@ pub fn check_descriptor_set(
                 &foreign_leaves,
                 &open_enum_full_names,
                 &mut fields,
+                &mut empty_messages,
                 &mut enums,
                 findings,
             )?;
         }
     }
+
+    empty_messages.sort();
+    empty_messages.dedup();
 
     Ok(ResolvedSchemaContext {
         namespace: ns,
@@ -122,6 +126,7 @@ pub fn check_descriptor_set(
         method_scope_tag,
         method_mcp_tag,
         fields,
+        empty_messages,
         enums,
     })
 }
@@ -283,6 +288,7 @@ fn walk_message_sl01_sl07(
     foreign_leaves: &BTreeMap<String, Vec<ForeignLeaf>>,
     open_enum_full_names: &BTreeSet<String>,
     out_fields: &mut Vec<FieldSnapshot>,
+    out_empty_messages: &mut Vec<String>,
     out_enums: &mut Vec<EnumValueSnapshot>,
     findings: &mut Vec<LintFinding>,
 ) -> Result<(), LintError> {
@@ -290,6 +296,9 @@ fn walk_message_sl01_sl07(
         return Ok(());
     }
     let msg_path = format!("{prefix}.{}", msg.name);
+    if msg.fields.is_empty() {
+        out_empty_messages.push(msg_path.clone());
+    }
     if !msg.nested_extensions.is_empty() {
         findings.push(lint_err(
             "GRDR-LINT-0006",
@@ -357,6 +366,7 @@ fn walk_message_sl01_sl07(
             foreign_leaves,
             open_enum_full_names,
             out_fields,
+            out_empty_messages,
             out_enums,
             findings,
         )?;

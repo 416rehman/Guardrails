@@ -49,6 +49,15 @@ ensure_server_role_account() {
 ensure_server_role_account
 
 ensure_dir "/Library/Application Support/grdr" 0711 "root:wheel"
+BIN_DIR="/Library/Application Support/grdr/bin"
+ensure_dir "${BIN_DIR}" 0755 "root:wheel"
+for bin_file in "${BIN_DIR}"/*; do
+  if [ -e "${bin_file}" ]; then
+    refuse_if_symlink "${bin_file}"
+    chown root:wheel "${bin_file}"
+    chmod 0755 "${bin_file}"
+  fi
+done
 ensure_dir "/Library/Application Support/grdr/run" 0755 "root:wheel"
 ensure_dir "/Library/Logs/grdr" 0755 "root:wheel"
 ensure_dir "/var/lib/grdr-server" 0750 "_grdr-server:_grdr-server"

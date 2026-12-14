@@ -15,7 +15,8 @@ Everyone who writes Rust in this repository, and anyone embedding the decision e
 - Activity reads (`activity`): one engine that answers every `ActivityService` read over an `ActivitySource`, so the server (`SnapshotSource`) and the local console (the recorder source in [`grdr-store-local`](../grdr-store-local/)) return the same rows and Coverage. It refuses person and content fields before reading anything, samples Allow rows only (Block, Ask, Watch hits and Finding-linked events are always exact), suppresses small person-linked groups on raw counts together with their complement, hides people when the organisation is pseudonymous, and builds the `target_template` pattern column. `read_encoded` runs a method over protobuf bytes for the daemon's local API. Its numbers are the `[activity]` section of `contracts/limits.toml`.
 - The AIP-160 filter parser and evaluator (`aip_filter`) shared by the server's collections and Activity, bounded in length, depth and terms by `[filter]` in `contracts/limits.toml`.
 - Signing helpers for Receipts and a coded error type (`CodedError`).
-- Helpers that keep untrusted text out of logs (`log_safe`).
+- Bounded multi-layer payload decoding (`decode`, `decode_layers`, `deflate`), deterministic secret detection (`secret_markers`), and untrusted-text redaction (`redaction`, `log_safe`).
+- Schema-driven two-stage capture filtering (`capture_filter`) enforcing field dispositions (`withheld`, `redacted`, `digest_only`, `pseudonymous`, `full`) and emitting `Redaction` metadata.
 
 ## Use it
 

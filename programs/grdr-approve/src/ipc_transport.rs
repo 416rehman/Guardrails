@@ -45,15 +45,18 @@ pub fn detect_active_profile(explicit: Option<Profile>) -> Profile {
     }
     #[cfg(windows)]
     {
-        let scm_hit = grdr_wire::windows_identity::declared_scm_probe_names().is_ok_and(|names| {
-            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-            grdr_peer_os::win_peer::probe_scm_services(&refs)
-                .into_iter()
-                .any(|probe| probe.is_some())
-        });
-        let data_hit = grdr_wire::data_dirs::data_dirs(Profile::Protected)
-            .is_some_and(|dirs| trusted_protected_dir_exists(&dirs.data_dir));
-        if scm_hit || data_hit {
+        let Ok(scm_names) = grdr_wire::windows_identity::declared_scm_probe_names() else {
+            return Profile::Protected;
+        };
+        let Some(dirs) = grdr_wire::data_dirs::data_dirs(Profile::Protected) else {
+            return Profile::Protected;
+        };
+        let refs: Vec<&str> = scm_names.iter().map(String::as_str).collect();
+        if grdr_peer_os::win_peer::probe_scm_services(&refs)
+            .into_iter()
+            .any(|probe| probe.is_some())
+            || trusted_protected_dir_exists(&dirs.data_dir)
+        {
             return Profile::Protected;
         }
     }

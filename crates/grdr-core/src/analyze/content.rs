@@ -12,14 +12,9 @@ use crate::analyze::decode::{DecodeStatus, decode_payload_layers_checked};
 use crate::analyze::pack_lists::ContentRecogniserCatalog;
 use crate::analyze::types::{AnalyzeFact, AnalyzeLimits, FactOriginTag, Span};
 
-pub use crate::analyze::content_rules::{iban_valid, luhn_valid};
+pub use grdr_model::content_recognisers::FindingDetectorKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum FindingDetectorKind {
-    Secret,
-    Pii,
-}
+pub use crate::analyze::content_rules::{iban_valid, luhn_valid};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentFindingMatch {

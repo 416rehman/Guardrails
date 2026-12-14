@@ -36,6 +36,7 @@ jobs:
       systems: ${{ steps.plan.outputs.systems }}
       run: ${{ steps.plan.outputs.run }}
       rust: ${{ steps.plan.outputs.rust }}
+      check_release: ${{ steps.plan.outputs.check_release }}
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
@@ -71,6 +72,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
           LINUX: '["ubuntu-26.04"]'
           ALL_SYSTEMS: '["ubuntu-26.04", "macos-26", "windows-2025"]'
         run: |
@@ -81,10 +84,23 @@ jobs:
           if [ "$EVENT" = schedule ] && [ "$visibility" != public ]; then run=false; fi
           rust=false
           if compgen -G "crates/*/Cargo.toml" > /dev/null || compgen -G "programs/*/Cargo.toml" > /dev/null; then rust=true; fi
+          check_release=true
+          if [ "$EVENT" = pull_request ]; then
+            status=0
+            python3 -I -B .github/actions/install-tool/release_check_scope.py \
+              --diff "$PR_BASE" "$PR_HEAD" \
+              --watch .github/workflows/verify.yml || status=$?
+            if [ "$status" -eq 0 ]; then
+              check_release=false
+            elif [ "$status" -ne 1 ]; then
+              echo "::warning::Cannot evaluate PR paths for release digest check (exit $status); running check-release"
+            fi
+          fi
           {
             echo "systems=$systems"
             echo "run=$run"
             echo "rust=$rust"
+            echo "check_release=$check_release"
           } >> "$GITHUB_OUTPUT"
 
   tree-paths:
@@ -575,7 +591,7 @@ jobs:
           CHANNEL: ${{ steps.toolchain.outputs.channel }}
         run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
       - name: Compare the pins with GitHub's asset digests
-        if: matrix.os == 'ubuntu-26.04'
+        if: matrix.os == 'ubuntu-26.04' && (github.event_name != 'pull_request' || needs.plan.outputs.check_release == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

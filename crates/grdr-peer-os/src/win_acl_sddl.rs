@@ -98,19 +98,19 @@ pub(crate) fn is_privileged_os_filesystem_sid_for(
         || identities.is_trusted_service_sid(sid)
 }
 
-/// Administrators and declared Guardrails service identities; never admits `TrustedInstaller` or
+/// Administrators and declared product service identities; never admits `TrustedInstaller` or
 /// undeclared service accounts into spool/private-file peer trust.
 #[cfg(test)]
 #[must_use]
-pub(crate) fn is_trusted_guardrails_service_principal(sid: &str) -> bool {
+pub(crate) fn is_trusted_product_service_principal(sid: &str) -> bool {
     let Ok(identities) = DeclaredWindowsIdentities::embedded() else {
         return false;
     };
-    is_trusted_guardrails_service_principal_for(sid, identities)
+    is_trusted_product_service_principal_for(sid, identities)
 }
 
 #[must_use]
-pub(crate) fn is_trusted_guardrails_service_principal_for(
+pub(crate) fn is_trusted_product_service_principal_for(
     sid: &str,
     identities: &DeclaredWindowsIdentities,
 ) -> bool {
@@ -138,7 +138,7 @@ pub(crate) fn is_foreign_daemon_lock_owner_for(
 }
 
 #[must_use]
-pub(crate) fn is_declared_guardrails_service_sid_for(
+pub(crate) fn is_declared_product_service_sid_for(
     sid: &str,
     identities: &DeclaredWindowsIdentities,
 ) -> bool {
@@ -502,11 +502,11 @@ pub(crate) fn ace_grants_write(rights: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn is_declared_guardrails_service_sid(sid: &str) -> bool {
+    fn is_declared_product_service_sid(sid: &str) -> bool {
         let Ok(identities) = DeclaredWindowsIdentities::embedded() else {
             return false;
         };
-        is_declared_guardrails_service_sid_for(sid, identities)
+        is_declared_product_service_sid_for(sid, identities)
     }
 
     #[test]
@@ -542,10 +542,8 @@ mod tests {
     #[test]
     fn trusted_installer_and_undeclared_local_system_are_refused_outside_os_ancestors() {
         assert!(is_privileged_os_filesystem_sid(SID_TRUSTED_INSTALLER));
-        assert!(!is_trusted_guardrails_service_principal(
-            SID_TRUSTED_INSTALLER
-        ));
-        assert!(!is_declared_guardrails_service_sid(SID_TRUSTED_INSTALLER));
+        assert!(!is_trusted_product_service_principal(SID_TRUSTED_INSTALLER));
+        assert!(!is_declared_product_service_sid(SID_TRUSTED_INSTALLER));
 
         assert!(!private_file_principal(SID_TRUSTED_INSTALLER, None));
         assert_eq!(
@@ -721,7 +719,7 @@ mod tests {
         let local_caller = "S-1-5-21-100-200-300-1001";
 
         assert!(is_privileged_os_filesystem_sid("LA"));
-        assert!(is_trusted_guardrails_service_principal("LA"));
+        assert!(is_trusted_product_service_principal("LA"));
         assert_eq!(parse_owner_sddl_token("O:LA"), Some("LA"));
         assert_eq!(
             parse_owner_sddl_token("O:S-1-5-21-999-888-777-500"),
@@ -817,7 +815,7 @@ mod tests {
         let foreign_user = "S-1-5-21-100-200-300-1001";
         for sid in ["LG", "BU", "WD", foreign_user] {
             assert!(!is_privileged_os_filesystem_sid(sid));
-            assert!(!is_trusted_guardrails_service_principal(sid));
+            assert!(!is_trusted_product_service_principal(sid));
             assert_eq!(
                 validate_owner_sid(sid, Some(sid), None, true),
                 Err(PeerError::PathForeign)
@@ -886,13 +884,13 @@ mod tests {
         let declared_engine =
             grdr_wire::windows_identity::derive_windows_service_sid("grdr-engine").unwrap();
         assert!(is_privileged_os_filesystem_sid(&declared_engine));
-        assert!(is_trusted_guardrails_service_principal(&declared_engine));
-        assert!(is_declared_guardrails_service_sid(&declared_engine));
+        assert!(is_trusted_product_service_principal(&declared_engine));
+        assert!(is_declared_product_service_sid(&declared_engine));
         assert!(validate_owner_sid(&declared_engine, None, None, true).is_ok());
 
         for denied in [spooler.as_str(), "S-1-5-19", "LS", "S-1-5-20", "NS"] {
             assert!(!is_privileged_os_filesystem_sid(denied), "{denied}");
-            assert!(!is_trusted_guardrails_service_principal(denied), "{denied}");
+            assert!(!is_trusted_product_service_principal(denied), "{denied}");
             assert!(
                 validate_owner_sid(denied, Some(denied), None, true).is_err(),
                 "owner {denied} should fail closed"
@@ -931,9 +929,7 @@ mod tests {
         let ids = DeclaredWindowsIdentities::from_manifests(brand, custom).unwrap();
         assert!(is_privileged_os_filesystem_sid_for("S-1-5-19", &ids));
         assert!(is_privileged_os_filesystem_sid_for("LS", &ids));
-        assert!(is_trusted_guardrails_service_principal_for(
-            "S-1-5-19", &ids
-        ));
+        assert!(is_trusted_product_service_principal_for("S-1-5-19", &ids));
         assert!(!is_privileged_os_filesystem_sid_for("S-1-5-20", &ids));
         assert!(!is_privileged_os_filesystem_sid_for("NS", &ids));
     }

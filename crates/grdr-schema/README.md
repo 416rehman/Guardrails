@@ -8,9 +8,9 @@ Contributors and anyone embedding the decision engine. Operators change values b
 
 ## What it holds
 
-- The Cedar schemas for the endpoint, console and operator planes, embedded from [`contracts/cedar/`](../../contracts/cedar/), with functions to parse a schema and to check a policy against it.
+- The Cedar schemas for the endpoint, console and operator planes, embedded from [`contracts/cedar/`](../../contracts/cedar/), with functions to parse a schema and to check a policy against it. They sit behind the default `cedar` feature, so a build script or WebAssembly build that needs only the brand turns default features off.
 - The operating limits (timeouts, size caps, retry budgets) embedded from [`contracts/limits.toml`](../../contracts/limits.toml), with a typed loader (`load_embedded_limits`) that rejects invalid files.
-- The brand identity (product name, namespaces) and display strings.
+- The only reader of the brand file [`contracts/interface/brand/brand.toml`](../../contracts/interface/brand/brand.toml): `brand::embedded()` returns the typed `BrandManifest` built into the binary, `BrandManifest::parse` reads a replacement brand and refuses one that changes the wire namespace, and every refusal carries a `GRDR-BRAND-NNNN` code naming the key at fault. `BrandManifest::literals` lists the names and domain the ARCH-009 scan looks for in source code, and `windows_scm_services` the Windows services the installer creates, the only names a client trusts to host the product's pipe.
 - Data classes and capture levels that decide what a record may contain.
 - A registry of every field a rule can read.
 - `GRDR-SCHEMA-NNNN` error codes.
@@ -18,7 +18,8 @@ Contributors and anyone embedding the decision engine. Operators change values b
 ## Use it
 
 ```toml
-grdr-schema = { workspace = true }
+grdr-schema = { workspace = true }                       # brand, limits, privacy
+grdr-schema = { workspace = true, features = ["cedar"] } # also the Cedar schemas
 ```
 
 ```sh

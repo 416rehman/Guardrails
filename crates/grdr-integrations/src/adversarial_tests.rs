@@ -11,7 +11,7 @@ use grdr_model::{
     ActionClass, ApprovalGrade, FindingClass, Mode, OnFailure, PolicyPack, PolicyRule, RuleMatch,
     SigningKeypairExt,
 };
-use grdr_schema::brand::DataClass;
+use grdr_schema::DataClass;
 use jiff::Timestamp;
 use serde_json::json;
 
