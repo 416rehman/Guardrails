@@ -393,7 +393,7 @@ pub(crate) fn verify_matching_active_grant(
     }
     let action_class =
         WireActionClass::from_wire_i32(req.action_class).and_then(WireActionClass::to_model)?;
-    let control_point = crate::decision_outcome::effective_model_control_point(req);
+    let control_point = crate::decision_outcome::effective_model_control_point(origin, req);
     let resolved_target = grdr_wire::messages::decision_target(
         action_class,
         &req.target,
@@ -461,7 +461,8 @@ fn grant_applies_to_caller(
                 crate::approvals::matches_grant(guard, &grant.grant_id, req, caller, origin)
             });
     }
-    if origin == DecisionOrigin::SupervisedProxy && !crate::decision::proxy_payload_is_mediated(req)
+    if origin == DecisionOrigin::SupervisedProxy
+        && !crate::decision::proxy_payload_is_mediated(origin, req)
     {
         return false;
     }
@@ -868,6 +869,301 @@ mod tests {
             )
             .is_empty()
         );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn interactive_mediated_broker_and_gateway_follow_interactive_grant_boundaries() {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-grant-ops-mediated-cp-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::Protected,
+        )
+        .expect("init Protected daemon");
+        let now = Timestamp::now();
+        let expiry = now
+            .checked_add(SignedDuration::from_secs(300))
+            .expect("expiry");
+        let proxy_service = CallerPrincipal {
+            uid: Some(999),
+            windows_sid: None,
+            containment: Containment::Standard,
+        };
+        let alice = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: Containment::Standard,
+        };
+        let bob = CallerPrincipal {
+            uid: Some(1001),
+            windows_sid: None,
+            containment: Containment::Standard,
+        };
+        let rule_id = "proxy.test.ask";
+        let fleet_key = SigningKeypair::generate().expect("fleet key");
+
+        let make_frame = |session_id: &str,
+                          wire_cp: WireControlPoint,
+                          model_cp: ControlPoint,
+                          prov: ProvenanceSource,
+                          owner_uid: Option<u32>| {
+            let attempt = ActionAttempt {
+                id: format!("att-{session_id}"),
+                session_id: session_id.to_owned(),
+                device_id: "dev-test".to_owned(),
+                device_name: "host-test".to_owned(),
+                agent_name: "codex".to_owned(),
+                action_class: ActionClass::LlmRequest,
+                control_point: model_cp,
+                target: "https://api.example.com/v1/messages".to_owned(),
+                summary: "mediated mcp/gateway".to_owned(),
+                timestamp: now,
+                provenance: prov,
+                ..Default::default()
+            };
+            DecideRequestFrame {
+                request_id: format!("req-{session_id}"),
+                session_id: session_id.to_owned(),
+                agent: "codex".to_owned(),
+                control_point: wire_cp as i32,
+                action_class: WireActionClass::LlmRequest as i32,
+                target: "https://api.example.com/v1/messages".to_owned(),
+                summary: "mediated mcp/gateway".to_owned(),
+                raw_payload: serde_json::to_vec(&attempt).expect("serialize attempt"),
+                session_owner_uid: owner_uid,
+                ..Default::default()
+            }
+        };
+
+        let mut guard = state.inner.lock().expect("lock");
+        guard.packs.push(test_rule_pack(rule_id));
+        guard
+            .trusted_keys
+            .push(fleet_key.public_info_for(&[KeyPurpose::Grant]));
+        claim_session(&mut guard, "sess-alice", &alice, now);
+
+        let mut once_broker = Grant {
+            grant_id: "fleet-once-broker".to_owned(),
+            rule_id: rule_id.to_owned(),
+            session_id: "sess-alice".to_owned(),
+            device_id: guard.device_id.clone(),
+            action_class: ActionClass::LlmRequest,
+            target_pattern: "https://api.example.com/v1/messages".to_owned(),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            granted_at: now,
+            expires_at: Some(expiry),
+            remaining_uses: Some(1),
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        };
+        fleet_key.sign_grant(&mut once_broker).expect("sign");
+        guard.grants.push(once_broker.clone());
+
+        let mut unclaimed_grant = Grant {
+            grant_id: "fleet-unclaimed-gateway".to_owned(),
+            session_id: "sess-unclaimed".to_owned(),
+            scope: GrantScope::OneHour,
+            remaining_uses: None,
+            ..once_broker.clone()
+        };
+        fleet_key.sign_grant(&mut unclaimed_grant).expect("sign");
+        guard.grants.push(unclaimed_grant.clone());
+
+        for (wire_cp, model_cp) in [
+            (WireControlPoint::McpBroker, ControlPoint::McpBroker),
+            (WireControlPoint::Gateway, ControlPoint::Gateway),
+        ] {
+            let unowned_interactive = make_frame(
+                "sess-unclaimed",
+                wire_cp,
+                model_cp,
+                ProvenanceSource::Mediated,
+                None,
+            );
+            assert!(
+                eligible_grant_ids(
+                    &guard,
+                    &unowned_interactive,
+                    DecisionOrigin::Interactive,
+                    Some(&bob),
+                    now,
+                )
+                .is_empty(),
+                "Interactive caller must not match unclaimed session fleet grant via Mediated payload"
+            );
+            assert!(
+                verify_matching_active_grant(
+                    &guard,
+                    &unclaimed_grant.grant_id,
+                    &unowned_interactive,
+                    rule_id,
+                    now,
+                    DecisionOrigin::Interactive,
+                    Some(&bob),
+                )
+                .is_none()
+            );
+
+            let cross_account_interactive = make_frame(
+                "sess-alice",
+                wire_cp,
+                model_cp,
+                ProvenanceSource::Mediated,
+                None,
+            );
+            assert!(
+                eligible_grant_ids(
+                    &guard,
+                    &cross_account_interactive,
+                    DecisionOrigin::Interactive,
+                    Some(&bob),
+                    now,
+                )
+                .is_empty(),
+                "Interactive Bob must not spend Alice's grant via Mediated payload"
+            );
+            assert!(
+                crate::session_owners::resolve_grant_caller(
+                    &guard,
+                    &cross_account_interactive,
+                    DecisionOrigin::Interactive,
+                    Some(&bob),
+                )
+                .is_some_and(|resolved| resolved.same_principal(&bob))
+            );
+        }
+
+        let proxy_broker = make_frame(
+            "sess-alice",
+            WireControlPoint::McpBroker,
+            ControlPoint::McpBroker,
+            ProvenanceSource::Mediated,
+            alice.uid,
+        );
+        assert!(crate::decision::origin_may_spend_grants(
+            DecisionOrigin::SupervisedProxy,
+            &proxy_broker
+        ));
+        let eligible = eligible_grant_ids(
+            &guard,
+            &proxy_broker,
+            DecisionOrigin::SupervisedProxy,
+            Some(&proxy_service),
+            now,
+        );
+        assert!(eligible.contains(&once_broker.grant_id), "{eligible:?}");
+        assert_eq!(
+            verify_matching_active_grant(
+                &guard,
+                &once_broker.grant_id,
+                &proxy_broker,
+                rule_id,
+                now,
+                DecisionOrigin::SupervisedProxy,
+                Some(&proxy_service),
+            )
+            .as_deref(),
+            Some(once_broker.grant_id.as_str())
+        );
+
+        let proxy_out = crate::decision_outcome::EngineOutcome {
+            verdict: grdr_wire::messages::WireVerdict::Allow,
+            rule_id: rule_id.to_owned(),
+            reason: "approved".to_owned(),
+            labels: Vec::new(),
+            floor_fallback: false,
+            degraded_reason: String::new(),
+            consumed_grant_ids: vec![once_broker.grant_id.clone()],
+            authored_records: Vec::new(),
+            approval: None,
+        };
+        let (verdict, spent) = crate::decision::commit_outcome_and_queue(
+            &mut guard,
+            "att-proxy-broker",
+            &proxy_broker,
+            proxy_out,
+            now,
+            alice.clone(),
+            DecisionOrigin::SupervisedProxy,
+            None,
+        )
+        .expect("commit supervised proxy broker spend");
+        assert!(spent);
+        let receipt = guard
+            .recent_receipts
+            .iter()
+            .find(|r| r.receipt_id == verdict.receipt_id)
+            .expect("proxy receipt");
+        assert_eq!(receipt.control_point, ControlPoint::McpBroker);
+
+        let mut once_interactive = Grant {
+            grant_id: "fleet-once-interactive".to_owned(),
+            ..once_broker
+        };
+        fleet_key.sign_grant(&mut once_interactive).expect("sign");
+        guard.grants.push(once_interactive.clone());
+
+        let interactive_gateway = make_frame(
+            "sess-alice",
+            WireControlPoint::Gateway,
+            ControlPoint::Gateway,
+            ProvenanceSource::Mediated,
+            None,
+        );
+        assert!(crate::decision::origin_may_spend_grants(
+            DecisionOrigin::Interactive,
+            &interactive_gateway
+        ));
+        assert_eq!(
+            verify_matching_active_grant(
+                &guard,
+                &once_interactive.grant_id,
+                &interactive_gateway,
+                rule_id,
+                now,
+                DecisionOrigin::Interactive,
+                Some(&alice),
+            )
+            .as_deref(),
+            Some(once_interactive.grant_id.as_str())
+        );
+        let int_out = crate::decision_outcome::EngineOutcome {
+            verdict: grdr_wire::messages::WireVerdict::Allow,
+            rule_id: rule_id.to_owned(),
+            reason: "approved".to_owned(),
+            labels: Vec::new(),
+            floor_fallback: false,
+            degraded_reason: String::new(),
+            consumed_grant_ids: vec![once_interactive.grant_id],
+            authored_records: Vec::new(),
+            approval: None,
+        };
+        let (int_verdict, int_spent) = crate::decision::commit_outcome_and_queue(
+            &mut guard,
+            "att-int-gateway",
+            &interactive_gateway,
+            int_out,
+            now,
+            alice,
+            DecisionOrigin::Interactive,
+            None,
+        )
+        .expect("commit interactive gateway spend");
+        assert!(int_spent);
+        let int_receipt = guard
+            .recent_receipts
+            .iter()
+            .find(|r| r.receipt_id == int_verdict.receipt_id)
+            .expect("interactive receipt");
+        assert_eq!(int_receipt.control_point, ControlPoint::Hook);
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&root);
