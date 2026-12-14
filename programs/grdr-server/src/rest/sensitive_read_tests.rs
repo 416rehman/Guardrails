@@ -795,3 +795,346 @@ async fn connect_and_rest_activity_reads_keep_kv_and_audit_entries_atomic() {
     drop(state);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn rest_inventory_device(
+    id: &str,
+    tag: &str,
+    os: &str,
+    user_id: &str,
+    user_display: &str,
+) -> grdr_model::Device {
+    use grdr_model::{
+        ArtifactEntry, ArtifactKind, ArtifactScope, AssuranceLevel, AssuranceRecord,
+        ControlStrength, Device, DiscoveredAgent, InstallProfile, McpServerEntry, OnFailure,
+        TamperGrade, Visibility,
+    };
+    let now = Timestamp::now();
+    let hostname = format!("rest-{tag}-host");
+    let agent_id = format!("ag-rest-{tag}");
+    let mcp_name = format!("mcp-rest-{tag}");
+    let artifact_id = format!("art-rest-{tag}");
+    Device {
+        id: id.into(),
+        hostname: hostname.clone(),
+        os: os.into(),
+        arch: "x86_64".into(),
+        install_profile: InstallProfile::Protected,
+        daemon_version: "0.4.0".into(),
+        online: true,
+        hook_effective: true,
+        user_id: Some(user_id.into()),
+        user_display: Some(user_display.into()),
+        agents: vec![DiscoveredAgent {
+            id: agent_id.clone(),
+            name: format!("Agent {agent_id}"),
+            kind: "claude-code".into(),
+            config_path: "~/.claude".into(),
+            hook_installed: true,
+            mcp_count: 1,
+            assurance_level: AssuranceLevel::Al2Guided,
+            assurance: AssuranceRecord {
+                visibility: Visibility::Observed,
+                control: ControlStrength::ScopedBoundary,
+                on_failure: OnFailure::Open,
+                tamper: TamperGrade::User,
+            },
+            sponsor: None,
+            detected_at: now,
+        }],
+        mcp_servers: vec![McpServerEntry {
+            name: mcp_name,
+            transport: "stdio".into(),
+            command: "npx server".into(),
+            source_agent: format!("Agent {agent_id}"),
+            config_path: "~/.mcp.json".into(),
+            pinned: true,
+        }],
+        artifacts: vec![ArtifactEntry {
+            id: artifact_id.clone(),
+            name: format!("skill-{artifact_id}"),
+            kind: ArtifactKind::Skill,
+            kind_other: None,
+            scope: ArtifactScope::Workspace,
+            source_agent: format!("Agent {agent_id}"),
+            path: format!("/tmp/{artifact_id}"),
+            content_digest: "sha256:4567".into(),
+            file_count: 1,
+            total_bytes: 128,
+            usage_count: 1,
+            pinned: false,
+            risk_flags: Vec::new(),
+            device_id: id.into(),
+            device_name: hostname,
+            user_id: Some(user_id.into()),
+            detected_at: now,
+        }],
+        last_seen: now,
+        public_key: None,
+        last_refusal: None,
+    }
+}
+
+async fn seed_rest_inventory_isolation(state: &AppState) {
+    let mut guard = state.inner.write().await;
+    guard.user_directory.push(DirectoryUserRecord {
+        id: "usr_rest_def".into(),
+        display_name: "Rest Default User".into(),
+        email: "def@default.example".into(),
+        department: "Eng".into(),
+        idp_source: "scim".into(),
+        pseudonym_id: "prn_rest_def".into(),
+    });
+    guard.devices.push(rest_inventory_device(
+        "dev-rest-default",
+        "def",
+        "linux",
+        "usr_rest_def",
+        "Rest Default User",
+    ));
+    guard.devices.push(rest_inventory_device(
+        "dev-rest-second",
+        "sec",
+        "macos",
+        "usr_rest_extra",
+        "Rest Extra User",
+    ));
+    guard.devices.push(rest_inventory_device(
+        "dev-rest-foreign",
+        "foreign",
+        "linux",
+        USER_ID,
+        "Alpha Foreign User",
+    ));
+    guard.respond.device_orgs.insert(
+        "dev-rest-default".into(),
+        crate::auth::DEFAULT_TENANT.into(),
+    );
+    guard
+        .respond
+        .device_orgs
+        .insert("dev-rest-second".into(), crate::auth::DEFAULT_TENANT.into());
+    guard
+        .respond
+        .device_orgs
+        .insert("dev-rest-foreign".into(), ALPHA_TENANT.into());
+}
+
+#[tokio::test]
+async fn rest_inventory_endpoints_scope_to_organisation() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    seed_rest_inventory_isolation(&state).await;
+    let app = console_app(state);
+
+    for (uri, included, excluded) in [
+        (
+            "/v1/devices",
+            "dev-rest-default",
+            &["dev-rest-foreign", USER_ID, "Alpha Foreign User"][..],
+        ),
+        (
+            "/v1/agents",
+            "ag-rest-def",
+            &["ag-rest-foreign", "dev-rest-foreign"][..],
+        ),
+        (
+            "/v1/mcp-servers",
+            "mcp-rest-def",
+            &["mcp-rest-foreign", "dev-rest-foreign"][..],
+        ),
+        (
+            "/v1/artifacts",
+            "art-rest-def",
+            &["art-rest-foreign", "dev-rest-foreign"][..],
+        ),
+    ] {
+        let reply = rest_get(&app, Some("rest-default-console"), uri, &[]).await;
+        assert_eq!(reply.status, StatusCode::OK, "{uri}: {}", reply.body);
+        let text = reply.body.to_string();
+        assert!(text.contains(included), "{uri}: {}", reply.body);
+        for foreign in excluded {
+            assert!(
+                !text.contains(foreign),
+                "{uri} leaked {foreign}: {}",
+                reply.body
+            );
+        }
+
+        let denied = rest_get(&app, Some(ALPHA_TOK), uri, &[]).await;
+        assert_eq!(
+            denied.status,
+            StatusCode::FORBIDDEN,
+            "{uri}: {}",
+            denied.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn rest_list_devices_and_artifacts_enforce_pseudonymous_mode_and_etag() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    seed_rest_inventory_isolation(&state).await;
+    let app = console_app(state.clone());
+
+    let named = rest_get(
+        &app,
+        Some("rest-default-console"),
+        "/v1/devices?page_size=1",
+        &[],
+    )
+    .await;
+    assert_eq!(named.status, StatusCode::OK, "{}", named.body);
+    let named_etag = named.headers[header::ETAG]
+        .to_str()
+        .expect("ETag header")
+        .to_owned();
+    let named_tok = named.body["pageInfo"]["nextPageToken"]
+        .as_str()
+        .expect("nextPageToken")
+        .to_owned();
+
+    let not_mod = rest_get(
+        &app,
+        Some("rest-default-console"),
+        "/v1/devices?page_size=1",
+        &[("if-none-match", &named_etag)],
+    )
+    .await;
+    assert_eq!(not_mod.status, StatusCode::NOT_MODIFIED);
+
+    let named_filter = rest_get(
+        &app,
+        Some("rest-default-console"),
+        "/v1/devices?filter=user_id%3D%22usr_rest_def%22",
+        &[],
+    )
+    .await;
+    assert_eq!(named_filter.status, StatusCode::OK, "{}", named_filter.body);
+
+    state
+        .inner
+        .write()
+        .await
+        .org_privacy_mut(crate::auth::DEFAULT_TENANT)
+        .identity_mode = grdr_model::IdentityMode::Pseudonymous;
+
+    let invalidated = rest_get(
+        &app,
+        Some("rest-default-console"),
+        "/v1/devices?page_size=1",
+        &[("if-none-match", &named_etag)],
+    )
+    .await;
+    assert_eq!(
+        invalidated.status,
+        StatusCode::OK,
+        "privacy transition must invalidate cached If-None-Match 304: {}",
+        invalidated.body
+    );
+    let pseudo_etag = invalidated.headers[header::ETAG].to_str().unwrap();
+    assert_ne!(pseudo_etag, named_etag);
+
+    let full_pseudo = rest_get(&app, Some("rest-default-console"), "/v1/devices", &[]).await;
+    assert_eq!(full_pseudo.status, StatusCode::OK, "{}", full_pseudo.body);
+    let full_text = full_pseudo.body.to_string();
+    assert!(
+        !full_text.contains("usr_rest_def")
+            && !full_text.contains("usr_rest_extra")
+            && !full_text.contains("Rest Default User")
+            && !full_text.contains("Rest Extra User"),
+        "pseudonymous GET /v1/devices exposed raw identity fields: {}",
+        full_pseudo.body
+    );
+    let devs = full_pseudo.body["devices"].as_array().unwrap();
+    let def_dev = devs.iter().find(|d| d["id"] == "dev-rest-default").unwrap();
+    assert_eq!(def_dev["userDisplay"], "prn_rest_def");
+    assert!(
+        def_dev.get("userId").is_none_or(Value::is_null),
+        "{def_dev}"
+    );
+    assert!(
+        def_dev["artifacts"][0]
+            .get("userId")
+            .is_none_or(Value::is_null),
+        "{def_dev}"
+    );
+    let sec_dev = devs.iter().find(|d| d["id"] == "dev-rest-second").unwrap();
+    assert_eq!(sec_dev["userDisplay"], "prn_masked");
+    assert!(
+        sec_dev.get("userId").is_none_or(Value::is_null),
+        "{sec_dev}"
+    );
+
+    let replay = rest_get(
+        &app,
+        Some("rest-default-console"),
+        &format!("/v1/devices?page_size=1&page_token={named_tok}"),
+        &[],
+    )
+    .await;
+    assert_eq!(replay.status, StatusCode::BAD_REQUEST, "{}", replay.body);
+
+    let has_grdr_code = |body: &Value, expected: &str| {
+        body["details"].as_array().is_some_and(|details| {
+            details.iter().any(|detail| {
+                detail["debug"]["code"] == expected
+                    || detail["debug"]["metadata"]["code"] == expected
+            })
+        })
+    };
+
+    for filter_qs in [
+        "filter=user_id%3D%22usr_rest_def%22",
+        "filter=(os%3D%22linux%22%20AND%20user_id%3D%22usr_rest_def%22)",
+    ] {
+        let refused = rest_get(
+            &app,
+            Some("rest-default-console"),
+            &format!("/v1/devices?{filter_qs}"),
+            &[],
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+        assert!(
+            has_grdr_code(&refused.body, "GRDR-ACTIVITY-0003"),
+            "{}",
+            refused.body
+        );
+    }
+
+    let ok_filter = rest_get(
+        &app,
+        Some("rest-default-console"),
+        "/v1/devices?filter=os%3D%22linux%22",
+        &[],
+    )
+    .await;
+    assert_eq!(ok_filter.status, StatusCode::OK, "{}", ok_filter.body);
+    assert_eq!(ok_filter.body["devices"].as_array().unwrap().len(), 1);
+
+    let arts_pseudo = rest_get(&app, Some("rest-default-console"), "/v1/artifacts", &[]).await;
+    assert_eq!(arts_pseudo.status, StatusCode::OK, "{}", arts_pseudo.body);
+    assert!(
+        !arts_pseudo.body.to_string().contains("usr_rest_def")
+            && !arts_pseudo.body.to_string().contains("usr_rest_extra"),
+        "pseudonymous GET /v1/artifacts exposed userId: {}",
+        arts_pseudo.body
+    );
+    let arts_refused = rest_get(
+        &app,
+        Some("rest-default-console"),
+        "/v1/artifacts?filter=user_id%3D%22usr_rest_def%22",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        arts_refused.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        arts_refused.body
+    );
+    assert!(
+        has_grdr_code(&arts_refused.body, "GRDR-ACTIVITY-0003"),
+        "{}",
+        arts_refused.body
+    );
+}

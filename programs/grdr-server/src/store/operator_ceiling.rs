@@ -302,6 +302,9 @@ impl AppState {
                 CollectionKind::PrivacyConfig,
                 CollectionKind::ComplianceWorkspace,
                 CollectionKind::Users,
+                CollectionKind::Sessions,
+                CollectionKind::Devices,
+                CollectionKind::Artifacts,
                 CollectionKind::ConnectConfig,
             ] {
                 self.bump_revision(kind);
@@ -1433,6 +1436,9 @@ mod tests {
         b.inner.write().await.privacy.identity_mode = IdentityMode::Named;
         b.inner.write().await.otlp_config.enabled = true;
         let before = b.revisions.current(CollectionKind::PrivacyConfig);
+        let before_sessions = b.revisions.current(CollectionKind::Sessions);
+        let before_devices = b.revisions.current(CollectionKind::Devices);
+        let before_artifacts = b.revisions.current(CollectionKind::Artifacts);
         let operator = operator();
         let applied = apply_works_council(&a).await;
         let current = a
@@ -1486,6 +1492,21 @@ mod tests {
             b.revisions.current(CollectionKind::PrivacyConfig),
             before,
             "cached reads on the other replica refresh"
+        );
+        assert_ne!(
+            b.revisions.current(CollectionKind::Sessions),
+            before_sessions,
+            "cached session reads on the other replica refresh"
+        );
+        assert_ne!(
+            b.revisions.current(CollectionKind::Devices),
+            before_devices,
+            "cached device reads on the other replica refresh"
+        );
+        assert_ne!(
+            b.revisions.current(CollectionKind::Artifacts),
+            before_artifacts,
+            "cached artifact reads on the other replica refresh"
         );
     }
 
