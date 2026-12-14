@@ -102,8 +102,6 @@ impl DaemonState {
             req.request_id.clone()
         };
         let principal = caller.cloned().unwrap_or_else(default_principal);
-        let effective_cp = effective_control_point(req);
-        let verified_provenance = verified_provenance_for_request(origin, req);
         let (epoch, device_id, pre_kill_reason, pre_frozen, eligible_grant_ids, receipt_principal) = {
             let mut guard = self
                 .inner
@@ -144,26 +142,15 @@ impl DaemonState {
             Err(EngineMiss::TooLarge(reason))
         } else {
             let internal_req_id = format!("fwd-{}", uuid::Uuid::now_v7().simple());
-            let attributes = extract_trusted_proxy_attributes(req, origin);
-            let fwd = EngineForwardFrame {
-                request_id: internal_req_id.clone(),
-                attempt_id: attempt_id.clone(),
-                agent: req.agent.clone(),
-                control_point: effective_cp as i32,
-                action_class: req.action_class,
-                session_id: req.session_id.clone(),
-                target: req.target.clone(),
-                summary: req.summary.clone(),
-                command_line: req.command_line.clone(),
-                received_mono_ms: req.emitted_mono_ms,
+            let fwd = build_engine_forward_frame(
+                internal_req_id,
+                attempt_id.clone(),
+                req,
+                origin,
                 epoch,
-                tool_name: req.tool_name.clone(),
                 device_id,
                 eligible_grant_ids,
-                attributes,
-                cwd: req.cwd.clone(),
-                provenance: WireProvenanceSource::from_model(verified_provenance) as i32,
-            };
+            );
             forward_to_engine_slot(&self.engine, fwd)
         };
 
@@ -303,7 +290,7 @@ pub(crate) fn commit_outcome_and_queue(
         }
     }
     let mut frame = match record_decision_audit_with_id(
-        guard, attempt_id, receipt_id, req, out, now, principal, workload,
+        guard, attempt_id, receipt_id, req, out, now, principal, origin, workload,
     ) {
         Ok(frame) => frame,
         Err(err) => {
@@ -357,6 +344,39 @@ fn stage_grant_spends(data: &mut DaemonData, used_ids: &[String]) -> bool {
         }
     }
     spent
+}
+
+pub(crate) fn build_engine_forward_frame(
+    request_id: String,
+    attempt_id: String,
+    req: &DecideRequestFrame,
+    origin: DecisionOrigin,
+    epoch: u64,
+    device_id: String,
+    eligible_grant_ids: Vec<String>,
+) -> EngineForwardFrame {
+    let effective_cp = effective_control_point(origin, req);
+    let verified_provenance = verified_provenance_for_request(origin, req);
+    let attributes = extract_trusted_proxy_attributes(req, origin);
+    EngineForwardFrame {
+        request_id,
+        attempt_id,
+        agent: req.agent.clone(),
+        control_point: effective_cp as i32,
+        action_class: req.action_class,
+        session_id: req.session_id.clone(),
+        target: req.target.clone(),
+        summary: req.summary.clone(),
+        command_line: req.command_line.clone(),
+        received_mono_ms: req.emitted_mono_ms,
+        epoch,
+        tool_name: req.tool_name.clone(),
+        device_id,
+        eligible_grant_ids,
+        attributes,
+        cwd: req.cwd.clone(),
+        provenance: WireProvenanceSource::from_model(verified_provenance) as i32,
+    }
 }
 
 fn forward_to_engine_slot(
@@ -1453,15 +1473,15 @@ mod tests {
         };
 
         assert_eq!(
-            effective_control_point(&connector_req),
+            effective_control_point(DecisionOrigin::SupervisedProxy, &connector_req),
             WireControlPoint::Connector
         );
         assert_eq!(
-            effective_control_point(&proxy_claimed_req),
+            effective_control_point(DecisionOrigin::SupervisedProxy, &proxy_claimed_req),
             WireControlPoint::Connector
         );
         assert_eq!(
-            effective_control_point(&empty_proxy_req),
+            effective_control_point(DecisionOrigin::SupervisedProxy, &empty_proxy_req),
             WireControlPoint::Hook
         );
         assert_eq!(
@@ -1667,9 +1687,13 @@ mod tests {
                 raw_payload,
                 ..Default::default()
             };
-            assert_eq!(effective_control_point(&frame), expected_wire, "{req_id}");
             assert_eq!(
-                effective_model_control_point(&frame),
+                effective_control_point(origin, &frame),
+                expected_wire,
+                "{req_id}"
+            );
+            assert_eq!(
+                effective_model_control_point(origin, &frame),
                 expected_model,
                 "{req_id}"
             );
@@ -1692,5 +1716,225 @@ mod tests {
             assert_eq!(saved.control_point, expected_model, "{req_id}");
             assert_ne!(saved.control_point, ControlPoint::Sandbox, "{req_id}");
         }
+    }
+
+    #[test]
+    fn interactive_mediated_broker_and_gateway_payloads_cannot_reach_mediated_control_or_provenance()
+     {
+        let state = engine_loss_state("interactive-mediated-boundary", true, Vec::new());
+        let caller = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: crate::types::Containment::Standard,
+        };
+        let now = now_wall_checked().expect("wall time");
+        let make_mediated_frame = |req_id: &str, session_id: &str, wire_cp: WireControlPoint| {
+            let model_cp = wire_cp.to_model().expect("model control point");
+            let attempt = grdr_model::ActionAttempt {
+                id: format!("att-{req_id}"),
+                session_id: session_id.to_owned(),
+                agent_name: "codex".to_owned(),
+                action_class: grdr_model::ActionClass::Exec,
+                control_point: model_cp,
+                target: "echo ok".to_owned(),
+                timestamp: now,
+                provenance: ProvenanceSource::Mediated,
+                attributes: BTreeMap::from([
+                    ("cloud.verified".into(), "true".into()),
+                    ("tenant.verified".into(), "true".into()),
+                ]),
+                ..Default::default()
+            };
+            DecideRequestFrame {
+                request_id: req_id.to_owned(),
+                session_id: session_id.to_owned(),
+                agent: "codex".to_owned(),
+                control_point: wire_cp as i32,
+                action_class: WireActionClass::Exec as i32,
+                target: "echo ok".to_owned(),
+                command_line: "echo ok".to_owned(),
+                raw_payload: serde_json::to_vec(&attempt).expect("serialize mediated attempt"),
+                ..Default::default()
+            }
+        };
+
+        for (label, wire_cp, model_cp) in [
+            (
+                "mcp-broker",
+                WireControlPoint::McpBroker,
+                ControlPoint::McpBroker,
+            ),
+            ("gateway", WireControlPoint::Gateway, ControlPoint::Gateway),
+        ] {
+            let req = make_mediated_frame(
+                &format!("req-int-{label}"),
+                &format!("sess-int-{label}"),
+                wire_cp,
+            );
+
+            assert!(
+                !proxy_payload_is_mediated(DecisionOrigin::Interactive, &req),
+                "{label}: Interactive must never satisfy proxy_payload_is_mediated"
+            );
+            assert_eq!(
+                effective_control_point(DecisionOrigin::Interactive, &req),
+                WireControlPoint::Hook,
+                "{label}: Interactive mediated payload must normalize to Hook"
+            );
+            assert_eq!(
+                effective_model_control_point(DecisionOrigin::Interactive, &req),
+                ControlPoint::Hook,
+                "{label}: Interactive mediated payload model control point must be Hook"
+            );
+            let interactive_prov =
+                verified_provenance_for_request(DecisionOrigin::Interactive, &req);
+            assert_eq!(
+                interactive_prov,
+                ProvenanceSource::Unverified,
+                "{label}: Interactive cannot reach Mediated provenance"
+            );
+            assert!(
+                interactive_prov.evidence_grade() < ProvenanceSource::Mediated.evidence_grade(),
+                "{label}: Interactive evidence_grade must stay below Mediated (2)"
+            );
+            assert!(extract_trusted_proxy_attributes(&req, DecisionOrigin::Interactive).is_empty());
+
+            let int_fwd = build_engine_forward_frame(
+                format!("fwd-int-{label}"),
+                format!("att-int-{label}"),
+                &req,
+                DecisionOrigin::Interactive,
+                1,
+                "dev-test".to_owned(),
+                Vec::new(),
+            );
+            assert_eq!(int_fwd.control_point, WireControlPoint::Hook as i32);
+            assert_eq!(int_fwd.provenance, WireProvenanceSource::Unverified as i32);
+            assert!(int_fwd.attributes.is_empty());
+
+            let int_verdict = state
+                .decide_request(&req, Some(&caller))
+                .expect("interactive McpBroker/Gateway request still evaluates");
+            let guard = state.inner.lock().expect("lock daemon state");
+            let int_receipt = guard
+                .recent_receipts
+                .iter()
+                .find(|r| r.receipt_id == int_verdict.receipt_id)
+                .expect("interactive receipt");
+            assert_eq!(int_receipt.control_point, ControlPoint::Hook);
+            assert_ne!(int_receipt.control_point, model_cp);
+            drop(guard);
+
+            assert!(proxy_payload_is_mediated(
+                DecisionOrigin::SupervisedProxy,
+                &req
+            ));
+            assert_eq!(
+                effective_control_point(DecisionOrigin::SupervisedProxy, &req),
+                wire_cp
+            );
+            assert_eq!(
+                effective_model_control_point(DecisionOrigin::SupervisedProxy, &req),
+                model_cp
+            );
+            assert_eq!(
+                verified_provenance_for_request(DecisionOrigin::SupervisedProxy, &req),
+                ProvenanceSource::Mediated
+            );
+            assert!(origin_may_spend_grants(
+                DecisionOrigin::SupervisedProxy,
+                &req
+            ));
+
+            let proxy_fwd = build_engine_forward_frame(
+                format!("fwd-proxy-{label}"),
+                format!("att-proxy-{label}"),
+                &req,
+                DecisionOrigin::SupervisedProxy,
+                1,
+                "dev-test".to_owned(),
+                Vec::new(),
+            );
+            assert_eq!(proxy_fwd.control_point, wire_cp as i32);
+            assert_eq!(proxy_fwd.provenance, WireProvenanceSource::Mediated as i32);
+
+            let proxy_verdict = state
+                .decide_request_with_origin(
+                    &req,
+                    Some(&caller),
+                    DecisionOrigin::SupervisedProxy,
+                    None,
+                )
+                .expect("supervised proxy McpBroker/Gateway evaluates");
+            let guard = state.inner.lock().expect("lock daemon state");
+            let proxy_receipt = guard
+                .recent_receipts
+                .iter()
+                .find(|r| r.receipt_id == proxy_verdict.receipt_id)
+                .expect("supervised proxy receipt");
+            assert_eq!(proxy_receipt.control_point, model_cp);
+            drop(guard);
+
+            for sensor_origin in [
+                DecisionOrigin::BuiltInSensor,
+                DecisionOrigin::ExternalSensor,
+            ] {
+                assert!(!proxy_payload_is_mediated(sensor_origin, &req));
+                assert_eq!(
+                    effective_control_point(sensor_origin, &req),
+                    WireControlPoint::Hook
+                );
+                assert!(!origin_may_spend_grants(sensor_origin, &req));
+            }
+        }
+
+        let spoof_proxy =
+            make_mediated_frame("req-int-proxy", "sess-int-proxy", WireControlPoint::Proxy);
+        assert!(!proxy_payload_is_mediated(
+            DecisionOrigin::Interactive,
+            &spoof_proxy
+        ));
+        assert_eq!(
+            effective_control_point(DecisionOrigin::Interactive, &spoof_proxy),
+            WireControlPoint::Hook
+        );
+        assert_eq!(
+            verified_provenance_for_request(DecisionOrigin::Interactive, &spoof_proxy),
+            ProvenanceSource::Unverified
+        );
+        let err = state
+            .decide_request(&spoof_proxy, Some(&caller))
+            .expect_err("interactive Proxy control point must fail closed");
+        assert!(err.contains("GRDR-DAEM-0022"), "{err}");
+
+        let claimed_mcp_attempt = grdr_model::ActionAttempt {
+            id: "att-mcp-claimed".into(),
+            session_id: "sess-mcp-claimed".into(),
+            agent_name: "grdr-mcp".into(),
+            action_class: grdr_model::ActionClass::McpCall,
+            control_point: ControlPoint::McpBroker,
+            target: "srv/read_file".into(),
+            timestamp: now,
+            provenance: ProvenanceSource::Claimed,
+            ..Default::default()
+        };
+        let claimed_mcp_req = DecideRequestFrame {
+            request_id: "req-mcp-claimed".into(),
+            session_id: "sess-mcp-claimed".into(),
+            agent: "grdr-mcp".into(),
+            control_point: WireControlPoint::McpBroker as i32,
+            action_class: WireActionClass::McpCall as i32,
+            target: "srv/read_file".into(),
+            raw_payload: serde_json::to_vec(&claimed_mcp_attempt).expect("claimed mcp json"),
+            ..Default::default()
+        };
+        assert_eq!(
+            effective_control_point(DecisionOrigin::Interactive, &claimed_mcp_req),
+            WireControlPoint::Connector
+        );
+        assert_eq!(
+            verified_provenance_for_request(DecisionOrigin::Interactive, &claimed_mcp_req),
+            ProvenanceSource::Claimed
+        );
     }
 }
