@@ -17,6 +17,7 @@ pub mod hunt_sql;
 pub mod jobs;
 pub mod keys;
 pub mod operator_namespaces;
+pub mod outbox;
 pub mod relational;
 pub mod schema_migration;
 mod schema_steps;
@@ -44,8 +45,9 @@ pub use bus::{
 };
 pub use clock::Clock;
 pub use dist::{
-    CODE_CFG_PROFILE_CLOSURE, DistManifest, DistSigning, ProfileAdapterRule, ProfileClosureRequest,
-    ResolvedProfileClosure, load_embedded_dist_manifest, parse_dist_toml, resolve_profile_closure,
+    CODE_CFG_PROFILE_CLOSURE, DistManifest, DistSigning, DistUpdateSource, ProfileAdapterRule,
+    ProfileClosureRequest, ResolvedProfileClosure, load_embedded_dist_manifest, parse_dist_toml,
+    resolve_profile_closure,
 };
 pub use dlp::{
     BaselineLifecycle, CODE_DLP_BASELINE_FAILED, CODE_DLP_DECLASSIFY_MISMATCH, CODE_DLP_HONEYTOKEN,
@@ -78,6 +80,13 @@ mod token_use;
 pub use keys::{
     CODE_KEYS_CONFIG, CODE_KEYS_DENIED, CODE_KEYS_INTEGRITY, CODE_KEYS_UNAVAILABLE, KeyBackendKind,
     KeyError, KeyFailure, KeyPort, RootBinding, SecretBytes, WrappedRootSecret,
+};
+pub use outbox::{
+    InvalidOutboxRow, OUTBOX_DEAD_LETTER_TABLE, OUTBOX_DESTINATION_TABLE, OUTBOX_EGRESS_TABLE,
+    OutboxConfigSnapshot, OutboxDeadLetterRow, OutboxDeliveryKey, OutboxDeliverySigner,
+    OutboxDestinationRow, OutboxImportPort, OutboxRowCount, dead_letter_destination,
+    validate_dead_letter_batch, validate_dead_letter_export_bounds, validate_dead_letter_row,
+    validate_destination_row, validate_egress_json,
 };
 pub use relational::{
     DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, OperatorKvRepo,

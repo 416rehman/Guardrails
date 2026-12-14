@@ -3,11 +3,14 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::limits_activity::ActivityLimits;
 pub use crate::limits_airgap::AirgapLimits;
 use crate::limits_egress::EgressLimits;
 pub use crate::limits_federation::ServerFederationLimits;
+pub use crate::limits_filter::FilterLimits;
 pub use crate::limits_ipc::EndpointIpcLimits;
 pub use crate::limits_keys::ServerKeysLimits;
+pub use crate::limits_latency::EndpointLatencyMs;
 pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocationOffline};
 use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
@@ -34,6 +37,8 @@ pub struct LimitsConfig {
     pub updater: UpdaterLimits,
     pub egress: EgressLimits,
     pub cli: CliLimits,
+    pub activity: ActivityLimits,
+    pub filter: FilterLimits,
     pub model: ModelLimits,
     pub docs: crate::limits_docs::DocsLimits,
 }
@@ -225,23 +230,6 @@ pub struct EndpointDiskMb {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EndpointLatencyMs {
-    pub hook_linux_p50: u32,
-    pub hook_linux_p99: u32,
-    pub hook_macos_p50: u32,
-    pub hook_macos_p99: u32,
-    pub hook_windows_p50: u32,
-    pub hook_windows_p99: u32,
-    pub shim_hang_max: u32,
-    pub watchdog_margin: u32,
-    pub policy_1000_p99: u32,
-    pub fastpath_cached_us: u32,
-    pub fastpath_uncached_us: u32,
-    pub proxy_added_p99: u32,
-    pub proxy_first_byte_p99: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointEnrolmentLimits {
     pub record_max_bytes: u64,
     pub credential_file_max_bytes: u64,
@@ -357,6 +345,7 @@ pub struct RetryPolicy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerLimits {
     pub federation: ServerFederationLimits,
+    pub connector_wasm: crate::limits_connector_wasm::WasmComponentLimits,
     pub ingest: ServerIngestLimits,
     pub lake: ServerLakeLimits,
     pub relational: ServerRelationalLimits,
@@ -414,6 +403,7 @@ pub struct ServerRestLimits {
     pub policy_changes_per_tenant: usize,
     pub managed_resources_per_collection: usize,
     pub mcp_proposals_per_tenant: usize,
+    pub audit_ring_total_entries: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

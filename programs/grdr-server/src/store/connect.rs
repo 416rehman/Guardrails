@@ -18,7 +18,7 @@ use super::AppState;
 use super::connect_mdm::{CODE_CONNECT_INVALID, default_installers, render_mdm_artifact};
 use super::connect_mdm_scripts::ScriptMaterial;
 
-const CODE_CONNECT_NOT_FOUND: &str = "GRDR-CONNECT-0002";
+pub(crate) const CODE_CONNECT_NOT_FOUND: &str = "GRDR-CONNECT-0002";
 const SECONDS_PER_DAY: i64 = 86_400;
 
 /// The readers a key names, trimmed and deduplicated, within the bounds an enrolment record
@@ -48,7 +48,7 @@ impl AppState {
         let deployment_keys = self.deployment_keys(org_id)?;
         let guard = self.inner.read().await;
         let integrations = guard
-            .integrations
+            .integrations_for(org_id)
             .iter()
             .cloned()
             .map(|mut item| {
@@ -174,6 +174,7 @@ impl AppState {
             ),
             target: key.id.clone(),
             timestamp: now,
+            org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
@@ -203,6 +204,7 @@ impl AppState {
             summary: format!("Revoked deployment key `{}`", updated.label),
             target: updated.id.clone(),
             timestamp: now,
+            org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
@@ -319,10 +321,10 @@ impl AppState {
             .map_err(|_| failed())
     }
 
-    pub async fn list_integrations(&self) -> Vec<IntegrationEntry> {
+    pub async fn list_integrations(&self, org_id: &str) -> Vec<IntegrationEntry> {
         let guard = self.inner.read().await;
         guard
-            .integrations
+            .integrations_for(org_id)
             .iter()
             .cloned()
             .map(|mut item| {
@@ -334,12 +336,13 @@ impl AppState {
 
     pub async fn check_integration_readiness(
         &self,
+        org_id: &str,
         id: &str,
     ) -> Result<IntegrationEntry, CodedError> {
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
         let idx = guard
-            .integrations
+            .integrations_for(org_id)
             .iter()
             .position(|item| item.id == id)
             .ok_or_else(|| {
@@ -351,8 +354,8 @@ impl AppState {
             })?;
 
         let updated = {
-            let entry = guard
-                .integrations
+            let entries = guard.org_integrations_mut(org_id);
+            let entry = entries
                 .get_mut(idx)
                 .ok_or_else(|| CodedError::new(CODE_CONNECT_NOT_FOUND, "Missing entry", "Retry"))?;
             if entry.state != IntegrationHealthState::NotConfigured {
@@ -381,6 +384,7 @@ impl AppState {
                 summary: format!("Checked readiness for `{}`", updated.name),
                 target: updated.id.clone(),
                 timestamp: now,
+                org_id: Some(org_id.to_owned()),
             },
         );
         self.persist_store(&guard)?;

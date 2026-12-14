@@ -163,7 +163,8 @@ impl AppState {
         job_id: &str,
     ) -> Result<JobRecord, ApiError> {
         let job = OperationJournal::new(&self.kv, &self.limits).cancel(&auth.tenant_id, job_id)?;
-        self.audit_endpoint(
+        self.audit_org_endpoint(
+            journal_org(&auth.tenant_id),
             CANCEL_AUDIT_KIND,
             &auth.principal_id,
             &format!("operations/{job_id}"),

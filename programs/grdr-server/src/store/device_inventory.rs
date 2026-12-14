@@ -149,6 +149,12 @@ impl AppState {
         {
             return Err(self.undo_checkin(&device_id, rollback.as_ref(), left_from, err));
         }
+        let device_org = guard
+            .respond
+            .device_orgs
+            .get(&device_id)
+            .cloned()
+            .unwrap_or_else(|| enrolment.org_id.clone());
         let (packs, grants, kill_switch) = {
             let code_before = previous
                 .as_ref()
@@ -163,6 +169,7 @@ impl AppState {
                     actor: device.id.clone(),
                     summary: format!("Endpoint {} refused a check-in reply ({code})", device.id),
                     target: device.id.clone(),
+                    org_id: Some(device_org.clone()),
                     policy_change: None,
                 });
             }
@@ -185,6 +192,7 @@ impl AppState {
                             device.agents.len()
                         ),
                         target: device.id.clone(),
+                        org_id: Some(device_org.clone()),
                         policy_change: None,
                     },
                 );
@@ -197,6 +205,7 @@ impl AppState {
                     actor: device.id.clone(),
                     summary: format!("Endpoint {} left the organisation", device.id),
                     target: device.id.clone(),
+                    org_id: Some(device_org.clone()),
                     policy_change: None,
                 });
             }
@@ -216,7 +225,7 @@ impl AppState {
             }
             (
                 guard
-                    .packs
+                    .packs_for(&device_org)
                     .iter()
                     .filter(|_| admitted)
                     .filter(|pack| verify_pack(pack, &trusted_keys) == SignatureStatus::Verified)
@@ -234,7 +243,7 @@ impl AppState {
                     .cloned()
                     .collect(),
                 if admitted {
-                    guard.kill_switch.clone()
+                    guard.kill_switch_for(&device_org).clone()
                 } else {
                     KillSwitchState::Inactive
                 },
@@ -246,7 +255,7 @@ impl AppState {
             tracing::warn!(code = %err.code, message = %err.message, "Could not store the server certificate keys a device accepts");
         }
         self.emit_live(
-            &enrolment.org_id,
+            &device_org,
             "inventory:read",
             "inventory.device",
             format!(
@@ -266,6 +275,105 @@ impl AppState {
             trusted_keys,
             tls_pins: self.tls_rotation.published_pins(),
             enrolment: Some(enrolment),
+        })
+    }
+
+    pub async fn record_update_report(
+        &self,
+        endpoint: &EndpointRequest,
+        mut report: grdr_model::UpdateReport,
+        now: Timestamp,
+    ) -> Result<grdr_proto::canonical::fleet::ReportUpdateResponse, CodedError> {
+        let device_id = endpoint.proof.device_id.clone();
+        if report.device_id != device_id {
+            return Err(forbidden(
+                "UpdateReport device ID does not match the credential.",
+            ));
+        }
+        if report.report_id.trim().is_empty() || report.channel.trim().is_empty() {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "UpdateReport requires non-empty report_id and channel.",
+                "Supply a complete UpdateReport message.",
+            ));
+        }
+        let _ = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
+        report.reported_at = report.reported_at.min(now);
+
+        let mut guard = self.inner.write().await;
+        let device_org = guard.org_for_device(&device_id).to_owned();
+        let audit = AuditEntry {
+            id: format!("aud_{}", Uuid::now_v7().simple()),
+            timestamp: now,
+            kind: "device.update_report".into(),
+            actor: device_id.clone(),
+            summary: format!(
+                "Update {} {}: {} -> {} (slot {})",
+                report.channel,
+                report.outcome,
+                report.from_version,
+                report.target_version,
+                report.active_slot
+            ),
+            target: device_id.clone(),
+            org_id: Some(device_org.clone()),
+            policy_change: None,
+        };
+
+        self.append_endpoint_audit(&mut guard, &[audit])?;
+        if !guard
+            .update_reports
+            .iter()
+            .any(|r| r.device_id == device_id && r.report_id == report.report_id)
+        {
+            guard.update_reports.push(report.clone());
+            if guard.update_reports.len() > super::MAX_RETAINED_EVENTS {
+                let overflow = guard
+                    .update_reports
+                    .len()
+                    .saturating_sub(super::MAX_RETAINED_EVENTS);
+                guard.update_reports.drain(..overflow);
+            }
+        }
+        if let Some(storage) = &self.storage {
+            storage.persist_update_reports(&guard.update_reports)?;
+        }
+        drop(guard);
+
+        self.emit_live(
+            &device_org,
+            "inventory:read",
+            "inventory.update_report",
+            format!(
+                "Endpoint {} update report ({}): {} -> {}",
+                device_id, report.outcome, report.from_version, report.target_version
+            ),
+            None,
+        );
+
+        Ok(grdr_proto::canonical::fleet::ReportUpdateResponse {
+            accepted: true,
+            server_time: Some(grdr_proto::canonical::common_types::ProtoTimestamp {
+                seconds: now.as_second(),
+                nanos: now.subsec_nanosecond(),
+            }),
+        })
+    }
+
+    pub async fn pending_commands_for_device(
+        &self,
+        endpoint: &EndpointRequest,
+        requested_device_id: &str,
+    ) -> Result<grdr_proto::canonical::fleet::PendingCommandsResponse, CodedError> {
+        let device_id = endpoint.proof.device_id.clone();
+        if !requested_device_id.trim().is_empty() && requested_device_id != device_id {
+            return Err(forbidden(
+                "PendingCommands device ID does not match the credential.",
+            ));
+        }
+        let _ = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
+        Ok(grdr_proto::canonical::fleet::PendingCommandsResponse {
+            commands: Vec::new(),
         })
     }
 }

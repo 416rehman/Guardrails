@@ -92,7 +92,7 @@ pub async fn get_overview(
     if let Some(not_mod) = etag_not_modified(&headers, &rev) {
         return not_mod;
     }
-    let ov = state.overview().await;
+    let ov = state.overview(&auth.tenant_id).await;
     let body = json!({
         "totalDevices": ov.total_devices,
         "onlineDevices": ov.online_devices,
@@ -303,7 +303,25 @@ pub async fn list_sessions(
     if let Err(err) = authorize_rest(&auth, RestPolicy::read("activity:read")) {
         return api_error_json_response(&err);
     }
-    let rows = state.sessions().await;
+    let tenant = match crate::rpc::activity_reads::tenant_ctx(&auth) {
+        Ok(t) => t,
+        Err(err) => return api_error_json_response(&err),
+    };
+    let filter_text = q.filter.as_deref().unwrap_or("");
+    let identity_mode = state
+        .inner
+        .read()
+        .await
+        .effective_privacy_for(&auth.tenant_id)
+        .identity_mode;
+    if let Err(err) = crate::rpc::activity::check_session_filter_privacy(
+        identity_mode,
+        filter_text,
+        &state.limits.filter,
+    ) {
+        return api_error_json_response(&err);
+    }
+    let rows = state.org_sessions(&tenant).await;
     match page_collection_ctx(
         &state,
         &auth,
@@ -311,7 +329,7 @@ pub async fn list_sessions(
         PageParams {
             page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
-            filter: q.filter.as_deref().unwrap_or(""),
+            filter: filter_text,
             order_by: q.order_by.as_deref().unwrap_or(""),
         },
         crate::rpc::CollectionPageSpec {
@@ -339,7 +357,11 @@ pub async fn get_session(
     if let Err(err) = authorize_rest(&auth, RestPolicy::read("activity:read")) {
         return api_error_json_response(&err);
     }
-    match state.session_detail(&id).await {
+    let tenant = match crate::rpc::activity_reads::tenant_ctx(&auth) {
+        Ok(t) => t,
+        Err(err) => return api_error_json_response(&err),
+    };
+    match state.org_session_detail(&tenant, &id).await {
         Ok(detail) => {
             let rev = revision_for_ctx(&state, &auth, CollectionKind::Sessions, &id);
             let attempts: Vec<_> = detail.attempts.iter().map(attempt_to_proto).collect();

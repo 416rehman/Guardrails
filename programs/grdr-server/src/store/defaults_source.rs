@@ -359,7 +359,7 @@ pub(crate) fn collect_recorded_bases_and_resolve(
 impl super::AppState {
     pub async fn compliance_setting_sources(&self, tenant_id: &str) -> Vec<SettingValueSource> {
         let guard = self.inner.read().await;
-        match guard.effective_compliance() {
+        match guard.effective_compliance_for(tenant_id) {
             Some(comp) => {
                 let summary = super::surfaces_comply_helpers::build_retention_summary(
                     &comp,
@@ -476,7 +476,7 @@ mod tests {
         assert!(ws.config_options.is_some());
 
         let connect = state
-            .connect_config("org-default")
+            .connect_config(crate::auth::DEFAULT_TENANT)
             .await
             .expect("connect config");
         assert_eq!(connect.default_key_profile, "enforced");

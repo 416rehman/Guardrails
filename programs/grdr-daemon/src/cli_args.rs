@@ -8,7 +8,6 @@ use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
 use grdr_model::InstallProfile;
-use grdr_os_service::unix_control::send_systemd_notify;
 use thiserror::Error;
 
 use crate::cli_startup::{resolve_dirs, resolve_profile};
@@ -94,6 +93,12 @@ pub(crate) struct Args {
     /// with the service stopped.
     #[arg(long, conflicts_with_all = ["self_test", "enrol_approver"])]
     pub(crate) reset_state: bool,
+    /// Seal a bounded single-use handover marker for the active update slot and exit.
+    #[arg(long, conflicts_with_all = ["self_test", "enrol_approver", "reset_state"])]
+    pub(crate) prepare_handover: bool,
+    /// Resume after an in-place binary swap, adopting preserved listeners and consuming the handover marker.
+    #[arg(long, conflicts_with_all = ["self_test", "enrol_approver", "reset_state", "prepare_handover"])]
+    pub(crate) handover: bool,
 }
 
 pub(crate) fn run_self_test(args: &Args) -> Result<(), DaemonError> {
@@ -125,15 +130,5 @@ pub(crate) fn run_state_reset(args: &Args) -> Result<(), DaemonError> {
         "Start the daemon service to reset its state. It moves the previous files into {} and starts healthy.",
         backup_dir.display()
     );
-    Ok(())
-}
-
-pub(crate) fn notify_systemd_msg(msg: &str) -> Result<(), DaemonError> {
-    if let Ok(notify_sock) = std::env::var("NOTIFY_SOCKET")
-        && !notify_sock.trim().is_empty()
-    {
-        send_systemd_notify(&notify_sock, msg)
-            .map_err(|e| DaemonError::RuntimeFailed(format!("systemd notify: {e}")))?;
-    }
     Ok(())
 }

@@ -36,7 +36,12 @@ pub async fn get_kill_switch(
     if let Err(err) = authorize_rest(&auth, RestPolicy::read("response:read")) {
         return api_error_json_response(&err);
     }
-    let ks = state.inner.read().await.kill_switch.clone();
+    let ks = state
+        .inner
+        .read()
+        .await
+        .kill_switch_for(&auth.tenant_id)
+        .clone();
     let tag = super::etag::source_etag(&state, &auth, super::endpoints::EtagSource::KillSwitch);
     super::etag::with_tag(
         Json(json!({ "killSwitch": kill_switch_to_proto(&ks) })).into_response(),
@@ -85,7 +90,7 @@ pub async fn put_kill_switch(
         reason,
         duration_minutes,
     };
-    match state.set_kill_switch(input).await {
+    match state.set_kill_switch(&auth.tenant_id, input).await {
         Ok(ks) => {
             state.bump_revision(CollectionKind::KillSwitch);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -112,6 +117,7 @@ pub async fn update_finding(
     };
     match state
         .update_finding(
+            &auth.tenant_id,
             &id,
             UpdateFindingInput {
                 lifecycle,
@@ -148,6 +154,7 @@ pub async fn decide_approval(
     }
     match state
         .decide_approval(
+            &auth.tenant_id,
             id,
             DecideApprovalInput {
                 approve: req.approve,
@@ -174,7 +181,7 @@ pub async fn list_integrations(
         return api_error_json_response(&err);
     }
     let integrations: Vec<_> = state
-        .list_integrations()
+        .list_integrations(&auth.tenant_id)
         .await
         .iter()
         .map(integration_to_proto)

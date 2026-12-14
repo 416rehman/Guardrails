@@ -77,7 +77,7 @@ pub fn handle_authenticated_client<S: FrameStream>(
                 let mono = clock
                     .boot_uptime()
                     .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-                let epoch = state.inner.lock().map_or(1, |g| g.epoch);
+                let epoch = state.current_epoch();
                 if let Err(err) = chan.send_frame(WireFrame::with_payload(
                     stream_id,
                     0,
@@ -163,7 +163,7 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
     caller: &CallerPrincipal,
     origin: DecisionOrigin,
 ) {
-    let epoch = state.inner.lock().map_or(1, |g| g.epoch);
+    let epoch = state.current_epoch();
     let accepted_mono = clock
         .boot_uptime()
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -241,8 +241,10 @@ pub(crate) fn dispatch_with_access(
     let accessible = match kind {
         LocalCommandKind::Ping
         | LocalCommandKind::Status
+        | LocalCommandKind::UpdateStatus
         | LocalCommandKind::QuerySpool
-        | LocalCommandKind::ListReceipts => true,
+        | LocalCommandKind::ListReceipts
+        | LocalCommandKind::ReadActivity => true,
         LocalCommandKind::PrepareApproval
         | LocalCommandKind::ListApprovals
         | LocalCommandKind::GetApproval
@@ -282,6 +284,7 @@ pub(crate) fn dispatch_with_access(
         LocalCommandKind::Status => handle_local_status(req, state, privileged_caller, caller),
         LocalCommandKind::Evaluate => handle_local_evaluate(req, state, caller),
         LocalCommandKind::ListReceipts => handle_list_receipts(req, state, caller),
+        LocalCommandKind::ReadActivity => crate::activity_reads::handle(req, state, caller),
         LocalCommandKind::SetKillSwitch => handle_kill_switch(req, state, caller),
         LocalCommandKind::IssueGrant => handle_issue_grant(req, state, caller),
         LocalCommandKind::PrepareApproval => handle_prepare_approval(req, state, caller),
@@ -302,6 +305,15 @@ pub(crate) fn dispatch_with_access(
         }
         LocalCommandKind::Join => crate::enrol_join::handle_join(req, state),
         LocalCommandKind::Leave => crate::enrol_join::handle_leave(req, state),
+        LocalCommandKind::UpdateStatus
+        | LocalCommandKind::UpdateCheck
+        | LocalCommandKind::UpdateApply
+        | LocalCommandKind::UpdateRollback
+        | LocalCommandKind::UpdatePause
+        | LocalCommandKind::UpdateResume
+        | LocalCommandKind::UpdatePin => {
+            crate::update_ops::handle_local_update_command(kind, req, state, privileged_caller)
+        }
         LocalCommandKind::Unspecified => {
             local_err(req, "GRDR-DAEM-0004", "unspecified local command kind")
         }

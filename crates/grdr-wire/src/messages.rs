@@ -130,8 +130,18 @@ pub enum LocalCommandKind {
     GetApproval = 15,
     AnswerApproval = 16,
     PrepareQueuedApproval = 17,
-    Join = 18,
-    Leave = 19,
+    /// An Activity read over the caller's own receipts: `argument` names the `ActivityService`
+    /// method and `payload` carries its encoded request.
+    ReadActivity = 18,
+    UpdateStatus = 19,
+    UpdateCheck = 20,
+    UpdateApply = 21,
+    UpdateRollback = 22,
+    UpdatePause = 23,
+    UpdateResume = 24,
+    UpdatePin = 25,
+    Join = 26,
+    Leave = 27,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -301,6 +311,7 @@ pub struct LocalRequestFrame {
 pub struct SetRuleModeFrame {
     #[prost(string, tag = "1")]
     pub rule_id: String,
+    // grdr:allow-s4 prost wire payload carrying the requested Mode label string ("off", "watch", "ask", "block")
     #[prost(string, tag = "2")]
     pub mode: String,
 }

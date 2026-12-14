@@ -19,6 +19,7 @@ grdr-model = { workspace = true }
 grdr-os-clock = { workspace = true }
 grdr-os-service = { workspace = true }
 grdr-peer-os = { workspace = true }
+grdr-ports = { workspace = true }
 grdr-proto = { workspace = true }
 grdr-wire = { workspace = true }
 jiff = { workspace = true }

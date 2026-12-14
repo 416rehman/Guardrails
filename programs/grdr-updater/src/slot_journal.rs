@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use grdr_crypto::SigningKeypair;
+pub use grdr_model::update::UpdateAuthority;
 use grdr_update::{SlotState, UpdateSlot};
 use serde::{Deserialize, Serialize};
 
@@ -17,15 +18,6 @@ use crate::limits::limits;
 use crate::signed_state::{SLOT_JOURNAL_FILE, verify_seal};
 
 const SLOT_JOURNAL_DOMAIN: &str = "grdr-slot-journal-v1";
-
-/// Governing update authority on this host (`docs/design/11` & `24`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UpdateAuthority {
-    SelfManaged,
-    Managed,
-    Image,
-}
 
 /// Binary integrity observation in `Managed` or `SelfManaged` authority.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +36,8 @@ pub struct SlotSnapshot {
     pub version: String,
     pub generation: u64,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_rel_path: Option<String>,
 }
 
 /// Persistent active/LKG metadata for one policy/pack channel.
@@ -59,14 +53,17 @@ pub struct PackChannelRecord {
 }
 
 /// Explicit stabilization lifecycle for a pending A/B slot activation (`D-11`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Reboot-safe stabilization commit window (`boot_id` + cumulative healthy uptime).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum PendingCommitWindow {
     Idle,
     Pending {
+        boot_id: String,
         issued_wall_s: i64,
         until_wall_s: i64,
-        issued_mono_ms: u64,
+        accumulated_healthy_ms: u64,
+        last_sample_mono_ms: u64,
     },
 }
 
@@ -81,6 +78,14 @@ pub struct SlotJournal {
     pub pending_commit: PendingCommitWindow,
     pub consecutive_crashes: u32,
     pub pack_channels: BTreeMap<String, PackChannelRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_check_unix_s: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_result: Option<String>,
 }
 
 /// Ed25519-authenticated slot journal envelope preventing unauthorized local mutation.
@@ -160,11 +165,12 @@ pub(crate) fn load_verified_journal(
         });
     }
     if let PendingCommitWindow::Pending {
+        ref boot_id,
         issued_wall_s,
         until_wall_s,
         ..
     } = journal.pending_commit
-        && until_wall_s < issued_wall_s
+        && (until_wall_s < issued_wall_s || boot_id.trim().is_empty())
     {
         return Err(UpdaterError::SlotTransitionInvalid {
             detail: "corrupt slot journal pending_commit stabilization window".to_string(),
@@ -198,6 +204,7 @@ pub(crate) fn initial_slot_journal(
     version: String,
     initial_generation: u64,
     initial_sha: String,
+    entry_rel_path: Option<String>,
 ) -> SlotJournal {
     let slot_state = SlotState::initial(
         version.clone(),
@@ -214,11 +221,16 @@ pub(crate) fn initial_slot_journal(
             version,
             generation: initial_generation,
             sha256: initial_sha,
+            entry_rel_path,
         },
         previous: None,
         pending_commit: PendingCommitWindow::Idle,
         consecutive_crashes: 0,
         pack_channels: BTreeMap::new(),
+        paused_reason: None,
+        pinned_version: None,
+        last_check_unix_s: None,
+        last_result: None,
     }
 }
 

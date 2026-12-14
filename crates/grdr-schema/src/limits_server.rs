@@ -24,6 +24,7 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
     );
     Ok(ServerLimits {
         federation: parse_federation(sections)?,
+        connector_wasm: crate::limits_connector_wasm::parse(sections)?,
         ingest: ServerIngestLimits {
             max_body_bytes: req_usize(sections, i, "max_body_bytes")?,
             max_skew_seconds: req_u64(sections, i, "max_skew_seconds")?,

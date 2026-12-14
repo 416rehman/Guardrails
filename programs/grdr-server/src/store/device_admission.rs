@@ -42,11 +42,12 @@ pub(crate) struct WaitingDevice {
 /// The enrolled rule ids an organisation locks, from its verified packs.
 fn locked_rules(
     data: &StoreData,
+    org_id: &str,
     trusted: &[grdr_model::TrustedKeyInfo],
     max_items: usize,
 ) -> Vec<String> {
     let mut ids: Vec<String> = data
-        .packs
+        .packs_for(org_id)
         .iter()
         .filter(|pack| verify_pack(pack, trusted) == SignatureStatus::Verified)
         .flat_map(|pack| pack.rules.iter())
@@ -60,8 +61,8 @@ fn locked_rules(
 }
 
 /// What the organisation records about a machine, as the enrolment record names it.
-fn capture_level(data: &StoreData) -> CaptureLevel {
-    match data.surfaces.compliance.as_ref() {
+fn capture_level(data: &StoreData, org_id: &str) -> CaptureLevel {
+    match data.effective_compliance_for(org_id).as_ref() {
         Some(compliance) if compliance.capture_level != CAPTURE_METADATA_ONLY => {
             CaptureLevel::Structural
         }
@@ -120,9 +121,10 @@ impl AppState {
         let (capture_level, locked_rules) = {
             let guard = self.inner.read().await;
             (
-                capture_level(&guard),
+                capture_level(&guard, &entry.org_id),
                 locked_rules(
                     &guard,
+                    &entry.org_id,
                     &trusted,
                     self.limits.endpoint.enrolment.server_list_max_items,
                 ),
@@ -234,6 +236,7 @@ impl AppState {
         };
         let locked_rules = locked_rules(
             data,
+            &org_id,
             &self.trusted_keys(),
             self.limits.endpoint.enrolment.server_list_max_items,
         );
@@ -496,6 +499,7 @@ impl AppState {
             actor: actor.to_owned(),
             summary: format!("{verb} endpoint {device_id}"),
             target: device_id.to_owned(),
+            org_id: Some(org_id.to_owned()),
             timestamp: Timestamp::now(),
             policy_change: None,
         };

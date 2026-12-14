@@ -181,6 +181,20 @@ impl AppState {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn bind_test_device_org(
+        &self,
+        device_id: &str,
+        org_id: &str,
+    ) -> Result<(), CodedError> {
+        self.update_credentials(|creds| {
+            let device = creds.devices.get_mut(device_id).ok_or_else(not_enrolled)?;
+            device.org_id = org_id.to_owned();
+            device.admission = DeviceAdmission::Admitted;
+            Ok(())
+        })
+    }
+
     fn update_device_record<S, T>(
         &self,
         namespace: &str,
