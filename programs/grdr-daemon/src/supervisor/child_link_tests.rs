@@ -1395,6 +1395,9 @@ fn an_approval_answered_behind_queued_decisions_succeeds_once_the_engine_has_its
         uid: Some(101),
         windows_sid: None,
         containment: crate::types::Containment::Standard,
+        process_key: None,
+        logon_session: None,
+        peer_hold: None,
     };
     let answer = crate::approvals::tests::approvable(&state, &approver);
 
@@ -1815,6 +1818,9 @@ fn a_decision_that_spends_a_grant_is_answered_when_the_engine_misses_the_spend()
         uid: Some(101),
         windows_sid: None,
         containment: crate::types::Containment::Standard,
+        process_key: None,
+        logon_session: None,
+        peer_hold: None,
     };
     let answer = crate::approvals::tests::approvable(&state, &approver);
     let answered = crate::local_dispatch::dispatch_local_command(
@@ -2213,6 +2219,9 @@ fn mutating_local_commands_preserve_engine_update_pending_error_code() {
         uid: Some(601),
         windows_sid: None,
         containment: crate::types::Containment::Standard,
+        process_key: None,
+        logon_session: None,
+        peer_hold: None,
     };
     let answer = crate::approvals::tests::approvable(&state, &caller);
 

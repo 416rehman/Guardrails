@@ -455,15 +455,16 @@ impl AppState {
                 timestamp: now,
                 kind: "privacy.config.updated".into(),
                 actor,
-                summary: format!(
+                summary: auth.with_confirm_note(format!(
                     "Privacy mode set to {:?} (user risk scoring: {})",
                     updated.identity_mode, updated.user_risk_scoring
-                ),
+                )),
                 target: "org-privacy".into(),
                 org_id: Some(auth.tenant_id.clone()),
             },
         );
         self.persist_store(&guard)?;
+        auth.mark_confirm_audit_recorded();
         let effective = guard.effective_privacy_for(&auth.tenant_id);
         drop(guard);
         self.emit_live(

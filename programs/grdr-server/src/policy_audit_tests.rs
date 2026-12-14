@@ -66,35 +66,84 @@ async fn rest_post(
     idem_key: &str,
     body: Value,
 ) -> (StatusCode, Value) {
-    let req = Request::post(path)
+    let auth_header = format!("Bearer {token}");
+    let body_bytes = body.to_string().into_bytes();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth_header),
+        ("content-type", "application/json"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        path,
+        &src,
+        &body_bytes,
+    )
+    .await;
+    let mut req = Request::post(path)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("x-grdr-confirm", "confirmed")
         .header("idempotency-key", idem_key)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::from(body.to_string()))
+        .header(header::AUTHORIZATION, auth_header);
+    for (k, v) in confirm {
+        req = req.header(k, v);
+    }
+    let response = app
+        .clone()
+        .oneshot(req.body(Body::from(body_bytes)).unwrap())
+        .await
         .unwrap();
-    let response = app.clone().oneshot(req).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn post_with_confirm(
+    app: &Router,
+    path: &str,
+    token: Option<&str>,
+    confirm: bool,
+    body: Value,
+) -> (StatusCode, Value) {
+    let body_bytes = body.to_string().into_bytes();
+    let confirm_hdrs = if confirm {
+        let auth_header = token.map(|t| format!("Bearer {t}")).unwrap_or_default();
+        let src = crate::confirm::test_support::pair_headers(&[
+            ("authorization", &auth_header),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+        ]);
+        crate::confirm::test_support::preview_confirm_headers(
+            app,
+            axum::http::Method::POST,
+            path,
+            &src,
+            &body_bytes,
+        )
+        .await
+    } else {
+        Vec::new()
+    };
+    let mut req = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1");
+    for (k, v) in confirm_hdrs {
+        req = req.header(k, v);
+    }
+    if let Some(token) = token {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let response = app
+        .clone()
+        .oneshot(req.body(Body::from(body_bytes)).unwrap())
+        .await
+        .unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
 async fn post(app: &Router, path: &str, token: Option<&str>, body: Value) -> (StatusCode, Value) {
-    let mut req = Request::post(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header("connect-protocol-version", "1")
-        .header("x-grdr-confirm", "confirmed");
-    if let Some(token) = token {
-        req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
-    }
-    let response = app
-        .clone()
-        .oneshot(req.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
+    post_with_confirm(app, path, token, true, body).await
 }
 
 async fn write(app: &Router, method: &str, token: &str, body: Value) -> Value {
@@ -115,7 +164,11 @@ async fn create(app: &Router, title: &str) -> String {
 
 async fn latest_change(state: &AppState, rule_id: &str, actor: &str) -> AuditEntry {
     let data = state.inner.read().await;
-    let entry = data.audit.first().unwrap();
+    let entry = data
+        .audit
+        .iter()
+        .find(|entry| entry.policy_change.is_some())
+        .unwrap();
     let change = entry.policy_change.as_ref().unwrap();
     let pack = data
         .packs_for(crate::auth::DEFAULT_TENANT)
@@ -200,10 +253,11 @@ async fn console_writes_record_principals_content_and_signed_revisions() {
         assert_eq!(browser_entry.target, "chatgpt");
     }
 
-    let (direct_delete_status, _) = post(
+    let (direct_delete_status, _) = post_with_confirm(
         &app,
         &format!("{POLICY}/DeleteRule"),
         Some(BOB),
+        false,
         json!({"id": id}),
     )
     .await;

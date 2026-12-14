@@ -9,7 +9,6 @@ import {
   api,
   setApiToken,
   setPendingCsrfToken,
-  setStepUpToken,
 } from "@grdr/api";
 import { GrdrThemeProvider } from "@grdr/ui";
 import { RolesSection } from "../apps/console/src/pages/RolesSection";
@@ -146,6 +145,16 @@ function installRolesMock(opts?: {
     if (path === CONNECT_PATHS.listRoles) {
       return jsonResp({ roles, permissions });
     }
+    if (headers["x-grdr-confirm-preview"] === "true") {
+      return jsonResp({
+        nonce: "cn_role_preview",
+        confirm_class: "consequence",
+        method: path,
+        request_digest: "sha256:role",
+        summary: "Confirm role change",
+        expires_in_secs: 300,
+      });
+    }
     if (path === CONNECT_PATHS.createRole) {
       const created = {
         id: String(body?.id ?? ""),
@@ -199,7 +208,6 @@ describe("roleApi and RolesSection", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     setApiToken("");
-    setStepUpToken("");
     setPendingCsrfToken(undefined);
   });
 
@@ -226,9 +234,13 @@ describe("roleApi and RolesSection", () => {
     });
     expect(signedRole.id).toBe("triage-signed");
     const signedCreateCall = calls.find(
-      (c) => c.path === CONNECT_PATHS.createRole && c.body?.id === "triage-signed",
+      (c) =>
+        c.path === CONNECT_PATHS.createRole &&
+        c.headers["x-grdr-confirm-preview"] !== "true" &&
+        c.body?.id === "triage-signed",
     );
-    expect(signedCreateCall?.headers["x-grdr-confirm"]).toBe("confirmed");
+    expect(signedCreateCall?.headers["x-grdr-confirm"]).toBeUndefined();
+    expect(signedCreateCall?.headers["x-grdr-confirm-nonce"]).toBe("cn_role_preview");
     expect(signedCreateCall?.headers["x-grdr-step-up-challenge"]).toBe("nonce-api-1");
     expect(signedCreateCall?.headers["x-grdr-step-up-proof"]).toBe("sig-api-1");
     expect(signedCreateCall?.headers["x-grdr-step-up"]).toBeUndefined();
@@ -245,8 +257,11 @@ describe("roleApi and RolesSection", () => {
 
     await api.deleteRole("triage-custom");
 
-    const createCall = calls.find((c) => c.path === CONNECT_PATHS.createRole);
+    const createCall = calls.find(
+      (c) => c.path === CONNECT_PATHS.createRole && c.headers["x-grdr-confirm-preview"] !== "true",
+    );
     expect(createCall?.headers["x-grdr-passkey-proof"]).toBe("passkey-proof-xyz");
+    expect(createCall?.headers["x-grdr-confirm-nonce"]).toBe("cn_role_preview");
     expect(createCall?.body).toEqual({
       id: "triage-custom",
       name: "Triage custom",
@@ -254,8 +269,11 @@ describe("roleApi and RolesSection", () => {
       permissions: ["finding.read"],
     });
 
-    const updateCall = calls.find((c) => c.path === CONNECT_PATHS.updateRole);
+    const updateCall = calls.find(
+      (c) => c.path === CONNECT_PATHS.updateRole && c.headers["x-grdr-confirm-preview"] !== "true",
+    );
     expect(updateCall?.headers["x-grdr-passkey-proof"]).toBe("passkey-proof-xyz");
+    expect(updateCall?.headers["x-grdr-confirm-nonce"]).toBe("cn_role_preview");
     expect(updateCall?.body).toEqual({
       id: "triage-custom",
       name: "Triage custom",
@@ -264,8 +282,11 @@ describe("roleApi and RolesSection", () => {
       version: 1,
     });
 
-    const deleteCall = calls.find((c) => c.path === CONNECT_PATHS.deleteRole);
-    expect(deleteCall?.headers["x-grdr-confirm"]).toBe("confirmed");
+    const deleteCall = calls.find(
+      (c) => c.path === CONNECT_PATHS.deleteRole && c.headers["x-grdr-confirm-preview"] !== "true",
+    );
+    expect(deleteCall?.headers["x-grdr-confirm"]).toBeUndefined();
+    expect(deleteCall?.headers["x-grdr-confirm-nonce"]).toBe("cn_role_preview");
   });
 
   it("uses passkey step-up in RolesSection when creating or updating with widening or unheld permissions", async () => {
@@ -281,10 +302,17 @@ describe("roleApi and RolesSection", () => {
     fireEvent.click(screen.getByRole("button", { name: /Confirm with passkey and create/ }));
 
     await waitFor(() => {
-      expect(calls.some((c) => c.path === CONNECT_PATHS.createRole)).toBe(true);
+      expect(
+        calls.some(
+          (c) => c.path === CONNECT_PATHS.createRole && c.headers["x-grdr-confirm-preview"] !== "true",
+        ),
+      ).toBe(true);
     });
-    const firstCreate = calls.find((c) => c.path === CONNECT_PATHS.createRole);
+    const firstCreate = calls.find(
+      (c) => c.path === CONNECT_PATHS.createRole && c.headers["x-grdr-confirm-preview"] !== "true",
+    );
     expect(firstCreate?.headers["x-grdr-passkey-proof"]).toBe("passkey-proof-xyz");
+    expect(firstCreate?.headers["x-grdr-confirm-nonce"]).toBe("cn_role_preview");
 
     // Creating a role with only non-widening held permissions uses confirmed post without passkey.
     const callsBeforeNarrow = calls.length;
@@ -293,12 +321,19 @@ describe("roleApi and RolesSection", () => {
     fireEvent.click(roleAssignTile);
     fireEvent.click(screen.getByRole("button", { name: /^Create role with / }));
     await waitFor(() => {
-      expect(calls.slice(callsBeforeNarrow).some((c) => c.path === CONNECT_PATHS.createRole)).toBe(true);
+      expect(
+        calls
+          .slice(callsBeforeNarrow)
+          .some((c) => c.path === CONNECT_PATHS.createRole && c.headers["x-grdr-confirm-preview"] !== "true"),
+      ).toBe(true);
     });
     const narrowCalls = calls.slice(callsBeforeNarrow);
     expect(narrowCalls.some((c) => c.path === "/auth/webauthn/step-up/start")).toBe(false);
-    const secondCreate = narrowCalls.find((c) => c.path === CONNECT_PATHS.createRole);
-    expect(secondCreate?.headers["x-grdr-confirm"]).toBe("confirmed");
+    const secondCreate = narrowCalls.find(
+      (c) => c.path === CONNECT_PATHS.createRole && c.headers["x-grdr-confirm-preview"] !== "true",
+    );
+    expect(secondCreate?.headers["x-grdr-confirm"]).toBeUndefined();
+    expect(secondCreate?.headers["x-grdr-confirm-nonce"]).toBe("cn_role_preview");
 
     // Updating an existing custom role by removing a permission does not require passkey step-up.
     const callsBeforeNarrowEdit = calls.length;
@@ -308,10 +343,17 @@ describe("roleApi and RolesSection", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "role.read" }));
     fireEvent.click(screen.getByRole("button", { name: /^Save changes / }));
     await waitFor(() => {
-      expect(calls.slice(callsBeforeNarrowEdit).some((c) => c.path === CONNECT_PATHS.updateRole)).toBe(true);
+      expect(
+        calls
+          .slice(callsBeforeNarrowEdit)
+          .some((c) => c.path === CONNECT_PATHS.updateRole && c.headers["x-grdr-confirm-preview"] !== "true"),
+      ).toBe(true);
     });
-    const narrowEdit = calls.slice(callsBeforeNarrowEdit).find((c) => c.path === CONNECT_PATHS.updateRole);
-    expect(narrowEdit?.headers["x-grdr-confirm"]).toBe("confirmed");
+    const narrowEdit = calls
+      .slice(callsBeforeNarrowEdit)
+      .find((c) => c.path === CONNECT_PATHS.updateRole && c.headers["x-grdr-confirm-preview"] !== "true");
+    expect(narrowEdit?.headers["x-grdr-confirm"]).toBeUndefined();
+    expect(narrowEdit?.headers["x-grdr-confirm-nonce"]).toBe("cn_role_preview");
     expect(calls.slice(callsBeforeNarrowEdit).some((c) => c.path === "/auth/webauthn/step-up/start")).toBe(false);
 
     // Selecting ONLY an unheld non-widening permission still triggers passkey step-up.
@@ -321,10 +363,17 @@ describe("roleApi and RolesSection", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "finding.read" }));
     fireEvent.click(screen.getByRole("button", { name: /Confirm with passkey and save/ }));
     await waitFor(() => {
-      expect(calls.slice(callsBeforeUnheld).some((c) => c.path === CONNECT_PATHS.updateRole)).toBe(true);
+      expect(
+        calls
+          .slice(callsBeforeUnheld)
+          .some((c) => c.path === CONNECT_PATHS.updateRole && c.headers["x-grdr-confirm-preview"] !== "true"),
+      ).toBe(true);
     });
-    const unheldCall = calls.slice(callsBeforeUnheld).find((c) => c.path === CONNECT_PATHS.updateRole);
+    const unheldCall = calls
+      .slice(callsBeforeUnheld)
+      .find((c) => c.path === CONNECT_PATHS.updateRole && c.headers["x-grdr-confirm-preview"] !== "true");
     expect(unheldCall?.headers["x-grdr-passkey-proof"]).toBe("passkey-proof-xyz");
+    expect(unheldCall?.headers["x-grdr-confirm-nonce"]).toBe("cn_role_preview");
 
     // Adding a widening permission triggers passkey step-up and passes version.
     const callsBeforeUpdate = calls.length;
@@ -333,10 +382,17 @@ describe("roleApi and RolesSection", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "policy.draft.write (widens access)" }));
     fireEvent.click(screen.getByRole("button", { name: /Confirm with passkey and save/ }));
     await waitFor(() => {
-      expect(calls.slice(callsBeforeUpdate).some((c) => c.path === CONNECT_PATHS.updateRole)).toBe(true);
+      expect(
+        calls
+          .slice(callsBeforeUpdate)
+          .some((c) => c.path === CONNECT_PATHS.updateRole && c.headers["x-grdr-confirm-preview"] !== "true"),
+      ).toBe(true);
     });
-    const updateCall = calls.slice(callsBeforeUpdate).find((c) => c.path === CONNECT_PATHS.updateRole);
+    const updateCall = calls
+      .slice(callsBeforeUpdate)
+      .find((c) => c.path === CONNECT_PATHS.updateRole && c.headers["x-grdr-confirm-preview"] !== "true");
     expect(updateCall?.headers["x-grdr-passkey-proof"]).toBe("passkey-proof-xyz");
+    expect(updateCall?.headers["x-grdr-confirm-nonce"]).toBe("cn_role_preview");
     expect(updateCall?.body?.version).toBe(5);
   });
 
@@ -364,10 +420,17 @@ describe("roleApi and RolesSection", () => {
     fireEvent.click(screen.getByRole("button", { name: /Create role with / }));
 
     await waitFor(() => {
-      expect(calls.some((c) => c.path === CONNECT_PATHS.createRole)).toBe(true);
+      expect(
+        calls.some(
+          (c) => c.path === CONNECT_PATHS.createRole && c.headers["x-grdr-confirm-preview"] !== "true",
+        ),
+      ).toBe(true);
     });
-    const createCall = calls.find((c) => c.path === CONNECT_PATHS.createRole);
-    expect(createCall?.headers["x-grdr-confirm"]).toBe("confirmed");
+    const createCall = calls.find(
+      (c) => c.path === CONNECT_PATHS.createRole && c.headers["x-grdr-confirm-preview"] !== "true",
+    );
+    expect(createCall?.headers["x-grdr-confirm"]).toBeUndefined();
+    expect(createCall?.headers["x-grdr-confirm-nonce"]).toBe("cn_role_preview");
     expect(createCall?.headers["x-grdr-step-up-challenge"]).toBe("nonce-hex-123");
     expect(createCall?.headers["x-grdr-step-up-proof"]).toBe("sig-b64-proof-1");
     expect(createCall?.headers["x-grdr-step-up"]).toBeUndefined();

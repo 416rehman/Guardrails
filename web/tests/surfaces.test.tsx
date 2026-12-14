@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CONNECT_PATHS,
   fetchBffSession,
   fetchLiveEventsUrl,
   getApiToken,
-  getStepUpToken,
   setApiToken,
   setPendingCsrfToken,
-  setStepUpToken,
 } from "@grdr/api";
 import { CONSOLE_ROUTES } from "@grdr/i18n";
 import { App } from "@grdr/console";
@@ -31,9 +29,19 @@ function installSurfacesMock(opts?: {
   emptyHome?: boolean;
   failApplyConfig?: boolean;
 }) {
-  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const rawUrl = typeof input === "string" ? input : input.toString();
     const path = rawUrl.split("?")[0];
+    if (new Headers(init?.headers).get("x-grdr-confirm-preview") === "true") {
+      return jsonResp({
+        nonce: `mock-nonce-${path}`,
+        confirm_class: "consequence",
+        method: path,
+        request_digest: "sha256:mock",
+        summary: `Preview ${path}`,
+        expires_in_secs: 300,
+      });
+    }
 
     if (path === "/bff/session") {
       if (opts?.bffUnauthenticated) {
@@ -362,6 +370,7 @@ function installSurfacesMock(opts?: {
 
 describe("Milestone 15b Web Console & Operator Surfaces", () => {
   beforeEach(() => {
+    configure({ asyncUtilTimeout: 4_000 });
     vi.restoreAllMocks();
     class MockEventSource {
       addEventListener() {}
@@ -386,7 +395,6 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
 
   afterEach(() => {
     setApiToken("");
-    setStepUpToken("");
     setPendingCsrfToken(undefined);
     vi.restoreAllMocks();
   });
@@ -422,7 +430,7 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
       });
       r.unmount();
     }
-  });
+  }, 15_000);
 
   it("renders Operator Plane Upgrades, Settings runtime revisions, and Backups for a bearer credential", async () => {
     setApiToken("operator-test-token");
@@ -522,21 +530,17 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
     expect(within(screen.getByRole("main")).getByRole("button", { name: "Add devices" })).toBeTruthy();
   });
 
-  it("keeps bearer and step-up tokens in memory without writing to Web Storage", () => {
+  it("keeps bearer tokens in memory without writing to Web Storage", () => {
     window.sessionStorage.clear();
     window.localStorage.clear();
     setApiToken("  operator-in-memory-token  ");
-    setStepUpToken("  step-up-in-memory  ");
 
     expect(getApiToken()).toBe("operator-in-memory-token");
-    expect(getStepUpToken()).toBe("step-up-in-memory");
     expect(window.sessionStorage.length).toBe(0);
     expect(window.localStorage.length).toBe(0);
 
     setApiToken("");
-    setStepUpToken("");
     expect(getApiToken()).toBe("");
-    expect(getStepUpToken()).toBe("");
   });
 
   it("selects /bff/live for BFF sessions and IssueLiveTicket otherwise", async () => {

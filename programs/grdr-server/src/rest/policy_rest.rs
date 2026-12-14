@@ -229,7 +229,7 @@ pub async fn delete_rule(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Typed)) {
         return api_error_json_response(&err);
     }
     let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {

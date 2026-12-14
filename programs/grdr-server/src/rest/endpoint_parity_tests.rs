@@ -168,3 +168,59 @@ fn sensitive_read_rest_routes_match_proto_descriptors() {
         assert_eq!(desc.audit, AuditClass::SensitiveRead);
     }
 }
+
+#[test]
+fn manifest_confirm_classes_match_rest_routes_and_proto_descriptors() {
+    use grdr_proto::common::ConfirmClass;
+
+    let endpoints = rest_endpoints().unwrap();
+    for ep in endpoints {
+        if !matches!(ep.method, super::endpoints::EndpointMethod::Get) {
+            assert!(
+                ep.confirm.is_some(),
+                "mutating endpoint `{}` must declare an explicit `confirm` rule",
+                ep.operation_id
+            );
+        }
+    }
+
+    for op_id in [
+        "guard",
+        "ingest",
+        "update_finding",
+        "replay_rule",
+        "check_policy_change",
+        "simulate_policy_change",
+        "create_webhook_endpoint",
+        "send_test_webhook",
+        "issue_step_up_challenge",
+    ] {
+        let ep = endpoints
+            .iter()
+            .find(|e| e.operation_id == op_id)
+            .unwrap_or_else(|| panic!("missing endpoint `{op_id}`"));
+        assert_eq!(ep.confirm_class(), ConfirmClass::None, "op `{op_id}`");
+    }
+
+    for op_id in ["put_kill_switch", "delete_rule", "delete_deployment_key"] {
+        let ep = endpoints
+            .iter()
+            .find(|e| e.operation_id == op_id)
+            .unwrap_or_else(|| panic!("missing endpoint `{op_id}`"));
+        assert_eq!(ep.confirm_class(), ConfirmClass::Typed, "op `{op_id}`");
+    }
+
+    for ep in endpoints {
+        if let Some(desc) = ep.method_descriptor()
+            && !matches!(desc.confirm, ConfirmClass::Unspecified | ConfirmClass::None)
+        {
+            assert_eq!(
+                ep.confirm_class(),
+                desc.confirm,
+                "REST operation `{}` must match RPC `{}` ConfirmClass",
+                ep.operation_id,
+                desc.path
+            );
+        }
+    }
+}

@@ -37,4 +37,20 @@ impl AuthContext {
             .as_ref()
             .is_some_and(|scopes| scopes.iter().any(|s| s == scope))
     }
+
+    pub(crate) fn with_confirm_note(&self, summary: impl Into<String>) -> String {
+        let mut out = summary.into();
+        if let Some(note) = self.confirmation.audit_note()
+            && !out.contains("[confirm:")
+        {
+            out.push_str(" [confirm: ");
+            out.push_str(&note);
+            out.push(']');
+        }
+        out
+    }
+
+    pub(crate) fn mark_confirm_audit_recorded(&self) {
+        self.confirmation.mark_audit_recorded();
+    }
 }

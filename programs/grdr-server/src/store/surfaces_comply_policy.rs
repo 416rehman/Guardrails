@@ -12,6 +12,7 @@ use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{AuditEntry, CodedError};
 use grdr_proto::api::surfaces::RetentionStateSummary;
 
+use crate::auth::AuthContext;
 use crate::store::StoreData;
 use crate::store::surfaces_comply::ops::{
     capture_level_str, extend_pending_capture_for_works_council, parse_capture_level,
@@ -24,6 +25,7 @@ use crate::store::surfaces_types::{
 pub(crate) struct DowngradeProposal<'a> {
     pub(crate) tenant_id: &'a str,
     pub(crate) actor: &'a str,
+    pub(crate) auth: &'a AuthContext,
     pub(crate) presets: &'a [RetentionPreset],
     pub(crate) caller_basis: &'a Option<String>,
     pub(crate) requested_capture_str: &'a Option<String>,
@@ -99,8 +101,9 @@ pub(crate) fn stage_or_complete_downgrade(
                 timestamp: input.now,
                 kind: "compliance.retention.downgrade_proposed".to_owned(),
                 actor: input.actor.to_owned(),
-                summary: "Proposed works-council privacy downgrade (1/2 co-approver quorum)"
-                    .to_owned(),
+                summary: input.auth.with_confirm_note(
+                    "Proposed works-council privacy downgrade (1/2 co-approver quorum)",
+                ),
                 target: "compliance-retention".to_owned(),
                 org_id: Some(input.tenant_id.to_owned()),
             },

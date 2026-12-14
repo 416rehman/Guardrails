@@ -27,8 +27,8 @@ mod worker_discovery;
 
 pub(crate) use self::proxy_slot::{ProxyProcessSlot, ProxyRestartSpec};
 pub(crate) use self::worker_discovery::{
-    WorkerOverrides, discover_trusted_worker_for_state_dir, resolve_effective_update_authority,
-    resolve_worker_bins,
+    WorkerOverrides, discover_trusted_worker_for_dirs, discover_trusted_worker_for_state_dir,
+    resolve_effective_update_authority, resolve_worker_bins,
 };
 
 const DISCOVERY_CADENCE_SECS: u64 = 15;

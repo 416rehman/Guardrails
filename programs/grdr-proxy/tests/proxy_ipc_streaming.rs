@@ -472,6 +472,8 @@ fn serve_one_decide_ipc(
             floor_fallback: false,
             audit_fsynced: true,
             labels: vec![],
+            claimed_session_id: None,
+            root_session_id: None,
         }),
     );
     chan.send_frame(reply).map_err(|e| e.to_string())
@@ -566,6 +568,8 @@ fn serve_one_decide_ipc(
             floor_fallback: false,
             audit_fsynced: true,
             labels: vec![],
+            claimed_session_id: None,
+            root_session_id: None,
         }),
     );
     chan.send_frame(reply).map_err(|e| e.to_string())

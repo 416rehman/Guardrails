@@ -79,10 +79,9 @@ async function postRoleMutation<T>(
   if (opts?.passkey) {
     return connectPasskeyPost<T>(path, request);
   }
-  if (opts?.step_up_proof) {
-    return connectConfirmedPost<T>(path, request, "step-up", opts.step_up_proof);
-  }
-  return connectConfirmedPost<T>(path, request, "confirmed");
+  return connectConfirmedPost<T>(path, request, "confirmed", {
+    stepUpProof: opts?.step_up_proof,
+  });
 }
 
 function normKind(raw: unknown): PermissionKind {

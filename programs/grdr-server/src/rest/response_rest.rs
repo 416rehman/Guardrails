@@ -54,7 +54,7 @@ pub async fn put_kill_switch(
     Extension(auth): Extension<AuthContext>,
     body: axum::body::Bytes,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Typed)) {
         return api_error_json_response(&err);
     }
     let Ok(Value::Object(obj)) =
@@ -90,7 +90,7 @@ pub async fn put_kill_switch(
         reason,
         duration_minutes,
     };
-    match state.set_kill_switch(&auth.tenant_id, input).await {
+    match state.set_kill_switch_as(&auth, input).await {
         Ok(ks) => {
             state.bump_revision(CollectionKind::KillSwitch);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -149,16 +149,17 @@ pub async fn decide_approval(
     if let Err(err) = state.require_approval_decider(&auth, id).await {
         return api_error_json_response(&err);
     }
+    let actor = auth.principal_id.clone();
     match state
-        .decide_approval(
-            &auth.tenant_id,
+        .decide_approval_as(
             id,
             DecideApprovalInput {
                 approve: req.approve,
                 scope: Some(GrantScope::Once),
                 note: req.note,
-                actor: Some(auth.principal_id),
+                actor: Some(actor),
             },
+            &auth,
         )
         .await
     {
@@ -236,13 +237,16 @@ pub async fn create_deployment_key(
         return api_error_json_response(&err);
     }
     match state
-        .create_deployment_key(ModelCreateKeyReq {
-            label: req.label,
-            wave: req.wave,
-            install_profile: req.install_profile,
-            max_uses: req.max_uses,
-            ttl_days: req.ttl_days,
-        })
+        .create_deployment_key_as(
+            &auth,
+            ModelCreateKeyReq {
+                label: req.label,
+                wave: req.wave,
+                install_profile: req.install_profile,
+                max_uses: req.max_uses,
+                ttl_days: req.ttl_days,
+            },
+        )
         .await
     {
         Ok(out) => {
@@ -262,10 +266,10 @@ pub async fn delete_deployment_key(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::human_write(AssuranceRule::Typed)) {
         return api_error_json_response(&err);
     }
-    match state.revoke_deployment_key(&id).await {
+    match state.revoke_deployment_key_as(&auth, &id).await {
         Ok(key) => {
             state.bump_revision(CollectionKind::Keys);
             Json(json!({ "key": deployment_key_to_proto(&key) })).into_response()
@@ -313,7 +317,7 @@ pub async fn operation_action(
     }
 }
 
-fn parse_kill_action(val: &Value) -> Option<KillAction> {
+pub(crate) fn parse_kill_action(val: &Value) -> Option<KillAction> {
     if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
         return proto_to_kill_action(n);
     }

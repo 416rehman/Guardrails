@@ -126,8 +126,10 @@ fn canonical_snapshot_bytes(snap: &EngineSnapshot) -> Vec<u8> {
     for s in &snap.sessions {
         push_len(&mut buf, &s.session_id);
         buf.push_str(&format!(
-            "{}:{}:{}:{}:{};",
+            "{}:{}:{}:{}:{}:{}:{};",
             s.labels.len(),
+            s.inherited_labels.len(),
+            s.inherited_extra_labels.len(),
             s.denial_count,
             s.step_up_count,
             s.event_seq,
@@ -136,6 +138,14 @@ fn canonical_snapshot_bytes(snap: &EngineSnapshot) -> Vec<u8> {
         for lbl in &s.labels {
             push_len(&mut buf, lbl.as_str());
         }
+        for lbl in &s.inherited_labels {
+            push_len(&mut buf, lbl.as_str());
+        }
+        for name in &s.inherited_extra_labels {
+            push_len(&mut buf, name);
+        }
+        push_len(&mut buf, s.parent_session_id.as_deref().unwrap_or(""));
+        push_len(&mut buf, s.root_session_id.as_deref().unwrap_or(""));
         append_extended_session_bytes(&mut buf, s);
     }
     append_written_files_bytes(&mut buf, &snap.shared_written_files);
@@ -154,6 +164,8 @@ pub(crate) fn build_receipt(
     pack_id: Option<String>,
     mode_applied: Option<Mode>,
     grant_id: Option<String>,
+    claimed_session_id: Option<String>,
+    root_session_id: Option<String>,
     reason: String,
     next_step: String,
     now: Timestamp,
@@ -191,6 +203,8 @@ pub(crate) fn build_receipt(
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id,
+        root_session_id,
     }
 }
 
@@ -392,6 +406,7 @@ impl Engine {
 
     pub(crate) fn record_session_outcome(
         &mut self,
+        state_key: &str,
         attempt: &ActionAttempt,
         content_sha256: Option<&str>,
         verdict: Verdict,
@@ -399,17 +414,17 @@ impl Engine {
         now: Timestamp,
     ) {
         let analysis = classify_target(attempt.action_class, &attempt.target);
-        if !self.allocate_session_slot(&attempt.session_id, now) {
+        if !self.allocate_session_slot(state_key, now) {
             self.session_state_seq = self.session_state_seq.saturating_add(1);
             return;
         }
         let written_opt = {
             let session_entry = self
                 .sessions
-                .entry(attempt.session_id.clone())
-                .or_insert_with(|| SessionRuleState::new(attempt.session_id.clone()));
-            let labels_before = session_entry.labels.clone();
-            let extra_before = session_entry.extra_labels.clone();
+                .entry(state_key.to_owned())
+                .or_insert_with(|| SessionRuleState::new(state_key.to_owned()));
+            let labels_before = session_entry.effective_labels();
+            let extra_before = session_entry.effective_extra_labels();
             let taint_epoch_before = session_entry.taint.taint_epoch;
             let breaker_before = session_entry.breaker_state;
             let written_opt = session_entry.record_outcome_with_context(
@@ -420,8 +435,8 @@ impl Engine {
                 content_sha256,
                 false,
             );
-            let enforcing_changed = session_entry.labels != labels_before
-                || session_entry.extra_labels != extra_before
+            let enforcing_changed = session_entry.effective_labels() != labels_before
+                || session_entry.effective_extra_labels() != extra_before
                 || session_entry.taint.taint_epoch != taint_epoch_before
                 || session_entry.breaker_state != breaker_before;
             (enforcing_changed, written_opt)
@@ -434,9 +449,9 @@ impl Engine {
         }
         if written_opt.0 {
             self.session_label_epochs
-                .insert(attempt.session_id.clone(), label_epoch.saturating_add(1));
+                .insert(state_key.to_owned(), label_epoch.saturating_add(1));
             self.session_last_taint_at
-                .entry(attempt.session_id.clone())
+                .entry(state_key.to_owned())
                 .and_modify(|prev| *prev = (*prev).max(now))
                 .or_insert(now);
             self.verdict_cache.clear();

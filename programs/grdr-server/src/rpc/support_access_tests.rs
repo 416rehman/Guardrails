@@ -275,16 +275,29 @@ pub(super) async fn call(
     token: &str,
     body: Value,
 ) -> (StatusCode, Value) {
+    let auth_header = format!("Bearer {token}");
+    let body_bytes = body.to_string().into_bytes();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth_header),
+        ("content-type", "application/json"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        path,
+        &src,
+        &body_bytes,
+    )
+    .await;
+    let mut builder = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, auth_header);
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
     let response = app
         .clone()
-        .oneshot(
-            Request::post(path)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header("x-grdr-confirm", "confirmed")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
         .await
         .unwrap();
     let status = response.status();
@@ -1196,17 +1209,30 @@ async fn call_operator_with_idempotency(
     key: &str,
     body: Value,
 ) -> (StatusCode, axum::http::HeaderMap, Value) {
+    let auth_header = format!("Bearer {token}");
+    let body_bytes = body.to_string().into_bytes();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("authorization", &auth_header),
+        ("content-type", "application/json"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        app,
+        axum::http::Method::POST,
+        path,
+        &src,
+        &body_bytes,
+    )
+    .await;
+    let mut builder = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, auth_header)
+        .header("Idempotency-Key", key);
+    for (k, v) in confirm {
+        builder = builder.header(k, v);
+    }
     let response = app
         .clone()
-        .oneshot(
-            Request::post(path)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                .header("x-grdr-confirm", "confirmed")
-                .header("Idempotency-Key", key)
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
+        .oneshot(builder.body(Body::from(body_bytes)).unwrap())
         .await
         .unwrap();
     let status = response.status();
@@ -1231,16 +1257,36 @@ async fn call_staff_with_idempotency(
     body: Value,
 ) -> (StatusCode, Value, axum::http::HeaderMap) {
     let person = staff(planes, name, id, role).await;
-    let request = crate::bff::browser_support_tests::browser(
+    let body_str = body.to_string();
+    let origin = format!("https://{}", person.host);
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("host", &person.host),
+        ("cookie", &person.cookie),
+        ("sec-fetch-site", "same-origin"),
+        ("origin", &origin),
+        ("content-type", "application/json"),
+        ("x-grdr-csrf", &person.csrf),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        &planes.operator,
+        axum::http::Method::POST,
+        path,
+        &src,
+        body_str.as_bytes(),
+    )
+    .await;
+    let mut request = crate::bff::browser_support_tests::browser(
         &person.host,
         axum::http::Method::POST,
         path,
         &person.cookie,
     )
     .header("x-grdr-csrf", &person.csrf)
-    .header("x-grdr-confirm", "confirmed")
     .header("Idempotency-Key", key);
-    crate::bff::browser_support_tests::send(&planes.operator, request, body.to_string()).await
+    for (k, v) in confirm {
+        request = request.header(k, v);
+    }
+    crate::bff::browser_support_tests::send(&planes.operator, request, body_str).await
 }
 
 #[tokio::test]

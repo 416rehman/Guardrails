@@ -1495,17 +1495,33 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     .await;
     assert_eq!(st_init, StatusCode::OK);
 
+    let accept_body = serde_json::json!({
+        "agi_id": "agi_worker_1",
+        "action": "accept",
+        "target_sponsor_id": "usr_alice"
+    });
+    let accept_bytes = serde_json::to_vec(&accept_body).unwrap();
+    let tok_auth = tok.map(|t| format!("Bearer {t}"));
+    let wrong_src = crate::confirm::test_support::pair_headers(&[
+        ("content-type", "application/json"),
+        ("authorization", tok_auth.as_deref().unwrap_or("")),
+    ]);
+    let wrong_hdrs = crate::confirm::test_support::preview_confirm_headers(
+        &app,
+        axum::http::Method::POST,
+        "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
+        &wrong_src,
+        &accept_bytes,
+    )
+    .await;
+    let wrong_refs: Vec<(&str, &str)> = wrong_hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let (st_accept_wrong_caller, _) = send_json(
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
         tok,
-        &[("x-grdr-confirm", "confirmed")],
-        Some(serde_json::json!({
-            "agi_id": "agi_worker_1",
-            "action": "accept",
-            "target_sponsor_id": "usr_alice"
-        })),
+        &wrong_refs,
+        Some(accept_body.clone()),
     )
     .await;
     assert_eq!(st_accept_wrong_caller, StatusCode::FORBIDDEN);
@@ -1516,26 +1532,31 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
         Some("target-alice"),
         &[],
-        Some(serde_json::json!({
-            "agi_id": "agi_worker_1",
-            "action": "accept",
-            "target_sponsor_id": "usr_alice"
-        })),
+        Some(accept_body.clone()),
     )
     .await;
     assert_eq!(st_accept_unconfirmed, StatusCode::FORBIDDEN);
 
+    let alice_src = crate::confirm::test_support::pair_headers(&[
+        ("content-type", "application/json"),
+        ("authorization", "Bearer target-alice"),
+    ]);
+    let alice_hdrs = crate::confirm::test_support::preview_confirm_headers(
+        &app,
+        axum::http::Method::POST,
+        "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
+        &alice_src,
+        &accept_bytes,
+    )
+    .await;
+    let alice_refs: Vec<(&str, &str)> = alice_hdrs.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let (st_accept_ok, accepted) = send_json(
         &app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
         Some("target-alice"),
-        &[("x-grdr-confirm", "confirmed")],
-        Some(serde_json::json!({
-            "agi_id": "agi_worker_1",
-            "action": "accept",
-            "target_sponsor_id": "usr_alice"
-        })),
+        &alice_refs,
+        Some(accept_body),
     )
     .await;
     assert_eq!(st_accept_ok, StatusCode::OK);
@@ -2805,6 +2826,130 @@ async fn id_jag_and_device_code_bind_registered_sponsor_before_restart() {
             "distinct approver should approve {approval_id}"
         );
     }
+}
+
+#[tokio::test]
+async fn transfer_sponsor_accept_refuses_step_up_proofs_without_server_nonce() {
+    let accept_body = serde_json::json!({
+        "agi_id": "agi_fed_confirm_2",
+        "action": "accept",
+        "target_sponsor_id": "usr_alice"
+    });
+    let mut sec = test_security_config();
+    sec.principal_tokens.insert(
+        "stepup-verified-alice".into(),
+        PrincipalIdentity {
+            principal_id: "usr_alice".into(),
+            tenant_id: "org-default".into(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["owner".into(), "auditor".into()],
+            assurance: ConfirmAssertion::StepUpVerified,
+        },
+    );
+    let step_kp = SigningKeypair::from_seed(sha256_digest(b"fed-alice-stepup"));
+    sec.step_up_public_keys
+        .insert("usr_alice".into(), step_kp.public_key_b64());
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let app = routes::build_router_with_security(state, None, sec);
+
+    // Seed sponsor and agent instance in org-default before testing accept confirmation.
+    let (st_u, u_body) = send_json(
+        &app,
+        "POST",
+        "/scim/v2/Users",
+        Some("console-secret"),
+        &[],
+        Some(serde_json::json!({
+            "externalId": "usr_sponsor_seed",
+            "userName": "sponsor-seed@acme.test",
+            "displayName": "Sponsor"
+        })),
+    )
+    .await;
+    assert_eq!(st_u, StatusCode::OK, "{u_body}");
+    let (st_reg, reg_body) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
+        Some("console-secret"),
+        &[],
+        Some(serde_json::json!({
+            "local_agi_id": "agi_fed_confirm_2",
+            "org_id": "org-default",
+            "sponsor_id": "usr_sponsor_seed"
+        })),
+    )
+    .await;
+    assert_eq!(st_reg, StatusCode::OK, "{reg_body}");
+
+    let (st_seed, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
+        Some("console-secret"),
+        &[],
+        Some(serde_json::json!({
+            "agi_id": "agi_fed_confirm_2",
+            "action": "initiate",
+            "target_sponsor_id": "usr_alice"
+        })),
+    )
+    .await;
+    assert_eq!(st_seed, StatusCode::OK);
+
+    // StepUpVerified without server-issued X-Grdr-Confirm-Nonce must be refused (403).
+    let (st_verified_bypass, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
+        Some("stepup-verified-alice"),
+        &[],
+        Some(accept_body.clone()),
+    )
+    .await;
+    assert_eq!(st_verified_bypass, StatusCode::FORBIDDEN);
+
+    // Real Ed25519 X-Grdr-Step-Up-Challenge + Proof without X-Grdr-Confirm-Nonce must also be refused.
+    let (st_chal, chal) = send_json(
+        &app,
+        "POST",
+        "/v1/step-up:challenge",
+        Some("stepup-verified-alice"),
+        &[],
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(st_chal, StatusCode::OK, "{chal}");
+    let nonce = chal["challenge"]["challenge"].as_str().unwrap().to_owned();
+    let body_bytes = serde_json::to_vec(&accept_body).unwrap();
+    let body_sha = grdr_crypto::sha256_hex(&body_bytes);
+    let sig = step_kp.sign_bytes(
+        crate::step_up::STEP_UP_DOMAIN,
+        &crate::step_up::proof_payload(
+            "usr_alice",
+            &nonce,
+            crate::step_up::ProofScope {
+                method: "POST",
+                path: "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
+                if_match: "",
+                body_sha256: &body_sha,
+            },
+        ),
+    );
+    let (st_proof_bypass, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/TransferSponsor",
+        Some("stepup-verified-alice"),
+        &[
+            (crate::step_up::CHALLENGE_HEADER, nonce.as_str()),
+            (crate::step_up::PROOF_HEADER, sig.as_str()),
+        ],
+        Some(accept_body),
+    )
+    .await;
+    assert_eq!(st_proof_bypass, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

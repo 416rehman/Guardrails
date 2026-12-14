@@ -151,6 +151,7 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "idempotency_in_flight_secs",
             "edit_anyway_ttl_secs",
             "step_up_challenge_secs",
+            "confirmation_nonce_secs",
             "console_launch_secs",
             "shutdown_drain_ms",
             "console_session_secs",

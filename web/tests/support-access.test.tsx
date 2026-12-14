@@ -166,8 +166,11 @@ describe("support access client", () => {
 
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
-      .mockImplementation(async (input) => {
+      .mockImplementation(async (input, init) => {
         const url = String(input);
+        if (new Headers(init?.headers).get("X-Grdr-Confirm-Preview") === "true") {
+          return jsonResp({ nonce: "cn_preview" });
+        }
         if (url === CONNECT_PATHS.endSupportAccess) {
           return jsonResp({ grant: { ...activeApprovedByBob, state: "withdrawn" } });
         }
@@ -267,7 +270,7 @@ describe("support access client", () => {
       },
     });
 
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const path = (typeof input === "string" ? input : input.toString()).split("?")[0] ?? "";
       if (path === "/bff/session") {
         return jsonResp({
@@ -297,6 +300,9 @@ describe("support access client", () => {
         path === CONNECT_PATHS.listOrganisationAuditEvents
       ) {
         return denied();
+      }
+      if (new Headers(init?.headers).get("X-Grdr-Confirm-Preview") === "true") {
+        return jsonResp({ nonce: "cn_preview" });
       }
       if (path === CONNECT_PATHS.listSupportGrants) {
         return jsonResp({
@@ -353,10 +359,16 @@ describe("support access client", () => {
 
   it("ends break-glass through its own method", async () => {
     setApiToken("operator-token");
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResp({ grant: { ...grant, state: "revoked" } }));
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      if (new Headers(init?.headers).get("X-Grdr-Confirm-Preview") === "true") {
+        return jsonResp({ nonce: "cn_preview" });
+      }
+      return jsonResp({ grant: { ...grant, state: "revoked" } });
+    });
     const ended = await api.revokeBreakGlass("sgr_1");
     expect(ended.state).toBe("revoked");
     expect(fetchMock.mock.calls[0]?.[0]).toBe(CONNECT_PATHS.revokeBreakGlass);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(CONNECT_PATHS.revokeBreakGlass);
   });
 
   it("reads an organisation's audit log page by page under a grant", async () => {
@@ -372,9 +384,14 @@ describe("support access client", () => {
     expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body))).toMatchObject({ grantId: "sgr_1", pageToken: "p1" });
   });
 
-  it("sends a support request with a confirmation header", async () => {
+  it("sends a support request with a server-issued preview nonce", async () => {
     setApiToken("operator-token");
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResp({ grant: { ...grant, state: "pending" } }));
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      if (new Headers(init?.headers).get("X-Grdr-Confirm-Preview") === "true") {
+        return jsonResp({ nonce: "cn_support_1" });
+      }
+      return jsonResp({ grant: { ...grant, state: "pending" } });
+    });
     const created = await api.requestSupportAccess({
       org_id: "org-default",
       kind: "support",
@@ -383,9 +400,13 @@ describe("support access client", () => {
       duration_hours: 0,
     });
     expect(created.state).toBe("pending");
-    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    const [previewUrl, previewInit] = fetchMock.mock.calls[0] ?? [];
+    const [url, init] = fetchMock.mock.calls[1] ?? [];
+    expect(previewUrl).toBe(CONNECT_PATHS.requestSupportAccess);
+    expect(new Headers(previewInit?.headers).get("X-Grdr-Confirm-Preview")).toBe("true");
     expect(url).toBe(CONNECT_PATHS.requestSupportAccess);
-    expect(new Headers(init?.headers).get("X-Grdr-Confirm")).toBe("confirmed");
+    expect(new Headers(init?.headers).get("X-Grdr-Confirm")).toBeNull();
+    expect(new Headers(init?.headers).get("X-Grdr-Confirm-Nonce")).toBe("cn_support_1");
     expect(JSON.parse(String(init?.body))).toMatchObject({ orgId: "org-default", ticketRef: "SUP-1042" });
   });
 });

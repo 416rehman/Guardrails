@@ -108,12 +108,12 @@ export function ComplianceGovernanceSection({
           <TextInput label="Preservation rationale" value={holdReason} onChange={onChangeHoldReason} />
           <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
             <Text size="sm" color="secondary">
-              Submitting starts 1/2 quorum under your signed-in session. A second principal co-signs to activate.
+              Submitting creates a 0/2 quorum request. Two distinct principals co-sign to activate.
             </Text>
             <Button
               variant="primary"
               size="sm"
-              label="Place legal hold (1/2)"
+              label="Place legal hold"
               isDisabled={busy || matterRef.trim() === "" || holdTarget.trim() === ""}
               onClick={onSubmitHold}
             />

@@ -14,7 +14,7 @@ use super::binding_verify::{
 };
 use super::diff::compute_effective_hash;
 use super::lock_ops::ATTEST_DOMAIN;
-use super::tests::{both_apps, ci_key, git_binding_body, operator_key, send_req};
+use super::tests::{both_apps, ci_key, git_binding_body, operator_key, send_req, send_req_with};
 use super::types::GitopsBundle;
 
 fn idem(label: &str) -> String {
@@ -631,6 +631,158 @@ async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_
         "an operator without an approval key cannot challenge a lock operation: {chal_body}"
     );
     assert_eq!(reason(&chal_body), "STEP_UP_KEY_NOT_REGISTERED");
+}
+
+#[tokio::test]
+async fn operator_rest_gitops_mutations_require_nonce_and_record_confirmation_evidence() {
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let (app, op_app) = both_apps(state.clone());
+
+    let (st_bind, bound) = send_req(
+        &op_app,
+        "PUT",
+        "/v1/gitops-binding",
+        "op-alice",
+        Some("idem-b4-bind"),
+        Some(git_binding_body()),
+    )
+    .await;
+    assert_eq!(st_bind, StatusCode::OK, "{bound}");
+
+    let (st_export, exported) =
+        send_req(&app, "GET", "/v1/gitops-bundle", "human-admin", None, None).await;
+    assert_eq!(st_export, StatusCode::OK, "{exported}");
+    let signed_bundle = ci_signed(&exported, 1);
+
+    // Bare confirmation with StepUpVerified principal must be refused without preview nonce (B1).
+    let (st_bypass, _) = send_req_with(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:reconcile",
+        "op-alice",
+        Some("idem-b4-bypass"),
+        Some(json!({ "bundle": signed_bundle.clone() })),
+        &[("x-grdr-confirm", "confirmed".to_owned())],
+    )
+    .await;
+    assert_eq!(st_bypass, StatusCode::PRECONDITION_FAILED);
+
+    let (st_rec, reconciled) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:reconcile",
+        "op-alice",
+        Some("idem-b4-reconcile"),
+        Some(json!({ "bundle": signed_bundle })),
+    )
+    .await;
+    assert_eq!(st_rec, StatusCode::OK, "{reconciled}");
+
+    let (st_edit, edit_op) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:edit-anyway",
+        "op-alice",
+        Some("idem-b4-edit-anyway"),
+        Some(json!({
+            "reason": "emergency change",
+            "operations": [{
+                "kind": "update_rule_mode",
+                "rule_id": "essentials.credential-stores",
+                "mode": "ask"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st_edit, StatusCode::OK, "{edit_op}");
+
+    let (st_chg, chg_op) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:change",
+        "op-alice",
+        Some("idem-b4-binding-change"),
+        Some(json!({
+            "reason": "rotate source",
+            "binding": { "source": "none" }
+        })),
+    )
+    .await;
+    assert_eq!(st_chg, StatusCode::OK, "{chg_op}");
+    let chg_op_id = chg_op["operation"]["id"].as_str().unwrap().to_owned();
+    let chg_diff_hash = chg_op["operation"]["diffHash"].as_str().unwrap().to_owned();
+
+    // Unconfirmed :challenge and :attest requests must fail closed without confirmation nonce.
+    let (st_chal_bypass, _) = send_req_with(
+        &op_app,
+        "POST",
+        &format!("/v1/gitops-operations/{chg_op_id}:challenge"),
+        "op-alice",
+        Some("idem-b4-chal-bypass"),
+        Some(json!({})),
+        &[("x-grdr-confirm", "confirmed".to_owned())],
+    )
+    .await;
+    assert_eq!(st_chal_bypass, StatusCode::PRECONDITION_FAILED);
+
+    let (st_att_bypass, _) = send_req_with(
+        &op_app,
+        "POST",
+        &format!("/v1/gitops-operations/{chg_op_id}:attest"),
+        "op-alice",
+        Some("idem-b4-att-bypass"),
+        Some(json!({ "diffHash": chg_diff_hash, "challenge": "c", "proof": "p" })),
+        &[("x-grdr-confirm", "confirmed".to_owned())],
+    )
+    .await;
+    assert_eq!(st_att_bypass, StatusCode::PRECONDITION_FAILED);
+
+    // First operator (:challenge + non-final :attest) and second operator (:challenge + final :attest).
+    let (st_first_attest, first_attest) =
+        prove(&op_app, "op-alice", "op-alice", &chg_op_id, &chg_diff_hash).await;
+    assert_eq!(st_first_attest, StatusCode::OK, "{first_attest}");
+    assert!(first_attest["binding"].is_null());
+
+    let (st_second_attest, second_attest) =
+        prove(&op_app, "op-bob", "op-bob", &chg_op_id, &chg_diff_hash).await;
+    assert_eq!(st_second_attest, StatusCode::OK, "{second_attest}");
+    assert_eq!(second_attest["binding"]["source"], "none");
+
+    let ledger = state.operator_audit_entries().unwrap();
+    for expected_kind in [
+        "policy.gitops.binding.created",
+        "policy.gitops.applied",
+        "policy.gitops.operation.requested",
+        "policy.gitops.operation.challenge_issued",
+        "policy.gitops.operation.attested",
+        "policy.gitops.binding.changed",
+        "policy.gitops.operation.applied",
+    ] {
+        let matching: Vec<_> = ledger.iter().filter(|e| e.kind == expected_kind).collect();
+        assert!(
+            !matching.is_empty(),
+            "missing operator ledger entry `{expected_kind}`"
+        );
+        for entry in matching {
+            assert!(
+                entry.summary.contains("[confirm:")
+                    && entry.summary.contains("class=consequence")
+                    && entry.summary.contains("nonce=")
+                    && entry.summary.contains("digest="),
+                "operator audit `{expected_kind}` missing confirmation evidence: {}",
+                entry.summary
+            );
+        }
+    }
+    let challenge_entries: Vec<_> = ledger
+        .iter()
+        .filter(|e| e.kind == "policy.gitops.operation.challenge_issued")
+        .collect();
+    assert_eq!(challenge_entries.len(), 2);
+    assert!(
+        !ledger.iter().any(|e| e.kind == "operator.action.confirmed"),
+        "operator gitops mutations should attach confirmation evidence directly without fallback duplicates"
+    );
 }
 
 #[tokio::test]

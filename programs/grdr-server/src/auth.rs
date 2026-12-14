@@ -42,12 +42,49 @@ pub enum AuthPlane {
     Device,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Server-verified confirmation evidence recorded when a nonce, typed phrase, or step-up proof passes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedConfirmEvidence {
+    pub confirm_class: String,
+    pub nonce_id: Option<String>,
+    pub request_digest: String,
+    pub typed_name: Option<String>,
+    pub proof_ref: Option<String>,
+}
+
+/// Per-request shared marker tracking whether a confirmed handler already emitted a tagged audit record.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ConfirmAuditFlag(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+/// Explicit confirmation / proof assertion attached to a request context.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmAssertion {
     None,
+    /// Caller sent only a plain `X-Grdr-Confirm` header, which carries no weight.
+    PlainHeaderOnly,
+    /// Configured identity intent (carries no weight for server-checked confirmation classes).
     ConfirmedIntent,
-    ApprovalKeyRegistered { confirmed: bool },
+    ApprovalKeyRegistered {
+        confirmed: bool,
+    },
+    #[cfg(test)]
     StepUpVerified,
+    StepUpProof {
+        proof_ref: String,
+    },
+    /// Request carried `X-Grdr-Confirm-Nonce` in headers prior to server verification.
+    NonceSubmitted {
+        nonce: String,
+        typed_name: Option<String>,
+        step_up_ref: Option<String>,
+        approval_key_registered: bool,
+    },
+    /// Confirmation verified and consumed by the server for this exact request.
+    ServerConfirmed {
+        evidence: VerifiedConfirmEvidence,
+        approval_key_registered: bool,
+        audit_recorded: ConfirmAuditFlag,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,18 +187,57 @@ impl fmt::Debug for SecretToken {
     }
 }
 
+impl PartialEq for ConfirmAuditFlag {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ConfirmAuditFlag {}
+
+impl VerifiedConfirmEvidence {
+    pub(crate) fn audit_note(&self) -> String {
+        let short_dig: String = self.request_digest.chars().take(12).collect();
+        let mut parts = vec![format!("class={}", self.confirm_class)];
+        if let Some(nonce) = &self.nonce_id {
+            parts.push(format!("nonce={nonce}"));
+        }
+        if let Some(typed) = &self.typed_name {
+            parts.push(format!("typed={typed}"));
+        }
+        if let Some(proof) = &self.proof_ref {
+            parts.push(format!("proof={proof}"));
+        }
+        parts.push(format!("digest={short_dig}"));
+        parts.join(" ")
+    }
+}
+
 impl ConfirmAssertion {
-    pub fn is_confirmed(self) -> bool {
+    pub fn is_server_confirmed(&self) -> bool {
+        matches!(self, Self::ServerConfirmed { .. })
+    }
+
+    pub fn is_typed_confirmed(&self) -> bool {
         matches!(
             self,
-            Self::ConfirmedIntent
-                | Self::ApprovalKeyRegistered { confirmed: true }
-                | Self::StepUpVerified
+            Self::ServerConfirmed { evidence, .. }
+                if evidence.typed_name.as_deref().is_some_and(|t| !t.trim().is_empty())
         )
     }
 
-    pub fn is_step_up(self) -> bool {
-        matches!(self, Self::StepUpVerified)
+    pub fn is_step_up(&self) -> bool {
+        match self {
+            #[cfg(test)]
+            Self::StepUpVerified => true,
+            Self::StepUpProof { .. } => true,
+            Self::NonceSubmitted {
+                step_up_ref: Some(_),
+                ..
+            } => true,
+            Self::ServerConfirmed { evidence, .. } => evidence.proof_ref.is_some(),
+            _ => false,
+        }
     }
 }
 
@@ -264,7 +340,11 @@ fn build_cors_from_origins(configured: &[String]) -> CorsLayer {
             header::HeaderName::from_static("connect-protocol-version"),
             header::HeaderName::from_static("connect-timeout-ms"),
             header::HeaderName::from_static("grdr-request-id"),
-            header::HeaderName::from_static("x-grdr-confirm"),
+            header::HeaderName::from_static(crate::confirm::CONFIRM_HEADER),
+            header::HeaderName::from_static(crate::confirm::PREVIEW_HEADER),
+            header::HeaderName::from_static(crate::confirm::NONCE_HEADER),
+            header::HeaderName::from_static(crate::confirm::TYPED_HEADER),
+            header::HeaderName::from_static("x-grdr-passkey-proof"),
             header::HeaderName::from_static(crate::step_up::CHALLENGE_HEADER),
             header::HeaderName::from_static(crate::step_up::PROOF_HEADER),
         ])

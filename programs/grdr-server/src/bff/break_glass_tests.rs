@@ -12,8 +12,8 @@ use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 
 use super::browser_support_tests::{BrowserPerson, browser, send};
-use super::soft_passkey::SoftPasskey;
-use super::{Account, Bff, CSRF_HEADER, FETCH_SITE, OPERATOR_TENANT};
+use super::soft_passkey_tests::SoftPasskey;
+use super::{Account, Bff, FETCH_SITE, OPERATOR_TENANT};
 use crate::auth::{
     AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalIdentity, PrincipalKind,
     ServerSecurityConfig,
@@ -88,14 +88,32 @@ fn operator(bootstrap: bool) -> (Operator, String) {
 }
 
 async fn bearer(op: &Operator, method: &str, token: &str, body: Value) -> (StatusCode, Value) {
-    let request = Request::builder()
+    let path = format!("{SERVICE}{method}");
+    let auth_header = format!("Bearer {token}");
+    let body_str = body.to_string();
+    let src = crate::confirm::test_support::pair_headers(&[
+        ("host", HOST),
+        ("authorization", &auth_header),
+        ("content-type", "application/json"),
+    ]);
+    let confirm = crate::confirm::test_support::preview_confirm_headers(
+        &op.router,
+        Method::POST,
+        &path,
+        &src,
+        body_str.as_bytes(),
+    )
+    .await;
+    let mut request = Request::builder()
         .method(Method::POST)
-        .uri(format!("{SERVICE}{method}"))
+        .uri(&path)
         .header(header::HOST, HOST)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .header("x-grdr-confirm", "confirmed");
-    let (status, body, _) = send(&op.router, request, body.to_string()).await;
+        .header(header::AUTHORIZATION, auth_header)
+        .header(header::CONTENT_TYPE, "application/json");
+    for (k, v) in confirm {
+        request = request.header(k, v);
+    }
+    let (status, body, _) = send(&op.router, request, body_str).await;
     (status, body)
 }
 
@@ -323,14 +341,14 @@ async fn the_requester_cannot_approve_their_own_break_glass_in_the_browser() {
     let (op, _) = operator(false);
     let alice = sign_in(&op, "opr_alice", &["security-oncall", "support-staff"]).await;
     let path = format!("{SERVICE}RequestSupportAccess");
-    let (status, body, _) = send(
-        &op.router,
-        browser(HOST, Method::POST, &path, &alice.cookie)
-            .header(CSRF_HEADER, &alice.csrf)
-            .header("x-grdr-confirm", "confirmed"),
-        json!({"orgId": DEFAULT_TENANT, "kind": "break_glass", "ticketRef": "INC-8", "reason": "Owner locked out"}).to_string(),
-    )
-    .await;
+    let (status, body) = alice
+        .post(
+            &op.router,
+            &path,
+            &json!({"orgId": DEFAULT_TENANT, "kind": "break_glass", "ticketRef": "INC-8", "reason": "Owner locked out"}),
+            false,
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let grant = body["grant"]["grantId"].as_str().unwrap().to_owned();
     let (status, _) = approve(&op, &alice, &grant, true).await;

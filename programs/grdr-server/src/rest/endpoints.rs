@@ -8,19 +8,20 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use axum::http::Method;
-use grdr_proto::common::{AuditClass, MethodDescriptor, find_method};
+use grdr_proto::common::{AuditClass, ConfirmClass, MethodDescriptor, find_method};
 use grdr_schema::access::{Realm, catalogue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::connect_codec::percent_decode_segment;
+use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 
-use super::endpoints_match::{segment_param, template_matches, templates_overlap};
+use super::endpoints_match::{
+    InvalidPathEncoding, decode_segments, segment_param, template_matches, templates_overlap,
+};
 use super::rate_limit::TrafficClass;
 
 const ENDPOINTS_JSON: &str = include_str!("endpoints.json");
 const MANIFEST_SCHEMA_VERSION: u32 = 1;
-const API_PREFIX: &str = "/v1";
 
 static MANIFEST: OnceLock<Result<Vec<EndpointSpec>, EndpointManifestError>> = OnceLock::new();
 
@@ -86,6 +87,15 @@ pub enum EndpointPlane {
     Operator,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RestConfirmRule {
+    None,
+    Consequence,
+    Typed,
+    Propose,
+}
+
 /// The catalogue permission an operation needs: one id, any of several ids (when object state or
 /// ownership picks which rule decides), or one per plane for an operation served on several planes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,31 +104,6 @@ pub enum EndpointPermission {
     One(String),
     Any(Vec<String>),
     PerPlane(BTreeMap<EndpointPlane, String>),
-}
-
-impl EndpointPermission {
-    pub fn all_for_plane(&self, plane: EndpointPlane) -> Vec<&str> {
-        match self {
-            Self::One(id) => vec![id.as_str()],
-            Self::Any(ids) => ids.iter().map(String::as_str).collect(),
-            Self::PerPlane(ids) => ids.get(&plane).map(String::as_str).into_iter().collect(),
-        }
-    }
-}
-
-impl EndpointPlane {
-    fn realm(self) -> Option<Realm> {
-        match self {
-            Self::Public => None,
-            Self::Console => Some(Realm::Console),
-            Self::Operator => Some(Realm::Operator),
-            Self::Device => Some(Realm::Device),
-        }
-    }
-}
-
-fn console_only() -> Vec<EndpointPlane> {
-    vec![EndpointPlane::Console]
 }
 
 // grdr:allow-s4 deserialized REST endpoint manifest schema flags
@@ -154,6 +139,8 @@ pub struct EndpointSpec {
     pub permission: Option<EndpointPermission>,
     #[serde(default)]
     pub rpc_method: Option<String>,
+    #[serde(default)]
+    pub confirm: Option<RestConfirmRule>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -168,6 +155,27 @@ pub struct EndpointManifestError(pub String);
 
 type ManifestResult = Result<Vec<EndpointSpec>, EndpointManifestError>;
 
+impl EndpointPermission {
+    pub fn all_for_plane(&self, plane: EndpointPlane) -> Vec<&str> {
+        match self {
+            Self::One(id) => vec![id.as_str()],
+            Self::Any(ids) => ids.iter().map(String::as_str).collect(),
+            Self::PerPlane(ids) => ids.get(&plane).map(String::as_str).into_iter().collect(),
+        }
+    }
+}
+
+impl EndpointPlane {
+    fn realm(self) -> Option<Realm> {
+        match self {
+            Self::Public => None,
+            Self::Console => Some(Realm::Console),
+            Self::Operator => Some(Realm::Operator),
+            Self::Device => Some(Realm::Device),
+        }
+    }
+}
+
 impl std::fmt::Display for EndpointManifestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "GRDR-API-0099: endpoint manifest invalid: {}", self.0)
@@ -175,6 +183,21 @@ impl std::fmt::Display for EndpointManifestError {
 }
 
 impl std::error::Error for EndpointManifestError {}
+
+fn console_only() -> Vec<EndpointPlane> {
+    vec![EndpointPlane::Console]
+}
+
+impl RestConfirmRule {
+    pub const fn to_confirm_class(self) -> ConfirmClass {
+        match self {
+            Self::None => ConfirmClass::None,
+            Self::Consequence => ConfirmClass::Consequence,
+            Self::Typed => ConfirmClass::Typed,
+            Self::Propose => ConfirmClass::Propose,
+        }
+    }
+}
 
 impl TerraformBinding {
     fn validate(&self, operation_id: &str) -> Result<(), EndpointManifestError> {
@@ -243,14 +266,24 @@ impl EndpointSpec {
         self.rpc_method.as_deref().and_then(find_method)
     }
 
+    pub fn confirm_class(&self) -> ConfirmClass {
+        if let Some(rule) = self.confirm {
+            return rule.to_confirm_class();
+        }
+        self.method_descriptor()
+            .map(|d| d.confirm)
+            .filter(|c| !matches!(c, ConfirmClass::Unspecified))
+            .unwrap_or(ConfirmClass::None)
+    }
+
     pub fn path_param_values(&self, request_path: &str) -> Map<String, Value> {
-        let stripped = request_path
-            .strip_prefix(API_PREFIX)
-            .unwrap_or(request_path);
+        let Ok(segments) = decode_segments(request_path) else {
+            return Map::new();
+        };
         let mut out = Map::new();
-        for (template, actual) in self.path.split('/').zip(stripped.split('/')) {
-            if let Some((name, raw)) = segment_param(template, actual) {
-                out.insert(name.to_owned(), Value::String(percent_decode_segment(raw)));
+        for (template, actual) in self.path.split('/').zip(segments.iter()) {
+            if let Some((name, value)) = segment_param(template, &actual.decoded) {
+                out.insert(name.to_owned(), Value::String(value.to_owned()));
             }
         }
         out
@@ -367,6 +400,17 @@ impl EndpointSpec {
                 )));
             }
         }
+        if let Some(rule) = self.confirm
+            && desc.confirm != ConfirmClass::Unspecified
+            && rule.to_confirm_class() != desc.confirm
+        {
+            return Err(EndpointManifestError(format!(
+                "endpoint `{}` confirm {:?} conflicts with rpc_method `{rpc_path}` {:?}",
+                self.operation_id,
+                rule.to_confirm_class(),
+                desc.confirm
+            )));
+        }
         Ok(())
     }
 
@@ -423,8 +467,42 @@ pub fn rest_endpoints() -> Result<&'static [EndpointSpec], &'static EndpointMani
         .map(Vec::as_slice)
 }
 
+pub(crate) fn validate_path_encoding(request_path: &str) -> Result<(), InvalidPathEncoding> {
+    decode_segments(request_path).map(|_| ())
+}
+
+pub(crate) fn canonical_idempotency_path(
+    request_path: &str,
+) -> Result<String, InvalidPathEncoding> {
+    let segments = decode_segments(request_path)?;
+    let mut out = String::new();
+    for (idx, seg) in segments.iter().enumerate() {
+        if idx > 0 {
+            out.push('\x1f');
+        }
+        out.push_str(&seg.decoded);
+    }
+    Ok(out)
+}
+
+pub(crate) fn invalid_path_encoding_err() -> ApiError {
+    ApiError::invalid_argument(
+        CODE_API_BAD_REQUEST,
+        "INVALID_PATH_ENCODING",
+        "Request path contains malformed percent-encoding.",
+        "Use valid UTF-8 percent-encoding in the request URI path.",
+    )
+}
+
+pub(crate) fn try_find_endpoint(
+    method: &Method,
+    request_path: &str,
+) -> Result<Option<&'static EndpointSpec>, InvalidPathEncoding> {
+    best_match_on(method, request_path, |_| true)
+}
+
 pub fn find_endpoint(method: &Method, request_path: &str) -> Option<&'static EndpointSpec> {
-    best_match(method, request_path, |_| true)
+    try_find_endpoint(method, request_path).ok().flatten()
 }
 
 /// The operation `plane` serves for this method and path, ignoring other planes' operations.
@@ -433,34 +511,36 @@ pub fn find_endpoint_on(
     method: &Method,
     request_path: &str,
 ) -> Option<&'static EndpointSpec> {
-    best_match(method, request_path, |e| e.has_plane(plane))
+    best_match_on(method, request_path, |e| e.has_plane(plane))
+        .ok()
+        .flatten()
 }
 
 /// Whether `plane` serves this path under any method, so a request with another method is answered
 /// 405 rather than 404.
 pub fn path_served_on(plane: EndpointPlane, request_path: &str) -> bool {
-    let path = request_path
-        .strip_prefix(API_PREFIX)
-        .unwrap_or(request_path);
+    let Ok(segments) = decode_segments(request_path) else {
+        return false;
+    };
     rest_endpoints().is_ok_and(|all| {
         all.iter()
-            .any(|e| e.has_plane(plane) && template_matches(&e.path, path))
+            .any(|e| e.has_plane(plane) && template_matches(&e.path, &segments))
     })
 }
 
-fn best_match(
+fn best_match_on(
     method: &Method,
     request_path: &str,
     served: impl Fn(&EndpointSpec) -> bool,
-) -> Option<&'static EndpointSpec> {
-    let path = request_path
-        .strip_prefix(API_PREFIX)
-        .unwrap_or(request_path);
-    rest_endpoints()
-        .ok()?
+) -> Result<Option<&'static EndpointSpec>, InvalidPathEncoding> {
+    let segments = decode_segments(request_path)?;
+    let Ok(endpoints) = rest_endpoints() else {
+        return Ok(None);
+    };
+    Ok(endpoints
         .iter()
-        .filter(|e| served(e) && e.method.matches(method) && template_matches(&e.path, path))
-        .max_by_key(|e| e.literal_weight())
+        .filter(|e| served(e) && e.method.matches(method) && template_matches(&e.path, &segments))
+        .max_by_key(|e| e.literal_weight()))
 }
 
 /// Every mutating request needs a key unless its endpoint is a pure evaluation (guard, check,
@@ -499,6 +579,16 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), endpoints.len(), "operation ids are unique");
+        for ep in endpoints.iter().filter(|e| e.method != EndpointMethod::Get) {
+            assert!(
+                ep.confirm.is_some()
+                    || ep
+                        .method_descriptor()
+                        .is_some_and(|d| d.confirm != ConfirmClass::Unspecified),
+                "mutating endpoint `{}` must declare an explicit confirmation class",
+                ep.operation_id
+            );
+        }
         let mut routes: Vec<(EndpointMethod, &str)> = endpoints
             .iter()
             .map(|e| (e.method, e.path.as_str()))
@@ -705,7 +795,11 @@ mod tests {
         for endpoint in rest_endpoints().unwrap() {
             let method =
                 Method::from_bytes(endpoint.method.as_str().to_uppercase().as_bytes()).unwrap();
-            let path = format!("{API_PREFIX}{}", endpoint.path);
+            let path = format!(
+                "{}{}",
+                super::super::endpoints_match::API_PREFIX,
+                endpoint.path
+            );
             for plane in [EndpointPlane::Console, EndpointPlane::Operator] {
                 let found = find_endpoint_on(plane, &method, &path);
                 assert!(found.is_none_or(|f| f.has_plane(plane)));
@@ -730,5 +824,23 @@ mod tests {
         let session = find_endpoint(&Method::GET, "/v1/sessions/sess%2042").unwrap();
         let params = session.path_param_values("/sessions/sess%2042");
         assert_eq!(params.get("id").and_then(Value::as_str), Some("sess 42"));
+
+        let replay = find_endpoint(&Method::POST, "/v1/rules/rule-9%3Areplay").unwrap();
+        assert_eq!(replay.operation_id, "replay_rule");
+        assert_eq!(
+            replay
+                .path_param_values("/v1/rules/rule-9%3Areplay")
+                .get("id")
+                .and_then(Value::as_str),
+            Some("rule-9")
+        );
+        assert!(!requires_idempotency_key(
+            &Method::POST,
+            "/v1/rules/rule-9%3Areplay"
+        ));
+        assert!(find_endpoint(&Method::POST, "/v1/rules/rule-9%3areplay").is_some());
+        assert!(try_find_endpoint(&Method::POST, "/v1/rules/rule-9%ZZ:replay").is_err());
+        assert!(try_find_endpoint(&Method::POST, "/v1/rules/rule-9%FF:replay").is_err());
+        assert!(try_find_endpoint(&Method::POST, "/v1/rules/rule-9%00:replay").is_err());
     }
 }
