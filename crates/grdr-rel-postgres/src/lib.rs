@@ -14,7 +14,9 @@ mod jobs_transfer;
 pub mod migrations;
 mod organisations;
 mod outbox;
+mod outbox_import;
 mod outbox_metadata;
+mod outbox_seal;
 pub mod pool;
 mod repos;
 mod repos_core;
@@ -45,8 +47,13 @@ pub use organisations::{InsertIdempotentOutcome, PostgresOrganisationDirectory};
 pub use outbox::{
     OUTBOX_JOB_KIND, OutboxEnqueue, OutboxFinalState, OutboxRecordRevision, OutboxSettlement,
 };
+pub use outbox_import::SealedOutboxImport;
 pub use outbox_metadata::{
     OutboxCircuitRow, OutboxDestinationStatus, OutboxMetadata, OutboxMetadataKind,
+};
+pub use outbox_seal::{
+    OpenedDeadLetter, OutboxSeal, OutboxSealDomain, endpoint_error as outbox_endpoint_error,
+    protected_data_error as outbox_protected_data_error,
 };
 pub use pool::{PgConnectionPool, PgPoolStats};
 pub use runtime_role::inspect_postgres_runtime_schema;

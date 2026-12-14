@@ -7,8 +7,8 @@ use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
 use grdr_model::CodedError;
 use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{
-    FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, ProfileKind, SingleCtx,
-    TenantCtx,
+    FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, OutboxImportPort,
+    OutboxRowCount, ProfileKind, SingleCtx, TenantCtx,
 };
 use grdr_rel_postgres::{PostgresConfig, PostgresOrganisationDirectory, PostgresRelationalStore};
 use grdr_server_config::state_layout::{IMPORT_LEASE, event_store_lease};
@@ -54,6 +54,12 @@ pub(super) struct Targets {
     /// The database's lease table, through which the import fences off cluster servers.
     pub(super) leases: Arc<dyn JobPort>,
     pub(super) bus: Option<NatsJetStreamBus>,
+    /// The shared outbox, sealed under the cluster's outbox key; set when the source outbox
+    /// holds anything to move.
+    pub(super) outbox: Option<Arc<dyn OutboxImportPort>>,
+    /// The shared outbox's row count, which needs no key, so a populated target is refused
+    /// even when nothing moves into it.
+    pub(super) outbox_rows: Arc<dyn OutboxRowCount>,
 }
 
 /// The deployment-scoped lease this run holds while it writes.
@@ -172,9 +178,11 @@ pub(super) fn connect(
     };
     Ok(Targets {
         leases: relational.clone(),
+        outbox_rows: relational.clone(),
         relational,
         organisations,
         bus,
+        outbox: None,
     })
 }
 

@@ -38,9 +38,6 @@ pub const OPERATOR_KEY_FILE: &str = "operator.key";
 pub const ORGANISATION_DELETED_FILE: &str = "organisation.deleted";
 /// Locked by the running server ([`crate::dir_lock::DirLock`]).
 pub const SERVER_LOCK_FILE: &str = "server.lock";
-/// Outbox tables holding operator state that a cluster outbox cannot take over yet.
-pub const OUTBOX_OPERATOR_TABLES: &[&str] =
-    &["outbox_destination", "outbox_dlq", "outbox_org_egress"];
 /// Subdirectories of `server.data_dir` when no object-store directory is configured.
 pub const CLUSTER_STATE_SUBDIR: &str = "state";
 pub const CLUSTER_OBJECTS_SUBDIR: &str = "blobs";
@@ -85,8 +82,9 @@ pub enum Migration {
     /// The log bus: copied into the state directory for `ha`, its unconsumed tail replayed
     /// onto NATS JetStream for `distributed`.
     Bus,
-    /// The export outbox; clusters keep it in PostgreSQL, so it must hold no destinations,
-    /// dead letters or egress settings to move.
+    /// The export outbox: destinations, dead letters and egress settings move into the
+    /// cluster's PostgreSQL outbox, sealed under its outbox key. Queued exports and
+    /// destinations naming a `keystore` secret refuse the migration.
     Outbox,
     /// Secrets sealed to this host's keystore; they cannot be opened on another machine.
     HostBound,
