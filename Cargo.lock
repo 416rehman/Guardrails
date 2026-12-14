@@ -2962,6 +2962,7 @@ dependencies = [
  "grdr-proto",
  "grdr-schema",
  "jiff 1.1.0",
+ "prost",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3050,6 +3051,7 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "jiff 1.1.0",
+ "serde_json",
  "uuid",
 ]
 
@@ -3419,9 +3421,11 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-ports-testkit",
+ "grdr-proto",
  "grdr-schema",
  "jiff 1.1.0",
  "libc",
+ "prost",
  "rusqlite",
  "serde",
  "serde_json",

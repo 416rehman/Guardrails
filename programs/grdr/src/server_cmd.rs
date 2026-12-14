@@ -4,7 +4,9 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Args, Subcommand};
+use clap::error::ErrorKind;
+use clap::parser::ValueSource;
+use clap::{ArgMatches, Args, Command, FromArgMatches, Subcommand};
 
 use grdr_server_config::BOOT_CONFIG_PATH_ENV;
 
@@ -15,9 +17,18 @@ use crate::server_migrate::trust::TargetFlags;
 use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, MigrateOptions, run_migrate_command};
 use crate::server_preflight::boot::{PreflightArgs, run_preflight_command};
 
+/// Cluster settings a host exports for every server, which `--schema` does not use. A value
+/// read from the environment is ignored with `--schema`; the same value passed as a flag is
+/// refused, since it would have no effect.
+const IGNORED_WITH_SCHEMA: [&str; 2] = ["nats_url", "outbox_key_file"];
+
+/// The migrate flags, with a flag that `--schema` would ignore refused at parse time.
+#[derive(Debug)]
+pub struct ServerMigrateArgs(MigrateFlags);
+
 // grdr:allow-s4 Independent clap CLI flags rather than state machine
 #[derive(Debug, Args)]
-pub struct ServerMigrateArgs {
+struct MigrateFlags {
     /// The target cluster's boot configuration; its profile, directories, database, bus and
     /// trust anchors are used unless a flag repeats them.
     #[arg(long, env = BOOT_CONFIG_PATH_ENV)]
@@ -55,9 +66,16 @@ pub struct ServerMigrateArgs {
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     postgres_dsn: Option<String>,
 
-    /// NATS JetStream URL for `--to distributed`.
-    #[arg(long, env = "GRDR_NATS_URL", conflicts_with = "schema")]
+    /// NATS JetStream URL for `--to distributed`. --schema ignores GRDR_NATS_URL, which
+    /// cluster hosts set, and refuses the flag.
+    #[arg(long, env = "GRDR_NATS_URL")]
     nats_url: Option<String>,
+
+    /// The cluster's shared outbox key (`storage.outbox.key_file`), which seals the export
+    /// destinations and dead letters the migration moves. --schema ignores
+    /// GRDR_OUTBOX_KEY_FILE, which cluster hosts set, and refuses the flag.
+    #[arg(long, env = "GRDR_OUTBOX_KEY_FILE")]
+    outbox_key_file: Option<PathBuf>,
 
     /// Finish a migration into this database that an earlier run started but did not complete.
     #[arg(long, default_value_t = false, conflicts_with = "schema")]
@@ -78,6 +96,48 @@ pub struct ServerMigrateArgs {
 
     #[arg(long, default_value_t = false)]
     json: bool,
+}
+
+impl FromArgMatches for ServerMigrateArgs {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        refuse_flags_ignored_with_schema(matches)?;
+        MigrateFlags::from_arg_matches(matches).map(Self)
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        refuse_flags_ignored_with_schema(matches)?;
+        self.0.update_from_arg_matches(matches)
+    }
+}
+
+impl Args for ServerMigrateArgs {
+    fn augment_args(cmd: Command) -> Command {
+        MigrateFlags::augment_args(cmd)
+    }
+
+    fn augment_args_for_update(cmd: Command) -> Command {
+        MigrateFlags::augment_args_for_update(cmd)
+    }
+}
+
+fn refuse_flags_ignored_with_schema(matches: &ArgMatches) -> Result<(), clap::Error> {
+    if !matches.get_flag("schema") {
+        return Ok(());
+    }
+    match IGNORED_WITH_SCHEMA
+        .into_iter()
+        .find(|id| matches.value_source(id) == Some(ValueSource::CommandLine))
+    {
+        Some(id) => Err(clap::Error::raw(
+            ErrorKind::ArgumentConflict,
+            format!(
+                "--{} has no effect with --schema; drop it, or run the migration without --schema.
+",
+                id.replace('_', "-")
+            ),
+        )),
+        None => Ok(()),
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -141,7 +201,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
         }
         ServerCommand::Preflight(args) => run_preflight_command(&args),
         ServerCommand::Migrate(args) => {
-            let ServerMigrateArgs {
+            let MigrateFlags {
                 config,
                 schema,
                 contract,
@@ -152,11 +212,12 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 target_data_dir,
                 postgres_dsn,
                 nats_url,
+                outbox_key_file,
                 resume,
                 migration_dsn,
                 dry_run,
                 json,
-            } = *args;
+            } = args.0;
             match (schema, from_data_dir) {
                 (true, _) => run_cli_schema_command(
                     &SchemaCliOptions {
@@ -177,6 +238,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             object_store_dir: target_object_store_dir,
                             postgres_dsn,
                             nats_url,
+                            outbox_key_file,
                         },
                     ) {
                         Ok(target) => target,
@@ -195,6 +257,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             nats_url: target.bus_url.as_deref(),
                             nats_credentials: target.bus_credentials.as_deref().map(String::as_str),
                             ca_pem: target.ca_pem.as_deref(),
+                            outbox_key_file: target.outbox_key_file.as_deref(),
                             dry_run,
                             resume,
                         },
@@ -848,6 +911,71 @@ mod tests {
         io.flush().unwrap();
         io.read_exact(&mut header).unwrap();
         assert_eq!(header[0], b'X');
+    }
+
+    /// clap treats a value from the environment as explicit, so a setting cluster hosts
+    /// export must never conflict with --schema, or the upgrade step fails on every host.
+    #[test]
+    fn migrate_settings_read_from_the_environment_never_conflict_with_schema() {
+        use clap::Args as _;
+        let mut cmd = ServerMigrateArgs::augment_args(clap::Command::new("migrate"));
+        cmd.build();
+        let schema = cmd
+            .get_arguments()
+            .find(|arg| arg.get_id() == "schema")
+            .unwrap()
+            .clone();
+        let from_env: Vec<_> = cmd
+            .get_arguments()
+            .filter(|arg| arg.get_env().is_some())
+            .collect();
+        assert!(from_env.iter().any(|arg| arg.get_id() == "outbox_key_file"));
+        for arg in from_env {
+            let conflicts_schema = cmd
+                .get_arg_conflicts_with(arg)
+                .iter()
+                .chain(cmd.get_arg_conflicts_with(&schema).iter())
+                .any(|other| other.get_id() == "schema" || other.get_id() == arg.get_id());
+            assert!(
+                !conflicts_schema,
+                "--{} conflicts with --schema",
+                arg.get_id()
+            );
+        }
+    }
+
+    /// `PATH` stands in for the cluster host's environment: every test host sets it.
+    #[test]
+    fn schema_ignores_cluster_settings_from_the_environment_but_refuses_them_as_flags() {
+        let mut cmd = ServerMigrateArgs::augment_args(Command::new("migrate"));
+        for id in IGNORED_WITH_SCHEMA {
+            cmd = cmd.mut_arg(id, |arg| arg.env("PATH"));
+        }
+        let from_env = cmd
+            .clone()
+            .try_get_matches_from(["migrate", "--schema"])
+            .unwrap();
+        for id in IGNORED_WITH_SCHEMA {
+            assert_eq!(from_env.value_source(id), Some(ValueSource::EnvVariable));
+        }
+        assert!(ServerMigrateArgs::from_arg_matches(&from_env).is_ok());
+
+        for (flag, value) in [
+            ("--outbox-key-file", "outbox.key"),
+            ("--nats-url", "nats://bus:4222"),
+        ] {
+            let explicit = cmd
+                .clone()
+                .try_get_matches_from(["migrate", "--schema", flag, value])
+                .unwrap();
+            let err = ServerMigrateArgs::from_arg_matches(&explicit).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+            assert!(err.to_string().contains(flag), "{err}");
+        }
+        let without_schema = cmd
+            .try_get_matches_from(["migrate", "--from-data-dir", "data", "--nats-url", "x"])
+            .unwrap();
+        assert!(ServerMigrateArgs::from_arg_matches(&without_schema).is_ok());
     }
 
     #[test]
