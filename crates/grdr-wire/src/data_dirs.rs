@@ -239,7 +239,7 @@ where
     {
         return InstallProfile::Protected;
     }
-    let Ok(win_brand) = grdr_schema::load_embedded_brand_windows() else {
+    let Ok(brand) = grdr_schema::brand::embedded() else {
         return InstallProfile::Protected;
     };
     let Ok(ep) = crate::endpoint::resolve_endpoint(
@@ -250,7 +250,10 @@ where
     ) else {
         return InstallProfile::Protected;
     };
-    if probe_service_or_socket(&win_brand.daemon_service, ep.unix_path.as_deref()) {
+    if probe_service_or_socket(
+        &brand.os_identity.windows_daemon_service,
+        ep.unix_path.as_deref(),
+    ) {
         return InstallProfile::Protected;
     }
     InstallProfile::User
