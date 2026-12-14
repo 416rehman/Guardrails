@@ -33,7 +33,6 @@ use grdr_core::detect::types::{
     HostProfile, MAX_CORRELATION_ENTRIES_PER_LINEAGE, ResponseBinding, ResponseExecutionMode,
     VerifiedDetectionContent,
 };
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
 use grdr_core::session::SessionRuleState;
 use grdr_core::session::baseline::{
     EnvironmentEvidenceOrigin, HoneytokenCredential, LateLabelStatus,
@@ -248,65 +247,47 @@ fn sigma_engine_loads_all_official_rules_evaluates_modifiers_correlations_and_l0
         assert!(!compiled.query.is_empty());
     }
 
-    // Verify all extended detection fixtures against parsed rules.
-    let rules_parsed: BTreeMap<String, _> = yaml_rules
-        .iter()
-        .filter_map(|raw| parse_sigma_rule(raw).ok())
-        .map(|r| (r.rule_id.clone(), r))
-        .collect();
-    let fix_doc = parse_yaml(
-        &fs::read_to_string(root.join("packs/detections/tests/detection-fixtures-ext.yaml"))
-            .expect("ext fixtures"),
-    )
-    .expect("parse ext fixtures");
-    let fix_list = fix_doc
-        .get("fixtures")
-        .and_then(YamlValue::as_seq)
-        .expect("fixtures seq");
-    assert!(!fix_list.is_empty());
-    for fix in fix_list {
-        let rule_id = fix
-            .get("rule_id")
-            .and_then(YamlValue::as_str)
-            .expect("rule_id");
-        let expect_match = fix
-            .get("expect_match")
-            .and_then(YamlValue::as_bool)
-            .expect("expect_match");
-        let rule = rules_parsed.get(rule_id).expect("rule exists");
-        let mut f_map = BTreeMap::new();
-        if let Some(m) = fix.as_map() {
-            for (k, v) in m {
-                if let Some(s) = v.as_str() {
-                    f_map.insert(k.as_str(), s);
-                }
-            }
-        }
-        let fev = EventView {
-            event_id: "fix",
-            session_id: "fix-sess",
-            root_session_id: "fix-root",
-            organisation_id: "default",
-            device_id: "dev-test-1",
-            device_name: "workstation-1",
-            agent_name: "claude-code",
-            observed_at: ts,
-            action_class: match f_map.get("action_class").copied().unwrap_or("exec") {
-                "file.write" => ActionClass::FileWrite,
-                "file.read" => ActionClass::FileRead,
-                "data.flow" => ActionClass::DataFlow,
-                _ => ActionClass::Exec,
-            },
-            category: rule.logsource.category.as_deref().unwrap_or("any"),
-            service: rule.logsource.service.as_deref().unwrap_or("any"),
-            target: f_map.get("target").copied().unwrap_or(""),
-            provenance_grade: 2,
-            fields: f_map,
-            list_fields: BTreeMap::new(),
-        };
-        let matched = grdr_core::detect::eval::evaluate_sigma_rule(rule, &fev, &host);
-        assert_eq!(matched, expect_match, "fixture mismatch on {rule_id}");
+    // Verify unified detection fixtures parse cleanly and evaluate through production SigmaDetectionEngine.
+    let mut raw_rules = Vec::with_capacity(rule_paths.len());
+    for (p, raw) in rule_paths.iter().zip(yaml_rules.iter()) {
+        raw_rules.push((p.display().to_string(), raw.clone()));
     }
+    let fix_path = root.join("packs/detections/tests/detection-fixtures.yaml");
+    let (_, parsed_fixtures) = grdr_core::detect::fixtures::parse_detection_fixtures_yaml(
+        &fs::read_to_string(&fix_path).expect("unified fixtures"),
+        Some("grdr.det.core"),
+        "tests/detection-fixtures.yaml",
+    )
+    .expect("parse unified fixtures");
+    assert!(!parsed_fixtures.is_empty());
+    let suite = grdr_core::detect::fixtures::run_detection_fixtures_with_engine(
+        &raw_rules,
+        &[("tests/detection-fixtures.yaml".to_owned(), parsed_fixtures)],
+        "grdr.det.core",
+        "1.0.0",
+        &host,
+    )
+    .expect("run detection fixtures through engine");
+    assert!(
+        suite.rule_errors.is_empty(),
+        "rule errors: {:?}",
+        suite.rule_errors
+    );
+    assert!(
+        suite.concrete_errors.is_empty(),
+        "concrete errors: {:?}",
+        suite.concrete_errors
+    );
+    assert_eq!(
+        suite.failed_fixtures,
+        0,
+        "failed fixtures: {:?}",
+        suite
+            .results
+            .iter()
+            .filter(|r| !r.passed)
+            .collect::<Vec<_>>()
+    );
 
     // Response executor blast-radius breaker (>5% fleet per hour -> TrippedFleetShare).
     let mut exec = ResponseExecutor::default();

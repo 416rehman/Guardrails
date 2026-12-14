@@ -10,7 +10,7 @@ logsource:
   service: scanner
 detection:
   selection:
-    action_class: "config.scan"
+    action_class: "config.change"
     config.delta_classes:
       - "adds-hook"
       - "adds-mcp-stdio"

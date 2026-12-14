@@ -89,6 +89,13 @@ impl SigmaDetectionEngine {
         &self.experimental_hits
     }
 
+    /// Clears deduplication, correlation, and circuit-breaker state between fixture executions.
+    pub fn reset_runtime_state(&mut self) {
+        self.experimental_hits.clear();
+        self.state = DetectState::default();
+        self.executor = ResponseExecutor::default();
+    }
+
     /// Loads a pack with explicit per-rule mode overrides from organisation layer settings.
     pub fn load_with_overrides(
         content: &VerifiedDetectionContent,

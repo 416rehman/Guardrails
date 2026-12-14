@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
-use grdr_crypto::sha256_hex;
-use serde::Deserialize;
+use grdr_crypto::{SigningKeypair, sha256_hex};
+use serde::{Deserialize, Serialize};
 
 use crate::analyze::pack_io::{
     collect_signed_pack_digests, detections_max_bytes, ensure_real_dir, pack_list_max_bytes,
@@ -58,6 +58,78 @@ pub struct VerifiedSignedPack {
     pub signer_ref: String,
     pub verified_file_sha256s: BTreeMap<String, (String, u64)>,
     pub verified_rule_sha256s: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedPackFileDigest {
+    pub path: String,
+    pub sha256: String,
+    pub length: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedPackDocument {
+    pub format: String,
+    pub pack_id: String,
+    pub version: String,
+    pub domain: String,
+    pub signer_ref: String,
+    pub verifier_ed25519_b64: String,
+    pub manifest_sha256: String,
+    pub files: Vec<SignedPackFileDigest>,
+    pub signature_b64: String,
+}
+
+/// Cryptographically signs all regular files in `pack_dir` and returns a `grdr.pack.signature.v1` document.
+pub fn build_signed_pack_document(
+    pack_dir: &Path,
+    pack_id: &str,
+    version: &str,
+    signer_ref: &str,
+    keypair: &SigningKeypair,
+) -> Result<SignedPackDocument, DetectError> {
+    let max_pack_bytes = detections_max_bytes().map_err(DetectError::ResponseBreaker)?;
+    let per_file_cap = MAX_RULE_FILE_BYTES.min(max_pack_bytes);
+    ensure_real_dir(pack_dir, "detection pack dir").map_err(DetectError::ResponseBreaker)?;
+    validate_manifest_token(signer_ref, "signer_ref")?;
+
+    let digests = collect_signed_pack_digests(pack_dir, per_file_cap, max_pack_bytes)
+        .map_err(DetectError::ResponseBreaker)?;
+    if digests.is_empty() {
+        return Err(DetectError::ResponseBreaker(
+            "signed pack directory contains no regular files".into(),
+        ));
+    }
+    let raw_files: Vec<RawPackFileDigest> = digests
+        .iter()
+        .map(|(path, sha256, length)| RawPackFileDigest {
+            path: path.clone(),
+            sha256: sha256.clone(),
+            length: *length,
+        })
+        .collect();
+    let payload = canonical_manifest_text(pack_id, version, &raw_files)?;
+    let manifest_sha256 = sha256_hex(payload.as_bytes());
+    let signature_b64 = keypair.sign_bytes(PACK_SIG_DOMAIN, payload.as_bytes());
+    let files = raw_files
+        .into_iter()
+        .map(|f| SignedPackFileDigest {
+            path: f.path,
+            sha256: f.sha256,
+            length: f.length,
+        })
+        .collect();
+    Ok(SignedPackDocument {
+        format: PACK_SIG_FORMAT.to_owned(),
+        pack_id: pack_id.to_owned(),
+        version: version.to_owned(),
+        domain: PACK_SIG_DOMAIN.to_owned(),
+        signer_ref: signer_ref.to_owned(),
+        verifier_ed25519_b64: keypair.public_key_b64(),
+        manifest_sha256,
+        files,
+        signature_b64,
+    })
 }
 
 /// Cryptographically verifies a pack `signature.json` document against active `trust-roots.toml` keys.

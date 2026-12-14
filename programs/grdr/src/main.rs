@@ -19,6 +19,10 @@ mod cli_ops;
 mod cli_term;
 mod comply;
 mod comply_evidence;
+mod content;
+mod content_render;
+mod content_sarif;
+mod content_sign;
 mod dispatch_hooks;
 mod doctor;
 mod egress;
@@ -353,6 +357,11 @@ pub(crate) enum Command {
     Console {
         #[command(subcommand)]
         action: cli_ops::ConsoleCommand,
+    },
+    /// Lint, test, and sign detection content packs offline.
+    Content {
+        #[command(subcommand)]
+        action: content::ContentCommand,
     },
 }
 
