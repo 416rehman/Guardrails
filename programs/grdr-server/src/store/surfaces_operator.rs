@@ -95,6 +95,9 @@ impl AppState {
                 CollectionKind::PrivacyConfig,
                 CollectionKind::ComplianceWorkspace,
                 CollectionKind::Users,
+                CollectionKind::Sessions,
+                CollectionKind::Devices,
+                CollectionKind::Artifacts,
                 CollectionKind::ConnectConfig,
             ] {
                 self.bump_revision(kind);
