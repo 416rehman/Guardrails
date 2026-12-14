@@ -2045,4 +2045,410 @@ pub(super) mod security_audit_e2e {
             Err(Error::Forbidden)
         ));
     }
+
+    #[tokio::test]
+    async fn operator_browser_session_proxies_organisation_service() {
+        use grdr_proto::api::operator_organisation::{
+            CANCEL_DELETION, CREATE, DELETE, GET, LIST, RESUME, SUSPEND,
+        };
+        use grdr_server_config::state_layout;
+
+        let dir = std::env::temp_dir().join(format!("grdr-bff-org-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let initial = crate::store::organisation::Organisation::new(
+            "Seed Org",
+            crate::store::organisation::OwnerOfRecord::Customer,
+            "opr_seed".into(),
+        )
+        .unwrap();
+        let initial_id = initial.id.clone();
+        crate::store::organisation::OrganisationDirectory::open_embedded(Some(&dir))
+            .unwrap()
+            .insert_initial(&initial)
+            .unwrap();
+        let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+        let console = realm(&state, AuthPlane::Console, SHOP);
+        let operator = realm(&state, AuthPlane::Operator, OPERATOR);
+
+        let console_cookie = console
+            .issue(Account {
+                id: "acc_alice".into(),
+                tenant: initial_id.as_str().into(),
+                scopes: vec!["overview:read".into(), "activity:read".into()],
+            })
+            .unwrap();
+        let reader_cookie = operator
+            .issue(Account {
+                id: "opr_reader".into(),
+                tenant: OPERATOR_TENANT.into(),
+                scopes: vec!["operator:organisation:read".into()],
+            })
+            .unwrap();
+        let writer_one_cookie = operator
+            .issue(Account {
+                id: "opr_alice".into(),
+                tenant: OPERATOR_TENANT.into(),
+                scopes: vec![
+                    "operator:organisation:read".into(),
+                    "operator:organisation:write".into(),
+                ],
+            })
+            .unwrap();
+        let writer_two_cookie = operator
+            .issue(Account {
+                id: "opr_bob".into(),
+                tenant: OPERATOR_TENANT.into(),
+                scopes: vec![
+                    "operator:organisation:read".into(),
+                    "operator:organisation:write".into(),
+                ],
+            })
+            .unwrap();
+
+        let router = routes::build_operator_router_with_security(
+            state.clone(),
+            None,
+            ServerSecurityConfig {
+                bff: Some(operator.clone()),
+                ..Default::default()
+            },
+        );
+        let op_session_csrf = |cookie: &HeaderValue| {
+            let router = router.clone();
+            let raw = cookie_value(cookie).to_owned();
+            async move {
+                let res = send(
+                    &router,
+                    request(Method::GET, OPERATOR, "/bff/session", &raw),
+                    Body::empty(),
+                )
+                .await;
+                assert_eq!(res.status(), StatusCode::OK);
+                let json: Value =
+                    serde_json::from_slice(&to_bytes(res.into_body(), 8192).await.unwrap())
+                        .unwrap();
+                json["csrf_token"].as_str().unwrap().to_owned()
+            }
+        };
+        let reader_csrf = op_session_csrf(&reader_cookie).await;
+        let writer_one_csrf = op_session_csrf(&writer_one_cookie).await;
+        let writer_two_csrf = op_session_csrf(&writer_two_cookie).await;
+
+        assert_eq!(
+            send(
+                &router,
+                request(Method::POST, OPERATOR, LIST, cookie_value(&console_cookie))
+                    .header(CSRF_HEADER, &writer_one_csrf),
+                "{}",
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        for stale in ["Create", "Get", "List", "Suspend", "Delete"] {
+            let path = format!("/grdr.operator.v1alpha1.OrganisationService/{stale}");
+            let mut req = request(
+                Method::POST,
+                OPERATOR,
+                &path,
+                cookie_value(&writer_one_cookie),
+            )
+            .header(CSRF_HEADER, &writer_one_csrf)
+            .header("x-grdr-confirm", "confirmed")
+            .body(Body::from("{}"))
+            .unwrap();
+            assert!(
+                matches!(
+                    operator.auth(&mut req, AuthPlane::Operator).await,
+                    Err(Error::Forbidden)
+                ),
+                "stale route {path} must stay blocked by operator BFF"
+            );
+        }
+        assert_eq!(
+            send(
+                &router,
+                request(
+                    Method::POST,
+                    OPERATOR,
+                    "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+                    cookie_value(&writer_one_cookie),
+                )
+                .header(CSRF_HEADER, &writer_one_csrf)
+                .header("x-grdr-confirm", "confirmed"),
+                "{}",
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN,
+            "mounted non-browser OperatorService RPC must return 403 for browser sessions"
+        );
+
+        for method in [Method::GET, Method::POST] {
+            let mut list_req =
+                request(method.clone(), OPERATOR, LIST, cookie_value(&reader_cookie));
+            if method == Method::POST {
+                list_req = list_req.header(CSRF_HEADER, &reader_csrf);
+            }
+            let list_res = send(
+                &router,
+                list_req,
+                if method == Method::POST {
+                    Body::from("{}")
+                } else {
+                    Body::empty()
+                },
+            )
+            .await;
+            assert_eq!(list_res.status(), StatusCode::OK, "list {method}");
+            let get_path = if method == Method::GET {
+                format!("{GET}?organisationId={initial_id}")
+            } else {
+                GET.to_owned()
+            };
+            let mut get_req = request(
+                method.clone(),
+                OPERATOR,
+                &get_path,
+                cookie_value(&reader_cookie),
+            );
+            if method == Method::POST {
+                get_req = get_req.header(CSRF_HEADER, &reader_csrf);
+            }
+            let get_res = send(
+                &router,
+                get_req,
+                if method == Method::POST {
+                    Body::from(json!({"organisationId": initial_id.as_str()}).to_string())
+                } else {
+                    Body::empty()
+                },
+            )
+            .await;
+            if method == Method::POST {
+                assert_eq!(get_res.status(), StatusCode::OK, "get {method}");
+            }
+        }
+        assert_eq!(
+            send(
+                &router,
+                request(Method::POST, OPERATOR, GET, cookie_value(&reader_cookie))
+                    .header(CSRF_HEADER, &reader_csrf),
+                json!({"organisationId": initial_id.as_str()}).to_string(),
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+
+        // Read-only operator session fails on scope check (not route allowlist).
+        let read_only_suspend = send(
+            &router,
+            request(
+                Method::POST,
+                OPERATOR,
+                SUSPEND,
+                cookie_value(&reader_cookie),
+            )
+            .header(CSRF_HEADER, &reader_csrf)
+            .header("x-grdr-confirm", "confirmed"),
+            json!({"organisationId": initial_id.as_str()}).to_string(),
+        )
+        .await;
+        assert_eq!(read_only_suspend.status(), StatusCode::FORBIDDEN);
+        let denied_body: Value =
+            serde_json::from_slice(&to_bytes(read_only_suspend.into_body(), 4096).await.unwrap())
+                .unwrap();
+        assert_eq!(denied_body["code"], "permission_denied");
+
+        // Mutating lifecycle RPCs enforce X-Grdr-Confirm via Connect confirmation check.
+        for (path, payload) in [
+            (
+                CREATE,
+                json!({"name": "New Co", "requestId": "bff-unconfirmed"}),
+            ),
+            (SUSPEND, json!({"organisationId": initial_id.as_str()})),
+            (RESUME, json!({"organisationId": initial_id.as_str()})),
+            (
+                DELETE,
+                json!({"organisationId": initial_id.as_str(), "confirmation": initial_id.as_str()}),
+            ),
+            (
+                CANCEL_DELETION,
+                json!({"organisationId": initial_id.as_str()}),
+            ),
+        ] {
+            let unconfirmed = send(
+                &router,
+                request(
+                    Method::POST,
+                    OPERATOR,
+                    path,
+                    cookie_value(&writer_one_cookie),
+                )
+                .header(CSRF_HEADER, &writer_one_csrf),
+                payload.to_string(),
+            )
+            .await;
+            assert_eq!(
+                unconfirmed.status(),
+                StatusCode::PRECONDITION_FAILED,
+                "{path} without X-Grdr-Confirm"
+            );
+        }
+
+        // Suspend -> Resume -> 2-operator Delete proposal -> CancelDeletion -> Delete & shred -> Create.
+        let suspend_res = send(
+            &router,
+            request(
+                Method::POST,
+                OPERATOR,
+                SUSPEND,
+                cookie_value(&writer_one_cookie),
+            )
+            .header(CSRF_HEADER, &writer_one_csrf)
+            .header("x-grdr-confirm", "confirmed"),
+            json!({"organisationId": initial_id.as_str()}).to_string(),
+        )
+        .await;
+        assert_eq!(suspend_res.status(), StatusCode::OK);
+
+        let resume_res = send(
+            &router,
+            request(
+                Method::POST,
+                OPERATOR,
+                RESUME,
+                cookie_value(&writer_one_cookie),
+            )
+            .header(CSRF_HEADER, &writer_one_csrf)
+            .header("x-grdr-confirm", "confirmed"),
+            json!({"organisationId": initial_id.as_str()}).to_string(),
+        )
+        .await;
+        assert_eq!(resume_res.status(), StatusCode::OK);
+
+        let delete_req = json!({
+            "organisationId": initial_id.as_str(),
+            "confirmation": initial_id.as_str(),
+        })
+        .to_string();
+        assert_eq!(
+            send(
+                &router,
+                request(
+                    Method::POST,
+                    OPERATOR,
+                    DELETE,
+                    cookie_value(&writer_one_cookie)
+                )
+                .header(CSRF_HEADER, &writer_one_csrf)
+                .header("x-grdr-confirm", "confirmed"),
+                delete_req.clone(),
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &router,
+                request(
+                    Method::POST,
+                    OPERATOR,
+                    DELETE,
+                    cookie_value(&writer_two_cookie)
+                )
+                .header(CSRF_HEADER, &writer_two_csrf)
+                .header("x-grdr-confirm", "confirmed"),
+                delete_req.clone(),
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &router,
+                request(
+                    Method::POST,
+                    OPERATOR,
+                    CANCEL_DELETION,
+                    cookie_value(&writer_one_cookie),
+                )
+                .header(CSRF_HEADER, &writer_one_csrf)
+                .header("x-grdr-confirm", "confirmed"),
+                json!({"organisationId": initial_id.as_str()}).to_string(),
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+
+        assert_eq!(
+            send(
+                &router,
+                request(
+                    Method::POST,
+                    OPERATOR,
+                    DELETE,
+                    cookie_value(&writer_one_cookie)
+                )
+                .header(CSRF_HEADER, &writer_one_csrf)
+                .header("x-grdr-confirm", "confirmed"),
+                delete_req.clone(),
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(
+                &router,
+                request(
+                    Method::POST,
+                    OPERATOR,
+                    DELETE,
+                    cookie_value(&writer_two_cookie)
+                )
+                .header(CSRF_HEADER, &writer_two_csrf)
+                .header("x-grdr-confirm", "confirmed"),
+                delete_req,
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        let future = jiff::Timestamp::now()
+            .checked_add(jiff::SignedDuration::from_secs(
+                (i64::from(state.limits.server.tenancy.deletion_cancel_window_days) + 1) * 86_400,
+            ))
+            .unwrap();
+        state.operator_plane.sweep_deletions(future).await.unwrap();
+        assert!(dir.join(state_layout::ORGANISATION_DELETED_FILE).is_file());
+
+        let create_res = send(
+            &router,
+            request(
+                Method::POST,
+                OPERATOR,
+                CREATE,
+                cookie_value(&writer_one_cookie),
+            )
+            .header(CSRF_HEADER, &writer_one_csrf)
+            .header("x-grdr-confirm", "confirmed"),
+            json!({"name": "Browser Created Co", "requestId": "bff-org-create-1"}).to_string(),
+        )
+        .await;
+        assert_eq!(create_res.status(), StatusCode::OK);
+        let created_json: Value =
+            serde_json::from_slice(&to_bytes(create_res.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(created_json["organisation"]["name"], "Browser Created Co");
+
+        drop(router);
+        drop(console);
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -213,6 +213,9 @@ pub struct FederationState {
     pub ledger: TokenUseLedger,
     pub state_dir: Option<PathBuf>,
     pub load_error: Option<CodedError>,
+    pub(crate) prune_stop: Arc<(std::sync::atomic::AtomicBool, tokio::sync::Notify)>,
+    #[cfg(test)]
+    pub(crate) prune_started: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SsfStreamState {

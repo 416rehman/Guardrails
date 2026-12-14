@@ -121,7 +121,39 @@ impl OrganisationDirectory {
 
     /// Whether this directory can hold more than the organisation created at first start.
     pub(crate) fn holds_many(&self) -> bool {
+        #[cfg(test)]
+        if self
+            .holds_many_override
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return true;
+        }
         matches!(self.backend, DirectoryBackend::Postgres(_))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_multi_org_for_test(&self) {
+        self.holds_many_override
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_secondary_for_test(&self, org: &Organisation) -> Result<(), CodedError> {
+        let super::organisation::DirectoryBackend::Embedded(conn) = &self.backend else {
+            return Err(super::organisation::storage_error(
+                "embedded directory expected",
+            ));
+        };
+        let record = serde_json::to_string(org).map_err(super::organisation::storage_error)?;
+        super::organisation::lock(conn)?
+            .execute(
+                "INSERT INTO organisation (organisation_id, initial, record) VALUES (?1, NULL, ?2)
+                 ON CONFLICT (organisation_id) DO UPDATE SET record = excluded.record",
+                rusqlite::params![org.id.as_str(), record],
+            )
+            .map_err(super::organisation::storage_error)?;
+        self.forget();
+        Ok(())
     }
 
     /// Applies a lifecycle change; `Unchanged` when the organisation is already there.

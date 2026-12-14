@@ -25,7 +25,7 @@ use crate::connect_error::ApiError;
 use crate::rpc::{CollectionPageSpec, PageParams, page_collection_at, run_rpc_ctx};
 use crate::store::kv::etag_mismatch;
 use crate::store::tls_pins::RotationProgress;
-use crate::store::{AppState, OperatorPlaneState, OperatorView};
+use crate::store::{LiveAppState, OperatorPlaneState, OperatorView};
 
 const UNCONFIRMED_SORT: &[&str] = &["reported_at", "device_id"];
 const UNCONFIRMED_DEFAULT_ORDER: OrderSpec = OrderSpec {
@@ -259,14 +259,15 @@ pub async fn run_backup_drill(
 }
 
 pub async fn get_server_certificate_rotation(
-    State(state): State<AppState>,
+    State(live): State<LiveAppState>,
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/GetServerCertificateRotation",
-        state,
+        live,
         request,
-        |state, auth, req: GetServerCertificateRotationRequest| async move {
+        |live, auth, req: GetServerCertificateRotationRequest| async move {
+            let state = live.resolve().await?;
             let (progress, rev) = state.server_certificate_rotation_revision(&auth.tenant_id)?;
             let rotation = rotation_to_proto(&progress);
             let page = page_collection_at(
@@ -312,15 +313,16 @@ pub async fn get_server_certificate_rotation(
 }
 
 pub async fn approve_server_certificate_switch(
-    State(state): State<AppState>,
+    State(live): State<LiveAppState>,
     request: Request<Body>,
 ) -> Response {
     let headers = request.headers().clone();
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/ApproveServerCertificateSwitch",
-        state,
+        live,
         request,
-        move |state, auth, req: ApproveServerCertificateSwitchRequest| async move {
+        move |live, auth, req: ApproveServerCertificateSwitchRequest| async move {
+            let state = live.resolve().await?;
             let if_match = extract_if_match(&headers)?;
             let progress = state
                 .approve_server_certificate_switch(&req.next_pin, &auth, if_match.as_deref())

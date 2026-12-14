@@ -1055,3 +1055,415 @@ async fn concurrent_disk_primary_replacement_serializes_cleanup_and_sync() {
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn failed_embedded_disk_create_preserves_deletion_tombstones() {
+    use grdr_ports::operator_namespaces::OPERATOR_AUDIT;
+    use grdr_proto::api::operator_organisation::CREATE;
+
+    let dir =
+        std::env::temp_dir().join(format!("grdr-emb-fail-tombstone-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let initial_org = Organisation::new(
+        "Doomed Co",
+        OwnerOfRecord::Customer,
+        "operator-admin".into(),
+    )
+    .unwrap();
+    OrganisationDirectory::open_embedded(Some(&dir))
+        .unwrap()
+        .insert_initial(&initial_org)
+        .unwrap();
+    let app = open_disk(&dir);
+    let old_org_id = app.org_id().clone();
+    seed_tenant_data(&app, &old_org_id).await;
+
+    let security = with_second_operator(ServerSecurityConfig {
+        api_token: Some("console".into()),
+        operator_token: Some("operator".into()),
+        ..Default::default()
+    });
+    let operator = crate::routes::build_operator_router_with_security(app.clone(), None, security);
+
+    let delete_req = json!({
+        "organisationId": old_org_id.as_str(),
+        "confirmation": old_org_id.as_str()
+    });
+    assert_eq!(
+        call(&operator, DELETE, "operator", delete_req.clone())
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&operator, DELETE, "operator-2", delete_req).await.0,
+        StatusCode::OK
+    );
+    let future = Timestamp::now()
+        .checked_add(SignedDuration::from_secs(
+            (i64::from(app.limits.server.tenancy.deletion_cancel_window_days) + 1) * 86_400,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.operator_plane.sweep_deletions(future).await.unwrap(),
+        vec![old_org_id.clone()]
+    );
+    assert!(dir.join(state_layout::ORGANISATION_DELETED_FILE).is_file());
+    assert!(dir.join("lake.kek.destroyed").is_file());
+
+    // Simulate a commit/audit failure inside CreateOrganisation: deletion tombstones must remain
+    // untouched so no half-initialized primary can silently replace the purged tenant.
+    app.operator_plane.kv.fail_writes_in(Some(OPERATOR_AUDIT));
+    let (fail_status, fail_body) = call(
+        &operator,
+        CREATE,
+        "operator",
+        json!({"name": "Aborted Replacement", "requestId": "req-aborted-create"}),
+    )
+    .await;
+    assert_ne!(
+        fail_status,
+        StatusCode::OK,
+        "failed audit write must fail CreateOrganisation: {fail_body}"
+    );
+    assert!(dir.join(state_layout::ORGANISATION_DELETED_FILE).is_file());
+    assert!(dir.join("lake.kek.destroyed").is_file());
+    assert!(
+        !app.organisation_directory
+            .has_live_embedded_organisation()
+            .unwrap()
+    );
+    let recs = app.organisation_directory.list().unwrap();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].id, old_org_id);
+    assert_eq!(recs[0].state, OrganisationState::Deleted);
+
+    app.operator_plane.kv.fail_writes_in(None);
+    let (ok_status, ok_body) = call(
+        &operator,
+        CREATE,
+        "operator",
+        json!({"name": "Recovered Replacement", "requestId": "req-recovered-create"}),
+    )
+    .await;
+    assert_eq!(ok_status, StatusCode::OK, "{ok_body}");
+    assert!(!dir.join(state_layout::ORGANISATION_DELETED_FILE).exists());
+    assert!(!dir.join("lake.kek.destroyed").exists());
+
+    drop(operator);
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn embedded_disk_replacement_updates_operator_routes_background_tasks_and_federation_prune() {
+    use grdr_crypto::SigningKeypair;
+    use grdr_model::SigningKeypairExt as _;
+    use grdr_proto::api::operator_organisation::CREATE;
+    use std::sync::Arc;
+
+    use crate::bff::browser_support_tests::BrowserPerson;
+    use crate::bff::{Account, Bff, OPERATOR_TENANT};
+
+    let dir = std::env::temp_dir().join(format!("grdr-emb-op-replace-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let initial_org = Organisation::new(
+        "Retiring Co",
+        OwnerOfRecord::Customer,
+        "operator-admin".into(),
+    )
+    .unwrap();
+    OrganisationDirectory::open_embedded(Some(&dir))
+        .unwrap()
+        .insert_initial(&initial_org)
+        .unwrap();
+    let app = open_disk(&dir);
+    let old_org_id = app.org_id().clone();
+    seed_tenant_data(&app, &old_org_id).await;
+
+    let operator_host = "operator.example.test";
+    let operator_bff = Arc::new(
+        Bff::new(
+            app.clone(),
+            AuthPlane::Operator,
+            format!("https://{operator_host}").parse().unwrap(),
+        )
+        .unwrap(),
+    );
+    let mut security = with_second_operator(ServerSecurityConfig {
+        api_token: Some("console".into()),
+        operator_token: Some("operator".into()),
+        bff: Some(operator_bff.clone()),
+        ..Default::default()
+    });
+    security.principal_tokens.insert(
+        "op-step-up".into(),
+        PrincipalIdentity {
+            tenant_id: OPERATOR_TENANT.into(),
+            principal_id: "opr_step_up".into(),
+            plane: AuthPlane::Operator,
+            scopes: vec!["operator:*".into()],
+            assurance: ConfirmAssertion::StepUpVerified,
+        },
+    );
+
+    let ca = crate::tls_tests::issuer("disk replace tls CA");
+    let old_leaf = crate::tls_tests::leaf(
+        &ca,
+        crate::tls_tests::HOST,
+        rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+    );
+    let new_leaf = crate::tls_tests::leaf(
+        &ca,
+        crate::tls_tests::HOST,
+        rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+    );
+    let old_key = crate::tls_rotation::CertificateKey::of_leaf(old_leaf.0.der()).unwrap();
+    let new_key = crate::tls_rotation::CertificateKey::of_leaf(new_leaf.0.der()).unwrap();
+    let new_pin = new_key.pin.clone();
+    app.tls_rotation.choose(
+        &old_key,
+        Some(&new_key),
+        Timestamp::now().as_second().saturating_add(86_400),
+    );
+
+    let startup_fed = crate::federation::FederationState::from_app(app.clone());
+    startup_fed.start_prune_worker();
+    assert!(startup_fed.is_prune_worker_active());
+
+    let operator =
+        crate::routes::build_operator_router_with_security(app.clone(), None, security.clone());
+    let mut console_security = security;
+    console_security.bff = None;
+    let (listener, console) = crate::routes::build_tenant_listener_for_test(
+        app.clone(),
+        None,
+        console_security,
+        startup_fed.clone(),
+    );
+
+    let delete_req = json!({
+        "organisationId": old_org_id.as_str(),
+        "confirmation": old_org_id.as_str()
+    });
+    assert_eq!(
+        call(&operator, DELETE, "operator", delete_req.clone())
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&operator, DELETE, "operator-2", delete_req).await.0,
+        StatusCode::OK
+    );
+    let future = Timestamp::now()
+        .checked_add(SignedDuration::from_secs(
+            (i64::from(app.limits.server.tenancy.deletion_cancel_window_days) + 1) * 86_400,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.operator_plane.sweep_deletions(future).await.unwrap(),
+        vec![old_org_id.clone()]
+    );
+
+    let (st_create, created) = call(
+        &operator,
+        CREATE,
+        "operator",
+        json!({"name": "Replacement Co", "requestId": "req-live-replace"}),
+    )
+    .await;
+    assert_eq!(st_create, StatusCode::OK, "{created}");
+    let new_org_id = created["organisation"]["organisationId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(new_org_id, old_org_id.as_str());
+
+    // Console request triggers TenantListener sync_disk_primary, stopping the old prune worker
+    // and starting the replacement FederationState prune worker.
+    let (st_people, people) = call(&console, PEOPLE, "console", json!({})).await;
+    assert_eq!(st_people, StatusCode::OK, "{people}");
+    assert!(!startup_fed.is_prune_worker_active());
+    assert!(listener.active_federation_prune_active().await);
+
+    // Operator certificate rotation routes must read/write against the replacement AppState.
+    let (st_rot, rot_body) = call(
+        &operator,
+        "/grdr.operator.v1alpha1.OperatorService/GetServerCertificateRotation",
+        "op-step-up",
+        json!({}),
+    )
+    .await;
+    assert_eq!(st_rot, StatusCode::OK, "{rot_body}");
+    assert_eq!(rot_body["rotation"]["nextPin"], new_pin);
+
+    let (st_approve, approve_body) = call(
+        &operator,
+        "/grdr.operator.v1alpha1.OperatorService/ApproveServerCertificateSwitch",
+        "op-step-up",
+        json!({"nextPin": new_pin}),
+    )
+    .await;
+    assert_eq!(st_approve, StatusCode::OK, "{approve_body}");
+
+    let op_alice = BrowserPerson::sign_in(
+        &operator,
+        &operator_bff,
+        operator_host,
+        Account {
+            id: "opr_alice".into(),
+            tenant: OPERATOR_TENANT.into(),
+            scopes: vec!["operator:*".into()],
+        },
+    )
+    .await;
+    let op_dave = BrowserPerson::sign_in(
+        &operator,
+        &operator_bff,
+        operator_host,
+        Account {
+            id: "opr_dave".into(),
+            tenant: OPERATOR_TENANT.into(),
+            scopes: vec!["operator:break_glass".into()],
+        },
+    )
+    .await;
+
+    // Retired organisation must return NotFound for RequestSupportAccess; replacement succeeds.
+    let (st_old_sup, old_sup_body) = op_alice
+        .post(
+            &operator,
+            "/grdr.operator.v1alpha1.OperatorService/RequestSupportAccess",
+            &json!({
+                "orgId": old_org_id.as_str(),
+                "kind": "break_glass",
+                "ticketRef": "INC-RETIRED",
+                "reason": "retired primary should not be served",
+            }),
+            false,
+        )
+        .await;
+    assert_eq!(st_old_sup, StatusCode::NOT_FOUND, "{old_sup_body}");
+
+    let (st_new_sup, new_sup_body) = op_alice
+        .post(
+            &operator,
+            "/grdr.operator.v1alpha1.OperatorService/RequestSupportAccess",
+            &json!({
+                "orgId": new_org_id,
+                "kind": "break_glass",
+                "ticketRef": "INC-LIVE-1",
+                "reason": "post-replacement support access",
+            }),
+            false,
+        )
+        .await;
+    assert_eq!(st_new_sup, StatusCode::OK, "{new_sup_body}");
+    let grant_id = new_sup_body["grant"]["grantId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(new_sup_body["grant"]["orgId"], new_org_id);
+
+    let (st_open, open_body) = op_dave
+        .post(
+            &operator,
+            "/grdr.operator.v1alpha1.OperatorService/ApproveBreakGlass",
+            &json!({"grantId": grant_id}),
+            true,
+        )
+        .await;
+    assert_eq!(st_open, StatusCode::OK, "{open_body}");
+
+    let (st_ov, ov_body) = op_alice
+        .post(
+            &operator,
+            "/grdr.operator.v1alpha1.OperatorService/GetOrganisationOverview",
+            &json!({"grantId": grant_id}),
+            false,
+        )
+        .await;
+    assert_eq!(st_ov, StatusCode::OK, "{ov_body}");
+
+    let (st_aud, aud_body) = op_alice
+        .post(
+            &operator,
+            "/grdr.operator.v1alpha1.OperatorService/ListOrganisationAuditEvents",
+            &json!({"grantId": grant_id}),
+            false,
+        )
+        .await;
+    assert_eq!(st_aud, StatusCode::OK, "{aud_body}");
+    assert!(
+        aud_body["entries"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty()),
+        "replacement organisation audit must hold support records: {aud_body}"
+    );
+
+    // Operator REST GitOps routes must resolve the live replacement primary.
+    let get_req = Request::get("/v1/operator/gitops-binding")
+        .header("authorization", "Bearer op-step-up")
+        .body(Body::empty())
+        .unwrap();
+    let get_resp = operator.clone().oneshot(get_req).await.unwrap();
+    assert_eq!(get_resp.status(), StatusCode::OK);
+
+    let signer = SigningKeypair::generate().unwrap().public_info();
+    let put_req = Request::put("/v1/gitops-binding")
+        .header("authorization", "Bearer op-step-up")
+        .header("content-type", "application/json")
+        .header("x-grdr-confirm", "confirmed")
+        .header("idempotency-key", "idem-replace-gitops-put")
+        .body(Body::from(
+            json!({
+                "source": "git",
+                "repoUrl": "https://git.example/replacement-policy",
+                "branch": "main",
+                "path": "packs/",
+                "commit": "deadbeef",
+                "signers": [signer],
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let put_resp = operator.clone().oneshot(put_req).await.unwrap();
+    let put_status = put_resp.status();
+    let put_bytes = to_bytes(put_resp.into_body(), 1024 * 1024).await.unwrap();
+    assert_eq!(
+        put_status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&put_bytes)
+    );
+
+    let get_after = Request::get("/v1/operator/gitops-binding")
+        .header("authorization", "Bearer op-step-up")
+        .body(Body::empty())
+        .unwrap();
+    let after_resp = operator.clone().oneshot(get_after).await.unwrap();
+    assert_eq!(after_resp.status(), StatusCode::OK);
+    let after_bytes = to_bytes(after_resp.into_body(), 1024 * 1024).await.unwrap();
+    let after_json: Value = serde_json::from_slice(&after_bytes).unwrap();
+    assert_eq!(
+        after_json["binding"]["repoUrl"],
+        "https://git.example/replacement-policy"
+    );
+
+    // Background tasks resolve LiveAppState cleanly onto the replacement primary.
+    let live = crate::store::LiveAppState::from_app(&app);
+    let resolved = live.resolve().await.unwrap();
+    assert_eq!(resolved.org_id().as_str(), new_org_id);
+    resolved.refresh_server_certificate_gate().unwrap();
+    resolved.prune_support_retention().await;
+
+    drop(console);
+    drop(operator);
+    drop(listener);
+    drop(startup_fed);
+    drop(resolved);
+    drop(live);
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}

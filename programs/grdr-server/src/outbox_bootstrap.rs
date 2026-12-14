@@ -224,13 +224,14 @@ impl AppState {
     /// still hold a worker, built for its pollers, vendor hooks or chat callbacks, that it does
     /// not start.
     pub fn start_outbox_delivery(&self, worker: Option<&Arc<OutboxWorker>>) {
+        let shared = self.outbox_mode() == OutboxMode::Shared;
         let has_data = self
             .organisation_directory
             .current(self.org_id())
             .ok()
             .flatten()
             .is_some_and(|org| org.has_tenant_data());
-        if !has_data {
+        if !shared && !has_data {
             return;
         }
         if self.outbox_mode() == OutboxMode::Disabled {
@@ -252,8 +253,12 @@ pub fn storage_key_for_state(state: &AppState) -> String {
             state.signing_key.key_id()
         ),
         StorageBackend::Disk(dir) => format!("disk:{}", dir.display()),
-        StorageBackend::Ha { state_dir, .. } => format!("ha:{}", state_dir.display()),
-        StorageBackend::Distributed { state_dir, .. } => format!("dist:{}", state_dir.display()),
+        StorageBackend::Ha { postgres_dsn, .. } => {
+            format!("ha:{}", grdr_crypto::sha256_hex(postgres_dsn.as_bytes()))
+        }
+        StorageBackend::Distributed { postgres_dsn, .. } => {
+            format!("dist:{}", grdr_crypto::sha256_hex(postgres_dsn.as_bytes()))
+        }
     }
 }
 

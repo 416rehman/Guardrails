@@ -245,6 +245,12 @@ fn build_federation_state(
         ledger,
         state_dir,
         load_error,
+        prune_stop: Arc::new((
+            std::sync::atomic::AtomicBool::new(false),
+            tokio::sync::Notify::new(),
+        )),
+        #[cfg(test)]
+        prune_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     }
 }
 

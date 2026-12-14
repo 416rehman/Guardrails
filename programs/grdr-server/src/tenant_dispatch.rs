@@ -31,7 +31,7 @@ use crate::connect_codec::extract_request_id;
 use crate::connect_error::{WireEncoding, encode_connect_error};
 use crate::federation::{self, FederationState};
 use crate::routes::build_console_router_with_federation;
-use crate::store::AppState;
+use crate::store::{AppState, LiveAppState};
 #[cfg(test)]
 pub(super) use verify::resolve_operator_jwt_org as resolve_operator_jwt_org_for_test;
 use verify::{
@@ -44,6 +44,7 @@ pub(super) struct ActivePrimary {
     pub(super) app: AppState,
     pub(super) router: Router,
     pub(super) bff: Option<Arc<Bff>>,
+    pub(super) federation: FederationState,
 }
 
 /// Serves every organisation on one listener. Secondary organisations open on verified demand up
@@ -51,10 +52,12 @@ pub(super) struct ActivePrimary {
 /// are routed by verified credential/artifact or by an already-open routing key or hint.
 pub(super) struct TenantListener {
     pub(super) primary: AppState,
+    pub(super) live: LiveAppState,
     pub(super) primary_bff: Option<Arc<Bff>>,
     pub(super) federation: FederationState,
     pub(super) active_primary: RwLock<ActivePrimary>,
     pub(super) others: Arc<Mutex<BTreeMap<OrgId, Router>>>,
+    pub(super) other_apps: Arc<std::sync::Mutex<BTreeMap<OrgId, AppState>>>,
     pub(super) lru_order: Mutex<VecDeque<OrgId>>,
     pub(super) other_bffs: Mutex<BTreeMap<OrgId, Arc<Bff>>>,
     pub(super) federations: Mutex<BTreeMap<OrgId, FederationState>>,
@@ -83,10 +86,43 @@ pub(super) enum Target {
 
 impl Drop for TenantListener {
     fn drop(&mut self) {
+        self.federation.stop_prune_worker();
         crate::store::outbox::OutboxWorker::retire_owned_workers(self.primary.org_id());
         if let Ok(active) = self.active_primary.try_read() {
+            active.federation.stop_prune_worker();
             crate::store::outbox::OutboxWorker::retire_owned_workers(active.app.org_id());
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct TenantListenerHandle(Arc<TenantListener>);
+
+#[cfg(test)]
+impl TenantListenerHandle {
+    pub(crate) async fn active_federation_prune_active(&self) -> bool {
+        self.0
+            .active_primary
+            .read()
+            .await
+            .federation
+            .is_prune_worker_active()
+    }
+
+    pub(crate) async fn insert_secondary_for_test(
+        &self,
+        id: OrgId,
+        app: AppState,
+        org_bff: Option<Arc<Bff>>,
+        router: Router,
+    ) {
+        if let Ok(mut apps) = self.0.other_apps.lock() {
+            apps.insert(id.clone(), app);
+        }
+        if let Some(org_bff) = org_bff {
+            self.0.other_bffs.lock().await.insert(id.clone(), org_bff);
+        }
+        self.0.others.lock().await.insert(id, router);
     }
 }
 
@@ -99,12 +135,32 @@ pub(crate) fn build_tenant_listener(
     build_tenant_listener_with_state(primary, web_dir, security, federation).1
 }
 
+#[cfg(test)]
+pub(crate) fn build_tenant_listener_for_test(
+    primary: AppState,
+    web_dir: Option<PathBuf>,
+    security: ServerSecurityConfig,
+    federation: FederationState,
+) -> (TenantListenerHandle, Router) {
+    let (listener, router) =
+        build_tenant_listener_with_state(primary, web_dir, security, federation);
+    (TenantListenerHandle(listener), router)
+}
+
 pub(super) fn build_tenant_listener_with_state(
     primary: AppState,
     web_dir: Option<PathBuf>,
     security: ServerSecurityConfig,
     federation: FederationState,
 ) -> (Arc<TenantListener>, Router) {
+    let live = LiveAppState::from_app(&primary);
+    let other_apps = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+    if let Ok(mut guard) = primary.operator_plane.tenant_apps.lock() {
+        *guard = Arc::downgrade(&other_apps);
+    }
+    primary.operator_plane.attach_tenant_port(Arc::new(
+        crate::store::organisation_purge::TenantMaintenance::from_app(&primary),
+    ));
     let primary_bff = security.bff.clone();
     let primary_router = build_console_router_with_federation(
         primary.clone(),
@@ -142,13 +198,16 @@ pub(super) fn build_tenant_listener_with_state(
         app: primary.clone(),
         router: primary_router,
         bff: primary_bff.clone(),
+        federation: federation.clone(),
     });
     let listener = Arc::new(TenantListener {
         primary,
+        live,
         primary_bff,
         federation,
         active_primary,
         others,
+        other_apps,
         lru_order: Mutex::new(VecDeque::new()),
         other_bffs: Mutex::new(BTreeMap::new()),
         federations: Mutex::new(fed_map),

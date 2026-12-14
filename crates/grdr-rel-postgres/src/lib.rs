@@ -900,7 +900,7 @@ mod tests {
 
         let runtime_sql = runtime_role::runtime_role_sql_for_test();
         assert!(runtime_sql.contains("'organisation'"));
-        assert!(runtime_sql.contains("'outbox_schedule'"));
+        assert!(!runtime_sql.contains("'outbox_schedule'"));
         assert!(runtime_sql.contains("'token_use_schedule'"));
         assert!(runtime_sql.contains("relname = 'grdr_delivery_key'"));
         assert!(runtime_sql.contains("relname = 'grdr_job_fence'"));

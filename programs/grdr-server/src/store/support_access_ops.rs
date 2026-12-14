@@ -21,7 +21,7 @@ use super::support_access::{
     Approval, Decision, GrantKind, GrantLifecycle, SupportGrantRecord, add_hours, conflict, denied,
     new_grant_id, require_named_operator, validate_request,
 };
-use super::support_access_audit::{LIVE_SCOPE, LIVE_TOPIC, org_audit_entry};
+use super::support_access_audit::{LIVE_TOPIC, org_audit_entry};
 use super::support_access_store::{
     RequestQuotaCheck, StoredGrant, find_grant, insert_grant, raced, release_request_slot,
     replace_grant, reserve_request_slot, restore_grant, settings,
@@ -89,7 +89,7 @@ impl AppState {
             .record_operator_audit(change.actor, &change.kind, &text, &grant.id)
             .await?;
         if let Some(verb) = change.notice
-            && let Err(err) = self.raise_break_glass_notice(grant, verb).await
+            && let Err(err) = self.raise_break_glass_notice_for(grant, verb).await
         {
             self.record_operator_abort(&operator).await;
             return Err(err.into());
@@ -137,7 +137,7 @@ impl AppState {
             &grant.id,
             format!("{text}; operator record {}", operator.id),
         );
-        if let Err(err) = self.append_support_audit(copy).await {
+        if let Err(err) = self.append_support_audit_for(&grant.org_id, copy).await {
             if restore_grant(kv, &written, change.stored.map(|s| &s.record)).is_ok() {
                 self.undo_fail_closed_prefix(grant, change.notice, &operator)
                     .await;
@@ -158,7 +158,7 @@ impl AppState {
             }
             return Err(err.into());
         }
-        self.emit_live(&grant.org_id, LIVE_SCOPE, LIVE_TOPIC, text, None);
+        self.emit_support_live_for(&grant.org_id, LIVE_TOPIC, text);
         Ok(Some(change.next))
     }
 
@@ -177,7 +177,7 @@ impl AppState {
             return;
         }
         if let Some(verb) = change.notice {
-            self.withdraw_break_glass_notice(grant, verb).await;
+            self.withdraw_break_glass_notice_for(grant, verb).await;
         }
         self.queue_pending_org_audit(
             &grant.org_id,
@@ -196,7 +196,7 @@ impl AppState {
         operator: &OperatorAuditRecord,
     ) {
         if let Some(verb) = notice {
-            self.withdraw_break_glass_notice(grant, verb).await;
+            self.withdraw_break_glass_notice_for(grant, verb).await;
         }
         self.record_operator_abort(operator).await;
     }
@@ -226,7 +226,7 @@ impl AppState {
             )
             .await;
         if both_logged {
-            self.emit_live(&grant.org_id, LIVE_SCOPE, LIVE_TOPIC, text, None);
+            self.emit_support_live_for(&grant.org_id, LIVE_TOPIC, text);
         }
         Ok(Some(change.next))
     }
@@ -272,10 +272,11 @@ impl AppState {
         let auth = call.auth;
         require_named_operator(auth)?;
         let limits = &self.limits.server.operator;
+        let target_org = self.resolve_support_organisation(&req.org_id)?;
         let new = validate_request(
             limits,
-            self.served_organisation(),
-            &req.org_id,
+            target_org.as_str(),
+            target_org.as_str(),
             &req.kind,
             &req.ticket_ref,
             &req.reason,

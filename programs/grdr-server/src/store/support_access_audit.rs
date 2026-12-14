@@ -66,7 +66,7 @@ impl AppState {
             target,
             format!("{text}; operator record {}", operator.id),
         );
-        if let Err(err) = self.append_support_audit(copy).await {
+        if let Err(err) = self.append_support_audit_for(org_id, copy).await {
             self.record_operator_abort(&operator).await;
             tracing::error!(
                 org = %org_id,
@@ -109,7 +109,7 @@ impl AppState {
             None => format!("{text}; operator audit record pending"),
         };
         let copy = org_audit_entry(org_id, recorded_at, kind, actor, target, summary);
-        let org_ok = match self.append_support_audit(copy).await {
+        let org_ok = match self.append_support_audit_for(org_id, copy).await {
             Ok(()) => true,
             Err(err) => {
                 tracing::error!(
@@ -141,12 +141,10 @@ impl AppState {
             recorded_at,
             missing,
         });
-        self.emit_live(
+        self.emit_support_live_for(
             org_id,
-            LIVE_SCOPE,
             LIVE_TOPIC,
             format!("{text} ({CODE_SUPPORT_AUDIT_MISSING}: audit record missing; queued to record later)"),
-            None,
         );
         false
     }
@@ -242,7 +240,11 @@ impl AppState {
                     &pending.target,
                     format!("{}; operator record {operator_record_id}", pending.text),
                 );
-                if self.append_support_audit(copy).await.is_ok() {
+                if self
+                    .append_support_audit_for(&pending.org_id, copy)
+                    .await
+                    .is_ok()
+                {
                     let _ = self
                         .operator_kv
                         .delete_if_version(SUPPORT_PENDING_AUDIT, key, version);
@@ -268,7 +270,11 @@ impl AppState {
                     &pending.target,
                     format!("{}; operator record {}", pending.text, operator.id),
                 );
-                if self.append_support_audit(copy).await.is_ok() {
+                if self
+                    .append_support_audit_for(&pending.org_id, copy)
+                    .await
+                    .is_ok()
+                {
                     let _ = self
                         .operator_kv
                         .delete_if_version(SUPPORT_PENDING_AUDIT, key, version);
@@ -304,19 +310,29 @@ impl AppState {
     pub(crate) async fn prune_support_retention(&self) {
         self.flush_pending_support_audits().await;
         self.prune_expired_support_grants();
-        self.prune_expired_support_audit().await;
+        self.prune_support_audit_across_tenants().await;
     }
 }
 
 /// Periodically flushes pending support audit entries and enforces age-based retention even when
 /// no new support activity arrives.
-pub(crate) async fn run_support_retention(state: AppState) {
-    let interval_s = state.limits.server.tenancy.confirm_interval_s.max(1);
+pub(crate) async fn run_support_retention(live: super::LiveAppState) {
+    let interval_s = live
+        .limits_config()
+        .server
+        .tenancy
+        .confirm_interval_s
+        .max(1);
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_s));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        state.prune_support_retention().await;
+        match live.resolve().await {
+            Ok(state) => state.prune_support_retention().await,
+            Err(err) => {
+                tracing::warn!(code = %err.code, message = %err.message, "Support retention check skipped while resolving live state");
+            }
+        }
     }
 }
 

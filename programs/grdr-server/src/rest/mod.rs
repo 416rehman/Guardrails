@@ -40,10 +40,12 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 
+use tower::ServiceExt as _;
+
 use crate::auth::{
     AuthContext, AuthLayerState, require_console_auth, require_dedicated_operator_auth,
 };
-use crate::store::AppState;
+use crate::store::{AppState, LiveAppState};
 
 use endpoints::{EndpointPlane, find_endpoint, requires_idempotency_key, traffic_class};
 use etag::source_collection;
@@ -80,19 +82,37 @@ pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
     Router::new().nest("/v1", protected)
 }
 
-/// `app` is the deployment's bootstrap organisation, whose state checks operator preconditions.
-pub fn operator_v1_router(auth_state: AuthLayerState, app: AppState) -> Router<AppState> {
-    let protected = attach_v1_layers(
-        route_table::mount_plane(EndpointPlane::Operator),
-        &auth_state,
-        app,
-    )
-    .route_layer(middleware::from_fn_with_state(
-        auth_state,
-        require_dedicated_operator_auth,
-    ));
+/// Resolves the live active `AppState` per request so in-place embedded Disk replacement
+/// immediately updates Operator REST/GitOps endpoints and middlewares.
+pub fn operator_v1_router(auth_state: AuthLayerState, live: LiveAppState) -> Router<()> {
+    let routes = route_table::mount_plane(EndpointPlane::Operator);
+    let dispatcher = Router::new()
+        .fallback(dispatch_live_operator_v1)
+        .with_state((routes, auth_state, live));
+    Router::new().nest("/v1", dispatcher)
+}
 
-    Router::new().nest("/v1", protected)
+async fn dispatch_live_operator_v1(
+    State((routes, auth_state, live)): State<(Router<AppState>, AuthLayerState, LiveAppState)>,
+    mut request: Request<Body>,
+) -> Response {
+    let app = match live.resolve_api().await {
+        Ok(app) => app,
+        Err(err) => return crate::routes::gitops::api_error_json_response(&err),
+    };
+    request
+        .extensions_mut()
+        .insert(crate::routes::gitops::GitopsStore::new(&app));
+    let layered = attach_v1_layers(routes, &auth_state, app.clone())
+        .route_layer(middleware::from_fn_with_state(
+            auth_state,
+            require_dedicated_operator_auth,
+        ))
+        .with_state(app);
+    match layered.oneshot(request).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    }
 }
 
 fn attach_v1_layers(

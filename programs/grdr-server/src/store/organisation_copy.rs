@@ -46,6 +46,8 @@ impl OrganisationDirectory {
             confirm_interval: Duration::from_secs(tenancy.confirm_interval_s.max(1)),
             name_max_bytes: tenancy.organisation_name_max_bytes,
             clock_offset_ms: AtomicI64::new(0),
+            #[cfg(test)]
+            holds_many_override: std::sync::atomic::AtomicBool::new(false),
         })
     }
 

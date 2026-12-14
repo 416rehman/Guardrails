@@ -185,7 +185,9 @@ impl OutboxWorker {
         let mut guard = registry
             .lock()
             .map_err(|_| poisoned("Outbox worker registry"))?;
-        if let Some(existing) = guard.get(&key) {
+        if let Some(existing) = guard.get(&key)
+            && !existing.retired.load(Ordering::SeqCst)
+        {
             return Ok(Arc::clone(existing));
         }
         let OpenedOutbox {
@@ -206,7 +208,11 @@ impl OutboxWorker {
         built.openbao = openbao;
         built.declared_egress = declared.organisations;
         built.directory = Some(Arc::clone(&state.organisation_directory));
-        built.owner_org = Some(state.org_id().clone());
+        built.owner_org = if state.outbox_mode() == OutboxMode::Shared {
+            None
+        } else {
+            Some(state.org_id().clone())
+        };
         let worker = Arc::new(built);
         for (org_id, spec) in declared.destinations {
             worker.register_destination(&org_id, spec)?;

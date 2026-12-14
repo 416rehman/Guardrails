@@ -126,6 +126,8 @@ pub(crate) struct OrganisationDirectory {
     pub(super) name_max_bytes: usize,
     /// The database clock minus this replica's, measured at each confirm.
     pub(super) clock_offset_ms: std::sync::atomic::AtomicI64,
+    #[cfg(test)]
+    pub(super) holds_many_override: std::sync::atomic::AtomicBool,
 }
 
 pub(super) enum DirectoryBackend {

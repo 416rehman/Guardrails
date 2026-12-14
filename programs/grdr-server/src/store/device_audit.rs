@@ -198,11 +198,11 @@ pub(crate) fn is_support_record(kind: &str) -> bool {
     kind.starts_with("support.")
 }
 
-fn trim_support_records(audit: &mut Vec<AuditEntry>, cutoff: Timestamp) {
+pub(super) fn trim_support_records(audit: &mut Vec<AuditEntry>, cutoff: Timestamp) {
     audit.retain(|entry| !is_support_record(&entry.kind) || entry.timestamp >= cutoff);
 }
 
-fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
+pub(super) fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
     let mut ids: HashSet<_> = audit.iter().map(|entry| entry.id.clone()).collect();
     audit.extend(
         entries
@@ -214,19 +214,26 @@ fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
     keep_within_budgets(audit);
 }
 
-fn decode_audit(raw: Option<&str>) -> Result<Vec<AuditEntry>, CodedError> {
+pub(super) fn decode_audit(raw: Option<&str>) -> Result<Vec<AuditEntry>, CodedError> {
     raw.map(serde_json::from_str)
         .transpose()
         .map(Option::unwrap_or_default)
         .map_err(|_| audit_error())
 }
 
-fn audit_error() -> CodedError {
+pub(super) fn audit_error() -> CodedError {
     CodedError::new(
         grdr_model::error::CODE_STORE_IO,
         "Could not encode or decode the administrative audit log.",
         "Inspect the relational store.",
     )
+}
+
+pub(super) fn filter_org_audit(entries: &mut Vec<AuditEntry>, tenant_id: &str, default_org: &str) {
+    entries.retain(|entry| match entry.organisation.as_deref() {
+        Some(org) => org == tenant_id && Budget::of(entry) != Budget::UnauthenticatedDenial,
+        None => tenant_id == default_org && Budget::of(entry) != Budget::UnauthenticatedDenial,
+    });
 }
 
 fn endpoint_entry(
@@ -360,13 +367,7 @@ impl AppState {
         tenant_id: &str,
     ) -> Result<Vec<AuditEntry>, CodedError> {
         let mut entries = self.raw_audit_snapshot(data)?;
-        entries.retain(|entry| match entry.organisation.as_deref() {
-            Some(org) => org == tenant_id && Budget::of(entry) != Budget::UnauthenticatedDenial,
-            None => {
-                tenant_id == self.org_id().as_str()
-                    && Budget::of(entry) != Budget::UnauthenticatedDenial
-            }
-        });
+        filter_org_audit(&mut entries, tenant_id, self.org_id().as_str());
         Ok(entries)
     }
 

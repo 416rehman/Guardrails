@@ -411,6 +411,8 @@ impl AppState {
         let write_gate = Arc::new(write_revision::WriteGate::new(
             limits.server.rpc.write_lock_stripes,
         ));
+        let tls_rotation = Arc::clone(&operator_plane.tls_rotation);
+        let policy_gate = Arc::clone(&operator_plane.policy_gate);
         Ok(Self {
             organisation: Arc::new(organisation),
             organisation_directory,
@@ -420,10 +422,10 @@ impl AppState {
             limits,
             defaults,
             kv,
-            policy_gate: Arc::new(tokio::sync::Mutex::new(())),
+            policy_gate,
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
-            tls_rotation: Arc::default(),
+            tls_rotation,
             activity_reads: Arc::default(),
             tail_polls: Arc::default(),
             #[cfg(test)]

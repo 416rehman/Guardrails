@@ -29,6 +29,7 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+pub(crate) mod live_state;
 pub(crate) mod operations;
 mod operator_ceiling;
 mod operator_deployments;
@@ -70,6 +71,7 @@ pub(crate) mod support_access_owner;
 pub(crate) mod support_access_reads;
 pub(crate) mod support_access_store;
 pub(crate) mod support_policy;
+pub(crate) mod support_tenant_port;
 mod surfaces_comply;
 mod surfaces_comply_helpers;
 pub(crate) mod surfaces_comply_seed;
@@ -155,6 +157,7 @@ pub(crate) mod users;
 mod write_revision;
 
 pub(crate) use init::OpenOrganisationArgs;
+pub(crate) use live_state::LiveAppState;
 pub(crate) use operator_state::OperatorPlaneState;
 #[cfg(test)]
 pub(crate) use persistence::LeaseConfig;

@@ -78,19 +78,6 @@ pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Bo
                         )?;
                     }
                 }
-                let marker = dir.join(grdr_server_config::state_layout::ORGANISATION_DELETED_FILE);
-                match std::fs::remove_file(&marker) {
-                    Ok(()) => {}
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(err) => {
-                        return Err(crate::store::organisation_purge::removal_failed(
-                            &marker, &err,
-                        )
-                        .into());
-                    }
-                }
-                grdr_lake::LocalLakeKek::open(dir)?
-                    .clear_destroyed_marker_for_new_organisation()?;
             }
             let outcome = state
                 .audited_when(
@@ -101,6 +88,9 @@ pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Bo
                     || {
                         let outcome = state.organisation_directory.create_idempotent(&org)?;
                         let landed = matches!(outcome, CreateOutcome::Created(_));
+                        if landed && let StorageBackend::Disk(dir) = &state.backend {
+                            clear_disk_deletion_tombstones(dir)?;
+                        }
                         Ok((outcome, landed))
                     },
                 )
@@ -337,4 +327,18 @@ fn project(org: Organisation) -> OrganisationRecord {
         deletion_requested_by,
         deletion_proposed_by,
     }
+}
+
+fn clear_disk_deletion_tombstones(dir: &std::path::Path) -> Result<(), CodedError> {
+    let marker = dir.join(grdr_server_config::state_layout::ORGANISATION_DELETED_FILE);
+    match std::fs::remove_file(&marker) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(crate::store::organisation_purge::removal_failed(
+                &marker, &err,
+            ));
+        }
+    }
+    grdr_lake::LocalLakeKek::open(dir)?.clear_destroyed_marker_for_new_organisation()
 }

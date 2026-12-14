@@ -20,7 +20,7 @@ use crate::aip::pagination::{
     KeysetItem, OrderSpec, PageBounds, PageContext, SortKeyValue, paginate_keyset,
 };
 use crate::rpc::run_rpc_ctx;
-use crate::store::{AppState, OperatorAuditRecord};
+use crate::store::{LiveAppState, OperatorAuditRecord};
 
 const METHOD: &str = "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit";
 const NEWEST_FIRST: OrderSpec = OrderSpec {
@@ -74,14 +74,15 @@ fn entry_to_proto(record: &OperatorAuditRecord) -> OperatorAuditEntry {
 }
 
 pub async fn list_operator_audit(
-    State(state): State<AppState>,
+    State(live): State<LiveAppState>,
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
         METHOD,
-        state,
+        live,
         request,
-        |state, auth, req: ListOperatorAuditRequest| async move {
+        |live, auth, req: ListOperatorAuditRequest| async move {
+            let state = live.resolve().await?;
             let entries = state.operator_audit_entries()?;
             let newest_seq = entries.first().map_or(0, |e| e.seq);
             let ctx = PageContext {

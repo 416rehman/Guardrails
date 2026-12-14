@@ -61,9 +61,9 @@ struct HeldCompliance {
 /// and holds weak references only so closed organisations are never pinned alive.
 #[derive(Clone)]
 pub(crate) struct TenantMaintenance {
-    backend: StorageBackend,
-    primary_org: OrgId,
-    directory: Arc<OrganisationDirectory>,
+    pub(super) backend: StorageBackend,
+    pub(super) primary_org: OrgId,
+    pub(super) directory: Arc<OrganisationDirectory>,
     boot_ca_pem: Option<String>,
     boot_bus_credentials: Option<Arc<zeroize::Zeroizing<String>>>,
     inner: Weak<tokio::sync::RwLock<StoreData>>,
@@ -72,10 +72,28 @@ pub(crate) struct TenantMaintenance {
     primary_storage: Option<Weak<EmbeddedStorage>>,
     active_storages: Weak<Mutex<BTreeMap<OrgId, Weak<EmbeddedStorage>>>>,
     process_kv: Option<Weak<Mutex<ProcessMap>>>,
+    pub(super) live_primary: Weak<super::live_state::LivePrimaryCell>,
+    pub(super) tenant_apps: Weak<Mutex<BTreeMap<OrgId, AppState>>>,
+    pub(super) pg_pool: Arc<Mutex<Option<(String, Arc<PostgresRelationalStore>)>>>,
+    pub(super) support_retention_days: u32,
 }
 
 impl TenantMaintenance {
     pub(crate) fn from_app(app: &AppState) -> Self {
+        let live_primary = app
+            .operator_plane
+            .live_primary
+            .lock()
+            .ok()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        let tenant_apps = app
+            .operator_plane
+            .tenant_apps
+            .lock()
+            .ok()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
         Self {
             backend: app.backend.clone(),
             primary_org: app.org_id().clone(),
@@ -88,6 +106,10 @@ impl TenantMaintenance {
             primary_storage: app.storage.as_ref().map(Arc::downgrade),
             active_storages: Arc::downgrade(&app.active_storages),
             process_kv: app.kv.process_map_weak(),
+            live_primary,
+            tenant_apps,
+            pg_pool: Arc::new(Mutex::new(None)),
+            support_retention_days: app.limits.server.operator.support_record_retention_days,
         }
     }
 
@@ -119,7 +141,7 @@ impl TenantMaintenance {
         }
     }
 
-    fn tenant_postgres(&self, dsn: &str) -> Result<PostgresRelationalStore, CodedError> {
+    pub(super) fn tenant_postgres(&self, dsn: &str) -> Result<PostgresRelationalStore, CodedError> {
         let policy = self.backend.transport_policy()?;
         let cfg = PostgresConfig::parse_dsn_for_policy(dsn, policy, self.boot_ca_pem.as_deref())?;
         PostgresRelationalStore::connect(cfg)
@@ -454,5 +476,55 @@ impl TenantPort for TenantMaintenance {
 
     fn forget<'a>(&'a self, org: &'a OrgId) -> PortFuture<'a, ()> {
         Box::pin(self.forget_here(org))
+    }
+
+    fn support_overview<'a>(
+        &'a self,
+        org: &'a OrgId,
+    ) -> PortFuture<'a, grdr_model::OverviewResponse> {
+        Box::pin(self.support_overview_for(org))
+    }
+
+    fn support_audit_snapshot<'a>(
+        &'a self,
+        org: &'a OrgId,
+    ) -> PortFuture<'a, Vec<grdr_model::AuditEntry>> {
+        Box::pin(self.support_audit_snapshot_for(org))
+    }
+
+    fn append_support_audit<'a>(
+        &'a self,
+        org: &'a OrgId,
+        entry: grdr_model::AuditEntry,
+    ) -> PortFuture<'a, ()> {
+        Box::pin(self.append_support_audit_for(org, entry))
+    }
+
+    fn raise_break_glass_notice<'a>(
+        &'a self,
+        grant: &'a super::support_access::SupportGrantRecord,
+        verb: &'a str,
+    ) -> PortFuture<'a, ()> {
+        Box::pin(self.raise_break_glass_notice_for(grant, verb))
+    }
+
+    fn withdraw_break_glass_notice<'a>(
+        &'a self,
+        grant: &'a super::support_access::SupportGrantRecord,
+        verb: &'a str,
+    ) -> PortFuture<'a, ()> {
+        Box::pin(self.withdraw_break_glass_notice_for(grant, verb))
+    }
+
+    fn emit_support_live(&self, org: &OrgId, scope: &'static str, topic: &str, summary: String) {
+        self.emit_support_live_for(org, scope, topic, summary);
+    }
+
+    fn prune_support_audit<'a>(
+        &'a self,
+        cutoff: jiff::Timestamp,
+        orgs: &'a [OrgId],
+    ) -> PortFuture<'a, ()> {
+        Box::pin(self.prune_support_audits_for(cutoff, orgs))
     }
 }

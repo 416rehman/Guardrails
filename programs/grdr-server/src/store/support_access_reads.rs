@@ -12,7 +12,7 @@ use crate::connect_error::ApiError;
 
 use super::AppState;
 use super::support_access::require_named_operator;
-use super::support_access_audit::{LIVE_SCOPE, LIVE_TOPIC};
+use super::support_access_audit::LIVE_TOPIC;
 use super::support_access_ops::{OperatorCall, summary};
 use super::support_access_store::{
     StoredGrant, all_grants, begin_counted_read, find_grant, mark_read_recorded, settings,
@@ -77,11 +77,12 @@ impl AppState {
         let stored = find_grant(&self.operator_kv, grant_id)?;
         let org = stored.record.org_id.clone();
         let (_, cfg) = settings(&self.operator_kv, &org)?;
+        let target_org = self.support_target_org_for_policy(&org)?;
         authorize(
             call.auth,
             call.caller,
             SupportAction::Read,
-            self.served_organisation(),
+            &target_org,
             Some(&stored.record),
             cfg.break_glass_allowed,
             now,
@@ -118,7 +119,7 @@ impl AppState {
             undo_counted_read(kv, s, what, &counted);
             return Err(err);
         }
-        self.emit_live(&grant.org_id, LIVE_SCOPE, LIVE_TOPIC, text, None);
+        self.emit_support_live_for(&grant.org_id, LIVE_TOPIC, text);
         Ok(())
     }
 }

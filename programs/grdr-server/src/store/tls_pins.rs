@@ -403,13 +403,15 @@ impl KeysetItem for UnconfirmedDevice {
 }
 
 /// Re-checks the gate on every replica while a key is staged or a switch may need withdrawing.
-pub(crate) async fn run_server_certificate_gate(state: AppState) {
-    let interval_ms = state.limits.server.tls.rotation_check_interval_ms;
+pub(crate) async fn run_server_certificate_gate(live: super::LiveAppState) {
+    let interval_ms = live.limits_config().server.tls.rotation_check_interval_ms;
     let mut interval = tokio::time::interval(std::time::Duration::from_millis(interval_ms));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        let gate = state.clone();
+        let Ok(gate) = live.resolve().await else {
+            continue;
+        };
         let result = tokio::task::spawn_blocking(move || gate.refresh_server_certificate_gate())
             .await
             .map_err(|err| CodedError::new(CODE_STORE_IO, err.to_string(), "Retry."))

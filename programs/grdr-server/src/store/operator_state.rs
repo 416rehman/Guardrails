@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use jiff::Timestamp;
 use tokio::sync::broadcast;
@@ -64,6 +64,49 @@ pub(crate) trait TenantPort: Send + Sync {
 
     /// Drops what this replica still holds for an organisation that is already deleted.
     fn forget<'a>(&'a self, org: &'a OrgId) -> PortFuture<'a, ()>;
+
+    /// Reads an organisation's overview under its tenant context (`D-70`).
+    fn support_overview<'a>(
+        &'a self,
+        org: &'a OrgId,
+    ) -> PortFuture<'a, grdr_model::OverviewResponse>;
+
+    /// Reads an organisation's filtered administrative audit snapshot under its tenant context.
+    fn support_audit_snapshot<'a>(
+        &'a self,
+        org: &'a OrgId,
+    ) -> PortFuture<'a, Vec<grdr_model::AuditEntry>>;
+
+    /// Appends one support audit entry to the target organisation's log.
+    fn append_support_audit<'a>(
+        &'a self,
+        org: &'a OrgId,
+        entry: grdr_model::AuditEntry,
+    ) -> PortFuture<'a, ()>;
+
+    /// Stores the break-glass alert finding in the target organisation's store.
+    fn raise_break_glass_notice<'a>(
+        &'a self,
+        grant: &'a super::support_access::SupportGrantRecord,
+        verb: &'a str,
+    ) -> PortFuture<'a, ()>;
+
+    /// Removes the break-glass alert finding when its grant change did not land.
+    fn withdraw_break_glass_notice<'a>(
+        &'a self,
+        grant: &'a super::support_access::SupportGrantRecord,
+        verb: &'a str,
+    ) -> PortFuture<'a, ()>;
+
+    /// Broadcasts a live notification event if the target organisation has open Console listeners.
+    fn emit_support_live(&self, org: &OrgId, scope: &'static str, topic: &str, summary: String);
+
+    /// Trims expired support audit entries across open or named organisations.
+    fn prune_support_audit<'a>(
+        &'a self,
+        cutoff: Timestamp,
+        orgs: &'a [OrgId],
+    ) -> PortFuture<'a, ()>;
 }
 
 #[derive(Clone)]
@@ -83,6 +126,10 @@ pub struct OperatorPlaneState {
     pub(crate) delete_locks: Arc<Mutex<BTreeMap<OrgId, Arc<tokio::sync::Mutex<()>>>>>,
     pub(crate) disk_create_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) org_lifecycle_tx: broadcast::Sender<OrgId>,
+    pub(crate) live_primary: Arc<Mutex<Weak<super::live_state::LivePrimaryCell>>>,
+    pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) tenant_apps: Arc<Mutex<Weak<Mutex<BTreeMap<OrgId, super::AppState>>>>>,
 }
 
 impl RpcState for OperatorPlaneState {
@@ -176,6 +223,10 @@ impl OperatorPlaneState {
             delete_locks: Arc::new(Mutex::new(BTreeMap::new())),
             disk_create_lock: Arc::new(tokio::sync::Mutex::new(())),
             org_lifecycle_tx: broadcast::channel(64).0,
+            live_primary: Arc::new(Mutex::new(Weak::new())),
+            tls_rotation: Arc::default(),
+            policy_gate: Arc::new(tokio::sync::Mutex::new(())),
+            tenant_apps: Arc::new(Mutex::new(Weak::new())),
         })
     }
 

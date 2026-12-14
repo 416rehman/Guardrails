@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Live primary `AppState` resolution across embedded `Disk` in-place organisation replacement.
+
+use std::sync::Arc;
+
+use grdr_model::CodedError;
+use grdr_model::error::CODE_STORE_IO;
+use grdr_ports::OrgId;
+use grdr_schema::limits::LimitsConfig;
+use tokio::sync::{Mutex, RwLock};
+
+use crate::connect_error::ApiError;
+use crate::rpc::RpcState;
+
+use super::access_audit::{
+    AccessRead, delete_kv_access, operator_access_namespace, record_kv_access,
+};
+use super::organisation::Organisation;
+use super::organisation_purge::TenantMaintenance;
+use super::{
+    AppState, BackendTrust, LeaseStart, OpenOrganisationArgs, OperatorPlaneState, SeedMode,
+    StorageBackend,
+};
+
+pub(crate) struct LivePrimaryCell {
+    operator_plane: Arc<OperatorPlaneState>,
+    limits: Arc<LimitsConfig>,
+    sync_lock: Mutex<()>,
+    state: RwLock<AppState>,
+}
+
+/// Shared handle resolving the currently live primary [`AppState`]. Holds a strong reference to
+/// the active cell while outer routers/services run; [`OperatorPlaneState`] retains only a [`Weak`]
+/// handle so dropping outer listeners/state tears down all storage locks deterministically.
+#[derive(Clone)]
+pub(crate) struct LiveAppState {
+    cell: Arc<LivePrimaryCell>,
+}
+
+impl LiveAppState {
+    pub(crate) fn from_app(app: &AppState) -> Self {
+        if let Ok(mut guard) = app.operator_plane.live_primary.lock() {
+            if let Some(cell) = guard.upgrade() {
+                return Self { cell };
+            }
+            let cell = Arc::new(LivePrimaryCell {
+                operator_plane: Arc::clone(&app.operator_plane),
+                limits: Arc::clone(&app.limits),
+                sync_lock: Mutex::new(()),
+                state: RwLock::new(app.clone()),
+            });
+            *guard = Arc::downgrade(&cell);
+            return Self { cell };
+        }
+        Self {
+            cell: Arc::new(LivePrimaryCell {
+                operator_plane: Arc::clone(&app.operator_plane),
+                limits: Arc::clone(&app.limits),
+                sync_lock: Mutex::new(()),
+                state: RwLock::new(app.clone()),
+            }),
+        }
+    }
+
+    pub(crate) fn limits_config(&self) -> &Arc<LimitsConfig> {
+        &self.cell.limits
+    }
+
+    pub(crate) fn current_in_cell(cell: &LivePrimaryCell) -> Option<AppState> {
+        cell.state.try_read().ok().map(|guard| guard.clone())
+    }
+
+    /// Returns the live primary [`AppState`], opening and publishing any in-place replacement
+    /// embedded `Disk` organisation when the directory advanced since `cell` was opened.
+    pub(crate) async fn resolve(&self) -> Result<AppState, CodedError> {
+        let current = self.cell.state.read().await.clone();
+        if !matches!(current.operator_plane.backend, StorageBackend::Disk(_)) {
+            return Ok(current);
+        }
+        let Some(latest) = current.organisation_directory.initial()? else {
+            return Ok(current);
+        };
+        if matches_initial(&current, &latest) {
+            return Ok(current);
+        }
+        self.sync_disk_primary().await
+    }
+
+    pub(crate) async fn resolve_api(&self) -> Result<AppState, ApiError> {
+        self.resolve().await.map_err(ApiError::from)
+    }
+
+    async fn sync_disk_primary(&self) -> Result<AppState, CodedError> {
+        let _sync = self.cell.sync_lock.lock().await;
+        let current = self.cell.state.read().await.clone();
+        let Some(latest) = current.organisation_directory.initial()? else {
+            return Ok(current);
+        };
+        if matches_initial(&current, &latest) {
+            return Ok(current);
+        }
+
+        let dir_lock = current.storage.as_ref().map(|store| store.dir_lock());
+        if let Some(prev_storage) = &current.storage {
+            prev_storage.retire_key();
+        }
+
+        let has_data = latest.has_tenant_data();
+        let backend = current.operator_plane.backend.clone();
+        let directory = Arc::clone(&current.organisation_directory);
+        let operator = Arc::clone(&current.operator_plane);
+        let ca_pem = current.boot_ca_pem.clone();
+        let bus_credentials = current.boot_bus_credentials.clone();
+        let object_store_endpoint = current.boot_object_store_endpoint.clone();
+        let ephemeral_outbox = current.ephemeral_outbox;
+        let outbox_key_file = current.outbox_key_file.clone();
+        let lease_start = if has_data {
+            LeaseStart::AwaitExpiry
+        } else {
+            LeaseStart::Standby
+        };
+
+        let mut next = tokio::task::spawn_blocking(move || {
+            AppState::open_organisation_with_operator(OpenOrganisationArgs {
+                backend,
+                organisation: latest,
+                organisation_directory: directory,
+                operator_plane: operator,
+                seed: SeedMode::Empty,
+                trust: BackendTrust {
+                    ca_pem: ca_pem.as_deref(),
+                    bus_credentials: bus_credentials.as_deref().map(|secret| secret.as_str()),
+                    object_store_endpoint: object_store_endpoint.as_deref(),
+                },
+                lease_start,
+                reused_dir_lock: dir_lock,
+            })
+        })
+        .await
+        .map_err(join_error)??;
+        next.ephemeral_outbox = ephemeral_outbox;
+        next.outbox_key_file = outbox_key_file;
+        next.tls_rotation.forget_progress();
+        next.operator_plane
+            .attach_tenant_port(Arc::new(TenantMaintenance::from_app(&next)));
+
+        if has_data {
+            next.start_organisation_outbox_delivery().await?;
+        }
+        *self.cell.state.write().await = next.clone();
+        Ok(next)
+    }
+}
+
+impl RpcState for LiveAppState {
+    fn organisation(&self) -> Option<&OrgId> {
+        None
+    }
+
+    fn limits(&self) -> &Arc<LimitsConfig> {
+        self.limits_config()
+    }
+
+    fn app_state(&self) -> Option<&AppState> {
+        None
+    }
+
+    fn record_access(&self, read: AccessRead<'_>) -> Result<String, CodedError> {
+        if read.operator {
+            return record_kv_access(
+                &self.cell.operator_plane.kv,
+                operator_access_namespace(),
+                read,
+            );
+        }
+        if let Ok(guard) = self.cell.state.try_read() {
+            return AppState::record_access(&guard, read);
+        }
+        record_kv_access(
+            &self.cell.operator_plane.kv,
+            operator_access_namespace(),
+            read,
+        )
+    }
+
+    fn delete_access_record(&self, operator: bool, key: &str) -> Result<(), CodedError> {
+        if operator {
+            return delete_kv_access(
+                &self.cell.operator_plane.kv,
+                operator_access_namespace(),
+                key,
+            );
+        }
+        if let Ok(guard) = self.cell.state.try_read() {
+            return AppState::delete_access_record(&guard, operator, key);
+        }
+        delete_kv_access(
+            &self.cell.operator_plane.kv,
+            operator_access_namespace(),
+            key,
+        )
+    }
+}
+
+fn matches_initial(app: &AppState, latest: &Organisation) -> bool {
+    app.org_id() == &latest.id && app.storage.is_some() == latest.has_tenant_data()
+}
+
+fn join_error(err: tokio::task::JoinError) -> CodedError {
+    CodedError::new(
+        CODE_STORE_IO,
+        format!("Opening replacement organisation state stopped: {err}"),
+        "Check server logs and retry.",
+    )
+}

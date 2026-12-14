@@ -45,12 +45,13 @@ impl OutboxWorker {
         };
         if let Ok(mut guard) = registry.lock() {
             guard.retain(|_, worker| {
-                let owned = worker.owner_org.as_ref() == Some(org_id);
-                if owned {
+                let per_org =
+                    worker.store.postgres().is_none() && worker.owner_org.as_ref() == Some(org_id);
+                if per_org {
                     worker.retired.store(true, Ordering::SeqCst);
                     worker.wake_notify.notify_one();
                 }
-                !owned
+                !per_org
             });
         }
     }

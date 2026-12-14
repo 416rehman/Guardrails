@@ -123,7 +123,6 @@ const PG_RUNTIME_ROLE_SQL: &str = "SELECT (
               tenant.relname IN (
                   'delegation_snapshot',
                   'organisation',
-                  'outbox_schedule',
                   'token_use_schedule'
               )
               AND tenant.relnamespace = to_regnamespace(current_schema())

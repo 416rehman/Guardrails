@@ -336,3 +336,125 @@ async fn evicting_shared_worker_forgets_cached_secrets_without_deleting_store_ke
         .unwrap();
     assert_eq!(reads.load(Ordering::SeqCst), 3);
 }
+
+#[tokio::test]
+async fn shared_outbox_worker_survives_initial_org_shred_and_secondary_org_lru_eviction() {
+    let dir = std::env::temp_dir().join(format!("grdr-outbox-shared-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dsn = "postgres://grdr_outbox:secret_pw@127.0.0.1:5432/guardrails?sslmode=disable";
+
+    let mut primary = crate::store::organisation_tests::tenant("Primary Co", "acc_primary");
+    primary.backend = StorageBackend::Ha {
+        postgres_dsn: dsn.to_owned().into(),
+        object_store_dir: dir.join("objects"),
+        state_dir: dir.join("state"),
+    };
+    let initial_org = primary.org_id().clone();
+    let secondary_org = OrgId::new("org_shared_secondary").unwrap();
+    std::fs::create_dir_all(dir.join("state")).unwrap();
+    let mut secondary = crate::store::organisation_tests::tenant("Secondary Co", "acc_secondary");
+    secondary.backend = primary.backend.for_organisation(&secondary_org).unwrap();
+    let mut distributed = crate::store::organisation_tests::tenant("Dist Co", "acc_dist");
+    distributed.backend = StorageBackend::Distributed {
+        postgres_dsn: dsn.to_owned().into(),
+        nats_url: "nats://127.0.0.1:4222".into(),
+        object_store_dir: dir.join("objects"),
+        state_dir: dir.join("state"),
+    };
+
+    let primary_key = bootstrap::storage_key_for_state(&primary);
+    let secondary_key = bootstrap::storage_key_for_state(&secondary);
+    let distributed_key = bootstrap::storage_key_for_state(&distributed);
+    assert_eq!(primary_key, secondary_key);
+    assert!(!primary_key.contains("organisations"));
+    assert!(!primary_key.contains("secret_pw"));
+    assert_ne!(primary_key, distributed_key);
+
+    // Shred the initial org before starting delivery so !has_tenant_data() holds.
+    let future = Timestamp::now()
+        .checked_add(SignedDuration::from_secs(
+            (i64::from(primary.limits.server.tenancy.deletion_cancel_window_days) + 1) * 86_400,
+        ))
+        .unwrap();
+    primary
+        .organisation_directory
+        .change(
+            &initial_org,
+            LifecycleChange::RequestDeletion {
+                shred_after: future,
+                quorum: DeletionQuorum::One,
+            },
+            "opr_shred",
+        )
+        .unwrap();
+    primary
+        .organisation_directory
+        .change(
+            &initial_org,
+            LifecycleChange::Shred { now: future },
+            "opr_shred",
+        )
+        .unwrap();
+    assert!(
+        !primary
+            .organisation_directory
+            .current(&initial_org)
+            .unwrap()
+            .unwrap()
+            .has_tenant_data()
+    );
+
+    let opened_for = |key_state: &AppState| {
+        let (journal, store) = bootstrap::open_journal_and_store(&StorageBackend::Memory).unwrap();
+        let engine =
+            super::engine::OutboxEngineState::load_from_store(&store, 0, Timestamp::now()).unwrap();
+        let _ = key_state;
+        Ok(bootstrap::OpenedOutbox {
+            journal,
+            store,
+            engine,
+            openbao: None,
+            declared: bootstrap::DeclaredOutbox::default(),
+        })
+    };
+    let worker = OutboxWorker::with_opened(&primary, || opened_for(&primary)).unwrap();
+    assert!(
+        worker.owner_org.is_none(),
+        "shared workers must not bind lifetime to the startup organisation"
+    );
+
+    primary.start_outbox_delivery(Some(&worker));
+    assert!(
+        loop_running_after_a_wake(&worker).await,
+        "shared outbox delivery must start even when the initial organisation has no tenant data"
+    );
+
+    let reused = OutboxWorker::with_opened(&secondary, || opened_for(&secondary)).unwrap();
+    assert!(Arc::ptr_eq(&worker, &reused));
+
+    // Initial-org shred and secondary-org LRU eviction must leave the shared worker active.
+    OutboxWorker::shred_organisation_workers(&initial_org)
+        .await
+        .unwrap();
+    OutboxWorker::evict_organisation_from_workers(&secondary_org)
+        .await
+        .unwrap();
+    assert!(!worker.retired.load(Ordering::SeqCst));
+    assert!(loop_running_after_a_wake(&worker).await);
+    assert!(
+        super::OUTBOX_WORKERS
+            .get()
+            .and_then(|reg| reg.lock().ok())
+            .is_some_and(|guard| guard.contains_key(&primary_key))
+    );
+
+    // Clean up test registration.
+    worker.retired.store(true, Ordering::SeqCst);
+    worker.wake_notify.notify_one();
+    if let Some(reg) = super::OUTBOX_WORKERS.get()
+        && let Ok(mut guard) = reg.lock()
+    {
+        guard.remove(&primary_key);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

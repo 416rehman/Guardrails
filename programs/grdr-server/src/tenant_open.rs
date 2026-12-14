@@ -170,55 +170,39 @@ impl TenantListener {
         let StorageBackend::Disk(_) = &self.primary.operator_plane.backend else {
             return Ok(());
         };
-        let Some(record) = self.primary.organisation_directory.initial()? else {
-            return Ok(());
-        };
+        let live_app = self.live.resolve().await?;
         {
             let current = self.active_primary.read().await;
-            if current.app.org_id() == &record.id
-                && current.app.storage.is_some() == record.has_tenant_data()
+            if current.app.org_id() == live_app.org_id()
+                && current.app.storage.is_some() == live_app.storage.is_some()
             {
                 return Ok(());
             }
         }
         let _disk_guard = self.disk_primary_lock.lock().await;
-        let Some(latest) = self.primary.organisation_directory.initial()? else {
-            return Ok(());
-        };
+        let live_app = self.live.resolve().await?;
         let previous = {
             let current = self.active_primary.read().await;
-            if current.app.org_id() == &latest.id
-                && current.app.storage.is_some() == latest.has_tenant_data()
+            if current.app.org_id() == live_app.org_id()
+                && current.app.storage.is_some() == live_app.storage.is_some()
             {
                 return Ok(());
             }
-            (current.app.org_id().clone(), current.app.storage.clone())
+            (current.app.org_id().clone(), current.federation.clone())
         };
         self.purge_organisation_routes(&previous.0).await;
-        let dir_lock = previous
-            .1
-            .as_ref()
-            .map(|store| store.dir_lock())
-            .or_else(|| self.primary.storage.as_ref().map(|store| store.dir_lock()));
-        if let Some(store) = previous.1 {
-            store.retire_key();
-        }
-        let backend = self.primary.operator_plane.backend.clone();
-        let lease_start = if latest.has_tenant_data() {
-            LeaseStart::AwaitExpiry
-        } else {
-            LeaseStart::Standby
-        };
-        let (app, bff, _fed, router) = self
-            .build_org_router(
-                latest,
-                backend,
-                lease_start,
-                dir_lock,
-                self.security.clone(),
-            )
+        previous.1.stop_prune_worker();
+        self.federation.stop_prune_worker();
+        let (org_bff, fed, router) = self
+            .attach_org_runtime(live_app.clone(), self.security.clone())
             .await?;
-        *self.active_primary.write().await = ActivePrimary { app, router, bff };
+        fed.start_prune_worker();
+        *self.active_primary.write().await = ActivePrimary {
+            app: live_app,
+            router,
+            bff: org_bff,
+            federation: fed,
+        };
         Ok(())
     }
 
@@ -276,9 +260,12 @@ impl TenantListener {
         security
             .principal_token_hashes
             .retain(|_, p| p.plane == AuthPlane::Console && p.tenant_id == id.as_str());
-        let (_app, org_bff, _fed, router) = self
+        let (app, org_bff, _fed, router) = self
             .build_org_router(record, backend, LeaseStart::Standby, None, security)
             .await?;
+        if let Ok(mut apps) = self.other_apps.lock() {
+            apps.insert(id.clone(), app);
+        }
         if let Some(org_bff) = org_bff {
             self.other_bffs.lock().await.insert(id.clone(), org_bff);
         }
@@ -293,10 +280,8 @@ impl TenantListener {
         backend: StorageBackend,
         lease_start: LeaseStart,
         reused_dir_lock: Option<Arc<grdr_server_config::dir_lock::DirLock>>,
-        mut security: ServerSecurityConfig,
+        security: ServerSecurityConfig,
     ) -> Result<(AppState, Option<Arc<Bff>>, FederationState, Router), ApiError> {
-        let id = record.id.clone();
-        let has_data = record.has_tenant_data();
         let directory = self.primary.organisation_directory.clone();
         let operator = self.primary.operator_plane.clone();
         let ca_pem = self.primary.boot_ca_pem.clone();
@@ -320,6 +305,17 @@ impl TenantListener {
         })
         .await
         .map_err(join_failed)??;
+        let (org_bff, federation, router) = self.attach_org_runtime(app.clone(), security).await?;
+        Ok((app, org_bff, federation, router))
+    }
+
+    async fn attach_org_runtime(
+        &self,
+        app: AppState,
+        mut security: ServerSecurityConfig,
+    ) -> Result<(Option<Arc<Bff>>, FederationState, Router), ApiError> {
+        let id = app.org_id().clone();
+        let has_data = app.organisation.has_tenant_data();
         if let Some(store) = &app.storage {
             self.primary.register_active_storage(&id, store);
         }
@@ -367,12 +363,12 @@ impl TenantListener {
             None
         };
         let router = build_console_router_with_federation(
-            app.clone(),
+            app,
             self.web_dir.clone(),
             security,
             federation.clone(),
         );
-        Ok((app, org_bff, federation, router))
+        Ok((org_bff, federation, router))
     }
 
     async fn close(&self, id: &OrgId) {
@@ -383,6 +379,9 @@ impl TenantListener {
             .retain(|existing| existing != id);
         let evicted = self.others.lock().await.remove(id);
         drop(evicted);
+        if let Ok(mut apps) = self.other_apps.lock() {
+            apps.remove(id);
+        }
         self.other_bffs.lock().await.remove(id);
         self.federations.lock().await.remove(id);
         // Preserve declared startup webhook mappings and deployment_orgs across LRU eviction so
@@ -450,19 +449,24 @@ mod tests {
 
         let security = ServerSecurityConfig::default();
         let federation = FederationState::from_app(primary.clone());
+        let live = crate::store::LiveAppState::from_app(&primary);
+        let other_apps = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
         let primary_router = Router::new();
         let active_primary = tokio::sync::RwLock::new(ActivePrimary {
             app: primary.clone(),
             router: primary_router,
             bff: None,
+            federation: federation.clone(),
         });
         let others = primary.tenant_routers.clone();
         Arc::new(TenantListener {
             primary,
+            live,
             primary_bff: None,
             federation,
             active_primary,
             others,
+            other_apps,
             lru_order: Mutex::new(VecDeque::new()),
             other_bffs: Mutex::new(BTreeMap::new()),
             federations: Mutex::new(BTreeMap::new()),
@@ -625,16 +629,20 @@ mod tests {
             ("hooks-b".to_owned(), Some(org_b.id.clone())),
             ("contested-hook".to_owned(), None),
         ]);
+        let fed = FederationState::from_app(primary.clone());
         let listener = Arc::new(TenantListener {
             primary: primary.clone(),
+            live: crate::store::LiveAppState::from_app(&primary),
             primary_bff: None,
-            federation: FederationState::from_app(primary.clone()),
+            federation: fed.clone(),
             active_primary: tokio::sync::RwLock::new(ActivePrimary {
                 app: primary.clone(),
                 router: Router::new(),
                 bff: None,
+                federation: fed,
             }),
             others: primary.tenant_routers.clone(),
+            other_apps: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
             lru_order: Mutex::new(VecDeque::new()),
             other_bffs: Mutex::new(BTreeMap::new()),
             federations: Mutex::new(BTreeMap::new()),

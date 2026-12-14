@@ -7,6 +7,8 @@ pub mod gitops;
 pub mod mcp_server;
 #[path = "rest/mod.rs"]
 pub mod rest;
+#[path = "routes_operator.rs"]
+mod routes_operator;
 #[path = "tenant_dispatch.rs"]
 mod tenant_dispatch;
 #[path = "tenant_open.rs"]
@@ -14,10 +16,7 @@ mod tenant_open;
 
 use std::path::PathBuf;
 
-use crate::auth::{
-    self, AuthLayerState, ServerSecurityConfig, require_console_auth,
-    require_dedicated_operator_auth,
-};
+use crate::auth::{self, AuthLayerState, ServerSecurityConfig, require_console_auth};
 use crate::device_auth::require_device_proof;
 use crate::rpc;
 use crate::startup::attach_static_dir;
@@ -31,7 +30,10 @@ use grdr_wire::device_request::{
 };
 use grdr_wire::enrolment_file::ENROLMENT_VERIFY_PATH;
 
+pub use routes_operator::build_operator_router_with_security;
 pub(crate) use tenant_dispatch::build_tenant_listener;
+#[cfg(test)]
+pub(crate) use tenant_dispatch::build_tenant_listener_for_test;
 
 const WEBHOOK_SEAL_DOMAIN: &str = "grdr.webhook.signing.key.v1";
 pub const CONSOLE_OVERVIEW_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetOverview";
@@ -433,148 +435,6 @@ pub fn build_console_router_with_federation(
         api
     };
     attach_static_dir(api, web_dir)
-}
-
-pub fn build_operator_router_with_security(
-    state: AppState,
-    operator_web_dir: Option<PathBuf>,
-    mut security: ServerSecurityConfig,
-) -> Router {
-    security.console_launch = None;
-    let cors = auth::build_operator_cors_layer(&security);
-    let mut op_state = (*state.operator_plane).clone();
-    op_state.limits = state.limits.clone();
-    let op_auth_state = AuthLayerState::for_operator(security.clone(), op_state.clone());
-
-    let organisation_routes = Router::new()
-        .route(
-            grdr_proto::api::operator_organisation::CREATE,
-            post(rpc::operator_organisation::create),
-        )
-        .route(
-            grdr_proto::api::operator_organisation::GET,
-            get(rpc::operator_organisation::get).post(rpc::operator_organisation::get),
-        )
-        .route(
-            grdr_proto::api::operator_organisation::LIST,
-            get(rpc::operator_organisation::list).post(rpc::operator_organisation::list),
-        )
-        .route(
-            grdr_proto::api::operator_organisation::SUSPEND,
-            post(rpc::operator_organisation::suspend),
-        )
-        .route(
-            grdr_proto::api::operator_organisation::RESUME,
-            post(rpc::operator_organisation::resume),
-        )
-        .route(
-            grdr_proto::api::operator_organisation::DELETE,
-            post(rpc::operator_organisation::delete),
-        )
-        .route(
-            grdr_proto::api::operator_organisation::CANCEL_DELETION,
-            post(rpc::operator_organisation::cancel_deletion),
-        )
-        .layer(middleware::from_fn_with_state(
-            op_auth_state.clone(),
-            auth::require_dedicated_operator_auth,
-        ));
-
-    let operator_routes = Router::new()
-        .route(
-            "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth",
-            get(rpc::operator::get_deployment_health).post(rpc::operator::get_deployment_health),
-        )
-        .route(
-            "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
-            get(rpc::operator::list_deployment_keys).post(rpc::operator::list_deployment_keys),
-        )
-        .route(
-            "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
-            get(rpc::operator::get_operator_state).post(rpc::operator::get_operator_state),
-        )
-        .route(
-            "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
-            post(rpc::operator::stage_config_revision),
-        )
-        .route(
-            "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
-            post(rpc::operator::apply_config_revision),
-        )
-        .route(
-            "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision",
-            post(rpc::operator::rollback_config_revision),
-        )
-        .route(
-            "/grdr.operator.v1alpha1.OperatorService/RunUpgradePreflight",
-            post(rpc::operator::run_upgrade_preflight),
-        )
-        .route(
-            "/grdr.operator.v1alpha1.OperatorService/ResetTargetBreaker",
-            post(rpc::operator::reset_target_breaker),
-        )
-        .route(
-            "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
-            post(rpc::operator::run_backup_drill),
-        )
-        .layer(middleware::from_fn_with_state(
-            op_auth_state.clone(),
-            require_dedicated_operator_auth,
-        ))
-        .merge(organisation_routes)
-        .with_state(op_state.clone());
-
-    // The serving certificate is server-wide, but its switch counts confirmations from the
-    // devices enrolled in the bootstrap organisation's shared store.
-    let certificate_routes = Router::new()
-        .route(
-            "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
-            get(rpc::operator_audit::list_operator_audit)
-                .post(rpc::operator_audit::list_operator_audit),
-        )
-        .route(
-            "/grdr.operator.v1alpha1.OperatorService/GetServerCertificateRotation",
-            get(rpc::operator::get_server_certificate_rotation)
-                .post(rpc::operator::get_server_certificate_rotation),
-        )
-        .route(
-            "/grdr.operator.v1alpha1.OperatorService/ApproveServerCertificateSwitch",
-            post(rpc::operator::approve_server_certificate_switch),
-        )
-        .merge(rpc::support_access::operator_routes())
-        .layer(middleware::from_fn_with_state(
-            op_auth_state.clone(),
-            require_dedicated_operator_auth,
-        ))
-        .with_state(state.clone());
-
-    let op_gitops = gitops::GitopsStore::new(&state);
-    let op_idempotency =
-        rest::idempotency::IdempotencyCache::new(op_state.kv.clone(), op_state.limits.clone());
-    let op_limiter = rest::rate_limit::TenantRateLimiter::new(
-        rest::rate_limit::RateLimitConfig::from_limits(&op_state.limits),
-    );
-    let op_rpc_contract = rpc::RpcContract::for_operator(&op_state);
-    let gitops_op_routes = rest::operator_v1_router(op_auth_state, state.clone())
-        .with_state(state)
-        .layer(Extension(op_idempotency))
-        .layer(Extension(op_limiter))
-        .layer(Extension(op_gitops));
-
-    let api = Router::new()
-        .merge(operator_routes)
-        .merge(certificate_routes)
-        .merge(gitops_op_routes)
-        .layer(Extension(op_rpc_contract))
-        .layer(DefaultBodyLimit::max(security.max_body_bytes))
-        .layer(cors);
-
-    let api = if let Some(bff) = security.bff {
-        api.merge(bff.router(auth::AuthPlane::Operator))
-    } else {
-        api
-    };
-    attach_static_dir(api, operator_web_dir)
 }
 
 pub use crate::startup::has_web_index;

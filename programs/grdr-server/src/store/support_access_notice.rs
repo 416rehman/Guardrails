@@ -11,11 +11,15 @@ use jiff::Timestamp;
 use super::AppState;
 use super::support_access::SupportGrantRecord;
 
-fn notice_id(grant: &SupportGrantRecord, verb: &str) -> String {
+pub(super) fn notice_id(grant: &SupportGrantRecord, verb: &str) -> String {
     format!("support_{}_{verb}", grant.id)
 }
 
-fn break_glass_finding(grant: &SupportGrantRecord, verb: &str, now: Timestamp) -> Finding {
+pub(super) fn break_glass_finding(
+    grant: &SupportGrantRecord,
+    verb: &str,
+    now: Timestamp,
+) -> Finding {
     Finding {
         organisation: Some(grant.org_id.clone()),
         id: notice_id(grant, verb),
