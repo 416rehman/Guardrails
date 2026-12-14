@@ -167,7 +167,8 @@ impl AppState {
             "Cancelled a {} operation in organisation {}",
             job.kind, auth.tenant_id
         ));
-        self.audit_endpoint(
+        self.audit_org_endpoint(
+            journal_org(&auth.tenant_id),
             CANCEL_AUDIT_KIND,
             &auth.principal_id,
             &format!("operations/{job_id}"),

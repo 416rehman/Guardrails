@@ -8,7 +8,7 @@ use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecideApprovalInput, Finding, Grant,
-    GrantScope, KillAction, KillSwitchInput, KillSwitchState, SigningKeypairExt as _,
+    GrantScope, KillAction, KillScope, KillSwitchInput, KillSwitchState, SigningKeypairExt as _,
     UpdateFindingInput,
 };
 use grdr_proto::common::CollectionKind;
@@ -16,14 +16,27 @@ use grdr_proto::common::CollectionKind;
 use crate::auth::AuthContext;
 
 use super::AppState;
+use super::surfaces_exports::{OutboxMode, org_owns_device, org_owns_record, owns_unassigned};
 
 impl AppState {
+    pub async fn findings_for(&self, org_id: &str) -> Vec<Finding> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        guard
+            .findings
+            .iter()
+            .filter(|f| org_owns_record(&guard, org_id, &f.session_id, &f.device_id, local))
+            .cloned()
+            .collect()
+    }
+
     pub async fn decide_approval(
         &self,
+        org_id: &str,
         approval_id: &str,
         input: DecideApprovalInput,
     ) -> Result<ApprovalRequest, CodedError> {
-        self.decide_approval_with_auth(approval_id, input, None)
+        self.decide_approval_with_auth(org_id, approval_id, input, None)
             .await
     }
 
@@ -34,17 +47,19 @@ impl AppState {
         auth: &AuthContext,
     ) -> Result<ApprovalRequest, CodedError> {
         input.actor = Some(auth.principal_id.clone());
-        self.decide_approval_with_auth(approval_id, input, Some(auth))
+        self.decide_approval_with_auth(&auth.tenant_id, approval_id, input, Some(auth))
             .await
     }
 
     async fn decide_approval_with_auth(
         &self,
+        org_id: &str,
         approval_id: &str,
         input: DecideApprovalInput,
         auth: Option<&AuthContext>,
     ) -> Result<ApprovalRequest, CodedError> {
         let now = Timestamp::now();
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let actor = auth
             .map(|a| a.principal_id.clone())
             .or(input.actor)
@@ -58,7 +73,10 @@ impl AppState {
                 let idx = guard
                     .approvals
                     .iter()
-                    .position(|a| a.id == approval_id)
+                    .position(|a| {
+                        a.id == approval_id
+                            && org_owns_record(&guard, org_id, &a.session_id, &a.device_id, local)
+                    })
                     .ok_or_else(|| {
                         CodedError::new(
                             CODE_NOT_FOUND,
@@ -164,6 +182,7 @@ impl AppState {
                         actor,
                         summary,
                         target: decided.id.clone(),
+                        org_id: Some(org_id.to_owned()),
                     },
                 );
 
@@ -175,7 +194,7 @@ impl AppState {
             };
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            org_id,
             "response:read",
             "approval.decided",
             format!("Approval {} decided for {}", updated.id, updated.agent_name),
@@ -186,13 +205,29 @@ impl AppState {
 
     pub async fn update_finding(
         &self,
+        org_id: &str,
         finding_id: &str,
         input: UpdateFindingInput,
     ) -> Result<Finding, CodedError> {
         let now = Timestamp::now();
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let finding = {
             let mut guard = self.inner.write().await;
-            let Some(item) = guard.findings.iter_mut().find(|f| f.id == finding_id) else {
+            let idx = guard
+                .findings
+                .iter()
+                .position(|f| {
+                    f.id == finding_id
+                        && org_owns_record(&guard, org_id, &f.session_id, &f.device_id, local)
+                })
+                .ok_or_else(|| {
+                    CodedError::new(
+                        CODE_NOT_FOUND,
+                        format!("Finding `{finding_id}` does not exist."),
+                        "Refresh Respond to reload findings.",
+                    )
+                })?;
+            let Some(item) = guard.findings.get_mut(idx) else {
                 return Err(CodedError::new(
                     CODE_NOT_FOUND,
                     format!("Finding `{finding_id}` does not exist."),
@@ -221,6 +256,7 @@ impl AppState {
                             .unwrap_or_default()
                     ),
                     target: updated.id.clone(),
+                    org_id: Some(org_id.to_owned()),
                 },
             );
             self.persist_store(&guard)?;
@@ -228,7 +264,7 @@ impl AppState {
         };
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            org_id,
             "response:read",
             "finding.updated",
             format!("Finding {} marked {:?}", finding.id, finding.lifecycle),
@@ -237,20 +273,34 @@ impl AppState {
         Ok(finding)
     }
 
+    #[allow(dead_code)]
+    pub async fn set_kill_switch(
+        &self,
+        org_id: &str,
+        input: KillSwitchInput,
+    ) -> Result<KillSwitchState, CodedError> {
+        self.set_kill_switch_with_auth(org_id, None, input).await
+    }
+
     pub(crate) async fn set_kill_switch_as(
         &self,
         auth: &AuthContext,
         input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
-        self.set_kill_switch_with_auth(Some(auth), input).await
+        self.set_kill_switch_with_auth(&auth.tenant_id, Some(auth), input)
+            .await
     }
 
     async fn set_kill_switch_with_auth(
         &self,
+        org_id: &str,
         auth: Option<&AuthContext>,
         input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
         let now = Timestamp::now();
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let target_id = input.target_id.clone();
+        let scope = input.scope;
         let actor = auth
             .map(|a| a.principal_id.clone())
             .unwrap_or_else(|| "console-operator".into());
@@ -282,7 +332,27 @@ impl AppState {
 
         {
             let mut guard = self.inner.write().await;
-            guard.kill_switch = next.clone();
+            if input.action != KillAction::Release && !target_id.trim().is_empty() {
+                let owns_target = match scope {
+                    KillScope::Device => org_owns_device(&guard, org_id, &target_id, local),
+                    KillScope::Session => guard
+                        .respond
+                        .session_orgs
+                        .get(&target_id)
+                        .map_or_else(|| owns_unassigned(org_id, local), |owner| owner == org_id),
+                    KillScope::Organisation => target_id == "*" || target_id == org_id,
+                };
+                if !owns_target {
+                    return Err(CodedError::new(
+                        CODE_NOT_FOUND,
+                        format!("Kill-switch target `{target_id}` not found in this organisation."),
+                        "Select a target owned by your organisation.",
+                    ));
+                }
+            }
+            guard
+                .kill_switch_by_org
+                .insert(org_id.to_owned(), next.clone());
             guard.audit.insert(
                 0,
                 AuditEntry {
@@ -293,6 +363,7 @@ impl AppState {
                     actor,
                     summary,
                     target: "kill-switch".into(),
+                    org_id: Some(org_id.to_owned()),
                 },
             );
             self.persist_store(&guard)?;
@@ -302,7 +373,7 @@ impl AppState {
         }
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            org_id,
             "response:read",
             "kill_switch.updated",
             "Kill switch state updated".into(),
@@ -314,6 +385,7 @@ impl AppState {
     /// Records a fallback audit entry when a confirmed tenant call succeeded without emitting one.
     pub(crate) async fn record_confirmed_action_audit(
         &self,
+        org_id: &str,
         principal_id: &str,
         method: &str,
         evidence_note: &str,
@@ -327,6 +399,7 @@ impl AppState {
             actor: principal_id.to_owned(),
             summary: format!("{method} confirmed [confirm: {evidence_note}]"),
             target: method.to_owned(),
+            org_id: Some(org_id.to_owned()),
         };
         let mut guard = self.inner.write().await;
         if let Some(storage) = &self.storage {

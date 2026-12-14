@@ -142,6 +142,7 @@ pub async fn register_instance(
     st.persist_runtime(&rt)?;
     drop(rt);
     st.append_audit(
+        &ctx.tenant_id,
         if retired_resighted {
             "identity.retired-seen"
         } else {
@@ -292,6 +293,7 @@ pub async fn report_retired_seen(
     drop(rt);
     if let Some(ref event) = ev {
         st.append_audit(
+            &ctx.tenant_id,
             "identity.retired-seen",
             auth_actor(auth.as_deref()),
             format!(

@@ -234,6 +234,7 @@ impl Call {
         {
             state
                 .record_confirmed_action_audit(
+                    &call_auth.tenant_id,
                     &call_auth.principal_id,
                     desc.method,
                     &ev.audit_note(),

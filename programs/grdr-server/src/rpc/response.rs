@@ -27,7 +27,7 @@ use crate::aip::collections_ops::{
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::device_auth::require_tenant_console;
 use crate::rpc::{
-    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc, run_rpc_ctx,
+    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc_ctx,
 };
 use crate::store::AppState;
 
@@ -37,7 +37,7 @@ pub async fn list_approvals(State(state): State<AppState>, request: Request<Body
         state,
         request,
         |state, auth, req: ListApprovalsRequest| async move {
-            let approvals = state.list_approvals().await;
+            let approvals = state.list_approvals_for(&auth.tenant_id).await;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -106,7 +106,7 @@ pub async fn list_findings(State(state): State<AppState>, request: Request<Body>
         state,
         request,
         |state, auth, req: ListFindingsRequest| async move {
-            let findings = state.inner.read().await.findings.clone();
+            let findings = state.findings_for(&auth.tenant_id).await;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -139,11 +139,11 @@ pub async fn list_findings(State(state): State<AppState>, request: Request<Body>
 }
 
 pub async fn update_finding(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.response.v1alpha1.ResponseService/UpdateFinding",
         state,
         request,
-        |state, req: UpdateFindingRequest| async move {
+        |state, auth, req: UpdateFindingRequest| async move {
             let lifecycle = proto_to_finding_lifecycle(req.lifecycle).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -154,6 +154,7 @@ pub async fn update_finding(State(state): State<AppState>, request: Request<Body
             })?;
             let finding = state
                 .update_finding(
+                    &auth.tenant_id,
                     &req.id,
                     UpdateFindingInput {
                         lifecycle,
@@ -181,7 +182,7 @@ pub async fn list_incidents(State(state): State<AppState>, request: Request<Body
         state,
         request,
         |state, auth, req: ListIncidentsRequest| async move {
-            let incidents = state.incidents().await;
+            let incidents = state.incidents_for(&auth.tenant_id).await;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -220,7 +221,12 @@ pub async fn get_kill_switch(State(state): State<AppState>, request: Request<Bod
         request,
         |state, auth, _req: GetKillSwitchRequest| async move {
             let rev = revision_for_ctx(&state, &auth, CollectionKind::KillSwitch, "kill_switch");
-            let ks = state.inner.read().await.kill_switch.clone();
+            let ks = state
+                .inner
+                .read()
+                .await
+                .kill_switch_for(&auth.tenant_id)
+                .clone();
             Ok((
                 GetKillSwitchResponse {
                     kill_switch: Some(kill_switch_to_proto(&ks)),
@@ -290,7 +296,7 @@ pub async fn list_audit_events(State(state): State<AppState>, request: Request<B
             state.prune_support_retention().await;
             let entries = {
                 let data = state.inner.read().await;
-                state.audit_snapshot(&data)?
+                state.audit_snapshot_for(&data, &auth.tenant_id)?
             };
             let (paged, rev) = page_collection_ctx(
                 &state,

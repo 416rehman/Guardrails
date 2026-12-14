@@ -5,8 +5,12 @@
 //! each typed protobuf request without per-method branches in `rpc/mod.rs`.
 
 use grdr_proto::api::activity::{
-    GetQueryEntitiesRequest, GetQuerySchemaRequest, GetQueryUserIntentRequest, GetSessionRequest,
-    ListSessionsRequest, SampleQueryRequest,
+    AggregateEventsRequest, CompareEventsRequest, CreateSavedViewRequest, DeleteSavedViewRequest,
+    GetActivitySchemaRequest, GetEventRequest, GetFacetCountsRequest, GetQueryEntitiesRequest,
+    GetQuerySchemaRequest, GetQueryUserIntentRequest, GetSessionRequest, GetSessionSummaryRequest,
+    ListEventPatternsRequest, ListSavedViewsRequest, ListSessionEventsRequest, ListSessionsRequest,
+    SampleQueryRequest, SearchEventsRequest, SuggestValuesRequest, TailEventsRequest,
+    UpdateSavedViewRequest,
 };
 use grdr_proto::api::inventory::{
     AllowDeviceReenrolmentRequest, CheckIntegrationReadinessRequest, CreateDeploymentKeyRequest,
@@ -129,6 +133,21 @@ impl_non_typed_confirm_target!(
     GetQueryEntitiesRequest,
     GetQueryUserIntentRequest,
     SampleQueryRequest,
+    GetActivitySchemaRequest,
+    SearchEventsRequest,
+    AggregateEventsRequest,
+    GetFacetCountsRequest,
+    CompareEventsRequest,
+    ListEventPatternsRequest,
+    GetSessionSummaryRequest,
+    ListSessionEventsRequest,
+    GetEventRequest,
+    SuggestValuesRequest,
+    TailEventsRequest,
+    ListSavedViewsRequest,
+    CreateSavedViewRequest,
+    UpdateSavedViewRequest,
+    DeleteSavedViewRequest,
     // Inventory (non-typed)
     ListDevicesRequest,
     DeviceCheckinRequest,

@@ -58,6 +58,7 @@ pub(crate) fn parse_rest(sections: &SectionMap<'_>) -> Result<ServerRestLimits, 
             "managed_resources_per_collection",
         )?,
         mcp_proposals_per_tenant: req_usize(sections, SECTION, "mcp_proposals_per_tenant")?,
+        audit_ring_total_entries: req_usize(sections, SECTION, "audit_ring_total_entries")?,
     })
 }
 
@@ -260,6 +261,12 @@ pub(crate) fn validate_rest(rest: &ServerRestLimits) -> Result<(), LimitsError> 
             "mcp_proposals_per_tenant",
             as_u64(rest.mcp_proposals_per_tenant),
             1,
+            1_000_000,
+        ),
+        (
+            "audit_ring_total_entries",
+            as_u64(rest.audit_ring_total_entries),
+            500,
             1_000_000,
         ),
     ] {

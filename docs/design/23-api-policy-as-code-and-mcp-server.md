@@ -84,6 +84,8 @@ Names follow AIP-122. Every organisation-scoped resource sits under `organisatio
 | Agent declaration | `.../agentDeclarations/{d}` | Std | 05 |
 | Session | `.../sessions/{s}` | Get, List; `GetTimeline`, `GetTree`, `GetTrace`, `ReadContent` (content grant) | 04, 06 |
 | Event | `.../events/{e}` | Get; `SearchEvents`; `TailEvents` (server stream) | 04, 20 |
+| Activity read (`grdr.api.activity.v1alpha1.ActivityService`) | Under a `Lens` (scope, window, AIP-160 filter) | `GetActivitySchema`, `SearchEvents`, `AggregateEvents`, `GetFacetCounts`, `CompareEvents`, `ListEventPatterns`, `GetSessionSummary`, `ListSessionEvents`, `GetEvent` (content only under a content grant), `SuggestValues`, `TailEvents`; each answer carries `grdr.common.v1alpha1.Coverage`. `ListSessions` takes a `Lens` and returns per-session match counts | 20 (section 5.9), 27 (section 14.11) |
+| Saved view | `.../savedViews/{v}` (`grdr.api.activity.v1alpha1.SavedViewService`) | `ListSavedViews`, `CreateSavedView`, `UpdateSavedView`, `DeleteSavedView`; private or shared with the organisation; only the owner changes one; mutations are audited | 27 (section 14.10) |
 | Hunt | `.../hunts/{h}` | Create (LRO), Get, List, `Cancel` | 20, 13 |
 | Pack, pack version | `packs/{p}/versions/{v}` (catalogue), `.../packs/{p}/versions/{v}` | Get, List; versions created only by a policy change | 12 |
 | Layer | `.../layers/{l}` (`organisation`, `groups-{g}`; provider layer under `providers/{p}`) | Get; written only by a policy change | 12 |
@@ -155,6 +157,7 @@ SCIM 2.0 (RFC 7643, 7644) with cursor pagination (RFC 9865) provisions users and
 | Scope | Covers |
 |---|---|
 | `inventory:read`, `activity:read`, `findings:read` | Metadata reads |
+| `activity:write` | The caller's own saved Activity views |
 | `findings:write` | Finding and incident state, notes, suppressions |
 | `content:read` | Content reads, still requiring a live content grant |
 | `policy:read`, `policy:propose`, `policy:approve` | Packs, layers, changes; approve also needs proof of a person |

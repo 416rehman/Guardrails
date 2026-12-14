@@ -134,6 +134,8 @@ pub struct PendingLegalHoldRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingCaptureChange {
+    #[serde(default)]
+    pub organisation: Option<String>,
     pub target_capture_level: String,
     pub requested_at: String,
     pub effective_at: String,
@@ -341,8 +343,12 @@ pub struct OperatorGovernanceState {
 pub struct SurfacesGovernanceState {
     pub review_overrides: BTreeMap<String, ReviewDecisionOverride>,
     pub first_run: FirstRunPersistedState,
-    pub compliance: Option<ComplianceGovernanceState>,
-    pub provider: Option<ProviderGovernanceState>,
+    #[serde(default)]
+    pub first_run_by_org: BTreeMap<String, FirstRunPersistedState>,
+    #[serde(default)]
+    pub compliance_by_org: BTreeMap<String, ComplianceGovernanceState>,
+    #[serde(default)]
+    pub provider_by_org: BTreeMap<String, ProviderGovernanceState>,
 }
 
 impl Default for FirstRunPersistedState {

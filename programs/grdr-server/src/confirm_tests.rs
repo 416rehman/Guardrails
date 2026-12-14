@@ -936,7 +936,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
     assert_eq!(st_pol, StatusCode::OK, "{body_pol}");
     {
         let mut g = state.inner.write().await;
-        let comp = g.surfaces.compliance.as_mut().unwrap();
+        let comp = g.compliance_mut(crate::auth::DEFAULT_TENANT).unwrap();
         comp.co_approver_group = vec!["council-rep@acme.example".into()];
     }
 
@@ -1146,7 +1146,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
     // Update co_approver_group so bob/carol succeed.
     {
         let mut g = state.inner.write().await;
-        let comp = g.surfaces.compliance.as_mut().unwrap();
+        let comp = g.compliance_mut(crate::auth::DEFAULT_TENANT).unwrap();
         comp.co_approver_group.push("carol@acme.example".into());
     }
     let app_reid_bytes = serde_json::to_vec(&ApproveReidentificationRequest {
@@ -2018,6 +2018,7 @@ async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_au
                 actor: "concurrent-worker".into(),
                 summary: "Concurrent background event".into(),
                 target: "background".into(),
+                org_id: None,
                 policy_change: None,
             },
         );
