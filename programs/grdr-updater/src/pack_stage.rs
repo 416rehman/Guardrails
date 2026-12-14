@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use grdr_peer_os::binary_sig::{BinarySignatureOutcome, verify_platform_binary_signature};
+pub use grdr_peer_os::binary_sig::{BinarySignaturePin, DistTrust};
 use grdr_update::PackKind;
 use grdr_update::grdrpack::{
     ExtractedGrdrPack, extract_and_verify_grdrpack, reconstruct_delta_and_extract_grdrpack,
@@ -24,6 +25,13 @@ use crate::slot_store::DEFAULT_SLOT_ENTRY_BINARY;
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 const MAX_STAGED_PACK_BYTES: u64 = 256 * 1024 * 1024;
 const SELF_TEST_POLL_MS: u64 = 15;
+
+/// Policy governing native platform binary signature verification during slot staging.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformSignatureEnforcement<'a> {
+    Required(BinarySignaturePin<'a>),
+    OptionalWhenUnenrolled,
+}
 
 /// Extracted candidate ready for atomic slot directory placement and verification.
 pub enum PreparedArtifact {
@@ -164,26 +172,95 @@ pub fn prepare_binary_artifact(
     })
 }
 
+/// Returns `true` when `dist.toml` or runtime artifacts require fail-closed platform signature verification.
+#[must_use]
+pub fn should_require_platform_signature(
+    dist_trust: &DistTrust,
+    pgp_keyring: Option<&[u8]>,
+    binary_sig_rel_path: Option<&str>,
+) -> bool {
+    dist_trust.require_platform_signature
+        || dist_trust.has_any_platform_pin()
+        || pgp_keyring.is_some()
+        || binary_sig_rel_path.is_some()
+}
+
+/// Resolve `dist.toml` trust pins + runtime keyring and enforce slot signature and `--self-test`.
+pub fn verify_staged_slot_with_trust(
+    slot_dir: &Path,
+    entry_binary_path: &Path,
+    binary_sig_rel_path: Option<&str>,
+    pgp_keyring: Option<&[u8]>,
+    dist_trust: &DistTrust,
+    self_test_timeout_ms: u64,
+) -> Result<(), UpdaterError> {
+    if !should_require_platform_signature(dist_trust, pgp_keyring, binary_sig_rel_path) {
+        return verify_staged_slot_executable(
+            slot_dir,
+            entry_binary_path,
+            binary_sig_rel_path,
+            PlatformSignatureEnforcement::OptionalWhenUnenrolled,
+            self_test_timeout_ms,
+        );
+    }
+    let thumbprints: Vec<&str> = dist_trust
+        .windows_authenticode_thumbprints
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let subjects: Vec<&str> = dist_trust
+        .windows_authenticode_subjects
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let pin = BinarySignaturePin {
+        windows_sha256_thumbprints: &thumbprints,
+        windows_subjects: &subjects,
+        macos_team_id: (!dist_trust.macos_team_id.is_empty())
+            .then_some(dist_trust.macos_team_id.as_str()),
+        macos_signing_id_prefix: (!dist_trust.macos_signing_id_prefix.is_empty())
+            .then_some(dist_trust.macos_signing_id_prefix.as_str()),
+        linux_pgp_keyring: pgp_keyring,
+    };
+    verify_staged_slot_executable(
+        slot_dir,
+        entry_binary_path,
+        binary_sig_rel_path,
+        PlatformSignatureEnforcement::Required(pin),
+        self_test_timeout_ms,
+    )
+}
+
 /// Enforce platform binary signature (`WinVerifyTrust` / `SecStaticCode` / OpenPGP) + `--self-test`.
 pub fn verify_staged_slot_executable(
     slot_dir: &Path,
     entry_binary_path: &Path,
     binary_sig_rel_path: Option<&str>,
-    pgp_keyring: Option<&[u8]>,
+    enforcement: PlatformSignatureEnforcement<'_>,
     self_test_timeout_ms: u64,
 ) -> Result<(), UpdaterError> {
-    let detached_sig: Option<PathBuf> = binary_sig_rel_path.map(|rel| slot_dir.join(rel));
-    let sig_outcome =
-        verify_platform_binary_signature(entry_binary_path, detached_sig.as_deref(), pgp_keyring)
-            .map_err(|e| UpdaterError::BinarySignatureRejected {
-            detail: e.to_string(),
-        })?;
-    match sig_outcome {
-        BinarySignatureOutcome::Verified { .. } => {}
-        BinarySignatureOutcome::MissingSignature(msg)
-        | BinarySignatureOutcome::UntrustedChain(msg)
-        | BinarySignatureOutcome::InvalidSignature(msg) => {
-            return Err(UpdaterError::BinarySignatureRejected { detail: msg });
+    match enforcement {
+        PlatformSignatureEnforcement::Required(pin) => {
+            let detached_sig: Option<PathBuf> = binary_sig_rel_path.map(|rel| slot_dir.join(rel));
+            let sig_outcome =
+                verify_platform_binary_signature(entry_binary_path, detached_sig.as_deref(), &pin)
+                    .map_err(|e| UpdaterError::BinarySignatureRejected {
+                        detail: e.to_string(),
+                    })?;
+            match sig_outcome {
+                BinarySignatureOutcome::Verified { .. } => {}
+                BinarySignatureOutcome::MissingSignature(msg)
+                | BinarySignatureOutcome::UntrustedChain(msg)
+                | BinarySignatureOutcome::InvalidSignature(msg) => {
+                    return Err(UpdaterError::BinarySignatureRejected { detail: msg });
+                }
+            }
+        }
+        PlatformSignatureEnforcement::OptionalWhenUnenrolled => {
+            tracing::warn!(
+                entry = %entry_binary_path.display(),
+                "platform binary signature verification skipped because publisher pins are unenrolled and require_platform_signature is false"
+            );
         }
     }
 
