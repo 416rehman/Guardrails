@@ -1276,7 +1276,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:259e9f12704fb6bf35d9037b9918e9b7d8eb443c5f7f2de5ba23f6959415f385 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:5430fcff9d4a9c26c9847256d5e1da651c2f68fded79939237ba4642d52d2e4a -->
 ---
 id: ref-error-codes
 type: reference
@@ -1298,7 +1298,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (724 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (735 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1389,6 +1389,12 @@ Generated automatically from `contracts/codes/registry.toml` (724 registered cod
 | `GRDR-AUTH-0004` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap.rs` |
 | `GRDR-AUTH-0005` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap_delivery.rs` |
 | `GRDR-AUTH-0006` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap_delivery.rs` |
+| `GRDR-AUTH-0007` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0008` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0009` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0010` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0011` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0012` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
 | `GRDR-AUTH-0403` | `grdr-server` | `programs/grdr-server/src/rpc/mod.rs` |
 | `GRDR-BLOB-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-BLOB-0002` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
@@ -1759,6 +1765,11 @@ Generated automatically from `contracts/codes/registry.toml` (724 registered cod
 | `GRDR-MCP-0006` | `grdr-mcp` | `programs/grdr-mcp/src/lib.rs` |
 | `GRDR-MCP-0007` | `grdr-mcp` | `programs/grdr-mcp/src/lib.rs` |
 | `GRDR-MCP-0008` | `grdr-mcp` | `programs/grdr-mcp/src/lib.rs` |
+| `GRDR-MCPRELAY-0001` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
+| `GRDR-MCPRELAY-0002` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
+| `GRDR-MCPRELAY-0003` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
+| `GRDR-MCPRELAY-0004` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
+| `GRDR-MCPRELAY-0005` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
 | `GRDR-MIGRATE-0001` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0002` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0003` | `grdr` | `programs/grdr/src/server_migrate.rs` |
@@ -2027,7 +2038,7 @@ Generated automatically from `contracts/codes/registry.toml` (724 registered cod
 | `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:2d715c0dcb1a2f43f7b4afe48f0c2a9efa7e6c62657b637dfd8fe9110ee85bdc -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:d8bafb0b75c11513fb54f5e7e0463b9b78be1b749a8d23607d260ae3c5c3968a -->
 ---
 id: ref-crate-layers
 type: reference
@@ -2047,7 +2058,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (74 registered crates).
+Generated automatically from `contracts/architecture.toml` (75 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -2067,6 +2078,7 @@ Generated automatically from `contracts/architecture.toml` (74 registered crates
 | `1` | `grdr-review` |
 | `1` | `grdr-wasm` |
 | `2` | `grdr-egress` |
+| `2` | `grdr-mcp-relay` |
 | `2` | `grdr-messages` |
 | `2` | `grdr-ports` |
 | `2` | `grdr-ports-testkit` |
@@ -2126,7 +2138,7 @@ Generated automatically from `contracts/architecture.toml` (74 registered crates
 | `tool` | `grdr-policy-ref` |
 | `tool` | `grdr-schema-lint` |
 
-<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:66f55ef7f5a1ec1a957a6c830d21df81ecff94fefb1f14ddcd3e188c3d13ae46 -->
+<!-- source: docs/product/reference/_generated/surfaces-and-support.md sha256:9c4b4aff22ecc2988d1e36e676f61c8f59b6263e756d55a06d31b838ab65a39b -->
 ---
 id: ref-surfaces-and-support
 type: reference
@@ -2159,7 +2171,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (54)
+## Registered Surfaces (55)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
@@ -2182,6 +2194,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 | `grdr-ports-testkit` | `experimental` | `In-memory conformance suite and adapters for port implementers.` |
 | `grdr-wire` | `experimental` | `IPC/uplink framing, Ed25519 envelopes, and replay protection.` |
 | `grdr-strings` | `experimental` | `ICU4X localization runtime and MessageFormat2 token formatting.` |
+| `grdr-mcp-relay` | `experimental` | `Decision-free stdio and Streamable HTTP/SSE MCP relay with pass-through call observation.` |
 | `grdr-messages` | `internal` | `Generated typed language token accessors from contracts/interface/.` |
 | `grdr-ui-model` | `experimental` | `Desktop/tray view-models and intents over MessageRef tokens.` |
 | `grdr-approve` | `experimental` | `OS-native out-of-band and local step-up approval prompt binary.` |

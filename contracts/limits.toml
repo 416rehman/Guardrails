@@ -430,6 +430,7 @@ idempotency_ttl_secs = 86400
 idempotency_in_flight_secs = 120
 edit_anyway_ttl_secs = 900
 step_up_challenge_secs = 120
+confirmation_nonce_secs = 300
 console_launch_secs = 120
 # How long a stopping server lets open requests finish before it exits anyway.
 shutdown_drain_ms = 10000
@@ -657,6 +658,19 @@ h2_connection_window_kib = 1024
 stream_channel_frames = 8
 max_tunnels = 256
 max_tunnels_per_session = 32
+
+# Bounds for local stdio and Streamable HTTP MCP relays (grdr-mcp-proto, grdr-mcp-relay, grdr-mcp).
+[endpoint.mcp]
+stdio_line_max_bytes = 1048576
+http_body_max_bytes = 1048576
+max_frame_bytes = 33554432
+json_max_depth = 64
+tracked_tools_per_server = 4096
+sse_event_max_bytes = 1048576
+sse_stream_max_bytes = 16777216
+sse_chunk_idle_timeout_s = 30
+http_request_timeout_s = 30
+diagnostic_max_chars = 256
 
 [cli]
 lineage_query_timeout_ms = 5000

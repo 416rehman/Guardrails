@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (724 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (735 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -110,6 +110,12 @@ Generated automatically from `contracts/codes/registry.toml` (724 registered cod
 | `GRDR-AUTH-0004` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap.rs` |
 | `GRDR-AUTH-0005` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap_delivery.rs` |
 | `GRDR-AUTH-0006` | `grdr-server` | `programs/grdr-server/src/bff/bootstrap_delivery.rs` |
+| `GRDR-AUTH-0007` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0008` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0009` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0010` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0011` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
+| `GRDR-AUTH-0012` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
 | `GRDR-AUTH-0403` | `grdr-server` | `programs/grdr-server/src/rpc/mod.rs` |
 | `GRDR-BLOB-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-BLOB-0002` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
@@ -480,6 +486,11 @@ Generated automatically from `contracts/codes/registry.toml` (724 registered cod
 | `GRDR-MCP-0006` | `grdr-mcp` | `programs/grdr-mcp/src/lib.rs` |
 | `GRDR-MCP-0007` | `grdr-mcp` | `programs/grdr-mcp/src/lib.rs` |
 | `GRDR-MCP-0008` | `grdr-mcp` | `programs/grdr-mcp/src/lib.rs` |
+| `GRDR-MCPRELAY-0001` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
+| `GRDR-MCPRELAY-0002` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
+| `GRDR-MCPRELAY-0003` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
+| `GRDR-MCPRELAY-0004` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
+| `GRDR-MCPRELAY-0005` | `grdr-mcp-relay` | `crates/grdr-mcp-relay/src/error.rs` |
 | `GRDR-MIGRATE-0001` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0002` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0003` | `grdr` | `programs/grdr/src/server_migrate.rs` |

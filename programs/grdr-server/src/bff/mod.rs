@@ -16,7 +16,7 @@ mod pending;
 mod saml;
 mod session;
 #[cfg(test)]
-mod soft_passkey;
+pub(crate) mod soft_passkey_tests;
 #[cfg(test)]
 mod tests;
 
@@ -251,14 +251,22 @@ impl Bff {
             return Err(Error::Forbidden);
         }
         let session = self.authenticate(request, token, true)?;
-        let proof_age = self.spend_passkey_proof(request, &session.value).await?;
+        let is_preview = crate::confirm::is_preview_request(request.headers());
+        let passkey_header = single_header(request.headers(), "x-grdr-passkey-proof")
+            .map(|id| format!("passkey:{id}"));
+        let proof_age = if is_preview {
+            None
+        } else {
+            self.spend_passkey_proof(request, &session.value).await?
+        };
         if let Some(age_s) = proof_age {
             request.extensions_mut().insert(PasskeyProof { age_s });
         }
+        let base_confirm = parse_confirm_assertion(request.headers(), ConfirmAssertion::None);
         let confirmation = if proof_age.is_some() {
-            ConfirmAssertion::StepUpVerified
+            base_confirm.with_step_up_proof(passkey_header.unwrap_or_else(|| "passkey".to_owned()))
         } else {
-            parse_confirm_assertion(request.headers(), ConfirmAssertion::None)
+            base_confirm
         };
         let auth = AuthContext {
             principal_id: session.value.account.id,
@@ -267,7 +275,10 @@ impl Bff {
             plane,
             confirmation,
         };
-        if plane == AuthPlane::Operator && operator_policy::requires_passkey(request.uri().path()) {
+        if !is_preview
+            && plane == AuthPlane::Operator
+            && operator_policy::requires_passkey(request.uri().path())
+        {
             operator_policy::authorize_passkey_action(&auth, request.uri().path(), proof_age)?;
         }
         Ok(Some(auth))

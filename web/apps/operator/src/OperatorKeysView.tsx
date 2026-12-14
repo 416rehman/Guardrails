@@ -74,7 +74,6 @@ export function OperatorKeysView({ snapshot, onNavigate, onMutated }: OperatorKe
   const [nextKeyId, setNextKeyId] = useState(defaultNextId);
   const [custodyMode, setCustodyMode] = useState<CustodyMode>("ed25519-host");
   const [graceWindow, setGraceWindow] = useState<GraceWindow>("30d");
-  const [stepUpToken, setStepUpToken] = useState("");
   const [confirmDialog, setConfirmDialog] = useState<RotationDialogState>({ kind: "closed" });
   const [actionState, setActionState] = useState<KeyActionState>({ kind: "idle" });
   const [passkeyLabel, setPasskeyLabel] = useState(() => detectPlatformPasskeyLabel());
@@ -158,7 +157,6 @@ export function OperatorKeysView({ snapshot, onNavigate, onMutated }: OperatorKe
 
   function confirmStageRotation() {
     setConfirmDialog({ kind: "closed" });
-    setStepUpToken("");
     setActionState({
       kind: "planned",
       keyId: normalizedKeyId,
@@ -387,15 +385,11 @@ export function OperatorKeysView({ snapshot, onNavigate, onMutated }: OperatorKe
               ]}
             />
             {!isBrowserSession && (
-              <TextInput
-                label="Step-up authorization token"
-                type="password"
-                placeholder="Enter step-up verification token"
-                value={stepUpToken}
-                onChange={setStepUpToken}
-                data-agent-secret="true"
-                autoComplete="off"
-                width="100%"
+              <Banner
+                status="info"
+                title="Host CLI rotation uses Ed25519 step-up proof"
+                description="Execute the generated command with grdrctl so your registered approval key signs the step-up challenge."
+                collapsible={false}
               />
             )}
           </div>
@@ -406,7 +400,7 @@ export function OperatorKeysView({ snapshot, onNavigate, onMutated }: OperatorKe
               size="sm"
               icon={<GrdrIcon name="key-round" size={14} />}
               label="Stage key rotation"
-              isDisabled={normalizedKeyId === "" || (!isBrowserSession && stepUpToken.trim() === "")}
+              isDisabled={normalizedKeyId === ""}
               onClick={() => setConfirmDialog({ kind: "confirming" })}
             />
             <Button

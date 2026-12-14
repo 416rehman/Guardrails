@@ -249,25 +249,14 @@ fn endpoint_entry(
 }
 
 impl EmbeddedStorage {
-    pub(super) fn merge_audit(
+    fn mutate_audit(
         &self,
-        entries: &[AuditEntry],
-    ) -> Result<Vec<AuditEntry>, CodedError> {
-        self.merge_audit_trimmed(entries, |_| {})
-    }
-
-    /// Merges `entries`, then lets `trim` drop records from the merged log, in one conditional
-    /// write.
-    pub(super) fn merge_audit_trimmed(
-        &self,
-        entries: &[AuditEntry],
-        trim: impl Fn(&mut Vec<AuditEntry>),
+        mut update: impl FnMut(&mut Vec<AuditEntry>),
     ) -> Result<Vec<AuditEntry>, CodedError> {
         loop {
             let previous = self.kv_get(KV_NAMESPACE_STATE, AUDIT_KEY)?;
             let mut audit = decode_audit(previous.as_deref())?;
-            add_entries(&mut audit, entries);
-            trim(&mut audit);
+            update(&mut audit);
             let encoded = serde_json::to_string(&audit).map_err(|_| audit_error())?;
             if previous.as_deref() == Some(encoded.as_str()) {
                 return Ok(audit);
@@ -281,6 +270,39 @@ impl EmbeddedStorage {
                 return Ok(audit);
             }
         }
+    }
+
+    /// Merges `entries`, then lets `trim` drop records from the merged log, in one conditional
+    /// write.
+    pub(super) fn merge_audit_trimmed(
+        &self,
+        entries: &[AuditEntry],
+        trim: impl Fn(&mut Vec<AuditEntry>),
+    ) -> Result<Vec<AuditEntry>, CodedError> {
+        self.mutate_audit(|audit| {
+            add_entries(audit, entries);
+            trim(audit);
+        })
+    }
+
+    pub(super) fn merge_audit(
+        &self,
+        entries: &[AuditEntry],
+    ) -> Result<Vec<AuditEntry>, CodedError> {
+        self.merge_audit_trimmed(entries, |_| {})
+    }
+
+    pub(super) fn upsert_audit_entry(
+        &self,
+        entry: &AuditEntry,
+    ) -> Result<Vec<AuditEntry>, CodedError> {
+        self.mutate_audit(|audit| {
+            if let Some(existing) = audit.iter_mut().find(|item| item.id == entry.id) {
+                *existing = entry.clone();
+            } else {
+                add_entries(audit, std::slice::from_ref(entry));
+            }
+        })
     }
 }
 
