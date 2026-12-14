@@ -827,6 +827,28 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         vpn = next(p for p in net_tpl["PayloadContent"] if p["PayloadType"] == "com.apple.vpn.managed")
         self.assertTrue(vpn["VendorConfig"]["TransparentProxy"])
 
+    def test_web_builder_stages_copy_every_file_the_web_build_imports_from_outside_web(self) -> None:
+        brand_ts = ROOT / "web/packages/ui/src/generated-brand.ts"
+        imports = re.findall(r'from "([^"]+)"', brand_ts.read_text("utf-8"))
+        outside = sorted(
+            (brand_ts.parent / rel).resolve().relative_to(ROOT).as_posix()
+            for rel in imports
+            if not (brand_ts.parent / rel).resolve().is_relative_to(ROOT / "web")
+        )
+        self.assertTrue(outside, "generated-brand.ts imports the brand logos from contracts/")
+        for rel in ("deploy/docker/Containerfile.server", "deploy/release/fips/Containerfile.server-fips", "deploy/qa/Dockerfile"):
+            text = (ROOT / rel).read_text("utf-8")
+            stage = text.split("AS web-builder", 1)[1].split("\nFROM ", 1)[0]
+            build_at = stage.index("run build")
+            sources = [
+                line.split()[1].rstrip("/") + "/"
+                for line in stage[:build_at].splitlines()
+                if line.startswith("COPY ") and not line.startswith("COPY --")
+            ]
+            for path in outside:
+                with self.subTest(file=rel, path=path):
+                    self.assertTrue(any(path.startswith(src) for src in sources), sources)
+
     def test_containers_compose_and_helm_wire_isolation_and_hardening(self) -> None:
         cf_srv = (ROOT / "deploy/docker/Containerfile.server").read_text("utf-8")
         self.assertIn("COPY --from=web-builder /src/web/dist /rootfs/usr/share/grdr/web", cf_srv)
@@ -1932,6 +1954,27 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             self.assertIn("@sha256:", txt, f"{cfile} must pin base image by digest")
             self.assertIn("/var/lib/systemd/linger/testuser", txt)
             self.assertIn("zstd", txt)
+
+        qa_dir = str(ROOT / "deploy" / "qa")
+        if qa_dir not in sys.path:
+            sys.path.insert(0, qa_dir)
+        release_dir = str(ROOT / "deploy" / "release")
+        if release_dir not in sys.path:
+            sys.path.insert(0, release_dir)
+        import component_tools as ct  # noqa: PLC0415
+        import linux_user_install as lui  # noqa: PLC0415
+        import release_tools as rt  # noqa: PLC0415
+
+        dist_cfg = ct.load_dist_contract(ROOT)
+        oidc = rt._extract_dist_oidc(dist_cfg, root=ROOT)
+        self.assertEqual(
+            lui._dist_repository_uri(dist_cfg, oidc),
+            "https://github.com/416rehman/Guardrails",
+        )
+        self.assertEqual(
+            lui._dist_repository_uri(dist_cfg, {**oidc, "repository": "https://git.example.invalid/acme/shield"}),
+            "https://git.example.invalid/acme/shield",
+        )
 
 
 if __name__ == "__main__":

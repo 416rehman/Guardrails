@@ -1276,7 +1276,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:b0387a200742c8a5fcd0feb35bc88c71d73c5d7a5a74e97476efc11694f4ea9d -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:847d940d31fe1667283276b429ed8f60e2dd88cf31c131af76e52d3057816002 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1298,7 +1298,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (720 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (727 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1397,6 +1397,13 @@ Generated automatically from `contracts/codes/registry.toml` (720 registered cod
 | `GRDR-BLOB-0005` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BOOT-0001` | `grdr-server` | `programs/grdr-server/src/main.rs` |
 | `GRDR-BOOT-0003` | `grdr` | `programs/grdr/src/server_init.rs` |
+| `GRDR-BRAND-0001` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0002` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0003` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0004` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0005` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0006` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
+| `GRDR-BRAND-0007` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
 | `GRDR-BRK-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-BRK-0002` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
 | `GRDR-BRK-0003` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |

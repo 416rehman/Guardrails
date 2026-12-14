@@ -125,13 +125,16 @@ pub(crate) const fn is_mediated_server_method(method: &McpMethod) -> bool {
 
 #[must_use]
 pub fn form_elicitation_reject_error(id: Value) -> McpResponse {
+    let brand_name = grdr_schema::brand::embedded().map_or(grdr_strings::BRAND_NAME, |brand| {
+        brand.display.name.as_str()
+    });
     McpResponse {
         jsonrpc: "2.0".to_string(),
         id,
         result: None,
         error: Some(McpRpcError {
             code: -32001,
-            message: "Guardrails ADR: server form elicitation rejected".to_string(),
+            message: format!("{brand_name}: server form elicitation rejected"),
             data: Some(json!({ "grant_emitted": false })),
         }),
     }
