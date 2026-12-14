@@ -840,7 +840,6 @@ mod tests {
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled {
             server_url: "https://server.airgap.test:8443".into(),
-            profile: InstallProfile::Protected,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: "org_local".into(),
             server_org_id: "org_acme".into(),
