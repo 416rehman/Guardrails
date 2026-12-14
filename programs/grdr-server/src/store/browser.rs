@@ -66,16 +66,17 @@ impl AppState {
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 kind: "browser.policy.updated".into(),
                 actor: writer.principal.to_owned(),
-                summary: format!(
+                summary: writer.with_confirm_note(format!(
                     "Updated browser policy `{}` to mode {:?}",
                     updated.name, updated.mode
-                ),
+                )),
                 target: updated.id.clone(),
                 timestamp: now,
                 org_id: Some(writer.tenant_id.to_owned()),
             },
         );
         self.persist_store(&guard)?;
+        writer.mark_confirm_audit_recorded();
         Ok(updated)
     }
 

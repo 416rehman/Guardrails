@@ -266,6 +266,7 @@ pub fn validate_live_packs(repo_root: &Path) -> Result<PackValidationSummary, Co
         &essentials_dir.join("tests/essentials-vectors.yaml"),
     )?;
     validate_session_rule_packs(&essentials_dir, &detections_dir, &vocab)?;
+    validate_session_label_scopes(&packs_dir.join("rules").join("session-label-scopes.yaml"))?;
 
     let (det_count, det_fixtures, resp_count) = validate_detection_pack(&detections_dir, &vocab)?;
     let (cap_count, fw_count) = validate_compliance_pack(&compliance_dir, &vocab)?;
@@ -285,6 +286,42 @@ pub fn validate_live_packs(repo_root: &Path) -> Result<PackValidationSummary, Co
         credential_locator_vectors_passed: cred_vectors,
         signed_packs_verified: signed_dirs.len(),
     })
+}
+
+fn validate_session_label_scopes(path: &Path) -> Result<(), ConformanceError> {
+    use grdr_core::session::rules::{LabelScope, SessionRuleSet};
+
+    let raw = read_regular_text(path)?;
+    let parsed = SessionRuleSet::parse_label_scopes_yaml(&raw)
+        .map_err(|e| conf_err("session-label-scopes", &e.to_string()))?;
+    for required in [
+        "credential-accessed",
+        "secret-read",
+        "untrusted-web-fetched",
+        "untrusted-input",
+        "tainted-exfil-risk",
+    ] {
+        if parsed.get(required).copied() != Some(LabelScope::Lineage) {
+            return Err(conf_err(
+                "session-label-scopes",
+                &format!(
+                    "label `{required}` must declare `lineage` scope in {}",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    let merged = SessionRuleSet::try_load_default_dynamic()
+        .map_err(|e| conf_err("session-label-scopes", &e.to_string()))?;
+    if !merged.is_lineage_scoped_core(grdr_model::SessionLabel::CredentialAccessed)
+        || !merged.is_lineage_scoped_core(grdr_model::SessionLabel::UntrustedWebFetched)
+    {
+        return Err(conf_err(
+            "session-label-scopes",
+            "embedded merged rules did not retain core lineage scopes",
+        ));
+    }
+    Ok(())
 }
 
 fn collect_signed_pack_dirs(packs_dir: &Path) -> Result<Vec<PathBuf>, ConformanceError> {

@@ -32,6 +32,7 @@ pub(crate) fn authorize_client<S: FrameStream>(
     service: EndpointServiceKind,
     expected_started_at_ticks: Option<u64>,
     win_elevated_admin: Option<bool>,
+    peer_hold: Option<std::sync::Arc<grdr_peer_os::peer_hold::PeerProcessHold>>,
     state: &DaemonState,
 ) -> AuthenticatedClientInfo {
     let peer = chan.peer();
@@ -43,7 +44,7 @@ pub(crate) fn authorize_client<S: FrameStream>(
         DecisionOrigin::Interactive
     };
     AuthenticatedClientInfo {
-        principal: CallerPrincipal::from_peer(peer),
+        principal: CallerPrincipal::from_peer_with_hold(peer, peer_hold),
         local_access: if service == EndpointServiceKind::Local {
             crate::dir_guard::local_caller_access(
                 peer,
@@ -197,6 +198,9 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
             floor_fallback: false,
             audit_fsynced: false,
             labels: Vec::new(),
+            claimed_session_id: (!req.session_id.trim().is_empty())
+                .then(|| req.session_id.trim().to_owned()),
+            root_session_id: None,
         },
     };
     if let Err(err) = chan.send_frame(WireFrame::with_payload(
@@ -1060,6 +1064,7 @@ mod tests {
             EndpointServiceKind::SensorIngest,
             Some(10),
             Some(true),
+            None,
             &state,
         );
         assert_eq!(client.local_access, LocalAccess::ReadOnly);
@@ -1142,6 +1147,7 @@ mod tests {
                     target: "/home/user/.ssh/id_rsa".into(),
                     ..Default::default()
                 },
+                None,
                 "essentials.credential-stores",
                 now,
                 DecisionOrigin::ExternalSensor,
@@ -1207,6 +1213,7 @@ mod tests {
             &chan2,
             EndpointServiceKind::SensorIngest,
             Some(10),
+            None,
             None,
             &state,
         );
@@ -1525,6 +1532,9 @@ mod tests {
             uid: Some(1000),
             windows_sid: None,
             containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let mediated_attempt = ActionAttempt {
             id: "att-eval-1".into(),
@@ -1636,6 +1646,7 @@ mod tests {
             EndpointServiceKind::Local,
             Some(777),
             None,
+            None,
             &state,
         );
         assert_eq!(local_client.decide_origin, DecisionOrigin::Interactive);
@@ -1646,6 +1657,7 @@ mod tests {
             &mismatch_chan,
             EndpointServiceKind::Decide,
             Some(888),
+            None,
             None,
             &state,
         );
@@ -1676,6 +1688,7 @@ mod tests {
             &proxy_chan,
             EndpointServiceKind::Decide,
             Some(777),
+            None,
             None,
             &state,
         );

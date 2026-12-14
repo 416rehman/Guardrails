@@ -288,10 +288,10 @@ impl GitopsStore {
             )
         })?;
         let narrowing = !diff.is_widening && !diff.promotes_enforcement;
-        let audit_summary = match note {
+        let audit_summary = auth.with_confirm_note(match note {
             Some(text) => format!("Applied PolicyChange {change_id}: {text}"),
             None => format!("Applied PolicyChange {change_id}"),
-        };
+        });
         let source = match rec.proposer_kind {
             ProposerKind::Gitops => PolicyAuditSource::Git,
             ProposerKind::Terraform => PolicyAuditSource::Terraform,
@@ -339,6 +339,7 @@ impl GitopsStore {
             PolicyChangeState::Applied
         };
         self.save_change(&mut rec, loaded_version)?;
+        auth.mark_confirm_audit_recorded();
         Ok(rec)
     }
 }

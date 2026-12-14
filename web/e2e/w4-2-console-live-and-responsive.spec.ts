@@ -5,6 +5,7 @@ import {
   attachDiagnostics,
   captureVerifiedScreenshot,
   expect,
+  rpcConfirmedPost,
   rpcPost,
   test,
   trackRpcSettling,
@@ -261,6 +262,11 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
       const releaseBtn = page.getByRole("button", { name: "Release" });
       await expect(releaseBtn).toBeVisible();
       await releaseBtn.click();
+      const firstReleaseDialog = page.getByRole("alertdialog", { name: "Confirm kill switch release" });
+      await expect(firstReleaseDialog).toBeVisible();
+      await firstReleaseDialog.getByLabel("Type release to confirm").fill("release");
+      await firstReleaseDialog.getByRole("button", { name: "Confirm release" }).click();
+      await expect(firstReleaseDialog).toHaveCount(0);
       await expect(releaseBtn).toHaveCount(0);
       await waitSettled();
 
@@ -308,17 +314,22 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
 
       await expect(releaseBtn).toBeVisible();
       await releaseBtn.click();
+      const finalReleaseDialog = page.getByRole("alertdialog", { name: "Confirm kill switch release" });
+      await expect(finalReleaseDialog).toBeVisible();
+      await finalReleaseDialog.getByLabel("Type release to confirm").fill("release");
+      await finalReleaseDialog.getByRole("button", { name: "Confirm release" }).click();
+      await expect(finalReleaseDialog).toHaveCount(0);
       await expect(releaseBtn).toHaveCount(0);
       await waitSettled();
       releasedInUi = true;
     } finally {
       if (!releasedInUi) {
-        await rpcPost(request, "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch", {
+        await rpcConfirmedPost(request, "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch", {
           action: "KILL_ACTION_RELEASE",
           scope: "KILL_SCOPE_ORGANISATION",
           targetId: "*",
           reason: "W4-2 E2E cleanup",
-        }).catch(() => {});
+        }, "release").catch(() => {});
       }
     }
 

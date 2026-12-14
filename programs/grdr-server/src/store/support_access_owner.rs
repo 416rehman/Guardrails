@@ -114,7 +114,7 @@ impl AppState {
             authorize_owner_approval(auth, caller)?;
         }
         let decided = self
-            .decide_grant(grant_id, &auth.principal_id, |grant, now| {
+            .decide_grant(grant_id, auth, |grant, now| {
                 if grant.org_id != auth.tenant_id {
                     return Err(not_found());
                 }
@@ -179,14 +179,12 @@ impl AppState {
         if break_glass_allowed {
             let (seen, current) = settings(&self.operator_kv, &org)?;
             if !current.break_glass_allowed {
-                self.widen_break_glass_setting(&org, &auth.principal_id, seen, &current)
+                self.widen_break_glass_setting(&org, auth, seen, &current)
                     .await?;
             }
         } else {
-            self.narrow_break_glass_setting(&org, &auth.principal_id, now)
-                .await?;
-            self.end_all_open_break_glass(&org, &auth.principal_id, now)
-                .await;
+            self.narrow_break_glass_setting(&org, auth, now).await?;
+            self.end_all_open_break_glass(&org, auth, now).await;
         }
         Ok(break_glass_allowed)
     }
@@ -194,11 +192,14 @@ impl AppState {
     async fn widen_break_glass_setting(
         &self,
         org: &str,
-        actor: &str,
+        auth: &AuthContext,
         seen: Option<u64>,
         current: &SupportSettings,
     ) -> Result<(), ApiError> {
-        let text = format!("{actor} allowed operator break-glass for organisation {org}");
+        let actor = &auth.principal_id;
+        let text = auth.with_confirm_note(format!(
+            "{actor} allowed operator break-glass for organisation {org}"
+        ));
         let operator = self
             .record_operator_audit(actor, "support.settings.updated", &text, org)
             .await?;
@@ -240,6 +241,7 @@ impl AppState {
             }
             return Err(err.into());
         }
+        auth.mark_confirm_audit_recorded();
         self.emit_live(org, LIVE_SCOPE, LIVE_TOPIC, text, None);
         Ok(())
     }
@@ -247,9 +249,10 @@ impl AppState {
     async fn narrow_break_glass_setting(
         &self,
         org: &str,
-        actor: &str,
+        auth: &AuthContext,
         now: Timestamp,
     ) -> Result<(), ApiError> {
+        let actor = &auth.principal_id;
         let next = SupportSettings {
             break_glass_allowed: false,
         };
@@ -268,8 +271,10 @@ impl AppState {
         if !updated {
             return Err(raced());
         }
-        let text = format!("{actor} turned off operator break-glass for organisation {org}");
-        if self
+        let text = auth.with_confirm_note(format!(
+            "{actor} turned off operator break-glass for organisation {org}"
+        ));
+        let both_logged = self
             .record_narrowing_support(
                 org,
                 "support.settings.updated",
@@ -278,14 +283,15 @@ impl AppState {
                 text.clone(),
                 now,
             )
-            .await
-        {
+            .await;
+        auth.mark_confirm_audit_recorded();
+        if both_logged {
             self.emit_live(org, LIVE_SCOPE, LIVE_TOPIC, text, None);
         }
         Ok(())
     }
 
-    async fn end_all_open_break_glass(&self, org: &str, actor: &str, now: Timestamp) {
+    async fn end_all_open_break_glass(&self, org: &str, auth: &AuthContext, now: Timestamp) {
         let Ok(grants) = all_grants(&self.operator_kv) else {
             tracing::warn!(org = %org, "could not list grants while closing open break-glass access");
             return;
@@ -295,7 +301,7 @@ impl AppState {
                 && g.record.kind == GrantKind::BreakGlass
                 && !g.record.is_finished(now)
         }) {
-            if let Err(err) = self.end_break_glass(&stored.record.id, actor).await {
+            if let Err(err) = self.end_break_glass(&stored.record.id, auth).await {
                 tracing::warn!(
                     grant = %stored.record.id,
                     reason = %err.reason(),
@@ -306,10 +312,10 @@ impl AppState {
     }
 
     /// Ends one break-glass grant because its organisation turned break-glass off.
-    async fn end_break_glass(&self, grant_id: &str, by: &str) -> Result<(), ApiError> {
-        self.decide_grant(grant_id, by, |grant, now| {
+    async fn end_break_glass(&self, grant_id: &str, auth: &AuthContext) -> Result<(), ApiError> {
+        self.decide_grant(grant_id, auth, |grant, now| {
             let ending = Decision {
-                by: by.to_owned(),
+                by: auth.principal_id.clone(),
                 at: now,
             };
             let (lifecycle, verb) = match (grant.is_pending(now), grant.live_approval(now)) {
