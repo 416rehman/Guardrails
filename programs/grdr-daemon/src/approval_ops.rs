@@ -781,6 +781,7 @@ pub(crate) mod tests {
             "receipt",
             "attempt",
             &req,
+            crate::types::DecisionOrigin::Interactive,
             WireVerdict::Ask,
             &grant.rule_id,
             "rule",

@@ -13,8 +13,10 @@ use grdr_model::{
     ApprovalState, CodedError, FindingLifecycle, InsightTile, Mode, OverviewResponse, ServerHealth,
     SetupStep, StorageMode, summarize_sessions,
 };
+use grdr_ports::SingleCtx;
 
-use super::AppState;
+use super::{AppState, OutboxMode, surfaces_exports::tenant_evidence};
+use crate::exports::{OcsfEvent, build_audit_jsonl, build_ocsf_events};
 
 impl AppState {
     pub async fn storage_mode(&self) -> Result<StorageMode, CodedError> {
@@ -59,43 +61,49 @@ impl AppState {
         }));
     }
 
-    pub async fn overview(&self) -> OverviewResponse {
+    pub async fn overview(&self, org_id: &str) -> OverviewResponse {
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
+        let owned = grdr_ports::OrgId::new(org_id)
+            .map(|id| tenant_evidence(&guard, &SingleCtx::new(id), local))
+            .unwrap_or_default();
+        let packs = guard.packs_for(org_id);
+        let kill_switch = guard.kill_switch_for(org_id).clone();
         let now = Timestamp::now();
-        let coverage = discover::summarize_coverage(&guard.devices);
-        let online_devices = guard.devices.iter().filter(|d| d.online).count();
-        let total_mcp_servers: usize = guard
+        let coverage = discover::summarize_coverage(&owned.devices);
+        let online_devices = owned.devices.iter().filter(|d| d.online).count();
+        let total_mcp_servers: usize = owned
             .devices
             .iter()
             .map(|d| d.mcp_servers.len())
             .fold(0usize, usize::saturating_add);
-        let active_sessions = summarize_sessions(&guard.attempts, &guard.receipts).len();
-        let pending_approvals = guard
+        let active_sessions = summarize_sessions(&owned.attempts, &owned.receipts).len();
+        let pending_approvals = owned
             .approvals
             .iter()
             .filter(
                 |a| matches!(a.state, ApprovalState::Pending { expires_at } if expires_at > now),
             )
             .count();
-        let open_findings = guard
+        let open_findings = owned
             .findings
             .iter()
             .filter(|f| f.lifecycle != FindingLifecycle::Resolved)
             .count();
-        let session_states = session::replay_session_states(&guard.attempts, &guard.receipts);
-        let open_incidents = detect::correlate_incidents(&guard.findings, &session_states)
+        let session_states = session::replay_session_states(&owned.attempts, &owned.receipts);
+        let open_incidents = detect::correlate_incidents(&owned.findings, &session_states)
             .into_iter()
             .filter(|inc| inc.lifecycle != FindingLifecycle::Resolved)
             .count();
 
-        let watch_hits: u64 = guard
+        let watch_hits: u64 = owned
             .receipts
             .iter()
             .filter(|r| r.mode_applied == Some(Mode::Watch))
             .count() as u64;
 
-        let has_daemon = !guard.devices.is_empty();
-        let has_hook = guard
+        let has_daemon = !owned.devices.is_empty();
+        let has_hook = owned
             .devices
             .iter()
             .any(|d| d.agents.iter().any(|a| a.hook_installed));
@@ -121,7 +129,7 @@ impl AppState {
                 id: "tile-approvals".into(),
                 headline: format!(
                     "{pending_approvals} step-up approvals waiting; {} grants active.",
-                    guard.grants.iter().filter(|g| g.is_active(now)).count()
+                    owned.grants.iter().filter(|g| g.is_active(now)).count()
                 ),
                 metric: pending_approvals.to_string(),
                 comparison: "G1/G2 scoped grants expire automatically".into(),
@@ -152,13 +160,12 @@ impl AppState {
                 id: "tile-essentials".into(),
                 headline: format!(
                     "Essentials pack enforces {} active policy rules locally on endpoints.",
-                    guard
-                        .packs
+                    packs
                         .iter()
                         .map(|p| p.rules.iter().filter(|r| r.enabled).count())
                         .fold(0usize, usize::saturating_add)
                 ),
-                metric: guard.packs.len().to_string(),
+                metric: packs.len().to_string(),
                 comparison: "Cached on endpoint daemons for offline evaluation".into(),
                 action_label: "Configure rules".into(),
                 route: "protect".into(),
@@ -210,8 +217,8 @@ impl AppState {
                 id: "step-promote".into(),
                 label: "Replay and promote one Watch rule".into(),
                 done: self
-                    .audit_snapshot(&guard)
-                    .unwrap_or_else(|_| guard.audit.clone())
+                    .audit_snapshot_for(&guard, org_id)
+                    .unwrap_or_default()
                     .iter()
                     .any(|a| a.kind == "policy.rule.mode_updated"),
                 detail: "Simulate impact in Protect before enabling Ask or Block".into(),
@@ -220,7 +227,7 @@ impl AppState {
 
         OverviewResponse {
             server_status: ServerHealth::Healthy,
-            total_devices: guard.devices.len(),
+            total_devices: owned.devices.len(),
             online_devices,
             total_agents: coverage.total_agents,
             total_mcp_servers,
@@ -228,9 +235,35 @@ impl AppState {
             pending_approvals,
             open_findings,
             open_incidents,
-            kill_switch: guard.kill_switch.clone(),
+            kill_switch,
             tiles,
             setup_steps,
         }
+    }
+
+    pub(crate) async fn org_ocsf_events(
+        &self,
+        tenant: &SingleCtx,
+        tenant_id: &str,
+    ) -> Result<Vec<OcsfEvent>, CodedError> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        let owned = tenant_evidence(&guard, tenant, local);
+        let audit = self.audit_snapshot_for(&guard, tenant_id)?;
+        Ok(build_ocsf_events(&owned, &audit))
+    }
+
+    pub(crate) async fn org_audit_jsonl(
+        &self,
+        tenant: &SingleCtx,
+        tenant_id: &str,
+    ) -> Result<String, CodedError> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        let owned = tenant_evidence(&guard, tenant, local);
+        let audit = self.audit_snapshot_for(&guard, tenant_id)?;
+        let states = session::replay_session_states(&owned.attempts, &owned.receipts);
+        let incidents = detect::correlate_incidents(&owned.findings, &states);
+        Ok(build_audit_jsonl(&owned, &incidents, &audit))
     }
 }
