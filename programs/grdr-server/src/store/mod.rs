@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 pub(crate) mod access_audit;
+pub(crate) mod activity_reads;
 mod adapters;
 mod browser;
 #[cfg(any(test, feature = "demo-seed"))]
@@ -12,10 +13,13 @@ pub(crate) mod connect_demo;
 mod connect_mdm;
 mod connector_ingest;
 mod decision_state;
+#[cfg(test)]
+pub(crate) use decision_state::record_attempt_and_receipt;
 pub(crate) mod defaults_source;
 mod deployment_credentials;
 pub(crate) mod detection_packs;
-mod device_audit;
+pub(crate) mod device_audit;
+pub(crate) use device_audit::AUDIT_ACCESS;
 pub(crate) mod device_credentials;
 mod device_inventory;
 #[cfg(test)]
@@ -49,7 +53,7 @@ pub(crate) mod support_access_store;
 pub(crate) mod support_policy;
 mod surfaces_comply;
 mod surfaces_comply_helpers;
-mod surfaces_comply_seed;
+pub(crate) mod surfaces_comply_seed;
 mod surfaces_exports;
 mod surfaces_holds;
 mod surfaces_operator;
@@ -145,7 +149,6 @@ use jiff::Timestamp;
 use tokio::sync::{RwLock, broadcast};
 use uuid::Uuid;
 
-use grdr_core::policy;
 use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{CodedError, LiveEvent, Verdict};
@@ -159,6 +162,7 @@ use crate::demo;
 use crate::feed::EventFeed;
 use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
 use crate::vpa::VpaHooks;
+pub(crate) use connect::CODE_CONNECT_NOT_FOUND;
 pub(crate) use operator_realm::{CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditRecord};
 pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
 #[cfg(test)]
@@ -169,7 +173,7 @@ pub use profile::{
 pub use state_types::DeviceOwner;
 pub(crate) use state_types::LiveStreamTicket;
 pub use state_types::StoreData;
-pub(crate) use surfaces_exports::{OutboxMode, outbox};
+pub(crate) use surfaces_exports::{OutboxMode, org_owns_device, org_owns_record, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 
@@ -219,6 +223,8 @@ pub struct AppState {
     /// Serialises pending support audit flushes inside one process.
     pub(crate) support_flush_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) activity_reads: Arc<activity_reads::ActivityReadGate>,
+    pub(crate) tail_polls: Arc<activity_reads::TailPollGate>,
     /// Makes store snapshots fail, to test what callers do when the store refuses a write.
     #[cfg(test)]
     pub(crate) fail_persist: Arc<std::sync::atomic::AtomicBool>,
@@ -349,8 +355,10 @@ impl AppState {
             Some(store) => store.restore_store_data(&signing_key, now)?,
             None => StoreData::default(),
         };
-        let is_fresh_store =
-            storage.is_none() || (data.surfaces.compliance.is_none() && data.devices.is_empty());
+        let is_fresh_store = storage.is_none()
+            || (data.surfaces.compliance_by_org.is_empty()
+                && data.surfaces.first_run_by_org.is_empty()
+                && data.devices.is_empty());
         data.defaults = Arc::clone(&defaults);
         if is_fresh_store {
             data.privacy.identity_mode = defaults_source::identity_mode_from_defaults(&defaults);
@@ -358,12 +366,7 @@ impl AppState {
             data.surfaces.first_run.selected_profile =
                 defaults.config.install.recommended_profile.clone();
         }
-        let essentials = policy::essentials_pack();
-        let mut signed_essentials = essentials.clone();
-        policy_ops::sign_policy_pack(&signing_key, &mut signed_essentials)?;
-        if !data.packs.iter().any(|pack| pack.id == essentials.id) {
-            data.packs.insert(0, essentials);
-        }
+        let signed_essentials = integrity::normalize_restored_packs(&signing_key, &mut data)?;
         if let Some(respond) =
             surfaces_respond_store::load_persisted_respond(&backend, &signing_key)?
         {
@@ -413,6 +416,8 @@ impl AppState {
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            activity_reads: Arc::default(),
+            tail_polls: Arc::default(),
             #[cfg(test)]
             fail_persist: Arc::default(),
             #[cfg(test)]

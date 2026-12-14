@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (681 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (697 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -29,6 +29,17 @@ Generated automatically from `contracts/codes/registry.toml` (681 registered cod
 | `GRDR-ACP-0004` | `grdr-acp` | `programs/grdr-acp/src/lib.rs` |
 | `GRDR-ACP-0005` | `grdr-acp` | `programs/grdr-acp/src/lib.rs` |
 | `GRDR-ACP-0006` | `grdr-acp` | `programs/grdr-acp/src/lib.rs` |
+| `GRDR-ACTIVITY-0001` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0002` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0003` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0004` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0005` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0006` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0007` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0008` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0009` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0010` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0011` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
 | `GRDR-AGENTS-0001` | `grdr-agents` | `crates/grdr-agents/src/install.rs` |
 | `GRDR-AGENTS-0002` | `grdr-agents` | `crates/grdr-agents/src/install.rs` |
 | `GRDR-AGENTS-0003` | `grdr-agents` | `crates/grdr-agents/src/json_edit.rs` |
@@ -332,6 +343,7 @@ Generated automatically from `contracts/codes/registry.toml` (681 registered cod
 | `GRDR-HOOK-0006` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0007` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0008` | `grdr-hook` | `programs/grdr-hook/src/ipc_client.rs` |
+| `GRDR-HOOK-0009` | `grdr-hook` | `programs/grdr-hook/benches/hook_lookup.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0002` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0003` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
@@ -453,7 +465,7 @@ Generated automatically from `contracts/codes/registry.toml` (681 registered cod
 | `GRDR-MIGRATE-0001` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0002` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0003` | `grdr` | `programs/grdr/src/server_migrate.rs` |
-| `GRDR-MIGRATE-0004` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0004` | `grdr` | `programs/grdr/src/server_migrate_report.rs` |
 | `GRDR-MIGRATE-0005` | `grdr` | `programs/grdr/src/server_migrate_schema.rs` |
 | `GRDR-MIGRATE-0006` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0007` | `grdr` | `programs/grdr/src/server_migrate.rs` |
@@ -462,6 +474,9 @@ Generated automatically from `contracts/codes/registry.toml` (681 registered cod
 | `GRDR-MIGRATE-0010` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0011` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATE-0012` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0013` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0014` | `grdr` | `programs/grdr/src/server_migrate.rs` |
+| `GRDR-MIGRATE-0015` | `grdr` | `programs/grdr/src/server_migrate.rs` |
 | `GRDR-MIGRATION-0001` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
 | `GRDR-MIGRATION-0002` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
 | `GRDR-MIGRATION-0003` | `grdr-ports` | `crates/grdr-ports/src/schema_migration.rs` |
@@ -605,6 +620,7 @@ Generated automatically from `contracts/codes/registry.toml` (681 registered cod
 | `GRDR-TOKEN-0001` | `grdr-ports` | `crates/grdr-ports/src/token_use.rs` |
 | `GRDR-TRAY-0001` | `grdr-tray` | `programs/grdr-tray/src/main.rs` |
 | `GRDR-TRAY-0002` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
+| `GRDR-TRAY-0003` | `grdr-tray` | `programs/grdr-tray/src/ipc.rs` |
 | `GRDR-UNINSTALL-0001` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
 | `GRDR-UNINSTALL-0002` | `grdr` | `programs/grdr/src/uninstall_auth.rs` |
 | `GRDR-UNINSTALL-0003` | `grdr` | `programs/grdr/src/uninstall.rs` |

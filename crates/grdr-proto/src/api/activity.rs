@@ -5,8 +5,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use super::activity_lens::*;
+pub use super::activity_reads::*;
+pub use super::saved_views::*;
 use crate::common::{
-    ActionAttempt, DecisionReceipt, PageInfo, RevisionMeta, SessionSummary, TurnSummary,
+    ActionAttempt, Coverage, DecisionReceipt, PageInfo, RevisionMeta, SessionSummary, TurnSummary,
     UserProfile, identity_mode_serde, schema_data_class_serde,
 };
 
@@ -128,6 +131,19 @@ pub struct ListSessionsRequest {
     #[prost(string, tag = "4")]
     #[serde(alias = "order_by")]
     pub order_by: String,
+    #[prost(message, optional, tag = "5")]
+    pub lens: Option<Lens>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionMatchCount {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "session_id")]
+    pub session_id: String,
+    #[prost(uint64, tag = "2")]
+    #[serde(alias = "match_count")]
+    pub match_count: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -140,6 +156,11 @@ pub struct ListSessionsResponse {
     pub page_info: Option<PageInfo>,
     #[prost(message, optional, tag = "3")]
     pub revision: Option<RevisionMeta>,
+    #[prost(message, repeated, tag = "4")]
+    #[serde(alias = "match_counts")]
+    pub match_counts: Vec<SessionMatchCount>,
+    #[prost(message, optional, tag = "5")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

@@ -9,6 +9,17 @@ GRDR-ACP-0003 = { owner = "grdr-acp", file = "programs/grdr-acp/src/lib.rs" }
 GRDR-ACP-0004 = { owner = "grdr-acp", file = "programs/grdr-acp/src/lib.rs" }
 GRDR-ACP-0005 = { owner = "grdr-acp", file = "programs/grdr-acp/src/lib.rs" }
 GRDR-ACP-0006 = { owner = "grdr-acp", file = "programs/grdr-acp/src/lib.rs" }
+GRDR-ACTIVITY-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0002 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0003 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0004 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0005 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0006 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0007 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0008 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0009 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0010 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0011 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
 GRDR-AGENTS-0001 = { owner = "grdr-agents", file = "crates/grdr-agents/src/install.rs" }
 GRDR-AGENTS-0002 = { owner = "grdr-agents", file = "crates/grdr-agents/src/install.rs" }
 GRDR-AGENTS-0003 = { owner = "grdr-agents", file = "crates/grdr-agents/src/json_edit.rs" }
@@ -351,6 +362,7 @@ GRDR-HOOK-0005 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan
 GRDR-HOOK-0006 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
 GRDR-HOOK-0007 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
 GRDR-HOOK-0008 = { owner = "grdr-hook", file = "programs/grdr-hook/src/ipc_client.rs" }
+GRDR-HOOK-0009 = { owner = "grdr-hook", file = "programs/grdr-hook/benches/hook_lookup.rs" }
 GRDR-INTEL-0001 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0002 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0003 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
@@ -433,7 +445,7 @@ GRDR-MCP-0008 = { owner = "grdr-mcp", file = "programs/grdr-mcp/src/lib.rs" }
 GRDR-MIGRATE-0001 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
 GRDR-MIGRATE-0002 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
 GRDR-MIGRATE-0003 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
-GRDR-MIGRATE-0004 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
+GRDR-MIGRATE-0004 = { owner = "grdr", file = "programs/grdr/src/server_migrate_report.rs" }
 GRDR-MIGRATE-0005 = { owner = "grdr", file = "programs/grdr/src/server_migrate_schema.rs" }
 GRDR-MIGRATE-0006 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
 GRDR-MIGRATE-0007 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
@@ -442,6 +454,9 @@ GRDR-MIGRATE-0009 = { owner = "grdr", file = "programs/grdr/src/server_migrate.r
 GRDR-MIGRATE-0010 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
 GRDR-MIGRATE-0011 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
 GRDR-MIGRATE-0012 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
+GRDR-MIGRATE-0013 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
+GRDR-MIGRATE-0014 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
+GRDR-MIGRATE-0015 = { owner = "grdr", file = "programs/grdr/src/server_migrate.rs" }
 GRDR-MIGRATION-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/schema_migration.rs" }
 GRDR-MIGRATION-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/schema_migration.rs" }
 GRDR-MIGRATION-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/schema_migration.rs" }
@@ -585,6 +600,7 @@ GRDR-TLS-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/tls_li
 GRDR-TOKEN-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/token_use.rs" }
 GRDR-TRAY-0001 = { owner = "grdr-tray", file = "programs/grdr-tray/src/main.rs" }
 GRDR-TRAY-0002 = { owner = "grdr-tray", file = "programs/grdr-tray/src/ipc.rs" }
+GRDR-TRAY-0003 = { owner = "grdr-tray", file = "programs/grdr-tray/src/ipc.rs" }
 GRDR-UNINSTALL-0001 = { owner = "grdr", file = "programs/grdr/src/uninstall_auth.rs" }
 GRDR-UNINSTALL-0002 = { owner = "grdr", file = "programs/grdr/src/uninstall_auth.rs" }
 GRDR-UNINSTALL-0003 = { owner = "grdr", file = "programs/grdr/src/uninstall.rs" }

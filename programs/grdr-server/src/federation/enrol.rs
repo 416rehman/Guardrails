@@ -212,6 +212,7 @@ pub async fn admit_deployment_key(
         ),
         target: dev.device_id.clone(),
         timestamp: now,
+        org_id: Some(ctx.tenant_id.clone()),
         policy_change: None,
     };
     if let Err(err) = st.app.append_endpoint_audit(&mut store_guard, &[entry]) {

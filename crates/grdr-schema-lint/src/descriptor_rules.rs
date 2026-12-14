@@ -277,6 +277,16 @@ pub(crate) fn check_field_rules(
         }
     }
 
+    crate::descriptor_rules_registry::check_registry_options(
+        &file.name,
+        msg,
+        field,
+        &field_path,
+        dc_str,
+        ext,
+        findings,
+    )?;
+
     let commitment_class = match (dc_str, ck_str.as_deref()) {
         ("content", Some(k)) => format!("content.{k}"),
         ("content", None) => "content.body".into(),

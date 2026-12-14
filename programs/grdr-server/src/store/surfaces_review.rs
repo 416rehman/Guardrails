@@ -17,6 +17,7 @@ use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::AuthContext;
 
+use super::surfaces_exports::{OutboxMode, org_owns_record};
 use super::surfaces_types::{ReviewDecisionOverride, ReviewDecisionState};
 use super::surfaces_why::resolve_rule_meta;
 use super::{AppState, StoreData};
@@ -48,8 +49,9 @@ impl AppState {
         bucket_filter: &str,
         search: &str,
     ) -> ListReviewQueueResponse {
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
-        let clusters = build_review_clusters(&guard, tenant_id);
+        let clusters = build_review_clusters(&guard, tenant_id, local);
 
         let mut worth_a_look_count: u32 = 0;
         let mut routine_count: u32 = 0;
@@ -118,9 +120,10 @@ impl AppState {
             }
         };
 
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let (existing, rule_record) = {
             let guard = self.inner.read().await;
-            let cluster = build_review_clusters(&guard, &auth.tenant_id)
+            let cluster = build_review_clusters(&guard, &auth.tenant_id, local)
                 .into_iter()
                 .find(|c| c.id == cluster_id)
                 .ok_or_else(|| {
@@ -131,7 +134,7 @@ impl AppState {
                     )
                 })?;
             let found_rule = guard
-                .packs
+                .packs_for(&auth.tenant_id)
                 .iter()
                 .flat_map(|p| p.rules.iter())
                 .find(|r| r.id == cluster.rule_id)
@@ -189,7 +192,9 @@ impl AppState {
                     "Send a step-up proof signed with your registered approval key before weakening.",
                 ));
             }
-            let replay = self.replay_rule(&existing.rule_id, next_mode).await?;
+            let replay = self
+                .replay_rule(&auth.tenant_id, &existing.rule_id, next_mode)
+                .await?;
             let replay_verified = replay.total_scanned > 0 || auth.confirmation.is_step_up();
             if !replay_verified && next_mode == Mode::Block {
                 return Err(CodedError::new(
@@ -239,11 +244,12 @@ impl AppState {
                     existing.rule_title, existing.observable_digest, decision_norm
                 ),
                 target: existing.rule_id.clone(),
+                org_id: Some(auth.tenant_id.clone()),
             },
         );
         self.persist_store(&guard)?;
 
-        let updated = build_review_clusters(&guard, &auth.tenant_id)
+        let updated = build_review_clusters(&guard, &auth.tenant_id, local)
             .into_iter()
             .find(|c| c.id == cluster_id)
             .unwrap_or(existing);
@@ -273,9 +279,10 @@ fn review_override_key(tenant_id: &str, cluster_id: &str) -> String {
     format!("{tenant_id}::{cluster_id}")
 }
 
-fn build_review_clusters(data: &StoreData, tenant_id: &str) -> Vec<ReviewCluster> {
+fn build_review_clusters(data: &StoreData, tenant_id: &str, local: bool) -> Vec<ReviewCluster> {
+    let org_packs = data.packs_for(tenant_id);
     let mut rules_by_id = BTreeMap::new();
-    for pack in &data.packs {
+    for pack in org_packs {
         for rule in &pack.rules {
             rules_by_id.insert(rule.id.as_str(), rule);
         }
@@ -286,6 +293,15 @@ fn build_review_clusters(data: &StoreData, tenant_id: &str) -> Vec<ReviewCluster
     let mut groups: BTreeMap<String, ClusterAccum> = BTreeMap::new();
 
     for receipt in &data.receipts {
+        if !org_owns_record(
+            data,
+            tenant_id,
+            &receipt.session_id,
+            &receipt.device_id,
+            local,
+        ) {
+            continue;
+        }
         let Some(attempt) = attempt_by_id.get(receipt.attempt_id.as_str()) else {
             continue;
         };
@@ -294,7 +310,7 @@ fn build_review_clusters(data: &StoreData, tenant_id: &str) -> Vec<ReviewCluster
             .as_deref()
             .unwrap_or("essentials.baseline-activity");
         let rule_meta = rules_by_id.get(rule_id).copied();
-        let (_, rule_title) = resolve_rule_meta(data, rule_id, receipt.verdict);
+        let (_, rule_title) = resolve_rule_meta(data, tenant_id, local, rule_id, receipt.verdict);
         let current_mode = receipt
             .mode_applied
             .or_else(|| rule_meta.map(|r| r.mode))
@@ -344,7 +360,7 @@ fn build_review_clusters(data: &StoreData, tenant_id: &str) -> Vec<ReviewCluster
         entry.score = entry.score.max(base_score).saturating_add(2).min(99);
     }
 
-    let base_pack = data.packs.first();
+    let base_pack = org_packs.first();
     let mut out: Vec<ReviewCluster> = groups
         .into_values()
         .map(|acc| {

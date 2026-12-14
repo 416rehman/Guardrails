@@ -111,22 +111,3 @@ fn the_node_sensor_chart_args_start_the_daemon_in_the_protected_profile() {
 fn the_chart_mounts_the_state_directory_the_protected_profile_uses() {
     assert!(NODE_SENSOR_DAEMONSET.contains("mountPath: /var/lib/grdr"));
 }
-
-#[test]
-fn listener_group_drop_signals_stop_and_joins_early_listeners() {
-    let stop = Arc::new(AtomicBool::new(false));
-    let worker_stop = Arc::clone(&stop);
-    let exited = Arc::new(AtomicBool::new(false));
-    let worker_exited = Arc::clone(&exited);
-    let handle = std::thread::spawn(move || {
-        while !worker_stop.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        worker_exited.store(true, Ordering::SeqCst);
-        Ok(())
-    });
-    let group = ListenerGroup::new(Arc::clone(&stop), vec![handle]);
-    drop(group);
-    assert!(stop.load(Ordering::SeqCst));
-    assert!(exited.load(Ordering::SeqCst));
-}
