@@ -53,6 +53,8 @@ struct HeldCompliance {
     legal_holds: Vec<grdr_comply::Hold>,
 }
 
+pub(super) type CachedPgPool = Option<(String, Arc<PostgresRelationalStore>)>;
+
 /// Accepted in-process D-70 boundary for organisation deletion: the Operator Plane never touches
 /// tenant DSNs, `StoreData`, or KV handles directly and calls this only through [`TenantPort`],
 /// receiving only an aggregate hold count or [`ShredOutcome`]. In PostgreSQL profiles the database
@@ -74,7 +76,7 @@ pub(crate) struct TenantMaintenance {
     process_kv: Option<Weak<Mutex<ProcessMap>>>,
     pub(super) live_primary: Weak<super::live_state::LivePrimaryCell>,
     pub(super) tenant_apps: Weak<Mutex<BTreeMap<OrgId, AppState>>>,
-    pub(super) pg_pool: Arc<Mutex<Option<(String, Arc<PostgresRelationalStore>)>>>,
+    pub(super) pg_pool: Arc<Mutex<CachedPgPool>>,
     pub(super) support_retention_days: u32,
 }
 

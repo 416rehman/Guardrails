@@ -109,6 +109,8 @@ pub(crate) trait TenantPort: Send + Sync {
     ) -> PortFuture<'a, ()>;
 }
 
+pub(crate) type TenantAppsRegistry = Mutex<BTreeMap<OrgId, super::AppState>>;
+
 #[derive(Clone)]
 pub struct OperatorPlaneState {
     pub(crate) organisation_directory: Arc<OrganisationDirectory>,
@@ -129,7 +131,7 @@ pub struct OperatorPlaneState {
     pub(crate) live_primary: Arc<Mutex<Weak<super::live_state::LivePrimaryCell>>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
     pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) tenant_apps: Arc<Mutex<Weak<Mutex<BTreeMap<OrgId, super::AppState>>>>>,
+    pub(crate) tenant_apps: Arc<Mutex<Weak<TenantAppsRegistry>>>,
 }
 
 impl RpcState for OperatorPlaneState {

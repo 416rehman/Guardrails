@@ -244,11 +244,11 @@ impl AppState {
             return Ok(String::new());
         };
         if !self.organisation_directory.holds_many() {
-            return Ok(self
-                .organisation
-                .has_tenant_data()
-                .then(|| self.org_id().to_string())
-                .unwrap_or_default());
+            return Ok(if self.organisation.has_tenant_data() {
+                self.org_id().to_string()
+            } else {
+                String::new()
+            });
         }
         if self
             .organisation_directory
