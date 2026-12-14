@@ -20,7 +20,10 @@ use crate::aip::collections::{
     MCP_FILTERS, MCP_SORT, SESSION_DEFAULT_ORDER, SESSION_FILTERS, SESSION_SORT,
 };
 use crate::auth::AuthContext;
-use crate::rpc::{PageParams, page_collection_ctx, revision_for_ctx};
+use crate::rpc::{
+    PageParams, check_filter_privacy, page_collection_bound, page_collection_ctx,
+    privacy_page_binding, revision_for_ctx,
+};
 use crate::store::AppState;
 
 use super::super::gitops::api_error_json_response;
@@ -116,18 +119,22 @@ pub async fn list_devices(
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
-    let items = match state.devices_in(&auth.tenant_id).await {
-        Ok(items) => items,
-        Err(err) => return api_error_json_response(&err.into()),
+    let filter_text = q.filter.as_deref().unwrap_or("");
+    let (items, identity_mode) = match state
+        .devices_in_filtered(&auth.tenant_id, filter_text)
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => return api_error_json_response(&err),
     };
-    match page_collection_ctx(
+    match page_collection_bound(
         &state,
         &auth,
         items,
         PageParams {
             page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
-            filter: q.filter.as_deref().unwrap_or(""),
+            filter: filter_text,
             order_by: q.order_by.as_deref().unwrap_or(""),
         },
         crate::rpc::CollectionPageSpec {
@@ -137,6 +144,7 @@ pub async fn list_devices(
             allowed_sort: DEVICE_SORT,
             default_order: DEVICE_DEFAULT_ORDER,
         },
+        privacy_page_binding(identity_mode),
     ) {
         Ok((paged, rev)) => {
             if let Some(not_mod) = etag_not_modified(&headers, &rev) {
@@ -264,18 +272,22 @@ pub async fn list_artifacts(
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
         return api_error_json_response(&err);
     }
-    let rows = match state.artifacts_in(&auth.tenant_id).await {
-        Ok(rows) => rows,
-        Err(err) => return api_error_json_response(&err.into()),
+    let filter_text = q.filter.as_deref().unwrap_or("");
+    let (rows, identity_mode) = match state
+        .artifacts_in_filtered(&auth.tenant_id, filter_text)
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => return api_error_json_response(&err),
     };
-    match page_collection_ctx(
+    match page_collection_bound(
         &state,
         &auth,
         rows,
         PageParams {
             page_size: q.page_size.unwrap_or_default(),
             page_token: q.page_token.as_deref().unwrap_or(""),
-            filter: q.filter.as_deref().unwrap_or(""),
+            filter: filter_text,
             order_by: q.order_by.as_deref().unwrap_or(""),
         },
         crate::rpc::CollectionPageSpec {
@@ -285,6 +297,7 @@ pub async fn list_artifacts(
             allowed_sort: ARTIFACT_SORT,
             default_order: ARTIFACT_DEFAULT_ORDER,
         },
+        privacy_page_binding(identity_mode),
     ) {
         Ok((paged, rev)) => {
             let items: Vec<_> = paged.items.iter().map(artifact_to_proto).collect();
@@ -314,9 +327,10 @@ pub async fn list_sessions(
         .await
         .effective_privacy_for(&auth.tenant_id)
         .identity_mode;
-    if let Err(err) = crate::rpc::activity::check_session_filter_privacy(
+    if let Err(err) = check_filter_privacy(
         identity_mode,
         filter_text,
+        SESSION_FILTERS,
         &state.limits.filter,
     ) {
         return api_error_json_response(&err);

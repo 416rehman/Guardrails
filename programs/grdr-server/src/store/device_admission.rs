@@ -7,8 +7,7 @@
 
 use grdr_model::enrolment::{CaptureLevel, DeviceAdmission};
 use grdr_model::{
-    AuditEntry, CodedError, Device, DeviceEnrolment, SignatureStatus, error::CODE_NOT_FOUND,
-    verify_pack,
+    AuditEntry, CodedError, DeviceEnrolment, SignatureStatus, error::CODE_NOT_FOUND, verify_pack,
 };
 use grdr_wire::device_request::{CHECKIN_PATH, ENROL_DEVICE_PATH, ROTATE_DEVICE_KEY_PATH};
 use grdr_wire::enrolment_file::{EnrolmentOffer, SignedEnrolmentOffer};
@@ -265,72 +264,11 @@ impl AppState {
         })
     }
 
-    /// The inventory a console of `org_id` sees: the devices enrolled in it. A device with no
-    /// enrolment is listed to no organisation.
-    pub(crate) async fn devices_in(&self, org_id: &str) -> Result<Vec<Device>, CodedError> {
-        let credentials = self.credentials()?;
-        let guard = self.inner.read().await;
-        Ok(guard
-            .devices
-            .iter()
-            .filter(|device| {
-                credentials
-                    .devices
-                    .get(&device.id)
-                    .is_some_and(|enrolled| enrolled.org_id == org_id)
-            })
-            .cloned()
-            .collect())
-    }
-
-    pub(crate) async fn agent_rows_in(
-        &self,
-        org_id: &str,
-    ) -> Result<Vec<crate::aip::collections::AgentInventoryRow>, CodedError> {
-        let devices = self.devices_in(org_id).await?;
-        let mut rows = Vec::new();
-        for dev in &devices {
-            for agent in &dev.agents {
-                rows.push(crate::aip::collections::AgentInventoryRow {
-                    composite_id: format!("{}:{}", dev.id, agent.id),
-                    device_id: dev.id.clone(),
-                    device_name: dev.hostname.clone(),
-                    agent: agent.clone(),
-                });
-            }
-        }
-        Ok(rows)
-    }
-
-    pub(crate) async fn mcp_rows_in(
-        &self,
-        org_id: &str,
-    ) -> Result<Vec<crate::aip::collections::McpInventoryRow>, CodedError> {
-        let devices = self.devices_in(org_id).await?;
-        let mut rows = Vec::new();
-        for dev in &devices {
-            for server in &dev.mcp_servers {
-                rows.push(crate::aip::collections::McpInventoryRow {
-                    composite_id: format!("{}:{}:{}", dev.id, server.source_agent, server.name),
-                    device_id: dev.id.clone(),
-                    device_name: dev.hostname.clone(),
-                    server: server.clone(),
-                });
-            }
-        }
-        Ok(rows)
-    }
-
-    pub(crate) async fn artifacts_in(
-        &self,
-        org_id: &str,
-    ) -> Result<Vec<grdr_model::ArtifactEntry>, CodedError> {
-        let devices = self.devices_in(org_id).await?;
-        Ok(super::users::collect_sorted_artifacts(&devices))
-    }
-
     #[cfg(any(test, feature = "demo-seed"))]
-    pub(crate) fn seed_demo_credentials(&self, devices: &[Device]) -> Result<(), CodedError> {
+    pub(crate) fn seed_demo_credentials(
+        &self,
+        devices: &[grdr_model::Device],
+    ) -> Result<(), CodedError> {
         use grdr_crypto::SigningKeypair;
         use grdr_model::{TrustedKeyInfo, error::CODE_STORE_IO};
 

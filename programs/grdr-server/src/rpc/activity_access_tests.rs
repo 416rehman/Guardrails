@@ -28,6 +28,7 @@ const NO_SCOPE: &str = "no-scope-token";
 const READ_ONLY: &str = "read-only-token";
 const OPERATOR: &str = "operator-principal-token";
 const OTHER_ORG: &str = "other-org-token";
+const INVENTORY: &str = "/grdr.api.inventory.v1alpha1.InventoryService/";
 const SESSIONS: &str = "/grdr.api.activity.v1alpha1.SessionService/";
 const WINDOW: &str = r#"{ "window": { "relativeWindow": { "seconds": 3600 } } }"#;
 
@@ -1627,4 +1628,384 @@ async fn schema_and_query_metadata_validate_caller_organisation() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {err}");
         assert_eq!(grdr_code(&err), "GRDR-ACTIVITY-0001", "{err}");
     }
+}
+
+fn test_inventory_device(
+    tag: &str,
+    os: &str,
+    user_id: &str,
+    user_display: &str,
+) -> grdr_model::Device {
+    use grdr_model::{
+        ArtifactEntry, ArtifactKind, ArtifactScope, AssuranceLevel, AssuranceRecord,
+        ControlStrength, Device, DiscoveredAgent, InstallProfile, McpServerEntry, OnFailure,
+        TamperGrade, Visibility,
+    };
+    let now = Timestamp::now();
+    let id = format!("dev_{tag}");
+    let hostname = format!("{tag}-laptop");
+    let agent_id = format!("ag_{tag}");
+    let mcp_name = format!("mcp_{tag}");
+    let artifact_id = format!("art_{tag}");
+    Device {
+        id: id.clone(),
+        hostname: hostname.clone(),
+        os: os.into(),
+        arch: "x86_64".into(),
+        install_profile: InstallProfile::Protected,
+        daemon_version: "0.4.0".into(),
+        online: true,
+        hook_effective: true,
+        user_id: Some(user_id.into()),
+        user_display: Some(user_display.into()),
+        agents: vec![DiscoveredAgent {
+            id: agent_id.clone(),
+            name: format!("Agent {agent_id}"),
+            kind: "claude-code".into(),
+            config_path: "~/.claude".into(),
+            hook_installed: true,
+            mcp_count: 1,
+            assurance_level: AssuranceLevel::Al2Guided,
+            assurance: AssuranceRecord {
+                visibility: Visibility::Observed,
+                control: ControlStrength::ScopedBoundary,
+                on_failure: OnFailure::Open,
+                tamper: TamperGrade::User,
+            },
+            sponsor: None,
+            detected_at: now,
+        }],
+        mcp_servers: vec![McpServerEntry {
+            name: mcp_name,
+            transport: "stdio".into(),
+            command: "npx server".into(),
+            source_agent: format!("Agent {agent_id}"),
+            config_path: "~/.mcp.json".into(),
+            pinned: true,
+        }],
+        artifacts: vec![ArtifactEntry {
+            id: artifact_id.clone(),
+            name: format!("skill-{artifact_id}"),
+            kind: ArtifactKind::Skill,
+            kind_other: None,
+            scope: ArtifactScope::Workspace,
+            source_agent: format!("Agent {agent_id}"),
+            path: format!("/tmp/{artifact_id}"),
+            content_digest: "sha256:0123".into(),
+            file_count: 1,
+            total_bytes: 128,
+            usage_count: 2,
+            pinned: false,
+            risk_flags: Vec::new(),
+            device_id: id,
+            device_name: hostname,
+            user_id: Some(user_id.into()),
+            detected_at: now,
+        }],
+        last_seen: now,
+        public_key: None,
+        last_refusal: None,
+    }
+}
+
+async fn seed_inventory_fixture(state: &AppState) {
+    let mut data = state.inner.write().await;
+    data.user_directory.push(
+        serde_json::from_value(json!({
+            "id": "usr_default_dev",
+            "display_name": "Alice Default",
+            "email": "alice@default.example",
+            "department": "Eng",
+            "idp_source": "okta",
+            "pseudonym_id": "prn_default_dev"
+        }))
+        .unwrap(),
+    );
+    data.user_directory.push(
+        serde_json::from_value(json!({
+            "id": "usr_other_dev",
+            "display_name": "Carol Foreign",
+            "email": "carol@other.example",
+            "department": "Sec",
+            "idp_source": "okta",
+            "pseudonym_id": "prn_other_dev"
+        }))
+        .unwrap(),
+    );
+    data.devices.push(test_inventory_device(
+        "default",
+        "linux",
+        "usr_default_dev",
+        "Alice Default",
+    ));
+    data.devices.push(test_inventory_device(
+        "unlisted",
+        "macos",
+        "usr_unlisted",
+        "Unlisted Person",
+    ));
+    data.devices.push(test_inventory_device(
+        "foreign",
+        "linux",
+        "usr_other_dev",
+        "Carol Foreign",
+    ));
+    data.respond
+        .device_orgs
+        .insert("dev_default".into(), crate::auth::DEFAULT_TENANT.into());
+    data.respond
+        .device_orgs
+        .insert("dev_unlisted".into(), crate::auth::DEFAULT_TENANT.into());
+    data.respond
+        .device_orgs
+        .insert("dev_foreign".into(), "org_other".into());
+    drop(data);
+    for (dev_id, org_id) in [
+        ("dev_default", crate::auth::DEFAULT_TENANT),
+        ("dev_unlisted", crate::auth::DEFAULT_TENANT),
+        ("dev_foreign", "org_other"),
+    ] {
+        let kp = grdr_crypto::SigningKeypair::generate().unwrap();
+        state
+            .seed_test_admitted_device(
+                dev_id,
+                org_id,
+                grdr_model::TrustedKeyInfo::device_key(kp.key_id().to_owned(), kp.public_key_b64()),
+            )
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn inventory_connect_endpoints_and_store_helpers_scope_by_organisation() {
+    let (state, app) = app().await;
+    seed_inventory_fixture(&state).await;
+
+    for (method, included, excluded) in [
+        (
+            "ListDevices",
+            "dev_default",
+            &["dev_foreign", "usr_other_dev", "Carol Foreign"][..],
+        ),
+        (
+            "ListAgents",
+            "ag_default",
+            &["ag_foreign", "dev_foreign"][..],
+        ),
+        (
+            "ListMcpServers",
+            "mcp_default",
+            &["mcp_foreign", "dev_foreign"][..],
+        ),
+        (
+            "ListArtifacts",
+            "art_default",
+            &["art_foreign", "dev_foreign"][..],
+        ),
+    ] {
+        let path = format!("{INVENTORY}{method}");
+        let (status, mine) = post_as(&app, ADMIN, &path, &json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{method}: {mine}");
+        let mine_text = mine.to_string();
+        assert!(
+            mine_text.contains(included),
+            "{method} missing owned record: {mine}"
+        );
+        for forbidden_id in excluded {
+            assert!(
+                !mine_text.contains(forbidden_id),
+                "{method} returned unexpected foreign record {forbidden_id}: {mine}"
+            );
+        }
+
+        let (forbidden_status, _) = post_as(&app, OTHER_ORG, &path, &json!({})).await;
+        assert_eq!(
+            forbidden_status,
+            StatusCode::FORBIDDEN,
+            "{method} should enforce tenant console"
+        );
+    }
+
+    state
+        .inner
+        .write()
+        .await
+        .devices
+        .push(test_inventory_device(
+            "unassigned",
+            "linux",
+            "usr_unassigned",
+            "Unassigned",
+        ));
+
+    let other_devices = state.devices_in("org_other").await.unwrap();
+    assert_eq!(other_devices.len(), 1);
+    assert_eq!(other_devices[0].id, "dev_foreign");
+
+    let other_agents = state.agent_rows_in("org_other").await.unwrap();
+    assert_eq!(other_agents.len(), 1);
+    assert_eq!(other_agents[0].device_id, "dev_foreign");
+    assert_eq!(other_agents[0].agent.id, "ag_foreign");
+
+    let other_mcps = state.mcp_rows_in("org_other").await.unwrap();
+    assert_eq!(other_mcps.len(), 1);
+    assert_eq!(other_mcps[0].device_id, "dev_foreign");
+    assert_eq!(other_mcps[0].server.name, "mcp_foreign");
+
+    let other_artifacts = state.artifacts_in("org_other").await.unwrap();
+    assert_eq!(other_artifacts.len(), 1);
+    assert_eq!(other_artifacts[0].id, "art_foreign");
+}
+
+#[tokio::test]
+async fn inventory_connect_list_devices_and_artifacts_enforce_pseudonymous_mode() {
+    let (state, app) = app().await;
+    seed_inventory_fixture(&state).await;
+
+    let list_devices = format!("{INVENTORY}ListDevices");
+    let list_artifacts = format!("{INVENTORY}ListArtifacts");
+
+    let (status, named_page) = post_as(&app, ADMIN, &list_devices, &json!({ "pageSize": 1 })).await;
+    assert_eq!(status, StatusCode::OK, "{named_page}");
+    assert!(
+        named_page.to_string().contains("usr_default_dev")
+            || named_page.to_string().contains("usr_unlisted")
+    );
+    let named_token = named_page["pageInfo"]["nextPageToken"]
+        .as_str()
+        .expect("named nextPageToken")
+        .to_owned();
+    let named_etag = named_page["revision"]["etag"]
+        .as_str()
+        .expect("named etag")
+        .to_owned();
+
+    let (status, filter_ok) = post_as(
+        &app,
+        ADMIN,
+        &list_devices,
+        &json!({ "filter": "user_id = \"usr_default_dev\"" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{filter_ok}");
+
+    let devices_rev_before = state
+        .revisions
+        .current(grdr_proto::common::CollectionKind::Devices);
+    let artifacts_rev_before = state
+        .revisions
+        .current(grdr_proto::common::CollectionKind::Artifacts);
+    let update_req = Request::post("/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig")
+        .header(header::AUTHORIZATION, format!("Bearer {ADMIN}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1")
+        .header("x-grdr-confirm", "confirmed")
+        .body(Body::from(
+            json!({
+                "identityMode": grdr_model::proto_conv::identity_mode_to_proto(IdentityMode::Pseudonymous),
+                "userRiskScoring": false,
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let update_http = app.clone().oneshot(update_req).await.unwrap();
+    let status = update_http.status();
+    let update_bytes = axum::body::to_bytes(update_http.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let update_resp: Value = serde_json::from_slice(&update_bytes).unwrap();
+    assert_eq!(status, StatusCode::OK, "{update_resp}");
+    assert!(
+        state
+            .revisions
+            .current(grdr_proto::common::CollectionKind::Devices)
+            > devices_rev_before
+    );
+    assert!(
+        state
+            .revisions
+            .current(grdr_proto::common::CollectionKind::Artifacts)
+            > artifacts_rev_before
+    );
+
+    let (status, pseudo_page) = post_as(&app, ADMIN, &list_devices, &json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{pseudo_page}");
+    let pseudo_etag = pseudo_page["revision"]["etag"]
+        .as_str()
+        .expect("pseudo etag");
+    assert_ne!(pseudo_etag, named_etag);
+
+    let pseudo_text = pseudo_page.to_string();
+    assert!(
+        !pseudo_text.contains("usr_default_dev")
+            && !pseudo_text.contains("usr_unlisted")
+            && !pseudo_text.contains("Alice Default")
+            && !pseudo_text.contains("Unlisted Person"),
+        "pseudonymous ListDevices exposed raw identity fields: {pseudo_page}"
+    );
+    let devices = pseudo_page["devices"].as_array().unwrap();
+    let dev_default = devices.iter().find(|d| d["id"] == "dev_default").unwrap();
+    assert_eq!(dev_default["userDisplay"], "prn_default_dev");
+    assert!(
+        dev_default.get("userId").is_none_or(Value::is_null),
+        "{dev_default}"
+    );
+    assert!(
+        dev_default["artifacts"][0]
+            .get("userId")
+            .is_none_or(Value::is_null),
+        "{dev_default}"
+    );
+    let dev_unlisted = devices.iter().find(|d| d["id"] == "dev_unlisted").unwrap();
+    assert_eq!(dev_unlisted["userDisplay"], "prn_masked");
+    assert!(
+        dev_unlisted.get("userId").is_none_or(Value::is_null),
+        "{dev_unlisted}"
+    );
+
+    let (status, stale_cursor_err) = post_as(
+        &app,
+        ADMIN,
+        &list_devices,
+        &json!({ "pageSize": 1, "pageToken": named_token }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{stale_cursor_err}");
+
+    for bad_filter in [
+        "user_id = \"usr_default_dev\"",
+        "os = \"linux\" AND user_id = \"usr_default_dev\"",
+    ] {
+        let (status, err) =
+            post_as(&app, ADMIN, &list_devices, &json!({ "filter": bad_filter })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_filter}: {err}");
+        assert_eq!(grdr_code(&err), "GRDR-ACTIVITY-0003", "{bad_filter}: {err}");
+    }
+
+    let (status, ok_filter) = post_as(
+        &app,
+        ADMIN,
+        &list_devices,
+        &json!({ "filter": "os = \"linux\"" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ok_filter}");
+    assert_eq!(ok_filter["devices"].as_array().unwrap().len(), 1);
+
+    let (status, art_ok) = post_as(&app, ADMIN, &list_artifacts, &json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{art_ok}");
+    assert!(
+        !art_ok.to_string().contains("usr_default_dev")
+            && !art_ok.to_string().contains("usr_unlisted"),
+        "pseudonymous ListArtifacts exposed userId: {art_ok}"
+    );
+    let (status, art_err) = post_as(
+        &app,
+        ADMIN,
+        &list_artifacts,
+        &json!({ "filter": "user_id = \"usr_default_dev\"" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{art_err}");
+    assert_eq!(grdr_code(&art_err), "GRDR-ACTIVITY-0003", "{art_err}");
 }

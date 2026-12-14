@@ -5,7 +5,7 @@
 
 use std::sync::LazyLock;
 
-use crate::analyze::deflate::GunzipErr;
+use crate::deflate::GunzipErr;
 
 const FAST_BITS: u8 = 9;
 const FAST_SIZE: usize = 1 << FAST_BITS;

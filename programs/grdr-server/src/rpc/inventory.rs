@@ -1,37 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::sync::Arc;
-
 use axum::body::Body;
-use axum::extract::{Extension, State};
+use axum::extract::State;
 use axum::http::Request;
 use axum::response::Response;
 
 use grdr_model::proto_conv::{
     agent_to_proto, artifact_to_proto, connect_config_to_proto, deployment_key_to_proto,
     device_to_proto, integration_to_proto, mcp_to_proto, mdm_render_to_proto, proto_to_mdm_format,
-    proto_to_update_report,
 };
 use grdr_model::{
     CreateDeploymentKeyRequest as ModelCreateKeyReq, MdmRenderRequest as ModelMdmReq,
 };
 use grdr_proto::api::inventory::{
     AgentInventoryItem, CheckIntegrationReadinessRequest, CheckIntegrationReadinessResponse,
-    CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, DeviceCheckinRequest,
-    GetConnectConfigRequest, ListAgentsRequest, ListAgentsResponse, ListArtifactsRequest,
-    ListArtifactsResponse, ListDevicesRequest, ListDevicesResponse, ListIntegrationsRequest,
-    ListIntegrationsResponse, ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem,
-    RenderMdmConfigRequest, RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
+    CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, GetConnectConfigRequest,
+    ListAgentsRequest, ListAgentsResponse, ListArtifactsRequest, ListArtifactsResponse,
+    ListDevicesRequest, ListDevicesResponse, ListIntegrationsRequest, ListIntegrationsResponse,
+    ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem, RenderMdmConfigRequest,
+    RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
 };
-use grdr_proto::common::{
-    AuditClass, CollectionKind, ConfirmClass, IdempotencyLevel, MethodDescriptor, RateClass,
-};
-use grdr_wire::checkin_reply::checkin_reply_to_proto;
-use grdr_wire::device_request::{
-    CHECKIN_PATH, ENROL_DEVICE_PATH, PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH,
-};
-use jiff::Timestamp;
+use grdr_proto::common::CollectionKind;
 
 use crate::aip::collections::{
     AGENT_DEFAULT_ORDER, AGENT_FILTERS, AGENT_SORT, ARTIFACT_DEFAULT_ORDER, ARTIFACT_FILTERS,
@@ -39,43 +29,14 @@ use crate::aip::collections::{
     MCP_FILTERS, MCP_SORT,
 };
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
-use crate::device_auth::{
-    EndpointRequest, audit_denial, require_device_administrator, require_tenant_console,
-};
-use crate::fleet_reply::{RequestBinding, sign_checkin_response};
+use crate::device_auth::{require_device_administrator, require_tenant_console};
 use crate::rpc::{
-    CollectionPageSpec, PageParams, page_collection_ctx, revision_for_ctx, run_rpc, run_rpc_ctx,
-    run_rpc_descriptor,
+    CollectionPageSpec, PageParams, page_collection_bound, page_collection_ctx,
+    privacy_page_binding, revision_for_ctx, run_rpc_ctx,
 };
 use crate::store::AppState;
 
-static REPORT_UPDATE_DESC: MethodDescriptor = MethodDescriptor {
-    service: "grdr.fleet.v1alpha1.FleetService",
-    method: "ReportUpdate",
-    path: REPORT_UPDATE_PATH,
-    idempotency: IdempotencyLevel::Unknown,
-    scope: "inventory:write",
-    alt_scope: None,
-    audit: AuditClass::Mutation,
-    rate_class: RateClass::Standard,
-    confirm: ConfirmClass::None,
-    mcp_exposed: false,
-    collection: Some(CollectionKind::Devices),
-};
-
-static PENDING_COMMANDS_DESC: MethodDescriptor = MethodDescriptor {
-    service: "grdr.fleet.v1alpha1.FleetService",
-    method: "PendingCommands",
-    path: PENDING_COMMANDS_PATH,
-    idempotency: IdempotencyLevel::NoSideEffects,
-    scope: "inventory:read",
-    alt_scope: None,
-    audit: AuditClass::Read,
-    rate_class: RateClass::Standard,
-    confirm: ConfirmClass::None,
-    mcp_exposed: false,
-    collection: Some(CollectionKind::Devices),
-};
+pub use super::inventory_fleet::{device_checkin, enrol_device, pending_commands, report_update};
 
 pub async fn list_devices(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
@@ -84,8 +45,10 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
         request,
         |state, auth, req: ListDevicesRequest| async move {
             require_tenant_console(&auth)?;
-            let devices = state.devices_in(&auth.tenant_id).await?;
-            let (paged, rev) = page_collection_ctx(
+            let (devices, identity_mode) = state
+                .devices_in_filtered(&auth.tenant_id, &req.filter)
+                .await?;
+            let (paged, rev) = page_collection_bound(
                 &state,
                 &auth,
                 devices,
@@ -102,6 +65,7 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
                     allowed_sort: DEVICE_SORT,
                     default_order: DEVICE_DEFAULT_ORDER,
                 },
+                privacy_page_binding(identity_mode),
             )?;
             Ok((
                 ListDevicesResponse {
@@ -114,64 +78,6 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
         },
     )
     .await
-}
-
-pub async fn device_checkin(
-    State(state): State<AppState>,
-    Extension(endpoint): Extension<Arc<EndpointRequest>>,
-    request: Request<Body>,
-) -> Response {
-    run_device_checkin(CHECKIN_PATH, state, endpoint, request).await
-}
-
-pub async fn enrol_device(
-    State(state): State<AppState>,
-    Extension(endpoint): Extension<Arc<EndpointRequest>>,
-    request: Request<Body>,
-) -> Response {
-    run_device_checkin(ENROL_DEVICE_PATH, state, endpoint, request).await
-}
-
-async fn run_device_checkin(
-    path: &'static str,
-    state: AppState,
-    endpoint: Arc<EndpointRequest>,
-    request: Request<Body>,
-) -> Response {
-    let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
-    let signing_state = state.clone();
-    let server_time = Timestamp::now();
-    let reply = run_rpc(
-        path,
-        state,
-        request,
-        move |state, req: DeviceCheckinRequest| async move {
-            let model_req = super::inventory_checkin::decode_checkin_request(&state.limits, req)?;
-            let kind = if endpoint.enrol_token.is_some() {
-                "device.enrol_denied"
-            } else {
-                "device.checkin_denied"
-            };
-            let res = audit_denial(
-                &state,
-                kind,
-                &endpoint,
-                state
-                    .checkin_device(&endpoint, model_req, server_time)
-                    .await,
-            )
-            .await?;
-            state.bump_revision(CollectionKind::Devices);
-            state.bump_revision(CollectionKind::Agents);
-            state.bump_revision(CollectionKind::McpServers);
-            state.bump_revision(CollectionKind::Artifacts);
-            state.bump_revision(CollectionKind::Users);
-            state.bump_revision(CollectionKind::Keys);
-            Ok((checkin_reply_to_proto(&res), None))
-        },
-    )
-    .await;
-    sign_checkin_response(&signing_state, &binding, reply, server_time).await
 }
 
 pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) -> Response {
@@ -275,8 +181,10 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
         request,
         |state, auth, req: ListArtifactsRequest| async move {
             require_tenant_console(&auth)?;
-            let artifacts = state.artifacts_in(&auth.tenant_id).await?;
-            let (paged, rev) = page_collection_ctx(
+            let (artifacts, identity_mode) = state
+                .artifacts_in_filtered(&auth.tenant_id, &req.filter)
+                .await?;
+            let (paged, rev) = page_collection_bound(
                 &state,
                 &auth,
                 artifacts,
@@ -293,6 +201,7 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
                     allowed_sort: ARTIFACT_SORT,
                     default_order: ARTIFACT_DEFAULT_ORDER,
                 },
+                privacy_page_binding(identity_mode),
             )?;
             Ok((
                 ListArtifactsResponse {
@@ -472,70 +381,4 @@ pub async fn check_integration_readiness(
         },
     )
     .await
-}
-
-pub async fn report_update(
-    State(state): State<AppState>,
-    Extension(endpoint): Extension<Arc<EndpointRequest>>,
-    request: Request<Body>,
-) -> Response {
-    let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
-    let signing_state = state.clone();
-    let server_time = Timestamp::now();
-    let reply = run_rpc_descriptor(
-        &REPORT_UPDATE_DESC,
-        state,
-        request,
-        move |state, _auth, req: grdr_proto::canonical::fleet::UpdateReport| async move {
-            let model_report = proto_to_update_report(req).map_err(|detail| {
-                ApiError::invalid_argument(
-                    CODE_API_BAD_REQUEST,
-                    "INVALID_UPDATE_REPORT",
-                    detail,
-                    "Supply a valid UpdateReport message.",
-                )
-            })?;
-            let resp = audit_denial(
-                &state,
-                "device.update_report_denied",
-                &endpoint,
-                state
-                    .record_update_report(&endpoint, model_report, server_time)
-                    .await,
-            )
-            .await?;
-            Ok((resp, None))
-        },
-    )
-    .await;
-    sign_checkin_response(&signing_state, &binding, reply, server_time).await
-}
-
-pub async fn pending_commands(
-    State(state): State<AppState>,
-    Extension(endpoint): Extension<Arc<EndpointRequest>>,
-    request: Request<Body>,
-) -> Response {
-    let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
-    let signing_state = state.clone();
-    let server_time = Timestamp::now();
-    let reply = run_rpc_descriptor(
-        &PENDING_COMMANDS_DESC,
-        state,
-        request,
-        move |state, _auth, req: grdr_proto::canonical::fleet::PendingCommandsRequest| async move {
-            let resp = audit_denial(
-                &state,
-                "device.commands_denied",
-                &endpoint,
-                state
-                    .pending_commands_for_device(&endpoint, &req.device_id)
-                    .await,
-            )
-            .await?;
-            Ok((resp, None))
-        },
-    )
-    .await;
-    sign_checkin_response(&signing_state, &binding, reply, server_time).await
 }

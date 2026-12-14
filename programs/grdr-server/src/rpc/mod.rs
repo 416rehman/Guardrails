@@ -10,6 +10,7 @@ pub mod device_admission;
 pub mod device_keys;
 pub mod inventory;
 pub(crate) mod inventory_checkin;
+pub(crate) mod inventory_fleet;
 pub mod operations;
 pub mod operator;
 pub mod operator_audit;
@@ -63,6 +64,7 @@ pub use paging::{
     CollectionPageSpec, PageBinding, PageParams, page_collection_at, page_collection_bound,
     page_collection_ctx, revision_for_ctx,
 };
+pub(crate) use paging::{check_filter_privacy, privacy_page_binding};
 
 pub(crate) const PUBLIC_HEALTH_PRINCIPAL_ID: &str = "public-health";
 const PUBLIC_HEALTH_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth";

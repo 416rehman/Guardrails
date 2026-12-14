@@ -4,17 +4,25 @@
 use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
-    AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest, DeviceCheckinResponse,
-    Grant, KillSwitchState, SignatureStatus, verify_grant, verify_pack,
+    ArtifactEntry, AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest,
+    DeviceCheckinResponse, Grant, IdentityMode, KillSwitchState, SignatureStatus, verify_grant,
+    verify_pack,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
 
+use crate::aip::collections::{
+    ARTIFACT_FILTERS, AgentInventoryRow, DEVICE_FILTERS, McpInventoryRow,
+};
+use crate::aip::filter::FilterFieldSpec;
+use crate::connect_error::ApiError;
 use crate::device_auth::EndpointRequest;
+use crate::rpc::check_filter_privacy;
 
-use super::AppState;
 use super::device_admission::unaudited_change;
-use super::device_credentials::{EnrolRollback, forbidden, invalid_proof};
+use super::device_credentials::{DeviceCredentials, EnrolRollback, forbidden, invalid_proof};
+use super::users::{collect_sorted_artifacts, mask_devices};
+use super::{AppState, StoreData};
 
 const ERROR_CODE_PREFIX: &str = "GRDR-";
 const ERROR_CODE_MAX_LEN: usize = 32;
@@ -278,6 +286,100 @@ impl AppState {
         })
     }
 
+    /// The inventory a console of `org_id` sees: the devices enrolled in it, masked for the
+    /// organisation's privacy mode. A device with no enrolment is listed to no organisation.
+    pub(crate) async fn devices_in(&self, org_id: &str) -> Result<Vec<Device>, CodedError> {
+        let credentials = self.credentials()?;
+        let guard = self.inner.read().await;
+        Ok(collect_enrolled_devices(&credentials, &guard, org_id).0)
+    }
+
+    pub(crate) async fn devices_in_filtered(
+        &self,
+        org_id: &str,
+        filter: &str,
+    ) -> Result<(Vec<Device>, IdentityMode), ApiError> {
+        self.filtered_enrolled_devices(org_id, filter, DEVICE_FILTERS)
+            .await
+    }
+
+    pub(crate) async fn agent_rows_in(
+        &self,
+        org_id: &str,
+    ) -> Result<Vec<AgentInventoryRow>, CodedError> {
+        let devices = self.devices_in(org_id).await?;
+        Ok(devices
+            .into_iter()
+            .flat_map(|dev| {
+                let device_id = dev.id;
+                let device_name = dev.hostname;
+                dev.agents.into_iter().map(move |agent| AgentInventoryRow {
+                    composite_id: format!("{}:{}", device_id, agent.id),
+                    device_id: device_id.clone(),
+                    device_name: device_name.clone(),
+                    agent,
+                })
+            })
+            .collect())
+    }
+
+    pub(crate) async fn mcp_rows_in(
+        &self,
+        org_id: &str,
+    ) -> Result<Vec<McpInventoryRow>, CodedError> {
+        let devices = self.devices_in(org_id).await?;
+        Ok(devices
+            .into_iter()
+            .flat_map(|dev| {
+                let device_id = dev.id;
+                let device_name = dev.hostname;
+                dev.mcp_servers
+                    .into_iter()
+                    .map(move |server| McpInventoryRow {
+                        composite_id: format!(
+                            "{}:{}:{}",
+                            device_id, server.source_agent, server.name
+                        ),
+                        device_id: device_id.clone(),
+                        device_name: device_name.clone(),
+                        server,
+                    })
+            })
+            .collect())
+    }
+
+    pub(crate) async fn artifacts_in(
+        &self,
+        org_id: &str,
+    ) -> Result<Vec<ArtifactEntry>, CodedError> {
+        let devices = self.devices_in(org_id).await?;
+        Ok(collect_sorted_artifacts(&devices))
+    }
+
+    pub(crate) async fn artifacts_in_filtered(
+        &self,
+        org_id: &str,
+        filter: &str,
+    ) -> Result<(Vec<ArtifactEntry>, IdentityMode), ApiError> {
+        let (devices, identity_mode) = self
+            .filtered_enrolled_devices(org_id, filter, ARTIFACT_FILTERS)
+            .await?;
+        Ok((collect_sorted_artifacts(&devices), identity_mode))
+    }
+
+    async fn filtered_enrolled_devices(
+        &self,
+        org_id: &str,
+        filter: &str,
+        allowed_filters: &[FilterFieldSpec],
+    ) -> Result<(Vec<Device>, IdentityMode), ApiError> {
+        let credentials = self.credentials()?;
+        let guard = self.inner.read().await;
+        let identity_mode = guard.effective_privacy_for(org_id).identity_mode;
+        check_filter_privacy(identity_mode, filter, allowed_filters, &self.limits.filter)?;
+        Ok(collect_enrolled_devices(&credentials, &guard, org_id))
+    }
+
     pub async fn record_update_report(
         &self,
         endpoint: &EndpointRequest,
@@ -376,4 +478,25 @@ impl AppState {
             commands: Vec::new(),
         })
     }
+}
+
+fn collect_enrolled_devices(
+    credentials: &DeviceCredentials,
+    data: &StoreData,
+    org_id: &str,
+) -> (Vec<Device>, IdentityMode) {
+    let identity_mode = data.effective_privacy_for(org_id).identity_mode;
+    let mut devices: Vec<Device> = data
+        .devices
+        .iter()
+        .filter(|device| {
+            credentials
+                .devices
+                .get(&device.id)
+                .is_some_and(|enrolled| enrolled.org_id == org_id)
+        })
+        .cloned()
+        .collect();
+    mask_devices(&mut devices, data, org_id);
+    (devices, identity_mode)
 }
