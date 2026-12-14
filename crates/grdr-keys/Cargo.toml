@@ -34,7 +34,8 @@ url = { workspace = true, features = ["serde"] }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-grdr-keys = { path = ".", features = ["testkit"] }
+# Keep the Rust crate name as the distinct key for Release Please.
+grdr_keys = { package = "grdr-keys", path = ".", features = ["testkit"] }
 grdr-ports-testkit = { workspace = true }
 uuid = { workspace = true }
 

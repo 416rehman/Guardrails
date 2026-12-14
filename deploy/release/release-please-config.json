@@ -7,6 +7,7 @@
   "bump-minor-pre-major": true,
   "bump-patch-for-minor-pre-major": true,
   "commit-search-depth": 2000,
+  "bootstrap-sha": "7c093154ce7ffae6c02d2165c176f4bbee2a2c3c",
   "include-component-in-tag": true,
   "include-v-in-tag": true,
   "tag-separator": "-",

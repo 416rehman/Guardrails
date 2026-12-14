@@ -186,16 +186,20 @@ impl<S: FrameStream> PendingPeer<S> {
         }
         validate_client_nonce(&hello.client_nonce)?;
 
-        match (self.pre_peer.take(), post_read) {
-            (Some(verified), None) => Ok(verified),
+        let verified = match (self.pre_peer.take(), post_read) {
+            (Some(verified), None) => verified,
             (_, Some(verify_fn)) => {
                 let claims = verify_fn(&mut self.stream)?;
-                verify_client_peer(&claims, self.connected_at_ticks, &self.policy)
+                verify_client_peer(&claims, self.connected_at_ticks, &self.policy)?
             }
-            (None, None) => Err(Refusal::UnauthenticatedPeer(Evidence::MissingPeerToken {
-                detail: "deferred peer verification callback required".to_string(),
-            })),
-        }
+            (None, None) => {
+                return Err(Refusal::UnauthenticatedPeer(Evidence::MissingPeerToken {
+                    detail: "deferred peer verification callback required".to_string(),
+                }));
+            }
+        };
+        verify_hello_pid(hello, &verified)?;
+        Ok(verified)
     }
 
     fn send_handshake_refusal(&mut self, stream_id: u64, refusal: &Refusal, max_bytes: usize) {
