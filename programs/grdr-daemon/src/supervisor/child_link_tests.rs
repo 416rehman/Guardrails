@@ -2438,6 +2438,7 @@ fn reconcile_trusted_keys_distinguishes_engine_pending_from_local_store_failure(
     );
     let enrolled = crate::enrolment_record::EnrolledLink {
         server_url: crate::enrolment_record::fixtures::SERVER.to_owned(),
+        server_org_id: None,
         trust: grdr_model::enrolment::FleetTrust {
             deployment_id: Some("dep-reconcile".to_owned()),
             pinned_keys: vec![grdr_model::TrustedKeyInfo::new(

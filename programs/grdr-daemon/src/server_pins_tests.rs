@@ -65,6 +65,7 @@ fn trust(pins: &[&str]) -> FleetTrust {
 fn link(pins: &[&str], joined_at: Timestamp) -> FleetLink {
     FleetLink::Enrolled(EnrolledLink {
         server_url: SERVER.to_owned(),
+        server_org_id: None,
         trust: trust(pins),
         joined_at: Some(joined_at),
     })

@@ -227,6 +227,7 @@ mod tests {
     fn link(server: &str, deployment: &str, key_ids: &[&str]) -> EnrolledLink {
         EnrolledLink {
             server_url: server.to_owned(),
+            server_org_id: None,
             trust: FleetTrust {
                 deployment_id: Some(deployment.to_owned()),
                 pinned_keys: key_ids.iter().map(|id| key(id)).collect(),

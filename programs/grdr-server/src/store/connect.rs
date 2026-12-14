@@ -64,7 +64,7 @@ impl AppState {
             deployment_keys,
             otlp: {
                 let mut otlp = guard.otlp_config.clone();
-                otlp.enabled = guard.operator_ceiling.telemetry_export(otlp.enabled);
+                otlp.enabled = guard.operator_ceiling().telemetry_export(otlp.enabled);
                 otlp
             },
             integrations,

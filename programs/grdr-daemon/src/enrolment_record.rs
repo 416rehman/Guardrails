@@ -26,6 +26,7 @@ pub(crate) const CODE_ENROLMENT: &str = "GRDR-DAEM-0001";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EnrolledLink {
     pub(crate) server_url: String,
+    pub(crate) server_org_id: Option<String>,
     pub(crate) trust: FleetTrust,
     /// When the machine joined; `None` while it is joining or for a command-line link.
     pub(crate) joined_at: Option<Timestamp>,
@@ -89,14 +90,21 @@ pub(crate) fn refusal(reason: &str) -> String {
 }
 
 fn link_of(record: &DeviceLifecycleState) -> Option<EnrolledLink> {
-    let joined_at = match record {
-        DeviceLifecycleState::Enrolled { joined_at, .. } => Some(*joined_at),
-        DeviceLifecycleState::Standalone { .. } | DeviceLifecycleState::Enrolling { .. } => None,
+    let (joined_at, server_org_id) = match record {
+        DeviceLifecycleState::Enrolled {
+            joined_at,
+            server_org_id,
+            ..
+        } => (Some(*joined_at), clean_opt(Some(server_org_id))),
+        DeviceLifecycleState::Standalone { .. } | DeviceLifecycleState::Enrolling { .. } => {
+            (None, None)
+        }
     };
     record
         .server_link()
         .map(|(server_url, trust)| EnrolledLink {
             server_url: server_url.to_owned(),
+            server_org_id,
             trust: trust.clone(),
             joined_at,
         })
@@ -113,7 +121,7 @@ pub(crate) fn read_signed_record(
         .map_err(|e| format!("limits unavailable: {e}"))?
         .enrolment_record_max_bytes;
     let path = state_dir.join(ENROLMENT_RECORD_FILE);
-    let Some(raw) = read_trusted_file_for_profile(&path, max_bytes, protected)? else {
+    let Some(raw) = read_trusted_file_with_trust(&path, max_bytes, protected)? else {
         return Ok(None);
     };
     let label = redact_path_label(&path);
@@ -134,10 +142,10 @@ pub(crate) fn read_signed_record(
 /// Reads a regular, non-symlink file within `max_bytes` that passes the owner and mode trust
 /// check. `None` means the file does not exist.
 pub(crate) fn read_trusted_file(path: &Path, max_bytes: u64) -> Result<Option<String>, String> {
-    read_trusted_file_for_profile(path, max_bytes, false)
+    read_trusted_file_with_trust(path, max_bytes, false)
 }
 
-fn read_trusted_file_for_profile(
+pub(crate) fn read_trusted_file_with_trust(
     path: &Path,
     max_bytes: u64,
     protected: bool,
@@ -194,12 +202,12 @@ fn merge_overrides(
             .as_ref()
             .and_then(|link| link.trust.deployment_id.clone())
     });
-    let (mut trust, joined_at) = record
-        .filter(|link| link.server_url == server_url && link.trust.deployment_id == deployment_id)
-        .map_or_else(
-            || (FleetTrust::default(), None),
-            |link| (link.trust, link.joined_at),
-        );
+    let matched = record
+        .filter(|link| link.server_url == server_url && link.trust.deployment_id == deployment_id);
+    let (server_org_id, mut trust, joined_at) = matched.map_or_else(
+        || (None, FleetTrust::default(), None),
+        |link| (link.server_org_id, link.trust, link.joined_at),
+    );
     trust.deployment_id = deployment_id;
     for pin in overrides
         .spki_pins
@@ -212,12 +220,13 @@ fn merge_overrides(
     }
     Ok(Some(EnrolledLink {
         server_url,
+        server_org_id,
         trust,
         joined_at,
     }))
 }
 
-fn clean_opt(raw: Option<&str>) -> Option<String> {
+pub(crate) fn clean_opt(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
@@ -371,6 +380,7 @@ mod tests {
             resolve(&dir, Profile::Protected),
             FleetLink::Enrolled(EnrolledLink {
                 server_url: SERVER.to_owned(),
+                server_org_id: Some("org_test".to_owned()),
                 trust,
                 joined_at: Some(Timestamp::UNIX_EPOCH),
             })
