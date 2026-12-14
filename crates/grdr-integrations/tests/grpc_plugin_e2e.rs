@@ -18,7 +18,7 @@ use axum::Router;
 use axum::routing::post;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use grdr_crypto::{Sha256Hasher, SigningKeypair};
+use grdr_crypto::{Sha256Hasher, SigningKeypair, sha256_hex};
 use grdr_egress::{EgressPolicy, OrgEgressSettings};
 use grdr_integrations::adapter::{
     AdapterActRequest, AdapterDeliverRequest, AdapterDeliveryItem, AdapterKind, AdapterPollRequest,
@@ -39,14 +39,18 @@ use grdr_integrations::plugin_host::{
     verify_plugin_binary_file,
 };
 use grdr_integrations::wasm_runtime::{
-    WasmComponentLimits, WasmComponentManifest, WasmComponentRuntime, WasmExportKind, WasmGrant,
+    CONNECTOR_WORLD, WasmComponentArtifact, WasmComponentManifest, WasmComponentRuntime,
+    WasmComponentSignature, WasmExportKind, WasmHostContext,
 };
 use grdr_ipc_os::LocalEndpointAddress;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline};
+use grdr_model::{KeyPurpose, SigningKeypairExt};
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir,
     open_nofollow_file, verify_open_dir_trust, verify_open_file_trust,
 };
+use grdr_ports::Clock;
+use grdr_schema::limits::load_embedded_limits;
 use grdr_wire::peer_auth::Profile;
 use jiff::Timestamp;
 use serde_json::json;
@@ -985,33 +989,68 @@ fn build_manifest_adapter() -> TestRes<Arc<dyn IntegrationAdapter>> {
     )?))
 }
 
+struct AdapterTestClock;
+
+impl Clock for AdapterTestClock {
+    fn now_timestamp(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn monotonic_ms(&self) -> u64 {
+        0
+    }
+}
+
 fn build_wasm_adapter() -> TestRes<Arc<dyn IntegrationAdapter>> {
     let kp = SigningKeypair::generate()?;
-    let rt = WasmComponentRuntime::new(
-        WasmComponentManifest {
-            world: "grdr:integration/deliver@0.1.0".to_owned(),
-            wasm_sha256: "ef".repeat(32),
-            grants: BTreeSet::from([WasmGrant::Egress]),
-            allowed_hosts: vec!["127.0.0.1".to_owned()],
-            allowed_secret_refs: BTreeSet::new(),
-            exported_entry: WasmExportKind::Deliver,
+    let bytes = wat::parse_str(
+        r#"(component
+            (type $bytes (list u8))
+            (core module $memory
+                (memory (export "memory") 1)
+                (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+                    i32.const 4096))
+            (core instance $memory-i (instantiate $memory))
+            (alias core export $memory-i "memory" (core memory $mem))
+            (alias core export $memory-i "realloc" (core func $realloc))
+            (core module $logic
+                (import "memory" "memory" (memory 1))
+                (func (export "entry") (param $ptr i32) (param $len i32) (result i32)
+                    i32.const 0 local.get $ptr i32.store
+                    i32.const 4 local.get $len i32.store
+                    i32.const 0))
+            (core instance $logic-i
+                (instantiate $logic (with "memory" (instance $memory-i))))
+            (func $entry (param "input" $bytes) (result $bytes)
+                (canon lift (core func $logic-i "entry") (memory $mem) (realloc $realloc)))
+            (export "deliver" (func $entry)))"#,
+    )?;
+    let manifest = WasmComponentManifest {
+        world: CONNECTOR_WORLD.to_owned(),
+        wasm_sha256: sha256_hex(&bytes),
+        grants: BTreeSet::new(),
+        allowed_hosts: Vec::new(),
+        allowed_secret_refs: BTreeSet::new(),
+        exported_entry: WasmExportKind::Deliver,
+    };
+    let signature = WasmComponentSignature::sign(&manifest, &kp)?;
+    let trusted = [kp.public_info_for(&[KeyPurpose::ConnectorPlugin])];
+    let limits = load_embedded_limits()?.server.connector_wasm;
+    let clock: Arc<dyn Clock> = Arc::new(AdapterTestClock);
+    let host = WasmHostContext::new(loopback_policy()?, BTreeMap::new(), clock);
+    let rt = WasmComponentRuntime::load(
+        WasmComponentArtifact {
+            manifest: &manifest,
+            bytes: &bytes,
+            signature: &signature,
         },
-        WasmComponentLimits {
-            max_memory_bytes: 1_048_576,
-            max_fuel: 1_000_000,
-            max_wall_time_ms: 5_000,
-            max_send_calls: 10,
-            max_emitted_records: 100,
-            max_kv_bytes: 65_536,
-        },
-        BTreeMap::new(),
-        kp,
-    );
+        &trusted,
+        limits,
+        host,
+    )?;
     Ok(Arc::new(WasmComponentAdapter::new(
         "wasm-1".to_owned(),
-        "https://127.0.0.1:9443/wasm".to_owned(),
         Arc::new(tokio::sync::Mutex::new(rt)),
-        loopback_policy()?,
     )))
 }
 

@@ -30,7 +30,6 @@ const FALLBACK_ENTROPY_BYTES: usize = 16;
 const FALLBACK_HEX_CHARS: usize = 32;
 const FILENAME_SEGMENT_BYTES: usize = 255;
 const WINDOWS_SID_SEGMENTS: usize = 16;
-const LOCK_POLL: Duration = Duration::from_millis(5);
 
 /// Local account identity encoded in a Protected dropbox subdirectory name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,15 +254,21 @@ pub fn daemon_windows_service_name() -> Option<String> {
 /// Takes the exclusive spool lock, polling until `wait` has passed. `Ok(false)` means another
 /// process still holds it.
 pub fn lock_spool_within(lock: &File, wait: Duration) -> std::io::Result<bool> {
+    let poll = Duration::from_millis(
+        crate::limits::embedded_limits()
+            .map_err(|err| std::io::Error::other(err.to_string()))?
+            .hook_offline_lock_poll_ms,
+    );
     let started = Instant::now();
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(true),
             Err(TryLockError::WouldBlock) => {
-                if started.elapsed() >= wait {
+                let remaining = wait.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
                     return Ok(false);
                 }
-                std::thread::sleep(LOCK_POLL);
+                std::thread::sleep(poll.min(remaining));
             }
             Err(TryLockError::Error(err)) => return Err(err),
         }

@@ -32,6 +32,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
+wasmtime = { version = "51.0.1", default-features = false, features = ["async", "component-model", "cranelift", "runtime", "std"] }
 zeroize = { workspace = true }
 
 [dev-dependencies]
@@ -43,6 +44,7 @@ grdr-os-service = { workspace = true }
 grdr-peer-os = { workspace = true }
 grdr-wire = { workspace = true }
 reqwest = { workspace = true }
+wat = "1.264.0"
 
 [[test]]
 name = "grpc_plugin_e2e"

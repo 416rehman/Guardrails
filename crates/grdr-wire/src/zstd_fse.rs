@@ -6,7 +6,7 @@
 //! Pure-Rust RFC 8878 FSE distribution tables, canonical Huffman tables, and forward/reverse bit
 //! readers backing compressed Zstd block decoding (`D-22`).
 
-use crate::error::UplinkError;
+use crate::WireError;
 
 pub(crate) const MAX_FSE_LOG: u8 = 9;
 pub(crate) const MAX_HUFFMAN_BITS: u8 = 11;
@@ -62,7 +62,7 @@ impl<'a> ForwardBitReader<'a> {
         acc
     }
 
-    pub(crate) fn consume_bits(&mut self, n: usize) -> Result<(), UplinkError> {
+    pub(crate) fn consume_bits(&mut self, n: usize) -> Result<(), WireError> {
         let next = self
             .bit_pos
             .checked_add(n)
@@ -75,7 +75,7 @@ impl<'a> ForwardBitReader<'a> {
         Ok(())
     }
 
-    pub(crate) fn read_bits_lsb(&mut self, n: usize) -> Result<u32, UplinkError> {
+    pub(crate) fn read_bits_lsb(&mut self, n: usize) -> Result<u32, WireError> {
         let val = self.peek_u32_lsb(n);
         self.consume_bits(n)?;
         Ok(val)
@@ -88,7 +88,7 @@ pub(crate) struct RevBitReader<'a> {
 }
 
 impl<'a> RevBitReader<'a> {
-    pub(crate) fn new(bytes: &'a [u8]) -> Result<Self, UplinkError> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Result<Self, WireError> {
         let Some(&last) = bytes.last() else {
             return Err(zstd_err("empty zstd reverse bitstream"));
         };
@@ -108,7 +108,7 @@ impl<'a> RevBitReader<'a> {
         self.bits_left
     }
 
-    pub(crate) fn read_bits(&mut self, n: usize) -> Result<u32, UplinkError> {
+    pub(crate) fn read_bits(&mut self, n: usize) -> Result<u32, WireError> {
         if n == 0 {
             return Ok(0);
         }
@@ -151,7 +151,7 @@ impl FseTable {
         }
     }
 
-    pub(crate) fn from_normalized(accuracy_log: u8, norm: &[i16]) -> Result<Self, UplinkError> {
+    pub(crate) fn from_normalized(accuracy_log: u8, norm: &[i16]) -> Result<Self, WireError> {
         if accuracy_log > MAX_FSE_LOG || norm.len() > MAX_HUFFMAN_SYMBOLS {
             return Err(zstd_err("FSE accuracy log or symbol count exceeds limit"));
         }
@@ -252,7 +252,7 @@ impl FseTable {
         })
     }
 
-    pub(crate) fn entry(&self, state: usize) -> Result<FseEntry, UplinkError> {
+    pub(crate) fn entry(&self, state: usize) -> Result<FseEntry, WireError> {
         self.entries
             .get(state)
             .copied()
@@ -264,7 +264,7 @@ pub(crate) fn read_fse_ncount(
     bytes: &[u8],
     max_symbol: usize,
     max_accuracy_log: u8,
-) -> Result<(FseTable, usize), UplinkError> {
+) -> Result<(FseTable, usize), WireError> {
     let mut reader = ForwardBitReader::new(bytes);
     let accuracy_log = u8::try_from(reader.read_bits_lsb(4)?)
         .unwrap_or(0)
@@ -337,7 +337,7 @@ pub(crate) fn read_fse_ncount(
 }
 
 impl HuffmanTable {
-    pub(crate) fn from_weights(explicit_weights: &[u8]) -> Result<Self, UplinkError> {
+    pub(crate) fn from_weights(explicit_weights: &[u8]) -> Result<Self, WireError> {
         if explicit_weights.is_empty() || explicit_weights.len() >= MAX_HUFFMAN_SYMBOLS {
             return Err(zstd_err("invalid zstd Huffman weight count"));
         }
@@ -423,7 +423,7 @@ impl HuffmanTable {
         stream: &[u8],
         expected_len: usize,
         out: &mut Vec<u8>,
-    ) -> Result<(), UplinkError> {
+    ) -> Result<(), WireError> {
         let mut reader = RevBitReader::new(stream)?;
         let bits = usize::from(self.max_bits);
         for _ in 0..expected_len {
@@ -446,8 +446,6 @@ impl HuffmanTable {
     }
 }
 
-pub(crate) fn zstd_err(msg: &str) -> UplinkError {
-    UplinkError::AckUnverified {
-        reason: msg.to_string(),
-    }
+pub(crate) fn zstd_err(msg: &str) -> WireError {
+    WireError::Codec(msg.to_owned())
 }
