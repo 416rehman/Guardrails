@@ -13,6 +13,7 @@ use crate::conductor::AcpConductorConfig;
 use crate::conductor_fs::{
     current_ts, evaluate_or_jsonrpc, extract_session, jsonrpc_error, make_control_call,
 };
+use crate::path_confine::resolve_tool_call_target;
 use crate::{AcpError, DecisionClient, build_attempt, classify_action_kind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,15 +246,23 @@ pub(crate) async fn observe_session_update_claim<C: DecisionClient>(
         .get("title")
         .and_then(Value::as_str)
         .unwrap_or(tool_id);
-    let target = update
-        .get("rawInput")
-        .and_then(|r| {
-            r.get("path")
-                .or_else(|| r.get("command"))
-                .or_else(|| r.get("url"))
-        })
-        .and_then(Value::as_str)
-        .unwrap_or(title);
+    let action_class = classify_action_kind(kind, title);
+    let target = match resolve_tool_call_target(
+        &cfg.workspace_root,
+        action_class,
+        update.get("rawInput"),
+        title,
+    ) {
+        Ok(resolved) => resolved,
+        Err(reason) => {
+            tracing::warn!(
+                action_class = ?action_class,
+                reason,
+                "ACP session/update claim target failed workspace confinement"
+            );
+            return;
+        }
+    };
     let Ok(now) = current_ts() else {
         return;
     };
@@ -261,8 +270,8 @@ pub(crate) async fn observe_session_update_claim<C: DecisionClient>(
         &json!(tool_id),
         &cfg.agent_name,
         extract_session(params, &cfg.session_id),
-        classify_action_kind(kind, title),
-        target,
+        action_class,
+        &target,
         format!("ACP claim {update_kind} {tool_id} {title}"),
     );
     let attempt = build_attempt(&call, now);

@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::brand::{BRAND_MANIFEST_RAW, parse_brand_display_toml, quoted_values};
+use crate::brand::{BrandManifest, BrandOsIdentity, embedded};
 
 pub const WINDOWS_SERVICES_MANIFEST_RAW: &str =
     include_str!("../../../deploy/packaging/windows/grdr-services.json");
@@ -105,22 +105,18 @@ impl WindowsAccountKind {
 impl WindowsServiceModel {
     /// Parses the embedded `brand.toml` and `deploy/packaging/windows/grdr-services.json`.
     pub fn embedded() -> Result<Self, String> {
-        Self::parse(BRAND_MANIFEST_RAW, WINDOWS_SERVICES_MANIFEST_RAW)
+        let brand = embedded().map_err(|err| err.to_string())?;
+        Self::from_brand_manifest(brand, WINDOWS_SERVICES_MANIFEST_RAW)
     }
 
     /// Parses and validates `services_json_raw` against `[os_identity]` keys in `brand_toml_raw`.
     pub fn parse(brand_toml_raw: &str, services_json_raw: &str) -> Result<Self, String> {
-        let display = parse_brand_display_toml(brand_toml_raw)?;
-        let pairs = quoted_values(brand_toml_raw)?;
-        let find_os = |key: &str| {
-            pairs
-                .iter()
-                .find(|(sec, k, _)| sec == "os_identity" && k == key)
-                .map(|(_, _, val)| val.clone())
-                .filter(|val| !val.is_empty())
-        };
-        let windows_data_dir = find_os("windows_data_dir")
-            .ok_or_else(|| "brand manifest missing os_identity.windows_data_dir".to_owned())?;
+        let brand = BrandManifest::parse_source(brand_toml_raw).map_err(|err| err.to_string())?;
+        Self::from_brand_manifest(&brand, services_json_raw)
+    }
+
+    fn from_brand_manifest(brand: &BrandManifest, services_json_raw: &str) -> Result<Self, String> {
+        let windows_data_dir = brand.os_identity.windows_data_dir.clone();
 
         let manifest: RawWindowsServicesManifest = serde_json::from_str(services_json_raw)
             .map_err(|err| format!("invalid grdr-services.json: {err}"))?;
@@ -143,12 +139,15 @@ impl WindowsServiceModel {
                     raw.role
                 ));
             }
-            let service_name = find_os(&raw.brand_key).ok_or_else(|| {
-                format!(
-                    "brand manifest missing os_identity.{} for {:?}",
-                    raw.brand_key, raw.role
-                )
-            })?;
+            let service_name = service_name_for_key(&brand.os_identity, &raw.brand_key)
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| {
+                    format!(
+                        "brand manifest missing os_identity.{} for {:?}",
+                        raw.brand_key, raw.role
+                    )
+                })?
+                .to_owned();
             if raw.role == WindowsServiceRole::Daemon {
                 has_daemon = true;
             }
@@ -169,7 +168,7 @@ impl WindowsServiceModel {
             return Err("grdr-services.json must declare a daemon service".to_owned());
         }
         Ok(Self {
-            short_name: display.short_name,
+            short_name: brand.identity.short_name.clone(),
             windows_data_dir,
             services,
         })
@@ -181,6 +180,16 @@ impl WindowsServiceModel {
         self.services
             .iter()
             .find(|svc| svc.role == WindowsServiceRole::Daemon)
+    }
+}
+
+fn service_name_for_key<'a>(os: &'a BrandOsIdentity, brand_key: &str) -> Option<&'a str> {
+    match brand_key {
+        "windows_daemon_service" => Some(os.windows_daemon_service.as_str()),
+        "windows_engine_service" => Some(os.windows_engine_service.as_str()),
+        "windows_uplink_service" => Some(os.windows_uplink_service.as_str()),
+        "windows_proxy_service" => Some(os.windows_proxy_service.as_str()),
+        _ => None,
     }
 }
 

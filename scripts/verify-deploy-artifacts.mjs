@@ -975,6 +975,19 @@ function initCommand(text, origin) {
   return m ? m[0].replaceAll(origin, "<origin>").replace(/\s+/g, " ").trim() : null;
 }
 
+function stageLines(text, stageName) {
+  const lines = text.split(/\r?\n/);
+  const marker = ` as ${stageName.toLowerCase()}`;
+  const start = lines.findIndex((line) => {
+    const lower = line.trim().toLowerCase();
+    return lower.startsWith("from ") && (lower.endsWith(marker) || lower.includes(`${marker} `));
+  });
+  if (start < 0) return null;
+  const rest = lines.slice(start + 1);
+  const nextFrom = rest.findIndex((line) => /^FROM\s/i.test(line));
+  return nextFrom < 0 ? rest : rest.slice(0, nextFrom);
+}
+
 // One list of build inputs: .dockerignore. Every image copies from it as a whole, and the images
 // workflow rebuilds when anything on it changes.
 function checkImageBuildContext(errors) {
@@ -1001,15 +1014,14 @@ function checkImageBuildContext(errors) {
     }
   }
   for (const file of ROOT_CONTEXT_CONTAINERFILES) {
-    const copies = readRel(file)
-      .split(/\r?\n/)
-      .filter((line) => /^COPY\s/.test(line) && !line.includes("--from="));
+    const rustStage = stageLines(readRel(file), "rust-builder");
+    const copies = (rustStage ?? []).filter((line) => /^COPY\s/.test(line) && !line.includes("--from="));
     const handKept = copies.filter((line) => /\b(?:Cargo\.toml|crates|programs|contracts|bpf|packs|spec)\b/.test(line));
     const whole = copies.filter((line) => {
       const words = line.split(" ");
       return words.slice(1, -2).every((word) => word.startsWith("--exclude=")) && words.slice(-2).join(" ") === ". ./";
     });
-    if (handKept.length > 0 || whole.length !== 1) {
+    if (!rustStage || handKept.length > 0 || whole.length !== 1) {
       errors.push(`${file}: the Rust stage must take the build context whole with "COPY . ./", not a hand-kept folder list`);
     }
   }

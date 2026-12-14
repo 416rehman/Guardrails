@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Build-time dynamic discovery of P14 agent catalogue manifests and brand config.
+//! Build-time discovery of the P14 agent catalogue manifests.
 
 use std::env;
 use std::error::Error;
@@ -40,14 +40,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     let repo_root = manifest_dir.join("..").join("..");
     let cat_dir = repo_root.join("packs").join("catalogue").join("agents");
-    let brand_path = repo_root
-        .join("contracts")
-        .join("interface")
-        .join("brand")
-        .join("brand.toml");
 
     println!("cargo:rerun-if-changed={}", cat_dir.display());
-    println!("cargo:rerun-if-changed={}", brand_path.display());
 
     let yamls = collect_sorted_yamls(&cat_dir)?;
     let mut out =

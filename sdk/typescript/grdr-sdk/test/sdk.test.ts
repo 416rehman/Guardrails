@@ -11,8 +11,8 @@ import { fileURLToPath } from "node:url";
 import {
   ActionBlocked,
   ApprovalRequired,
-  GuardrailsClient,
-  GuardrailsError,
+  GrdrClient,
+  GrdrError,
   canonicalDeclarationJson,
   claudeAgentSdkHook,
   langGraphToolMiddleware,
@@ -126,7 +126,7 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
     const fixture = JSON.parse(fixtureRaw) as AgentDeclaration;
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "grdr-ts-decl-"));
     try {
-      const client = new GuardrailsClient({ endpoint, declarationDir: tmpDir });
+      const client = new GrdrClient({ endpoint, declarationDir: tmpDir });
       const canonical = client.declare(fixture);
       assert.deepEqual(JSON.parse(canonical), fixture);
       assert.equal(canonical, canonicalDeclarationJson(fixture));
@@ -141,7 +141,7 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
     const fixture = JSON.parse(
       fs.readFileSync(path.join(CONFORMANCE_DIR, "guard-vectors.json"), "utf8"),
     ) as GuardFixture;
-    const client = new GuardrailsClient({ endpoint });
+    const client = new GrdrClient({ endpoint });
     for (const vec of fixture.vectors.slice(0, 4)) {
       const receipt = await client.decide({
         agent_name: vec.agent_name,
@@ -183,7 +183,7 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
     const prevPolicy = process.env.GRDR_ON_UNREACHABLE;
     delete process.env.GRDR_ON_UNREACHABLE;
     try {
-      const failClosedClient = new GuardrailsClient({
+      const failClosedClient = new GrdrClient({
         endpoint: "http://127.0.0.1:1",
         timeoutMs: 150,
       });
@@ -201,7 +201,7 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
       }
     }
 
-    const failOpenClient = new GuardrailsClient({
+    const failOpenClient = new GrdrClient({
       endpoint: "http://127.0.0.1:1",
       timeoutMs: 150,
       onUnreachable: "fail_open",
@@ -215,7 +215,7 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
     assert.equal(openRes.rule_id, "sdk.fail_open");
     assert.equal(openRes.degraded, true);
 
-    const client = new GuardrailsClient({ endpoint });
+    const client = new GrdrClient({ endpoint });
     const lgMiddleware = langGraphToolMiddleware(client, {
       agentName: "lg-ts",
       actionClassMap: { read_file: "file.read" },
@@ -254,7 +254,7 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
 
     assert.equal(parseVerdict("modify"), "modify");
     for (const tok of ["reject-401", "redirect-302"]) {
-      const guarded = new GuardrailsClient({
+      const guarded = new GrdrClient({
         endpoint,
         token: tok,
         onUnreachable: "fail_open",
@@ -266,18 +266,18 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
             action_class: "file.read",
             target: "README.md",
           }),
-        GuardrailsError,
+        GrdrError,
       );
     }
   });
 
   it("rejects GRDR_ON_UNREACHABLE=local_floor", () => {
-    assert.throws(() => parseFailurePolicy("local_floor"), GuardrailsError);
-    assert.throws(() => parseFailurePolicy("local-floor"), GuardrailsError);
+    assert.throws(() => parseFailurePolicy("local_floor"), GrdrError);
+    assert.throws(() => parseFailurePolicy("local-floor"), GrdrError);
     const prevPolicy = process.env.GRDR_ON_UNREACHABLE;
     process.env.GRDR_ON_UNREACHABLE = "local_floor";
     try {
-      assert.throws(() => new GuardrailsClient({ endpoint }), GuardrailsError);
+      assert.throws(() => new GrdrClient({ endpoint }), GrdrError);
     } finally {
       if (prevPolicy === undefined) {
         delete process.env.GRDR_ON_UNREACHABLE;
@@ -288,13 +288,13 @@ describe("@grdr/sdk TypeScript Agent SDK", () => {
   });
 
   it("strips multiple trailing slashes from endpoint and rejects slash-only input", async () => {
-    const client = new GuardrailsClient({ endpoint: `${endpoint}///` });
+    const client = new GrdrClient({ endpoint: `${endpoint}///` });
     const receipt = await client.decide({
       agent_name: "a",
       action_class: "exec",
       target: "echo ok",
     });
     assert.equal(receipt.verdict, "allow");
-    assert.throws(() => new GuardrailsClient({ endpoint: "///" }), GuardrailsError);
+    assert.throws(() => new GrdrClient({ endpoint: "///" }), GrdrError);
   });
 });

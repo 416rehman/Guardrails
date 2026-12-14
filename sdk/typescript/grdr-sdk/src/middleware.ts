@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import type { GuardrailsClient } from "./client.ts";
+import type { GrdrClient } from "./client.ts";
 import { AGENT_ENDPOINTS } from "./generated/endpoints.ts";
 import type { AgentDeclaration, DecisionReceipt } from "./types.ts";
 
@@ -12,7 +12,7 @@ export interface ToolCallRequest {
 }
 
 export function declareFrameworkAgent(
-  client: GuardrailsClient,
+  client: GrdrClient,
   opts: {
     agentName: string;
     framework: string;
@@ -41,7 +41,7 @@ export function declareFrameworkAgent(
 }
 
 export function langGraphToolMiddleware(
-  client: GuardrailsClient,
+  client: GrdrClient,
   opts: {
     agentName: string;
     actionClassMap?: Record<string, string>;
@@ -71,7 +71,7 @@ export function langGraphToolMiddleware(
 }
 
 export function openAiAgentsGuardrail(
-  client: GuardrailsClient,
+  client: GrdrClient,
   opts: { agentName: string; hostedTools?: string[]; sessionId?: string },
 ): (call: {
   toolName: string;
@@ -102,7 +102,7 @@ export function openAiAgentsGuardrail(
 }
 
 export function claudeAgentSdkHook(
-  client: GuardrailsClient,
+  client: GrdrClient,
   opts?: { agentName?: string; sessionId?: string },
 ): (event: {
   tool_name: string;

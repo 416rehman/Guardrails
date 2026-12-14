@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
@@ -20,6 +22,8 @@ export default defineConfig({
     },
   },
   server: {
+    // The brand logo is imported from the brand manifest's folder, outside the web workspace.
+    fs: { allow: [rootDir, resolve(rootDir, "../contracts/interface/brand")] },
     port: 5173,
     proxy: {
       "/api": {

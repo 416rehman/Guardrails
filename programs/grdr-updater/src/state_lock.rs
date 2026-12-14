@@ -35,9 +35,17 @@ impl StateLock {
             })?;
         match file.try_lock() {
             Ok(()) => Ok(Self { _file: file, path }),
-            Err(TryLockError::WouldBlock) => Err(UpdaterError::StateInUse {
-                detail: "stop the Guardrails service and try again".to_string(),
-            }),
+            Err(TryLockError::WouldBlock) => {
+                let brand = grdr_schema::brand::embedded().map_err(|e| UpdaterError::Io {
+                    detail: format!("read brand manifest: {e}"),
+                })?;
+                Err(UpdaterError::StateInUse {
+                    detail: format!(
+                        "stop the {} service and try again",
+                        brand.identity.short_name
+                    ),
+                })
+            }
             Err(TryLockError::Error(e)) => Err(UpdaterError::Io {
                 detail: format!("lock updater state: {e}"),
             }),

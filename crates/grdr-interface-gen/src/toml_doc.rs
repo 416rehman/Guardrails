@@ -32,6 +32,13 @@ struct MultilineCapture {
     buf: Vec<String>,
 }
 
+struct MultilineArrayCapture {
+    key: String,
+    start_line: usize,
+    buf: Vec<String>,
+    depth: usize,
+}
+
 impl TomlValue {
     #[must_use]
     pub fn as_str(&self) -> Option<&str> {
@@ -95,6 +102,7 @@ pub fn parse_toml_table(source: &str) -> Result<BTreeMap<String, TomlValue>, Tom
     let mut root: BTreeMap<String, TomlValue> = BTreeMap::new();
     let mut target = CursorTarget::Root;
     let mut multiline: Option<MultilineCapture> = None;
+    let mut multiline_array: Option<MultilineArrayCapture> = None;
 
     for (idx, raw_line) in source.lines().enumerate() {
         let line_no = idx.saturating_add(1);
@@ -113,6 +121,21 @@ pub fn parse_toml_table(source: &str) -> Result<BTreeMap<String, TomlValue>, Tom
         }
 
         let trimmed = strip_comment(raw_line).trim();
+        if let Some(mut arr_cap) = multiline_array.take() {
+            if !trimmed.is_empty() {
+                arr_cap.depth = update_bracket_depth(arr_cap.depth, trimmed);
+                arr_cap.buf.push(trimmed.to_owned());
+            }
+            if arr_cap.depth == 0 {
+                let joined = arr_cap.buf.join(" ");
+                let val = parse_value(&joined, arr_cap.start_line)?;
+                insert_into_target(&mut root, &target, arr_cap.key, val, arr_cap.start_line)?;
+            } else {
+                multiline_array = Some(arr_cap);
+            }
+            continue;
+        }
+
         if trimmed.is_empty() {
             continue;
         }
@@ -184,14 +207,27 @@ pub fn parse_toml_table(source: &str) -> Result<BTreeMap<String, TomlValue>, Tom
             continue;
         }
 
+        if rhs_trim.starts_with('[') {
+            let depth = update_bracket_depth(0, rhs_trim);
+            if depth > 0 {
+                multiline_array = Some(MultilineArrayCapture {
+                    key,
+                    start_line: line_no,
+                    buf: vec![rhs_trim.to_owned()],
+                    depth,
+                });
+                continue;
+            }
+        }
+
         let value = parse_value(rhs_trim, line_no)?;
         insert_into_target(&mut root, &target, key, value, line_no)?;
     }
 
-    if multiline.is_some() {
+    if multiline.is_some() || multiline_array.is_some() {
         return Err(TomlParseError::Syntax {
             line: source.lines().count(),
-            detail: "unterminated multiline string".to_owned(),
+            detail: "unterminated multiline value".to_owned(),
         });
     }
 
@@ -464,4 +500,36 @@ fn unescape_basic(raw: &str, line: usize) -> Result<String, TomlParseError> {
         }
     }
     Ok(out)
+}
+
+fn update_bracket_depth(mut depth: usize, line: &str) -> usize {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for ch in line.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else if ch == '"' {
+            in_double = true;
+        } else if ch == '\'' {
+            in_single = true;
+        } else if ch == '[' {
+            depth = depth.saturating_add(1);
+        } else if ch == ']' {
+            depth = depth.saturating_sub(1);
+        }
+    }
+    depth
 }

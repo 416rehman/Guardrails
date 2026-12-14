@@ -177,10 +177,11 @@ mod darwin {
         }
 
         fn probe_availability(&self) -> Result<(), DeviceKeyError> {
+            let bundle_id = macos_bundle_id()?;
             let nonce = grdr_crypto::random_bytes_16()?;
             let hex = grdr_crypto::encode_lower_hex(&nonce);
             let probe_label = format!(
-                "ai.guardrails.device-key.probe.v1.{}.{hex}",
+                "{bundle_id}.device-key.probe.v1.{}.{hex}",
                 std::process::id()
             );
             let created = open_or_create_se_key(&probe_label, self.access_group()?)?;
@@ -266,12 +267,21 @@ mod darwin {
     }
 
     fn keychain_label(label: &str, scope: KeyFileScope) -> Result<String, DeviceKeyError> {
+        let bundle_id = macos_bundle_id()?;
         let valid = validate_key_label(label)?;
         Ok(format!(
-            "ai.guardrails.device-key.v1.{}.{}",
+            "{bundle_id}.device-key.v1.{}.{}",
             scope_tag(scope),
             short_label_digest(valid)
         ))
+    }
+
+    fn macos_bundle_id() -> Result<&'static str, DeviceKeyError> {
+        grdr_schema::brand::embedded()
+            .map(|brand| brand.os_identity.macos_bundle_id.as_str())
+            .map_err(|err| DeviceKeyError::StoreFailed {
+                detail: format!("read brand manifest: {err}"),
+            })
     }
 
     fn validate_enclave_seckey(key: &SecKey) -> Result<(), DeviceKeyError> {

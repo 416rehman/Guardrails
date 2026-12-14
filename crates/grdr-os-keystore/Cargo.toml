@@ -13,6 +13,7 @@ renders = "none"
 [dependencies]
 base64 = { workspace = true }
 grdr-crypto = { workspace = true }
+grdr-schema = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 

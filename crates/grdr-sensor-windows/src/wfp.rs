@@ -122,10 +122,9 @@ pub fn plan_session_wfp_filters(
         ));
     }
 
-    let names = grdr_schema::load_embedded_brand_windows()
-        .map_err(WindowsSensorError::Wfp)?
-        .display
-        .wfp_rule_names;
+    let names = &grdr_schema::brand::embedded()
+        .map_err(|err| WindowsSensorError::Wfp(err.to_string()))?
+        .windows_display;
     let block = |rule_name: String, layer: WfpLayer, weight: u64| WfpFilterRule {
         rule_name,
         layer,
@@ -141,7 +140,7 @@ pub fn plan_session_wfp_filters(
     let mut rules = Vec::new();
     for layer in [WfpLayer::AleAuthConnectV4, WfpLayer::AleAuthConnectV6] {
         rules.push(block(
-            format!("{}-{layer:?}", names.session_egress_block),
+            format!("{}-{layer:?}", names.wfp_session_egress_block),
             layer,
             limits.wfp_weight_block_all,
         ));
@@ -151,7 +150,7 @@ pub fn plan_session_wfp_filters(
             protocol: Some(WfpProtocol::Tcp),
             remote_address: Some(WfpRemoteAddress::LoopbackHost),
             ..block(
-                format!("{}-{layer:?}", names.session_proxy_permit),
+                format!("{}-{layer:?}", names.wfp_session_proxy_permit),
                 layer,
                 limits.wfp_weight_allow_proxy,
             )
@@ -161,7 +160,7 @@ pub fn plan_session_wfp_filters(
                 remote_port: Some(c_port),
                 traffic: WfpTraffic::LoopbackOnly,
                 ..block(
-                    format!("{}-{layer:?}", names.session_console_loopback_block),
+                    format!("{}-{layer:?}", names.wfp_session_console_loopback_block),
                     layer,
                     limits.wfp_weight_block_console_loopback,
                 )
@@ -172,7 +171,7 @@ pub fn plan_session_wfp_filters(
     // Inbound accepts are blocked from loopback receivers and from the network alike.
     for recv_layer in [WfpLayer::AleAuthRecvAcceptV4, WfpLayer::AleAuthRecvAcceptV6] {
         rules.push(block(
-            format!("{}-{recv_layer:?}", names.session_inbound_block),
+            format!("{}-{recv_layer:?}", names.wfp_session_inbound_block),
             recv_layer,
             limits.wfp_weight_block_console_loopback,
         ));
@@ -190,10 +189,9 @@ pub fn plan_service_wfp_filters(
     service_sids: &[String],
 ) -> Result<WfpSublayerPlan, WindowsSensorError> {
     let limits = windows_sensor_limits()?;
-    let names = grdr_schema::load_embedded_brand_windows()
-        .map_err(WindowsSensorError::Wfp)?
-        .display
-        .wfp_rule_names;
+    let names = &grdr_schema::brand::embedded()
+        .map_err(|err| WindowsSensorError::Wfp(err.to_string()))?
+        .windows_display;
     let mut rules = Vec::new();
     for sid in service_sids {
         let principal = WfpPrincipalKey::ServiceSid {
@@ -202,7 +200,7 @@ pub fn plan_service_wfp_filters(
         validate_principal(&principal)?;
         for layer in [WfpLayer::AleAuthConnectV4, WfpLayer::AleAuthConnectV6] {
             rules.push(WfpFilterRule {
-                rule_name: format!("{}-{sid}", names.service_egress_block),
+                rule_name: format!("{}-{sid}", names.wfp_service_egress_block),
                 layer,
                 principal: principal.clone(),
                 action: WfpFilterAction::HardBlock,
@@ -387,10 +385,9 @@ mod tests {
 
     #[test]
     fn wfp_rule_names_follow_windows_display_brand_manifest() {
-        let names = grdr_schema::load_embedded_brand_windows()
+        let names = &grdr_schema::brand::embedded()
             .expect("brand manifest")
-            .display
-            .wfp_rule_names;
+            .windows_display;
         let session = plan_session_wfp_filters(
             WfpPrincipalKey::AppContainerPackageSid {
                 package_sid: "S-1-15-2-1001".into(),
@@ -403,23 +400,23 @@ mod tests {
             session
                 .rules
                 .iter()
-                .any(|r| r.rule_name.starts_with(&names.session_egress_block))
+                .any(|r| r.rule_name.starts_with(&names.wfp_session_egress_block))
         );
         assert!(
             session
                 .rules
                 .iter()
-                .any(|r| r.rule_name.starts_with(&names.session_proxy_permit))
+                .any(|r| r.rule_name.starts_with(&names.wfp_session_proxy_permit))
         );
         assert!(session.rules.iter().any(|r| {
             r.rule_name
-                .starts_with(&names.session_console_loopback_block)
+                .starts_with(&names.wfp_session_console_loopback_block)
         }));
         assert!(
             session
                 .rules
                 .iter()
-                .any(|r| r.rule_name.starts_with(&names.session_inbound_block))
+                .any(|r| r.rule_name.starts_with(&names.wfp_session_inbound_block))
         );
 
         let service = plan_service_wfp_filters(&["S-1-5-80-99".into()]).expect("service plan");
@@ -427,7 +424,7 @@ mod tests {
             service
                 .rules
                 .iter()
-                .all(|r| r.rule_name.starts_with(&names.service_egress_block))
+                .all(|r| r.rule_name.starts_with(&names.wfp_service_egress_block))
         );
     }
 }

@@ -14,6 +14,7 @@ COPY platform/browser-ext/package.json /src/platform/browser-ext/
 RUN pnpm fetch
 COPY web/ ./
 COPY platform/browser-ext/data/ /src/platform/browser-ext/data/
+COPY contracts/interface/brand/ /src/contracts/interface/brand/
 RUN pnpm install --offline --frozen-lockfile --ignore-scripts --filter "@grdr/console..." --filter "@grdr/operator..." \
     && pnpm run build
 
