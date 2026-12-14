@@ -1,0 +1,68 @@
+openapi: 3.1.0
+info:
+  title: grdr.common.v1alpha1
+  description: API documentation for grdr.common.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    grdr.common.v1alpha1.DataClass:
+      type: string
+      title: DataClass
+      enum:
+        - DATA_CLASS_UNSPECIFIED
+        - DATA_CLASS_IDENTIFIER
+        - DATA_CLASS_STRUCTURAL
+        - DATA_CLASS_DERIVED
+        - DATA_CLASS_CONTENT
+      description: Sensitivity data classification attached to every schema field (P8, D-51, RFC 0006).
+    grdr.common.v1alpha1.Redaction:
+      type: object
+      properties:
+        withheldClasses:
+          type: array
+          items:
+            type: string
+          title: withheld_classes
+          description: Wire names of withheld commitment data classes (for example "content.argument").
+        withheldFields:
+          type: array
+          items:
+            type: string
+          title: withheld_fields
+          description: Field paths stripped before leaving the device capture boundary.
+        reason:
+          type: string
+          title: reason
+          description: Policy or capture reason explaining why fields were withheld.
+        captureLevel:
+          type: string
+          title: capture_level
+          description: Active capture level applied at the boundary.
+      title: Redaction
+      additionalProperties: false
+      description: Explicit metadata recording what fields or classes were withheld under capture policy.
+    grdr.common.v1alpha1.Sealed:
+      type: object
+      properties:
+        recipientKeyId:
+          type: string
+          title: recipient_key_id
+          description: Recipient public encryption key identifier (customer-managed org key).
+        enc:
+          type: string
+          title: enc
+          description: AEAD/KEM cipher suite tag (for example "DHKEM(P-256,HKDF-SHA256)/AES-128-GCM").
+        ciphertext:
+          type: string
+          title: ciphertext
+          format: byte
+          description: HPKE-encrypted protobuf serialization of the withheld sensitive field.
+        innerClass:
+          title: inner_class
+          description: Underlying plaintext commitment data class wire name protected inside ciphertext.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.DataClass'
+      title: Sealed
+      additionalProperties: false
+      description: Endpoint-sealed HPKE ciphertext container placed in reserved 900..999 field twins (D-35).
+security: []

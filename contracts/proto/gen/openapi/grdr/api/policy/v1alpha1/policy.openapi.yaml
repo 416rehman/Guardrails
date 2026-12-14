@@ -1,0 +1,1221 @@
+openapi: 3.1.0
+info:
+  title: grdr.api.policy.v1alpha1
+  description: API documentation for grdr.api.policy.v1alpha1
+  version: 1.0.0
+paths:
+  /grdr.api.policy.v1alpha1.PolicyService/CreateRule:
+    post:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: CreateRule
+      description: Creates a custom policy rule in a signed pack.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.CreateRule
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.policy.v1alpha1.CreateRuleRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.CreateRuleResponse'
+  /grdr.api.policy.v1alpha1.PolicyService/DeleteRule:
+    post:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: DeleteRule
+      description: Deletes a custom policy rule.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.DeleteRule
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.policy.v1alpha1.DeleteRuleRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.DeleteRuleResponse'
+  /grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies:
+    get:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: ListBrowserPolicies
+      description: Lists browser AI application DLP policies.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.ListBrowserPolicies.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ListBrowserPoliciesRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ListBrowserPoliciesResponse'
+    post:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: ListBrowserPolicies
+      description: Lists browser AI application DLP policies.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.ListBrowserPolicies
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ListBrowserPoliciesRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ListBrowserPoliciesResponse'
+  /grdr.api.policy.v1alpha1.PolicyService/ListPacks:
+    get:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: ListPacks
+      description: Lists all policy packs and rules. Never exposed to governed agent MCP callers.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.ListPacks.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ListPacksRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ListPacksResponse'
+    post:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: ListPacks
+      description: Lists all policy packs and rules. Never exposed to governed agent MCP callers.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.ListPacks
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ListPacksRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ListPacksResponse'
+  /grdr.api.policy.v1alpha1.PolicyService/ReplayRule:
+    get:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: ReplayRule
+      description: Runs a counterfactual replay simulation for a candidate rule mode.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.ReplayRule.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ReplayRuleRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ReplayRuleResponse'
+    post:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: ReplayRule
+      description: Runs a counterfactual replay simulation for a candidate rule mode.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.ReplayRule
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ReplayRuleRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ReplayRuleResponse'
+  /grdr.api.policy.v1alpha1.PolicyService/UpdateBrowserPolicy:
+    post:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: UpdateBrowserPolicy
+      description: Updates browser AI application DLP guard settings.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.UpdateBrowserPolicy
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.policy.v1alpha1.UpdateBrowserPolicyRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.UpdateBrowserPolicyResponse'
+  /grdr.api.policy.v1alpha1.PolicyService/UpdateRule:
+    post:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: UpdateRule
+      description: Updates an existing policy rule definition.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.UpdateRule
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.policy.v1alpha1.UpdateRuleRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.UpdateRuleResponse'
+  /grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode:
+    post:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: UpdateRuleMode
+      description: Transitions a rule enforcement mode after replay verification.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.UpdateRuleMode
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.policy.v1alpha1.UpdateRuleModeRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.UpdateRuleModeResponse'
+components:
+  schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
+    connect-protocol-version:
+      type: number
+      examples:
+        - 1
+      title: Connect-Protocol-Version
+      description: Define the version of the Connect protocol
+      const: 1
+    connect-timeout-header:
+      type: number
+      examples:
+        - 1000
+      title: Connect-Timeout-Ms
+      description: Define the timeout, in ms
+    connect.error:
+      type: object
+      properties:
+        code:
+          type: string
+          examples:
+            - not_found
+          enum:
+            - canceled
+            - unknown
+            - invalid_argument
+            - deadline_exceeded
+            - not_found
+            - already_exists
+            - permission_denied
+            - resource_exhausted
+            - failed_precondition
+            - aborted
+            - out_of_range
+            - unimplemented
+            - internal
+            - unavailable
+            - data_loss
+            - unauthenticated
+          description: The status code, which should be an enum value of [google.rpc.Code][google.rpc.Code].
+        message:
+          type: string
+          description: A developer-facing error message, which should be in English. Any user-facing error message should be localized and sent in the [google.rpc.Status.details][google.rpc.Status.details] field, or localized by the client.
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/connect.error_details.Any'
+          description: A list of messages that carry the error details. There is no limit on the number of messages.
+      title: Connect Error
+      additionalProperties: true
+      description: 'Error type returned by Connect: https://connectrpc.com/docs/go/errors/#http-representation'
+    connect.error_details.Any:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'A URL that acts as a globally unique identifier for the type of the serialized message. For example: `type.googleapis.com/google.rpc.ErrorInfo`.'
+        value:
+          type: string
+          format: byte
+          description: The Protobuf message, serialized as bytes and base64-encoded. The specific message type is identified by the `type` field.
+        debug:
+          type: object
+          title: Debug
+          additionalProperties: true
+          description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
+      additionalProperties: true
+      description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
+    grdr.api.policy.v1alpha1.BrowserAppPolicy:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique browser app policy identifier.
+        name:
+          type: string
+          title: name
+          description: Display name of the AI web application.
+        domains:
+          type: array
+          items:
+            type: string
+          title: domains
+          description: Protected destination web domains.
+        mode:
+          title: mode
+          description: Active enforcement mode.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        blockFileUploads:
+          type: boolean
+          title: block_file_uploads
+          description: Whether file uploads are blocked or stepped up.
+        blockSecretPaste:
+          type: boolean
+          title: block_secret_paste
+          description: Whether pasted secrets are blocked or stepped up.
+        managedExtensionOnly:
+          type: boolean
+          title: managed_extension_only
+          description: Whether only managed browser extensions are permitted.
+        events24h:
+          type: integer
+          title: events_24h
+          description: Events observed over the last 24 hours.
+        blocked24h:
+          type: integer
+          title: blocked_24h
+          description: Blocked events over the last 24 hours.
+      title: BrowserAppPolicy
+      additionalProperties: false
+      description: Managed generative AI browser application DLP policy.
+    grdr.api.policy.v1alpha1.CreateRuleRequest:
+      type: object
+      properties:
+        packId:
+          type:
+            - string
+            - "null"
+          title: pack_id
+          description: Target pack identifier; defaults to custom pack when omitted.
+        title:
+          type: string
+          title: title
+          description: Concise rule title.
+        description:
+          type: string
+          title: description
+          description: Detailed rule description.
+        mode:
+          title: mode
+          description: Initial enforcement mode.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        minGrade:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalGrade'
+            - type: "null"
+          title: min_grade
+          description: Minimum approval grade when mode is Ask.
+        matcher:
+          title: matcher
+          description: Rule matcher criteria.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RuleMatch'
+        reasonTemplate:
+          type: string
+          title: reason_template
+          description: Explanation template shown on match.
+        cedar:
+          type:
+            - string
+            - "null"
+          title: cedar
+          description: Optional custom Cedar policy text.
+      title: CreateRuleRequest
+      additionalProperties: false
+      description: Request for CreateRule.
+    grdr.api.policy.v1alpha1.CreateRuleResponse:
+      type: object
+      properties:
+        rule:
+          title: rule
+          description: Newly created and re-signed policy rule.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyRule'
+      title: CreateRuleResponse
+      additionalProperties: false
+      description: Response for CreateRule.
+    grdr.api.policy.v1alpha1.DeleteRuleRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Identifier of the custom rule to delete.
+      title: DeleteRuleRequest
+      additionalProperties: false
+      description: Request for DeleteRule.
+    grdr.api.policy.v1alpha1.DeleteRuleResponse:
+      type: object
+      title: DeleteRuleResponse
+      additionalProperties: false
+      description: Response for DeleteRule.
+    grdr.api.policy.v1alpha1.ListBrowserPoliciesRequest:
+      type: object
+      title: ListBrowserPoliciesRequest
+      additionalProperties: false
+      description: Request for ListBrowserPolicies.
+    grdr.api.policy.v1alpha1.ListBrowserPoliciesResponse:
+      type: object
+      properties:
+        policies:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.policy.v1alpha1.BrowserAppPolicy'
+          title: policies
+          description: Managed browser AI application DLP policies.
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListBrowserPoliciesResponse
+      additionalProperties: false
+      description: Response for ListBrowserPolicies.
+    grdr.api.policy.v1alpha1.ListPacksRequest:
+      type: object
+      title: ListPacksRequest
+      additionalProperties: false
+      description: Request for ListPacks.
+    grdr.api.policy.v1alpha1.ListPacksResponse:
+      type: object
+      properties:
+        packs:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyPack'
+          title: packs
+          description: Active signed policy packs and their rules.
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListPacksResponse
+      additionalProperties: false
+      description: Response for ListPacks.
+    grdr.api.policy.v1alpha1.ReplayRuleRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Identifier of the rule to simulate.
+        candidateMode:
+          title: candidate_mode
+          description: Candidate mode to evaluate against recent telemetry.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+      title: ReplayRuleRequest
+      additionalProperties: false
+      description: Request for ReplayRule.
+    grdr.api.policy.v1alpha1.ReplayRuleResponse:
+      type: object
+      properties:
+        summary:
+          title: summary
+          description: Counterfactual replay summary and affected samples.
+          $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ReplaySummary'
+      title: ReplayRuleResponse
+      additionalProperties: false
+      description: Response for ReplayRule.
+    grdr.api.policy.v1alpha1.ReplaySample:
+      type: object
+      properties:
+        attemptId:
+          type: string
+          title: attempt_id
+          description: Attempt identifier sampled from recent telemetry.
+        sessionId:
+          type: string
+          title: session_id
+          description: Session identifier.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name.
+        actionClass:
+          title: action_class
+          description: Action class evaluated.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+        target:
+          type: string
+          title: target
+          description: Attempt target.
+        currentVerdict:
+          title: current_verdict
+          description: Original enforced verdict.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
+        candidateVerdict:
+          title: candidate_verdict
+          description: Counterfactual verdict under candidate_mode.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
+        timestamp:
+          type: string
+          title: timestamp
+          description: RFC 3339 attempt timestamp.
+      title: ReplaySample
+      additionalProperties: false
+      description: Historical attempt outcome previewed by counterfactual rule replay.
+    grdr.api.policy.v1alpha1.ReplaySummary:
+      type: object
+      properties:
+        ruleId:
+          type: string
+          title: rule_id
+          description: Evaluated rule identifier.
+        candidateMode:
+          title: candidate_mode
+          description: Candidate enforcement mode tested.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        windowLabel:
+          type: string
+          title: window_label
+          description: Human label for the replayed window.
+        totalScanned:
+          type: string
+          title: total_scanned
+          format: int64
+          description: Total historical attempts scanned.
+        matched:
+          type: string
+          title: matched
+          format: int64
+          description: Total attempts matching the rule.
+        wouldAsk:
+          type: string
+          title: would_ask
+          format: int64
+          description: Attempts that would trigger Ask under candidate_mode.
+        wouldBlock:
+          type: string
+          title: would_block
+          format: int64
+          description: Attempts that would trigger Block under candidate_mode.
+        notMatched:
+          type: string
+          title: not_matched
+          format: int64
+          description: Non-matching attempts.
+        samples:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ReplaySample'
+          title: samples
+          description: Sampled affected attempts.
+      title: ReplaySummary
+      additionalProperties: false
+      description: Counterfactual replay impact summary returned before promoting a rule mode.
+    grdr.api.policy.v1alpha1.UpdateBrowserPolicyRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Browser policy identifier.
+        mode:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+            - type: "null"
+          title: mode
+          description: Updated mode.
+        blockFileUploads:
+          type:
+            - boolean
+            - "null"
+          title: block_file_uploads
+          description: Updated file-upload guard setting.
+        blockSecretPaste:
+          type:
+            - boolean
+            - "null"
+          title: block_secret_paste
+          description: Updated secret-paste guard setting.
+        managedExtensionOnly:
+          type:
+            - boolean
+            - "null"
+          title: managed_extension_only
+          description: Updated managed-extension-only requirement.
+      title: UpdateBrowserPolicyRequest
+      additionalProperties: false
+      description: Request for UpdateBrowserPolicy.
+    grdr.api.policy.v1alpha1.UpdateBrowserPolicyResponse:
+      type: object
+      properties:
+        policy:
+          title: policy
+          description: Updated browser application policy.
+          $ref: '#/components/schemas/grdr.api.policy.v1alpha1.BrowserAppPolicy'
+      title: UpdateBrowserPolicyResponse
+      additionalProperties: false
+      description: Response for UpdateBrowserPolicy.
+    grdr.api.policy.v1alpha1.UpdateRuleModeRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Identifier of the rule to transition.
+        mode:
+          title: mode
+          description: Target enforcement mode.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        replayConfirmed:
+          type:
+            - boolean
+            - "null"
+          title: replay_confirmed
+          description: Confirmation flag required when promoting directly to Block.
+      title: UpdateRuleModeRequest
+      additionalProperties: false
+      description: Request for UpdateRuleMode.
+    grdr.api.policy.v1alpha1.UpdateRuleModeResponse:
+      type: object
+      properties:
+        rule:
+          title: rule
+          description: Updated policy rule after transition.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyRule'
+      title: UpdateRuleModeResponse
+      additionalProperties: false
+      description: Response for UpdateRuleMode.
+    grdr.api.policy.v1alpha1.UpdateRuleRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Identifier of the rule to update.
+        title:
+          type:
+            - string
+            - "null"
+          title: title
+          description: Updated title.
+        description:
+          type:
+            - string
+            - "null"
+          title: description
+          description: Updated description.
+        mode:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+            - type: "null"
+          title: mode
+          description: Updated enforcement mode.
+        minGrade:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalGrade'
+            - type: "null"
+          title: min_grade
+          description: Updated minimum approval grade.
+        matcher:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.RuleMatch'
+            - type: "null"
+          title: matcher
+          description: Updated matcher criteria.
+        reasonTemplate:
+          type:
+            - string
+            - "null"
+          title: reason_template
+          description: Updated explanation template.
+        cedar:
+          type:
+            - string
+            - "null"
+          title: cedar
+          description: Updated Cedar source text.
+      title: UpdateRuleRequest
+      additionalProperties: false
+      description: Request for UpdateRule.
+    grdr.api.policy.v1alpha1.UpdateRuleResponse:
+      type: object
+      properties:
+        rule:
+          title: rule
+          description: Updated policy rule.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyRule'
+      title: UpdateRuleResponse
+      additionalProperties: false
+      description: Response for UpdateRule.
+    grdr.common.v1alpha1.ActionClass:
+      type: string
+      title: ActionClass
+      enum:
+        - ACTION_CLASS_UNSPECIFIED
+        - ACTION_CLASS_EXEC
+        - ACTION_CLASS_FILE_READ
+        - ACTION_CLASS_FILE_WRITE
+        - ACTION_CLASS_FILE_DELETE
+        - ACTION_CLASS_NET_CONNECT
+        - ACTION_CLASS_NET_REQUEST
+        - ACTION_CLASS_LLM_REQUEST
+        - ACTION_CLASS_MCP_CONNECT
+        - ACTION_CLASS_MCP_CALL
+        - ACTION_CLASS_CRED_USE
+        - ACTION_CLASS_AGENT_SPAWN
+        - ACTION_CLASS_CONFIG_CHANGE
+        - ACTION_CLASS_ELEVATE
+        - ACTION_CLASS_UI_ACT
+        - ACTION_CLASS_DATA_FLOW
+      description: High-level agent action classification evaluated by policy (closed enum; Design 04 R-1/13).
+    grdr.common.v1alpha1.ApprovalGrade:
+      type: string
+      title: ApprovalGrade
+      enum:
+        - APPROVAL_GRADE_UNSPECIFIED
+        - APPROVAL_GRADE_G0
+        - APPROVAL_GRADE_G1
+        - APPROVAL_GRADE_G2
+        - APPROVAL_GRADE_G3
+      description: Approval grade required to grant an Ask/StepUp request.
+    grdr.common.v1alpha1.Mode:
+      type: string
+      title: Mode
+      enum:
+        - MODE_UNSPECIFIED
+        - MODE_OFF
+        - MODE_WATCH
+        - MODE_ASK
+        - MODE_BLOCK
+      description: Enforcement mode applied to a rule or pack (Off, Watch, Ask, Block).
+    grdr.common.v1alpha1.PolicyPack:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Pack identifier.
+        name:
+          type: string
+          title: name
+          description: Display name of the pack.
+        description:
+          type: string
+          title: description
+          description: Pack summary description.
+        version:
+          type: string
+          title: version
+          description: Semantic version string.
+        channel:
+          type: string
+          title: channel
+          description: Release channel such as stable or preview.
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyRule'
+          title: rules
+          description: Rules contained in the pack.
+        keyId:
+          type:
+            - string
+            - "null"
+          title: key_id
+          description: Signing key identifier.
+        signature:
+          type:
+            - string
+            - "null"
+          title: signature
+          description: Base64 Ed25519 pack signature.
+      title: PolicyPack
+      additionalProperties: false
+      description: Signed bundle of related policy rules.
+    grdr.common.v1alpha1.PolicyRule:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique rule identifier.
+        title:
+          type: string
+          title: title
+          description: Concise operator-facing rule title.
+        description:
+          type: string
+          title: description
+          description: Rule intent description.
+        mode:
+          title: mode
+          description: Active enforcement mode.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        minGrade:
+          title: min_grade
+          description: Minimum approval grade for Ask overrides.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ApprovalGrade'
+        enabled:
+          type: boolean
+          title: enabled
+          description: True when rule evaluation is active.
+        locked:
+          type: boolean
+          title: locked
+          description: True for Essentials baseline floor rules that cannot be deleted.
+        matcher:
+          title: matcher
+          description: Structured rule matcher conditions.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RuleMatch'
+        hits:
+          type: string
+          title: hits
+          format: int64
+          description: Total matched attempts.
+        wouldAskHits:
+          type: string
+          title: would_ask_hits
+          format: int64
+          description: Counterfactual Ask hits while in Watch mode.
+        wouldBlockHits:
+          type: string
+          title: would_block_hits
+          format: int64
+          description: Counterfactual Block hits while in Watch mode.
+        reasonTemplate:
+          type: string
+          title: reason_template
+          description: Operator-facing explanation template.
+        cedar:
+          type:
+            - string
+            - "null"
+          title: cedar
+          description: Optional explicit Cedar policy source.
+      title: PolicyRule
+      additionalProperties: false
+      description: Single declarative policy rule compiled into Cedar and floor tables.
+    grdr.common.v1alpha1.RevisionMeta:
+      type: object
+      properties:
+        etag:
+          type: string
+          title: etag
+          description: Strong or weak ETag value computed from collection revision, filter, and order.
+        highWaterMark:
+          type: string
+          title: high_water_mark
+          format: int64
+          description: Monotonic collection high-water mark sequence number.
+      title: RevisionMeta
+      additionalProperties: false
+      description: Revision and caching metadata for conditional GET and optimistic updates.
+    grdr.common.v1alpha1.RuleMatch:
+      type: object
+      properties:
+        actionClasses:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+          title: action_classes
+          description: Action classes matched by this rule.
+        targetPrefixes:
+          type: array
+          items:
+            type: string
+          title: target_prefixes
+          description: Target path or URL prefixes.
+        targetContains:
+          type: array
+          items:
+            type: string
+          title: target_contains
+          description: Target substrings.
+        agents:
+          type: array
+          items:
+            type: string
+          title: agents
+          description: Agent harness names matched, or empty for all agents.
+      title: RuleMatch
+      additionalProperties: false
+      description: Structured matcher criteria for a declarative policy rule.
+    grdr.common.v1alpha1.Verdict:
+      type: string
+      title: Verdict
+      enum:
+        - VERDICT_UNSPECIFIED
+        - VERDICT_ALLOW
+        - VERDICT_MODIFY
+        - VERDICT_STEP_UP
+        - VERDICT_DEFER
+        - VERDICT_DENY
+      description: Enforcement verdict returned by policy evaluation.
+security: []
+tags:
+  - name: grdr.api.policy.v1alpha1.PolicyService
+    description: Policy packs, rule editing, mode promotion replay, and browser DLP policies.
