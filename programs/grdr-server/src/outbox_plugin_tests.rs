@@ -10,10 +10,14 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use grdr_crypto::{Sha256Hasher, SigningKeypair};
 use grdr_egress::{EgressPolicy, OrgEgressSettings};
+use grdr_export::codecs::StreamExportEnvelope;
+use grdr_export::mapping::MappingSchemaRef;
 use grdr_integrations::adapter::{AdapterFuture, AdapterKind, IntegrationAdapter};
 use grdr_integrations::manifest::{ConnectorHealth, SecretRef};
 use grdr_integrations::plugin_creds::{PluginCredentialKind, PluginRegistration};
@@ -31,12 +35,17 @@ use grdr_proto::canonical::plugin::{
     CredentialResponse, DeliverRequest, DeliverResponse, DescribeRequest, DescribeResponse,
     HealthRequest, HealthResponse, PluginHealthState, PollRequest, PollResponse,
 };
+use serde_json::json;
+use tower::ServiceExt as _;
 
 use super::OutboxWorker;
-use super::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
+use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
 use super::plugin::GrpcPluginCredentialSpec;
 use super::plugin_platform::ServerOsPluginPlatform;
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+use crate::auth::{
+    AuthContext, AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig,
+};
+use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
 struct DummyProcessHandle {
@@ -63,6 +72,7 @@ struct ServerTestPluginHandler {
     plugin_id: String,
     fail_next_deliver: AtomicBool,
     delivered_keys: Mutex<Vec<String>>,
+    delivered_requests: Mutex<Vec<DeliverRequest>>,
 }
 
 impl GrpcPluginHandler for ServerTestPluginHandler {
@@ -107,9 +117,12 @@ impl GrpcPluginHandler for ServerTestPluginHandler {
             }
             let count = u32::try_from(req.items.len()).unwrap_or(u32::MAX);
             if let Ok(mut guard) = self.delivered_keys.lock() {
-                for item in req.items {
-                    guard.push(item.dedup_key);
+                for item in &req.items {
+                    guard.push(item.dedup_key.clone());
                 }
+            }
+            if let Ok(mut reqs) = self.delivered_requests.lock() {
+                reqs.push(req);
             }
             Ok(DeliverResponse {
                 accepted_count: count,
@@ -176,10 +189,18 @@ impl DuplexPluginPlatform {
                 plugin_id: plugin_id.to_owned(),
                 fail_next_deliver: AtomicBool::new(false),
                 delivered_keys: Mutex::new(Vec::new()),
+                delivered_requests: Mutex::new(Vec::new()),
             }),
             running: Mutex::new(None),
             next_pid: AtomicU32::new(4000),
         }
+    }
+
+    fn is_active_running(&self) -> Option<bool> {
+        self.running
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|f| f.load(Ordering::Acquire)))
     }
 
     fn crash_active(&self) {
@@ -317,12 +338,22 @@ fn server_os_platform_refuses_untrusted_digest_and_signing_identity_with_coded_e
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn test_binary_path(dir: &Path, name: &str) -> String {
+    dir.join(name).display().to_string()
+}
+
+fn test_ipc_endpoint(dir: &Path, name: &str) -> String {
+    if cfg!(windows) {
+        format!(r"\\.\pipe\grdr-srv-{name}-{}", std::process::id())
+    } else {
+        dir.join(format!("{name}.sock")).display().to_string()
+    }
+}
+
 #[tokio::test]
 async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_health_surfaces() {
-    let dir = crate::boot_config::private_test_base_dir().join(format!(
-        "grdr-server-plugin-e2e-{}",
-        uuid::Uuid::now_v7().simple()
-    ));
+    let dir = crate::boot_config::private_test_base_dir()
+        .join(format!("gpt-e2e-{}", uuid::Uuid::now_v7().simple()));
     crate::boot_config::create_private_scratch_dir(&dir);
     let state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init state");
     let org_id = OrgId::new(crate::auth::DEFAULT_TENANT).expect("org");
@@ -335,16 +366,18 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
     };
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
 
+    let missing_bin = test_binary_path(&dir, "plug-missing");
+    let missing_ep = test_ipc_endpoint(&dir, "p1");
     let missing_secret_spec = OutboxDestinationSpec {
         destination_id: "plugin-secret-missing".to_owned(),
         endpoint_url: "unix://plugin-secret-missing".to_owned(),
         host_constraints: Vec::new(),
         sink_kind: OutboxSinkKind::GrpcPlugin {
             plugin_id: "kafka-sink".to_owned(),
-            binary_path: "/nonexistent/plugin".to_owned(),
+            binary_path: missing_bin,
             binary_sha256: "ab".repeat(32),
             signing_identity: "ed25519:test".to_owned(),
-            ipc_endpoint: "/tmp/nonexistent-plugin.sock".to_owned(),
+            ipc_endpoint: missing_ep,
             credential_flow: Some(Box::new(GrpcPluginCredentialSpec::OAuthClientCredentials {
                 token_endpoint: "https://idp.example.test/token".to_owned(),
                 client_id: "cid".to_owned(),
@@ -368,6 +401,9 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
         .register_destination(&org_id, missing_secret_spec.clone())
         .expect("register missing secret spec");
     assert_eq!(missing_secret_spec.sink_kind.label(), "grpc_plugin");
+    // Eagerly listed before any delivery attempt.
+    let pre_list = state.list_integrations(org_id.as_str()).await;
+    assert!(pre_list.iter().any(|e| e.id == "plugin-secret-missing"));
     let missing_err = super::plugin::dispatch_grpc_plugin(
         &worker.plugin_hosts,
         &org_id,
@@ -388,16 +424,18 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
         "expected SecretUnresolved, got: {missing_err:?}"
     );
 
+    let ref_bin = test_binary_path(&dir, "plug-ref");
+    let ref_ep = test_ipc_endpoint(&dir, "p2");
     let spec = OutboxDestinationSpec {
         destination_id: "ciso-assistant".to_owned(),
         endpoint_url: "unix://ciso-plugin".to_owned(),
         host_constraints: vec!["127.0.0.1".to_owned()],
         sink_kind: OutboxSinkKind::GrpcPlugin {
             plugin_id: "reference-plugin".to_owned(),
-            binary_path: "/nonexistent/plugin".to_owned(),
+            binary_path: ref_bin.clone(),
             binary_sha256: "cd".repeat(32),
             signing_identity: "ed25519:test".to_owned(),
-            ipc_endpoint: "/tmp/reference-plugin.sock".to_owned(),
+            ipc_endpoint: ref_ep.clone(),
             credential_flow: None,
             settings: BTreeMap::from([("mode".to_owned(), "strict".to_owned())]),
             capture_ceiling: "metadata".to_owned(),
@@ -417,13 +455,13 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
                 organisation_id: org_id.as_str().to_owned(),
                 registration: PluginRegistration {
                     plugin_id: "reference-plugin".to_owned(),
-                    unix_socket_path: "/tmp/reference-plugin.sock".to_owned(),
+                    unix_socket_path: ref_ep,
                     binary_sha256: "cd".repeat(32),
                     signing_identity: "ed25519:test".to_owned(),
                     credential_kind: PluginCredentialKind::OAuthAccessToken,
                     allowed_egress_hosts: vec!["127.0.0.1".to_owned()],
                 },
-                binary_path: PathBuf::from("/nonexistent/plugin"),
+                binary_path: PathBuf::from(ref_bin),
                 settings: BTreeMap::from([("mode".to_owned(), "strict".to_owned())]),
                 capture_ceiling: "metadata".to_owned(),
                 root_credential: None,
@@ -518,6 +556,442 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
         .expect("connector present");
     assert_eq!(healthy_conn.circuit_state, "closed");
     host.stop().await.expect("stop plugin host");
+    drop(worker);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_realm_denial() {
+    let dir = crate::boot_config::private_test_base_dir()
+        .join(format!("gpt-sec-{}", uuid::Uuid::now_v7().simple()));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init state");
+    let org_a = OrgId::new("org_alpha").expect("org_a");
+    let org_b = OrgId::new("org_beta").expect("org_b");
+    let worker = OutboxWorker::for_app_state(&state).expect("worker");
+
+    let valid_bin = test_binary_path(&dir, "pbin");
+    let ep_a = test_ipc_endpoint(&dir, "shared");
+    let make_spec = |dest_id: &str, ep: &str, ceiling: &str| OutboxDestinationSpec {
+        destination_id: dest_id.to_owned(),
+        endpoint_url: format!("unix://{dest_id}"),
+        host_constraints: vec!["127.0.0.1".to_owned()],
+        sink_kind: OutboxSinkKind::GrpcPlugin {
+            plugin_id: "siem-sync".to_owned(),
+            binary_path: valid_bin.clone(),
+            binary_sha256: "ab".repeat(32),
+            signing_identity: "ed25519:test".to_owned(),
+            ipc_endpoint: ep.to_owned(),
+            credential_flow: None,
+            settings: BTreeMap::new(),
+            capture_ceiling: ceiling.to_owned(),
+        },
+        paused: false,
+        feed: Default::default(),
+    };
+
+    // 1. Field validation rejects invalid sha256, relative path, invalid endpoint, bad ceiling, http flow.
+    for mut bad in [
+        make_spec("bad-sha", &ep_a, "metadata"),
+        make_spec("bad-bin", &ep_a, "metadata"),
+        make_spec("bad-ep", &ep_a, "metadata"),
+        make_spec("bad-ceil", &ep_a, "full_raw_dump"),
+        make_spec("bad-url", &ep_a, "metadata"),
+    ] {
+        match bad.destination_id.as_str() {
+            "bad-sha" => {
+                if let OutboxSinkKind::GrpcPlugin { binary_sha256, .. } = &mut bad.sink_kind {
+                    *binary_sha256 = "not-hex".to_owned();
+                }
+            }
+            "bad-bin" => {
+                if let OutboxSinkKind::GrpcPlugin { binary_path, .. } = &mut bad.sink_kind {
+                    *binary_path = "relative/plugin".to_owned();
+                }
+            }
+            "bad-ep" => {
+                if let OutboxSinkKind::GrpcPlugin { ipc_endpoint, .. } = &mut bad.sink_kind {
+                    *ipc_endpoint = if cfg!(windows) {
+                        r"C:\wrong\pipe".to_owned()
+                    } else {
+                        "/tmp/bad.sock".to_owned()
+                    };
+                }
+            }
+            "bad-url" => {
+                if let OutboxSinkKind::GrpcPlugin {
+                    credential_flow, ..
+                } = &mut bad.sink_kind
+                {
+                    *credential_flow =
+                        Some(Box::new(GrpcPluginCredentialSpec::OAuthClientCredentials {
+                            token_endpoint: "http://remote.example.com/token".to_owned(),
+                            client_id: "cid".to_owned(),
+                            client_secret_ref: SecretRef {
+                                store: "keystore".to_owned(),
+                                key: "k".to_owned(),
+                            },
+                            scope: None,
+                            ttl_secs: Some(60),
+                        }));
+                }
+            }
+            _ => {}
+        }
+        assert!(
+            worker.register_destination(&org_a, bad.clone()).is_err(),
+            "expected validation failure for {}",
+            bad.destination_id
+        );
+    }
+
+    // parse_declared_outbox also rejects cross-org ipc_endpoint collision.
+    let declared_colliding = json!({
+        "destinations": [
+            {
+                "organisation_id": "org_alpha",
+                "destination_id": "d1",
+                "endpoint_url": "unix://d1",
+                "host_constraints": [],
+                "sink_kind": {
+                    "kind": "grpc_plugin",
+                    "plugin_id": "p",
+                    "binary_path": valid_bin,
+                    "binary_sha256": "ab".repeat(32),
+                    "signing_identity": "ed25519:test",
+                    "ipc_endpoint": ep_a,
+                    "capture_ceiling": "metadata"
+                },
+                "paused": false
+            },
+            {
+                "organisation_id": "org_beta",
+                "destination_id": "d2",
+                "endpoint_url": "unix://d2",
+                "host_constraints": [],
+                "sink_kind": {
+                    "kind": "grpc_plugin",
+                    "plugin_id": "p",
+                    "binary_path": valid_bin,
+                    "binary_sha256": "cd".repeat(32),
+                    "signing_identity": "ed25519:test",
+                    "ipc_endpoint": ep_a,
+                    "capture_ceiling": "metadata"
+                },
+                "paused": false
+            }
+        ]
+    });
+    assert!(
+        super::bootstrap::parse_declared_outbox(&declared_colliding.to_string()).is_err(),
+        "parse_declared_outbox must refuse cross-org ipc_endpoint reuse"
+    );
+
+    // Register valid destination for org_a; org_b reusing ep_a must be refused.
+    let spec_a = make_spec("dest-a", &ep_a, "metadata");
+    worker
+        .register_destination(&org_a, spec_a.clone())
+        .expect("register org_a");
+    let dup_err = worker
+        .register_destination(&org_b, make_spec("dest-b", &ep_a, "metadata"))
+        .expect_err("org_b must not hijack org_a ipc_endpoint");
+    assert_eq!(dup_err.code, grdr_model::error::CODE_INVALID_INPUT);
+
+    // 2. Host-side capture_ceiling clamping & ExportRecord construction.
+    let plat_meta = Arc::new(DuplexPluginPlatform::new("siem-sync"));
+    let host_meta = Arc::new(
+        GrpcPluginHost::new(
+            GrpcPluginConfig {
+                instance_id: "dest-a".to_owned(),
+                organisation_id: org_a.as_str().to_owned(),
+                registration: PluginRegistration {
+                    plugin_id: "siem-sync".to_owned(),
+                    unix_socket_path: ep_a.clone(),
+                    binary_sha256: "ab".repeat(32),
+                    signing_identity: "ed25519:test".to_owned(),
+                    credential_kind: PluginCredentialKind::OAuthAccessToken,
+                    allowed_egress_hosts: vec!["127.0.0.1".to_owned()],
+                },
+                binary_path: PathBuf::from(&valid_bin),
+                settings: BTreeMap::new(),
+                capture_ceiling: "metadata".to_owned(),
+                root_credential: None,
+                credential_ttl_secs: 120,
+                egress: EgressPolicy::for_org(&OrgEgressSettings::default()).expect("egress"),
+                extra_args: Vec::new(),
+            },
+            Arc::clone(&plat_meta) as Arc<dyn PluginPlatform>,
+        )
+        .expect("host"),
+    );
+    worker
+        .plugin_hosts
+        .insert_test_host(&org_a, &spec_a, "siem-sync", Arc::clone(&host_meta));
+    let secret_payload = StreamExportEnvelope {
+        grdr_export: "1".to_owned(),
+        stream: "finding".to_owned(),
+        record_id: "rec-meta-1".to_owned(),
+        revision: 1,
+        dedup_key: "dd-meta-1".to_owned(),
+        emitted_at: jiff::Timestamp::now().to_string(),
+        organisation: org_a.as_str().to_owned(),
+        replay: false,
+        schema: MappingSchemaRef {
+            dialect: "native".to_owned(),
+            version: "1.0".to_owned(),
+            mapping_rev: "1".to_owned(),
+        },
+        record: json!({
+            "verdict": "deny",
+            "prompt": "TOP-SECRET-PROMPT-SHOULD-BE-REDACTED",
+            "arguments": "--token=supersecret123",
+            "severity": "high"
+        }),
+    };
+    super::plugin::dispatch_grpc_plugin(
+        &worker.plugin_hosts,
+        &org_a,
+        &spec_a,
+        &BTreeMap::new(),
+        &EgressPolicy::for_org(&OrgEgressSettings::default()).expect("egress"),
+        &OutboxDispatchPayload::ExportEnvelopes {
+            envelopes: vec![secret_payload],
+        },
+        jiff::Timestamp::now(),
+    )
+    .await
+    .expect("clamped dispatch");
+    let captured = plat_meta
+        .handler
+        .delivered_requests
+        .lock()
+        .expect("lock")
+        .pop()
+        .expect("delivered request");
+    let delivered_json = String::from_utf8(captured.items[0].payload_json.clone()).expect("utf8");
+    assert!(
+        !delivered_json.contains("TOP-SECRET-PROMPT-SHOULD-BE-REDACTED"),
+        "metadata ceiling leaked prompt body: {delivered_json}"
+    );
+    assert!(
+        !delivered_json.contains("--token=supersecret123"),
+        "metadata ceiling leaked arguments: {delivered_json}"
+    );
+    assert!(
+        captured.items[0].export_record.is_some(),
+        "ExportRecord must be populated for StreamExportEnvelope"
+    );
+
+    // 3. Healthy plugin must NOT wipe delivery last_error.
+    worker.lock_engine().expect("lock").record_last_error(
+        &org_a,
+        "dest-a",
+        "prior transient delivery failure".to_owned(),
+    );
+    let snap = worker.snapshot_destination(&org_a, "dest-a");
+    assert_eq!(snap.plugin_health, Some(ConnectorHealth::Healthy));
+    assert_eq!(
+        snap.last_error.as_deref(),
+        Some("prior transient delivery failure"),
+        "healthy plugin snapshot must not erase delivery last_error"
+    );
+
+    // 4. Cache invalidation & child stop on secret / egress rotation and eviction.
+    let ep_rot = test_ipc_endpoint(&dir, "rot");
+    let mut spec_rot = make_spec("dest-rot", &ep_rot, "metadata");
+    if let OutboxSinkKind::GrpcPlugin {
+        credential_flow, ..
+    } = &mut spec_rot.sink_kind
+    {
+        *credential_flow = Some(Box::new(GrpcPluginCredentialSpec::OAuthClientCredentials {
+            token_endpoint: "https://127.0.0.1:8443/token".to_owned(),
+            client_id: "cid".to_owned(),
+            client_secret_ref: SecretRef {
+                store: "keystore".to_owned(),
+                key: "rot_key".to_owned(),
+            },
+            scope: None,
+            ttl_secs: Some(120),
+        }));
+    }
+    let refs = super::secrets::secret_refs(&spec_rot);
+    let eg1 = EgressPolicy::for_org(&OrgEgressSettings::default()).expect("eg1");
+    let d1 = super::plugin_payload::build_host_cache_digest(
+        &spec_rot,
+        &refs,
+        &BTreeMap::from([("rot_key".to_owned(), "v1".to_owned())]),
+        &eg1,
+    );
+    let d2 = super::plugin_payload::build_host_cache_digest(
+        &spec_rot,
+        &refs,
+        &BTreeMap::from([("rot_key".to_owned(), "v2".to_owned())]),
+        &eg1,
+    );
+    let eg2 = EgressPolicy::for_org(&OrgEgressSettings::default())
+        .expect("eg2")
+        .with_host_constraints(vec!["other.example.com".to_owned()]);
+    let d3 = super::plugin_payload::build_host_cache_digest(
+        &spec_rot,
+        &refs,
+        &BTreeMap::from([("rot_key".to_owned(), "v1".to_owned())]),
+        &eg2,
+    );
+    assert_ne!(d1, d2, "secret rotation must change cache digest");
+    assert_ne!(d1, d3, "egress rotation must change cache digest");
+
+    // Syncing destination away from GrpcPlugin stops evicted host immediately.
+    let ep_ev = test_ipc_endpoint(&dir, "evict");
+    let spec_ev = make_spec("dest-evict", &ep_ev, "metadata");
+    worker
+        .register_destination(&org_a, spec_ev.clone())
+        .expect("reg evict");
+    let plat_ev = Arc::new(DuplexPluginPlatform::new("siem-sync"));
+    let host_ev = Arc::new(
+        GrpcPluginHost::new(
+            GrpcPluginConfig {
+                instance_id: "dest-evict".to_owned(),
+                organisation_id: org_a.as_str().to_owned(),
+                registration: PluginRegistration {
+                    plugin_id: "siem-sync".to_owned(),
+                    unix_socket_path: ep_ev,
+                    binary_sha256: "ab".repeat(32),
+                    signing_identity: "ed25519:test".to_owned(),
+                    credential_kind: PluginCredentialKind::OAuthAccessToken,
+                    allowed_egress_hosts: vec!["127.0.0.1".to_owned()],
+                },
+                binary_path: PathBuf::from(&valid_bin),
+                settings: BTreeMap::new(),
+                capture_ceiling: "metadata".to_owned(),
+                root_credential: None,
+                credential_ttl_secs: 120,
+                egress: EgressPolicy::for_org(&OrgEgressSettings::default()).expect("egress"),
+                extra_args: Vec::new(),
+            },
+            Arc::clone(&plat_ev) as Arc<dyn PluginPlatform>,
+        )
+        .expect("host ev"),
+    );
+    worker
+        .plugin_hosts
+        .insert_test_host(&org_a, &spec_ev, "siem-sync", Arc::clone(&host_ev));
+    host_ev.start_or_recover().await.expect("start host_ev");
+    assert_eq!(plat_ev.is_active_running(), Some(true));
+    worker.plugin_hosts.sync_destination(
+        &org_a,
+        &OutboxDestinationSpec {
+            sink_kind: OutboxSinkKind::OtlpHttpJson,
+            ..make_spec("dest-evict", "https://example.test", "metadata")
+        },
+    );
+    assert_eq!(
+        plat_ev.is_active_running(),
+        Some(false),
+        "evicting host via sync_destination must kill active child"
+    );
+
+    // 5. Multi-org visibility + AuthPlane::Operator rejection on integration RPCs.
+    let org_a_list = state.list_integrations(org_a.as_str()).await;
+    assert!(org_a_list.iter().any(|e| e.id == "dest-a"));
+    let org_b_list = state.list_integrations(org_b.as_str()).await;
+    assert!(!org_b_list.iter().any(|e| e.id == "dest-a"));
+
+    let security = ServerSecurityConfig {
+        operator_token: Some("opr-tok".to_owned().into()),
+        principal_tokens: BTreeMap::from([
+            (
+                "opr-principal-tok".to_owned(),
+                PrincipalIdentity {
+                    principal_id: "opr_admin".to_owned(),
+                    tenant_id: org_a.as_str().to_owned(),
+                    plane: AuthPlane::Operator,
+                    scopes: vec!["operator:*".to_owned(), "*".to_owned()],
+                    assurance: ConfirmAssertion::ConfirmedIntent,
+                },
+            ),
+            (
+                "con-b-tok".to_owned(),
+                PrincipalIdentity {
+                    principal_id: "acc_b".to_owned(),
+                    tenant_id: org_b.as_str().to_owned(),
+                    plane: AuthPlane::Console,
+                    scopes: vec!["*".to_owned()],
+                    assurance: ConfirmAssertion::ConfirmedIntent,
+                },
+            ),
+        ]),
+        ..ServerSecurityConfig::default()
+    };
+    let router = routes::build_router_with_security(state.clone(), None, security);
+    for path in [
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListIntegrations",
+        "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
+    ] {
+        let resp_token = router
+            .clone()
+            .oneshot(
+                Request::post(path)
+                    .header(header::AUTHORIZATION, "Bearer opr-tok")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"id":"dest-a"}"#))
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(
+            resp_token.status(),
+            StatusCode::UNAUTHORIZED,
+            "Operator token must be refused on Console origin for {path}"
+        );
+        let resp_principal = router
+            .clone()
+            .oneshot(
+                Request::post(path)
+                    .header(header::AUTHORIZATION, "Bearer opr-principal-tok")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"id":"dest-a"}"#))
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        assert!(
+            matches!(
+                resp_principal.status(),
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+            ),
+            "Operator plane principal must be rejected on {path}, got {}",
+            resp_principal.status()
+        );
+    }
+    let opr_ctx = AuthContext {
+        principal_id: "opr_admin".to_owned(),
+        tenant_id: org_a.as_str().to_owned(),
+        plane: AuthPlane::Operator,
+        scopes: vec!["*".to_owned()],
+        confirmation: ConfirmAssertion::ConfirmedIntent,
+    };
+    let opr_push_err = state
+        .push_grc_evidence("dest-a", &opr_ctx)
+        .await
+        .expect_err("Operator plane must be refused on plugin evidence export");
+    assert_eq!(opr_push_err.code, grdr_model::error::CODE_POLICY_DENIED);
+
+    let cross_org_resp = router
+        .oneshot(
+            Request::post(
+                "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
+            )
+            .header(header::AUTHORIZATION, "Bearer con-b-tok")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"id":"dest-a"}"#))
+            .expect("req"),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(cross_org_resp.status(), StatusCode::NOT_FOUND);
+
+    let _ = host_meta.stop().await;
     drop(worker);
     drop(state);
     let _ = std::fs::remove_dir_all(&dir);

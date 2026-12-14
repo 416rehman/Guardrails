@@ -93,6 +93,7 @@ pub struct ConfigureRequest {
     pub capture_ceiling: String,
 }
 
+// grdr:allow-s4 prost wire i32 for PluginHealthState enum
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ConfigureResponse {
@@ -106,6 +107,7 @@ pub struct ConfigureResponse {
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[prost(skip_debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CredentialRequest {
     #[prost(string, tag = "1")]
@@ -257,6 +259,7 @@ pub struct HealthRequest {
     pub instance_id: String,
 }
 
+// grdr:allow-s4 prost wire i32 for PluginHealthState enum
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HealthResponse {
@@ -271,4 +274,60 @@ pub struct HealthResponse {
     pub delivered_total: u64,
     #[prost(uint64, tag = "5")]
     pub error_total: u64,
+}
+
+impl core::fmt::Debug for CredentialRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CredentialRequest")
+            .field("credential_id", &self.credential_id)
+            .field("kind", &self.kind)
+            .field(
+                "bearer_token",
+                &if self.bearer_token.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field(
+                "access_key_id",
+                &self.access_key_id.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "secret_access_key",
+                &self.secret_access_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "session_token",
+                &self.session_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("expires_at", &self.expires_at)
+            .field("metadata", &self.metadata)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CredentialRequest;
+
+    #[test]
+    fn credential_request_debug_redacts_secrets() {
+        let req = CredentialRequest {
+            credential_id: "cred_123".to_owned(),
+            kind: 1,
+            bearer_token: "super-secret-bearer".to_owned(),
+            access_key_id: Some("AKIAEXAMPLE123".to_owned()),
+            secret_access_key: Some("secret-key-xyz".to_owned()),
+            session_token: Some("session-tok-abc".to_owned()),
+            expires_at: None,
+            metadata: Vec::new(),
+        };
+        let dbg = format!("{req:?}");
+        assert!(dbg.contains("cred_123"));
+        assert!(!dbg.contains("super-secret-bearer"));
+        assert!(!dbg.contains("AKIAEXAMPLE123"));
+        assert!(!dbg.contains("secret-key-xyz"));
+        assert!(!dbg.contains("session-tok-abc"));
+    }
 }

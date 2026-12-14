@@ -40,6 +40,8 @@ mod adversarial_tests;
 #[cfg(test)]
 mod outbox_probe_tests;
 #[cfg(test)]
+mod plugin_host_tests;
+#[cfg(test)]
 mod sdk_tests;
 #[cfg(test)]
 mod test_support;

@@ -124,6 +124,7 @@ impl OutboxWorker {
             self.reprobe_keystore().await;
         }
         secrets::provision_secret(self.usable_keystore(), org_id, key, value).await?;
+        self.plugin_hosts.evict_org_hosts(org_id);
         self.wake_notify.notify_one();
         Ok(())
     }
@@ -149,6 +150,7 @@ impl OutboxWorker {
             .or_default()
             .secrets
             .insert(secret_key.to_owned(), secret_value);
+        self.plugin_hosts.evict_org_hosts(org_id);
         Ok(())
     }
 

@@ -224,6 +224,7 @@ impl AppState {
         if let Some(worker) = crate::store::outbox::OutboxWorker::existing_for_state(self)
             && let Ok(parsed_org) = OrgId::new(org_id)
         {
+            let _ = worker.sync_shared_destinations();
             for (dest_id, plugin_id, health) in worker
                 .plugin_hosts
                 .integration_snapshots_for_org(&parsed_org)
@@ -288,6 +289,10 @@ impl AppState {
 
         if let Some(worker) = crate::store::outbox::OutboxWorker::existing_for_state(self)
             && let Ok(parsed_org) = OrgId::new(org_id)
+            && {
+                let _ = worker.sync_shared_destinations();
+                true
+            }
             && let Some(plugin_id) = worker
                 .plugin_hosts
                 .integration_snapshots_for_org(&parsed_org)

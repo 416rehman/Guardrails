@@ -8,11 +8,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use grdr_egress::{EgressPolicy, HttpRequest, send, validate_url};
+use grdr_proto::canonical::telemetry::export::ExportRecord;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
+use url::Url;
 
 use crate::IntegrationError;
 pub use crate::adapter_wasm::WasmComponentAdapter;
@@ -39,6 +43,8 @@ pub struct AdapterDeliveryItem {
     pub revision: u64,
     pub emitted_at: Timestamp,
     pub payload_json: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_record: Option<ExportRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,11 +146,9 @@ impl ManifestSinkAdapter {
             .iter()
             .flat_map(|c| c.host_constraints.iter().cloned())
             .collect();
-        let scoped = if host_constraints.is_empty() {
-            egress
-        } else {
-            egress.with_host_constraints(host_constraints)
-        };
+        let scoped = egress
+            .try_narrow_host_constraints(&host_constraints)
+            .map_err(|e| IntegrationError::EgressDenied(e.to_string()))?;
         validate_url(&instance.base_url, &scoped)?;
         Ok(Self {
             manifest,
@@ -205,11 +209,13 @@ impl IntegrationAdapter for ManifestSinkAdapter {
                     "manifest connector does not declare outbound delivery".into(),
                 ));
             }
-            if req.organisation_id != self.instance.org_id {
-                return Err(IntegrationError::ForbiddenScope(
-                    "organisation mismatch on manifest adapter dispatch".into(),
-                ));
-            }
+            validate_adapter_scope(
+                &self.instance.org_id,
+                &self.instance.instance_id,
+                &req.organisation_id,
+                &req.instance_id,
+                "manifest adapter deliver",
+            )?;
             let payload = serde_json::to_vec(&json!({
                 "instance_id": req.instance_id,
                 "organisation_id": req.organisation_id,
@@ -218,7 +224,7 @@ impl IntegrationAdapter for ManifestSinkAdapter {
                     "stream": i.stream,
                     "record_id": i.record_id,
                     "revision": i.revision,
-                    "payload_b64": i.payload_json,
+                    "payload_b64": STANDARD.encode(&i.payload_json),
                 })).collect::<Vec<_>>(),
             }))
             .map_err(|e| IntegrationError::MalformedPayload(e.to_string()))?;
@@ -277,16 +283,14 @@ impl IntegrationAdapter for ManifestSinkAdapter {
                     "manifest connector does not declare pull polling".into(),
                 ));
             }
-            if req.organisation_id != self.instance.org_id {
-                return Err(IntegrationError::ForbiddenScope(
-                    "organisation mismatch on manifest adapter poll".into(),
-                ));
-            }
-            let url = if req.cursor.is_empty() {
-                self.target_url()
-            } else {
-                format!("{}?cursor={}", self.target_url(), req.cursor)
-            };
+            validate_adapter_scope(
+                &self.instance.org_id,
+                &self.instance.instance_id,
+                &req.organisation_id,
+                &req.instance_id,
+                "manifest adapter poll",
+            )?;
+            let url = build_poll_url(&self.target_url(), &req.cursor)?;
             let http_req = HttpRequest {
                 method: "GET".to_owned(),
                 url,
@@ -294,15 +298,29 @@ impl IntegrationAdapter for ManifestSinkAdapter {
                 headers: BTreeMap::new(),
                 body: Vec::new(),
             };
-            let resp = send(&http_req, &self.egress).await?;
+            let resp = match send(&http_req, &self.egress).await {
+                Ok(resp) => resp,
+                Err(err) => {
+                    let mapped: IntegrationError = err.into();
+                    let retryable = matches!(mapped, IntegrationError::Transient(_));
+                    self.record_failure(retryable, mapped.to_string()).await;
+                    return Err(mapped);
+                }
+            };
             if !(200..300).contains(&resp.http_status) {
-                return Err(IntegrationError::Transient(format!(
-                    "manifest poll HTTP {}",
-                    resp.http_status
-                )));
+                let msg = format!("manifest poll HTTP {}", resp.http_status);
+                let retryable = resp.http_status == 429 || resp.http_status >= 500;
+                self.record_failure(retryable, msg.clone()).await;
+                return Err(IntegrationError::Transient(msg));
             }
-            let body: Value = serde_json::from_slice(&resp.body)
-                .map_err(|e| IntegrationError::MalformedPayload(e.to_string()))?;
+            let body: Value = match serde_json::from_slice(&resp.body) {
+                Ok(body) => body,
+                Err(e) => {
+                    let msg = format!("malformed manifest poll JSON: {e}");
+                    self.record_failure(false, msg.clone()).await;
+                    return Err(IntegrationError::MalformedPayload(e.to_string()));
+                }
+            };
             let next_cursor = body
                 .get("next_cursor")
                 .and_then(Value::as_str)
@@ -312,16 +330,39 @@ impl IntegrationAdapter for ManifestSinkAdapter {
                 .get("has_more")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let events = match parse_polled_events(&body, req.max_events) {
+                Ok(events) => events,
+                Err(err) => {
+                    self.record_failure(false, err.to_string()).await;
+                    return Err(err);
+                }
+            };
+            let event_count = u64::try_from(events.len()).unwrap_or(0);
+            self.record_success(
+                event_count,
+                format!(
+                    "manifest poll HTTP {} returned {event_count} events",
+                    resp.http_status
+                ),
+            )
+            .await;
             Ok(AdapterPollResponse {
-                events: Vec::new(),
+                events,
                 next_cursor,
                 has_more,
             })
         })
     }
 
-    fn act<'a>(&'a self, _req: &'a AdapterActRequest) -> AdapterFuture<'a, AdapterActResponse> {
+    fn act<'a>(&'a self, req: &'a AdapterActRequest) -> AdapterFuture<'a, AdapterActResponse> {
         Box::pin(async move {
+            validate_adapter_scope(
+                &self.instance.org_id,
+                &self.instance.instance_id,
+                &req.organisation_id,
+                &req.instance_id,
+                "manifest adapter act",
+            )?;
             Err(IntegrationError::ForbiddenScope(
                 "declarative manifest sink does not execute imperative actions".into(),
             ))
@@ -339,4 +380,93 @@ impl IntegrationAdapter for ManifestSinkAdapter {
             })
         })
     }
+}
+
+pub(crate) fn validate_adapter_scope(
+    expected_org: &str,
+    expected_instance: &str,
+    req_org: &str,
+    req_instance: &str,
+    op: &str,
+) -> Result<(), IntegrationError> {
+    if req_org != expected_org {
+        return Err(IntegrationError::ForbiddenScope(format!(
+            "organisation mismatch on {op}: expected `{expected_org}`, got `{req_org}`"
+        )));
+    }
+    if req_instance != expected_instance {
+        return Err(IntegrationError::ForbiddenScope(format!(
+            "instance mismatch on {op}: expected `{expected_instance}`, got `{req_instance}`"
+        )));
+    }
+    Ok(())
+}
+
+fn build_poll_url(base_url: &str, cursor: &str) -> Result<String, IntegrationError> {
+    if cursor.is_empty() {
+        return Ok(base_url.to_owned());
+    }
+    let mut url = Url::parse(base_url)
+        .map_err(|e| IntegrationError::InvalidManifest(format!("invalid poll URL: {e}")))?;
+    url.query_pairs_mut().append_pair("cursor", cursor);
+    Ok(url.into())
+}
+
+fn parse_polled_events(
+    body: &Value,
+    max_events: u32,
+) -> Result<Vec<AdapterPolledEvent>, IntegrationError> {
+    let Some(raw_events) = body.get("events") else {
+        return Ok(Vec::new());
+    };
+    let arr = raw_events.as_array().ok_or_else(|| {
+        IntegrationError::MalformedPayload("manifest poll `events` must be an array".into())
+    })?;
+    let cap = usize::try_from(max_events).unwrap_or(usize::MAX);
+    let mut out = Vec::with_capacity(arr.len().min(cap));
+    for item in arr.iter().take(cap) {
+        let obj = item.as_object().ok_or_else(|| {
+            IntegrationError::MalformedPayload("manifest poll event entry must be an object".into())
+        })?;
+        let event_id = obj
+            .get("event_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                IntegrationError::MalformedPayload("manifest poll event missing event_id".into())
+            })?
+            .to_owned();
+        let source_kind = obj
+            .get("source_kind")
+            .and_then(Value::as_str)
+            .unwrap_or("manifest_poll")
+            .to_owned();
+        let observed_at = match obj.get("observed_at").and_then(Value::as_str) {
+            Some(ts) => ts.parse::<Timestamp>().map_err(|e| {
+                IntegrationError::MalformedPayload(format!("invalid event observed_at: {e}"))
+            })?,
+            None => Timestamp::UNIX_EPOCH,
+        };
+        let payload_json = if let Some(b64) = obj.get("payload_b64").and_then(Value::as_str) {
+            STANDARD.decode(b64.trim()).map_err(|e| {
+                IntegrationError::MalformedPayload(format!("invalid event payload_b64: {e}"))
+            })?
+        } else if let Some(raw_payload) = obj.get("payload_json") {
+            match raw_payload {
+                Value::String(s) => s.as_bytes().to_vec(),
+                other => serde_json::to_vec(other)
+                    .map_err(|e| IntegrationError::MalformedPayload(e.to_string()))?,
+            }
+        } else {
+            Vec::new()
+        };
+        out.push(AdapterPolledEvent {
+            event_id,
+            source_kind,
+            observed_at,
+            payload_json,
+        });
+    }
+    Ok(out)
 }

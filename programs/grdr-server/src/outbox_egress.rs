@@ -119,6 +119,8 @@ impl OutboxWorker {
         let mut engine = self.lock_engine()?;
         self.store.save_org_egress(org_id, settings)?;
         engine.orgs.entry(org_id.clone()).or_default().egress = settings.clone();
+        drop(engine);
+        self.plugin_hosts.evict_org_hosts(org_id);
         Ok(())
     }
 

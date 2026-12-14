@@ -2,10 +2,20 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! OS parent-death signal wiring for supervised child commands on Linux (`PR_SET_PDEATHSIG`).
+//! OS parent-death signal and process resource-limit containment (`PR_SET_PDEATHSIG`, `setrlimit`).
 
 use std::io;
 use std::process::Command;
+
+/// Kernel resource caps applied inside a supervised plugin child before `exec`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChildProcessLimits {
+    pub memory_bytes: u64,
+    pub cpu_secs: u64,
+    pub nofile: u64,
+    pub nproc: u64,
+    pub unshare_network: bool,
+}
 
 /// Arms `PR_SET_PDEATHSIG(SIGKILL)` in the forked child on Linux before `exec` and checks `getppid`
 /// against the spawning process ID so an ungraceful parent exit never leaves an orphan process.
@@ -17,6 +27,20 @@ pub fn install_parent_death_signal(cmd: &mut Command) -> io::Result<()> {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = cmd;
+        Ok(())
+    }
+}
+
+/// Arms Unix resource caps (`RLIMIT_AS`, `RLIMIT_CPU`, `RLIMIT_NOFILE`, `RLIMIT_NPROC`) and Linux
+/// `PR_SET_PDEATHSIG(SIGKILL)` plus optional network-namespace isolation in a supervised child.
+pub fn install_child_containment(cmd: &mut Command, limits: ChildProcessLimits) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        install_child_containment_for_pid(cmd, limits, std::process::id())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (cmd, limits);
         Ok(())
     }
 }
@@ -35,6 +59,25 @@ fn install_parent_death_signal_for_pid(
     // SAFETY: closure runs post-fork pre-exec in child and invokes only async-signal-safe syscalls with zero-allocation error paths.
     unsafe {
         cmd.pre_exec(move || apply_linux_parent_death_signal(expected_parent_pid));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn install_child_containment_for_pid(
+    cmd: &mut Command,
+    limits: ChildProcessLimits,
+    expected_parent_pid: u32,
+) -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    #[allow(
+        unsafe_code,
+        reason = "register fork pre_exec hook to apply Unix rlimits and parent-death containment"
+    )]
+    // SAFETY: closure runs post-fork pre-exec in child and invokes only async-signal-safe syscalls without allocation.
+    unsafe {
+        cmd.pre_exec(move || apply_unix_child_containment(limits, expected_parent_pid));
     }
     Ok(())
 }
@@ -58,6 +101,61 @@ fn apply_linux_parent_death_signal(expected_parent_pid: u32) -> io::Result<()> {
     verify_parent_pid_match(current_ppid, expected_parent_pid)
 }
 
+#[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "apply clamped POSIX getrlimit/setrlimit bounds and optional Linux CLONE_NEWNET unshare in pre_exec child"
+)]
+fn apply_unix_child_containment(
+    limits: ChildProcessLimits,
+    expected_parent_pid: u32,
+) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        apply_linux_parent_death_signal(expected_parent_pid)?;
+        if limits.unshare_network {
+            // Best-effort isolated network namespace; AF_UNIX pathname IPC still works across namespaces.
+            // Unprivileged containers with userns disabled rely on Landlock TCP + seccomp instead.
+            // SAFETY: unshare with scalar namespace flag in freshly forked child process.
+            let _ = unsafe { libc::unshare(libc::CLONE_NEWNET) };
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = expected_parent_pid;
+
+    set_rlimit_clamped(libc::RLIMIT_AS, limits.memory_bytes)?;
+    set_rlimit_clamped(libc::RLIMIT_CPU, limits.cpu_secs)?;
+    set_rlimit_clamped(libc::RLIMIT_NOFILE, limits.nofile)?;
+    set_rlimit_clamped(libc::RLIMIT_NPROC, limits.nproc)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "query and set POSIX resource limit inside freshly forked pre_exec child"
+)]
+fn set_rlimit_clamped(resource: libc::c_int, desired: u64) -> io::Result<()> {
+    if desired == 0 {
+        return Ok(());
+    }
+    let mut cur = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `cur` is a valid stack-allocated `libc::rlimit` struct for this child process.
+    if unsafe { libc::getrlimit(resource, &raw mut cur) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let target = libc::rlim_t::try_from(desired).unwrap_or(cur.rlim_max);
+    cur.rlim_cur = target.min(cur.rlim_max);
+    // SAFETY: `cur` holds clamped rlim_cur <= rlim_max on stack.
+    if unsafe { libc::setrlimit(resource, &raw const cur) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn verify_parent_pid_match(current_ppid: libc::pid_t, expected_parent_pid: u32) -> io::Result<()> {
     if u32::try_from(current_ppid).ok() != Some(expected_parent_pid) {
@@ -70,7 +168,7 @@ fn verify_parent_pid_match(current_ppid: libc::pid_t, expected_parent_pid: u32) 
 mod tests {
     use std::process::Command;
 
-    use super::install_parent_death_signal;
+    use super::{ChildProcessLimits, install_child_containment, install_parent_death_signal};
 
     #[test]
     fn install_parent_death_signal_prepares_child_command() {
@@ -85,6 +183,32 @@ mod tests {
 
         install_parent_death_signal(&mut cmd).expect("arm parent-death signal");
         let status = cmd.status().expect("spawn child after arming parent-death");
+        assert!(status.success(), "child status: {status}");
+    }
+
+    #[test]
+    fn install_child_containment_prepares_bounded_command() {
+        #[cfg(windows)]
+        let mut cmd = Command::new("cmd");
+        #[cfg(not(windows))]
+        let mut cmd = Command::new("sh");
+        #[cfg(windows)]
+        cmd.args(["/C", "exit", "0"]);
+        #[cfg(not(windows))]
+        cmd.args(["-c", "exit 0"]);
+
+        install_child_containment(
+            &mut cmd,
+            ChildProcessLimits {
+                memory_bytes: 536_870_912,
+                cpu_secs: 60,
+                nofile: 256,
+                nproc: 256,
+                unshare_network: false,
+            },
+        )
+        .expect("arm child containment");
+        let status = cmd.status().expect("spawn child after containment");
         assert!(status.success(), "child status: {status}");
     }
 

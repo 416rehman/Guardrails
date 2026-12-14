@@ -185,6 +185,24 @@ fn host_constraints_and_dns_suffixes_match_whole_labels() {
     assert!(!matches_dns_suffix("ab.example", "b.example"));
     assert!(!is_valid_dns_suffix(""));
     assert!(!is_valid_dns_suffix("a..b"));
+
+    let intersected = constrained
+        .clone()
+        .with_host_constraints(vec!["grc.acme.example".to_owned()]);
+    assert_eq!(intersected.host_constraints(), ["grc.acme.example"]);
+    validate_url("https://grc.acme.example/api", &intersected).expect("narrowed allowed");
+    assert!(validate_url("https://other.acme.example/api", &intersected).is_err());
+
+    let disjoint = constrained
+        .clone()
+        .with_host_constraints(vec!["other.example".to_owned()]);
+    assert!(disjoint.host_constraints_blocked());
+    assert!(validate_url("https://grc.acme.example/api", &disjoint).is_err());
+    assert!(
+        constrained
+            .try_narrow_host_constraints(&["other.example".to_owned()])
+            .is_err()
+    );
 }
 
 #[test]

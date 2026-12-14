@@ -3595,6 +3595,7 @@ dependencies = [
  "grdr-rel-postgres",
  "grdr-rel-sqlite",
  "grdr-review",
+ "grdr-sandbox-engine",
  "grdr-schema",
  "grdr-server-config",
  "grdr-strings",

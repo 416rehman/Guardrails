@@ -66,6 +66,17 @@ impl WindowsNamedPipeLink {
         self.write_deadline
     }
 
+    #[allow(
+        unsafe_code,
+        reason = "Win32 CancelIoEx cancels pending overlapped pipe I/O immediately during async bridge drop"
+    )]
+    pub fn cancel_pending_io(&self) {
+        // SAFETY: `self.pipe` is an open Win32 file handle owned by `&self` and null `OVERLAPPED` cancels pending I/O on it.
+        unsafe {
+            let _ = CancelIoEx(self.pipe.as_raw_handle() as HANDLE, ptr::null());
+        }
+    }
+
     pub(crate) fn read_chunk_with_deadline(
         &self,
         buf: &mut [u8],

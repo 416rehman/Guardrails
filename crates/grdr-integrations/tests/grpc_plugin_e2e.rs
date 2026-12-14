@@ -8,6 +8,8 @@ mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
+use std::ffi::OsString;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -15,11 +17,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
+use axum::extract::Query;
 use axum::routing::post;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use grdr_crypto::{Sha256Hasher, SigningKeypair, sha256_hex};
 use grdr_egress::{EgressPolicy, OrgEgressSettings};
+use grdr_integrations::IntegrationError;
 use grdr_integrations::adapter::{
     AdapterActRequest, AdapterDeliverRequest, AdapterDeliveryItem, AdapterKind, AdapterPollRequest,
     IntegrationAdapter, ManifestSinkAdapter, WasmComponentAdapter,
@@ -34,28 +38,43 @@ use grdr_integrations::plugin_creds::{
     exchange_short_lived_plugin_credential,
 };
 use grdr_integrations::plugin_host::{
-    AsyncReadWrite, GrpcPluginConfig, GrpcPluginHost, PinnedPluginBinary, PluginLifecycleState,
-    PluginPlatform, PluginProcessHandle, SpawnedPluginProcess, detached_sig_path,
-    verify_plugin_binary_file,
+    AsyncReadWrite, GrpcPluginConfig, GrpcPluginHost, PinnedPluginBinary, PluginBinaryPolicy,
+    PluginLifecycleState, PluginPlatform, PluginProcessHandle, SpawnedPluginProcess,
+    detached_sig_path, parse_binary_policy, verify_plugin_binary_file,
 };
 use grdr_integrations::wasm_runtime::{
     CONNECTOR_WORLD, WasmComponentArtifact, WasmComponentManifest, WasmComponentRuntime,
     WasmComponentSignature, WasmExportKind, WasmHostContext,
 };
 use grdr_ipc_os::LocalEndpointAddress;
+use grdr_ipc_os::endpoint::{TargetOsKind, validate_endpoint_address};
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline};
 use grdr_model::{KeyPurpose, SigningKeypairExt};
+use grdr_peer_os::binary_sig::{BinarySignatureOutcome, verify_platform_binary_signature};
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir,
     open_nofollow_file, verify_open_dir_trust, verify_open_file_trust,
 };
+use grdr_peer_os::unix_parent_death::{ChildProcessLimits, install_child_containment};
 use grdr_ports::Clock;
-use grdr_schema::limits::load_embedded_limits;
+use grdr_proto::canonical::common_types::ProtoTimestamp;
+use grdr_proto::canonical::telemetry::export::{ExportCursor, ExportRecord};
+use grdr_proto::common::ExportDialect;
+use grdr_schema::limits::{ServerIntegrationsLimits, load_embedded_limits};
 use grdr_wire::peer_auth::Profile;
 use jiff::Timestamp;
 use serde_json::json;
 use tokio::net::TcpListener;
 use zeroize::Zeroizing;
+
+const ALLOWED_PLUGIN_ENV_VARS: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "SystemRoot",
+    "SYSTEMDRIVE",
+    "TEMP",
+    "TMP",
+];
 
 type TestRes<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -95,10 +114,8 @@ fn private_test_base_dir() -> PathBuf {
 impl TestTempDir {
     fn new(label: &str) -> TestRes<Self> {
         let seq = PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = private_test_base_dir().join(format!(
-            "grdr_plugin_e2e_{label}_{}_{seq}",
-            std::process::id()
-        ));
+        let path =
+            private_test_base_dir().join(format!("gpe_{label}_{}_{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         create_private_dir_all(&path)?;
         Ok(Self(path))
@@ -125,8 +142,16 @@ fn loopback_policy() -> TestRes<EgressPolicy> {
 struct ChildProcessWrapper {
     child: Child,
     pid: u32,
+    _pinned_file: Option<Arc<File>>,
     #[cfg(windows)]
     _job: grdr_peer_os::win_job::KillOnCloseJob,
+}
+
+impl Drop for ChildProcessWrapper {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl PluginProcessHandle for ChildProcessWrapper {
@@ -134,17 +159,15 @@ impl PluginProcessHandle for ChildProcessWrapper {
         self.pid
     }
 
-    fn is_running(&mut self) -> Result<bool, grdr_integrations::IntegrationError> {
+    fn is_running(&mut self) -> Result<bool, IntegrationError> {
         match self.child.try_wait() {
             Ok(None) => Ok(true),
             Ok(Some(_)) => Ok(false),
-            Err(e) => Err(grdr_integrations::IntegrationError::PluginSupervisor(
-                e.to_string(),
-            )),
+            Err(e) => Err(IntegrationError::PluginSupervisor(e.to_string())),
         }
     }
 
-    fn kill(&mut self) -> Result<(), grdr_integrations::IntegrationError> {
+    fn kill(&mut self) -> Result<(), IntegrationError> {
         let _ = self.child.kill();
         let _ = self.child.wait();
         Ok(())
@@ -173,22 +196,47 @@ impl PluginPlatform for TestOsPlatform {
         path: &Path,
         expected_sha256: &str,
         expected_signing_identity: &str,
-    ) -> Result<PinnedPluginBinary, grdr_integrations::IntegrationError> {
-        check_no_ancestor_symlinks(path).map_err(|e| {
-            grdr_integrations::IntegrationError::PluginBinaryUntrusted(e.to_string())
-        })?;
-        let mut file =
-            open_nofollow_file(path, OpenNofollowAccess::ExecuteImage, 0).map_err(|e| {
-                grdr_integrations::IntegrationError::PluginBinaryUntrusted(e.to_string())
-            })?;
-        verify_open_file_trust(&file, false).map_err(|e| {
-            grdr_integrations::IntegrationError::PluginBinaryUntrusted(e.to_string())
-        })?;
+    ) -> Result<PinnedPluginBinary, IntegrationError> {
+        check_no_ancestor_symlinks(path)
+            .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
+        let mut file = open_nofollow_file(path, OpenNofollowAccess::ExecuteImage, 0)
+            .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
+        verify_open_file_trust(&file, false)
+            .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
+        let policy = parse_binary_policy(expected_signing_identity)?;
+        let observed_signer = match policy {
+            PluginBinaryPolicy::PlatformAttested { .. } => {
+                match verify_platform_binary_signature(path, None, None)
+                    .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
+                {
+                    BinarySignatureOutcome::Verified { signer, .. } => Some(signer),
+                    BinarySignatureOutcome::MissingSignature(why)
+                    | BinarySignatureOutcome::UntrustedChain(why)
+                    | BinarySignatureOutcome::InvalidSignature(why) => {
+                        return Err(IntegrationError::PluginBinaryUntrusted(why));
+                    }
+                }
+            }
+            PluginBinaryPolicy::DetachedEd25519 { .. } => None,
+        };
+        let mut sig_file = if matches!(policy, PluginBinaryPolicy::DetachedEd25519 { .. }) {
+            let sig_path = detached_sig_path(path);
+            check_no_ancestor_symlinks(&sig_path)
+                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
+            let opened = open_nofollow_file(&sig_path, OpenNofollowAccess::ReadOnly, 0)
+                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
+            verify_open_file_trust(&opened, false)
+                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
+            Some(opened)
+        } else {
+            None
+        };
         let digest_hex = verify_plugin_binary_file(
             &mut file,
             path,
             expected_sha256,
-            None,
+            observed_signer.as_deref(),
+            sig_file.as_mut(),
             expected_signing_identity,
         )?;
         Ok(PinnedPluginBinary {
@@ -206,35 +254,47 @@ impl PluginPlatform for TestOsPlatform {
         startup_timeout: Duration,
     ) -> grdr_integrations::adapter::AdapterFuture<'_, SpawnedPluginProcess> {
         let bin_path = binary.path.clone();
+        let pinned_file = binary.pinned_file.clone();
         let endpoint = ipc_endpoint.to_owned();
         let plugin_id = self.plugin_id.clone();
         let state_file = self.state_file.clone();
         Box::pin(async move {
+            let limits = load_embedded_limits()
+                .map_err(|e| IntegrationError::PluginSupervisor(e.to_string()))?
+                .server
+                .integrations;
+            let addr = build_and_validate_endpoint(&endpoint)?;
             #[cfg(unix)]
-            if let Ok(meta) = std::fs::symlink_metadata(&endpoint)
-                && !meta.is_dir()
-            {
-                let _ = std::fs::remove_file(&endpoint);
-            }
-            let mut cmd = Command::new(&bin_path);
+            cleanup_trusted_unix_socket(&endpoint)?;
+
+            let mut cmd = build_pinned_command(&bin_path, pinned_file.as_deref());
             cmd.arg("--serve-plugin")
                 .arg("--endpoint")
                 .arg(&endpoint)
                 .arg("--plugin-id")
                 .arg(&plugin_id)
-                .env_remove("GRDR_OUTBOX_SECRET")
-                .env_remove("GRDR_OPENBAO_TOKEN")
+                .env_clear()
+                .envs(collect_minimal_plugin_env())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::inherit());
             if let Some(ref sf) = state_file {
                 cmd.arg("--state-file").arg(sf);
             }
+            install_child_containment(
+                &mut cmd,
+                ChildProcessLimits {
+                    memory_bytes: limits.plugin_rlimit_as_bytes,
+                    cpu_secs: limits.plugin_rlimit_cpu_secs,
+                    nofile: limits.plugin_rlimit_nofile,
+                    nproc: limits.plugin_rlimit_nproc,
+                    unshare_network: true,
+                },
+            )
+            .map_err(|e| IntegrationError::PluginSupervisor(format!("child containment: {e}")))?;
+
             let mut child = cmd.spawn().map_err(|e| {
-                grdr_integrations::IntegrationError::PluginTransport(format!(
-                    "spawn {}: {e}",
-                    bin_path.display()
-                ))
+                IntegrationError::PluginTransport(format!("spawn {}: {e}", bin_path.display()))
             })?;
             let pid = child.id();
             if let Ok(mut guard) = self.last_pid.lock() {
@@ -244,34 +304,36 @@ impl PluginPlatform for TestOsPlatform {
             #[cfg(windows)]
             let job = {
                 use std::os::windows::io::AsHandle as _;
-                let job = grdr_peer_os::win_job::KillOnCloseJob::create().map_err(|e| {
-                    grdr_integrations::IntegrationError::PluginSupervisor(e.to_string())
-                })?;
-                job.assign(child.as_handle()).map_err(|e| {
-                    grdr_integrations::IntegrationError::PluginSupervisor(e.to_string())
-                })?;
+                let proc_limit = u32::try_from(limits.plugin_rlimit_nproc).unwrap_or(32);
+                let job = grdr_peer_os::win_job::KillOnCloseJob::create_with_limits(
+                    limits.plugin_rlimit_as_bytes,
+                    proc_limit,
+                )
+                .map_err(|e| IntegrationError::PluginSupervisor(e.to_string()))?;
+                if let Err(err) = job.assign(child.as_handle()) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(IntegrationError::PluginSupervisor(err.to_string()));
+                }
                 job
             };
 
-            let stream: Box<dyn AsyncReadWrite> = match connect_peer_verified_ipc(
-                &mut child,
-                pid,
-                &endpoint,
-                startup_timeout,
-            )
-            .await
-            {
-                Ok(s) => s,
-                Err(err) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(err);
-                }
-            };
+            let stream: Box<dyn AsyncReadWrite> =
+                match connect_peer_verified_ipc(&mut child, pid, &addr, startup_timeout, &limits)
+                    .await
+                {
+                    Ok(s) => s,
+                    Err(err) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(err);
+                    }
+                };
             Ok(SpawnedPluginProcess {
                 process: Box::new(ChildProcessWrapper {
                     child,
                     pid,
+                    _pinned_file: pinned_file,
                     #[cfg(windows)]
                     _job: job,
                 }),
@@ -281,14 +343,34 @@ impl PluginPlatform for TestOsPlatform {
     }
 }
 
-async fn connect_peer_verified_ipc(
-    child: &mut Child,
-    expected_pid: u32,
-    endpoint: &str,
-    startup_timeout: Duration,
-) -> Result<Box<dyn AsyncReadWrite>, grdr_integrations::IntegrationError> {
-    let deadline = Instant::now() + startup_timeout;
-    let clock = FixedTimestampSource::new(Timestamp::now());
+fn collect_minimal_plugin_env() -> Vec<(String, OsString)> {
+    let mut vars = Vec::new();
+    for &key in ALLOWED_PLUGIN_ENV_VARS {
+        if let Some(val) = std::env::var_os(key) {
+            vars.push((key.to_owned(), val));
+        }
+    }
+    vars
+}
+
+fn build_pinned_command(bin_path: &Path, pinned_file: Option<&File>) -> Command {
+    #[cfg(target_os = "linux")]
+    if let Some(file) = pinned_file {
+        use std::os::fd::AsRawFd as _;
+        use std::os::unix::process::CommandExt as _;
+        let fd_path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+        if fd_path.exists() {
+            let mut cmd = Command::new(&fd_path);
+            cmd.arg0(bin_path);
+            return cmd;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pinned_file;
+    Command::new(bin_path)
+}
+
+fn build_and_validate_endpoint(endpoint: &str) -> Result<LocalEndpointAddress, IntegrationError> {
     #[cfg(unix)]
     let addr = LocalEndpointAddress::UnixSocket {
         path: PathBuf::from(endpoint),
@@ -297,105 +379,142 @@ async fn connect_peer_verified_ipc(
     let addr = LocalEndpointAddress::WindowsPipe {
         pipe_name: endpoint.to_owned(),
     };
+    validate_endpoint_address(TargetOsKind::current(), &addr)
+        .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
+    Ok(addr)
+}
 
-    loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(grdr_integrations::IntegrationError::PluginTransport(
-                format!("plugin exited during startup with status {status}"),
-            ));
+#[cfg(unix)]
+fn cleanup_trusted_unix_socket(endpoint: &str) -> Result<(), IntegrationError> {
+    use std::os::unix::fs::FileTypeExt as _;
+    let sock_path = Path::new(endpoint);
+    let parent = sock_path.parent().ok_or_else(|| {
+        IntegrationError::PluginTransport("plugin Unix endpoint missing parent directory".into())
+    })?;
+    check_no_ancestor_symlinks(parent).map_err(|e| {
+        IntegrationError::PluginTransport(format!("untrusted endpoint parent: {e}"))
+    })?;
+    let dir_handle = open_nofollow_dir(parent)
+        .map_err(|e| IntegrationError::PluginTransport(format!("open endpoint dir: {e}")))?;
+    verify_open_dir_trust(&dir_handle, parent, false)
+        .map_err(|e| IntegrationError::PluginTransport(format!("untrusted endpoint dir: {e}")))?;
+    if let Ok(meta) = std::fs::symlink_metadata(sock_path) {
+        if meta.file_type().is_symlink() || meta.is_dir() || !meta.file_type().is_socket() {
+            return Err(IntegrationError::PluginTransport(format!(
+                "refusing non-socket path at {}",
+                sock_path.display()
+            )));
         }
-        let call_dl = IpcDeadline::from_millis_capped(250, 5_000);
+        std::fs::remove_file(sock_path).map_err(|e| {
+            IntegrationError::PluginTransport(format!(
+                "unlink stale plugin socket {}: {e}",
+                sock_path.display()
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+async fn connect_peer_verified_ipc(
+    child: &mut Child,
+    expected_pid: u32,
+    addr: &LocalEndpointAddress,
+    startup_timeout: Duration,
+    limits: &ServerIntegrationsLimits,
+) -> Result<Box<dyn AsyncReadWrite>, IntegrationError> {
+    let deadline = Instant::now() + startup_timeout;
+    let clock = FixedTimestampSource::new(Timestamp::now());
+    let poll_interval = Duration::from_millis(limits.plugin_ipc_poll_interval_ms.max(1));
+    let call_dl = IpcDeadline::from_millis_capped(
+        limits.plugin_ipc_connect_attempt_timeout_ms,
+        limits.plugin_startup_timeout_ms,
+    );
+    let max_attempts = usize::try_from(
+        startup_timeout
+            .as_millis()
+            .div_ceil(poll_interval.as_millis().max(1)),
+    )
+    .unwrap_or(usize::MAX)
+    .saturating_add(1);
+
+    for _attempt in 0..max_attempts {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(IntegrationError::PluginTransport(format!(
+                "plugin exited during startup with status {status}"
+            )));
+        }
         #[cfg(unix)]
         {
             use grdr_ipc_os::unix_domain::UnixDomainConnector;
-            match UnixDomainConnector.connect(&addr, call_dl, &clock) {
+            match UnixDomainConnector.connect(addr, call_dl, &clock) {
                 Ok(link) => {
                     let my_uid = grdr_peer_os::unix_path::current_effective_ids()
                         .map(|(u, _)| u)
                         .ok_or_else(|| {
-                            grdr_integrations::IntegrationError::PluginTransport(
-                                "current uid unavailable".into(),
-                            )
+                            IntegrationError::PluginTransport("current uid unavailable".into())
                         })?;
                     let stamp = unix_connect_stamp()?;
                     let peer_hold =
                         grdr_peer_os::unix_peer::read_unix_socket_peer(link.borrowed_fd(), stamp)
-                            .map_err(|e| {
-                            grdr_integrations::IntegrationError::PluginTransport(e.to_string())
-                        })?;
+                            .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
                     if peer_hold.claims.uid != my_uid {
-                        return Err(grdr_integrations::IntegrationError::PluginTransport(
+                        return Err(IntegrationError::PluginTransport(
                             "unix peer uid mismatch".into(),
                         ));
                     }
                     if let Some(pid) = peer_hold.claims.pid
                         && pid != expected_pid
                     {
-                        return Err(grdr_integrations::IntegrationError::PluginTransport(
-                            format!("unix peer pid mismatch: {pid} != {expected_pid}"),
-                        ));
+                        return Err(IntegrationError::PluginTransport(format!(
+                            "unix peer pid mismatch: {pid} != {expected_pid}"
+                        )));
                     }
-                    let std_stream = link.try_clone_stream().map_err(|e| {
-                        grdr_integrations::IntegrationError::PluginTransport(e.to_string())
-                    })?;
-                    std_stream.set_nonblocking(true).map_err(|e| {
-                        grdr_integrations::IntegrationError::PluginTransport(e.to_string())
-                    })?;
-                    let tokio_stream =
-                        tokio::net::UnixStream::from_std(std_stream).map_err(|e| {
-                            grdr_integrations::IntegrationError::PluginTransport(e.to_string())
-                        })?;
+                    let std_stream = link
+                        .try_clone_stream()
+                        .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
+                    std_stream
+                        .set_nonblocking(true)
+                        .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
+                    let tokio_stream = tokio::net::UnixStream::from_std(std_stream)
+                        .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
                     return Ok(Box::new(tokio_stream));
                 }
-                Err(_) if Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(15)).await;
-                }
-                Err(e) => {
-                    return Err(grdr_integrations::IntegrationError::PluginTransport(
-                        e.to_string(),
-                    ));
-                }
+                Err(_) if Instant::now() < deadline => {}
+                Err(e) => return Err(IntegrationError::PluginTransport(e.to_string())),
             }
         }
         #[cfg(windows)]
         {
             use grdr_ipc_os::windows_pipe::WindowsNamedPipeConnector;
             let connector = WindowsNamedPipeConnector::default();
-            match connector.connect(&addr, call_dl, &clock) {
+            match connector.connect(addr, call_dl, &clock) {
                 Ok(link) => {
-                    let my_sid = grdr_peer_os::win_peer::current_process_sid().map_err(|e| {
-                        grdr_integrations::IntegrationError::PluginTransport(e.to_string())
-                    })?;
+                    let my_sid = grdr_peer_os::win_peer::current_process_sid()
+                        .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
                     let server_claims = grdr_peer_os::win_peer::read_windows_pipe_server(
                         link.borrowed_handle(),
                         Profile::User,
                         &[],
                         &[],
                     )
-                    .map_err(|e| {
-                        grdr_integrations::IntegrationError::PluginTransport(e.to_string())
-                    })?;
+                    .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
                     if server_claims.pid != expected_pid || server_claims.peer_sid != my_sid {
-                        return Err(grdr_integrations::IntegrationError::PluginTransport(
-                            format!(
-                                "named pipe peer mismatch: pid={} expected={expected_pid}",
-                                server_claims.pid
-                            ),
-                        ));
+                        return Err(IntegrationError::PluginTransport(format!(
+                            "named pipe peer mismatch: pid={} expected={expected_pid}",
+                            server_claims.pid
+                        )));
                     }
-                    return Ok(support::bridge_windows_pipe_async(Arc::new(link)));
+                    return support::bridge_windows_pipe_async(Arc::new(link));
                 }
-                Err(_) if Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(15)).await;
-                }
-                Err(e) => {
-                    return Err(grdr_integrations::IntegrationError::PluginTransport(
-                        e.to_string(),
-                    ));
-                }
+                Err(_) if Instant::now() < deadline => {}
+                Err(e) => return Err(IntegrationError::PluginTransport(e.to_string())),
             }
         }
+        tokio::time::sleep(poll_interval).await;
     }
+    Err(IntegrationError::PluginTransport(
+        "plugin IPC connect timed out".into(),
+    ))
 }
 
 #[cfg(unix)]
@@ -813,6 +932,10 @@ async fn reference_plugin_e2e_all_rpcs_root_secret_isolation_and_crash_recovery(
         Arc::clone(&platform) as Arc<dyn PluginPlatform>,
     )?);
 
+    let ts = ProtoTimestamp {
+        seconds: Timestamp::now().as_second(),
+        nanos: 0,
+    };
     let deliver_res = host
         .deliver(&AdapterDeliverRequest {
             instance_id: "siem-inst-1".to_owned(),
@@ -824,6 +947,19 @@ async fn reference_plugin_e2e_all_rpcs_root_secret_isolation_and_crash_recovery(
                 revision: 1,
                 emitted_at: Timestamp::now(),
                 payload_json: br#"{"verdict":"allow"}"#.to_vec(),
+                export_record: Some(ExportRecord {
+                    export_id: "rec-1".to_owned(),
+                    cursor: Some(ExportCursor {
+                        destination_id: "siem-inst-1".to_owned(),
+                        stream_offset: "decision:rec-1".to_owned(),
+                        revision: 1,
+                    }),
+                    dialect: ExportDialect::NativeJson as i32,
+                    dialect_other: None,
+                    emitted_at: Some(ts),
+                    capture_ceiling: "metadata".to_owned(),
+                    item: None,
+                }),
             }],
         })
         .await?;
@@ -878,11 +1014,128 @@ async fn reference_plugin_e2e_all_rpcs_root_secret_isolation_and_crash_recovery(
         !observed_text.contains(root_secret),
         "stored root secret must never cross IPC boundary",
     )?;
+    let observed_json: serde_json::Value = serde_json::from_str(&observed_text)?;
+    let env_keys = observed_json["env_keys"]
+        .as_array()
+        .ok_or("observed state missing env_keys")?;
+    for key_val in env_keys {
+        if let Some(key) = key_val.as_str() {
+            check(
+                ALLOWED_PLUGIN_ENV_VARS
+                    .iter()
+                    .any(|allowed| key.eq_ignore_ascii_case(allowed)),
+                &format!("unexpected non-allowlisted child env var `{key}` leaked"),
+            )?;
+            check(
+                !key.starts_with("GRDR_"),
+                &format!("GRDR secret/config env var `{key}` leaked into plugin child"),
+            )?;
+        }
+    }
 
+    verify_all_three_adapters(&host).await?;
+
+    let crashed_pid = platform
+        .last_pid
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .ok_or("missing spawned child pid")?;
+    kill_pid(crashed_pid);
+
+    let degraded =
+        wait_for_health_state(&host, ConnectorHealth::Degraded, Duration::from_secs(3)).await?;
+    check(
+        degraded.state == ConnectorHealth::Degraded,
+        "crashed plugin health must report Degraded",
+    )?;
+
+    let recover_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if host.start_or_recover().await.is_ok() {
+            break;
+        }
+        if Instant::now() >= recover_deadline {
+            return Err("timed out waiting for plugin backoff recovery".into());
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let recovered =
+        wait_for_health_state(&host, ConnectorHealth::Healthy, Duration::from_secs(3)).await?;
+    check(
+        recovered.state == ConnectorHealth::Healthy,
+        "recovered plugin health must return to Healthy",
+    )?;
+
+    host.stop().await?;
+    Ok(())
+}
+
+async fn wait_for_health_state(
+    host: &GrpcPluginHost,
+    expected: ConnectorHealth,
+    timeout: Duration,
+) -> TestRes<grdr_integrations::adapter::AdapterHealthStatus> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(status) = host.health().await
+            && status.state == expected
+        {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("timed out waiting for plugin health {expected:?}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+async fn verify_all_three_adapters(grpc_host: &Arc<GrpcPluginHost>) -> TestRes {
+    let seen_b64: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let seen_b64_wr = Arc::clone(&seen_b64);
+    let seen_cursor: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let seen_cursor_rd = Arc::clone(&seen_cursor);
+    let sink_app = Router::new().route(
+        "/events",
+        post(
+            move |axum::Json(body): axum::Json<serde_json::Value>| async move {
+                let b64 = body["items"][0]["payload_b64"].as_str().map(str::to_owned);
+                if let Ok(mut guard) = seen_b64_wr.lock() {
+                    *guard = b64;
+                }
+                axum::Json(json!({ "accepted": 1 }))
+            },
+        )
+        .get(
+            move |Query(q): Query<BTreeMap<String, String>>| async move {
+                if let Ok(mut guard) = seen_cursor_rd.lock() {
+                    *guard = q.get("cursor").cloned();
+                }
+                axum::Json(json!({
+                    "events": [{
+                        "event_id": "sink-ev-1",
+                        "source_kind": "siem_alert",
+                        "observed_at": "2026-10-01T00:00:00Z",
+                        "payload_json": { "severity": "high" }
+                    }],
+                    "next_cursor": "next-2",
+                    "has_more": true
+                }))
+            },
+        ),
+    );
+    let sink_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let sink_addr = sink_listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(sink_listener, sink_app).await;
+    });
+
+    let manifest_adapter = build_manifest_adapter(&format!("http://{sink_addr}"))?;
+    let wasm_adapter = build_wasm_adapter()?;
     let adapters: Vec<Arc<dyn IntegrationAdapter>> = vec![
-        build_manifest_adapter()?,
-        build_wasm_adapter()?,
-        Arc::clone(&host) as Arc<dyn IntegrationAdapter>,
+        Arc::clone(&manifest_adapter),
+        Arc::clone(&wasm_adapter),
+        Arc::clone(grpc_host) as Arc<dyn IntegrationAdapter>,
     ];
     check(
         adapters.first().map(|a| a.adapter_kind()) == Some(AdapterKind::ManifestSink),
@@ -897,30 +1150,112 @@ async fn reference_plugin_e2e_all_rpcs_root_secret_isolation_and_crash_recovery(
         "adapter[2] must be GrpcPlugin",
     )?;
 
-    let crashed_pid = platform
-        .last_pid
+    for adapter in &adapters {
+        let inst = adapter.instance_id().to_owned();
+        let org_err = adapter
+            .deliver(&AdapterDeliverRequest {
+                instance_id: inst.clone(),
+                organisation_id: "wrong-org".to_owned(),
+                items: Vec::new(),
+            })
+            .await
+            .err()
+            .ok_or("expected org mismatch rejection")?;
+        check(
+            matches!(org_err, IntegrationError::ForbiddenScope(_)),
+            &format!("expected ForbiddenScope on org mismatch, got: {org_err}"),
+        )?;
+
+        let inst_err = adapter
+            .poll(&AdapterPollRequest {
+                instance_id: "wrong-instance".to_owned(),
+                organisation_id: "org-1".to_owned(),
+                cursor: String::new(),
+                max_events: 1,
+            })
+            .await
+            .err()
+            .ok_or("expected instance mismatch rejection")?;
+        check(
+            matches!(inst_err, IntegrationError::ForbiddenScope(_)),
+            &format!("expected ForbiddenScope on instance mismatch, got: {inst_err}"),
+        )?;
+    }
+
+    let manifest_deliver = manifest_adapter
+        .deliver(&AdapterDeliverRequest {
+            instance_id: "manifest-1".to_owned(),
+            organisation_id: "org-1".to_owned(),
+            items: vec![AdapterDeliveryItem {
+                dedup_key: "m-1".to_owned(),
+                stream: "finding".to_owned(),
+                record_id: "f-1".to_owned(),
+                revision: 1,
+                emitted_at: Timestamp::UNIX_EPOCH,
+                payload_json: b"manifest-hello".to_vec(),
+                export_record: None,
+            }],
+        })
+        .await?;
+    check(
+        manifest_deliver.accepted_count == 1,
+        "manifest deliver != 1",
+    )?;
+    let captured_b64 = seen_b64
         .lock()
         .ok()
-        .and_then(|g| *g)
-        .ok_or("missing spawned child pid")?;
-    kill_pid(crashed_pid);
-    tokio::time::sleep(Duration::from_millis(60)).await;
-
-    let degraded = host.health().await?;
+        .and_then(|g| g.clone())
+        .ok_or("manifest sink missing payload_b64")?;
     check(
-        degraded.state == ConnectorHealth::Degraded,
-        "crashed plugin health must report Degraded",
+        captured_b64 == STANDARD.encode(b"manifest-hello"),
+        "manifest payload_b64 was not base64 encoded",
     )?;
 
-    tokio::time::sleep(Duration::from_millis(320)).await;
-    host.start_or_recover().await?;
-    let recovered = host.health().await?;
+    let manifest_poll = manifest_adapter
+        .poll(&AdapterPollRequest {
+            instance_id: "manifest-1".to_owned(),
+            organisation_id: "org-1".to_owned(),
+            cursor: "a+b&x=1".to_owned(),
+            max_events: 10,
+        })
+        .await?;
     check(
-        recovered.state == ConnectorHealth::Healthy,
-        "recovered plugin health must return to Healthy",
+        manifest_poll.events.len() == 1,
+        "manifest poll missed parsed events",
+    )?;
+    check(manifest_poll.has_more, "manifest poll has_more mismatch")?;
+    let decoded_cursor = seen_cursor
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .ok_or("manifest poll missing cursor query")?;
+    check(
+        decoded_cursor == "a+b&x=1",
+        "manifest poll cursor roundtrip mismatch",
     )?;
 
-    host.stop().await?;
+    let manifest_health = manifest_adapter.health().await?;
+    check(
+        manifest_health.delivered_total >= 1 && manifest_health.state == ConnectorHealth::Healthy,
+        "manifest health tracking mismatch",
+    )?;
+
+    let wasm_deliver = wasm_adapter
+        .deliver(&AdapterDeliverRequest {
+            instance_id: "wasm-1".to_owned(),
+            organisation_id: "org-1".to_owned(),
+            items: vec![AdapterDeliveryItem {
+                dedup_key: "w-1".to_owned(),
+                stream: "finding".to_owned(),
+                record_id: "f-2".to_owned(),
+                revision: 1,
+                emitted_at: Timestamp::UNIX_EPOCH,
+                payload_json: br#"{"event":"ok"}"#.to_vec(),
+                export_record: None,
+            }],
+        })
+        .await?;
+    check(wasm_deliver.accepted_count == 1, "wasm deliver != 1")?;
     Ok(())
 }
 
@@ -943,14 +1278,14 @@ fn kill_pid(pid: u32) {
     }
 }
 
-fn build_manifest_adapter() -> TestRes<Arc<dyn IntegrationAdapter>> {
+fn build_manifest_adapter(base_url: &str) -> TestRes<Arc<dyn IntegrationAdapter>> {
     let manifest = ConnectorManifest {
         integration: "siem".to_owned(),
         publisher: "acme".to_owned(),
         version: "1.0.0".to_owned(),
         kind: ConnectorKind::Sink,
         family: "siem".to_owned(),
-        direction: ConnectorDirection::Out,
+        direction: ConnectorDirection::Both,
         support_tier: SupportTier::Tier1,
         stability: StabilityClass::Stable,
         vendor_api: VendorApiCompat {
@@ -978,7 +1313,7 @@ fn build_manifest_adapter() -> TestRes<Arc<dyn IntegrationAdapter>> {
         instance_id: "manifest-1".to_owned(),
         org_id: "org-1".to_owned(),
         manifest_key: "acme/siem@1.0.0".to_owned(),
-        base_url: "https://127.0.0.1:9443".to_owned(),
+        base_url: base_url.to_owned(),
         secret_refs: BTreeMap::new(),
         health: ConnectorHealth::Healthy,
     };
@@ -1009,15 +1344,16 @@ fn build_wasm_adapter() -> TestRes<Arc<dyn IntegrationAdapter>> {
             (core module $memory
                 (memory (export "memory") 1)
                 (func (export "realloc") (param i32 i32 i32 i32) (result i32)
-                    i32.const 4096))
+                    i32.const 4096)
+                (data (i32.const 256) "{\"accepted_count\":1,\"rejected_count\":0,\"rejected_keys\":[],\"retryable\":false,\"error_message\":\"\"}"))
             (core instance $memory-i (instantiate $memory))
             (alias core export $memory-i "memory" (core memory $mem))
             (alias core export $memory-i "realloc" (core func $realloc))
             (core module $logic
                 (import "memory" "memory" (memory 1))
                 (func (export "entry") (param $ptr i32) (param $len i32) (result i32)
-                    i32.const 0 local.get $ptr i32.store
-                    i32.const 4 local.get $len i32.store
+                    i32.const 0 i32.const 256 i32.store
+                    i32.const 4 i32.const 95 i32.store
                     i32.const 0))
             (core instance $logic-i
                 (instantiate $logic (with "memory" (instance $memory-i))))
@@ -1050,8 +1386,41 @@ fn build_wasm_adapter() -> TestRes<Arc<dyn IntegrationAdapter>> {
     )?;
     Ok(Arc::new(WasmComponentAdapter::new(
         "wasm-1".to_owned(),
+        "org-1".to_owned(),
         Arc::new(tokio::sync::Mutex::new(rt)),
     )))
+}
+
+async fn platform_rejects_untrusted_endpoint_and_platform_attester() -> TestRes {
+    let dir = TestTempDir::new("sigcheck")?;
+    let (bin_path, sha_hex, _kp, signing_identity) = prepare_signed_test_binary(dir.path())?;
+    let platform = TestOsPlatform::new("reference-siem", None);
+
+    let err = platform
+        .verify_binary(&bin_path, &sha_hex, "platform-signer:nonexistent-dev")
+        .err()
+        .ok_or("expected platform attested signer failure")?;
+    check(
+        matches!(err, IntegrationError::PluginBinaryUntrusted(_)),
+        &format!("expected PluginBinaryUntrusted on unsigned platform binary, got: {err}"),
+    )?;
+
+    let pinned = platform.verify_binary(&bin_path, &sha_hex, &signing_identity)?;
+    let bad_endpoint = if cfg!(windows) {
+        r"C:\not-a-named-pipe".to_owned()
+    } else {
+        "/tmp/untrusted-plugin.sock".to_owned()
+    };
+    let ep_err = platform
+        .spawn_and_connect(&pinned, &bad_endpoint, Duration::from_secs(1))
+        .await
+        .err()
+        .ok_or("expected invalid ipc_endpoint refusal")?;
+    check(
+        matches!(ep_err, IntegrationError::PluginTransport(_)),
+        &format!("expected PluginTransport for invalid ipc_endpoint, got: {ep_err}"),
+    )?;
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -1089,7 +1458,7 @@ fn main() -> ExitCode {
     };
 
     type TestCase = (&'static str, fn(&tokio::runtime::Runtime) -> TestRes);
-    let cases: [TestCase; 3] = [
+    let cases: [TestCase; 4] = [
         (
             "prelaunch_refuses_mismatched_digest_and_signing_identity_with_coded_error",
             |rt| {
@@ -1111,6 +1480,10 @@ fn main() -> ExitCode {
                     reference_plugin_e2e_all_rpcs_root_secret_isolation_and_crash_recovery(),
                 )
             },
+        ),
+        (
+            "platform_rejects_untrusted_endpoint_and_platform_attester",
+            |rt| rt.block_on(platform_rejects_untrusted_endpoint_and_platform_attester()),
         ),
     ];
 

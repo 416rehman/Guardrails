@@ -4,16 +4,19 @@
 //! AWS STS `AssumeRole` SigV4 session exchange over `grdr-egress`.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use grdr_crypto::{encode_lower_hex, hmac_sha256, sha256_hex};
 use grdr_egress::{EgressPolicy, HttpRequest, send};
 use jiff::Timestamp;
 use url::{Url, form_urlencoded};
-use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::IntegrationError;
-use crate::plugin_creds::{MintedShortLivedCredential, PluginCredentialKind};
+use crate::plugin_creds::{
+    MintedShortLivedCredential, PluginCredentialKind, mint_credential_id,
+    validate_exchange_endpoint_url,
+};
 
 const AMZ_DATE_FORMAT: &str = "%Y%m%dT%H%M%SZ";
 const AMZ_DATE_LEN: usize = 16;
@@ -35,6 +38,7 @@ pub(crate) async fn exchange_aws_sts_session(
     access_key_id: &str,
     secret_access_key: &str,
     egress: &EgressPolicy,
+    max_message_bytes: usize,
     capped_ttl: i64,
     now: Timestamp,
 ) -> Result<MintedShortLivedCredential, IntegrationError> {
@@ -49,8 +53,7 @@ pub(crate) async fn exchange_aws_sts_session(
                 .into(),
         ));
     }
-    let parsed_url = Url::parse(sts_endpoint)
-        .map_err(|e| IntegrationError::PluginCredentialExchange(format!("invalid STS URL: {e}")))?;
+    let parsed_url = validate_exchange_endpoint_url(sts_endpoint, egress)?;
     let host_header = match parsed_url.port() {
         Some(port) => format!("{}:{port}", parsed_url.host_str().unwrap_or_default()),
         None => parsed_url.host_str().unwrap_or_default().to_owned(),
@@ -65,6 +68,7 @@ pub(crate) async fn exchange_aws_sts_session(
     } else {
         parsed_url.path()
     };
+    let canonical_query = canonical_query_string(&parsed_url);
     let duration_secs = capped_ttl.clamp(AWS_STS_MIN_DURATION_SECS, AWS_STS_MAX_DURATION_SECS);
     let body = {
         let mut form = form_urlencoded::Serializer::new(String::new());
@@ -82,6 +86,7 @@ pub(crate) async fn exchange_aws_sts_session(
     let amz_date = now.strftime(AMZ_DATE_FORMAT).to_string();
     let headers = sign_sts_post(
         canonical_uri,
+        &canonical_query,
         &host_header,
         region,
         body.as_bytes(),
@@ -96,7 +101,15 @@ pub(crate) async fn exchange_aws_sts_session(
         headers,
         body: body.into_bytes(),
     };
-    let resp = send(&req, egress).await?;
+    let bounded_egress = egress
+        .clone()
+        .with_max_response_bytes_cap(max_message_bytes);
+    let resp = send(&req, &bounded_egress).await?;
+    if resp.body.len() > max_message_bytes {
+        return Err(IntegrationError::PluginCredentialExchange(format!(
+            "AWS STS response exceeds {max_message_bytes} byte limit"
+        )));
+    }
     if !(200..300).contains(&resp.http_status) {
         return Err(IntegrationError::PluginCredentialExchange(format!(
             "AWS STS endpoint returned HTTP {}",
@@ -107,23 +120,58 @@ pub(crate) async fn exchange_aws_sts_session(
         String::from_utf8(resp.body)
             .map_err(|_| IntegrationError::PluginCredentialExchange("STS XML not UTF-8".into()))?,
     );
-    let akid = extract_xml_tag(&xml, "AccessKeyId")?;
-    let skey = Zeroizing::new(extract_xml_tag(&xml, "SecretAccessKey")?);
-    let stoken = Zeroizing::new(extract_xml_tag(&xml, "SessionToken")?);
+    parse_sts_credentials_xml(&xml, capped_ttl, now, region, role_session_name)
+}
+
+fn parse_sts_credentials_xml(
+    xml: &str,
+    capped_ttl: i64,
+    now: Timestamp,
+    region: &str,
+    role_session_name: &str,
+) -> Result<MintedShortLivedCredential, IntegrationError> {
+    let upper = xml.to_ascii_uppercase();
+    if upper.contains("<!DOCTYPE")
+        || upper.contains("<!ENTITY")
+        || upper.contains("<![CDATA[")
+        || xml.contains("<!--")
+    {
+        return Err(IntegrationError::PluginCredentialExchange(
+            "STS XML contains forbidden DTD, entity, CDATA, or comment".into(),
+        ));
+    }
+    if xml.contains("<ErrorResponse") || xml.contains("<Error>") || xml.contains("<Error ") {
+        return Err(IntegrationError::PluginCredentialExchange(
+            "STS endpoint returned XML ErrorResponse".into(),
+        ));
+    }
+    let result_block = extract_unique_element(xml, "AssumeRoleResult", true)?;
+    let creds_block = extract_unique_element(result_block, "Credentials", true)?;
+    let akid = extract_unique_element(creds_block, "AccessKeyId", false)?.to_owned();
+    let skey =
+        Zeroizing::new(extract_unique_element(creds_block, "SecretAccessKey", false)?.to_owned());
+    let stoken =
+        Zeroizing::new(extract_unique_element(creds_block, "SessionToken", false)?.to_owned());
+    let exp_raw = extract_unique_element(creds_block, "Expiration", false)?;
+    let parsed_exp = exp_raw.parse::<Timestamp>().map_err(|_| {
+        IntegrationError::PluginCredentialExchange(
+            "STS XML <Expiration> is not a valid timestamp".into(),
+        )
+    })?;
+    if parsed_exp <= now {
+        return Err(IntegrationError::PluginCredentialExchange(
+            "STS XML <Expiration> is already expired".into(),
+        ));
+    }
     let host_cap = now
         .checked_add(jiff::Span::new().seconds(capped_ttl.max(1)))
         .map_err(|e| {
             IntegrationError::PluginCredentialExchange(format!("timestamp overflow: {e}"))
         })?;
-    let sts_exp = extract_xml_tag(&xml, "Expiration")
-        .ok()
-        .and_then(|s| s.parse::<Timestamp>().ok())
-        .filter(|ts| *ts > now)
-        .unwrap_or(host_cap);
-    let expires_at = sts_exp.min(host_cap);
+    let expires_at = parsed_exp.min(host_cap);
 
     Ok(MintedShortLivedCredential {
-        credential_id: format!("sts-{}", Uuid::now_v7().simple()),
+        credential_id: mint_credential_id("sts-", now)?,
         kind: PluginCredentialKind::AwsStsSession,
         bearer_token: String::new(),
         access_key_id: Some(akid),
@@ -137,8 +185,35 @@ pub(crate) async fn exchange_aws_sts_session(
     })
 }
 
+pub(crate) fn canonical_query_string(url: &Url) -> String {
+    let mut pairs: Vec<(String, String)> = url
+        .query_pairs()
+        .map(|(k, v)| (sigv4_encode(&k), sigv4_encode(&v)))
+        .collect();
+    pairs.sort();
+    pairs
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn sigv4_encode(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 fn sign_sts_post(
     canonical_uri: &str,
+    canonical_query: &str,
     host_header: &str,
     region: &str,
     payload: &[u8],
@@ -147,6 +222,7 @@ fn sign_sts_post(
     secret_access_key: &str,
 ) -> Result<BTreeMap<String, String>, IntegrationError> {
     if has_ctrl(canonical_uri)
+        || has_ctrl(canonical_query)
         || has_ctrl(host_header)
         || has_ctrl(region)
         || has_ctrl(access_key_id)
@@ -162,8 +238,9 @@ fn sign_sts_post(
         "content-type:{content_type}\nhost:{host_header}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
     );
     let signed_headers = "content-type;host;x-amz-content-sha256;x-amz-date";
-    let canonical_request =
-        format!("POST\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
+    let canonical_request = format!(
+        "POST\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+    );
     let date_stamp: String = amz_date.chars().take(AMZ_DATE_STAMP_LEN).collect();
     let scope = format!("{date_stamp}/{region}/{STS_SERVICE}/aws4_request");
     let string_to_sign = format!(
@@ -193,22 +270,48 @@ fn sign_sts_post(
     ]))
 }
 
-fn extract_xml_tag(xml: &str, tag: &str) -> Result<String, IntegrationError> {
+fn extract_unique_element<'a>(
+    xml: &'a str,
+    tag: &str,
+    allow_nested: bool,
+) -> Result<&'a str, IntegrationError> {
+    let open_with_attr = format!("<{tag} ");
+    let open_tab_attr = format!("<{tag}\t");
+    if xml.contains(&open_with_attr) || xml.contains(&open_tab_attr) {
+        return Err(IntegrationError::PluginCredentialExchange(format!(
+            "STS XML <{tag}> contains unexpected attributes"
+        )));
+    }
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
-    let (_, rest) = xml.split_once(&open).ok_or_else(|| {
+    let first = xml.find(&open).ok_or_else(|| {
         IntegrationError::PluginCredentialExchange(format!("STS XML missing <{tag}>"))
     })?;
-    let (inner, _) = rest.split_once(&close).ok_or_else(|| {
+    let body_start = first.saturating_add(open.len());
+    let rest = xml.get(body_start..).unwrap_or("");
+    let close_rel = rest.find(&close).ok_or_else(|| {
         IntegrationError::PluginCredentialExchange(format!("STS XML missing </{tag}>"))
     })?;
-    let trimmed = inner.trim();
-    if trimmed.is_empty() {
+    let after_close = rest
+        .get(close_rel.saturating_add(close.len())..)
+        .unwrap_or("");
+    if after_close.contains(&open) {
+        return Err(IntegrationError::PluginCredentialExchange(format!(
+            "STS XML contains duplicate <{tag}> element"
+        )));
+    }
+    let inner = rest.get(..close_rel).unwrap_or("").trim();
+    if inner.is_empty() {
         return Err(IntegrationError::PluginCredentialExchange(format!(
             "STS XML empty <{tag}>"
         )));
     }
-    Ok(trimmed.to_owned())
+    if !allow_nested && (inner.contains('<') || inner.contains('>')) {
+        return Err(IntegrationError::PluginCredentialExchange(format!(
+            "STS XML <{tag}> must be plain text"
+        )));
+    }
+    Ok(inner)
 }
 
 fn has_ctrl(value: &str) -> bool {

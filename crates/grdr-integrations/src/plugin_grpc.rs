@@ -15,9 +15,11 @@ use grdr_proto::canonical::plugin::{
     CredentialResponse, DeliverRequest, DeliverResponse, DescribeRequest, DescribeResponse,
     HealthRequest, HealthResponse, PollRequest, PollResponse,
 };
+use grdr_schema::limits::load_embedded_limits;
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Semaphore;
 
 use crate::IntegrationError;
 
@@ -40,7 +42,9 @@ pub trait GrpcPluginHandler: Send + Sync + 'static {
 pub struct GrpcPluginClient {
     send_req: h2::client::SendRequest<Bytes>,
     alive: Arc<AtomicBool>,
+    concurrency: Arc<Semaphore>,
     max_message_bytes: usize,
+    error_max_chars: usize,
     rpc_timeout: Duration,
 }
 
@@ -53,6 +57,12 @@ impl GrpcPluginClient {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
+        let integrations_limits = load_embedded_limits()
+            .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?
+            .server
+            .integrations;
+        let max_streams = integrations_limits.plugin_max_concurrent_streams.max(1);
+        let error_max_chars = integrations_limits.plugin_error_max_chars.max(32);
         let (send_req, conn) = h2::client::handshake(io)
             .await
             .map_err(|e| IntegrationError::PluginTransport(format!("HTTP/2 handshake: {e}")))?;
@@ -65,7 +75,9 @@ impl GrpcPluginClient {
         Ok(Self {
             send_req,
             alive,
+            concurrency: Arc::new(Semaphore::new(max_streams)),
             max_message_bytes,
+            error_max_chars,
             rpc_timeout,
         })
     }
@@ -138,6 +150,11 @@ impl GrpcPluginClient {
             .insert(http::header::TE, HeaderValue::from_static("trailers"));
 
         tokio::time::timeout(self.rpc_timeout, async {
+            let _stream_permit = self.concurrency.acquire().await.map_err(|_| {
+                IntegrationError::PluginTransport(
+                    "plugin stream concurrency semaphore closed".into(),
+                )
+            })?;
             let mut ready = self.send_req.clone().ready().await.map_err(|e| {
                 self.alive.store(false, Ordering::Release);
                 IntegrationError::PluginTransport(format!("HTTP/2 client not ready: {e}"))
@@ -157,6 +174,20 @@ impl GrpcPluginClient {
             })?;
             let status = response.status();
             let header_status = parse_grpc_status(response.headers());
+            if status != StatusCode::OK {
+                return Err(IntegrationError::PluginRpc(format!(
+                    "plugin returned HTTP status {status} on {method}"
+                )));
+            }
+            if let Some((code, msg)) = header_status
+                && code != 0
+            {
+                return Err(map_grpc_status_error(
+                    method,
+                    code,
+                    &sanitize_plugin_text(&msg, self.error_max_chars),
+                ));
+            }
             let mut body = response.into_body();
             let cap = GRPC_HEADER_LEN.saturating_add(self.max_message_bytes);
             let mut buf = Vec::new();
@@ -177,20 +208,14 @@ impl GrpcPluginClient {
                 .trailers()
                 .await
                 .map_err(|e| IntegrationError::PluginTransport(format!("gRPC trailers: {e}")))?;
-
-            if status != StatusCode::OK {
-                return Err(IntegrationError::PluginRpc(format!(
-                    "plugin returned HTTP status {status} on {method}"
-                )));
-            }
-            let grpc_status = trailers
-                .as_ref()
-                .and_then(parse_grpc_status)
-                .or(header_status);
-            if let Some((code, msg)) = grpc_status
+            if let Some((code, msg)) = trailers.as_ref().and_then(parse_grpc_status)
                 && code != 0
             {
-                return Err(map_grpc_status_error(method, code, &msg));
+                return Err(map_grpc_status_error(
+                    method,
+                    code,
+                    &sanitize_plugin_text(&msg, self.error_max_chars),
+                ));
             }
             if buf.is_empty() {
                 return Err(IntegrationError::PluginRpc(format!(
@@ -300,7 +325,7 @@ async fn dispatch_method<H: GrpcPluginHandler>(
             let resp = handler
                 .describe(req)
                 .await
-                .map_err(|e| (13, e.to_string()))?;
+                .map_err(|_| (13, "plugin describe handler failed".to_owned()))?;
             encode_for_server(&resp, max_bytes)
         }
         "/grdr.plugin.v1alpha1.Plugin/Configure" => {
@@ -308,7 +333,7 @@ async fn dispatch_method<H: GrpcPluginHandler>(
             let resp = handler
                 .configure(req)
                 .await
-                .map_err(|e| (3, e.to_string()))?;
+                .map_err(|_| (3, "plugin configure handler failed".to_owned()))?;
             encode_for_server(&resp, max_bytes)
         }
         "/grdr.plugin.v1alpha1.Plugin/Credential" => {
@@ -316,7 +341,7 @@ async fn dispatch_method<H: GrpcPluginHandler>(
             let resp = handler
                 .credential(req)
                 .await
-                .map_err(|e| (16, e.to_string()))?;
+                .map_err(|_| (16, "plugin credential handler failed".to_owned()))?;
             encode_for_server(&resp, max_bytes)
         }
         "/grdr.plugin.v1alpha1.Plugin/Deliver" => {
@@ -324,22 +349,31 @@ async fn dispatch_method<H: GrpcPluginHandler>(
             let resp = handler
                 .deliver(req)
                 .await
-                .map_err(|e| (14, e.to_string()))?;
+                .map_err(|_| (14, "plugin deliver handler failed".to_owned()))?;
             encode_for_server(&resp, max_bytes)
         }
         "/grdr.plugin.v1alpha1.Plugin/Poll" => {
             let req: PollRequest = decode_for_server(raw_frame, max_bytes)?;
-            let resp = handler.poll(req).await.map_err(|e| (14, e.to_string()))?;
+            let resp = handler
+                .poll(req)
+                .await
+                .map_err(|_| (14, "plugin poll handler failed".to_owned()))?;
             encode_for_server(&resp, max_bytes)
         }
         "/grdr.plugin.v1alpha1.Plugin/Act" => {
             let req: ActRequest = decode_for_server(raw_frame, max_bytes)?;
-            let resp = handler.act(req).await.map_err(|e| (13, e.to_string()))?;
+            let resp = handler
+                .act(req)
+                .await
+                .map_err(|_| (13, "plugin act handler failed".to_owned()))?;
             encode_for_server(&resp, max_bytes)
         }
         "/grdr.plugin.v1alpha1.Plugin/Health" => {
             let req: HealthRequest = decode_for_server(raw_frame, max_bytes)?;
-            let resp = handler.health(req).await.map_err(|e| (13, e.to_string()))?;
+            let resp = handler
+                .health(req)
+                .await
+                .map_err(|_| (13, "plugin health handler failed".to_owned()))?;
             encode_for_server(&resp, max_bytes)
         }
         _ => Err((12, format!("unimplemented RPC method `{path}`"))),
@@ -373,16 +407,30 @@ fn send_grpc_error(
     if let Ok(val) = HeaderValue::from_str(&grpc_status.to_string()) {
         http_resp.headers_mut().insert("grpc-status", val);
     }
-    let clean_msg: String = message
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(256)
-        .collect();
+    let error_max_chars = load_embedded_limits()
+        .map(|l| l.server.integrations.plugin_error_max_chars)
+        .unwrap_or(256)
+        .max(32);
+    let clean_msg = sanitize_plugin_text(message, error_max_chars);
     if let Ok(val) = HeaderValue::from_str(&clean_msg) {
         http_resp.headers_mut().insert("grpc-message", val);
     }
     let _ = respond.send_response(http_resp, true)?;
     Ok(())
+}
+
+pub fn sanitize_plugin_text(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control() && !is_bidi_or_invisible_format(*c))
+        .take(max_chars)
+        .collect()
+}
+
+const fn is_bidi_or_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+    )
 }
 
 pub fn encode_grpc_frame<M: Message>(

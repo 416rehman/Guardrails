@@ -1,24 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! `IntegrationAdapter` implementation and health translation for `GrpcPluginHost`.
+//! `IntegrationAdapter` implementation, `DescribeResponse` checks, and health translation.
 
+use std::net::IpAddr;
 use std::time::Instant;
 
+use grdr_egress::{is_valid_dns_suffix, matches_dns_suffix};
 use grdr_proto::canonical::common_types::ProtoTimestamp;
 use grdr_proto::canonical::plugin::{
-    ActRequest, ConfigEntry, DeliverRequest, DeliveryItem, HealthRequest,
+    ActRequest, ConfigEntry, DeliverRequest, DeliveryItem, DescribeResponse, HealthRequest,
     PluginHealthState as ProtoHealthState, PollRequest,
 };
 use jiff::Timestamp;
 
+use crate::IntegrationError;
 use crate::adapter::{
     AdapterActRequest, AdapterActResponse, AdapterDeliverRequest, AdapterDeliverResponse,
     AdapterFuture, AdapterHealthStatus, AdapterKind, AdapterPollRequest, AdapterPollResponse,
-    AdapterPolledEvent, IntegrationAdapter,
+    AdapterPolledEvent, IntegrationAdapter, validate_adapter_scope,
 };
 use crate::manifest::ConnectorHealth;
-use crate::plugin_host::{GrpcPluginHost, PluginLifecycleState};
+use crate::plugin_creds::PluginCredentialKind;
+use crate::plugin_grpc::sanitize_plugin_text;
+use crate::plugin_host::{GrpcPluginConfig, GrpcPluginHost, PluginLifecycleState};
+
+const KNOWN_PLUGIN_CAPABILITIES: &[&str] = &[
+    "deliver",
+    "poll",
+    "act",
+    "health",
+    "credential",
+    "transform",
+    "plan",
+    "apply",
+];
 
 impl IntegrationAdapter for GrpcPluginHost {
     fn adapter_kind(&self) -> AdapterKind {
@@ -34,6 +50,13 @@ impl IntegrationAdapter for GrpcPluginHost {
         req: &'a AdapterDeliverRequest,
     ) -> AdapterFuture<'a, AdapterDeliverResponse> {
         Box::pin(async move {
+            validate_adapter_scope(
+                self.organisation_id_ref(),
+                self.instance_id_ref(),
+                &req.organisation_id,
+                &req.instance_id,
+                "grpc plugin deliver",
+            )?;
             let client = self.ensure_client().await?;
             let items = req
                 .items
@@ -48,7 +71,7 @@ impl IntegrationAdapter for GrpcPluginHost {
                         nanos: i.emitted_at.subsec_nanosecond(),
                     }),
                     payload_json: i.payload_json.clone(),
-                    export_record: None,
+                    export_record: i.export_record.clone(),
                 })
                 .collect();
             let resp = match client
@@ -67,18 +90,26 @@ impl IntegrationAdapter for GrpcPluginHost {
             };
             self.record_deliver_counts(resp.accepted_count, resp.rejected_count)
                 .await;
+            let error_message = sanitize_plugin_text(&resp.error_message, self.error_max_chars());
             Ok(AdapterDeliverResponse {
                 accepted_count: resp.accepted_count,
                 rejected_count: resp.rejected_count,
                 rejected_keys: resp.rejected_keys,
                 retryable: resp.retryable,
-                error_message: resp.error_message,
+                error_message,
             })
         })
     }
 
     fn poll<'a>(&'a self, req: &'a AdapterPollRequest) -> AdapterFuture<'a, AdapterPollResponse> {
         Box::pin(async move {
+            validate_adapter_scope(
+                self.organisation_id_ref(),
+                self.instance_id_ref(),
+                &req.organisation_id,
+                &req.instance_id,
+                "grpc plugin poll",
+            )?;
             let client = self.ensure_client().await?;
             let resp = match client
                 .poll(PollRequest {
@@ -95,6 +126,7 @@ impl IntegrationAdapter for GrpcPluginHost {
                     return Err(err);
                 }
             };
+            self.record_verified_work().await;
             let events = resp
                 .events
                 .into_iter()
@@ -121,6 +153,13 @@ impl IntegrationAdapter for GrpcPluginHost {
 
     fn act<'a>(&'a self, req: &'a AdapterActRequest) -> AdapterFuture<'a, AdapterActResponse> {
         Box::pin(async move {
+            validate_adapter_scope(
+                self.organisation_id_ref(),
+                self.instance_id_ref(),
+                &req.organisation_id,
+                &req.instance_id,
+                "grpc plugin act",
+            )?;
             let client = self.ensure_client().await?;
             let parameters = req
                 .parameters
@@ -147,10 +186,12 @@ impl IntegrationAdapter for GrpcPluginHost {
                     return Err(err);
                 }
             };
+            self.record_verified_work().await;
+            let summary = sanitize_plugin_text(&resp.summary, self.error_max_chars());
             Ok(AdapterActResponse {
                 succeeded: resp.succeeded,
                 external_action_id: resp.external_action_id,
-                summary: resp.summary,
+                summary,
                 retryable: resp.retryable,
             })
         })
@@ -171,7 +212,7 @@ impl IntegrationAdapter for GrpcPluginHost {
                         Ok(resp) => {
                             let status = AdapterHealthStatus {
                                 state: map_proto_health(resp.state),
-                                detail: resp.detail,
+                                detail: sanitize_plugin_text(&resp.detail, self.error_max_chars()),
                                 uptime_secs: resp
                                     .uptime
                                     .and_then(|d| u64::try_from(d.seconds.max(0)).ok())
@@ -179,21 +220,10 @@ impl IntegrationAdapter for GrpcPluginHost {
                                 delivered_total: resp.delivered_total.max(local_delivered),
                                 error_total: resp.error_total.max(local_errors),
                             };
-                            self.update_status_snapshot(status.clone());
+                            self.record_remote_health(resp.state, status.clone()).await;
                             Ok(status)
                         }
-                        Err(err) => {
-                            self.handle_call_error(&err).await;
-                            let status = AdapterHealthStatus {
-                                state: ConnectorHealth::Degraded,
-                                detail: err.to_string(),
-                                uptime_secs: uptime,
-                                delivered_total: local_delivered,
-                                error_total: local_errors.saturating_add(1),
-                            };
-                            self.update_status_snapshot(status.clone());
-                            Ok(status)
-                        }
+                        Err(err) => Ok(self.handle_health_error(&err).await),
                     }
                 }
                 _ => {
@@ -212,15 +242,99 @@ impl IntegrationAdapter for GrpcPluginHost {
     }
 }
 
+pub fn validate_describe_response(
+    describe: &DescribeResponse,
+    config: &GrpcPluginConfig,
+) -> Result<(), IntegrationError> {
+    if describe.plugin_id != config.registration.plugin_id {
+        return Err(IntegrationError::PluginBinaryUntrusted(format!(
+            "plugin reported id `{}` != configured `{}`",
+            describe.plugin_id, config.registration.plugin_id
+        )));
+    }
+    if describe.capabilities.is_empty() {
+        return Err(IntegrationError::InvalidManifest(format!(
+            "plugin `{}` declared no capabilities",
+            describe.plugin_id
+        )));
+    }
+    for cap in &describe.capabilities {
+        if !KNOWN_PLUGIN_CAPABILITIES.contains(&cap.as_str()) {
+            return Err(IntegrationError::InvalidManifest(format!(
+                "plugin `{}` declared unknown capability `{cap}`",
+                describe.plugin_id
+            )));
+        }
+    }
+    for &raw_kind in &describe.supported_credentials {
+        let _ = PluginCredentialKind::from_proto(raw_kind)?;
+    }
+    if config.root_credential.is_some() {
+        let expected_proto = config.registration.credential_kind.to_proto() as i32;
+        if !describe.supported_credentials.contains(&expected_proto) {
+            return Err(IntegrationError::InvalidManifest(format!(
+                "plugin `{}` does not support configured credential kind {:?}",
+                describe.plugin_id, config.registration.credential_kind
+            )));
+        }
+    }
+    validate_declared_egress_hosts(
+        &describe.plugin_id,
+        &describe.allowed_egress_hosts,
+        &config.registration.allowed_egress_hosts,
+        config.egress.host_constraints(),
+    )
+}
+
+fn validate_declared_egress_hosts(
+    plugin_id: &str,
+    declared: &[String],
+    reg_allowed: &[String],
+    org_constraints: &[String],
+) -> Result<(), IntegrationError> {
+    for raw_host in declared {
+        let trimmed = raw_host.trim();
+        let valid_target = trimmed.parse::<IpAddr>().is_ok() || is_valid_dns_suffix(trimmed);
+        if !valid_target {
+            return Err(IntegrationError::InvalidManifest(format!(
+                "plugin `{plugin_id}` declared invalid allowed_egress_host `{raw_host}`"
+            )));
+        }
+        if !reg_allowed.is_empty() && !host_matches_allowlist(trimmed, reg_allowed) {
+            return Err(IntegrationError::PluginBinaryUntrusted(format!(
+                "plugin `{plugin_id}` declared unapproved egress host `{raw_host}`"
+            )));
+        }
+        if !org_constraints.is_empty() && !host_matches_allowlist(trimmed, org_constraints) {
+            return Err(IntegrationError::PluginBinaryUntrusted(format!(
+                "plugin `{plugin_id}` egress host `{raw_host}` blocked by org policy"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn host_matches_allowlist(host: &str, allowlist: &[String]) -> bool {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return allowlist
+            .iter()
+            .filter_map(|item| item.trim().parse::<IpAddr>().ok())
+            .any(|allowed_ip| allowed_ip == ip);
+    }
+    allowlist
+        .iter()
+        .any(|suffix| matches_dns_suffix(host, suffix))
+}
+
 #[must_use]
-pub const fn lifecycle_to_connector_health(state: &PluginLifecycleState) -> ConnectorHealth {
+pub fn lifecycle_to_connector_health(state: &PluginLifecycleState) -> ConnectorHealth {
     match state {
-        PluginLifecycleState::Stopped => ConnectorHealth::Paused,
+        PluginLifecycleState::Healthy => ConnectorHealth::Healthy,
         PluginLifecycleState::Starting | PluginLifecycleState::DegradedRestarting { .. } => {
             ConnectorHealth::Degraded
         }
-        PluginLifecycleState::Healthy => ConnectorHealth::Healthy,
         PluginLifecycleState::Failing { .. } => ConnectorHealth::Failing,
+        PluginLifecycleState::Stopped => ConnectorHealth::Paused,
         PluginLifecycleState::Misconfigured { .. } => ConnectorHealth::Misconfigured,
     }
 }
@@ -233,6 +347,8 @@ fn map_proto_health(raw: i32) -> ConnectorHealth {
         Ok(ProtoHealthState::Paused) => ConnectorHealth::Paused,
         Ok(ProtoHealthState::Misconfigured) => ConnectorHealth::Misconfigured,
         Ok(ProtoHealthState::AtRisk) => ConnectorHealth::AtRisk,
-        _ => ConnectorHealth::Degraded,
+        Ok(ProtoHealthState::Degraded | ProtoHealthState::Unspecified) | Err(_) => {
+            ConnectorHealth::Degraded
+        }
     }
 }

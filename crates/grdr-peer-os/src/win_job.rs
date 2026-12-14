@@ -11,7 +11,8 @@ use std::ptr::null;
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject,
 };
@@ -24,6 +25,14 @@ pub struct KillOnCloseJob {
 impl KillOnCloseJob {
     /// Creates an anonymous job whose processes are killed when its last handle closes.
     pub fn create() -> io::Result<Self> {
+        Self::create_with_limits(0, 0)
+    }
+
+    /// Creates an anonymous kill-on-close job enforcing optional memory and active-process caps.
+    pub fn create_with_limits(
+        memory_limit_bytes: u64,
+        active_process_limit: u32,
+    ) -> io::Result<Self> {
         #[allow(unsafe_code, reason = "Win32 CreateJobObjectW for an anonymous job")]
         // SAFETY: null security attributes and a null name create a fresh unnamed job object.
         let raw = unsafe { CreateJobObjectW(null(), null()) };
@@ -36,6 +45,14 @@ impl KillOnCloseJob {
 
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if memory_limit_bytes > 0 {
+            info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            info.ProcessMemoryLimit = usize::try_from(memory_limit_bytes).unwrap_or(usize::MAX);
+        }
+        if active_process_limit > 0 {
+            info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            info.BasicLimitInformation.ActiveProcessLimit = active_process_limit;
+        }
         let info_size = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
             .map_err(|_| io::Error::other("job limit structure size exceeds u32"))?;
         #[allow(

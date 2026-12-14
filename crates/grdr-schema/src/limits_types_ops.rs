@@ -57,6 +57,20 @@ pub struct ServerIntegrationsLimits {
     pub plugin_restart_initial_backoff_ms: u64,
     pub plugin_restart_max_backoff_ms: u64,
     pub plugin_restart_max_attempts: u32,
+    pub plugin_credential_refresh_divisor: i64,
+    pub plugin_ipc_poll_interval_ms: u64,
+    pub plugin_ipc_connect_attempt_timeout_ms: u64,
+    pub plugin_ipc_io_chunk_bytes: usize,
+    pub plugin_ipc_duplex_buffer_bytes: usize,
+    pub plugin_ipc_pipe_write_timeout_ms: u64,
+    pub plugin_sig_file_max_bytes: usize,
+    pub plugin_error_max_chars: usize,
+    pub plugin_max_concurrent_streams: usize,
+    pub plugin_restart_jitter_pct: u64,
+    pub plugin_rlimit_as_bytes: u64,
+    pub plugin_rlimit_cpu_secs: u64,
+    pub plugin_rlimit_nofile: u64,
+    pub plugin_rlimit_nproc: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

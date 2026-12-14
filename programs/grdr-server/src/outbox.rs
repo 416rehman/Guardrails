@@ -46,11 +46,15 @@ mod outbox_tests;
 mod outbox_trust_tests;
 #[path = "outbox_plugin.rs"]
 pub(crate) mod plugin;
+#[path = "outbox_plugin_payload.rs"]
+pub(crate) mod plugin_payload;
 #[path = "outbox_plugin_platform.rs"]
 mod plugin_platform;
 #[cfg(test)]
 #[path = "outbox_plugin_tests.rs"]
 mod plugin_tests;
+#[path = "outbox_plugin_validate.rs"]
+pub(crate) mod plugin_validate;
 #[cfg(test)]
 #[path = "outbox_reliability_tests.rs"]
 mod reliability_tests;
@@ -227,6 +231,8 @@ impl OutboxWorker {
         store.bind_existing_organisation()?;
         store.prune_local_dead_letters(cutoff)?;
         store.compact_finished_jobs(now)?;
+        let plugin_hosts = Arc::new(plugin::GrpcPluginManager::default());
+        plugin_hosts.sync_all_destinations(&loaded.all_destinations());
         Ok(Self {
             storage_key,
             journal,
@@ -242,7 +248,7 @@ impl OutboxWorker {
             keystore_usable: AtomicBool::new(true),
             secret_cache: Mutex::new(secret_api::SecretCache::default()),
             declared_egress: Vec::new(),
-            plugin_hosts: Arc::new(plugin::GrpcPluginManager::default()),
+            plugin_hosts,
         })
     }
 
@@ -291,12 +297,20 @@ impl OutboxWorker {
     ) -> Result<(), CodedError> {
         secrets::validate_secret_refs(&spec)?;
         spec.feed.validate(&spec.sink_kind)?;
+        plugin_validate::validate_grpc_plugin_spec(&spec)?;
         if self.store.postgres().is_some() && !spec.feed.streams.is_empty() {
             return Err(CodedError::new(
                 grdr_model::error::CODE_INVALID_INPUT,
                 "Live event subscriptions require Embedded delivery storage.",
                 "Use an Embedded server for live event subscriptions or remove the destination's feed declaration.",
             ));
+        }
+        if self.store.postgres().is_some() {
+            let _ = self.sync_shared_destinations()?;
+        }
+        {
+            let engine = self.lock_engine()?;
+            plugin_validate::check_unique_plugin_endpoint(&engine.orgs, org_id, &spec)?;
         }
         self.store.save_destination(org_id, &spec)?;
         self.plugin_hosts.sync_destination(org_id, &spec);
@@ -358,8 +372,7 @@ impl OutboxWorker {
         self.store.prune_dead_letters(now, retention)?;
         self.store.compact_finished_jobs(now)?;
         if self.store.postgres().is_some() {
-            let destinations = self.store.load_destinations()?;
-            self.lock_engine()?.refresh_destinations(destinations);
+            self.sync_shared_destinations()?;
         }
         let (active_targets, awaiting_endpoint) =
             self.lock_engine()?.collect_active_targets(cutoff);
@@ -493,14 +506,54 @@ impl OutboxWorker {
         snapshot
     }
 
+    pub(crate) fn sync_shared_destinations(&self) -> Result<(), CodedError> {
+        if self.store.postgres().is_none() {
+            return Ok(());
+        }
+        let destinations = self.store.load_destinations()?;
+        self.plugin_hosts.sync_all_destinations(&destinations);
+        self.lock_engine()?.refresh_destinations(destinations);
+        Ok(())
+    }
+
     pub(crate) async fn probe_destination_health(
         &self,
         org_id: &OrgId,
         dest_id: &str,
     ) -> DestinationRuntimeSnapshot {
+        let _ = self.sync_shared_destinations();
+        let (dest, preset_secrets, egress) = self
+            .engine
+            .lock()
+            .ok()
+            .and_then(|g| {
+                let org = g.orgs.get(org_id)?;
+                let spec = org.destinations.get(dest_id)?.clone();
+                let egress = g.egress_policy(org_id, &spec).ok();
+                Some((Some(spec), org.secrets.clone(), egress))
+            })
+            .unwrap_or((None, BTreeMap::new(), None));
+        let org_secrets = match dest.as_ref() {
+            Some(spec) => {
+                secrets::resolve_destination_secrets(
+                    self.secret_stores(),
+                    org_id,
+                    spec,
+                    &preset_secrets,
+                )
+                .await
+            }
+            None => BTreeMap::new(),
+        };
         let _ = self
             .plugin_hosts
-            .probe_destination_health(org_id, dest_id)
+            .probe_destination_health(
+                org_id,
+                dest_id,
+                dest.as_ref(),
+                &org_secrets,
+                egress.as_ref(),
+            )
             .await;
         self.snapshot_destination(org_id, dest_id)
     }

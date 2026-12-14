@@ -6,16 +6,17 @@ use std::fmt;
 use std::time::Duration;
 
 use grdr_egress::{EgressPolicy, HttpRequest, send};
+use grdr_model::mint_prefixed_id;
 use grdr_proto::canonical::common_types::ProtoTimestamp;
 use grdr_proto::canonical::plugin::{
     ConfigEntry, CredentialRequest, PluginCredentialKind as ProtoCredentialKind,
 };
+use grdr_schema::defaults::load_embedded_defaults;
 use grdr_schema::json_scan::{JsonBounds, parse_json_bytes};
 use grdr_schema::limits::load_embedded_limits;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use url::form_urlencoded;
-use uuid::Uuid;
+use url::{Host, Url, form_urlencoded};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::IntegrationError;
@@ -103,11 +104,16 @@ impl PluginCredentialKind {
 
     pub fn from_proto(raw: i32) -> Result<Self, IntegrationError> {
         match ProtoCredentialKind::try_from(raw) {
+            Ok(ProtoCredentialKind::Unspecified) => {
+                Err(IntegrationError::PluginCredentialExchange(
+                    "plugin credential kind cannot be unspecified (0)".into(),
+                ))
+            }
             Ok(ProtoCredentialKind::OAuthAccessToken) => Ok(Self::OAuthAccessToken),
             Ok(ProtoCredentialKind::AwsStsSession) => Ok(Self::AwsStsSession),
             Ok(ProtoCredentialKind::KafkaSaslOAuthBearer) => Ok(Self::KafkaSaslOAuthBearer),
             Ok(ProtoCredentialKind::EntraToken) => Ok(Self::EntraToken),
-            _ => Err(IntegrationError::PluginCredentialExchange(format!(
+            Err(_) => Err(IntegrationError::PluginCredentialExchange(format!(
                 "unsupported plugin credential kind `{raw}`"
             ))),
         }
@@ -290,7 +296,7 @@ pub async fn exchange_short_lived_plugin_credential(
         )));
     }
     let capped_ttl = requested_ttl_secs.min(limits.plugin_credential_max_ttl_secs);
-    let scoped_policy = scoped_egress_policy(reg, egress, limits.plugin_rpc_timeout_ms);
+    let scoped_policy = scoped_egress_policy(reg, egress, limits.plugin_rpc_timeout_ms)?;
     let base_bounds = JsonBounds::request(&full_limits.server.rest);
     let token_bounds = JsonBounds {
         max_bytes: base_bounds.max_bytes.min(limits.plugin_max_message_bytes),
@@ -397,6 +403,7 @@ pub async fn exchange_short_lived_plugin_credential(
                 access_key_id,
                 secret_access_key,
                 &scoped_policy,
+                limits.plugin_max_message_bytes,
                 capped_ttl,
                 now,
             )
@@ -409,18 +416,61 @@ fn scoped_egress_policy(
     reg: &PluginRegistration,
     egress: &EgressPolicy,
     rpc_timeout_ms: u64,
-) -> EgressPolicy {
-    let base = if reg.allowed_egress_hosts.is_empty() {
-        egress.clone()
-    } else {
-        egress
-            .clone()
-            .with_host_constraints(reg.allowed_egress_hosts.clone())
-    };
-    base.with_request_timeout_cap(Duration::from_millis(rpc_timeout_ms.max(1)))
+) -> Result<EgressPolicy, IntegrationError> {
+    let base = egress
+        .clone()
+        .try_narrow_host_constraints(&reg.allowed_egress_hosts)
+        .map_err(|e| IntegrationError::EgressDenied(e.to_string()))?;
+    Ok(base.with_request_timeout_cap(Duration::from_millis(rpc_timeout_ms.max(1))))
 }
 
-fn build_entra_endpoint(tenant_id: &str) -> Result<String, IntegrationError> {
+pub(crate) fn validate_exchange_endpoint_url(
+    endpoint: &str,
+    egress: &EgressPolicy,
+) -> Result<Url, IntegrationError> {
+    let parsed = Url::parse(endpoint).map_err(|e| {
+        IntegrationError::PluginCredentialExchange(format!("invalid credential endpoint URL: {e}"))
+    })?;
+    match parsed.scheme() {
+        "https" => Ok(parsed),
+        "http" => {
+            let loopback_permitted = match parsed.host() {
+                Some(Host::Ipv4(ip)) if ip.is_loopback() => {
+                    egress.permits_ip(std::net::IpAddr::V4(ip))
+                }
+                Some(Host::Ipv6(ip)) if ip.is_loopback() => {
+                    egress.permits_ip(std::net::IpAddr::V6(ip))
+                }
+                _ => false,
+            };
+            if loopback_permitted {
+                Ok(parsed)
+            } else {
+                Err(IntegrationError::PluginCredentialExchange(
+                    "credential exchange endpoint must use https:// scheme".into(),
+                ))
+            }
+        }
+        other => Err(IntegrationError::PluginCredentialExchange(format!(
+            "unsupported credential endpoint scheme `{other}` (expected https)"
+        ))),
+    }
+}
+
+pub(crate) fn mint_credential_id(prefix: &str, now: Timestamp) -> Result<String, IntegrationError> {
+    let rnd = grdr_crypto::random_bytes_16().map_err(|e| {
+        IntegrationError::PluginCredentialExchange(format!("credential ID entropy failed: {e}"))
+    })?;
+    let tail: &[u8; 10] = rnd
+        .get(..10)
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(|| {
+            IntegrationError::PluginCredentialExchange("credential ID entropy slice invalid".into())
+        })?;
+    Ok(mint_prefixed_id(prefix, now, tail))
+}
+
+pub(crate) fn build_entra_endpoint(tenant_id: &str) -> Result<String, IntegrationError> {
     let trimmed = tenant_id.trim();
     if trimmed.is_empty()
         || !trimmed
@@ -431,9 +481,22 @@ fn build_entra_endpoint(tenant_id: &str) -> Result<String, IntegrationError> {
             "invalid Entra tenant_id format".into(),
         ));
     }
-    Ok(format!(
-        "https://login.microsoftonline.com/{trimmed}/oauth2/v2.0/token"
-    ))
+    let defaults = load_embedded_defaults()
+        .map_err(|e| IntegrationError::PluginCredentialExchange(e.to_string()))?;
+    let base = defaults
+        .config
+        .network
+        .entra_authority_url
+        .trim_end_matches('/');
+    let url = Url::parse(base).map_err(|e| {
+        IntegrationError::PluginCredentialExchange(format!("invalid Entra authority URL: {e}"))
+    })?;
+    if url.scheme() != "https" {
+        return Err(IntegrationError::PluginCredentialExchange(
+            "configured Entra authority URL must use https:// scheme".into(),
+        ));
+    }
+    Ok(format!("{base}/{trimmed}/oauth2/v2.0/token"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -454,6 +517,10 @@ async fn exchange_oauth2_token(
             "root OAuth client_id and client_secret must be non-empty".into(),
         ));
     }
+    let _ = validate_exchange_endpoint_url(token_endpoint, egress)?;
+    let bounded_egress = egress
+        .clone()
+        .with_max_response_bytes_cap(token_bounds.max_bytes);
     let body_raw = {
         let mut serializer = form_urlencoded::Serializer::new(String::new());
         serializer.append_pair("grant_type", "client_credentials");
@@ -471,7 +538,7 @@ async fn exchange_oauth2_token(
         headers: BTreeMap::from([("accept".to_owned(), "application/json".to_owned())]),
         body: body_raw.as_bytes().to_vec(),
     };
-    let resp = send(&req, egress).await?;
+    let resp = send(&req, &bounded_egress).await?;
     if !(200..300).contains(&resp.http_status) {
         return Err(IntegrationError::PluginCredentialExchange(format!(
             "token endpoint returned HTTP {}",
@@ -494,7 +561,11 @@ async fn exchange_oauth2_token(
         .get("expires_in")
         .and_then(|v| v.as_i64())
         .filter(|&secs| secs > 0)
-        .unwrap_or(capped_ttl);
+        .ok_or_else(|| {
+            IntegrationError::PluginCredentialExchange(
+                "token response missing positive integer expires_in".into(),
+            )
+        })?;
     let effective_ttl = reported_ttl.min(capped_ttl).max(1);
     let expires_at = now
         .checked_add(jiff::Span::new().seconds(effective_ttl))
@@ -508,7 +579,7 @@ async fn exchange_oauth2_token(
         extra_meta.insert("scope".to_owned(), resp_scope.to_owned());
     }
     Ok(MintedShortLivedCredential {
-        credential_id: format!("cred-{}", Uuid::now_v7().simple()),
+        credential_id: mint_credential_id("cred-", now)?,
         kind,
         bearer_token: token.to_owned(),
         access_key_id: None,

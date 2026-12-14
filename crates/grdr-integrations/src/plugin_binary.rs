@@ -11,13 +11,12 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use grdr_crypto::{Sha256Hasher, constant_time_eq};
+use grdr_schema::limits::load_embedded_limits;
 
 use crate::IntegrationError;
 
-const MAX_SIG_FILE_BYTES: u64 = 512;
 const SIG_DOMAIN_PREFIX: &str = "grdr.plugin.binary.v1:";
 const HEX_SHA256_CHARS: usize = 64;
-const READ_CHUNK_BYTES: usize = 16_384;
 
 #[derive(Debug, Clone)]
 pub struct PinnedPluginBinary {
@@ -62,11 +61,17 @@ pub fn verify_plugin_binary_file(
     path: &Path,
     expected_sha256: &str,
     observed_platform_signer: Option<&str>,
+    detached_sig_file: Option<&mut File>,
     expected_signing_identity: &str,
 ) -> Result<String, IntegrationError> {
+    let limits = load_embedded_limits()
+        .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
+        .server
+        .integrations;
     let expected_norm = normalize_sha256_hex(expected_sha256)?;
     let mut hasher = Sha256Hasher::new();
-    let mut chunk = [0u8; READ_CHUNK_BYTES];
+    let chunk_size = limits.plugin_ipc_io_chunk_bytes.max(1);
+    let mut chunk = vec![0u8; chunk_size];
     loop {
         let n = file.read(&mut chunk).map_err(|e| {
             IntegrationError::PluginBinaryUntrusted(format!(
@@ -92,7 +97,19 @@ pub fn verify_plugin_binary_file(
         PluginBinaryPolicy::DetachedEd25519 {
             expected_pubkey_b64,
         } => {
-            verify_detached_ed25519_sig(path, &actual_hex, &expected_pubkey_b64)?;
+            let sig_file = detached_sig_file.ok_or_else(|| {
+                IntegrationError::PluginBinaryUntrusted(format!(
+                    "detached signature {} must be opened with OS file trust checks",
+                    detached_sig_path(path).display()
+                ))
+            })?;
+            verify_detached_ed25519_sig(
+                sig_file,
+                path,
+                &actual_hex,
+                &expected_pubkey_b64,
+                limits.plugin_sig_file_max_bytes,
+            )?;
         }
         PluginBinaryPolicy::PlatformAttested { expected_identity } => {
             let observed = observed_platform_signer.ok_or_else(|| {
@@ -130,9 +147,11 @@ fn normalize_sha256_hex(raw: &str) -> Result<String, IntegrationError> {
 }
 
 fn verify_detached_ed25519_sig(
+    sig_file: &mut File,
     binary_path: &Path,
     actual_sha256_hex: &str,
     expected_pubkey_b64: &str,
+    max_sig_file_bytes: usize,
 ) -> Result<(), IntegrationError> {
     let pub_raw = STANDARD.decode(expected_pubkey_b64).map_err(|_| {
         IntegrationError::PluginBinaryUntrusted("invalid base64 ed25519 signing key".into())
@@ -141,23 +160,28 @@ fn verify_detached_ed25519_sig(
         IntegrationError::PluginBinaryUntrusted("ed25519 public key must be 32 bytes".into())
     })?;
     let sig_path = detached_sig_path(binary_path);
-    let sig_meta = std::fs::symlink_metadata(&sig_path).map_err(|e| {
-        IntegrationError::PluginBinaryUntrusted(format!(
-            "missing detached signature {}: {e}",
-            sig_path.display()
-        ))
-    })?;
-    if sig_meta.file_type().is_symlink()
-        || !sig_meta.is_file()
-        || sig_meta.len() > MAX_SIG_FILE_BYTES
-    {
+    let max_u64 = u64::try_from(max_sig_file_bytes).unwrap_or(u64::MAX);
+    let read_cap = max_u64.saturating_add(1);
+    let mut raw_bytes = Vec::new();
+    sig_file
+        .take(read_cap)
+        .read_to_end(&mut raw_bytes)
+        .map_err(|e| {
+            IntegrationError::PluginBinaryUntrusted(format!(
+                "cannot read {}: {e}",
+                sig_path.display()
+            ))
+        })?;
+    if raw_bytes.len() > max_sig_file_bytes {
         return Err(IntegrationError::PluginBinaryUntrusted(format!(
-            "unsafe or invalid signature file {}",
+            "signature file {} exceeds {max_sig_file_bytes} byte limit",
             sig_path.display()
         )));
     }
-    let sig_text = std::fs::read_to_string(&sig_path).map_err(|e| {
-        IntegrationError::PluginBinaryUntrusted(format!("cannot read {}: {e}", sig_path.display()))
+    let sig_text = std::str::from_utf8(&raw_bytes).map_err(|_| {
+        IntegrationError::PluginBinaryUntrusted(
+            "detached plugin signature is not valid UTF-8".into(),
+        )
     })?;
     let sig_raw = STANDARD.decode(sig_text.trim()).map_err(|_| {
         IntegrationError::PluginBinaryUntrusted(

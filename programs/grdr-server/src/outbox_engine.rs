@@ -101,6 +101,16 @@ pub(crate) fn ensure_queue_item(
 }
 
 impl OutboxEngineState {
+    pub(crate) fn all_destinations(&self) -> Vec<(OrgId, OutboxDestinationSpec)> {
+        let mut out = Vec::new();
+        for (org_id, state) in &self.orgs {
+            for spec in state.destinations.values() {
+                out.push((org_id.clone(), spec.clone()));
+            }
+        }
+        out
+    }
+
     pub(crate) fn refresh_destinations(
         &mut self,
         destinations: Vec<(OrgId, OutboxDestinationSpec)>,

@@ -33,11 +33,15 @@ const DEFAULT_VERSION: &str = "0.1.0";
 pub struct DuplexStopGuard {
     pub stream: DuplexStream,
     pub stop: Arc<AtomicBool>,
+    #[cfg(windows)]
+    pub link: Arc<grdr_ipc_os::windows_pipe::WindowsNamedPipeLink>,
 }
 
 impl Drop for DuplexStopGuard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        #[cfg(windows)]
+        self.link.cancel_pending_io();
     }
 }
 
@@ -66,6 +70,8 @@ impl AsyncWrite for DuplexStopGuard {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         self.stop.store(true, Ordering::Release);
+        #[cfg(windows)]
+        self.link.cancel_pending_io();
         Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
@@ -73,17 +79,30 @@ impl AsyncWrite for DuplexStopGuard {
 #[cfg(windows)]
 pub fn bridge_windows_pipe_async(
     link: Arc<grdr_ipc_os::windows_pipe::WindowsNamedPipeLink>,
-) -> Box<dyn AsyncReadWrite> {
+) -> Result<Box<dyn AsyncReadWrite>, grdr_integrations::IntegrationError> {
     use grdr_ipc_os::transport::IpcDeadline;
-    let (client_end, bridge_end) = tokio::io::duplex(65_536);
+    let limits = load_embedded_limits()
+        .map_err(|e| grdr_integrations::IntegrationError::PluginTransport(e.to_string()))?
+        .server
+        .integrations;
+    let (client_end, bridge_end) =
+        tokio::io::duplex(limits.plugin_ipc_duplex_buffer_bytes.max(4_096));
     let stop = Arc::new(AtomicBool::new(false));
     let (mut bridge_rd, mut bridge_wr) = tokio::io::split(bridge_end);
+    let chunk_bytes = limits.plugin_ipc_io_chunk_bytes.max(1);
+    let chunk_dl = IpcDeadline::from_millis_capped(
+        limits.plugin_ipc_connect_attempt_timeout_ms,
+        limits.plugin_startup_timeout_ms,
+    );
+    let write_dl = IpcDeadline::from_millis_capped(
+        limits.plugin_ipc_pipe_write_timeout_ms,
+        limits.plugin_rpc_timeout_ms.saturating_mul(2),
+    );
     let link_r = Arc::clone(&link);
     let stop_r = Arc::clone(&stop);
     tokio::task::spawn_blocking(move || {
         let handle = tokio::runtime::Handle::current();
-        let mut buf = [0u8; 16_384];
-        let chunk_dl = IpcDeadline::from_millis_capped(200, 1_000);
+        let mut buf = vec![0u8; chunk_bytes];
         while !stop_r.load(Ordering::Acquire) {
             match link_r.read_chunk_overlapped(&mut buf, chunk_dl) {
                 Ok(0) => break,
@@ -101,11 +120,11 @@ pub fn bridge_windows_pipe_async(
             }
         }
     });
+    let link_w = Arc::clone(&link);
     let stop_w = Arc::clone(&stop);
     tokio::task::spawn_blocking(move || {
         let handle = tokio::runtime::Handle::current();
-        let mut buf = [0u8; 16_384];
-        let write_dl = IpcDeadline::from_millis_capped(5_000, 10_000);
+        let mut buf = vec![0u8; chunk_bytes];
         while !stop_w.load(Ordering::Acquire) {
             match handle.block_on(bridge_rd.read(&mut buf)) {
                 Ok(0) | Err(_) => break,
@@ -113,17 +132,18 @@ pub fn bridge_windows_pipe_async(
                     let Some(slice) = buf.get(..n) else {
                         break;
                     };
-                    if link.write_all_overlapped(slice, write_dl).is_err() {
+                    if link_w.write_all_overlapped(slice, write_dl).is_err() {
                         break;
                     }
                 }
             }
         }
     });
-    Box::new(DuplexStopGuard {
+    Ok(Box::new(DuplexStopGuard {
         stream: client_end,
         stop,
-    })
+        link,
+    }))
 }
 
 #[derive(Default, Serialize)]
@@ -133,6 +153,7 @@ struct ObservedPluginState {
     credentials_received: Vec<String>,
     delivered_keys: Vec<String>,
     actions_executed: Vec<String>,
+    env_keys: Vec<String>,
 }
 
 struct ReferencePlugin {
@@ -194,6 +215,9 @@ impl GrpcPluginHandler for ReferencePlugin {
             let mut guard = self.observed.lock().await;
             guard.configured_instance = Some(req.instance_id);
             guard.settings = settings;
+            let mut env_keys: Vec<String> = std::env::vars().map(|(k, _)| k).collect();
+            env_keys.sort();
+            guard.env_keys = env_keys;
             self.persist_observed(&guard).await;
             Ok(ConfigureResponse {
                 accepted: true,
@@ -421,8 +445,9 @@ async fn serve_endpoint(
                     let link = Arc::new(stream.into_link());
                     let plugin = Arc::clone(&plugin);
                     handle.spawn(async move {
-                        let io = bridge_windows_pipe_async(link);
-                        let _ = serve_plugin_connection(io, plugin, max_bytes).await;
+                        if let Ok(io) = bridge_windows_pipe_async(link) {
+                            let _ = serve_plugin_connection(io, plugin, max_bytes).await;
+                        }
                     });
                 }
                 Err(IpcError::DeadlineExceeded { .. }) => continue,
