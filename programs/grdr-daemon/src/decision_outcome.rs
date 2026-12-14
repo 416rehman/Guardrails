@@ -176,7 +176,7 @@ pub(crate) fn resolve_outcome(
             approval: None,
         },
         Err(EngineMiss::Unavailable(err_reason)) => {
-            let effective_cp = effective_control_point(req);
+            let effective_cp = effective_control_point(origin, req);
             let (fast_v, rule_id, msg) = guard.floor.evaluate_overload_fallback(
                 req.action_class,
                 effective_cp as i32,
@@ -283,25 +283,34 @@ fn parse_proxy_attempt_with_provenance(
         .then_some(attempt)
 }
 
-fn parse_mediated_proxy_attempt(req: &DecideRequestFrame) -> Option<grdr_model::ActionAttempt> {
+fn parse_mediated_proxy_attempt(
+    origin: DecisionOrigin,
+    req: &DecideRequestFrame,
+) -> Option<grdr_model::ActionAttempt> {
+    if origin != DecisionOrigin::SupervisedProxy {
+        return None;
+    }
     parse_proxy_attempt_with_provenance(req, ProvenanceSource::Mediated)
 }
 
-pub(crate) fn proxy_payload_is_mediated(req: &DecideRequestFrame) -> bool {
-    parse_mediated_proxy_attempt(req).is_some()
+pub(crate) fn proxy_payload_is_mediated(origin: DecisionOrigin, req: &DecideRequestFrame) -> bool {
+    parse_mediated_proxy_attempt(origin, req).is_some()
 }
 
 fn proxy_payload_is_claimed(req: &DecideRequestFrame) -> bool {
     parse_proxy_attempt_with_provenance(req, ProvenanceSource::Claimed).is_some()
 }
 
-pub(crate) fn effective_control_point(req: &DecideRequestFrame) -> WireControlPoint {
+pub(crate) fn effective_control_point(
+    origin: DecisionOrigin,
+    req: &DecideRequestFrame,
+) -> WireControlPoint {
     let parsed =
         WireControlPoint::from_wire_i32(req.control_point).unwrap_or(WireControlPoint::Hook);
     if matches!(
         parsed,
         WireControlPoint::Proxy | WireControlPoint::McpBroker | WireControlPoint::Gateway
-    ) && !proxy_payload_is_mediated(req)
+    ) && !proxy_payload_is_mediated(origin, req)
     {
         return if proxy_payload_is_claimed(req) {
             WireControlPoint::Connector
@@ -312,8 +321,11 @@ pub(crate) fn effective_control_point(req: &DecideRequestFrame) -> WireControlPo
     parsed
 }
 
-pub(crate) fn effective_model_control_point(req: &DecideRequestFrame) -> ControlPoint {
-    effective_control_point(req)
+pub(crate) fn effective_model_control_point(
+    origin: DecisionOrigin,
+    req: &DecideRequestFrame,
+) -> ControlPoint {
+    effective_control_point(origin, req)
         .to_model()
         .unwrap_or(ControlPoint::Hook)
 }
@@ -333,7 +345,7 @@ pub(crate) fn verified_provenance_for_request(
             ProvenanceSource::Claimed
         }
         Some(WireControlPoint::Proxy | WireControlPoint::McpBroker | WireControlPoint::Gateway) => {
-            if proxy_payload_is_mediated(req) {
+            if proxy_payload_is_mediated(origin, req) {
                 ProvenanceSource::Mediated
             } else if proxy_payload_is_claimed(req) {
                 ProvenanceSource::Claimed
@@ -348,7 +360,7 @@ pub(crate) fn verified_provenance_for_request(
 pub(crate) fn origin_may_spend_grants(origin: DecisionOrigin, req: &DecideRequestFrame) -> bool {
     match origin {
         DecisionOrigin::Interactive => true,
-        DecisionOrigin::SupervisedProxy => proxy_payload_is_mediated(req),
+        DecisionOrigin::SupervisedProxy => proxy_payload_is_mediated(origin, req),
         DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor => false,
     }
 }
@@ -375,7 +387,7 @@ pub(crate) fn extract_trusted_proxy_attributes(
     {
         return out;
     }
-    let Some(attempt) = parse_mediated_proxy_attempt(req) else {
+    let Some(attempt) = parse_mediated_proxy_attempt(origin, req) else {
         return out;
     };
     for (k, v) in attempt.attributes {

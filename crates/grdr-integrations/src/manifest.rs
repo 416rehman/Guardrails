@@ -177,6 +177,17 @@ pub struct IntegrationHost {
     deny_scopes: Vec<String>,
 }
 
+impl SecretRef {
+    /// Every secret reference anywhere in serialised settings. A
+    /// reference serialises as exactly `key` and `store`, so nothing else matches.
+    #[must_use]
+    pub fn all_in(value: &serde_json::Value) -> Vec<Self> {
+        let mut found = Vec::new();
+        collect_secret_refs(value, &mut found);
+        found
+    }
+}
+
 impl IntegrationHost {
     #[must_use]
     pub fn new() -> Self {
@@ -378,4 +389,24 @@ fn normalize_scope_token(scope: &str) -> String {
 
 fn manifest_key(publisher: &str, integration: &str, version: &str) -> String {
     format!("{publisher}/{integration}@{version}")
+}
+
+fn collect_secret_refs(value: &serde_json::Value, found: &mut Vec<SecretRef>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Ok(secret_ref) = SecretRef::deserialize(value) {
+                found.push(secret_ref);
+                return;
+            }
+            for nested in map.values() {
+                collect_secret_refs(nested, found);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for nested in items {
+                collect_secret_refs(nested, found);
+            }
+        }
+        _ => {}
+    }
 }

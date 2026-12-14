@@ -636,7 +636,9 @@ mod tests {
             HeldCeiling::Current { version: 3, .. }
         ));
         assert_eq!(
-            guard.effective_privacy().identity_mode,
+            guard
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous,
             "the older read does not put back the wider ceiling"
         );
@@ -788,14 +790,20 @@ mod tests {
         a.inner.write().await.privacy.identity_mode = IdentityMode::Named;
         a.inner.write().await.otlp_config.enabled = true;
         assert_eq!(
-            a.inner.read().await.effective_privacy().identity_mode,
+            a.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Named
         );
 
         a.mark_operator_ceiling_stale().await;
         let guard = a.inner.read().await;
         assert_eq!(
-            guard.effective_privacy().identity_mode,
+            guard
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous
         );
         assert!(!guard.operator_ceiling().telemetry_export(true));
@@ -807,7 +815,11 @@ mod tests {
 
         a.sync_operator_ceiling().await.unwrap();
         assert_eq!(
-            a.inner.read().await.effective_privacy().identity_mode,
+            a.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Named,
             "a successful read of the same version restores the applied ceiling"
         );
@@ -829,14 +841,22 @@ mod tests {
         tokio::time::sleep(stale_after.saturating_sub(one_ms)).await;
         tokio::task::yield_now().await;
         assert_eq!(
-            a.inner.read().await.effective_privacy().identity_mode,
+            a.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Named,
             "inside the window the held ceiling stays"
         );
         tokio::time::sleep(one_ms).await;
         tokio::task::yield_now().await;
         assert_eq!(
-            a.inner.read().await.effective_privacy().identity_mode,
+            a.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous,
             "the fallback takes effect right at ceiling_stale_after_ms"
         );
@@ -870,14 +890,22 @@ mod tests {
         tokio::time::sleep(stale_after.saturating_sub(one_ms)).await;
         tokio::task::yield_now().await;
         assert_eq!(
-            a.inner.read().await.effective_privacy().identity_mode,
+            a.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Named,
             "inside the window after the last success the held ceiling stays"
         );
         tokio::time::sleep(one_ms).await;
         tokio::task::yield_now().await;
         assert_eq!(
-            a.inner.read().await.effective_privacy().identity_mode,
+            a.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous,
             "a read hanging one tick after success still falls back at ceiling_stale_after_ms"
         );
@@ -970,7 +998,11 @@ mod tests {
             "timeout past ceiling_stale_after_ms transitions to Stale"
         );
         assert_eq!(
-            a.inner.read().await.effective_privacy().identity_mode,
+            a.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous
         );
 
@@ -986,7 +1018,11 @@ mod tests {
             "the timed-out read must never overwrite Stale"
         );
         assert_eq!(
-            a.inner.read().await.effective_privacy().identity_mode,
+            a.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous
         );
         assert!(
@@ -1008,7 +1044,11 @@ mod tests {
             HeldCeiling::Current { version, .. } if version == initial_version
         ));
         assert_eq!(
-            a.inner.read().await.effective_privacy().identity_mode,
+            a.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Named
         );
         sync.abort();
@@ -1029,7 +1069,11 @@ mod tests {
         b.inner.write().await.privacy.identity_mode = IdentityMode::Named;
         b.sync_operator_ceiling().await.unwrap();
         assert_eq!(
-            b.inner.read().await.effective_privacy().identity_mode,
+            b.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous
         );
 
@@ -1056,12 +1100,20 @@ mod tests {
             "a read below the held version is divergence, not a late read to ignore"
         );
         assert_eq!(
-            b.inner.read().await.effective_privacy().identity_mode,
+            b.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous
         );
         b.sync_operator_ceiling().await.unwrap();
         assert_eq!(
-            b.inner.read().await.effective_privacy().identity_mode,
+            b.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Named,
             "the next read enforces what the restored store holds"
         );
@@ -1132,12 +1184,20 @@ mod tests {
             "different content at the held version is divergence"
         );
         assert_eq!(
-            b.inner.read().await.effective_privacy().identity_mode,
+            b.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous
         );
         b.sync_operator_ceiling().await.unwrap();
         assert_eq!(
-            b.inner.read().await.effective_privacy().identity_mode,
+            b.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous
         );
 
@@ -1177,7 +1237,11 @@ mod tests {
         };
         assert_eq!(local_narrow.high_water_mark, wide_version);
         assert_eq!(
-            a.inner.read().await.effective_privacy().identity_mode,
+            a.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous,
             "local refresh after apply at the same version never keeps the old wider ceiling"
         );
@@ -1266,7 +1330,11 @@ mod tests {
             "version < held local apply must drop to Stale"
         );
         assert_eq!(
-            a.inner.read().await.effective_privacy().identity_mode,
+            a.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous
         );
         assert!(
@@ -1326,7 +1394,11 @@ mod tests {
             "version < held local rollback must drop to Stale"
         );
         assert_eq!(
-            a.inner.read().await.effective_privacy().identity_mode,
+            a.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous
         );
         let logged_rb = String::from_utf8_lossy(&logs_rb.0.lock().unwrap()).into_owned();
@@ -1347,7 +1419,9 @@ mod tests {
         let unread = super::super::StoreData::default();
         assert_eq!(unread.operator_ceiling(), OperatorCeiling::MOST_PRIVATE);
         assert_eq!(
-            unread.effective_privacy().identity_mode,
+            unread
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous
         );
     }
@@ -1371,12 +1445,20 @@ mod tests {
             .1;
         assert_eq!(applied, current, "a mutation returns the new ETag");
         assert_eq!(
-            a.inner.read().await.effective_privacy().identity_mode,
+            a.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous,
             "the replica that served the apply enforces it at once"
         );
         assert_eq!(
-            b.inner.read().await.effective_privacy().identity_mode,
+            b.inner
+                .read()
+                .await
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Named,
             "before its next refresh the other replica still holds its old ceiling"
         );
@@ -1384,7 +1466,9 @@ mod tests {
         b.sync_operator_ceiling().await.unwrap();
         let guard = b.inner.read().await;
         assert_eq!(
-            guard.effective_privacy().identity_mode,
+            guard
+                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .identity_mode,
             IdentityMode::Pseudonymous
         );
         assert!(

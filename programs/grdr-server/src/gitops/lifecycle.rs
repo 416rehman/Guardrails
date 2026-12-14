@@ -311,6 +311,7 @@ impl GitopsStore {
             candidate_packs,
             Some(&diff.effective_hash_before),
             PackChange::Console {
+                org_id: &rec.tenant_id,
                 actor: &rec.proposer_id,
                 approver,
                 source,

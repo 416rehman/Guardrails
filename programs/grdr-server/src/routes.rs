@@ -22,7 +22,8 @@ use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::{Extension, Router, middleware};
 use grdr_wire::device_request::{
-    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, ROTATE_DEVICE_KEY_PATH,
+    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH,
+    ROTATE_DEVICE_KEY_PATH,
 };
 use grdr_wire::enrolment_file::ENROLMENT_VERIFY_PATH;
 
@@ -85,6 +86,11 @@ pub fn build_console_router_with_federation(
         .merge(rest::device_v1_router())
         .route(CHECKIN_PATH, post(rpc::inventory::device_checkin))
         .route(INGEST_PATH, post(rpc::verdict::ingest_batch))
+        .route(REPORT_UPDATE_PATH, post(rpc::inventory::report_update))
+        .route(
+            PENDING_COMMANDS_PATH,
+            post(rpc::inventory::pending_commands),
+        )
         .layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_device_proof,
@@ -361,6 +367,7 @@ pub fn build_console_router_with_federation(
             "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
             post(rpc::surfaces::advance_provider_ring),
         )
+        .merge(rpc::activity_reads::routes())
         .merge(rpc::support_access::console_routes())
         .merge(rpc::operations::routes())
         .layer(middleware::from_fn_with_state(

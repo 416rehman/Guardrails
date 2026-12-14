@@ -447,6 +447,7 @@ async fn aip158_sealed_pagination_and_aip160_filtering() {
             page_token: String::new(),
             filter: "target = secret".into(),
             order_by: String::new(),
+            lens: None,
         },
     )
     .await;
@@ -1045,7 +1046,13 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
             .await;
     }
     let reopened = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
-    assert_eq!(reopened.overview().await.total_devices, 1);
+    assert_eq!(
+        reopened
+            .overview(crate::auth::DEFAULT_TENANT)
+            .await
+            .total_devices,
+        1
+    );
     let health_resp = routes::build_router(reopened.clone(), None)
         .oneshot(
             Request::get("/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json")

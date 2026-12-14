@@ -819,6 +819,7 @@ async fn request_churn_cannot_push_an_opened_break_glass_out() {
             .state
             .append_support_audit(grdr_model::AuditEntry {
                 id: format!("aud_churn_{n}"),
+                org_id: None,
                 timestamp: Timestamp::now(),
                 kind: "support.access.withdrawn".into(),
                 actor: "opr_alice".into(),

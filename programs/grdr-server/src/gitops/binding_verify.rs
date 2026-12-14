@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::store::kv::etag_mismatch;
 use crate::store::policy_ops::policy_subject_required;
-use crate::store::{AppState, MAX_RETAINED_EVENTS, OperatorAuditRecord};
+use crate::store::{AppState, OperatorAuditRecord};
 
 use super::audit::PolicyApplyAudit;
 use super::diff::{compute_effective_hash, is_reserved_base_pack, validate_candidate_rule};
@@ -34,6 +34,7 @@ pub const OPERATOR_GITOPS_ACTOR: &str = "operator:gitops";
 pub enum PackChange<'a> {
     /// A console PolicyChange: tenant audit entries naming the console proposer and approver.
     Console {
+        org_id: &'a str,
         actor: &'a str,
         approver: Option<&'a str>,
         source: PolicyAuditSource,
@@ -221,7 +222,15 @@ pub async fn apply_packs_to_store(
         _ => {}
     }
     let mut store = app_state.inner.write().await;
-    let before = compute_effective_hash(&store.packs)?;
+    let console_org = match &change {
+        PackChange::Console { org_id, .. } => Some((*org_id).to_owned()),
+        PackChange::Operator { .. } => None,
+    };
+    let before_packs = match console_org.as_deref() {
+        Some(org_id) => store.packs_for(org_id).to_vec(),
+        None => store.packs.clone(),
+    };
+    let before = compute_effective_hash(&before_packs)?;
     if let Some(expected) = expected_before
         && before != expected
     {
@@ -234,6 +243,7 @@ pub async fn apply_packs_to_store(
     }
     let audit_spec = match &change {
         PackChange::Console {
+            org_id,
             actor,
             approver,
             source,
@@ -241,6 +251,7 @@ pub async fn apply_packs_to_store(
             change_id,
             summary,
         } => PolicyApplyAudit {
+            org_id: Some(org_id),
             actor,
             approver: *approver,
             source: *source,
@@ -255,6 +266,7 @@ pub async fn apply_packs_to_store(
             tenant_summary,
             ..
         } => PolicyApplyAudit {
+            org_id: None,
             actor: OPERATOR_GITOPS_ACTOR,
             approver: None,
             source: *source,
@@ -263,12 +275,11 @@ pub async fn apply_packs_to_store(
             summary: tenant_summary,
         },
     };
-    let mut entries = audit_spec.entries(&store.packs, &next_packs)?;
+    let mut entries = audit_spec.entries(&before_packs, &next_packs)?;
     if entries.is_empty() {
         entries.push(audit_spec.fallback_entry("policy"));
     }
-    let removed_pack_ids: Vec<String> = store
-        .packs
+    let removed_pack_ids: Vec<String> = before_packs
         .iter()
         .filter(|old| !next_packs.iter().any(|pack| pack.id == old.id))
         .map(|pack| pack.id.clone())
@@ -295,21 +306,48 @@ pub async fn apply_packs_to_store(
     };
     let drift = matches!(change, PackChange::Operator { bypass: true, .. });
     let maybe_finding = drift.then(|| drift_finding(&after));
-    let previous_packs = std::mem::replace(&mut store.packs, next_packs);
     let previous_audit = store.audit.clone();
     let previous_findings = drift.then(|| store.findings.clone());
+    let prev_rule_hits = store.rule_hits_by_org.clone();
     store.audit.splice(..0, entries);
-    store.audit.truncate(MAX_RETAINED_EVENTS);
+    crate::store::device_audit::keep_within_budgets(&mut store.audit);
     if let Some(finding) = &maybe_finding {
         store.findings.insert(0, finding.clone());
     }
-    if let Err(err) = app_state.persist_policy_audit(
-        &store.packs,
-        &removed_pack_refs,
-        &store.audit,
-        maybe_finding.as_ref(),
-    ) {
-        store.packs = previous_packs;
+    let persisted = if let Some(org_id) = console_org.as_deref() {
+        let prev_by_org = store.packs_by_org.clone();
+        *store.org_packs_mut(org_id) = next_packs;
+        store.prune_stale_rule_hits_for(org_id);
+        let res = app_state.persist_org_policy_audit(
+            &store.packs_by_org,
+            Some(&store.rule_hits_by_org),
+            &store.audit,
+            maybe_finding.as_ref(),
+        );
+        if res.is_err() {
+            store.packs_by_org = prev_by_org;
+        }
+        res
+    } else {
+        let previous_packs = std::mem::replace(&mut store.packs, next_packs);
+        let prev_by_org = std::mem::take(&mut store.packs_by_org);
+        store.prune_all_stale_rule_hits();
+        let res = app_state.persist_policy_audit(
+            &store.packs,
+            &removed_pack_refs,
+            Some(&store.packs_by_org),
+            Some(&store.rule_hits_by_org),
+            &store.audit,
+            maybe_finding.as_ref(),
+        );
+        if res.is_err() {
+            store.packs = previous_packs;
+            store.packs_by_org = prev_by_org;
+        }
+        res
+    };
+    if let Err(err) = persisted {
+        store.rule_hits_by_org = prev_rule_hits;
         store.audit = previous_audit;
         if let Some(findings) = previous_findings {
             store.findings = findings;

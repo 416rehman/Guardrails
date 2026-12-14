@@ -43,6 +43,7 @@ impl AppState {
             .take(self.limits.server.operator.max_audit_entries)
             .map(|record| AuditEntry {
                 id: record.id.clone(),
+                org_id: None,
                 timestamp: record.recorded_at,
                 kind: record.kind.clone(),
                 actor: record.actor.clone(),

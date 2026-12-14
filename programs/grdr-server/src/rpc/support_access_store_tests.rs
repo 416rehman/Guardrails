@@ -284,6 +284,7 @@ async fn support_records_leave_the_organisation_log_by_age_only() {
     state.limits = Arc::new(limits);
     let entry = |n: u32, kind: &str, age_days: i64| AuditEntry {
         id: format!("aud_{kind}_{n}"),
+        org_id: None,
         timestamp: Timestamp::now()
             .checked_sub(SignedDuration::from_hours(age_days * 24))
             .unwrap(),
@@ -1011,6 +1012,7 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
         let mut guard = state.inner.write().await;
         guard.audit.push(AuditEntry {
             id: "aud_old_support".into(),
+            org_id: None,
             timestamp: old_ts,
             kind: "support.access.approved".into(),
             actor: "acc_owner".into(),
@@ -1020,6 +1022,7 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
         });
         guard.audit.push(AuditEntry {
             id: "aud_fresh_support".into(),
+            org_id: None,
             timestamp: fresh_ts,
             kind: "support.break_glass.opened".into(),
             actor: "opr_dave".into(),
@@ -1029,6 +1032,7 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
         });
         guard.audit.push(AuditEntry {
             id: "aud_old_device".into(),
+            org_id: None,
             timestamp: old_ts,
             kind: "device.enrolled".into(),
             actor: "acc_admin".into(),

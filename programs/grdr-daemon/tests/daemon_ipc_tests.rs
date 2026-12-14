@@ -166,11 +166,32 @@ fn open_daemon_sealed_snapshot_store(
     )?)
 }
 
+fn read_log_tail(path: &std::path::Path) -> String {
+    let log = std::fs::read_to_string(path).unwrap_or_default();
+    let lines: Vec<&str> = log.lines().collect();
+    let tail = lines
+        .get(lines.len().saturating_sub(DAEMON_LOG_TAIL_LINES)..)
+        .unwrap_or_default();
+    tail.join("\n")
+}
+
 fn query_status_json_and_health(
     local_ep: &str,
     seq: u64,
 ) -> Result<(serde_json::Value, grdr_wire::messages::DaemonHealthSummary), Box<dyn Error>> {
-    let mut lchan = connect_and_open(&endpoint_to_addr(local_ep), EndpointServiceKind::Local)?;
+    query_status_json_and_health_for_daemon(local_ep, seq, None)
+}
+
+fn query_status_json_and_health_for_daemon(
+    local_ep: &str,
+    seq: u64,
+    daemon: Option<(&mut Child, Option<&std::path::Path>)>,
+) -> Result<(serde_json::Value, grdr_wire::messages::DaemonHealthSummary), Box<dyn Error>> {
+    let mut lchan = connect_and_open_for_daemon(
+        &endpoint_to_addr(local_ep),
+        EndpointServiceKind::Local,
+        daemon,
+    )?;
     lchan.send_frame(WireFrame::with_payload(
         1,
         seq,
@@ -193,6 +214,50 @@ fn query_status_json_and_health(
     Ok((json, health))
 }
 
+fn wait_for_engine_alive_for_daemon(
+    local_ep: &str,
+    daemon: &mut Child,
+    stderr_log: &std::path::Path,
+) -> Result<(), Box<dyn Error>> {
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
+    let (_, initial_health) =
+        query_status_json_and_health_for_daemon(local_ep, 1, Some((daemon, Some(stderr_log))))?;
+    if initial_health.engine_alive {
+        return Ok(());
+    }
+    let mut last_status = format!(
+        "engine_alive=false degraded_reason={}",
+        initial_health.degraded_reason
+    );
+    while std::time::Instant::now() < deadline {
+        if let Ok(Some(exit)) = daemon.try_wait() {
+            return Err(format!(
+                "daemon exited early ({exit}) while waiting for engine readiness; stderr:\n{}",
+                read_log_tail(stderr_log)
+            )
+            .into());
+        }
+        match query_status_json_and_health(local_ep, 1) {
+            Ok((_, health)) if health.engine_alive => return Ok(()),
+            Ok((_, health)) => {
+                last_status = format!(
+                    "engine_alive=false degraded_reason={}",
+                    health.degraded_reason
+                );
+            }
+            Err(err) => {
+                last_status = err.to_string();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(format!(
+        "live grdr-engine did not become ready (last={last_status}); stderr:\n{}",
+        read_log_tail(stderr_log)
+    )
+    .into())
+}
+
 fn start_daemon_and_query_status(
     daemon_exe: &std::path::Path,
     data_dir: &std::path::Path,
@@ -200,7 +265,7 @@ fn start_daemon_and_query_status(
     log_path: &std::path::Path,
     (decide_ep, local_ep, ingest_ep): &(String, String, String),
 ) -> Result<(serde_json::Value, grdr_wire::messages::DaemonHealthSummary), Box<dyn Error>> {
-    let daemon = ChildGuard(
+    let mut daemon = ChildGuard(
         Command::new(daemon_exe)
             .args(["--profile", "user", "--data-dir"])
             .arg(data_dir)
@@ -213,20 +278,12 @@ fn start_daemon_and_query_status(
             .stderr(std::fs::File::create(log_path)?)
             .spawn()?,
     );
-    let status = query_status_json_and_health(local_ep, 1);
+    let status =
+        query_status_json_and_health_for_daemon(local_ep, 1, Some((&mut daemon.0, Some(log_path))));
     drop(daemon);
     status.map_err(|err| {
-        let log = std::fs::read_to_string(log_path).unwrap_or_default();
-        let lines: Vec<&str> = log.lines().collect();
-        let tail = lines
-            .get(lines.len().saturating_sub(DAEMON_LOG_TAIL_LINES)..)
-            .unwrap_or_default();
-        format!(
-            "{err}; daemon stderr ({}):\n{}",
-            log_path.display(),
-            tail.join("\n")
-        )
-        .into()
+        let tail = read_log_tail(log_path);
+        format!("{err}; daemon stderr ({}):\n{tail}", log_path.display()).into()
     })
 }
 
@@ -352,7 +409,8 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
     })?;
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, pid);
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
-    let daemon = ChildGuard(
+    let stderr_log = root.join("daemon-approval.stderr");
+    let mut daemon = ChildGuard(
         Command::new(&daemon_exe)
             .args(["--profile", "user", "--data-dir"])
             .arg(&data_dir)
@@ -366,11 +424,15 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
             ])
             .args(["--sensor-ingest-endpoint", &ingest_ep])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create(&stderr_log)?))
             .spawn()?,
     );
     let local_addr = endpoint_to_addr(&local_ep);
-    let mut local_status = connect_and_open(&local_addr, EndpointServiceKind::Local)?;
+    let mut local_status = connect_and_open_for_daemon(
+        &local_addr,
+        EndpointServiceKind::Local,
+        Some((&mut daemon.0, Some(&stderr_log))),
+    )?;
     let can_answer = daemon_reports_privileged_caller(&mut local_status, 1)?;
     drop(local_status);
     let mut decide = connect_and_open(&endpoint_to_addr(&decide_ep), EndpointServiceKind::Decide)?;
@@ -575,7 +637,7 @@ fn run_relative_read_checks(root: &std::path::Path, pid: u32) -> Result<(), Box<
     })?;
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(root, pid);
     let stderr_log = root.join("daemon.stderr");
-    let daemon = ChildGuard(
+    let mut daemon = ChildGuard(
         Command::new(&daemon_exe)
             .args(["--profile", "user", "--data-dir"])
             .arg(&data_dir)
@@ -590,12 +652,10 @@ fn run_relative_read_checks(root: &std::path::Path, pid: u32) -> Result<(), Box<
             .stderr(Stdio::from(std::fs::File::create(&stderr_log)?))
             .spawn()?,
     );
-    let local_addr = endpoint_to_addr(&local_ep);
-    let ready = connect_and_open(&local_addr, EndpointServiceKind::Local).map_err(|err| {
-        let daemon_stderr = std::fs::read_to_string(&stderr_log).unwrap_or_default();
-        format!("connect local: {err}; daemon stderr: {daemon_stderr}")
+    wait_for_engine_alive_for_daemon(&local_ep, &mut daemon.0, &stderr_log).map_err(|err| {
+        let daemon_stderr = read_log_tail(&stderr_log);
+        format!("wait engine local: {err}; daemon stderr: {daemon_stderr}")
     })?;
-    drop(ready);
     let read = |id: &str| -> Result<DecideVerdictFrame, Box<dyn Error>> {
         let mut decide =
             connect_and_open(&endpoint_to_addr(&decide_ep), EndpointServiceKind::Decide)?;
@@ -657,7 +717,9 @@ fn run_sensor_ingest_checks() -> Result<(), Box<dyn Error>> {
     let data_dir = root.join("data");
     let state_dir = root.join("state");
     let (decide, local, ingest) = test_endpoints(&root, id);
-    let daemon = ChildGuard(
+    std::fs::create_dir_all(&root)?;
+    let stderr_log = root.join("daemon-lineage.stderr");
+    let mut daemon = ChildGuard(
         Command::new(env!("CARGO_BIN_EXE_grdr-daemon"))
             .args(["--profile", "user", "--data-dir"])
             .arg(&data_dir)
@@ -666,11 +728,15 @@ fn run_sensor_ingest_checks() -> Result<(), Box<dyn Error>> {
             .args(["--decide-endpoint", &decide, "--local-endpoint", &local])
             .args(["--sensor-ingest-endpoint", &ingest])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create(&stderr_log)?))
             .spawn()?,
     );
 
-    let mut local_chan = connect_and_open(&endpoint_to_addr(&local), EndpointServiceKind::Local)?;
+    let mut local_chan = connect_and_open_for_daemon(
+        &endpoint_to_addr(&local),
+        EndpointServiceKind::Local,
+        Some((&mut daemon.0, Some(&stderr_log))),
+    )?;
     let privileged = daemon_reports_privileged_caller(&mut local_chan, 1)?;
     drop(local_chan);
 
@@ -912,7 +978,8 @@ fn daemon_rejects_corrupt_snapshot_fail_closed() {
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, pid);
     {
-        let _daemon = ChildGuard(
+        let stderr_log = root.join("daemon-corrupt.stderr");
+        let mut _daemon = ChildGuard(
             Command::new(&daemon_exe)
                 .args(["--profile", "user", "--data-dir"])
                 .arg(&data_dir)
@@ -922,12 +989,19 @@ fn daemon_rejects_corrupt_snapshot_fail_closed() {
                 .args(["--local-endpoint", &local_ep])
                 .args(["--sensor-ingest-endpoint", &ingest_ep])
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::from(
+                    std::fs::File::create(&stderr_log).expect("create daemon stderr log"),
+                ))
                 .spawn()
                 .expect("spawn daemon in safe recovery"),
         );
 
-        let (status, health) = query_status_json_and_health(&local_ep, 1).expect("query status");
+        let (status, health) = query_status_json_and_health_for_daemon(
+            &local_ep,
+            1,
+            Some((&mut _daemon.0, Some(&stderr_log))),
+        )
+        .expect("query status");
         assert_eq!(
             status.get("lifecycle").and_then(serde_json::Value::as_str),
             Some("safe_recovery")
@@ -1345,7 +1419,9 @@ fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discover
 
     // Live Decide + Local::Status over OS IPC reports OS hostname and P14 DiscoveryReport.
     let (decide_ep, local_ep, ingest_ep) = test_endpoints(&root, base_id);
-    let _daemon = ChildGuard(
+    std::fs::create_dir_all(&root).expect("create test root");
+    let stderr_log = root.join("daemon-hostname.stderr");
+    let mut _daemon = ChildGuard(
         Command::new(&daemon_exe)
             .args(["--profile", "user", "--data-dir"])
             .arg(&data_dir)
@@ -1355,13 +1431,19 @@ fn daemon_protected_accepts_packaging_flags_and_status_reports_hostname_discover
             .args(["--local-endpoint", &local_ep])
             .args(["--sensor-ingest-endpoint", &ingest_ep])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(
+                std::fs::File::create(&stderr_log).expect("create daemon stderr log"),
+            ))
             .spawn()
             .expect("spawn daemon"),
     );
 
-    let mut dchan = connect_and_open(&endpoint_to_addr(&decide_ep), EndpointServiceKind::Decide)
-        .expect("connect decide");
+    let mut dchan = connect_and_open_for_daemon(
+        &endpoint_to_addr(&decide_ep),
+        EndpointServiceKind::Decide,
+        Some((&mut _daemon.0, Some(&stderr_log))),
+    )
+    .expect("connect decide");
     dchan
         .send_frame(WireFrame::with_payload(
             1,
@@ -1476,7 +1558,7 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
 
     let stderr_log = root.join("daemon1.stderr");
     std::fs::create_dir_all(&root).expect("create test root");
-    let daemon1 = ChildGuard(
+    let mut daemon1 = ChildGuard(
         Command::new(&daemon_exe)
             .args(["--profile", "user", "--data-dir"])
             .arg(&data_dir)
@@ -1497,11 +1579,18 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
             .expect("spawn daemon1 with engine"),
     );
 
-    let mut dchan = connect_and_open(&endpoint_to_addr(&d1), EndpointServiceKind::Decide)
-        .unwrap_or_else(|err| {
-            let daemon_stderr = std::fs::read_to_string(&stderr_log).unwrap_or_default();
-            panic!("connect decide 1: {err}; daemon stderr: {daemon_stderr}")
-        });
+    wait_for_engine_alive_for_daemon(&l1, &mut daemon1.0, &stderr_log)
+        .unwrap_or_else(|err| panic!("engine 1 readiness: {err}"));
+
+    let mut dchan = connect_and_open_for_daemon(
+        &endpoint_to_addr(&d1),
+        EndpointServiceKind::Decide,
+        Some((&mut daemon1.0, Some(&stderr_log))),
+    )
+    .unwrap_or_else(|err| {
+        let daemon_stderr = read_log_tail(&stderr_log);
+        panic!("connect decide 1: {err}; daemon stderr: {daemon_stderr}")
+    });
     dchan
         .send_frame(WireFrame::with_payload(
             1,
@@ -1617,7 +1706,8 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
     drop(daemon1);
 
     let (d2, l2, s2) = test_endpoints(&root, base_id.saturating_add(1));
-    let _daemon2 = ChildGuard(
+    let stderr_log2 = root.join("daemon2.stderr");
+    let mut _daemon2 = ChildGuard(
         Command::new(&daemon_exe)
             .args(["--profile", "user", "--data-dir"])
             .arg(&data_dir)
@@ -1629,12 +1719,20 @@ fn daemon_with_engine_persists_aead_snapshot_compiled_down_and_findings() {
             .args(["--engine-bin"])
             .arg(&staged_engine)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(
+                std::fs::File::create(&stderr_log2).expect("create daemon2 stderr log"),
+            ))
             .spawn()
             .expect("spawn daemon2 with restored snapshot"),
     );
-    let mut dchan2 = connect_and_open(&endpoint_to_addr(&d2), EndpointServiceKind::Decide)
-        .expect("connect decide 2");
+    wait_for_engine_alive_for_daemon(&l2, &mut _daemon2.0, &stderr_log2)
+        .unwrap_or_else(|err| panic!("engine 2 readiness: {err}"));
+    let mut dchan2 = connect_and_open_for_daemon(
+        &endpoint_to_addr(&d2),
+        EndpointServiceKind::Decide,
+        Some((&mut _daemon2.0, Some(&stderr_log2))),
+    )
+    .expect("connect decide 2");
     dchan2
         .send_frame(WireFrame::with_payload(
             1,
@@ -1803,6 +1901,10 @@ impl EnrolmentFixture {
         Ok(())
     }
 
+    fn stderr_log(&self) -> PathBuf {
+        self.root.join("daemon.stderr")
+    }
+
     fn spawn_daemon(&self) -> Result<ChildGuard, Box<dyn Error>> {
         let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
         let child = Command::new(daemon_exe)
@@ -1816,15 +1918,17 @@ impl EnrolmentFixture {
             .args(["--uplink-bin"])
             .arg(&self.uplink_exe)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create(self.stderr_log())?))
             .spawn()?;
         Ok(ChildGuard(child))
     }
 
-    fn status(&self, seq: u64) -> Result<FleetStatus, Box<dyn Error>> {
-        let mut chan = connect_and_open(
+    fn status(&self, seq: u64, daemon: &mut ChildGuard) -> Result<FleetStatus, Box<dyn Error>> {
+        let log = self.stderr_log();
+        let mut chan = connect_and_open_for_daemon(
             &endpoint_to_addr(&self.local_ep),
             EndpointServiceKind::Local,
+            Some((&mut daemon.0, Some(&log))),
         )?;
         chan.send_frame(WireFrame::with_payload(
             1,
@@ -1855,10 +1959,11 @@ impl EnrolmentFixture {
 
     fn wait_for_status(
         &self,
+        daemon: &mut ChildGuard,
         accept: impl Fn(&FleetStatus) -> bool,
     ) -> Result<FleetStatus, Box<dyn Error>> {
         for attempt in 0..FLEET_STATUS_POLLS {
-            let status = self.status(attempt.saturating_add(1))?;
+            let status = self.status(attempt.saturating_add(1), daemon)?;
             if accept(&status) {
                 return Ok(status);
             }
@@ -1869,7 +1974,7 @@ impl EnrolmentFixture {
 }
 
 fn built_sibling_exe(package_and_bin: &str) -> Result<PathBuf, Box<dyn Error>> {
-    const SIBLING_BINS: &[&str] = &["grdr-engine", "grdr-proxy", "grdr-uplink"];
+    const SIBLING_BINS: &[&str] = &["grdr-engine", "grdr-proxy", "grdr-uplink", "grdr-updater"];
 
     let _build_guard = SIBLING_BUILD
         .lock()
@@ -1925,8 +2030,10 @@ impl Drop for EnrolmentFixture {
 #[test]
 fn daemon_without_an_enrolment_record_stays_unenrolled_and_local_only() {
     let fixture = EnrolmentFixture::new(820_000).expect("fixture");
-    let _daemon = fixture.spawn_daemon().expect("spawn daemon");
-    let status = fixture.wait_for_status(|_| true).expect("fleet status");
+    let mut daemon = fixture.spawn_daemon().expect("spawn daemon");
+    let status = fixture
+        .wait_for_status(&mut daemon, |_| true)
+        .expect("fleet status");
     assert_eq!(status.uplink, "not_enrolled");
     assert!(
         !status.uplink_alive,
@@ -1940,9 +2047,9 @@ fn daemon_with_an_enrolment_record_starts_the_uplink_from_it() {
     fixture
         .write_record(&enrolled_record_json().expect("record json"))
         .expect("write record");
-    let _daemon = fixture.spawn_daemon().expect("spawn daemon");
+    let mut daemon = fixture.spawn_daemon().expect("spawn daemon");
     let status = fixture
-        .wait_for_status(|s| s.uplink_alive)
+        .wait_for_status(&mut daemon, |s| s.uplink_alive)
         .expect("the uplink must run for an enrolled device");
     assert_ne!(status.uplink, "not_enrolled", "{}", status.uplink);
 }
@@ -1957,8 +2064,10 @@ fn daemon_refuses_a_tampered_enrolment_record_and_starts_no_uplink() {
                 .replace("https://", "http://"),
         )
         .expect("write record");
-    let _daemon = fixture.spawn_daemon().expect("spawn daemon");
-    let status = fixture.wait_for_status(|_| true).expect("fleet status");
+    let mut daemon = fixture.spawn_daemon().expect("spawn daemon");
+    let status = fixture
+        .wait_for_status(&mut daemon, |_| true)
+        .expect("fleet status");
     assert!(status.uplink.starts_with("degraded"), "{}", status.uplink);
     if status.privileged {
         assert!(
@@ -1976,10 +2085,10 @@ fn daemon_refuses_a_tampered_enrolment_record_and_starts_no_uplink() {
 #[test]
 fn daemon_follows_a_changed_enrolment_record_without_restarting() {
     let fixture = EnrolmentFixture::new(850_000).expect("fixture");
-    let _daemon = fixture.spawn_daemon().expect("spawn daemon");
+    let mut daemon = fixture.spawn_daemon().expect("spawn daemon");
     assert_eq!(
         fixture
-            .wait_for_status(|_| true)
+            .wait_for_status(&mut daemon, |_| true)
             .expect("fleet status")
             .uplink,
         "not_enrolled"
@@ -1989,7 +2098,9 @@ fn daemon_follows_a_changed_enrolment_record_without_restarting() {
         .write_record(&enrolled_record_json().expect("record json"))
         .expect("write record");
     let joined = fixture
-        .wait_for_status(|s| s.uplink != "not_enrolled" && s.uplink_alive)
+        .wait_for_status(&mut daemon, |s| {
+            s.uplink != "not_enrolled" && s.uplink_alive
+        })
         .expect("joining must start the uplink");
     assert!(joined.uplink_alive);
 
@@ -1997,7 +2108,7 @@ fn daemon_follows_a_changed_enrolment_record_without_restarting() {
         .write_record(&standalone_record_json().expect("record json"))
         .expect("write record");
     let left = fixture
-        .wait_for_status(|s| s.uplink == "not_enrolled")
+        .wait_for_status(&mut daemon, |s| s.uplink == "not_enrolled")
         .expect("fleet status");
     assert!(!left.uplink_alive, "leaving the fleet must stop the uplink");
 }
@@ -2084,6 +2195,8 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         grant_signer.key_id(),
         grant_signer.public_key_b64()
     );
+    std::fs::create_dir_all(&root)?;
+    let daemon_stderr_log = root.join("daemon-e2e.stderr");
     let mut cmd = Command::new(&daemon_exe);
     cmd.args(["--profile", "user", "--data-dir"])
         .arg(&data_dir)
@@ -2094,7 +2207,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         .args(["--sensor-ingest-endpoint", &ingest_ep])
         .args(["--pinned-key", &grant_pin])
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::from(std::fs::File::create(&daemon_stderr_log)?));
     if let Some(ref eng) = engine_exe {
         let staged = stage_trusted_test_bin(&test_bin_dir, eng)?;
         cmd.args(["--engine-bin"]).arg(staged);
@@ -2107,13 +2220,21 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         let staged = stage_trusted_test_bin(&test_bin_dir, upd)?;
         cmd.args(["--updater-bin"]).arg(staged);
     }
-    let _daemon = ChildGuard(cmd.spawn()?);
+    let mut _daemon = ChildGuard(cmd.spawn()?);
 
     let decide_addr = endpoint_to_addr(&decide_ep);
     let local_addr = endpoint_to_addr(&local_ep);
 
+    if engine_exe.is_some() {
+        wait_for_engine_alive_for_daemon(&local_ep, &mut _daemon.0, &daemon_stderr_log)?;
+    }
+
     // 1. Live DecideRequest -> DecideAck + DecideVerdict over OS IPC.
-    let mut chan = connect_and_open(&decide_addr, EndpointServiceKind::Decide)?;
+    let mut chan = connect_and_open_for_daemon(
+        &decide_addr,
+        EndpointServiceKind::Decide,
+        Some((&mut _daemon.0, Some(&daemon_stderr_log))),
+    )?;
     chan.send_frame(WireFrame::with_payload(
         1,
         1,
@@ -2158,7 +2279,11 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     drop(chan);
 
     // 2. Live Local commands: Status, Evaluate, Grant signing/validation/replay, scoped ListReceipts, QueryHistory.
-    let mut local_chan = connect_and_open(&local_addr, EndpointServiceKind::Local)?;
+    let mut local_chan = connect_and_open_for_daemon(
+        &local_addr,
+        EndpointServiceKind::Local,
+        Some((&mut _daemon.0, Some(&daemon_stderr_log))),
+    )?;
     local_chan.send_frame(WireFrame::with_payload(
         1,
         1,
@@ -2748,7 +2873,8 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     let (ov_decide, ov_local, ov_ingest) =
         test_endpoints(&root, std::process::id().saturating_add(100_000));
     let ov_root = root.join("overload");
-    let _ov_daemon = ChildGuard(
+    let ov_stderr_log = root.join("daemon-ov.stderr");
+    let mut _ov_daemon = ChildGuard(
         Command::new(&daemon_exe)
             .args(["--profile", "user", "--data-dir"])
             .arg(ov_root.join("data"))
@@ -2758,10 +2884,14 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             .args(["--local-endpoint", &ov_local])
             .args(["--sensor-ingest-endpoint", &ov_ingest])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create(&ov_stderr_log)?))
             .spawn()?,
     );
-    let mut ov_chan = connect_and_open(&endpoint_to_addr(&ov_decide), EndpointServiceKind::Decide)?;
+    let mut ov_chan = connect_and_open_for_daemon(
+        &endpoint_to_addr(&ov_decide),
+        EndpointServiceKind::Decide,
+        Some((&mut _ov_daemon.0, Some(&ov_stderr_log))),
+    )?;
     ov_chan.send_frame(WireFrame::with_payload(
         1,
         1,
@@ -2797,8 +2927,11 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     }
 
     if !under_agent {
-        let mut ov_local_chan =
-            connect_and_open(&endpoint_to_addr(&ov_local), EndpointServiceKind::Local)?;
+        let mut ov_local_chan = connect_and_open_for_daemon(
+            &endpoint_to_addr(&ov_local),
+            EndpointServiceKind::Local,
+            Some((&mut _ov_daemon.0, Some(&ov_stderr_log))),
+        )?;
         ov_local_chan.send_frame(WireFrame::with_payload(
             1,
             1,
@@ -2850,6 +2983,157 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     drop(ov_chan);
     drop(_ov_daemon);
 
+    Ok(())
+}
+
+#[test]
+fn local_update_status_and_handover_flag_fail_closed() {
+    let res = run_local_update_status_and_handover_checks();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
+    let _turn = staged_engine_turn();
+    let root = RunRoot::create()?;
+    let data_dir = root.path.join("data");
+    let state_dir = root.path.join("state");
+    let bin_root = staged_bin_dir(root.id);
+    let _ = std::fs::remove_dir_all(&bin_root);
+    let _bin_guard = TempDirGuard::new(bin_root.clone());
+    let updater_src = built_sibling_exe("grdr-updater")?;
+    let staged_updater = stage_trusted_test_bin(&bin_root, &updater_src)?;
+    let handover_out = Command::new(env!("CARGO_BIN_EXE_grdr-daemon"))
+        .args(["--handover", "--profile", "user", "--data-dir"])
+        .arg(&data_dir)
+        .arg("--state-dir")
+        .arg(&state_dir)
+        .arg("--updater-bin")
+        .arg(&staged_updater)
+        .env("GRDR_UPDATE_AUTHORITY", "self")
+        .output()?;
+    if handover_out.status.success() {
+        return Err("expected --handover without active marker to fail closed".into());
+    }
+
+    let (decide, local, ingest) = root.endpoints(1);
+    let stderr_log = root.path.join("daemon-update.stderr");
+    let mut _daemon = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_grdr-daemon"))
+            .args(["--profile", "user", "--data-dir"])
+            .arg(&data_dir)
+            .arg("--state-dir")
+            .arg(&state_dir)
+            .args(["--decide-endpoint", &decide, "--local-endpoint", &local])
+            .args(["--sensor-ingest-endpoint", &ingest])
+            .arg("--updater-bin")
+            .arg(&staged_updater)
+            .env("GRDR_UPDATE_AUTHORITY", "self")
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create(&stderr_log)?))
+            .spawn()?,
+    );
+
+    let local_addr = endpoint_to_addr(&local);
+    let _link =
+        connect_with_retry_for_daemon(&local_addr, Some((&mut _daemon.0, Some(&stderr_log))))?;
+    let (status_json, _) = query_status_json_and_health_for_daemon(
+        &local,
+        1,
+        Some((&mut _daemon.0, Some(&stderr_log))),
+    )?;
+    if status_json.get("update_authority").and_then(|v| v.as_str()) != Some("self") {
+        return Err(format!("expected self update_authority in Status: {status_json}").into());
+    }
+    if status_json
+        .get("update_missing_root_reason")
+        .and_then(|v| v.as_str())
+        .is_none_or(str::is_empty)
+    {
+        return Err(format!(
+            "expected non-empty update_missing_root_reason in Status: {status_json}"
+        )
+        .into());
+    }
+
+    let mut lchan = connect_and_open_for_daemon(
+        &local_addr,
+        EndpointServiceKind::Local,
+        Some((&mut _daemon.0, Some(&stderr_log))),
+    )?;
+    lchan.send_frame(WireFrame::with_payload(
+        1,
+        2,
+        WirePayload::LocalRequest(LocalRequestFrame {
+            request_id: "update-status-probe".to_string(),
+            kind: LocalCommandKind::UpdateStatus as i32,
+            argument: String::new(),
+            payload: Vec::new(),
+            limit: 0,
+        }),
+    ))?;
+    let Some(WirePayload::LocalResponse(resp)) = lchan.recv_frame()?.payload else {
+        return Err("expected LocalResponse for UpdateStatus".into());
+    };
+    if !resp.ok {
+        return Err(format!("UpdateStatus must remain readable: {resp:?}").into());
+    }
+    let action_res: grdr_wire::update_ipc::UpdateActionResult =
+        serde_json::from_slice(&resp.payload)?;
+    if action_res.handover_scheduled {
+        return Err(
+            format!("baseline start must never schedule binary handover: {action_res:?}").into(),
+        );
+    }
+    let snapshot = action_res.status;
+    if snapshot.authority != grdr_model::UpdateAuthority::SelfManaged {
+        return Err(format!("unexpected authority in UpdateStatus: {snapshot:?}").into());
+    }
+    if snapshot.active_slot.as_deref() != Some("slot_a") || snapshot.active_binary_path.is_some() {
+        return Err(format!(
+            "expected initial unpopulated slot_a snapshot without fake slot binary: {snapshot:?}"
+        )
+        .into());
+    }
+    if snapshot
+        .missing_root_reason
+        .as_deref()
+        .is_none_or(str::is_empty)
+    {
+        return Err(
+            format!("expected missing_root_reason in UpdateStatusSnapshot: {snapshot:?}").into(),
+        );
+    }
+    if let Ok(daemon_exe) = std::env::current_exe()
+        && let Some(grdr) = daemon_exe
+            .parent()
+            .and_then(|d| d.parent())
+            .map(|bin| bin.join(format!("grdr{}", std::env::consts::EXE_SUFFIX)))
+            .filter(|bin| bin.is_file())
+    {
+        let out = Command::new(&grdr)
+            .args(["update", "status", "--profile", "user", "--json"])
+            .env("GRDR_LOCAL_ENDPOINT", &local)
+            .env("GRDR_UPDATE_AUTHORITY", "self")
+            .output()?;
+        if !out.status.success() {
+            return Err(format!(
+                "`grdr update status --json` failed ({}): stdout={}, stderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+            .into());
+        }
+        let env_json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+        if env_json.get("type").and_then(serde_json::Value::as_str) != Some("update.status")
+            || env_json
+                .pointer("/data/missing_root_reason")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(str::is_empty)
+        {
+            return Err(format!("`grdr update status --json` unexpected reply: {env_json}").into());
+        }
+    }
     Ok(())
 }
 
@@ -2927,15 +3211,31 @@ fn connect_and_open(
     addr: &LocalEndpointAddress,
     service: EndpointServiceKind,
 ) -> Result<TestChannel, Box<dyn Error>> {
-    Ok(open_service_channel(addr, service)??)
+    connect_and_open_for_daemon(addr, service, None)
+}
+
+fn connect_and_open_for_daemon(
+    addr: &LocalEndpointAddress,
+    service: EndpointServiceKind,
+    daemon: Option<(&mut Child, Option<&std::path::Path>)>,
+) -> Result<TestChannel, Box<dyn Error>> {
+    Ok(open_service_channel_for_daemon(addr, service, daemon)??)
 }
 
 fn open_service_channel(
     addr: &LocalEndpointAddress,
     service: EndpointServiceKind,
 ) -> Result<Result<TestChannel, Refusal>, Box<dyn Error>> {
+    open_service_channel_for_daemon(addr, service, None)
+}
+
+fn open_service_channel_for_daemon(
+    addr: &LocalEndpointAddress,
+    service: EndpointServiceKind,
+    daemon: Option<(&mut Child, Option<&std::path::Path>)>,
+) -> Result<Result<TestChannel, Refusal>, Box<dyn Error>> {
     let pre_scm = probe_pre_scm();
-    let link = connect_with_retry(addr)?;
+    let link = connect_with_retry_for_daemon(addr, daemon)?;
     let (claims, connected_at, _hold) = read_server_claims(&link, &pre_scm)?;
     let mut nonce = [0u8; 32];
     grdr_wire::fill_random_bytes(&mut nonce)?;
@@ -3152,7 +3452,10 @@ fn probe_pre_scm() -> TestPreScm {
     }
 }
 
-fn connect_with_retry(addr: &LocalEndpointAddress) -> Result<PlatformTestLink, Box<dyn Error>> {
+fn connect_with_retry_for_daemon(
+    addr: &LocalEndpointAddress,
+    mut daemon: Option<(&mut Child, Option<&std::path::Path>)>,
+) -> Result<PlatformTestLink, Box<dyn Error>> {
     let connector = SystemConnector::default();
     let clock = SystemClock::new();
     let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
@@ -3163,10 +3466,64 @@ fn connect_with_retry(addr: &LocalEndpointAddress) -> Result<PlatformTestLink, B
         {
             return Ok(link);
         }
+        if let Some((ref mut proc_handle, log_path)) = daemon
+            && let Ok(Some(exit)) = proc_handle.try_wait()
+        {
+            let tail = log_path.map(read_log_tail).unwrap_or_default();
+            return Err(format!(
+                "daemon exited early ({exit}) before IPC endpoint {addr:?} became ready; stderr:\n{tail}"
+            )
+            .into());
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
     let ts = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
-    Ok(connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)?)
+    connector
+        .connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)
+        .map_err(|err| {
+            let tail = daemon
+                .and_then(|(_, log_path)| log_path.map(read_log_tail))
+                .unwrap_or_default();
+            if tail.is_empty() {
+                Box::new(err) as Box<dyn Error>
+            } else {
+                format!("{err}; daemon stderr:\n{tail}").into()
+            }
+        })
+}
+
+#[test]
+fn connect_with_retry_for_daemon_fails_fast_on_early_exit() {
+    let root = RunRoot::create().expect("create isolated test root");
+    let stderr_log = root.path.join("early-exit.stderr");
+    let (_, local_ep, _) = root.endpoints(0);
+    let mut daemon = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_grdr-daemon"))
+            .args(["--profile", "protected", "--data-dir"])
+            .arg(root.path.join("data"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(
+                std::fs::File::create(&stderr_log).expect("create stderr log"),
+            ))
+            .spawn()
+            .expect("spawn failing daemon"),
+    );
+    let started = std::time::Instant::now();
+    let err = connect_with_retry_for_daemon(
+        &endpoint_to_addr(&local_ep),
+        Some((&mut daemon.0, Some(&stderr_log))),
+    )
+    .expect_err("early-exiting daemon must fail connect_with_retry_for_daemon");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "expected fast exit detection before TEST_IPC_DEADLINE, took {:?}",
+        started.elapsed()
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains("daemon exited early") && !msg.contains("No such file or directory"),
+        "expected early-exit message with stderr, got: {msg}"
+    );
 }
 
 fn read_server_claims(
@@ -3335,38 +3692,12 @@ fn daemon_resolves_and_launches_engine_from_prefix_libexec_layout() {
             .expect("spawn staged prefix/bin/grdr-daemon"),
     );
 
-    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
-    let mut engine_alive = false;
-    let mut last_status = String::new();
-    while std::time::Instant::now() < deadline {
-        if let Ok(Some(exit)) = daemon.0.try_wait() {
-            last_status = format!("daemon exited early with {exit}");
-            break;
-        }
-        match query_status_json_and_health(&local_ep, 1) {
-            Ok((_, health)) if health.engine_alive => {
-                engine_alive = true;
-                break;
-            }
-            Ok((_, health)) => {
-                last_status = format!(
-                    "engine_alive=false degraded_reason={}",
-                    health.degraded_reason
-                );
-            }
-            Err(err) => {
-                last_status = err.to_string();
-            }
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    if !engine_alive {
-        let stderr = std::fs::read_to_string(&stderr_log).unwrap_or_default();
+    wait_for_engine_alive_for_daemon(&local_ep, &mut daemon.0, &stderr_log).unwrap_or_else(|err| {
         panic!(
             "staged prefix/bin/grdr-daemon must launch grdr-engine from prefix/libexec/grdr \
-             (last={last_status}; stderr={stderr})"
-        );
-    }
+                 ({err})"
+        )
+    });
 }
 
 fn build_spoofed_proxy_decide_request(
@@ -3407,9 +3738,14 @@ fn build_spoofed_proxy_decide_request(
 fn assert_interactive_proxy_requests_rejected(
     decide_addr: &LocalEndpointAddress,
     local_addr: &LocalEndpointAddress,
+    mut daemon: Option<(&mut Child, Option<&std::path::Path>)>,
 ) -> Result<(), Box<dyn Error>> {
     let spoof_decide = build_spoofed_proxy_decide_request("spoof-proxy-decide")?;
-    let mut decide_chan = connect_and_open(decide_addr, EndpointServiceKind::Decide)?;
+    let mut decide_chan = connect_and_open_for_daemon(
+        decide_addr,
+        EndpointServiceKind::Decide,
+        daemon.as_mut().map(|(c, p)| (&mut **c, *p)),
+    )?;
     decide_chan.send_frame(WireFrame::with_payload(
         1,
         1,
@@ -3558,9 +3894,7 @@ fn wait_for_proxy_http_ready_with_daemon(
                 if let Some((ref mut proc_handle, log_path)) = daemon
                     && let Ok(Some(exit)) = proc_handle.try_wait()
                 {
-                    let log = log_path
-                        .and_then(|p| std::fs::read_to_string(p).ok())
-                        .unwrap_or_default();
+                    let log = log_path.map(read_log_tail).unwrap_or_default();
                     return Err(format!(
                         "daemon exited early ({exit}) before proxy HTTP listener became ready on 127.0.0.1:{http_port}; stderr={log}"
                     )
@@ -3635,8 +3969,9 @@ fn daemon_rejects_interactive_proxy_decide_and_local_evaluate_ipc() {
     let root = RunRoot::create().expect("create isolated test root");
     let (decide_ep, local_ep, ingest_ep) = root.endpoints(0);
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let stderr_log = root.path.join("daemon-proxy-reject.stderr");
 
-    let _daemon = ChildGuard(
+    let mut daemon = ChildGuard(
         Command::new(&daemon_exe)
             .args(["--profile", "user", "--data-dir"])
             .arg(root.path.join("data"))
@@ -3646,15 +3981,21 @@ fn daemon_rejects_interactive_proxy_decide_and_local_evaluate_ipc() {
             .args(["--local-endpoint", &local_ep])
             .args(["--sensor-ingest-endpoint", &ingest_ep])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(
+                std::fs::File::create(&stderr_log).expect("create daemon stderr log"),
+            ))
             .spawn()
             .expect("spawn daemon"),
     );
 
     let decide_addr = endpoint_to_addr(&decide_ep);
     let local_addr = endpoint_to_addr(&local_ep);
-    assert_interactive_proxy_requests_rejected(&decide_addr, &local_addr)
-        .expect("interactive proxy IPC calls must be rejected");
+    assert_interactive_proxy_requests_rejected(
+        &decide_addr,
+        &local_addr,
+        Some((&mut daemon.0, Some(&stderr_log))),
+    )
+    .expect("interactive proxy IPC calls must be rejected");
 }
 
 #[test]
@@ -3724,7 +4065,7 @@ fn daemon_supervises_proxy_and_restricts_proxy_decisions_by_peer_identity() {
     );
 
     // Interactive callers against the same running daemon must still be rejected.
-    assert_interactive_proxy_requests_rejected(&decide_addr, &local_addr)
+    assert_interactive_proxy_requests_rejected(&decide_addr, &local_addr, None)
         .expect("interactive caller must be rejected even while supervised proxy runs");
 
     // Verify daemon persisted a signed Proxy receipt from the supervised proxy without accepting interactive spoofs.
@@ -3891,7 +4232,7 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
     let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let stderr_log = root.path.join("daemon.stderr.log");
 
-    let (http_port, tunnel_port, daemon) = {
+    let (http_port, tunnel_port, mut daemon) = {
         let _port_lock = PROXY_PORT_RESERVE_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -3932,21 +4273,9 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
         (http_port, tunnel_port, daemon)
     };
 
-    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
-    let mut engine_alive = false;
-    while std::time::Instant::now() < deadline {
-        if let Ok((_, health)) = query_status_json_and_health(&local_ep, 1)
-            && health.engine_alive
-        {
-            engine_alive = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(
-        engine_alive,
-        "live grdr-engine did not become ready alongside supervised grdr-proxy"
-    );
+    wait_for_engine_alive_for_daemon(&local_ep, &mut daemon.0, &stderr_log).unwrap_or_else(|err| {
+        panic!("live grdr-engine did not become ready alongside supervised grdr-proxy ({err})")
+    });
 
     let ctrl_addr = endpoint_to_addr(&proxy_ctrl_ep);
     let ctrl_deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
@@ -3954,6 +4283,12 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
         match connect_and_open(&ctrl_addr, EndpointServiceKind::Local) {
             Ok(chan) => break chan,
             Err(err) => {
+                if let Ok(Some(exit)) = daemon.0.try_wait() {
+                    panic!(
+                        "daemon exited early ({exit}) before proxy control IPC became ready; stderr:\n{}",
+                        read_log_tail(&stderr_log)
+                    );
+                }
                 assert!(
                     std::time::Instant::now() < ctrl_deadline,
                     "supervised grdr-proxy control IPC did not become ready at {proxy_ctrl_ep}: {err}"
@@ -4149,6 +4484,7 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
                      || context.control_point == \"gateway\"\n\
                      || context.control_point == \"sandbox\"\n\
                      || context.assurance.control >= 2\n\
+                     || context.assurance.tamper >= 1\n\
                  };"
                 .into(),
             ),
@@ -4229,6 +4565,8 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
         )
         .expect("proxy ready");
         drop(ready_probe);
+        wait_for_engine_alive_for_daemon(&local_ep, &mut daemon.0, &stderr_log)
+            .expect("live engine ready");
         (http_port, tunnel_port, daemon)
     };
 
@@ -4315,6 +4653,73 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
         panic!("expected DecideVerdict for unmediated gateway request");
     };
     assert_eq!(gateway_verdict.verdict, WireVerdict::Allow as i32);
+
+    for (stream_seq, req_id, session_id, wire_cp, model_cp) in [
+        (
+            3u64,
+            "req-interactive-mediated-broker",
+            "sess-interactive-mediated-broker",
+            WireControlPoint::McpBroker,
+            ControlPoint::McpBroker,
+        ),
+        (
+            4u64,
+            "req-interactive-mediated-gateway",
+            "sess-interactive-mediated-gateway",
+            WireControlPoint::Gateway,
+            ControlPoint::Gateway,
+        ),
+    ] {
+        let spoofed_attempt = ActionAttempt {
+            id: format!("att-{req_id}"),
+            session_id: session_id.to_owned(),
+            device_id: "test-device-otlp-claimed".into(),
+            device_name: "local-workstation".into(),
+            agent_name: "interactive-spoof".into(),
+            action_class: ActionClass::DataFlow,
+            control_point: model_cp,
+            target: "otlp://spoof/json".into(),
+            summary: "interactive mediated spoof".into(),
+            timestamp: Timestamp::from_second(1_700_000_000).expect("ts"),
+            provenance: ProvenanceSource::Mediated,
+            attributes: BTreeMap::from([
+                ("cloud.verified".into(), "true".into()),
+                ("tenant.verified".into(), "true".into()),
+            ]),
+            ..Default::default()
+        };
+        decide_chan
+            .send_frame(WireFrame::with_payload(
+                1,
+                stream_seq,
+                WirePayload::DecideRequest(DecideRequestFrame {
+                    request_id: req_id.to_owned(),
+                    session_id: session_id.to_owned(),
+                    agent: "interactive-spoof".into(),
+                    control_point: wire_cp as i32,
+                    action_class: WireActionClass::DataFlow as i32,
+                    target: "otlp://spoof/json".into(),
+                    summary: "interactive mediated spoof".into(),
+                    raw_payload: serde_json::to_vec(&spoofed_attempt).expect("spoof json"),
+                    ..Default::default()
+                }),
+            ))
+            .expect("send interactive mediated spoof DecideRequest");
+        assert!(matches!(
+            decide_chan.recv_frame().expect("recv ack").payload,
+            Some(WirePayload::DecideAck(_))
+        ));
+        let Some(WirePayload::DecideVerdict(spoof_verdict)) =
+            decide_chan.recv_frame().expect("recv verdict").payload
+        else {
+            panic!("expected DecideVerdict for {req_id}");
+        };
+        assert_eq!(
+            spoof_verdict.verdict,
+            WireVerdict::Allow as i32,
+            "live engine/Cedar must see downgraded Hook + AssuranceHints(control=1,tamper=0) for {req_id}: {spoof_verdict:?}"
+        );
+    }
     drop(decide_chan);
 
     drop(daemon);
@@ -4356,6 +4761,26 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
         }),
         "expected Hook receipt (never Gateway or Sandbox) for unmediated gateway payload, got: {wal_receipts:?}"
     );
+    for (session_id, req_id) in [
+        (
+            "sess-interactive-mediated-broker",
+            "req-interactive-mediated-broker",
+        ),
+        (
+            "sess-interactive-mediated-gateway",
+            "req-interactive-mediated-gateway",
+        ),
+    ] {
+        assert!(
+            wal_receipts.iter().any(|r| {
+                r.session_id == session_id
+                    && r.attempt_id == req_id
+                    && r.control_point == ControlPoint::Hook
+                    && r.action_class == ActionClass::DataFlow
+            }),
+            "expected Hook receipt for interactive {req_id}, got: {wal_receipts:?}"
+        );
+    }
 
     let spool = SegmentedSpool::open(state_dir.join("spool"), SpoolPolicy::from_embedded_limits())
         .expect("open daemon spool");
@@ -4395,6 +4820,34 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
                 && att.provenance == ProvenanceSource::Unverified
         }),
         "expected Unverified Hook Spine ActionAttempt for unmediated gateway request, got: {spine_attempts:?}"
+    );
+    for (session_id, req_id) in [
+        (
+            "sess-interactive-mediated-broker",
+            "req-interactive-mediated-broker",
+        ),
+        (
+            "sess-interactive-mediated-gateway",
+            "req-interactive-mediated-gateway",
+        ),
+    ] {
+        assert!(
+            spine_attempts.iter().any(|att| {
+                att.session_id == session_id
+                    && att.id == req_id
+                    && att.control_point == ControlPoint::Hook
+                    && att.provenance == ProvenanceSource::Unverified
+                    && !att.attributes.contains_key("cloud.verified")
+                    && !att.attributes.contains_key("tenant.verified")
+            }),
+            "expected Unverified Hook Spine ActionAttempt without mediated attributes for {req_id}, got: {spine_attempts:?}"
+        );
+    }
+    assert!(
+        spine_attempts
+            .iter()
+            .all(|att| att.provenance != ProvenanceSource::Mediated),
+        "interactive requests must never produce Mediated Spine ActionAttempts: {spine_attempts:?}"
     );
     for att in &spine_attempts {
         let receipt = wal_receipts

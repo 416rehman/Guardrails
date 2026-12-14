@@ -1,0 +1,39 @@
+{
+  "destinations": {
+    "splunk": {
+      "destination_id": "splunk",
+      "endpoint_url": "https://hec.example/services?token=t0k",
+      "host_constraints": [],
+      "paused": false,
+      "sink_kind": {
+        "kind": "splunk_hec",
+        "secret_ref": { "key": "hec", "store": "env" },
+        "index": "main"
+      }
+    },
+    "hook": {
+      "destination_id": "hook",
+      "endpoint_url": "https://hook.example/in",
+      "host_constraints": [],
+      "paused": true,
+      "sink_kind": { "kind": "webhook_ed25519" }
+    }
+  },
+  "dead_letter": {
+    "item_id": "item-1",
+    "destination_id": "hook",
+    "dedup_key": "d",
+    "reason": "HTTP 503",
+    "dead_lettered_at_secs": 1700000000,
+    "stored_job": {
+      "item_id": "item-1",
+      "destination_id": "hook",
+      "dedup_key": "d",
+      "organisation_id": "org-embedded",
+      "dispatch": { "dispatch_kind": "export_envelopes", "dispatch_data": { "envelopes": [] } },
+      "attempts": 5
+    }
+  },
+  "egress": { "allowed_internal_ranges": ["10.20.0.0/16"] },
+  "feed": { "streams": ["finding"], "min_severity": "high" }
+}

@@ -165,8 +165,12 @@ impl GitopsStore {
     /// own enforced policy; the operator plane has no route to it. The repository, commit and
     /// branch are operator configuration (`D-70`), so they stay empty: the pipeline that signs
     /// the bundle for reconcile fills them in.
-    pub async fn export_bundle(&self, app_state: &AppState) -> Result<GitopsBundle, ApiError> {
-        let packs = app_state.inner.read().await.packs.clone();
+    pub async fn export_bundle(
+        &self,
+        app_state: &AppState,
+        tenant_id: &str,
+    ) -> Result<GitopsBundle, ApiError> {
+        let packs = app_state.inner.read().await.packs_for(tenant_id).to_vec();
         let bundle_version = self.load_binding()?.map_or(0, |v| v.value.bundle_version);
         let mut bundle = GitopsBundle {
             schema: BUNDLE_SCHEMA.into(),

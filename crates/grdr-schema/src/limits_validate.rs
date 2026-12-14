@@ -29,6 +29,8 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     validate_updater(&cfg.updater)?;
     validate_egress(&cfg.egress)?;
     crate::limits_cli::validate_cli(&cfg.cli)?;
+    crate::limits_activity::validate_activity(&cfg.activity)?;
+    crate::limits_filter::validate_filter_limits(&cfg.filter)?;
     crate::limits_model::validate_model(&cfg.model)?;
     crate::limits_docs::validate_docs(&cfg.docs)?;
     Ok(())
@@ -103,6 +105,7 @@ fn validate_uplink(u: &UplinkLimits) -> Result<(), LimitsError> {
 
 fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
     crate::limits_federation::validate_federation(&s.federation)?;
+    crate::limits_connector_wasm::validate(&s.connector_wasm)?;
     crate::limits_rest::validate_rest(&s.rest)?;
     crate::limits_rest::validate_mcp(&s.mcp)?;
     crate::limits_rpc::validate_rpc(&s.rpc)?;

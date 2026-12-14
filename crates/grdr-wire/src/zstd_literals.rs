@@ -5,7 +5,7 @@
 
 //! RFC 8878 Zstandard literals section decoder (Raw, RLE, Compressed Huffman, and Treeless).
 
-use crate::error::UplinkError;
+use crate::WireError;
 use crate::zstd_fse::{HuffmanTable, RevBitReader, read_fse_ncount, zstd_err};
 
 const ZSTD_BLOCK_MAX_BYTES: usize = 128 * 1024;
@@ -14,7 +14,7 @@ const MAX_HUFFMAN_WEIGHTS: usize = 255;
 pub(crate) fn decode_literals_section(
     block: &[u8],
     cached_huff: &mut Option<HuffmanTable>,
-) -> Result<(Vec<u8>, usize), UplinkError> {
+) -> Result<(Vec<u8>, usize), WireError> {
     let b0 = *block
         .first()
         .ok_or_else(|| zstd_err("truncated zstd literals header"))?;
@@ -121,7 +121,7 @@ pub(crate) fn decode_literals_section(
 fn read_huff_literals_header(
     block: &[u8],
     size_fmt: u8,
-) -> Result<(usize, usize, usize, usize), UplinkError> {
+) -> Result<(usize, usize, usize, usize), WireError> {
     let streams = if size_fmt == 0 { 1usize } else { 4usize };
     let hdr_bytes = match size_fmt {
         0 | 1 => 3usize,
@@ -146,7 +146,7 @@ fn read_huff_literals_header(
     Ok((streams, regen, comp, hdr_bytes))
 }
 
-fn read_huffman_tree_description(payload: &[u8]) -> Result<(HuffmanTable, usize), UplinkError> {
+fn read_huffman_tree_description(payload: &[u8]) -> Result<(HuffmanTable, usize), WireError> {
     let hb = *payload
         .first()
         .ok_or_else(|| zstd_err("missing Huffman tree header byte"))?;

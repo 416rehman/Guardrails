@@ -24,7 +24,7 @@ use grdr_proto::common::CollectionKind;
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::device_auth::{EndpointRequest, audit_denial};
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
-use crate::rpc::run_rpc;
+use crate::rpc::{run_rpc, run_rpc_ctx};
 use crate::store::AppState;
 
 pub async fn evaluate(State(state): State<AppState>, request: Request<Body>) -> Response {
@@ -70,11 +70,11 @@ pub async fn evaluate(State(state): State<AppState>, request: Request<Body>) -> 
 }
 
 pub async fn evaluate_browser(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
         state,
         request,
-        |state, req: EvaluateBrowserRequest| async move {
+        |state, auth, req: EvaluateBrowserRequest| async move {
             let dlp_class = proto_to_browser_dlp(req.dlp_class).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -84,13 +84,16 @@ pub async fn evaluate_browser(State(state): State<AppState>, request: Request<Bo
                 )
             })?;
             let out = state
-                .evaluate_browser(BrowserEvaluateRequest {
-                    app_id: req.app_id,
-                    domain: req.domain,
-                    dlp_class,
-                    file_extension: req.file_extension,
-                    has_secret_match: req.has_secret_match,
-                })
+                .evaluate_browser(
+                    &auth.tenant_id,
+                    BrowserEvaluateRequest {
+                        app_id: req.app_id,
+                        domain: req.domain,
+                        dlp_class,
+                        file_extension: req.file_extension,
+                        has_secret_match: req.has_secret_match,
+                    },
+                )
                 .await?;
             state.bump_revision(CollectionKind::BrowserPolicies);
             state.bump_revision(CollectionKind::AuditEvents);

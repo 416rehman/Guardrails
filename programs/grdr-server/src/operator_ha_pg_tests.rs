@@ -254,7 +254,12 @@ async fn postgres_ceiling_applied_on_one_replica_narrows_reads_on_the_other() {
 
     other.sync_operator_ceiling().await.unwrap();
     assert_eq!(
-        other.inner.read().await.effective_privacy().identity_mode,
+        other
+            .inner
+            .read()
+            .await
+            .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+            .identity_mode,
         IdentityMode::Pseudonymous,
         "the replica that did not serve the apply enforces the ceiling"
     );

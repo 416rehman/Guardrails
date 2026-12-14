@@ -20,6 +20,8 @@ use crate::state::DaemonState;
 
 const MAX_SENSOR_BATCH: usize = 16;
 const SENSOR_POLL_PERIOD: Duration = Duration::from_secs(1);
+const SENSOR_INTERACTIVE_YIELD_STEP: Duration = Duration::from_millis(5);
+const MAX_SENSOR_INTERACTIVE_YIELD_STEPS: u32 = 50;
 const DISPATCH_SOURCE: &str = "sensor-dispatch";
 
 /// The thread that polls the OS sensor host and dispatches its events.
@@ -217,7 +219,9 @@ fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
         let mono_ms = SystemClock::new()
             .boot_uptime()
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let multiple = attempts.len() > 1;
         for attempt in attempts {
+            wait_while_interactive_active(state);
             sensor.hook_seq = sensor.hook_seq.saturating_add(1);
             let req = decide_frame(&attempt, sensor.hook_seq, mono_ms);
             if let Err(err) = state.decide_sensor_request(&req, attempt.workload.as_deref()) {
@@ -226,10 +230,21 @@ fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
                     SensorReason::with_detail(SensorReasonCode::DispatchFailed, &err)
                 });
             }
+            if multiple {
+                std::thread::yield_now();
+            }
         }
         sensor.dispatch_fault = first_dispatch_error;
     }
     state.publish_sensor_reports(sensor.reports());
+}
+
+fn wait_while_interactive_active(state: &DaemonState) {
+    let mut steps = 0u32;
+    while state.has_interactive_decide_in_flight() && steps < MAX_SENSOR_INTERACTIVE_YIELD_STEPS {
+        std::thread::sleep(SENSOR_INTERACTIVE_YIELD_STEP);
+        steps = steps.saturating_add(1);
+    }
 }
 
 fn decide_frame(

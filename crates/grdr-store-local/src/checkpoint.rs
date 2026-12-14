@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::fs_hardening::{
-    atomic_write_private_in_verified_dir, read_bounded_nofollow, redact_path_label,
+    atomic_write_private_in_verified_dir_with_sync, read_bounded_nofollow, redact_path_label,
 };
 use crate::spool_io::SpoolLane;
 
@@ -67,6 +67,15 @@ pub fn save_audit_checkpoint(
     payload: &AuditCheckpointPayload,
     keypair: &SigningKeypair,
 ) -> Result<SignedAuditCheckpoint, CheckpointError> {
+    save_audit_checkpoint_with_sync(path, payload, keypair, true)
+}
+
+pub fn save_audit_checkpoint_with_sync(
+    path: impl AsRef<Path>,
+    payload: &AuditCheckpointPayload,
+    keypair: &SigningKeypair,
+    fsync: bool,
+) -> Result<SignedAuditCheckpoint, CheckpointError> {
     if payload.schema_version != CHECKPOINT_SCHEMA_VERSION {
         return Err(CheckpointError::Malformed {
             detail: format!(
@@ -89,7 +98,7 @@ pub fn save_audit_checkpoint(
             detail: format!("serialize audit checkpoint: {err}"),
         })?;
     let target = path.as_ref();
-    atomic_write_private_in_verified_dir(target, &encoded)
+    atomic_write_private_in_verified_dir_with_sync(target, &encoded, fsync)
         .map_err(|detail| CheckpointError::Io { detail })?;
     Ok(envelope)
 }

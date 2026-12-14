@@ -9,7 +9,9 @@ use uuid::Uuid;
 
 use crate::store::{AppState, StorageBackend};
 
-use super::binding_verify::{BUNDLE_SIGNING_DOMAIN, bundle_signing_payload};
+use super::binding_verify::{
+    BUNDLE_SIGNING_DOMAIN, PackChange, apply_packs_to_store, bundle_signing_payload,
+};
 use super::diff::compute_effective_hash;
 use super::lock_ops::ATTEST_DOMAIN;
 use super::tests::{both_apps, ci_key, git_binding_body, operator_key, send_req};
@@ -1257,4 +1259,407 @@ async fn rejected_attestation_does_not_mask_outcome_or_miss_concurrent_cleanup()
             .iter()
             .any(|c| c.principal_id == "op-alice" && c.nonce == "alice-concurrent-nonce")
     );
+}
+
+#[tokio::test]
+async fn operator_reconcile_and_edit_anyway_override_org_packs_and_receipt_orgs() {
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    {
+        let mut guard = state.inner.write().await;
+        guard
+            .respond
+            .device_orgs
+            .insert("dev-beta-ops".into(), "org-beta".into());
+    }
+    state
+        .evaluate_and_record(grdr_model::DecideInput {
+            session_id: Some("sess-beta-ops".into()),
+            device_id: Some("dev-beta-ops".into()),
+            device_name: Some("beta-host".into()),
+            agent_name: "claude-code".into(),
+            action_class: grdr_model::ActionClass::FileRead,
+            control_point: None,
+            target: "/Users/beta/.ssh/id_rsa".into(),
+            summary: None,
+        })
+        .await
+        .unwrap();
+    {
+        let mut guard = state.inner.write().await;
+        assert!(guard.packs_by_org.is_empty());
+        let mut custom = guard.packs[0].clone();
+        custom.id = "pack-beta-stale".into();
+        custom.rules.clear();
+        guard.org_packs_mut("org-beta").push(custom);
+    }
+
+    let (app, op_app) = both_apps(state.clone());
+    let (st_bind, bound) = send_req(
+        &op_app,
+        "PUT",
+        "/v1/gitops-binding",
+        "op-alice",
+        Some(&idem("bind-ops")),
+        Some(git_binding_body()),
+    )
+    .await;
+    assert_eq!(st_bind, StatusCode::OK, "{bound}");
+
+    let (st_export, mut exported) =
+        send_req(&app, "GET", "/v1/gitops-bundle", "human-admin", None, None).await;
+    assert_eq!(st_export, StatusCode::OK, "{exported}");
+    let mut bundle: GitopsBundle = serde_json::from_value(exported.clone()).unwrap();
+    let mut extra_pack = bundle.packs[0].clone();
+    extra_pack.id = "pack-gitops-reconciled".into();
+    extra_pack.name = "Reconciled Extra".into();
+    let mut extra_rule = bundle.packs[0].rules[0].clone();
+    extra_rule.id = "custom.gitops.reconciled".into();
+    extra_rule.title = "GitOps Reconciled Watch".into();
+    extra_rule.locked = false;
+    extra_rule.mode = grdr_model::Mode::Watch;
+    extra_pack.rules = vec![extra_rule];
+    bundle.packs.push(extra_pack);
+    exported = serde_json::to_value(&bundle).unwrap();
+
+    let (st_rec, rec) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:reconcile",
+        "op-alice",
+        Some(&idem("rec-ops")),
+        Some(json!({ "bundle": ci_signed(&exported, 1) })),
+    )
+    .await;
+    assert_eq!(st_rec, StatusCode::OK, "{rec}");
+    {
+        let guard = state.inner.read().await;
+        assert!(guard.packs_by_org.is_empty());
+        assert!(
+            guard
+                .packs_for("org-beta")
+                .iter()
+                .any(|p| p.id == "pack-gitops-reconciled"),
+            "GitOps reconcile must take effect in org-beta despite prior receipts or overrides"
+        );
+    }
+
+    {
+        let mut guard = state.inner.write().await;
+        let _ = guard.org_packs_mut("org-beta");
+    }
+    let (st_ea, requested) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:edit-anyway",
+        "op-alice",
+        Some(&idem("ea-ops")),
+        Some(json!({
+            "reason": "emergency break-glass across orgs",
+            "operations": [{
+                "kind": "update_rule_mode",
+                "rule_id": "essentials.credential-stores",
+                "mode": "watch"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st_ea, StatusCode::OK, "{requested}");
+    let op_id = requested["operation"]["id"].as_str().unwrap().to_owned();
+    let hash = requested["operation"]["diffHash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        prove(&op_app, "op-alice", "op-alice", &op_id, &hash)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (st_bob, bob) = prove(&op_app, "op-bob", "op-bob", &op_id, &hash).await;
+    assert_eq!(st_bob, StatusCode::OK, "{bob}");
+    let guard = state.inner.read().await;
+    assert!(guard.packs_by_org.is_empty());
+    let beta_mode = guard
+        .packs_for("org-beta")
+        .iter()
+        .flat_map(|p| &p.rules)
+        .find(|r| r.id == "essentials.credential-stores")
+        .map(|r| r.mode);
+    assert_eq!(beta_mode, Some(grdr_model::Mode::Watch));
+}
+
+#[tokio::test]
+async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failure() {
+    let dir = std::env::temp_dir().join(format!("grdr-apply-rule-hits-{}", Uuid::now_v7()));
+    let backend = StorageBackend::Disk(dir.clone());
+    let state = AppState::init(backend.clone(), false).unwrap();
+
+    let mut default_custom_pack = state.inner.read().await.packs[0].clone();
+    let mut default_rule = default_custom_pack.rules[0].clone();
+    default_rule.id = "custom.default.pruned".into();
+    default_rule.title = "Default Custom Watch".into();
+    default_rule.locked = false;
+    default_rule.mode = grdr_model::Mode::Watch;
+    default_rule.enabled = true;
+    default_rule.matcher = grdr_model::RuleMatch {
+        action_classes: vec![grdr_model::ActionClass::NetRequest],
+        target_prefixes: vec!["http://default-pruned.example/".into()],
+        target_contains: Vec::new(),
+        agents: Vec::new(),
+    };
+    default_rule.cedar = Some(grdr_core::policy::render_rule_cedar(&default_rule));
+    default_custom_pack.rules.push(default_rule.clone());
+
+    let mut beta_custom_pack = state.inner.read().await.packs[0].clone();
+    let mut beta_rule = default_rule.clone();
+    beta_rule.id = "custom.beta.pruned".into();
+    beta_rule.title = "Beta Custom Watch".into();
+    beta_rule.matcher.target_prefixes = vec!["http://beta-pruned.example/".into()];
+    beta_rule.cedar = Some(grdr_core::policy::render_rule_cedar(&beta_rule));
+    beta_custom_pack.rules.push(beta_rule.clone());
+
+    {
+        let mut guard = state.inner.write().await;
+        guard
+            .respond
+            .device_orgs
+            .insert("dev-beta-prune".into(), "org-beta".into());
+    }
+
+    apply_packs_to_store(
+        &state,
+        vec![default_custom_pack],
+        None,
+        PackChange::Operator {
+            operators: "op-alice",
+            source: grdr_model::PolicyAuditSource::Git,
+            source_ref: Some("seed-default"),
+            change_id: "chg-seed-default",
+            operator_summary: "Seed global custom rule",
+            tenant_summary: "Seed global custom rule",
+            bypass: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    apply_packs_to_store(
+        &state,
+        vec![beta_custom_pack],
+        None,
+        PackChange::Console {
+            org_id: "org-beta",
+            actor: "alice",
+            approver: Some("carol"),
+            source: grdr_model::PolicyAuditSource::Api,
+            source_ref: None,
+            change_id: "chg-seed-beta",
+            summary: "Seed org-beta custom rule",
+        },
+    )
+    .await
+    .unwrap();
+
+    let r_default_custom = state
+        .evaluate_and_record(grdr_model::DecideInput {
+            session_id: Some("sess-def-custom".into()),
+            device_id: Some("dev-def-prune".into()),
+            device_name: Some("def-host".into()),
+            agent_name: "claude-code".into(),
+            action_class: grdr_model::ActionClass::NetRequest,
+            control_point: None,
+            target: "http://default-pruned.example/call".into(),
+            summary: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        r_default_custom.rule_id.as_deref(),
+        Some("custom.default.pruned")
+    );
+
+    let r_default_ess = state
+        .evaluate_and_record(grdr_model::DecideInput {
+            session_id: Some("sess-def-ess".into()),
+            device_id: Some("dev-def-prune".into()),
+            device_name: Some("def-host".into()),
+            agent_name: "claude-code".into(),
+            action_class: grdr_model::ActionClass::FileRead,
+            control_point: None,
+            target: "/Users/dev/.ssh/id_rsa".into(),
+            summary: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        r_default_ess.rule_id.as_deref(),
+        Some("essentials.credential-stores")
+    );
+
+    let r_beta_custom = state
+        .evaluate_and_record(grdr_model::DecideInput {
+            session_id: Some("sess-beta-custom".into()),
+            device_id: Some("dev-beta-prune".into()),
+            device_name: Some("beta-host".into()),
+            agent_name: "claude-code".into(),
+            action_class: grdr_model::ActionClass::NetRequest,
+            control_point: None,
+            target: "http://beta-pruned.example/call".into(),
+            summary: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(r_beta_custom.rule_id.as_deref(), Some("custom.beta.pruned"));
+
+    let db = rusqlite::Connection::open(dir.join("relational.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER test_refuse_rule_hits_insert BEFORE INSERT ON tenant_kv
+          WHEN NEW.entry_key = 'rule_hits_by_org'
+          BEGIN SELECT RAISE(ABORT, 'rule_hits_by_org insert failed'); END;
+         CREATE TRIGGER test_refuse_rule_hits_update BEFORE UPDATE ON tenant_kv
+          WHEN NEW.entry_key = 'rule_hits_by_org'
+          BEGIN SELECT RAISE(ABORT, 'rule_hits_by_org update failed'); END;",
+    )
+    .unwrap();
+
+    let mut beta_without_custom = state.inner.read().await.packs_for("org-beta").to_vec();
+    beta_without_custom[0]
+        .rules
+        .retain(|r| r.id != "custom.beta.pruned");
+
+    let failed_console = apply_packs_to_store(
+        &state,
+        beta_without_custom.clone(),
+        None,
+        PackChange::Console {
+            org_id: "org-beta",
+            actor: "alice",
+            approver: Some("carol"),
+            source: grdr_model::PolicyAuditSource::Api,
+            source_ref: None,
+            change_id: "chg-fail-beta",
+            summary: "Fail removing beta custom rule",
+        },
+    )
+    .await;
+    assert!(failed_console.is_err());
+    {
+        let guard = state.inner.read().await;
+        assert_eq!(
+            guard
+                .rule_hits_by_org
+                .get("org-beta")
+                .and_then(|hits| hits.get("custom.beta.pruned"))
+                .map(|c| c.hits),
+            Some(1),
+            "console persistence failure must roll back rule_hits_by_org"
+        );
+    }
+
+    let mut global_without_custom = state.inner.read().await.packs.clone();
+    global_without_custom[0]
+        .rules
+        .retain(|r| r.id != "custom.default.pruned");
+
+    let failed_operator = apply_packs_to_store(
+        &state,
+        global_without_custom.clone(),
+        None,
+        PackChange::Operator {
+            operators: "op-alice",
+            source: grdr_model::PolicyAuditSource::Git,
+            source_ref: Some("fail-global"),
+            change_id: "chg-fail-global",
+            operator_summary: "Fail removing global custom rule",
+            tenant_summary: "Fail removing global custom rule",
+            bypass: false,
+        },
+    )
+    .await;
+    assert!(failed_operator.is_err());
+    {
+        let guard = state.inner.read().await;
+        assert_eq!(
+            guard
+                .rule_hits_by_org
+                .get(crate::auth::DEFAULT_TENANT)
+                .and_then(|hits| hits.get("custom.default.pruned"))
+                .map(|c| c.hits),
+            Some(1),
+            "operator persistence failure must roll back rule_hits_by_org"
+        );
+    }
+
+    db.execute_batch(
+        "DROP TRIGGER test_refuse_rule_hits_insert;
+         DROP TRIGGER test_refuse_rule_hits_update;",
+    )
+    .unwrap();
+    drop(db);
+
+    apply_packs_to_store(
+        &state,
+        beta_without_custom,
+        None,
+        PackChange::Console {
+            org_id: "org-beta",
+            actor: "alice",
+            approver: Some("carol"),
+            source: grdr_model::PolicyAuditSource::Api,
+            source_ref: None,
+            change_id: "chg-prune-beta",
+            summary: "Remove beta custom rule",
+        },
+    )
+    .await
+    .unwrap();
+
+    apply_packs_to_store(
+        &state,
+        global_without_custom,
+        None,
+        PackChange::Operator {
+            operators: "op-alice",
+            source: grdr_model::PolicyAuditSource::Git,
+            source_ref: Some("prune-global"),
+            change_id: "chg-prune-global",
+            operator_summary: "Remove global custom rule",
+            tenant_summary: "Remove global custom rule",
+            bypass: false,
+        },
+    )
+    .await
+    .unwrap();
+    drop(state);
+
+    let reopened = AppState::init(backend, false).unwrap();
+    let guard = reopened.inner.read().await;
+    assert!(
+        guard
+            .rule_hits_by_org
+            .get("org-beta")
+            .and_then(|hits| hits.get("custom.beta.pruned"))
+            .is_none(),
+        "reloading from disk must not resurrect org-beta pruned rule hits"
+    );
+    assert!(
+        guard
+            .rule_hits_by_org
+            .get(crate::auth::DEFAULT_TENANT)
+            .and_then(|hits| hits.get("custom.default.pruned"))
+            .is_none(),
+        "reloading from disk must not resurrect global pruned rule hits"
+    );
+    assert_eq!(
+        guard
+            .rule_hits_by_org
+            .get(crate::auth::DEFAULT_TENANT)
+            .and_then(|hits| hits.get("essentials.credential-stores"))
+            .map(|c| c.hits),
+        Some(1),
+        "retained baseline rule hit counter must survive reload"
+    );
+    drop(guard);
+    drop(reopened);
+    std::fs::remove_dir_all(dir).unwrap();
 }

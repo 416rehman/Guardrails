@@ -34,6 +34,8 @@ shim_hang_max = 2000
 # Time reserved between the provider cutoff, the hook watchdog, and the shim ceiling.
 watchdog_margin = 50
 policy_1000_p99 = 1
+# Release-build lookup budget for catalogue, interest-set, and hook fast path.
+hook_lookup_us = 10
 fastpath_cached_us = 100
 fastpath_uncached_us = 1000
 proxy_added_p99 = 20
@@ -64,6 +66,10 @@ offline_fallback_alloc_rounds = 8
 offline_bucket_pointer_max_bytes = 256
 # Maximum write attempts (initial try plus retries) when a Protected bucket vanishes mid-write.
 offline_write_max_attempts = 8
+# Per-attempt wait timeout (milliseconds) when acquiring the offline hook spool file lock.
+offline_lock_timeout_ms = 50
+# Polling interval (milliseconds) while waiting for the offline hook spool file lock.
+offline_lock_poll_ms = 5
 
 [endpoint.ipc]
 max_frame_bytes = 1048576
@@ -433,6 +439,7 @@ idempotency_entries_per_tenant = 10000
 policy_changes_per_tenant = 1000
 managed_resources_per_collection = 10000
 mcp_proposals_per_tenant = 1000
+audit_ring_total_entries = 5000
 
 # Calls one principal of one organisation may make to the methods of each rate class per
 # server.rest.rate_limit_window_secs, and all calls of one organisation together (design/23
@@ -498,6 +505,19 @@ callout_max_response_bytes = 65536
 jwks_max_keys = 64
 deny_reason_max_chars = 500
 identifier_max_chars = 64
+
+[server.connector_wasm]
+max_memory_bytes = 67108864
+max_fuel = 100000000
+max_wall_time_ms = 30000
+max_send_calls = 100
+max_emitted_records = 10000
+max_kv_bytes = 1048576
+max_component_bytes = 16777216
+max_payload_bytes = 16777216
+max_core_instances = 16
+max_table_elements = 16384
+abort_threshold = 3
 
 [endpoint.linux_sensor]
 catalogue_file_max_bytes = 1048576
@@ -640,6 +660,41 @@ max_tunnels_per_session = 32
 
 [cli]
 lineage_query_timeout_ms = 5000
+
+# Activity reads on the server and in the local console (docs/design/27 section 14.11, 20 section 10).
+[activity]
+page_size_default = 100
+page_size_max = 500
+interactive_scan_rows = 2000000
+background_threshold_rows = 200000000
+sample_rate_max = 1000
+small_group_min = 5
+top_k_default = 10
+top_k_max = 100
+group_by_max = 2
+auto_buckets_max = 300
+tail_min_interval_ms = 2000
+suggest_limit_default = 10
+suggest_limit_max = 50
+session_markers_max = 500
+sparkline_points = 24
+concurrent_reads_per_org = 8
+default_range_secs = 86400
+retention_secs = 15897600
+saved_views_per_owner = 200
+saved_view_text_max_chars = 2048
+target_template_depth_cap = 8
+target_template_arg_cap = 8
+local_page_size = 2000
+local_max_page = 10000
+local_write_skew_secs = 2
+local_reader_busy_timeout_ms = 5000
+
+# Every AIP-160 filter the server and the local console parse; refused before planning when over.
+[filter]
+max_chars = 2048
+max_depth = 16
+max_terms = 16
 
 [broker]
 max_worker_threads = 8
