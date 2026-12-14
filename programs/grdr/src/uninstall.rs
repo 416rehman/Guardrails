@@ -13,6 +13,7 @@ use clap::Args;
 use grdr_model::InstallProfile;
 use grdr_model::enrolment::{DeviceLifecycleState, ENROLMENT_RECORD_FILE, FleetTrust};
 use grdr_peer_os::OsLocalFs;
+use grdr_strings::BRAND_NAME;
 use grdr_wire::data_dirs::{DataDirs, current_platform, data_dirs};
 use grdr_wire::endpoint::PlatformKind;
 use grdr_wire::peer_auth::Profile;
@@ -318,15 +319,15 @@ fn run_step(
             for (query, remove) in candidates {
                 if host.run_argv(query) == Ok(0) {
                     require_success(remove, host)?;
-                    report.removed.push("the Guardrails ADR package".to_owned());
+                    report.removed.push(format!("the {BRAND_NAME} package"));
                     removed = true;
                     break;
                 }
             }
             if !removed {
-                report.notes.push(
-                    "No package manager lists Guardrails ADR, so no package was removed.".into(),
-                );
+                report.notes.push(format!(
+                    "No package manager lists {BRAND_NAME}, so no package was removed."
+                ));
             }
         }
         Step::RemoveMsi {
@@ -343,14 +344,14 @@ fn run_step(
                 ];
                 argv.extend(passthrough.iter().cloned());
                 match host.run("msiexec.exe", &argv) {
-                    Ok(0 | 3010) => report.removed.push("the Guardrails ADR package".to_owned()),
+                    Ok(0 | 3010) => report.removed.push(format!("the {BRAND_NAME} package")),
                     Ok(code) => return Err(step_failed("msiexec", &format!("exited {code}"))),
                     Err(err) => return Err(step_failed("msiexec", &err)),
                 }
             }
-            None => report
-                .notes
-                .push("Windows lists no Guardrails ADR product, so no package was removed.".into()),
+            None => report.notes.push(format!(
+                "Windows lists no {BRAND_NAME} product, so no package was removed."
+            )),
         },
     }
     Ok(())
@@ -427,10 +428,10 @@ fn print_report(report: &UninstallReport, json: bool) {
     }
     if report.kept_data {
         println!(
-            "Guardrails ADR is removed. Your data is kept, so a reinstall finds this device again."
+            "{BRAND_NAME} is removed. Your data is kept, so a reinstall finds this device again."
         );
     } else {
-        println!("Guardrails ADR is removed from this machine.");
+        println!("{BRAND_NAME} is removed from this machine.");
     }
 }
 

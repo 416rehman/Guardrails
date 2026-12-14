@@ -106,6 +106,11 @@ fn one_new_entry_and_one_run_protect_the_new_agent_everywhere() -> TestResult {
         root.join("contracts/limits.toml"),
         temp_root.join("contracts/limits.toml"),
     )?;
+    fs::create_dir_all(temp_root.join("deploy/release"))?;
+    fs::copy(
+        root.join("deploy/release/dist.toml"),
+        temp_root.join("deploy/release/dist.toml"),
+    )?;
     fs::write(
         temp_root.join("packs/catalogue/agents/acme-coder.yaml"),
         NEW_AGENT,

@@ -27,32 +27,43 @@ use crate::emit_catalogue_rust::{
     render_env_markers_rs, render_fastpath_catalogue_rs, render_macos_harnesses_rs,
     render_model_catalogue_rs,
 };
-use crate::model::GenError;
+use crate::model::{GenError, InterfaceBundle};
 
 const CATALOGUE_REL: &str = "packs/catalogue";
 const L0_SOURCE_RULE: &str = "packs/detections/rules/det-37-encoded-or-nested-payload.yaml";
 const L0_IMAGES_VAR: &str = "grdr_agent_images";
-const L0_EXPORTS: [(L0Target, &str, &str); 6] = [
-    (
-        L0Target::Kql,
-        "packs/l0/compiled-kql.kql",
-        "// Guardrails ADR L0 KQL Export (Defender DeviceId containment join enabled)\n",
-    ),
-    (
-        L0Target::LogScale,
-        "packs/l0/compiled-logscale.logscale",
-        "",
-    ),
-    (L0Target::Eql, "packs/l0/compiled-eql.eql", ""),
-    (L0Target::Xql, "packs/l0/compiled-xql.xql", ""),
-    (L0Target::Spl, "packs/l0/compiled-spl.spl", ""),
-    (L0Target::GenericSigma, "packs/l0/portable-rules.yaml", ""),
+const L0_EXPORTS: [(L0Target, &str); 6] = [
+    (L0Target::Kql, "packs/l0/compiled-kql.kql"),
+    (L0Target::LogScale, "packs/l0/compiled-logscale.logscale"),
+    (L0Target::Eql, "packs/l0/compiled-eql.eql"),
+    (L0Target::Xql, "packs/l0/compiled-xql.xql"),
+    (L0Target::Spl, "packs/l0/compiled-spl.spl"),
+    (L0Target::GenericSigma, "packs/l0/portable-rules.yaml"),
 ];
 const WASM_ESSENTIALS_PATH: &str = "crates/grdr-wasm/manifests/essentials-pack.json";
 const AGENT_SUPPORT_PATH: &str = "contracts/interface/generated/agent-support.json";
+pub(crate) const CATALOGUE_GENERATED_PATHS: &[&str] = &[
+    AGENT_CONTROL_LIST_PATH,
+    L0_AGENT_IMAGES_PATH,
+    "crates/grdr-model/src/catalogue_generated.rs",
+    "crates/grdr-fastpath/src/catalogue_generated.rs",
+    "crates/grdr-sandbox-engine/src/catalogue_env_markers.rs",
+    "crates/grdr-sensor-macos/src/catalogue_generated.rs",
+    WASM_ESSENTIALS_PATH,
+    AGENT_SUPPORT_PATH,
+    "packs/l0/compiled-kql.kql",
+    "packs/l0/compiled-logscale.logscale",
+    "packs/l0/compiled-eql.eql",
+    "packs/l0/compiled-xql.xql",
+    "packs/l0/compiled-spl.spl",
+    "packs/l0/portable-rules.yaml",
+];
 
 /// Renders every catalogue-derived artifact from the entries under `repo_root`.
-pub fn render_catalogue_artifacts(repo_root: &Path) -> Result<Vec<GeneratedArtifact>, GenError> {
+pub fn render_catalogue_artifacts(
+    repo_root: &Path,
+    bundle: &InterfaceBundle,
+) -> Result<Vec<GeneratedArtifact>, GenError> {
     let catalogue = AgentCatalogue::load_from_dir(&repo_root.join(CATALOGUE_REL), &OsLocalFs)
         .map_err(|e| catalogue_err(CATALOGUE_REL, &e))?;
     let control = agent_control_paths(&catalogue).map_err(|e| catalogue_err(CATALOGUE_REL, &e))?;
@@ -71,19 +82,19 @@ pub fn render_catalogue_artifacts(repo_root: &Path) -> Result<Vec<GeneratedArtif
         },
         GeneratedArtifact {
             relative_path: "crates/grdr-model/src/catalogue_generated.rs",
-            content: render_model_catalogue_rs(&needle_refs),
+            content: render_model_catalogue_rs(bundle, &needle_refs),
         },
         GeneratedArtifact {
             relative_path: "crates/grdr-fastpath/src/catalogue_generated.rs",
-            content: render_fastpath_catalogue_rs(&catalogue, &needle_refs),
+            content: render_fastpath_catalogue_rs(bundle, &catalogue, &needle_refs),
         },
         GeneratedArtifact {
             relative_path: "crates/grdr-sandbox-engine/src/catalogue_env_markers.rs",
-            content: render_env_markers_rs(&catalogue),
+            content: render_env_markers_rs(bundle, &catalogue),
         },
         GeneratedArtifact {
             relative_path: "crates/grdr-sensor-macos/src/catalogue_generated.rs",
-            content: render_macos_harnesses_rs(&catalogue),
+            content: render_macos_harnesses_rs(bundle, &catalogue),
         },
         GeneratedArtifact {
             relative_path: WASM_ESSENTIALS_PATH,
@@ -94,7 +105,11 @@ pub fn render_catalogue_artifacts(repo_root: &Path) -> Result<Vec<GeneratedArtif
             content: render_agent_support(&catalogue)?,
         },
     ];
-    out.extend(render_l0_exports(repo_root, &catalogue)?);
+    out.extend(render_l0_exports(
+        repo_root,
+        &catalogue,
+        &bundle.brand.product_name,
+    )?);
     Ok(out)
 }
 
@@ -163,9 +178,21 @@ fn render_agent_support(catalogue: &AgentCatalogue) -> Result<String, GenError> 
     Ok(text)
 }
 
+fn l0_export_header(target: L0Target, product_name: &str) -> String {
+    match target {
+        L0Target::Kql => {
+            format!(
+                "// {product_name} L0 KQL Export (Defender DeviceId containment join enabled)\n"
+            )
+        }
+        _ => String::new(),
+    }
+}
+
 fn render_l0_exports(
     repo_root: &Path,
     catalogue: &AgentCatalogue,
+    product_name: &str,
 ) -> Result<Vec<GeneratedArtifact>, GenError> {
     let source_path = repo_root.join(L0_SOURCE_RULE);
     let raw = fs::read_to_string(&source_path).map_err(|source| GenError::Io {
@@ -176,9 +203,10 @@ fn render_l0_exports(
     let vars = BTreeMap::from([(L0_IMAGES_VAR.to_owned(), l0_agent_images(catalogue))]);
     L0_EXPORTS
         .iter()
-        .map(|(target, rel, header)| {
+        .map(|(target, rel)| {
             let compiled = compile_l0_target_with_vars(&rule, *target, vars.clone())
                 .map_err(|e| l0_err(&e.to_string()))?;
+            let header = l0_export_header(*target, product_name);
             Ok(GeneratedArtifact {
                 relative_path: rel,
                 content: format!("{header}{}\n", compiled.query.trim()),
