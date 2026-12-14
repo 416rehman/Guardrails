@@ -19,6 +19,12 @@ use super::policy_ops::PolicyWriter;
 use super::state_types::{RuleAuthor, RuleHitCounters};
 use super::{AppState, StoreData};
 
+pub(crate) struct PolicyAuditKv<'a> {
+    pub(crate) packs_by_org: Option<&'a BTreeMap<String, Vec<PolicyPack>>>,
+    pub(crate) rule_hits_by_org: Option<&'a BTreeMap<String, BTreeMap<String, RuleHitCounters>>>,
+    pub(crate) rule_authors: Option<&'a BTreeMap<String, RuleAuthor>>,
+}
+
 pub(super) struct RuleChangeEvent<'a> {
     pub(super) writer: PolicyWriter<'a>,
     pub(super) kind: &'a str,
@@ -39,16 +45,15 @@ impl AppState {
         &self,
         packs: &[PolicyPack],
         removed_pack_ids: &[&str],
-        packs_by_org: Option<&BTreeMap<String, Vec<PolicyPack>>>,
-        rule_hits_by_org: Option<&BTreeMap<String, BTreeMap<String, RuleHitCounters>>>,
-        rule_authors: Option<&BTreeMap<String, RuleAuthor>>,
+        kv: PolicyAuditKv<'_>,
         audit: &[AuditEntry],
         finding: Option<&Finding>,
     ) -> Result<(), CodedError> {
         let Some(storage) = &self.storage else {
             return Ok(());
         };
-        let packs_by_org_json = packs_by_org
+        let packs_by_org_json = kv
+            .packs_by_org
             .map(|by_org| {
                 let signed_by_org = super::persistence::signed_packs_by_org(by_org);
                 encode_policy_kv(
@@ -57,7 +62,8 @@ impl AppState {
                 )
             })
             .transpose()?;
-        let rule_hits_json = rule_hits_by_org
+        let rule_hits_json = kv
+            .rule_hits_by_org
             .map(|hits| {
                 encode_policy_kv(
                     hits,
@@ -65,7 +71,8 @@ impl AppState {
                 )
             })
             .transpose()?;
-        let rule_authors_json = rule_authors
+        let rule_authors_json = kv
+            .rule_authors
             .map(|authors| {
                 encode_policy_kv(
                     authors,
@@ -97,9 +104,11 @@ impl AppState {
         self.persist_policy_audit(
             &[],
             &[],
-            Some(packs_by_org),
-            rule_hits_by_org,
-            rule_authors,
+            PolicyAuditKv {
+                packs_by_org: Some(packs_by_org),
+                rule_hits_by_org,
+                rule_authors,
+            },
             audit,
             finding,
         )

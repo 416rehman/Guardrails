@@ -334,9 +334,11 @@ pub async fn apply_packs_to_store(
         let res = app_state.persist_policy_audit(
             &store.packs,
             &removed_pack_refs,
-            Some(&store.packs_by_org),
-            Some(&store.rule_hits_by_org),
-            Some(&store.rule_authors),
+            crate::store::PolicyAuditKv {
+                packs_by_org: Some(&store.packs_by_org),
+                rule_hits_by_org: Some(&store.rule_hits_by_org),
+                rule_authors: Some(&store.rule_authors),
+            },
             &store.audit,
             maybe_finding.as_ref(),
         );
