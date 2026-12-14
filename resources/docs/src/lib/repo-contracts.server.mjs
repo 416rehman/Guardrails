@@ -94,6 +94,16 @@ export function loadRepoLicenceHeader(repoRoot = resolveRepoRoot()) {
   return [`// ${spdxKey}: ${licence}`, `// ${holderKey}: ${holder}`];
 }
 
+function normalizeBasePathOverride(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed || trimmed === "/") return "";
+  if (trimmed.includes("://") || trimmed.includes("..") || trimmed.includes("\\")) {
+    throw new Error(`Invalid docs base path: ${raw}`);
+  }
+  const withLeading = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  return withLeading.replace(/\/+$/, "");
+}
+
 /** Resolves the active documentation build configuration for the requested version and pseudo flag. */
 export function resolveDocsRuntimeConfig(options = {}) {
   const repoRoot = options.repoRoot ?? resolveRepoRoot();
@@ -111,7 +121,12 @@ export function resolveDocsRuntimeConfig(options = {}) {
   }
 
   const { defaultLocale, locales } = loadRepoLocales(repoRoot, includePseudoLocales);
-  const basePath = versionBaseUrl(version).replace(/\/$/, "");
+  const rawBasePath =
+    options.basePath !== undefined ? options.basePath : process.env.GRDR_DOCS_BASE_PATH;
+  const basePath =
+    rawBasePath !== undefined
+      ? normalizeBasePathOverride(rawBasePath)
+      : versionBaseUrl(version).replace(/\/$/, "");
   return {
     version,
     basePath,

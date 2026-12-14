@@ -24,4 +24,5 @@ export function resolveDocsRuntimeConfig(options?: {
   version?: string;
   includePseudoLocales?: boolean;
   repoRoot?: string;
+  basePath?: string;
 }): ResolvedDocsRuntimeConfig;

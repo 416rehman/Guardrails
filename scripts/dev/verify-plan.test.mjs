@@ -93,6 +93,15 @@ test("folder AGENTS.md and CLAUDE.md changes run the agent-context check", (t) =
   assert.deepEqual(plan(root, ["web/AGENTS.md", "crates/x/CLAUDE.md"]).map((s) => s.area), ["agent-context"]);
 });
 
+test("docs site, docs-rules.json, and check-docs-gen changes run the docs area and ignore build output", (t) => {
+  const root = fixture(t, { "resources/docs/package.json": "{}" });
+  const expected = [{ area: "docs", kind: "pnpm", commands: [["pnpm", "--dir", "resources/docs", "run", "check"]] }];
+  assert.deepEqual(plan(root, ["resources/docs/content/getting-started/index.mdx"]), expected);
+  assert.deepEqual(plan(root, ["contracts/interface/docs-rules.json"]), expected);
+  assert.deepEqual(plan(root, ["scripts/check-docs-gen.mjs"]), expected);
+  assert.deepEqual(plan(root, ["resources/docs/dist/next/index.html", "resources/docs/.output/server.js"]), []);
+});
+
 test("the area data loads and formatPlan prints one line per command", () => {
   assert.ok(loadAreas().length > 0);
   assert.equal(formatPlan([]), "No gates for these changes.");

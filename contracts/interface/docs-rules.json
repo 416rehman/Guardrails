@@ -1,0 +1,116 @@
+{
+  "schema": "grdr.docs-rules.v1alpha1",
+  "required_front_matter_keys": [
+    "id",
+    "type",
+    "personas",
+    "shapes",
+    "covers",
+    "owner_squad",
+    "stability"
+  ],
+  "valid_doc_types": [
+    "tutorial",
+    "how-to",
+    "explanation",
+    "reference"
+  ],
+  "required_runbook_headings": [
+    "## Diagnosis",
+    "## Actions",
+    "## Verification",
+    "## Rollback",
+    "## Escalation"
+  ],
+  "design_id_patterns": [
+    "\\bD-\\d{1,3}\\b",
+    "\\bP(?:[1-9]|1[0-7])\\b"
+  ],
+  "design_path_patterns": [
+    "(?:dev-)?docs/design/"
+  ],
+  "planning_label_patterns": [
+    "\\bW\\d+-\\d+\\b",
+    "\\bOPS-\\d+[a-z]?\\b",
+    "\\bSP-\\d+\\b",
+    "\\bLBC-\\d+\\b",
+    "\\bTRN-\\d+\\b",
+    "\\bLOC-\\d+\\b",
+    "\\bLC-\\d+\\b",
+    "\\b20-X-\\d+\\b",
+    "(?<![.\\d])24-\\d+(?![.\\d])",
+    "(?<![.\\d])30-\\d+(?![.\\d])",
+    "\\bARCH-\\d+\\b",
+    "\\bDEP-\\d{4}\\b"
+  ],
+  "third_party_host_patterns": [
+    "googletagmanager",
+    "google-analytics",
+    "gtag\\(",
+    "fonts\\.googleapis",
+    "fonts\\.gstatic",
+    "use\\.typekit",
+    "plausible\\.io",
+    "segment\\.(io|com)",
+    "hotjar",
+    "cdn\\.jsdelivr",
+    "unpkg\\.com",
+    "cdnjs\\.cloudflare"
+  ],
+  "banned_cdn_hosts": [
+    "fonts.googleapis.com",
+    "fonts.gstatic.com",
+    "cdn.jsdelivr.net",
+    "unpkg.com",
+    "www.googletagmanager.com",
+    "www.google-analytics.com"
+  ],
+  "pipe_to_shell": {
+    "pattern": "curl[^\\n|]*\\|\\s*(?:sudo\\s+)?(?:ba|z)?sh\\b",
+    "flags": "i",
+    "message": "Pipe-to-shell install commands are forbidden"
+  },
+  "hygiene_rules": [
+    {
+      "pattern": "\\u2014",
+      "flags": "",
+      "message": "Unicode em dash is forbidden"
+    },
+    {
+      "pattern": "\\bposture\\b",
+      "flags": "i",
+      "message": "Use Guardrails vocabulary instead of banned term \"posture\""
+    },
+    {
+      "pattern": "/api/v1/",
+      "flags": "",
+      "message": "Stale prototype /api/v1/ reference detected"
+    },
+    {
+      "pattern": "grdr-daemon\\s+--bind\\b",
+      "flags": "",
+      "message": "Stale grdr-daemon --bind flag (daemon uses IPC, not HTTP TCP bind)"
+    }
+  ],
+  "nonexistent_cli_rules": [
+    {
+      "pattern": "grdr\\s+server\\s+preflight[^\\n]*--plan\\b",
+      "flags": "",
+      "message": "nonexistent CLI flag 'grdr server preflight --plan'"
+    }
+  ],
+  "internal_identifier_patterns": [
+    "\\bCODE_SAAS_[A-Z_]+\\b",
+    "\\bInMemoryUsageLedger\\b",
+    "\\bCellRouter::",
+    "\\bTenantLifecycleRecord::",
+    "\\bCellState::",
+    "\\bCELL_SOFT_CAP_PCT\\b",
+    "\\bLATE_WINDOW_DAYS\\b",
+    "\\bOperationsRunner\\b",
+    "\\bOrgMigrationBundle\\b",
+    "\\bSignedDeviceRedirect\\b",
+    "\\bMonthlyUsageStatement\\b",
+    "\\bMeterPeriod\\b"
+  ]
+}
