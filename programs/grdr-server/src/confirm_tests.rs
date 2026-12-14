@@ -1934,21 +1934,14 @@ async fn operator_support_and_breaker_rpcs_record_confirmation_evidence() {
     )
     .await;
 
-    let ledger = state
-        .operator_realm
-        .verified_ledger(&state.operator_kv)
-        .unwrap();
+    let ledger = state.operator_audit_entries().unwrap();
     for expected_kind in [
         "operator.target.probe",
         "support.break_glass.requested",
         "support.break_glass.opened",
         "support.break_glass.revoked",
     ] {
-        let matching: Vec<_> = ledger
-            .entries()
-            .iter()
-            .filter(|e| e.kind == expected_kind)
-            .collect();
+        let matching: Vec<_> = ledger.iter().filter(|e| e.kind == expected_kind).collect();
         assert!(!matching.is_empty(), "missing `{expected_kind}` in ledger");
         for entry in matching {
             assert!(
