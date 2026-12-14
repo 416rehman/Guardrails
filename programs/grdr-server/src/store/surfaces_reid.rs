@@ -16,7 +16,8 @@ use crate::auth::AuthContext;
 
 use super::super::AppState;
 use super::super::surfaces_comply_helpers::{comply_to_coded, reid_to_proto};
-use super::super::surfaces_comply_seed::ensure_compliance_seeded;
+use super::super::surfaces_comply_seed::ensure_compliance_seeded_for;
+use super::super::surfaces_exports::{OutboxMode, tenant_evidence_for_org};
 use super::super::surfaces_types::{DisclosureRecord, ReidLifecycle, ReidentificationRecord};
 use super::push_compliance_audit;
 
@@ -40,7 +41,7 @@ impl AppState {
         }
 
         let mut guard = self.inner.write().await;
-        ensure_compliance_seeded(&mut guard, now);
+        ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
 
         let rec = ReidentificationRecord {
             request_id: format!("reid_{}", Uuid::now_v7().simple()),
@@ -56,11 +57,12 @@ impl AppState {
             resolved_at: None,
         };
 
-        if let Some(ref mut comp) = guard.surfaces.compliance {
+        if let Some(comp) = guard.compliance_mut(&auth.tenant_id) {
             comp.reid_requests.insert(0, rec.clone());
         }
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "privacy.reidentification.requested",
             requester,
@@ -87,12 +89,14 @@ impl AppState {
             ));
         }
 
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let mut guard = self.inner.write().await;
-        ensure_compliance_seeded(&mut guard, now);
+        ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
         let ceiling = guard.operator_ceiling;
 
-        let directory_clone = guard.user_directory.clone();
-        let comp = guard.surfaces.compliance.as_mut().ok_or_else(|| {
+        let directory_clone =
+            tenant_evidence_for_org(&guard, &auth.tenant_id, local).user_directory;
+        let comp = guard.compliance_mut(&auth.tenant_id).ok_or_else(|| {
             CodedError::new(
                 CODE_NOT_FOUND,
                 "Compliance workspace not initialized.",
@@ -181,6 +185,7 @@ impl AppState {
 
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "privacy.reidentification.approved",
             approver,

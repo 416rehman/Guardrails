@@ -9,6 +9,17 @@ GRDR-ACP-0003 = { owner = "grdr-acp", file = "programs/grdr-acp/src/lib.rs" }
 GRDR-ACP-0004 = { owner = "grdr-acp", file = "programs/grdr-acp/src/lib.rs" }
 GRDR-ACP-0005 = { owner = "grdr-acp", file = "programs/grdr-acp/src/lib.rs" }
 GRDR-ACP-0006 = { owner = "grdr-acp", file = "programs/grdr-acp/src/lib.rs" }
+GRDR-ACTIVITY-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0002 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0003 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0004 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0005 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0006 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0007 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0008 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0009 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0010 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
+GRDR-ACTIVITY-0011 = { owner = "grdr-model", file = "crates/grdr-model/src/activity/error.rs", shared_with = ["grdr-server", "grdr-store-local"] }
 GRDR-AGENTS-0001 = { owner = "grdr-agents", file = "crates/grdr-agents/src/install.rs" }
 GRDR-AGENTS-0002 = { owner = "grdr-agents", file = "crates/grdr-agents/src/install.rs" }
 GRDR-AGENTS-0003 = { owner = "grdr-agents", file = "crates/grdr-agents/src/json_edit.rs" }
