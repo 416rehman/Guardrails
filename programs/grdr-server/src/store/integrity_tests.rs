@@ -558,7 +558,7 @@ async fn list_org_intel_packs_withholds_tombstoned_and_equivocating_watermarks()
         &org_id,
     )
     .unwrap();
-    let tomb = watermarks.get("org.tomb").unwrap().clone().into_deleted();
+    let tomb = watermarks["org.tomb"].clone().into_deleted();
     watermarks.insert("org.tomb".into(), tomb);
     watermarks.insert(
         "org.superseded".into(),
