@@ -3,16 +3,23 @@
 
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
-    AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest, DeviceCheckinResponse,
-    Grant, SignatureStatus, verify_grant, verify_pack,
+    ArtifactEntry, AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest,
+    DeviceCheckinResponse, Grant, IdentityMode, SignatureStatus, verify_grant, verify_pack,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
 
+use crate::aip::collections::{
+    ARTIFACT_FILTERS, AgentInventoryRow, DEVICE_FILTERS, McpInventoryRow,
+};
+use crate::connect_error::ApiError;
 use crate::device_auth::EndpointRequest;
+use crate::rpc::check_filter_privacy;
 
-use super::AppState;
 use super::device_credentials::{forbidden, invalid_proof};
+use super::surfaces_exports::{OutboxMode, org_owns_device};
+use super::users::{mask_devices, sorted_masked_artifacts_for};
+use super::{AppState, StoreData};
 
 const ERROR_CODE_PREFIX: &str = "GRDR-";
 const ERROR_CODE_MAX_LEN: usize = 32;
@@ -27,6 +34,22 @@ fn is_error_code(code: &str) -> bool {
         && code
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn owned_devices<'a>(
+    data: &'a StoreData,
+    org_id: &'a str,
+    local: bool,
+) -> impl Iterator<Item = &'a Device> + 'a {
+    data.devices
+        .iter()
+        .filter(move |dev| org_owns_device(data, org_id, &dev.id, local))
+}
+
+fn collect_masked_devices(data: &StoreData, org_id: &str, local: bool) -> Vec<Device> {
+    let mut devices: Vec<Device> = owned_devices(data, org_id, local).cloned().collect();
+    mask_devices(&mut devices, data, org_id);
+    devices
 }
 
 impl AppState {
@@ -229,5 +252,66 @@ impl AppState {
             trusted_keys,
             tls_pins: self.tls_rotation.published_pins(),
         })
+    }
+
+    pub(crate) async fn devices_for_filtered(
+        &self,
+        org_id: &str,
+        filter: &str,
+    ) -> Result<(Vec<Device>, IdentityMode), ApiError> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        let identity_mode = guard.effective_privacy_for(org_id).identity_mode;
+        check_filter_privacy(identity_mode, filter, DEVICE_FILTERS, &self.limits.filter)?;
+        Ok((collect_masked_devices(&guard, org_id, local), identity_mode))
+    }
+
+    pub(crate) async fn devices_for(&self, org_id: &str) -> Vec<Device> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        collect_masked_devices(&guard, org_id, local)
+    }
+
+    pub(crate) async fn agents_for(&self, org_id: &str) -> Vec<AgentInventoryRow> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        owned_devices(&guard, org_id, local)
+            .flat_map(|dev| {
+                dev.agents.iter().map(move |agent| AgentInventoryRow {
+                    composite_id: format!("{}:{}", dev.id, agent.id),
+                    device_id: dev.id.clone(),
+                    device_name: dev.hostname.clone(),
+                    agent: agent.clone(),
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) async fn mcp_servers_for(&self, org_id: &str) -> Vec<McpInventoryRow> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        owned_devices(&guard, org_id, local)
+            .flat_map(|dev| {
+                dev.mcp_servers.iter().map(move |server| McpInventoryRow {
+                    composite_id: format!("{}:{}:{}", dev.id, server.source_agent, server.name),
+                    device_id: dev.id.clone(),
+                    device_name: dev.hostname.clone(),
+                    server: server.clone(),
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) async fn artifacts_for_filtered(
+        &self,
+        org_id: &str,
+        filter: &str,
+    ) -> Result<(Vec<ArtifactEntry>, IdentityMode), ApiError> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        let identity_mode = guard.effective_privacy_for(org_id).identity_mode;
+        check_filter_privacy(identity_mode, filter, ARTIFACT_FILTERS, &self.limits.filter)?;
+        let list = sorted_masked_artifacts_for(&guard, org_id, local);
+        Ok((list, identity_mode))
     }
 }
