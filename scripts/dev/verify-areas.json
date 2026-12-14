@@ -88,11 +88,11 @@
     },
     {
       "name": "docs",
-      "match": "^(?:resources/docs/|contracts/interface/docs-rules\\.json$|scripts/check-docs-gen\\.mjs$)",
+      "match": "^(?:resources/docs/|contracts/interface/docs-rules\\.json$|scripts/docs-rules(?:\\.test)?\\.mjs$|scripts/check-docs-gen\\.mjs$)",
       "ignore": "^resources/docs/(?:node_modules|dist(?:-pages)?|\\.output|\\.source|\\.tanstack|test-results|playwright-report|blob-report)/",
       "requires": "resources/docs/package.json",
       "kind": "pnpm",
-      "commands": [["pnpm", "--dir", "resources/docs", "run", "check"]]
+      "commands": [["node", "--test", "scripts/docs-rules.test.mjs"], ["pnpm", "--dir", "resources/docs", "run", "check"]]
     },
     {
       "name": "dev-scripts",

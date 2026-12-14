@@ -8,6 +8,17 @@ import { fileURLToPath } from "node:url";
 import { frontmatter } from "fumadocs-core/content/md/frontmatter";
 import { assertSafeVersionId } from "../src/lib/contracts.mjs";
 import { resolveDocsRuntimeConfig, resolveRepoRoot } from "../src/lib/repo-contracts.server.mjs";
+import {
+  findAllPlanningAnchors,
+  findBannedCdnHost,
+  findHygieneViolations,
+  findInternalIdentifier,
+  findThirdPartyViolation,
+  loadDocsRulesContract,
+} from "../../../scripts/docs-rules.mjs";
+import { decodeHtmlEntities, extractHtmlAuditableText, scanHtmlDocument } from "./html-scan.mjs";
+
+export { decodeHtmlEntities, extractHtmlAuditableText };
 
 const defaultDocsRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -17,11 +28,8 @@ function walkFiles(rootDir, predicate) {
   const walk = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = resolve(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (!predicate || predicate(full)) {
-        out.push(full);
-      }
+      if (entry.isDirectory()) walk(full);
+      else if (!predicate || predicate(full)) out.push(full);
     }
   };
   walk(rootDir);
@@ -30,17 +38,6 @@ function walkFiles(rootDir, predicate) {
 
 function toPosixRel(baseDir, targetPath) {
   return relative(baseDir, targetPath).replace(/\\/g, "/");
-}
-
-function decodeHtmlEntities(value) {
-  return String(value)
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)));
 }
 
 function safeDecodeUri(value) {
@@ -53,39 +50,7 @@ function safeDecodeUri(value) {
 
 /** Loads the shared documentation rules contract from `contracts/interface/docs-rules.json`. */
 export function loadDocsRules(repoRoot = resolveRepoRoot(defaultDocsRoot)) {
-  const rulesPath = resolve(repoRoot, "contracts", "interface", "docs-rules.json");
-  if (!existsSync(rulesPath)) {
-    throw new Error(`Missing shared docs rules contract: ${rulesPath}`);
-  }
-  return JSON.parse(readFileSync(rulesPath, "utf8"));
-}
-
-function buildCompiledRules(rules) {
-  const anchorSources = [
-    ...(rules.design_id_patterns ?? []),
-    ...(rules.design_path_patterns ?? []),
-    ...(rules.planning_label_patterns ?? []),
-  ];
-  const hygieneSpecs = [
-    ...(rules.hygiene_rules ?? []),
-    ...(rules.nonexistent_cli_rules ?? []),
-    ...(rules.pipe_to_shell ? [rules.pipe_to_shell] : []),
-  ];
-  return {
-    internalAnchorRe: new RegExp(anchorSources.join("|")),
-    thirdPartyRe: new RegExp((rules.third_party_host_patterns ?? []).join("|"), "i"),
-    bannedCdnSet: new Set((rules.banned_cdn_hosts ?? []).map((host) => host.toLowerCase())),
-    hygieneRules: hygieneSpecs.map((spec) => ({
-      re: new RegExp(spec.pattern, spec.flags ?? ""),
-      msg: spec.message,
-    })),
-    internalIdentRe:
-      Array.isArray(rules.internal_identifier_patterns) && rules.internal_identifier_patterns.length
-        ? new RegExp(rules.internal_identifier_patterns.join("|"))
-        : null,
-    requiredFrontMatterKeys: rules.required_front_matter_keys ?? [],
-    validDocTypes: new Set(rules.valid_doc_types ?? []),
-  };
+  return loadDocsRulesContract(repoRoot);
 }
 
 /** Discovers content directories dynamically from `source.config.ts` and `src/lib/` `defineDocs` definitions. */
@@ -106,9 +71,7 @@ export function discoverDocsContentRoots(docsRoot = defaultDocsRoot) {
     for (const block of raw.matchAll(defineDocsBlockRe)) {
       const body = block[1];
       const single = body.match(singleDirRe);
-      if (single) {
-        discovered.add(resolve(docsRoot, single[1]));
-      }
+      if (single) discovered.add(resolve(docsRoot, single[1]));
       const listMatch = body.match(arrayDirRe);
       if (listMatch) {
         for (const item of listMatch[1].matchAll(itemStringRe)) {
@@ -117,37 +80,10 @@ export function discoverDocsContentRoots(docsRoot = defaultDocsRoot) {
       }
     }
   }
-
   if (discovered.size === 0) {
-    throw new Error(
-      `No defineDocs({ dir }) content configuration found under ${docsRoot}/source.config.ts or src/lib/`,
-    );
+    throw new Error(`No defineDocs({ dir }) content configuration found under ${docsRoot}/source.config.ts or src/lib/`);
   }
   return Array.from(discovered).sort();
-}
-
-function collectHtmlAnchorsAndLinks(html) {
-  const ids = new Set();
-  for (const m of html.matchAll(/\bid=(["'])([^"']+)\1/gi)) {
-    ids.add(decodeHtmlEntities(m[2]));
-  }
-  for (const m of html.matchAll(/<a\b[^>]*\bname=(["'])([^"']+)\1/gi)) {
-    ids.add(decodeHtmlEntities(m[2]));
-  }
-
-  const refs = [];
-  for (const m of html.matchAll(/<(a|link|script|img|source|iframe)\b([^>]*)>/gi)) {
-    const tag = m[1].toLowerCase();
-    const attrs = m[2];
-    for (const attrMatch of attrs.matchAll(/\b(href|src)=(["'])([^"']*)\2/gi)) {
-      refs.push({
-        tag,
-        attr: attrMatch[1].toLowerCase(),
-        rawUrl: decodeHtmlEntities(attrMatch[3]).trim(),
-      });
-    }
-  }
-  return { ids, refs };
 }
 
 function registerHtmlRouteTarget(knownHtmlTargets, htmlRel) {
@@ -155,9 +91,7 @@ function registerHtmlRouteTarget(knownHtmlTargets, htmlRel) {
   const normalizedRoute = cleanRel === "/" ? "/" : cleanRel.replace(/\/+$/, "");
   knownHtmlTargets.set(normalizedRoute, htmlRel);
   knownHtmlTargets.set(`/${htmlRel}`, htmlRel);
-  if (normalizedRoute !== "/") {
-    knownHtmlTargets.set(`${normalizedRoute}.html`, htmlRel);
-  }
+  if (normalizedRoute !== "/") knownHtmlTargets.set(`${normalizedRoute}.html`, htmlRel);
 }
 
 function resolveInternalRouteTarget(rawPath, htmlRel, basePath) {
@@ -176,32 +110,25 @@ function resolveInternalRouteTarget(rawPath, htmlRel, basePath) {
   return { route: joined === "/" ? "/" : joined.replace(/\/+$/, "") };
 }
 
-function checkThirdPartyUrl(urlText, compiled, errors, context) {
-  if (compiled.thirdPartyRe.test(urlText)) {
+function checkThirdPartyUrl(urlText, rules, errors, context) {
+  const cdnHost = findBannedCdnHost(urlText, rules);
+  if (cdnHost) {
+    errors.push(`${context}: banned CDN or analytics host (${cdnHost})`);
+    return true;
+  }
+  if (findThirdPartyViolation(urlText, rules)) {
     errors.push(`${context}: third-party request or tracking URL forbidden (${urlText})`);
     return true;
   }
-  try {
-    const parsed = new URL(urlText);
-    if (compiled.bannedCdnSet.has(parsed.hostname.toLowerCase())) {
-      errors.push(`${context}: banned CDN or analytics host (${parsed.hostname})`);
-      return true;
-    }
-  } catch {}
   return false;
 }
 
 /** Validates internal links, heading `#anchor` fragments, and zero third-party asset requests over built HTML. */
 export function checkBuiltHtmlLinksAndAnchors(distVersionDir, { basePath, rules }) {
   const errors = [];
-  if (!existsSync(distVersionDir)) {
-    return [`Missing built documentation directory: ${distVersionDir}`];
-  }
-  const compiled = buildCompiledRules(rules);
+  if (!existsSync(distVersionDir)) return [`Missing built documentation directory: ${distVersionDir}`];
   const htmlFiles = walkFiles(distVersionDir, (p) => p.endsWith(".html"));
-  if (htmlFiles.length === 0) {
-    return [`No built HTML files found under ${distVersionDir}`];
-  }
+  if (htmlFiles.length === 0) return [`No built HTML files found under ${distVersionDir}`];
 
   const idsByHtmlRel = new Map();
   const refsByHtmlRel = new Map();
@@ -209,7 +136,7 @@ export function checkBuiltHtmlLinksAndAnchors(distVersionDir, { basePath, rules 
 
   for (const htmlFile of htmlFiles) {
     const htmlRel = toPosixRel(distVersionDir, htmlFile);
-    const { ids, refs } = collectHtmlAnchorsAndLinks(readFileSync(htmlFile, "utf8"));
+    const { ids, refs } = scanHtmlDocument(readFileSync(htmlFile, "utf8"));
     idsByHtmlRel.set(htmlRel, ids);
     refsByHtmlRel.set(htmlRel, refs);
     registerHtmlRouteTarget(knownHtmlTargets, htmlRel);
@@ -224,7 +151,7 @@ export function checkBuiltHtmlLinksAndAnchors(distVersionDir, { basePath, rules 
         continue;
       }
       if (/^https?:\/\//i.test(rawUrl)) {
-        const flagged = checkThirdPartyUrl(rawUrl, compiled, errors, htmlRel);
+        const flagged = checkThirdPartyUrl(rawUrl, rules, errors, htmlRel);
         if (!flagged && ref.tag !== "a") {
           errors.push(`${htmlRel}: external asset request forbidden in <${ref.tag} ${ref.attr}> (${rawUrl})`);
         }
@@ -252,24 +179,18 @@ export function checkBuiltHtmlLinksAndAnchors(distVersionDir, { basePath, rules 
 
       const route = resolved.route;
       const decodedRoute = safeDecodeUri(route);
-      const targetHtmlRel =
-        knownHtmlTargets.get(route) ?? knownHtmlTargets.get(decodedRoute);
+      const targetHtmlRel = knownHtmlTargets.get(route) ?? knownHtmlTargets.get(decodedRoute);
       if (targetHtmlRel) {
         if (rawFragment && !idsByHtmlRel.get(targetHtmlRel)?.has(rawFragment)) {
-          errors.push(
-            `${htmlRel}: broken heading anchor '${rawUrl}' (missing #${rawFragment} in ${targetHtmlRel})`,
-          );
+          errors.push(`${htmlRel}: broken heading anchor '${rawUrl}' (missing #${rawFragment} in ${targetHtmlRel})`);
         }
         continue;
       }
 
       const cleanDiskRel = decodedRoute.replace(/^\/+/, "");
       const hasNonHtmlExt = /\.[A-Za-z0-9]+$/.test(cleanDiskRel) && !cleanDiskRel.endsWith(".html");
-      const assetPath = resolve(distVersionDir, cleanDiskRel);
-      if (hasNonHtmlExt && existsSync(assetPath)) {
-        if (rawFragment) {
-          errors.push(`${htmlRel}: anchor fragment '${rawUrl}' targets non-HTML asset '${cleanDiskRel}'`);
-        }
+      if (hasNonHtmlExt && existsSync(resolve(distVersionDir, cleanDiskRel))) {
+        if (rawFragment) errors.push(`${htmlRel}: anchor fragment '${rawUrl}' targets non-HTML asset '${cleanDiskRel}'`);
         continue;
       }
       errors.push(`${htmlRel}: broken internal link '${rawUrl}' -> missing target '${route}'`);
@@ -287,7 +208,8 @@ function hasFrontMatterValue(value) {
 /** Checks that every content page under the configured roots carries all required front-matter keys. */
 export function checkSiteFrontMatter(contentRoots, { repoRoot, rules }) {
   const errors = [];
-  const compiled = buildCompiledRules(rules);
+  const requiredKeys = rules.required_front_matter_keys ?? [];
+  const validDocTypes = new Set(rules.valid_doc_types ?? []);
   for (const rootDir of contentRoots) {
     if (!existsSync(rootDir)) {
       errors.push(`Configured docs content root does not exist: ${toPosixRel(repoRoot, rootDir)}`);
@@ -307,12 +229,10 @@ export function checkSiteFrontMatter(contentRoots, { repoRoot, rules }) {
       }
       const parsed = frontmatter(raw);
       const data = parsed.data ?? {};
-      for (const key of compiled.requiredFrontMatterKeys) {
-        if (!hasFrontMatterValue(data[key])) {
-          errors.push(`${rel}: front matter lacks required key '${key}'`);
-        }
+      for (const key of requiredKeys) {
+        if (!hasFrontMatterValue(data[key])) errors.push(`${rel}: front matter lacks required key '${key}'`);
       }
-      if (typeof data.type === "string" && !compiled.validDocTypes.has(data.type)) {
+      if (typeof data.type === "string" && !validDocTypes.has(data.type)) {
         errors.push(`${rel}: invalid doc type '${data.type}'`);
       }
     }
@@ -320,46 +240,27 @@ export function checkSiteFrontMatter(contentRoots, { repoRoot, rules }) {
   return errors;
 }
 
-function scanTextForAnchorsAndThirdParty(text, rel, compiled, errors) {
-  const anchorHit = text.match(compiled.internalAnchorRe);
-  if (anchorHit) {
-    errors.push(`${rel}: internal plan/design anchor '${anchorHit[0]}' leaked into docs site`);
+function scanTextForAnchorsAndThirdParty(text, rel, rules, errors) {
+  for (const anchorHit of findAllPlanningAnchors(text, rules, { includeDesignPaths: true })) {
+    errors.push(`${rel}: internal plan/design anchor '${anchorHit}' leaked into docs site`);
   }
-  const thirdPartyHit = text.match(compiled.thirdPartyRe);
-  if (thirdPartyHit) {
-    errors.push(`${rel}: third-party script, font or analytics reference forbidden (${thirdPartyHit[0]})`);
-  }
-  for (const rawUrl of text.match(/https?:\/\/[^\s)>'"`]+/gi) ?? []) {
-    const cleaned = rawUrl.replace(/[.,;:!?]+$/, "");
-    checkThirdPartyUrl(cleaned, compiled, errors, rel);
+  const cdnHost = findBannedCdnHost(text, rules);
+  if (cdnHost) {
+    errors.push(`${rel}: banned CDN or analytics host (${cdnHost})`);
+  } else {
+    const tpHit = findThirdPartyViolation(text, rules);
+    if (tpHit) errors.push(`${rel}: third-party script, font or analytics reference forbidden (${tpHit})`);
   }
 }
 
-function scanContentHygiene(text, rel, compiled, errors) {
-  for (const { re, msg } of compiled.hygieneRules) {
-    if (re.test(text)) {
-      errors.push(`${rel}: ${msg}`);
-    }
+function scanContentHygiene(text, rel, rules, errors) {
+  for (const msg of findHygieneViolations(text, rules, { includeNonexistentCli: true })) {
+    errors.push(`${rel}: ${msg}`);
   }
-  if (compiled.internalIdentRe) {
-    const identHit = text.match(compiled.internalIdentRe);
-    if (identHit) {
-      errors.push(`${rel}: internal identifier '${identHit[0]}' leaked into docs page`);
-    }
+  const identHit = findInternalIdentifier(text, rules);
+  if (identHit) {
+    errors.push(`${rel}: internal identifier '${identHit}' leaked into docs page`);
   }
-}
-
-function extractHtmlAuditableText(html) {
-  const metaContents = [];
-  for (const m of html.matchAll(/<meta\b[^>]*\bcontent=(["'])([^"']*)\1/gi)) {
-    metaContents.push(decodeHtmlEntities(m[2]));
-  }
-  const visible = html
-    .replace(/<svg\b[\s\S]*?<\/svg>/gi, " ")
-    .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
-    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
-    .replace(/<[^>]+>/g, " ");
-  return `${metaContents.join(" ")}\n${decodeHtmlEntities(visible)}`;
 }
 
 /** Checks content pages, site components, and generated outputs for anchor leaks and hygiene rules. */
@@ -371,14 +272,12 @@ export function checkSiteContentAndAssets({
   rules,
 }) {
   const errors = [];
-  const compiled = buildCompiledRules(rules);
-
   for (const rootDir of contentRoots) {
     for (const filePath of walkFiles(rootDir, (p) => /\.mdx?$/.test(p))) {
       const rel = toPosixRel(repoRoot, filePath);
       const text = readFileSync(filePath, "utf8");
-      scanTextForAnchorsAndThirdParty(text, rel, compiled, errors);
-      scanContentHygiene(text, rel, compiled, errors);
+      scanTextForAnchorsAndThirdParty(text, rel, rules, errors);
+      scanContentHygiene(text, rel, rules, errors);
     }
   }
 
@@ -391,37 +290,29 @@ export function checkSiteContentAndAssets({
     if (!existsSync(filePath)) continue;
     const rel = toPosixRel(repoRoot, filePath);
     const text = readFileSync(filePath, "utf8");
-    scanTextForAnchorsAndThirdParty(text, rel, compiled, errors);
-    scanContentHygiene(text, rel, compiled, errors);
+    scanTextForAnchorsAndThirdParty(text, rel, rules, errors);
+    scanContentHygiene(text, rel, rules, errors);
   }
 
   if (existsSync(distVersionDir)) {
-    const assetFiles = walkFiles(distVersionDir, (p) => /\.(?:md|html|txt|json)$/.test(p));
-    for (const filePath of assetFiles) {
+    for (const filePath of walkFiles(distVersionDir, (p) => /\.(?:md|html|txt|json)$/.test(p))) {
       const rel = toPosixRel(repoRoot, filePath);
       const raw = readFileSync(filePath, "utf8");
       const text = filePath.endsWith(".html") ? extractHtmlAuditableText(raw) : raw;
-      scanTextForAnchorsAndThirdParty(text, rel, compiled, errors);
+      scanTextForAnchorsAndThirdParty(text, rel, rules, errors);
       if (filePath.endsWith(".md") || filePath.endsWith(".txt") || filePath.endsWith(".html")) {
-        scanContentHygiene(text, rel, compiled, errors);
+        scanContentHygiene(text, rel, rules, errors);
       }
     }
   } else {
     errors.push(`Missing built docs output directory for asset scan: ${toPosixRel(repoRoot, distVersionDir)}`);
   }
-
   return errors;
 }
 
 function runNodeScriptOrThrow(cwd, scriptPath, args, label) {
-  const res = spawnSync(process.execPath, [scriptPath, ...args], {
-    cwd,
-    env: process.env,
-    stdio: "inherit",
-  });
-  if (res.status !== 0) {
-    throw new Error(`${label} failed with exit code ${res.status ?? 1}`);
-  }
+  const res = spawnSync(process.execPath, [scriptPath, ...args], { cwd, env: process.env, stdio: "inherit" });
+  if (res.status !== 0) throw new Error(`${label} failed with exit code ${res.status ?? 1}`);
 }
 
 function parseCheckArgs(argv) {
@@ -429,7 +320,7 @@ function parseCheckArgs(argv) {
   let basePath;
   let outDir;
   let checkOnly = false;
-  const values = { version: (v) => { version = v; }, "base-path": (v) => { basePath = v; }, outDir: (v) => { outDir = v; } };
+  const assign = { version: (v) => { version = v; }, "base-path": (v) => { basePath = v; }, outDir: (v) => { outDir = v; } };
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (token === "--check-only") {
@@ -438,10 +329,10 @@ function parseCheckArgs(argv) {
     }
     const eqIdx = token.indexOf("=");
     const key = eqIdx === -1 ? token.replace(/^--/, "") : token.slice(2, eqIdx);
-    const assign = values[key];
-    if (!assign) continue;
-    if (eqIdx !== -1) assign(token.slice(eqIdx + 1));
-    else if (argv[i + 1] !== undefined) assign(argv[++i]);
+    const setter = assign[key];
+    if (!setter) continue;
+    if (eqIdx !== -1) setter(token.slice(eqIdx + 1));
+    else if (argv[i + 1] !== undefined) setter(argv[++i]);
   }
   return { version, basePath, outDir, checkOnly };
 }

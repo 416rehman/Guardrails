@@ -22,40 +22,42 @@
     "## Rollback",
     "## Escalation"
   ],
-  "design_id_patterns": [
-    "\\bD-\\d{1,3}\\b",
-    "\\bP(?:[1-9]|1[0-7])\\b"
+  "design_id_rules": [
+    { "prefix": "D-", "min_digits": 1, "max_digits": 3 },
+    { "prefix": "P", "min_value": 1, "max_value": 17 }
   ],
-  "design_path_patterns": [
-    "(?:dev-)?docs/design/"
+  "design_path_substrings": [
+    "dev-docs/design/",
+    "docs/design/"
   ],
-  "planning_label_patterns": [
-    "\\bW\\d+-\\d+\\b",
-    "\\bOPS-\\d+[a-z]?\\b",
-    "\\bSP-\\d+\\b",
-    "\\bLBC-\\d+\\b",
-    "\\bTRN-\\d+\\b",
-    "\\bLOC-\\d+\\b",
-    "\\bLC-\\d+\\b",
-    "\\b20-X-\\d+\\b",
-    "(?<![.\\d])24-\\d+(?![.\\d])",
-    "(?<![.\\d])30-\\d+(?![.\\d])",
-    "\\bARCH-\\d+\\b",
-    "\\bDEP-\\d{4}\\b"
+  "planning_label_rules": [
+    { "prefix": "W", "digits_dash_digits": true },
+    { "prefix": "OPS-", "min_digits": 1, "optional_trailing_lower": true },
+    { "prefix": "SP-", "min_digits": 1 },
+    { "prefix": "LBC-", "min_digits": 1 },
+    { "prefix": "TRN-", "min_digits": 1 },
+    { "prefix": "LOC-", "min_digits": 1 },
+    { "prefix": "LC-", "min_digits": 1 },
+    { "prefix": "20-X-", "min_digits": 1 },
+    { "prefix": "24-", "min_digits": 1, "forbid_dot_or_digit_edge": true },
+    { "prefix": "30-", "min_digits": 1, "forbid_dot_or_digit_edge": true },
+    { "prefix": "ARCH-", "min_digits": 1 },
+    { "prefix": "DEP-", "min_digits": 4, "max_digits": 4 }
   ],
-  "third_party_host_patterns": [
+  "third_party_substrings": [
     "googletagmanager",
     "google-analytics",
-    "gtag\\(",
-    "fonts\\.googleapis",
-    "fonts\\.gstatic",
-    "use\\.typekit",
-    "plausible\\.io",
-    "segment\\.(io|com)",
+    "gtag(",
+    "fonts.googleapis",
+    "fonts.gstatic",
+    "use.typekit",
+    "plausible.io",
+    "segment.io",
+    "segment.com",
     "hotjar",
-    "cdn\\.jsdelivr",
-    "unpkg\\.com",
-    "cdnjs\\.cloudflare"
+    "cdn.jsdelivr",
+    "unpkg.com",
+    "cdnjs.cloudflare"
   ],
   "banned_cdn_hosts": [
     "fonts.googleapis.com",
@@ -66,51 +68,58 @@
     "www.google-analytics.com"
   ],
   "pipe_to_shell": {
-    "pattern": "curl[^\\n|]*\\|\\s*(?:sudo\\s+)?(?:ba|z)?sh\\b",
-    "flags": "i",
+    "kind": "pipe_to_shell",
+    "command": "curl",
+    "shells": ["bash", "zsh", "sh"],
     "message": "Pipe-to-shell install commands are forbidden"
   },
   "hygiene_rules": [
     {
-      "pattern": "\\u2014",
-      "flags": "",
+      "kind": "substring",
+      "value": "\u2014",
       "message": "Unicode em dash is forbidden"
     },
     {
-      "pattern": "\\bposture\\b",
-      "flags": "i",
+      "kind": "word",
+      "value": "posture",
+      "case_insensitive": true,
       "message": "Use Guardrails vocabulary instead of banned term \"posture\""
     },
     {
-      "pattern": "/api/v1/",
-      "flags": "",
+      "kind": "substring",
+      "value": "/api/v1/",
       "message": "Stale prototype /api/v1/ reference detected"
     },
     {
-      "pattern": "grdr-daemon\\s+--bind\\b",
-      "flags": "",
+      "kind": "cli_sequence",
+      "tokens": ["grdr-daemon", "--bind"],
       "message": "Stale grdr-daemon --bind flag (daemon uses IPC, not HTTP TCP bind)"
     }
   ],
   "nonexistent_cli_rules": [
     {
-      "pattern": "grdr\\s+server\\s+preflight[^\\n]*--plan\\b",
-      "flags": "",
+      "kind": "cli_line",
+      "command": ["grdr", "server", "preflight"],
+      "required_flag": "--plan",
       "message": "nonexistent CLI flag 'grdr server preflight --plan'"
     }
   ],
-  "internal_identifier_patterns": [
-    "\\bCODE_SAAS_[A-Z_]+\\b",
-    "\\bInMemoryUsageLedger\\b",
-    "\\bCellRouter::",
-    "\\bTenantLifecycleRecord::",
-    "\\bCellState::",
-    "\\bCELL_SOFT_CAP_PCT\\b",
-    "\\bLATE_WINDOW_DAYS\\b",
-    "\\bOperationsRunner\\b",
-    "\\bOrgMigrationBundle\\b",
-    "\\bSignedDeviceRedirect\\b",
-    "\\bMonthlyUsageStatement\\b",
-    "\\bMeterPeriod\\b"
-  ]
+  "internal_identifiers": {
+    "prefixes": [
+      "CODE_SAAS_",
+      "CellRouter::",
+      "TenantLifecycleRecord::",
+      "CellState::"
+    ],
+    "words": [
+      "InMemoryUsageLedger",
+      "CELL_SOFT_CAP_PCT",
+      "LATE_WINDOW_DAYS",
+      "OperationsRunner",
+      "OrgMigrationBundle",
+      "SignedDeviceRedirect",
+      "MonthlyUsageStatement",
+      "MeterPeriod"
+    ]
+  }
 }

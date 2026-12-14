@@ -6,17 +6,19 @@ export interface DocsRulesContract {
   required_front_matter_keys: string[];
   valid_doc_types: string[];
   required_runbook_headings: string[];
-  design_id_patterns: string[];
-  design_path_patterns: string[];
-  planning_label_patterns: string[];
-  third_party_host_patterns: string[];
+  design_id_rules: Array<{ prefix: string; min_digits?: number; max_digits?: number; min_value?: number; max_value?: number }>;
+  design_path_substrings: string[];
+  planning_label_rules: Array<Record<string, unknown>>;
+  third_party_substrings: string[];
   banned_cdn_hosts: string[];
-  pipe_to_shell: { pattern: string; flags?: string; message: string };
-  hygiene_rules: Array<{ pattern: string; flags?: string; message: string }>;
-  nonexistent_cli_rules?: Array<{ pattern: string; flags?: string; message: string }>;
-  internal_identifier_patterns?: string[];
+  pipe_to_shell: { kind: string; command: string; shells: string[]; message: string };
+  hygiene_rules: Array<Record<string, unknown>>;
+  nonexistent_cli_rules?: Array<Record<string, unknown>>;
+  internal_identifiers?: { prefixes: string[]; words: string[] };
 }
 
+export function decodeHtmlEntities(value: string): string;
+export function extractHtmlAuditableText(html: string): string;
 export function loadDocsRules(repoRoot?: string): DocsRulesContract;
 export function discoverDocsContentRoots(docsRoot?: string): string[];
 export function checkBuiltHtmlLinksAndAnchors(

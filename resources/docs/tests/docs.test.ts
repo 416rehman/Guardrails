@@ -25,7 +25,9 @@ import {
   checkBuiltHtmlLinksAndAnchors,
   checkSiteContentAndAssets,
   checkSiteFrontMatter,
+  decodeHtmlEntities,
   discoverDocsContentRoots,
+  extractHtmlAuditableText,
   loadDocsRules,
 } from "../scripts/check-site.mjs";
 import {
@@ -472,5 +474,14 @@ describe("@grdr/docs contracts, build outputs, CSS, i18n, and offline search", (
       rules,
     });
     expect(devDocsErrors.some((e) => e.includes("dev-docs/design/"))).toBe(true);
+
+    expect(decodeHtmlEntities("&amp;lt;script&amp;gt; &#39;ok&#39;")).toBe("&lt;script&gt; 'ok'");
+    const filteredHtml = extractHtmlAuditableText(
+      '<html><head><meta name="description" content="Public &amp;amp; safe"></head><body><script type="text/javascript">const x = "D-42";</script ><style >/* W5-5 */</style ><svg><path d="M0 0"></svg><p>Visible prose</p></body></html>',
+    );
+    expect(filteredHtml).toContain("Public &amp; safe");
+    expect(filteredHtml).toContain("Visible prose");
+    expect(filteredHtml).not.toContain("D-42");
+    expect(filteredHtml).not.toContain("W5-5");
   });
 });

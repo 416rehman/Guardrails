@@ -5,12 +5,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT, syncGeneratedDocs } from './check-docs-gen.mjs';
-
-function loadDocsRules(root) {
-  const candidate = path.join(root, 'contracts/interface/docs-rules.json');
-  const rulesPath = fs.existsSync(candidate) ? candidate : path.join(REPO_ROOT, 'contracts/interface/docs-rules.json');
-  return JSON.parse(fs.readFileSync(rulesPath, 'utf8'));
-}
+import {
+  findBannedCdnHost,
+  findHygieneViolations,
+  findInternalIdentifier,
+  loadDocsRulesContract,
+  matchPlanningAnchor,
+} from './docs-rules.mjs';
 
 function listFilesWithExtensions(dir, extensions, { excludeGenerated = false } = {}, out = []) {
   if (!fs.existsSync(dir)) return out;
@@ -143,8 +144,7 @@ export function stripMarkdownCodeAndComments(raw) {
 
 export function checkVocabularyAndHygiene(root) {
   const errors = [];
-  const rules = loadDocsRules(root);
-  const bannedCdnHosts = new Set((rules.banned_cdn_hosts ?? []).map((h) => h.toLowerCase()));
+  const rules = loadDocsRulesContract(root);
   const scanFiles = [
     path.join(root, 'README.md'),
     path.join(root, 'llms.txt'),
@@ -156,14 +156,6 @@ export function checkVocabularyAndHygiene(root) {
     ...listMarkdownRecursive(path.join(root, 'docs/extending')),
     ...listMarkdownRecursive(path.join(root, 'docs/training')),
   ];
-
-  const bannedRules = [
-    ...(rules.hygiene_rules ?? []),
-    ...(rules.pipe_to_shell ? [rules.pipe_to_shell] : []),
-  ].map((entry) => ({
-    re: new RegExp(entry.pattern, entry.flags ?? ''),
-    msg: entry.message,
-  }));
 
   const mdxDirs = [
     path.join(root, 'docs/product'),
@@ -182,9 +174,6 @@ export function checkVocabularyAndHygiene(root) {
     }
   }
 
-  const planningAnchorPattern = new RegExp(
-    [...(rules.design_id_patterns ?? []), ...(rules.planning_label_patterns ?? [])].join('|'),
-  );
   const customerFiles = [
     path.join(root, 'README.md'),
     path.join(root, 'llms.txt'),
@@ -200,9 +189,9 @@ export function checkVocabularyAndHygiene(root) {
     if (!fs.existsSync(file)) continue;
     const text = fs.readFileSync(file, 'utf8');
     const rel = path.relative(root, file).replace(/\\/g, '/');
-    const hit = text.match(planningAnchorPattern);
+    const hit = matchPlanningAnchor(text, rules, { includeDesignPaths: false });
     if (hit) {
-      errors.push(`${rel}: internal plan/design anchor '${hit[0]}' leaked into customer-facing doc`);
+      errors.push(`${rel}: internal plan/design anchor '${hit}' leaked into customer-facing doc`);
     }
   }
 
@@ -212,22 +201,17 @@ export function checkVocabularyAndHygiene(root) {
     ...listMarkdownRecursive(path.join(root, 'docs/extending')),
     ...listMarkdownRecursive(path.join(root, 'docs/training')),
   ];
-  const cliLeakRules = (rules.nonexistent_cli_rules ?? []).map((entry) => ({
-    re: new RegExp(entry.pattern, entry.flags ?? ''),
-    msg: entry.message,
-  }));
-  const techLeakPattern = new RegExp((rules.internal_identifier_patterns ?? []).join('|'));
   for (const file of productRunbookFiles) {
     const text = fs.readFileSync(file, 'utf8');
     const rel = path.relative(root, file).replace(/\\/g, '/');
-    for (const { re, msg } of cliLeakRules) {
-      if (re.test(text)) {
+    for (const msg of findHygieneViolations(text, rules, { includeNonexistentCli: true })) {
+      if (rules.nonexistent_cli_rules?.some((r) => r.message === msg)) {
         errors.push(`${rel}: ${msg}`);
       }
     }
-    const leak = text.match(techLeakPattern);
+    const leak = findInternalIdentifier(text, rules);
     if (leak) {
-      errors.push(`${rel}: internal Rust identifier '${leak[0]}' leaked into customer doc/runbook`);
+      errors.push(`${rel}: internal Rust identifier '${leak}' leaked into customer doc/runbook`);
     }
   }
 
@@ -235,20 +219,12 @@ export function checkVocabularyAndHygiene(root) {
     if (!fs.existsSync(file)) continue;
     const text = fs.readFileSync(file, 'utf8');
     const rel = path.relative(root, file).replace(/\\/g, '/');
-    for (const { re, msg } of bannedRules) {
-      if (re.test(text)) {
-        errors.push(`${rel}: ${msg}`);
-      }
+    for (const msg of findHygieneViolations(text, rules, { includeNonexistentCli: false })) {
+      errors.push(`${rel}: ${msg}`);
     }
-    for (const rawUrl of text.match(/https?:\/\/[^\s)>'"`]+/gi) ?? []) {
-      const cleaned = rawUrl.replace(/[.,;:!?]+$/, '');
-      try {
-        const parsed = new URL(cleaned);
-        if (bannedCdnHosts.has(parsed.hostname.toLowerCase())) {
-          errors.push(`${rel}: Third-party CDN/analytics URLs are forbidden (${parsed.hostname})`);
-          break;
-        }
-      } catch {}
+    const cdnHost = findBannedCdnHost(text, rules);
+    if (cdnHost) {
+      errors.push(`${rel}: Third-party CDN/analytics URLs are forbidden (${cdnHost})`);
     }
   }
   return errors;
@@ -256,7 +232,7 @@ export function checkVocabularyAndHygiene(root) {
 
 export function checkProductAndRunbooks(root) {
   const errors = [];
-  const rules = loadDocsRules(root);
+  const rules = loadDocsRulesContract(root);
   const requiredFrontMatterKeys = rules.required_front_matter_keys ?? [];
   const validDocTypes = new Set(rules.valid_doc_types ?? []);
   const requiredRunbookHeadings = rules.required_runbook_headings ?? [];

@@ -15,6 +15,12 @@ import { gitContextArgs, gitOptionalBuffer, gitRequiredLinesZ, readBatchBytesFor
 import { normalizeRepoRelPath } from "./security-audit-glob.mjs";
 import { loadTrustCoreMatchers } from "./security-audit-check.mjs";
 import { isFolderClaudeFile, isImportOnly } from "../../scripts/dev/agent-context.mjs";
+import {
+  findThirdPartyViolation,
+  loadDocsRulesContract,
+  matchDesignReference,
+  matchesPipeToShell,
+} from "../../scripts/docs-rules.mjs";
 
 // Rule 1 enforces deleting outdated unreleased dev-version code/shims during pre-release development
 // (while data schemas and wire contracts remain cleanly modeled for post-GA evolution).
@@ -32,7 +38,6 @@ const DEPRECATED_OR_COMPAT_RE =
 const STOPGAP_RE =
   /\b(?:make it work for now|deal with it later|temporary workaround|temp hack|stopgap)\b|(?:\/\/|\/\*)\s*(?:HACK|FIXME|XXX):/i;
 const SPECULATIVE_COMMENT_RE = /(?:\/\/|\/\*).*?\b(?:just in case|for future use)\b/i;
-const DOCS_RULES_PATH = fileURLToPath(new URL("../../contracts/interface/docs-rules.json", import.meta.url));
 const BRANCH_RULES_PATH = fileURLToPath(new URL("./branch-rules.json", import.meta.url));
 const GH_SKIP_VAL_FLAGS = new Set(["-B", "-F", "-H", "-R", "-T", "-a", "-b", "-l", "-m", "-p", "-r", "-t", "--assignee", "--base", "--body", "--body-file", "--head", "--label", "--milestone", "--project", "--recover", "--repo", "--reviewer", "--template", "--title"]);
 const WEB_PACKAGE_JSON_RE = /^web\/(?:.+\/)?package\.json$/;
@@ -132,25 +137,6 @@ function readBranchRules() {
   return loadRules(readFileSync(BRANCH_RULES_PATH, "utf8"));
 }
 
-function readDocsRules() {
-  const raw = JSON.parse(readFileSync(DOCS_RULES_PATH, "utf8"));
-  const thirdPartySources = [
-    ...(raw.third_party_host_patterns ?? []),
-    ...(raw.banned_cdn_hosts ?? []).map((host) => host.replace(/\./g, "\\.")),
-  ];
-  const anchorSources = [
-    ...(raw.design_id_patterns ?? []),
-    ...(raw.design_path_patterns ?? []),
-  ];
-  const pipePattern = raw.pipe_to_shell?.pattern ?? "curl[^\\n|]*\\|\\s*(?:sudo\\s+)?(?:ba|z)?sh\\b";
-  return {
-    requiredFrontMatterKeys: raw.required_front_matter_keys ?? [],
-    thirdPartyRe: new RegExp(thirdPartySources.join("|"), "i"),
-    pipeToShellRe: new RegExp(pipePattern, raw.pipe_to_shell?.flags ?? ""),
-    designReferenceRe: new RegExp(anchorSources.join("|")),
-  };
-}
-
 function normalizeBranchRef(ref) {
   return ref.replace(/^refs\/heads\//, "");
 }
@@ -214,12 +200,12 @@ function extractPrBodyText(tokens, cwd) {
 }
 
 export function checkPrBodyAlignment(body) {
-  const { designReferenceRe } = readDocsRules();
+  const rules = loadDocsRulesContract();
   const found = [];
   if (typeof body !== "string" || !/(?:Closes|Fixes|Resolves|Refs?)\s+#\d+/i.test(body)) {
     found.push("pr rule: every PR must have an accompanying GitHub issue linked in the PR body (for example, Closes #42).");
   }
-  if (typeof body !== "string" || !designReferenceRe.test(body)) {
+  if (typeof body !== "string" || !matchDesignReference(body, rules)) {
     found.push(
       "pr rule: every PR must cite a governing docs/design/ path or decision/principle ID (for example, D-42, P14, or docs/design/00-decisions.md).",
     );
@@ -397,17 +383,17 @@ export function checkPublishedDocContent(relPath, content, { checkFrontMatter = 
   if ((!isProductPage && !isPublished) || typeof content !== "string") {
     return [];
   }
-  const rules = readDocsRules();
+  const rules = loadDocsRulesContract();
   const found = [];
   if (checkFrontMatter && isProductPage) {
     const keys = frontMatterKeys(content);
-    const missing = rules.requiredFrontMatterKeys.filter((key) => !keys.includes(key));
+    const missing = (rules.required_front_matter_keys ?? []).filter((key) => !keys.includes(key));
     if (missing.length) found.push(`docs: ${relPath} front matter lacks ${missing.join(", ")}.`);
   }
-  if (rules.thirdPartyRe.test(content)) {
+  if (findThirdPartyViolation(content, rules)) {
     found.push(`docs: ${relPath} loads a third-party script, font or analytics.`);
   }
-  if (rules.pipeToShellRe.test(content)) {
+  if (matchesPipeToShell(content, rules.pipe_to_shell)) {
     found.push(`docs: ${relPath} pipes a download into a shell; show signed installation instructions.`);
   }
   return found;
