@@ -841,7 +841,7 @@ async fn the_sweep_settles_an_operation_left_applying_that_nobody_loads_again() 
 
 #[tokio::test]
 async fn an_edit_whose_binding_update_fails_after_the_packs_changed_is_audited_applied() {
-    use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+    use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
 
     use super::store::{BINDING_KEY, GitopsStore, NS_BINDING, NS_OPERATIONS};
     use super::types::{AttestRequest, GitopsOperation, GitopsOperationState};
@@ -874,7 +874,10 @@ async fn an_edit_whose_binding_update_fails_after_the_packs_changed_is_audited_a
         principal_id: "op-bob".into(),
         tenant_id: "operator-realm".into(),
         plane: AuthPlane::Operator,
-        scopes: vec!["operator:write".into()],
+        kind: PrincipalKind::ServiceAccount,
+        roles: vec!["gitops-operator".into()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     };
 

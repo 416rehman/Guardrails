@@ -224,7 +224,7 @@ async fn postgres_replicas_fence_operator_writes_and_refuse_stale_etags() {
 #[tokio::test]
 #[ignore = "requires GRDR_TEST_POSTGRES_DSN (runtime role) on a disposable PostgreSQL database; GRDR_TEST_POSTGRES_OWNER_DSN applies the schema"]
 async fn postgres_ceiling_applied_on_one_replica_narrows_reads_on_the_other() {
-    use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+    use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
     use grdr_model::IdentityMode;
 
     let (_guard, dsn, dir) = begin_ha_pg_test("grdr-ceiling-ha").await;
@@ -237,7 +237,10 @@ async fn postgres_ceiling_applied_on_one_replica_narrows_reads_on_the_other() {
         principal_id: "op-admin".into(),
         tenant_id: "operator-realm".into(),
         plane: AuthPlane::Operator,
-        scopes: vec!["operator:write".into()],
+        kind: PrincipalKind::Person,
+        roles: vec![crate::access::PLATFORM_OPERATOR_ROLE.into()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     };
     let mut works_council: StageConfigRevisionRequest =
