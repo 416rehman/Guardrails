@@ -1,32 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use grdr_blob::FilesystemBlobStore;
 use grdr_crypto::load_or_create_keypair;
 use grdr_lake::LakeStore;
-use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
-use grdr_model::{AuditEntry, CodedError, Device, Finding, PolicyPack, summarize_sessions};
+use grdr_model::CodedError;
+use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{
     ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, OrgId, SingleCtx, TenantCtx,
-    TenantUserRecord,
 };
 #[cfg(test)]
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
 use grdr_rel_postgres::PostgresRelationalStore;
 use grdr_server_config::dir_lock::DirLock;
 
-use super::StoreData;
 use super::adapters::{ServerBus, ServerRelational};
-use super::device_audit::AUDIT_KEY;
-use super::state_types::RuleAuthor;
-use super::users::DirectoryUserRecord;
 
 #[path = "lake_ops.rs"]
 mod lake_ops;
@@ -34,14 +25,21 @@ mod lake_ops;
 mod lease;
 #[path = "persistence_open.rs"]
 mod open;
+#[path = "persistence_snapshot.rs"]
+mod snapshot;
 
 use lease::WriterLease;
 pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig};
+pub(in crate::store) use snapshot::signed_packs_by_org;
 
 const EMBEDDED_ORG_ID: &str = "org-embedded";
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
 pub(super) const KV_KEY_RECEIPTS: &str = "receipts";
-const KV_KEY_RULE_AUTHORS: &str = "rule_authors";
+pub(super) const KV_KEY_RULE_AUTHORS: &str = "rule_authors";
+pub(super) const KV_KEY_PACKS_BY_ORG: &str = "packs_by_org";
+pub(super) const KV_KEY_RULE_HITS: &str = "rule_hits_by_org";
+/// What the store dropped to stay bounded, so Activity Coverage survives a restart.
+pub(super) const KV_KEY_RETAINED: &str = "retained_horizon";
 const EVENTS_STREAM: &str = "events";
 const STORE_CONSUMER_GROUP: &str = "store";
 
@@ -297,188 +295,6 @@ impl EmbeddedStorage {
         }
     }
 
-    pub(super) fn load_auxiliary_state(&self) -> Result<StoreData, CodedError> {
-        let read_ctx = TenantCtx::Single(self.org_ctx.clone());
-
-        let mut data = StoreData {
-            devices: self.relational.list_devices(&read_ctx)?,
-            findings: self.relational.list_findings(&read_ctx)?,
-            user_directory: self
-                .relational
-                .list_users(&read_ctx)?
-                .into_iter()
-                .map(|u| DirectoryUserRecord {
-                    id: u.id,
-                    display_name: u.display_name,
-                    email: u.email,
-                    department: u.department,
-                    idp_source: u.idp_source,
-                    pseudonym_id: u.pseudonym_id,
-                })
-                .collect(),
-            ..StoreData::default()
-        };
-
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "privacy")? {
-            data.privacy = v;
-        }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "otlp_config")? {
-            data.otlp_config = v;
-        }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "kill_switch")? {
-            data.kill_switch = v;
-        }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "integrations")? {
-            data.integrations = v;
-        }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "browser_policies")? {
-            data.browser_policies = v;
-        }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "approvals")? {
-            data.approvals = v;
-        }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "grants")? {
-            data.grants = v;
-        }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "device_owners")? {
-            data.device_owners = v;
-        }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "rule_authors")? {
-            data.rule_authors = v;
-        }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, AUDIT_KEY)? {
-            data.audit = v;
-        }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "attempts")? {
-            data.attempts = v;
-        }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "surfaces")? {
-            data.surfaces = v;
-        }
-        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "detections")? {
-            data.detections = v;
-        }
-        Ok(data)
-    }
-
-    pub(crate) fn persist_store_data(&self, data: &StoreData) -> Result<(), CodedError> {
-        self.claim_store_writer()?;
-        for pack in data.packs.iter().filter(|pack| pack.signature.is_some()) {
-            self.relational.upsert_pack(&self.org_ctx, pack)?;
-        }
-        for dev in &data.devices {
-            self.relational.upsert_device(&self.org_ctx, dev)?;
-        }
-        for finding in &data.findings {
-            self.relational.upsert_finding(&self.org_ctx, finding)?;
-        }
-        for user in &data.user_directory {
-            self.relational.upsert_user(
-                &self.org_ctx,
-                &TenantUserRecord {
-                    id: user.id.clone(),
-                    display_name: user.display_name.clone(),
-                    email: user.email.clone(),
-                    department: user.department.clone(),
-                    idp_source: user.idp_source.clone(),
-                    pseudonym_id: user.pseudonym_id.clone(),
-                },
-            )?;
-        }
-        for summary in summarize_sessions(&data.attempts, &data.receipts) {
-            self.relational
-                .upsert_session_summary(&self.org_ctx, &summary)?;
-        }
-
-        put_kv_json(&self.relational, &self.org_ctx, "privacy", &data.privacy)?;
-        put_kv_json(
-            &self.relational,
-            &self.org_ctx,
-            "otlp_config",
-            &data.otlp_config,
-        )?;
-        put_kv_json(
-            &self.relational,
-            &self.org_ctx,
-            "kill_switch",
-            &data.kill_switch,
-        )?;
-        put_kv_json(
-            &self.relational,
-            &self.org_ctx,
-            "integrations",
-            &data.integrations,
-        )?;
-        put_kv_json(
-            &self.relational,
-            &self.org_ctx,
-            "browser_policies",
-            &data.browser_policies,
-        )?;
-        put_kv_json(
-            &self.relational,
-            &self.org_ctx,
-            "approvals",
-            &data.approvals,
-        )?;
-        put_kv_json(&self.relational, &self.org_ctx, "grants", &data.grants)?;
-        put_kv_json(
-            &self.relational,
-            &self.org_ctx,
-            "device_owners",
-            &data.device_owners,
-        )?;
-        put_kv_json(
-            &self.relational,
-            &self.org_ctx,
-            "rule_authors",
-            &data.rule_authors,
-        )?;
-        if !data.audit.is_empty() {
-            self.merge_audit(&data.audit)?;
-        }
-        put_kv_json(&self.relational, &self.org_ctx, "attempts", &data.attempts)?;
-        let receipts: Vec<_> = data
-            .receipts
-            .iter()
-            .filter(|r| r.signature.is_some())
-            .collect();
-        put_kv_json(&self.relational, &self.org_ctx, KV_KEY_RECEIPTS, &receipts)?;
-        put_kv_json(&self.relational, &self.org_ctx, "surfaces", &data.surfaces)?;
-        put_kv_json(
-            &self.relational,
-            &self.org_ctx,
-            "detections",
-            &data.detections,
-        )?;
-        Ok(())
-    }
-
-    pub(crate) fn inventory_device(&self, id: &str) -> Result<Option<Device>, CodedError> {
-        self.relational
-            .get_device(&TenantCtx::Single(self.org_ctx.clone()), id)
-    }
-
-    pub(super) fn persist_inventory_device(&self, device: &Device) -> Result<(), CodedError> {
-        self.claim_store_writer()?;
-        self.relational.upsert_device(&self.org_ctx, device)
-    }
-
-    pub(crate) fn delete_inventory_device(&self, id: &str) -> Result<(), CodedError> {
-        self.claim_store_writer()?;
-        self.relational.delete_device(&self.org_ctx, id)
-    }
-
-    pub(crate) fn delete_finding(&self, id: &str) -> Result<(), CodedError> {
-        self.claim_store_writer()?;
-        self.relational.delete_finding(&self.org_ctx, id)
-    }
-
-    pub(crate) fn delete_session_summary(&self, id: &str) -> Result<(), CodedError> {
-        self.claim_store_writer()?;
-        self.relational.delete_session_summary(&self.org_ctx, id)
-    }
-
     #[cfg(test)]
     pub(crate) fn flush_lake(&self, now_ms: i64) -> Result<LakeFlushResult, CodedError> {
         let fence = self.claim_store_writer()?;
@@ -512,78 +328,4 @@ impl EmbeddedStorage {
         let read_ctx = TenantCtx::Single(self.org_ctx.clone());
         self.lake.manifest(&read_ctx)
     }
-
-    pub(crate) fn persist_policy_audit(
-        &self,
-        packs: &[PolicyPack],
-        removed_pack_ids: &[&str],
-        audit: &[AuditEntry],
-        rule_authors: &BTreeMap<String, RuleAuthor>,
-        finding: Option<&Finding>,
-    ) -> Result<(), CodedError> {
-        self.claim_store_writer()?;
-        let signed_packs: Vec<PolicyPack> = packs
-            .iter()
-            .filter(|pack| pack.signature.is_some())
-            .cloned()
-            .collect();
-        let audit_json = serde_json::to_string(audit).map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "The server could not serialize the policy audit history.",
-                "Retry the policy change.",
-            )
-        })?;
-        let authors_json = serde_json::to_string(rule_authors).map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "The server could not serialize the policy rule author map.",
-                "Retry the policy change.",
-            )
-        })?;
-        self.relational.write_policy_audit(
-            &self.org_ctx,
-            &signed_packs,
-            removed_pack_ids,
-            &[
-                (KV_NAMESPACE_STATE, AUDIT_KEY, &audit_json),
-                (KV_NAMESPACE_STATE, KV_KEY_RULE_AUTHORS, &authors_json),
-            ],
-            finding,
-        )
-    }
-}
-
-fn load_kv_json<T: DeserializeOwned>(
-    store: &ServerRelational,
-    ctx: &TenantCtx,
-    key: &str,
-) -> Result<Option<T>, CodedError> {
-    let Some(raw) = store.get_kv(ctx, KV_NAMESPACE_STATE, key)? else {
-        return Ok(None);
-    };
-    let parsed = serde_json::from_str(&raw).map_err(|e| {
-        CodedError::new(
-            CODE_STORE_CORRUPT,
-            format!("Corrupt relational KV payload for `{key}`: {e}"),
-            "Inspect relational database state.",
-        )
-    })?;
-    Ok(Some(parsed))
-}
-
-fn put_kv_json<T: Serialize>(
-    store: &ServerRelational,
-    ctx: &SingleCtx,
-    key: &str,
-    value: &T,
-) -> Result<(), CodedError> {
-    let json = serde_json::to_string(value).map_err(|e| {
-        CodedError::new(
-            CODE_STORE_IO,
-            format!("Failed encoding relational KV payload for `{key}`: {e}"),
-            "Check server state serialization.",
-        )
-    })?;
-    store.put_kv(ctx, KV_NAMESPACE_STATE, key, &json)
 }

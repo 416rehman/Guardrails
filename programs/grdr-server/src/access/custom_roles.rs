@@ -402,6 +402,7 @@ mod tests {
             actor: "acc_owner".into(),
             summary: "Custom role `help-desk`".into(),
             target: "org/org-default/role/help-desk".into(),
+            org_id: Some(DEFAULT_TENANT.into()),
             policy_change: None,
         }
     }

@@ -214,6 +214,7 @@ impl AppState {
             }
         };
         let copy = org_audit_entry(
+            org,
             operator.recorded_at,
             "support.settings.updated",
             actor,

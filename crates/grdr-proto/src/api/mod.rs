@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 pub mod activity;
+pub mod activity_lens;
+pub mod activity_reads;
 pub mod inventory;
 pub mod operations;
 pub mod operator;
@@ -9,6 +11,7 @@ pub mod operator_support;
 pub mod overview;
 pub mod policy;
 pub mod response;
+pub mod saved_views;
 pub mod support_access;
 pub mod surfaces;
 pub mod surfaces_comply;

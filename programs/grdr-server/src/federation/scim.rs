@@ -68,7 +68,13 @@ pub async fn list_scim_users(
 ) -> Result<Json<ScimListResponse<ScimUserWire>>, FedError> {
     st.ensure_healthy()?;
     let ctx = console_caller(auth.as_deref())?;
-    let identity_mode = st.app.inner.read().await.effective_privacy().identity_mode;
+    let identity_mode = st
+        .app
+        .inner
+        .read()
+        .await
+        .effective_privacy_for(&ctx.tenant_id)
+        .identity_mode;
     let rt = st.runtime.read().await;
     let org_key = *rt.org_hmac_key;
     let dev_key = *rt.device_hmac_key;
@@ -115,7 +121,13 @@ pub async fn create_scim_user(
         active: req.active.unwrap_or(true),
         updated_at: Timestamp::now(),
     };
-    let identity_mode = st.app.inner.read().await.effective_privacy().identity_mode;
+    let identity_mode = st
+        .app
+        .inner
+        .read()
+        .await
+        .effective_privacy_for(&ctx.tenant_id)
+        .identity_mode;
     let mut rt = st.runtime.write().await;
     let org_key = *rt.org_hmac_key;
     let dev_key = *rt.device_hmac_key;
@@ -130,6 +142,7 @@ pub async fn create_scim_user(
     st.persist_runtime(&rt)?;
     drop(rt);
     st.append_audit(
+        &ctx.tenant_id,
         "scim.user.provisioned",
         auth_actor(auth.as_deref()),
         format!("Provisioned SCIM sponsor `{}`", wire.user_name),
@@ -146,7 +159,13 @@ pub async fn get_scim_user(
 ) -> Result<Json<ScimUserWire>, FedError> {
     st.ensure_healthy()?;
     let ctx = console_caller(auth.as_deref())?;
-    let identity_mode = st.app.inner.read().await.effective_privacy().identity_mode;
+    let identity_mode = st
+        .app
+        .inner
+        .read()
+        .await
+        .effective_privacy_for(&ctx.tenant_id)
+        .identity_mode;
     let rt = st.runtime.read().await;
     let org_key = *rt.org_hmac_key;
     let dev_key = *rt.device_hmac_key;
@@ -238,6 +257,7 @@ pub async fn patch_scim_user(
     let orphaned = outcome.orphaned_agis;
     let revoked: Vec<String> = outcome.revoked.into_iter().map(|(jti, _)| jti).collect();
     st.append_audit(
+        &ctx.tenant_id,
         if next_active {
             "scim.user.activated"
         } else {
@@ -331,6 +351,7 @@ pub async fn delete_scim_user(
     let orphaned = outcome.orphaned_agis;
     let revoked: Vec<String> = outcome.revoked.into_iter().map(|(jti, _)| jti).collect();
     st.append_audit(
+        &ctx.tenant_id,
         "scim.user.deleted",
         auth_actor(auth.as_deref()),
         format!(

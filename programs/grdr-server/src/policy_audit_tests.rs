@@ -118,7 +118,7 @@ async fn latest_change(state: &AppState, rule_id: &str, actor: &str) -> AuditEnt
     let entry = data.audit.first().unwrap();
     let change = entry.policy_change.as_ref().unwrap();
     let pack = data
-        .packs
+        .packs_for(crate::auth::DEFAULT_TENANT)
         .iter()
         .find(|pack| pack.id == change.pack_id)
         .unwrap();
@@ -420,6 +420,218 @@ async fn pack_and_audit_survive_restart_and_roll_back_together() {
 
     let reopened = AppState::init(backend, false).unwrap();
     assert_eq!(latest_change(&reopened, &id, BOB).await, updated);
+    drop(reopened);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn receipts_do_not_freeze_packs_by_org_and_org_packs_roll_back_atomically() {
+    let dir = std::env::temp_dir().join(format!("grdr-policy-org-atomic-{}", uuid::Uuid::now_v7()));
+    let backend = StorageBackend::Disk(dir.clone());
+    let state = AppState::init(backend.clone(), true).unwrap();
+    let app = router(state.clone());
+
+    let receipt = state
+        .evaluate_and_record(grdr_model::DecideInput {
+            session_id: Some("sess-no-fork-1".into()),
+            device_id: Some("dev-no-fork-1".into()),
+            device_name: Some("dev-no-fork".into()),
+            agent_name: "claude-code".into(),
+            action_class: grdr_model::ActionClass::FileRead,
+            control_point: None,
+            target: "/Users/dev/.ssh/id_rsa".into(),
+            summary: None,
+        })
+        .await
+        .unwrap();
+    let hit_rule_id = receipt.rule_id.clone().expect("matching essentials rule");
+    {
+        let guard = state.inner.read().await;
+        assert!(
+            guard.packs_by_org.is_empty(),
+            "processing receipts must not fork packs_by_org"
+        );
+        let hits = guard
+            .packs_with_hits_for(crate::auth::DEFAULT_TENANT)
+            .iter()
+            .flat_map(|pack| &pack.rules)
+            .find(|rule| rule.id == hit_rule_id)
+            .expect("rule present")
+            .hits;
+        assert!(hits >= 1, "rule hit counters must still track hits");
+    }
+
+    let id = create(&app, "Atomic org pack rule").await;
+    let baseline = latest_change(&state, &id, ALICE).await;
+    let db = rusqlite::Connection::open(dir.join("relational.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER test_refuse_packs_by_org BEFORE UPDATE ON tenant_kv
+          WHEN NEW.entry_key = 'packs_by_org'
+          BEGIN SELECT RAISE(ABORT, 'packs_by_org write failed'); END;",
+    )
+    .unwrap();
+
+    let (status, _) = post(
+        &app,
+        &format!("{POLICY}/UpdateRuleMode"),
+        Some(BOB),
+        json!({"id": id, "mode": "MODE_ASK"}),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK);
+    assert_eq!(latest_change(&state, &id, ALICE).await, baseline);
+    db.execute_batch("DROP TRIGGER test_refuse_packs_by_org")
+        .unwrap();
+    drop(db);
+    drop(app);
+    drop(state);
+
+    let reopened = AppState::init(backend, false).unwrap();
+    assert_eq!(
+        latest_change(&reopened, &id, ALICE).await,
+        baseline,
+        "audit entry and packs_by_org must roll back atomically on failure"
+    );
+    drop(reopened);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn deleting_rule_persists_pruned_rule_hits_and_rolls_back_on_failure() {
+    let dir = std::env::temp_dir().join(format!("grdr-rule-hits-delete-{}", uuid::Uuid::now_v7()));
+    let backend = StorageBackend::Disk(dir.clone());
+    let state = AppState::init(backend.clone(), true).unwrap();
+    let app = router(state.clone());
+    let id = create(&app, "Plaintext hit rule").await;
+
+    let receipt = state
+        .evaluate_and_record(grdr_model::DecideInput {
+            session_id: Some("sess-hit-delete-1".into()),
+            device_id: Some("dev-hit-delete-1".into()),
+            device_name: Some("dev-hit-delete".into()),
+            agent_name: "claude-code".into(),
+            action_class: grdr_model::ActionClass::NetRequest,
+            control_point: None,
+            target: "http://plain.example/ping".into(),
+            summary: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(receipt.rule_id.as_deref(), Some(id.as_str()));
+    let baseline = latest_change(&state, &id, ALICE).await;
+    {
+        let guard = state.inner.read().await;
+        assert_eq!(
+            guard
+                .rule_hits_by_org
+                .get(crate::auth::DEFAULT_TENANT)
+                .and_then(|hits| hits.get(&id))
+                .map(|counters| counters.hits),
+            Some(1)
+        );
+    }
+
+    let (st_pc, created_pc) = rest_post(
+        &app,
+        "/v1/policy-changes",
+        ALICE,
+        "idem-rule-hits-del-1",
+        json!({
+            "title": "Remove hit-tracked custom rule",
+            "operations": [{"kind": "delete_rule", "rule_id": id}]
+        }),
+    )
+    .await;
+    assert_eq!(st_pc, StatusCode::OK, "{created_pc}");
+    let change_id = created_pc["change"]["id"].as_str().unwrap().to_owned();
+
+    let (st_apply, applied_pc) = rest_post(
+        &app,
+        &format!("/v1/policy-changes/{change_id}:apply"),
+        ALICE,
+        "idem-rule-hits-del-2",
+        json!({}),
+    )
+    .await;
+    assert_eq!(st_apply, StatusCode::OK, "{applied_pc}");
+    assert_eq!(applied_pc["change"]["state"], "AWAITING_APPROVAL");
+
+    let db = rusqlite::Connection::open(dir.join("relational.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER test_refuse_rule_hits_insert BEFORE INSERT ON tenant_kv
+          WHEN NEW.entry_key = 'rule_hits_by_org'
+          BEGIN SELECT RAISE(ABORT, 'rule_hits_by_org insert failed'); END;
+         CREATE TRIGGER test_refuse_rule_hits_update BEFORE UPDATE ON tenant_kv
+          WHEN NEW.entry_key = 'rule_hits_by_org'
+          BEGIN SELECT RAISE(ABORT, 'rule_hits_by_org update failed'); END;",
+    )
+    .unwrap();
+
+    let (status, _) = rest_post(
+        &app,
+        &format!("/v1/policy-changes/{change_id}:approve"),
+        CAROL,
+        "idem-rule-hits-del-fail",
+        json!({"note": "should roll back"}),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK);
+    assert_eq!(latest_change(&state, &id, ALICE).await, baseline);
+    {
+        let guard = state.inner.read().await;
+        assert_eq!(
+            guard
+                .rule_hits_by_org
+                .get(crate::auth::DEFAULT_TENANT)
+                .and_then(|hits| hits.get(&id))
+                .map(|counters| counters.hits),
+            Some(1),
+            "persistence failure must roll back rule_hits_by_org in memory"
+        );
+    }
+
+    db.execute_batch(
+        "DROP TRIGGER test_refuse_rule_hits_insert;
+         DROP TRIGGER test_refuse_rule_hits_update;",
+    )
+    .unwrap();
+    drop(db);
+
+    let (st_app, approved_pc) = rest_post(
+        &app,
+        &format!("/v1/policy-changes/{change_id}:approve"),
+        CAROL,
+        "idem-rule-hits-del-ok",
+        json!({"note": "step-up delete approved"}),
+    )
+    .await;
+    assert_eq!(st_app, StatusCode::OK, "{approved_pc}");
+    assert_eq!(approved_pc["change"]["state"], "APPLIED");
+    {
+        let guard = state.inner.read().await;
+        assert!(
+            guard
+                .rule_hits_by_org
+                .get(crate::auth::DEFAULT_TENANT)
+                .and_then(|hits| hits.get(&id))
+                .is_none(),
+            "deleting rule must prune rule_hits_by_org in memory"
+        );
+    }
+    drop(app);
+    drop(state);
+
+    let reopened = AppState::init(backend, false).unwrap();
+    let guard = reopened.inner.read().await;
+    assert!(
+        guard
+            .rule_hits_by_org
+            .get(crate::auth::DEFAULT_TENANT)
+            .and_then(|hits| hits.get(&id))
+            .is_none(),
+        "reloading from disk must not resurrect deleted rule hit counters"
+    );
+    drop(guard);
     drop(reopened);
     std::fs::remove_dir_all(dir).unwrap();
 }

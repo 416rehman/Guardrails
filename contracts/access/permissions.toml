@@ -40,6 +40,14 @@ widens = false
 summary = "See agent sessions and their activity metadata"
 
 [[permission]]
+id = "session.saved_view.write"
+realm = "console"
+resource = "Session"
+kind = "write"
+widens = false
+summary = "Create, change and delete your own saved Activity views"
+
+[[permission]]
 id = "finding.read"
 realm = "console"
 resource = "Finding"

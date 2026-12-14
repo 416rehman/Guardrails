@@ -58,6 +58,7 @@ impl AppState {
             .record_operator_audit(actor, kind, &text, target)
             .await?;
         let copy = org_audit_entry(
+            org_id,
             operator.recorded_at,
             kind,
             actor,
@@ -106,7 +107,7 @@ impl AppState {
             Some(id) => format!("{text}; operator record {id}"),
             None => format!("{text}; operator audit record pending"),
         };
-        let copy = org_audit_entry(recorded_at, kind, actor, target, summary);
+        let copy = org_audit_entry(org_id, recorded_at, kind, actor, target, summary);
         let org_ok = match self.append_support_audit(copy).await {
             Ok(()) => true,
             Err(err) => {
@@ -233,6 +234,7 @@ impl AppState {
             }
             PendingAuditTarget::OrganisationOnly { operator_record_id } => {
                 let copy = org_audit_entry(
+                    &pending.org_id,
                     pending.recorded_at,
                     &pending.kind,
                     &pending.actor,
@@ -258,6 +260,7 @@ impl AppState {
                     return;
                 };
                 let copy = org_audit_entry(
+                    &pending.org_id,
                     pending.recorded_at,
                     &pending.kind,
                     &pending.actor,
@@ -317,6 +320,7 @@ pub(crate) async fn run_support_retention(state: AppState) {
 }
 
 pub(super) fn org_audit_entry(
+    org_id: &str,
     timestamp: Timestamp,
     kind: &str,
     actor: &str,
@@ -325,6 +329,7 @@ pub(super) fn org_audit_entry(
 ) -> AuditEntry {
     AuditEntry {
         id: format!("aud_{}", Uuid::now_v7().simple()),
+        org_id: Some(org_id.to_owned()),
         timestamp,
         kind: kind.to_owned(),
         actor: actor.to_owned(),

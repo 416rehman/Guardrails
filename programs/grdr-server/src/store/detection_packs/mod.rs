@@ -167,6 +167,7 @@ impl AppState {
                 resolved.pack_mode.label()
             ),
             target: content.pack_id.clone(),
+            org_id: Some(org_id.to_owned()),
             policy_change: None,
         };
         self.commit_detection_change(&mut guard, candidate, audit)?;

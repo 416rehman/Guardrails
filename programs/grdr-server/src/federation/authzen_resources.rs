@@ -102,9 +102,7 @@ async fn stored(app: &AppState, tenant: &str, resource_type: &str, id: &str) -> 
     let data = app.inner.read().await;
     if resource_type == "Reidentification" {
         return data
-            .surfaces
-            .compliance
-            .as_ref()?
+            .compliance_for(tenant)?
             .reid_requests
             .iter()
             .find(|r| r.request_id == id && r.organisation == tenant)

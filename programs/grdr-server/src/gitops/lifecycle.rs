@@ -344,6 +344,7 @@ impl GitopsStore {
             candidate_packs,
             Some(&diff.effective_hash_before),
             PackChange::Console {
+                org_id: &rec.tenant_id,
                 actor: &rec.proposer_id,
                 author: &rec.proposer_id,
                 author_sponsor: rec.proposer_sponsor.as_deref(),

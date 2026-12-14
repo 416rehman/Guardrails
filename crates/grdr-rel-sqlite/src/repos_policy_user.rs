@@ -44,9 +44,9 @@ impl SqliteRelationalStore {
         if let Some(finding) = finding {
             crate::store::write_finding(&tx, org, finding)?;
         }
-        for (namespace, key, payload) in kv_entries {
-            write_kv(&tx, org, namespace, key, payload)?;
-        }
+        kv_entries
+            .iter()
+            .try_for_each(|&(ns, key, val)| write_kv(&tx, org, ns, key, val))?;
         tx.commit().map_err(sql_io_err)
     }
 }

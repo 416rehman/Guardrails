@@ -445,7 +445,7 @@ async fn policy_change_narrowing_autostarts_while_widening_and_agent_require_hum
     assert_ne!(change.before.as_ref().unwrap().mode, grdr_model::Mode::Off);
     assert_eq!(change.after.as_ref().unwrap().mode, grdr_model::Mode::Off);
     let pack = data
-        .packs
+        .packs_for("org-1")
         .iter()
         .find(|pack| pack.id == change.pack_id)
         .unwrap();

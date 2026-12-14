@@ -3705,6 +3705,126 @@
       "mcpExposed": false
     },
     {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "GetActivitySchema",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/GetActivitySchema",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "SearchEvents",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/SearchEvents",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "AggregateEvents",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/AggregateEvents",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "GetFacetCounts",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/GetFacetCounts",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "CompareEvents",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/CompareEvents",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "ListEventPatterns",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/ListEventPatterns",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "GetSessionSummary",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/GetSessionSummary",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "ListSessionEvents",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/ListSessionEvents",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "GetEvent",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/GetEvent",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "SuggestValues",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/SuggestValues",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.ActivityService",
+      "method": "TailEvents",
+      "connectPath": "/grdr.api.activity.v1alpha1.ActivityService/TailEvents",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SavedViewService",
+      "method": "ListSavedViews",
+      "connectPath": "/grdr.api.activity.v1alpha1.SavedViewService/ListSavedViews",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SavedViewService",
+      "method": "CreateSavedView",
+      "connectPath": "/grdr.api.activity.v1alpha1.SavedViewService/CreateSavedView",
+      "permission": "session.saved_view.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SavedViewService",
+      "method": "UpdateSavedView",
+      "connectPath": "/grdr.api.activity.v1alpha1.SavedViewService/UpdateSavedView",
+      "permission": "session.saved_view.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SavedViewService",
+      "method": "DeleteSavedView",
+      "connectPath": "/grdr.api.activity.v1alpha1.SavedViewService/DeleteSavedView",
+      "permission": "session.saved_view.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
       "service": "grdr.api.tenancy.v1alpha1.RoleService",
       "method": "ListRoles",
       "connectPath": "/grdr.api.tenancy.v1alpha1.RoleService/ListRoles",
@@ -3817,7 +3937,7 @@
       "mcpExposed": false
     }
   ],
-  "x-grdr-descriptor-files": 46,
+  "x-grdr-descriptor-files": 49,
   "components": {
     "securitySchemes": {
       "bearerAuth": {

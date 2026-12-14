@@ -305,7 +305,7 @@ pub async fn get_organisation_overview(
             };
             let rev =
                 crate::rpc::revision_for_ctx(&state, &scoped, CollectionKind::Overview, "overview");
-            let overview = state.overview().await;
+            let overview = state.overview(&org).await;
             let audit_state = state.clone();
             Ok(AuditedResponse {
                 response: overview_to_proto(&overview, Some(rev.clone())),
@@ -340,7 +340,7 @@ pub async fn list_organisation_audit_events(
             state.prune_support_retention().await;
             let entries = {
                 let data = state.inner.read().await;
-                state.audit_snapshot(&data)?
+                state.audit_snapshot_for(&data, &org)?
             };
             let scoped = AuthContext {
                 tenant_id: org.clone(),

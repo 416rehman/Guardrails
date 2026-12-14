@@ -130,6 +130,7 @@ impl AppState {
             }
         }
         let copy = org_audit_entry(
+            &grant.org_id,
             operator.recorded_at,
             &change.kind,
             change.actor,

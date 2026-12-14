@@ -8,13 +8,14 @@ use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecideApprovalInput, Finding, Grant,
-    GrantScope, KillAction, KillSwitchInput, KillSwitchState, SigningKeypairExt as _,
+    GrantScope, KillAction, KillScope, KillSwitchInput, KillSwitchState, SigningKeypairExt as _,
     UpdateFindingInput,
 };
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
 use super::kv::{Expect, tenant_key, tenant_prefix};
+use super::surfaces_exports::{OutboxMode, org_owns_device, org_owns_record, owns_unassigned};
 
 const NS_SESSION_SPONSORS: &str = "access.session_sponsors";
 
@@ -31,6 +32,17 @@ pub(crate) struct ApprovalRequester {
 }
 
 impl AppState {
+    pub async fn findings_for(&self, org_id: &str) -> Vec<Finding> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let guard = self.inner.read().await;
+        guard
+            .findings
+            .iter()
+            .filter(|f| org_owns_record(&guard, org_id, &f.session_id, &f.device_id, local))
+            .cloned()
+            .collect()
+    }
+
     /// Refuses a decision on an Exception by the agent session that asked for it or by the person
     /// that session runs for (D-55 invariant 2). An approval that does not exist is left to the
     /// decision itself to report.
@@ -129,10 +141,12 @@ impl AppState {
 
     pub async fn decide_approval(
         &self,
+        org_id: &str,
         approval_id: &str,
         input: DecideApprovalInput,
     ) -> Result<ApprovalRequest, CodedError> {
         let now = Timestamp::now();
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let actor = input.actor.unwrap_or_else(|| "console-operator".into());
         let note = input.note.unwrap_or_default();
         let scope = input.scope.unwrap_or(GrantScope::Session);
@@ -143,7 +157,10 @@ impl AppState {
                 let idx = guard
                     .approvals
                     .iter()
-                    .position(|a| a.id == approval_id)
+                    .position(|a| {
+                        a.id == approval_id
+                            && org_owns_record(&guard, org_id, &a.session_id, &a.device_id, local)
+                    })
                     .ok_or_else(|| {
                         CodedError::new(
                             CODE_NOT_FOUND,
@@ -244,6 +261,7 @@ impl AppState {
                             decided.agent_name
                         ),
                         target: decided.id.clone(),
+                        org_id: Some(org_id.to_owned()),
                     },
                 );
 
@@ -252,7 +270,7 @@ impl AppState {
             };
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            org_id,
             crate::access::perm::FINDING_READ,
             "approval.decided",
             format!("Approval {} decided for {}", updated.id, updated.agent_name),
@@ -263,13 +281,29 @@ impl AppState {
 
     pub async fn update_finding(
         &self,
+        org_id: &str,
         finding_id: &str,
         input: UpdateFindingInput,
     ) -> Result<Finding, CodedError> {
         let now = Timestamp::now();
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let finding = {
             let mut guard = self.inner.write().await;
-            let Some(item) = guard.findings.iter_mut().find(|f| f.id == finding_id) else {
+            let idx = guard
+                .findings
+                .iter()
+                .position(|f| {
+                    f.id == finding_id
+                        && org_owns_record(&guard, org_id, &f.session_id, &f.device_id, local)
+                })
+                .ok_or_else(|| {
+                    CodedError::new(
+                        CODE_NOT_FOUND,
+                        format!("Finding `{finding_id}` does not exist."),
+                        "Refresh Respond to reload findings.",
+                    )
+                })?;
+            let Some(item) = guard.findings.get_mut(idx) else {
                 return Err(CodedError::new(
                     CODE_NOT_FOUND,
                     format!("Finding `{finding_id}` does not exist."),
@@ -298,6 +332,7 @@ impl AppState {
                             .unwrap_or_default()
                     ),
                     target: updated.id.clone(),
+                    org_id: Some(org_id.to_owned()),
                 },
             );
             self.persist_store(&guard)?;
@@ -305,7 +340,7 @@ impl AppState {
         };
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            org_id,
             crate::access::perm::FINDING_READ,
             "finding.updated",
             format!("Finding {} marked {:?}", finding.id, finding.lifecycle),
@@ -316,9 +351,13 @@ impl AppState {
 
     pub async fn set_kill_switch(
         &self,
+        org_id: &str,
         input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
         let now = Timestamp::now();
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let target_id = input.target_id.clone();
+        let scope = input.scope;
         let next = match input.action {
             KillAction::Release => KillSwitchState::Inactive,
             KillAction::Freeze => {
@@ -342,7 +381,27 @@ impl AppState {
 
         {
             let mut guard = self.inner.write().await;
-            guard.kill_switch = next.clone();
+            if input.action != KillAction::Release && !target_id.trim().is_empty() {
+                let owns_target = match scope {
+                    KillScope::Device => org_owns_device(&guard, org_id, &target_id, local),
+                    KillScope::Session => guard
+                        .respond
+                        .session_orgs
+                        .get(&target_id)
+                        .map_or_else(|| owns_unassigned(org_id, local), |owner| owner == org_id),
+                    KillScope::Organisation => target_id == "*" || target_id == org_id,
+                };
+                if !owns_target {
+                    return Err(CodedError::new(
+                        CODE_NOT_FOUND,
+                        format!("Kill-switch target `{target_id}` not found in this organisation."),
+                        "Select a target owned by your organisation.",
+                    ));
+                }
+            }
+            guard
+                .kill_switch_by_org
+                .insert(org_id.to_owned(), next.clone());
             guard.audit.insert(
                 0,
                 AuditEntry {
@@ -353,13 +412,14 @@ impl AppState {
                     actor: "console-operator".into(),
                     summary: format!("Updated kill switch state: {next:?}"),
                     target: "kill-switch".into(),
+                    org_id: Some(org_id.to_owned()),
                 },
             );
             self.persist_store(&guard)?;
         }
 
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            org_id,
             crate::access::perm::FINDING_READ,
             "kill_switch.updated",
             "Kill switch state updated".into(),

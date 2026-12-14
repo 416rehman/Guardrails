@@ -47,8 +47,8 @@ impl PostgresRelationalStore {
             if let Some(finding) = finding {
                 stmts.extend(crate::repos_core::wire_finding_statements(org, finding)?);
             }
-            for (namespace, key, payload) in kv_entries {
-                stmts.push(crate::repos_kv::wire_put_kv(org, namespace, key, payload));
+            for &(ns, key, val) in kv_entries {
+                stmts.push(crate::repos_kv::wire_put_kv(org, ns, key, val));
             }
             self.execute_wire_statements(&rls, &stmts)?;
             return Ok(());
@@ -70,8 +70,8 @@ impl PostgresRelationalStore {
         if let Some(finding) = finding {
             crate::repos_core::write_finding(&tx, org, finding)?;
         }
-        for (namespace, key, payload) in kv_entries {
-            crate::repos_kv::write_kv(&tx, org, namespace, key, payload)?;
+        for &(ns, key, val) in kv_entries {
+            crate::repos_kv::write_kv(&tx, org, ns, key, val)?;
         }
         tx.commit().map_err(pg_sql_err)
     }

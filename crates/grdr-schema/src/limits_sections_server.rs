@@ -182,6 +182,7 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "policy_changes_per_tenant",
             "managed_resources_per_collection",
             "mcp_proposals_per_tenant",
+            "audit_ring_total_entries",
         ],
     ),
     (RPC_SECTION, RPC_KEYS),

@@ -283,7 +283,12 @@ impl GitopsStore {
         auth: &AuthContext,
         change_id: &str,
     ) -> Result<PolicyChangeRecord, ApiError> {
-        let current_packs = app_state.inner.read().await.packs.clone();
+        let current_packs = app_state
+            .inner
+            .read()
+            .await
+            .packs_for(&auth.tenant_id)
+            .to_vec();
         let _gate = self.kv.lock().await;
         let loaded = self.load_change(auth, change_id)?;
         let loaded_version = loaded.version;
@@ -350,7 +355,24 @@ impl GitopsStore {
             )
         })?;
         let candidate_packs = self.load_candidates(auth, change_id)?.unwrap_or_default();
-        let attempts = app_state.inner.read().await.attempts.clone();
+        let local = app_state.outbox_mode() != crate::store::OutboxMode::Shared;
+        let attempts: Vec<_> = {
+            let guard = app_state.inner.read().await;
+            guard
+                .attempts
+                .iter()
+                .filter(|attempt| {
+                    crate::store::org_owns_record(
+                        &guard,
+                        &auth.tenant_id,
+                        &attempt.session_id,
+                        &attempt.device_id,
+                        local,
+                    )
+                })
+                .cloned()
+                .collect()
+        };
         let summary = run_four_bucket_simulation(
             &attempts,
             &candidate_packs,

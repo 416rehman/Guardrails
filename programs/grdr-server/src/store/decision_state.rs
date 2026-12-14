@@ -10,6 +10,7 @@ use grdr_model::{
 use jiff::Timestamp;
 use uuid::Uuid;
 
+use super::device_audit::keep_within_budgets;
 use super::{MAX_RETAINED_EVENTS, StoreData};
 
 pub(crate) fn record_attempt_and_receipt(
@@ -18,26 +19,43 @@ pub(crate) fn record_attempt_and_receipt(
     receipt: DecisionReceipt,
     now: Timestamp,
 ) {
-    bump_rule_counters(&mut guard.packs, &receipt);
+    let org_id = guard
+        .org_for_record(&attempt.session_id, &attempt.device_id)
+        .to_owned();
+    record_receipt_side_effects(guard, &org_id, &attempt.device_name, &receipt, now);
+
+    guard.attempts.push(attempt);
+    guard.receipts.push(receipt);
+    trim_retained(guard);
+}
+
+pub(crate) fn record_receipt_side_effects(
+    guard: &mut StoreData,
+    org_id: &str,
+    device_name: &str,
+    receipt: &DecisionReceipt,
+    now: Timestamp,
+) {
+    bump_rule_counters(guard, org_id, receipt);
 
     if receipt.verdict == Verdict::StepUp {
         let (rule_title, required_grade) =
-            find_rule_metadata(&guard.packs, receipt.rule_id.as_deref());
+            find_rule_metadata(guard.packs_for(org_id), receipt.rule_id.as_deref());
         guard.approvals.insert(
             0,
             ApprovalRequest {
                 id: format!("apr_{}", Uuid::now_v7().simple()),
                 receipt_id: receipt.receipt_id.clone(),
-                session_id: attempt.session_id.clone(),
-                device_id: attempt.device_id.clone(),
-                device_name: attempt.device_name.clone(),
-                agent_name: attempt.agent_name.clone(),
-                action_class: attempt.action_class,
-                target: attempt.target.clone(),
+                session_id: receipt.session_id.clone(),
+                device_id: receipt.device_id.clone(),
+                device_name: device_name.to_owned(),
+                agent_name: receipt.agent_name.clone(),
+                action_class: receipt.action_class,
+                target: receipt.target.clone(),
                 rule_id: receipt
                     .rule_id
                     .clone()
-                    .unwrap_or_else(|| "essentials.credential-stores".into()),
+                    .unwrap_or_else(|| "policy.step_up".into()),
                 rule_title,
                 required_grade,
                 reason: receipt.reason.clone(),
@@ -49,13 +67,9 @@ pub(crate) fn record_attempt_and_receipt(
         );
     }
 
-    if let Some(finding) = detect::finding_from_receipt(&receipt, &attempt.device_name) {
+    if let Some(finding) = detect::finding_from_receipt(receipt, device_name) {
         guard.findings.insert(0, finding);
     }
-
-    guard.attempts.push(attempt);
-    guard.receipts.push(receipt);
-    trim_retained(guard);
 }
 
 pub(crate) fn trim_retained(guard: &mut StoreData) {
@@ -65,24 +79,43 @@ pub(crate) fn trim_retained(guard: &mut StoreData) {
     }
     if guard.receipts.len() > MAX_RETAINED_EVENTS {
         let drop_count = guard.receipts.len().saturating_sub(MAX_RETAINED_EVENTS);
-        guard.receipts.drain(..drop_count);
+        let now = Timestamp::now();
+        let orgs = &guard.respond;
+        for dropped in guard.receipts.drain(..drop_count) {
+            let owner = orgs
+                .device_orgs
+                .get(&dropped.device_id)
+                .or_else(|| orgs.session_orgs.get(&dropped.session_id));
+            guard
+                .retained
+                .record(owner.map(String::as_str), dropped.decided_at, now);
+        }
     }
-    super::device_audit::cap_audit(&mut guard.audit);
+    keep_within_budgets(&mut guard.audit);
 }
 
-pub(crate) fn bump_rule_counters(packs: &mut [PolicyPack], receipt: &DecisionReceipt) {
+pub(crate) fn bump_rule_counters(guard: &mut StoreData, org_id: &str, receipt: &DecisionReceipt) {
     let Some(rule_id) = &receipt.rule_id else {
         return;
     };
-    for pack in packs {
-        if let Some(rule) = pack.rules.iter_mut().find(|r| &r.id == rule_id) {
-            rule.hits = rule.hits.saturating_add(1);
-            if receipt.verdict == Verdict::StepUp {
-                rule.would_ask_hits = rule.would_ask_hits.saturating_add(1);
-            } else if receipt.verdict == Verdict::Deny {
-                rule.would_block_hits = rule.would_block_hits.saturating_add(1);
-            }
-        }
+    let rule_exists = guard
+        .packs_for(org_id)
+        .iter()
+        .any(|pack| pack.rules.iter().any(|rule| &rule.id == rule_id));
+    if !rule_exists {
+        return;
+    }
+    let counters = guard
+        .rule_hits_by_org
+        .entry(org_id.to_owned())
+        .or_default()
+        .entry(rule_id.clone())
+        .or_default();
+    counters.hits = counters.hits.saturating_add(1);
+    if receipt.verdict == Verdict::StepUp {
+        counters.would_ask_hits = counters.would_ask_hits.saturating_add(1);
+    } else if receipt.verdict == Verdict::Deny {
+        counters.would_block_hits = counters.would_block_hits.saturating_add(1);
     }
 }
 

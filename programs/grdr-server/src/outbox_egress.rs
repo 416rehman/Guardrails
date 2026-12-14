@@ -194,6 +194,7 @@ impl AppState {
                 summary: change.summary(),
                 target: change.org_id.as_str().to_owned(),
                 timestamp: Timestamp::now(),
+                org_id: Some(change.org_id.as_str().to_owned()),
             },
         );
         self.persist_store_snapshot(&guard)
