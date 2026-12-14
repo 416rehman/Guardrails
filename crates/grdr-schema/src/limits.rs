@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use crate::limits_airgap::parse_airgap;
+pub use crate::limits_connector_wasm::WasmComponentLimits;
 pub use crate::limits_docs::DocsLimits;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
@@ -274,6 +275,8 @@ mod tests {
         assert_eq!(cfg.endpoint.windows_sensor.driver_max_payload_bytes, 65_536);
         assert_eq!(cfg.endpoint.sandbox.floor_pubkey_max_bytes, 512);
         assert_eq!(cfg.endpoint.sandbox.default_cgroup_pids_max, 256);
+        assert_eq!(cfg.endpoint.hook.offline_lock_timeout_ms, 50);
+        assert_eq!(cfg.endpoint.hook.offline_lock_poll_ms, 5);
     }
 
     #[test]
@@ -286,6 +289,28 @@ mod tests {
                 validate_limits(&cfg),
                 Err(LimitsError::InvalidBound { key, .. })
                     if key == "endpoint.latency_ms.watchdog_margin"
+            ));
+        }
+    }
+
+    #[test]
+    fn offline_hook_lock_timeout_is_bounded_by_shim_hang_max() {
+        let mut cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        cfg.endpoint.hook.offline_lock_timeout_ms =
+            u64::from(cfg.endpoint.latency_ms.shim_hang_max) + 1;
+        assert!(matches!(
+            validate_limits(&cfg),
+            Err(LimitsError::InvalidBound { key, .. })
+                if key == "endpoint.hook.offline_lock_timeout_ms"
+        ));
+        for missing_line in [
+            "offline_lock_timeout_ms = 50\n",
+            "offline_lock_poll_ms = 5\n",
+        ] {
+            let missing = EMBEDDED_LIMITS_TOML.replace(missing_line, "");
+            assert!(matches!(
+                parse_limits_toml(&missing),
+                Err(LimitsError::MissingKey { .. })
             ));
         }
     }
