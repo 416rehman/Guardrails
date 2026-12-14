@@ -8,6 +8,10 @@
 pub mod dir_lock;
 pub mod identity;
 mod io;
+pub mod outbox_key;
+pub mod outbox_keystore;
+pub mod outbox_queries;
+pub mod outbox_sink;
 mod public_url;
 pub mod render;
 mod schema;

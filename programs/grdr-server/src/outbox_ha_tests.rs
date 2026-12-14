@@ -401,3 +401,88 @@ async fn postgres_delivery_child() {
             .unwrap();
     }
 }
+
+/// What `grdr server migrate` writes through the outbox import is what a cluster server reads.
+#[test]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable PostgreSQL database"]
+fn imported_destinations_and_dead_letters_open_as_a_cluster_server_reads_them() {
+    use grdr_ports::{
+        OutboxConfigSnapshot, OutboxDeadLetterRow, OutboxDestinationRow, OutboxImportPort,
+    };
+    use grdr_rel_postgres::{OutboxSeal, SealedOutboxImport};
+
+    use super::dispatch::{DeadLetterEntry, StoredOutboxJob};
+
+    let (pg, _worker) = replica("import");
+    let org = OrgId::new(format!("org-import-{}", uuid::Uuid::now_v7().simple())).unwrap();
+    let spec = OutboxDestinationSpec {
+        destination_id: DESTINATION.into(),
+        endpoint_url: "https://sink.example/ingest?token=t0k".into(),
+        host_constraints: Vec::new(),
+        sink_kind: OutboxSinkKind::WebhookEd25519,
+        paused: false,
+        feed: Default::default(),
+    };
+    let event = envelope(&org, "item-1", 1);
+    let entry = DeadLetterEntry {
+        item_id: "item-1".into(),
+        destination_id: DESTINATION.into(),
+        dedup_key: event.dedup_key.clone(),
+        reason: "HTTP 503".into(),
+        dead_lettered_at_secs: 1_700_000_000,
+        stored_job: StoredOutboxJob {
+            item_id: "item-1".into(),
+            destination_id: DESTINATION.into(),
+            dedup_key: event.dedup_key.clone(),
+            route_fingerprint: spec.route_fingerprint(),
+            organisation_id: org.as_str().into(),
+            dispatch: OutboxDispatchPayload::ExportEnvelopes {
+                envelopes: vec![event],
+            },
+            attempts: 5,
+        },
+        route_fingerprint: spec.route_fingerprint(),
+    };
+    let import = SealedOutboxImport::new(
+        pg.clone(),
+        OutboxSeal::new(AeadKey::from_bytes(TEST_OUTBOX_KEY)),
+    );
+    let org_ctx = SingleCtx::new(org.clone());
+    import
+        .import_outbox_config(
+            &org_ctx,
+            &OutboxConfigSnapshot {
+                destinations: vec![OutboxDestinationRow {
+                    destination_id: DESTINATION.into(),
+                    spec_json: serde_json::to_string(&spec).unwrap().into(),
+                }],
+                egress_json: None,
+            },
+        )
+        .unwrap();
+    import
+        .import_dead_letter_batch(
+            &org_ctx,
+            None,
+            &[OutboxDeadLetterRow {
+                item_id: "item-1".into(),
+                entry_json: serde_json::to_string(&entry).unwrap().into(),
+                dead_lettered_at_secs: entry.dead_lettered_at_secs,
+            }],
+            true,
+        )
+        .unwrap();
+    let cluster = OutboxStore::shared(pg, AeadKey::from_bytes(TEST_OUTBOX_KEY)).unwrap();
+    let loaded: Vec<OutboxDestinationSpec> = cluster
+        .load_destinations()
+        .unwrap()
+        .into_iter()
+        .filter(|(o, _)| o == &org)
+        .map(|(_, s)| s)
+        .collect();
+    assert_eq!(loaded, vec![spec]);
+    assert_eq!(
+        cluster.dead_letter_for_replay(&org, "item-1").unwrap(),
+        Some(entry)
+    );
+}
