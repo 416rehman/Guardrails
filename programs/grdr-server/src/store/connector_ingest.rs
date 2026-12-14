@@ -47,12 +47,20 @@ impl AppState {
                     .remove(&attempt.session_id)
                     .unwrap_or_else(|| session::SessionRuleState::new(attempt.session_id.clone()));
                 let judged = {
-                    let data = &mut *guard;
+                    let org_id = guard
+                        .org_for_record(
+                            &attempt.session_id,
+                            &attempt.device_id,
+                            self.org_id().as_str(),
+                        )
+                        .to_owned();
+                    let packs = guard.packs_for(&org_id).to_vec();
+                    let kill_switch = guard.kill_switch_for(&org_id).clone();
                     policy::evaluate_with_session(
                         &attempt,
-                        &data.packs,
+                        &packs,
                         &mut [],
-                        &data.kill_switch,
+                        &kill_switch,
                         &mut state,
                         now,
                     )
@@ -101,9 +109,7 @@ impl AppState {
         }
         let mut guard = self.inner.write().await;
         let Some(conn) = guard
-            .surfaces
-            .compliance
-            .as_mut()
+            .compliance_mut(organisation_id)
             .and_then(|comp| comp.connectors.iter_mut().find(|c| c.id == source_id))
         else {
             return;
@@ -124,6 +130,7 @@ impl AppState {
     /// trail and in every audit export.
     pub(crate) async fn record_feed_audit(
         &self,
+        org_id: &str,
         kind: &str,
         source_id: &str,
         summary: String,
@@ -131,6 +138,7 @@ impl AppState {
         let mut guard = self.inner.write().await;
         push_compliance_audit(
             &mut guard,
+            org_id,
             Timestamp::now(),
             kind,
             source_id.to_owned(),

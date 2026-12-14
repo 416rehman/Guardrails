@@ -19,7 +19,9 @@ use grdr_proto::common::{ErrorClass, ErrorDetail, ErrorInfo};
 
 use crate::aip::pagination::PaginationError;
 use crate::store::device_credentials::{CODE_DEVICE_FORBIDDEN, CODE_DEVICE_PROOF};
-use crate::store::{CODE_OPERATOR_AUDIT_TAMPERED, CODE_STORE_WRITER_STANDBY};
+use crate::store::{
+    CODE_CONNECT_NOT_FOUND, CODE_OPERATOR_AUDIT_TAMPERED, CODE_STORE_WRITER_STANDBY,
+};
 use grdr_wire::device_request::DEVICE_NOT_ENROLLED;
 
 pub const REQUEST_ID_HEADER: &str = "grdr-request-id";
@@ -220,89 +222,91 @@ impl ApiError {
     }
 
     pub fn from_coded(err: CodedError) -> Self {
-        let (code, reason, class) =
-            if matches!(err.code.as_str(), CODE_NOT_FOUND | DEVICE_NOT_ENROLLED) {
-                (
-                    ConnectCode::NotFound,
-                    "RESOURCE_NOT_FOUND",
-                    ErrorClass::NotFound,
-                )
-            } else if err.code == CODE_UNAUTHORIZED
-                || err.code == CODE_DEVICE_PROOF
-                || err.code == crate::store::policy_ops::CODE_POLICY_SUBJECT_REQUIRED
-            {
-                (
-                    ConnectCode::Unauthenticated,
-                    "UNAUTHENTICATED",
-                    ErrorClass::Auth,
-                )
-            } else if err.code == crate::store::organisation::CODE_ORGANISATION_DEFERRED {
-                (
-                    ConnectCode::Unavailable,
-                    "ORGANISATION_INGEST_DEFERRED",
-                    ErrorClass::Internal,
-                )
-            } else if err.code == CODE_STORE_WRITER_STANDBY {
-                (
-                    ConnectCode::Unavailable,
-                    "REPLICA_STANDBY",
-                    ErrorClass::Internal,
-                )
-            } else if err.code == CODE_DAEMON_UNREACHABLE {
-                (
-                    ConnectCode::Unavailable,
-                    "DAEMON_UNREACHABLE",
-                    ErrorClass::Internal,
-                )
-            } else if err.code == CODE_STORE_IO {
-                (ConnectCode::Internal, "STORE_IO", ErrorClass::Internal)
-            } else if err.code == CODE_STORE_CORRUPT {
-                (ConnectCode::Internal, "STORE_CORRUPT", ErrorClass::Internal)
-            } else if err.code == CODE_OPERATOR_AUDIT_TAMPERED {
-                (
-                    ConnectCode::FailedPrecondition,
-                    "OPERATOR_AUDIT_TAMPERED",
-                    ErrorClass::Internal,
-                )
-            } else if err.code == CODE_CONFLICT {
-                (
-                    ConnectCode::FailedPrecondition,
-                    "PRECONDITION_CONFLICT",
-                    ErrorClass::Conflict,
-                )
-            } else if matches!(
-                err.code.as_str(),
-                crate::store::organisation::CODE_ORGANISATION_SHRED_EARLY
-                    | crate::store::organisation::CODE_ORGANISATION_HELD
-                    | crate::store::organisation::CODE_ORGANISATION_SECOND_OPERATOR
-            ) {
-                (
-                    ConnectCode::FailedPrecondition,
-                    "ORGANISATION_LIFECYCLE_PRECONDITION",
-                    ErrorClass::Conflict,
-                )
-            } else if err.code == grdr_ports::CODE_TENANT_SCOPE_MISMATCH {
-                (
-                    ConnectCode::PermissionDenied,
-                    "PERMISSION_DENIED",
-                    ErrorClass::Permission,
-                )
-            } else if matches!(
-                err.code.as_str(),
-                CODE_POLICY_DENIED | CODE_DEVICE_FORBIDDEN
-            ) {
-                (
-                    ConnectCode::PermissionDenied,
-                    "POLICY_DENIED",
-                    ErrorClass::Permission,
-                )
-            } else {
-                (
-                    ConnectCode::InvalidArgument,
-                    "INVALID_ARGUMENT",
-                    ErrorClass::Validation,
-                )
-            };
+        let (code, reason, class) = if matches!(
+            err.code.as_str(),
+            CODE_NOT_FOUND | DEVICE_NOT_ENROLLED | CODE_CONNECT_NOT_FOUND
+        ) {
+            (
+                ConnectCode::NotFound,
+                "RESOURCE_NOT_FOUND",
+                ErrorClass::NotFound,
+            )
+        } else if err.code == CODE_UNAUTHORIZED
+            || err.code == CODE_DEVICE_PROOF
+            || err.code == crate::store::policy_ops::CODE_POLICY_SUBJECT_REQUIRED
+        {
+            (
+                ConnectCode::Unauthenticated,
+                "UNAUTHENTICATED",
+                ErrorClass::Auth,
+            )
+        } else if err.code == crate::store::organisation::CODE_ORGANISATION_DEFERRED {
+            (
+                ConnectCode::Unavailable,
+                "ORGANISATION_INGEST_DEFERRED",
+                ErrorClass::Internal,
+            )
+        } else if err.code == CODE_STORE_WRITER_STANDBY {
+            (
+                ConnectCode::Unavailable,
+                "REPLICA_STANDBY",
+                ErrorClass::Internal,
+            )
+        } else if err.code == CODE_DAEMON_UNREACHABLE {
+            (
+                ConnectCode::Unavailable,
+                "DAEMON_UNREACHABLE",
+                ErrorClass::Internal,
+            )
+        } else if err.code == CODE_STORE_IO {
+            (ConnectCode::Internal, "STORE_IO", ErrorClass::Internal)
+        } else if err.code == CODE_STORE_CORRUPT {
+            (ConnectCode::Internal, "STORE_CORRUPT", ErrorClass::Internal)
+        } else if err.code == CODE_OPERATOR_AUDIT_TAMPERED {
+            (
+                ConnectCode::FailedPrecondition,
+                "OPERATOR_AUDIT_TAMPERED",
+                ErrorClass::Internal,
+            )
+        } else if err.code == CODE_CONFLICT {
+            (
+                ConnectCode::FailedPrecondition,
+                "PRECONDITION_CONFLICT",
+                ErrorClass::Conflict,
+            )
+        } else if matches!(
+            err.code.as_str(),
+            crate::store::organisation::CODE_ORGANISATION_SHRED_EARLY
+                | crate::store::organisation::CODE_ORGANISATION_HELD
+                | crate::store::organisation::CODE_ORGANISATION_SECOND_OPERATOR
+        ) {
+            (
+                ConnectCode::FailedPrecondition,
+                "ORGANISATION_LIFECYCLE_PRECONDITION",
+                ErrorClass::Conflict,
+            )
+        } else if err.code == grdr_ports::CODE_TENANT_SCOPE_MISMATCH {
+            (
+                ConnectCode::PermissionDenied,
+                "PERMISSION_DENIED",
+                ErrorClass::Permission,
+            )
+        } else if matches!(
+            err.code.as_str(),
+            CODE_POLICY_DENIED | CODE_DEVICE_FORBIDDEN
+        ) {
+            (
+                ConnectCode::PermissionDenied,
+                "POLICY_DENIED",
+                ErrorClass::Permission,
+            )
+        } else {
+            (
+                ConnectCode::InvalidArgument,
+                "INVALID_ARGUMENT",
+                ErrorClass::Validation,
+            )
+        };
         Self::new(ApiErrorInner {
             code,
             grdr_code: err.code,

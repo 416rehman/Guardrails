@@ -359,7 +359,7 @@ pub(crate) fn collect_recorded_bases_and_resolve(
 impl super::AppState {
     pub async fn compliance_setting_sources(&self, tenant_id: &str) -> Vec<SettingValueSource> {
         let guard = self.inner.read().await;
-        match guard.effective_compliance() {
+        match guard.effective_compliance_for(tenant_id) {
             Some(comp) => {
                 let summary = super::surfaces_comply_helpers::build_retention_summary(
                     &comp,
@@ -477,7 +477,7 @@ mod tests {
         assert_eq!(preset_src.source, "distribution");
         assert!(ws.config_options.is_some());
 
-        let connect = state.connect_config().await.expect("connect config");
+        let connect = state.connect_config(&org_id).await.expect("connect config");
         assert_eq!(connect.default_key_profile, "enforced");
         assert_eq!(connect.default_key_wave, "wave-canary");
         assert_eq!(connect.default_key_max_uses, 25);

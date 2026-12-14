@@ -66,8 +66,15 @@ pub async fn rotate_device_key(
                 Err(invalid_proof())
             };
             audit_denial(&state, "device.rotation_denied", &endpoint, result).await?;
+            let org_id = state
+                .inner
+                .read()
+                .await
+                .org_for_device(&endpoint.proof.device_id, state.org_id().as_str())
+                .to_owned();
             state
-                .audit_endpoint(
+                .audit_org_endpoint(
+                    &org_id,
                     "device.key_rotated",
                     &endpoint.proof.device_id,
                     &endpoint.proof.device_id,
@@ -90,11 +97,11 @@ pub async fn revoke_device(State(state): State<AppState>, request: Request<Body>
         |state, auth, req: RevokeDeviceRequest| async move {
             require_device_administrator(&state, &auth)?;
             state
-                .revoke_endpoint(&req.device_id)
-                .await
-                .map_err(crate::rpc::scoped_resource_error)?;
+                .revoke_endpoint(&auth.tenant_id, &req.device_id)
+                .await?;
             state
-                .audit_endpoint(
+                .audit_org_endpoint(
+                    &auth.tenant_id,
                     "device.revoked",
                     &auth.principal_id,
                     &req.device_id,
@@ -120,11 +127,11 @@ pub async fn allow_device_reenrolment(
             let raw_key = req.replacement_key.ok_or_else(invalid_proof)?;
             let replacement = parse_device_key(raw_key)?;
             state
-                .allow_endpoint_reenrolment(&req.device_id, &replacement)
-                .await
-                .map_err(crate::rpc::scoped_resource_error)?;
+                .allow_endpoint_reenrolment(&auth.tenant_id, &req.device_id, &replacement)
+                .await?;
             state
-                .audit_endpoint(
+                .audit_org_endpoint(
+                    &auth.tenant_id,
                     "device.reenrolment_allowed",
                     &auth.principal_id,
                     &req.device_id,

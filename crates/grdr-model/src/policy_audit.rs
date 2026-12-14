@@ -30,6 +30,7 @@ pub struct PolicyAuditChange {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEntry {
+    /// The organisation the entry belongs to; `None` for server-wide entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub organisation: Option<String>,
     pub id: String,

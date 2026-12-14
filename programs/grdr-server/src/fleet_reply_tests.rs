@@ -340,7 +340,10 @@ fn server_reply_is_accepted_by_the_uplink_worker_and_the_daemon_verifier() {
         .expect("the daemon verifier accepts the proof the worker forwards");
     let (server_packs, server_kill_switch) = fleet.runtime.block_on(async {
         let guard = fleet.state.inner.read().await;
-        (guard.packs.clone(), guard.kill_switch.clone())
+        (
+            guard.packs_for(fleet.state.org_id().as_str()).to_vec(),
+            guard.kill_switch_for(fleet.state.org_id().as_str()).clone(),
+        )
     });
     assert_eq!(applied.device.id, test_device_id(DEVICE_LABEL));
     assert!(!applied.packs.is_empty());
@@ -743,6 +746,8 @@ fn a_check_in_trims_the_audit_log_to_its_retention_bound() {
             summary: "filler".to_owned(),
             target: "none".to_owned(),
         });
+        let mut filler = filler;
+        filler.organisation = Some(fleet.state.org_id().to_string());
         guard.audit = vec![filler; 700];
         guard.audit.len()
     });

@@ -508,8 +508,20 @@ pub(crate) async fn audit_denial<T>(
             Err(error.into())
         }
         Err(error) => {
+            let org_id = state
+                .inner
+                .read()
+                .await
+                .org_for_device(&endpoint.proof.device_id, state.org_id().as_str())
+                .to_owned();
             state
-                .audit_endpoint(kind, "device", &endpoint.proof.device_id, &error.code)
+                .audit_org_endpoint(
+                    &org_id,
+                    kind,
+                    "device",
+                    &endpoint.proof.device_id,
+                    &error.code,
+                )
                 .await?;
             Err(error.into())
         }

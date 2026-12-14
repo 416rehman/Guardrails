@@ -1575,7 +1575,7 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
 
     use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
 
-    let app = AppState::init(StorageBackend::Memory, false).expect("init store");
+    let app = crate::store::organisation_tests::tenant_with_id("Acme", "usr_acme", "org-acme");
     let mut rx = app.live_tx.subscribe();
 
     let kp1 = SigningKeypair::generate().expect("kp1");
@@ -1652,4 +1652,36 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
     );
     assert!(seen.iter().all(|ev| ev.tenant == "org-acme"));
     assert!(!seen.iter().any(|ev| ev.tenant == "org-default"));
+
+    let guard = app.inner.read().await;
+    let acme_audit = app
+        .audit_snapshot_for(&guard, "org-acme")
+        .expect("acme audit");
+    let default_audit = app
+        .audit_snapshot_for(&guard, super::organisation_tests::FIXTURE_ID)
+        .expect("default audit");
+    assert!(
+        acme_audit
+            .iter()
+            .all(|a| a.organisation.as_deref() == Some("org-acme"))
+    );
+    for kind in [
+        "roster.updated",
+        "response.action",
+        "privacy.config.updated",
+    ] {
+        assert!(
+            acme_audit.iter().any(|a| a.kind == kind),
+            "expected `{kind}` in org-acme audit snapshot"
+        );
+        assert!(
+            !default_audit.iter().any(|a| a.kind == kind),
+            "unexpected `{kind}` leaked into DEFAULT_TENANT audit snapshot"
+        );
+    }
+    assert!(
+        !default_audit
+            .iter()
+            .any(|a| a.organisation.as_deref() == Some("org-acme"))
+    );
 }

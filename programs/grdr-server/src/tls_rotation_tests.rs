@@ -482,7 +482,7 @@ async fn revoked_devices_are_not_waited_for_and_unreported_ones_are() {
 
     server
         .state
-        .revoke_endpoint(&lost.id)
+        .revoke_endpoint(server.state.org_id().as_str(), &lost.id)
         .await
         .expect("revoke");
     server.refresh();

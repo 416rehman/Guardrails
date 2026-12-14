@@ -23,7 +23,7 @@ use super::organisation::{
     DeletionQuorum, LifecycleChange, Organisation, OrganisationDirectory, OrganisationState,
     OwnerOfRecord,
 };
-use super::surfaces_comply_seed::ensure_compliance_seeded;
+use super::surfaces_comply_seed::ensure_compliance_seeded_for;
 use super::users::DirectoryUserRecord;
 use super::{AppState, StorageBackend};
 use crate::auth::{
@@ -169,8 +169,8 @@ async fn seed_tenant_data(app: &AppState, org: &OrgId) {
 async fn set_legal_hold(app: &AppState, org: &OrgId, lifecycle: HoldLifecycle) {
     let now = Timestamp::now();
     let mut store = app.inner.write().await;
-    ensure_compliance_seeded(&mut store, now);
-    let compliance = store.surfaces.compliance.as_mut().unwrap();
+    ensure_compliance_seeded_for(&mut store, org.as_str(), now);
+    let compliance = store.compliance_mut(org.as_str()).unwrap();
     if compliance.legal_holds.is_empty() {
         let mut ledger = HoldsLedger::default();
         let hold = ledger
@@ -277,9 +277,7 @@ async fn deletion_waits_for_holds_and_the_cancel_window_then_shreds_key_first() 
         .inner
         .read()
         .await
-        .surfaces
-        .compliance
-        .as_ref()
+        .compliance_for(org.as_str())
         .unwrap()
         .legal_holds[0]
         .hold_id

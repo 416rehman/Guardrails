@@ -14,6 +14,7 @@ use crate::connect_error::ApiError;
 use crate::store::policy_ops::pack_revision_error;
 
 pub(crate) struct PolicyApplyAudit<'a> {
+    pub org_id: Option<&'a str>,
     pub actor: &'a str,
     pub approver: Option<&'a str>,
     pub source: PolicyAuditSource,
@@ -71,7 +72,7 @@ impl PolicyApplyAudit<'_> {
 
     pub fn fallback_entry(&self, target: &str) -> AuditEntry {
         AuditEntry {
-            organisation: None,
+            organisation: self.org_id.map(str::to_owned),
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: Timestamp::now(),
             kind: "policy.gitops.applied".into(),
@@ -90,7 +91,7 @@ impl PolicyApplyAudit<'_> {
         (target, before, after): (&str, Option<&PolicyRule>, Option<&PolicyRule>),
     ) -> AuditEntry {
         AuditEntry {
-            organisation: None,
+            organisation: self.org_id.map(str::to_owned),
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp,
             kind: "policy.gitops.applied".into(),

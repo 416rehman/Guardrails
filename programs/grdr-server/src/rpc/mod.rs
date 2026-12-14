@@ -3,6 +3,7 @@
 
 pub(crate) mod access;
 pub mod activity;
+pub mod activity_reads;
 mod authorize;
 pub(crate) mod contract;
 pub mod device_keys;
@@ -13,10 +14,11 @@ pub mod operator;
 pub mod operator_audit;
 pub mod operator_organisation;
 pub mod overview;
-mod pagination;
+mod paging;
 pub mod policy;
 pub(crate) mod quota;
 pub mod response;
+pub mod saved_views;
 pub mod support_access;
 #[cfg(test)]
 mod support_access_store_tests;
@@ -56,10 +58,12 @@ use crate::store::AppState;
 use crate::store::access_audit::AccessChannel;
 
 use authorize::authorize_descriptor;
+pub(crate) use authorize::permission_denied_err;
 use contract::Replay;
 pub use contract::RpcContract;
-pub use pagination::{
-    CollectionPageSpec, PageParams, page_collection_at, page_collection_ctx, revision_for_ctx,
+pub use paging::{
+    CollectionPageSpec, PageBinding, PageParams, page_collection_at, page_collection_bound,
+    page_collection_ctx, revision_for_ctx,
 };
 
 pub(crate) const PUBLIC_HEALTH_PRINCIPAL_ID: &str = "public-health";
@@ -79,7 +83,6 @@ pub(crate) trait RpcState {
     fn delete_access_record(&self, operator: bool, key: &str)
     -> Result<(), grdr_model::CodedError>;
 }
-
 /// One call past authorisation and its quota.
 struct Call {
     desc: &'static MethodDescriptor,
@@ -96,6 +99,18 @@ struct Execution<S> {
     parts: Parts,
     enc: WireEncoding,
     replay: Replay,
+}
+
+/// Post-audit work run only after the handler's `AuditClass::SensitiveRead` entry is persisted.
+pub(crate) type AuditCommitHook = Pin<Box<dyn Future<Output = Result<(), ApiError>> + Send>>;
+
+/// Handler output with optional customer-organisation attribution and post-audit commit work for
+/// grant-scoped operator reads (`AuditClass::SensitiveRead`).
+pub(crate) struct AuditedResponse<Resp> {
+    pub(crate) response: Resp,
+    pub(crate) revision: Option<RevisionMeta>,
+    pub(crate) accessed_organisation: Option<String>,
+    pub(crate) on_audited: Option<AuditCommitHook>,
 }
 
 impl RpcState for AppState {
@@ -125,18 +140,6 @@ impl RpcState for AppState {
     ) -> Result<(), grdr_model::CodedError> {
         AppState::delete_access_record(self, operator, key)
     }
-}
-
-/// Post-audit work run only after the handler's `AuditClass::SensitiveRead` entry is persisted.
-pub(crate) type AuditCommitHook = Pin<Box<dyn Future<Output = Result<(), ApiError>> + Send>>;
-
-/// Handler output with optional customer-organisation attribution and post-audit commit work for
-/// grant-scoped operator reads (`AuditClass::SensitiveRead`).
-pub(crate) struct AuditedResponse<Resp> {
-    pub(crate) response: Resp,
-    pub(crate) revision: Option<RevisionMeta>,
-    pub(crate) accessed_organisation: Option<String>,
-    pub(crate) on_audited: Option<AuditCommitHook>,
 }
 
 #[allow(
@@ -516,26 +519,4 @@ impl<S: RpcState + Clone> Execution<S> {
             Replay::Untracked | Replay::Stored(_) => response,
         }
     }
-}
-
-pub(crate) fn scoped_resource_error(error: grdr_model::CodedError) -> ApiError {
-    if error.code == grdr_model::error::CODE_NOT_FOUND {
-        return permission_denied_err(
-            "The resource is unavailable in this organisation.",
-            "Use a resource identifier from the authenticated organisation.",
-        );
-    }
-    ApiError::from_coded(error)
-}
-
-pub(crate) fn permission_denied_err(message: &str, fix: &str) -> ApiError {
-    ApiError::new(ApiErrorInner {
-        code: ConnectCode::PermissionDenied,
-        grdr_code: CODE_PERMISSION_DENIED.into(),
-        reason: "PERMISSION_DENIED".into(),
-        class: ErrorClass::Permission,
-        message: message.into(),
-        fix: fix.into(),
-        metadata: std::collections::BTreeMap::new(),
-    })
 }

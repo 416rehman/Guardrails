@@ -2726,3 +2726,72 @@ async fn device_code_cross_replica_visibility_and_single_use_cas_consumption() {
     .await;
     assert_eq!(st_poll_exp, StatusCode::BAD_REQUEST, "{poll_exp}");
 }
+
+#[tokio::test]
+async fn federation_multi_org_audit_entries_never_leak_to_default_tenant() {
+    let default_state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let (acme_app, acme_fed) = acme_router();
+    let acme_state = acme_fed.app.clone();
+
+    let (st_scim, _) = send_json(
+        &acme_app,
+        "POST",
+        "/scim/v2/Users",
+        Some("acme-admin"),
+        &[],
+        Some(serde_json::json!({
+            "externalId": "usr_acme_scim_1",
+            "userName": "alice@acme.test",
+            "displayName": "Alice Acme"
+        })),
+    )
+    .await;
+    assert_eq!(st_scim, StatusCode::OK);
+
+    acme_fed
+        .append_audit(
+            "org-acme",
+            "federation.cross_tenant.check",
+            "usr_acme",
+            "Scoped federation check".into(),
+            "tgt-acme".into(),
+        )
+        .await
+        .expect("append_audit");
+
+    let g = acme_state.inner.read().await;
+    let acme_audit = acme_state
+        .audit_snapshot_for(&g, "org-acme")
+        .expect("org-acme audit");
+    let same_store_default = acme_state
+        .audit_snapshot_for(&g, crate::store::organisation_tests::FIXTURE_ID)
+        .expect("default audit");
+    let g_default = default_state.inner.read().await;
+    let default_audit = default_state
+        .audit_snapshot_for(&g_default, crate::store::organisation_tests::FIXTURE_ID)
+        .expect("default store audit");
+    assert!(
+        acme_audit
+            .iter()
+            .all(|entry| entry.organisation.as_deref() == Some("org-acme"))
+    );
+    for kind in ["scim.user.provisioned", "federation.cross_tenant.check"] {
+        assert!(
+            acme_audit.iter().any(|entry| entry.kind == kind),
+            "missing `{kind}` in org-acme audit snapshot"
+        );
+        assert!(
+            !same_store_default.iter().any(|entry| entry.kind == kind),
+            "unexpected `{kind}` leaked into default tenant snapshot"
+        );
+        assert!(
+            !default_audit.iter().any(|entry| entry.kind == kind),
+            "unexpected `{kind}` leaked into default store audit snapshot"
+        );
+    }
+    assert!(
+        !default_audit
+            .iter()
+            .any(|entry| entry.organisation.as_deref() == Some("org-acme"))
+    );
+}

@@ -139,6 +139,9 @@ impl AppState {
             }
             return Err(err);
         }
+        let device_org = guard
+            .org_for_device(&device_id, self.org_id().as_str())
+            .to_owned();
         let (packs, grants, kill_switch) = {
             let code_before = previous
                 .as_ref()
@@ -147,7 +150,7 @@ impl AppState {
             let code_now = device.last_refusal.as_ref().map(|r| r.code.as_str());
             if let Some(code) = code_now.filter(|_| code_now != code_before) {
                 audit.push(AuditEntry {
-                    organisation: None,
+                    organisation: Some(device_org.clone()),
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "device.checkin_refused".into(),
@@ -161,7 +164,7 @@ impl AppState {
                 audit.insert(
                     0,
                     AuditEntry {
-                        organisation: None,
+                        organisation: Some(device_org.clone()),
                         id: format!("aud_{}", Uuid::now_v7().simple()),
                         timestamp: now,
                         kind: if previous.is_some() {
@@ -200,7 +203,7 @@ impl AppState {
             }
             (
                 guard
-                    .packs
+                    .packs_for(&device_org)
                     .iter()
                     .filter(|pack| verify_pack(pack, &trusted_keys) == SignatureStatus::Verified)
                     .cloned()
@@ -215,7 +218,7 @@ impl AppState {
                     })
                     .cloned()
                     .collect(),
-                guard.kill_switch.clone(),
+                guard.kill_switch_for(&device_org).clone(),
             )
         };
 
@@ -224,7 +227,7 @@ impl AppState {
             tracing::warn!(code = %err.code, message = %err.message, "Could not store the server certificate keys a device accepts");
         }
         self.emit_live(
-            self.org_id().as_str(),
+            &device_org,
             "inventory:read",
             "inventory.device",
             format!(

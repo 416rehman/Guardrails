@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use grdr_core::policy;
 use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_model::{CodedError, KeyPurpose, SigningKeypairExt as _, error::CODE_STORE_IO};
 use grdr_ports::ProfileKind;
@@ -24,8 +23,8 @@ use super::organisation::{BootstrapNaming, Organisation, OrganisationDirectory};
 use super::organisation_purge::TenantMaintenance;
 use super::persistence::{EmbeddedStorage, LeaseStart};
 use super::{
-    AppState, BackendTrust, SeedMode, StorageBackend, StoreData, kv, policy_ops,
-    surfaces_respond_store, validate_backend_endpoints, write_revision,
+    AppState, BackendTrust, SeedMode, StorageBackend, StoreData, kv, surfaces_respond_store,
+    validate_backend_endpoints, write_revision,
 };
 
 pub(crate) struct OpenOrganisationArgs<'a> {
@@ -340,8 +339,11 @@ impl AppState {
             None => StoreData::default(),
         };
         let defaults = Arc::clone(&operator_plane.defaults);
-        let is_fresh_store =
-            storage.is_none() || (data.surfaces.compliance.is_none() && data.devices.is_empty());
+        let is_fresh_store = storage.is_none()
+            || (data.surfaces.compliance.is_none()
+                && data.surfaces.compliance_by_org.is_empty()
+                && data.surfaces.first_run_by_org.is_empty()
+                && data.devices.is_empty());
         data.defaults = Arc::clone(&defaults);
         if is_fresh_store {
             data.privacy.identity_mode =
@@ -350,12 +352,8 @@ impl AppState {
             data.surfaces.first_run.selected_profile =
                 defaults.config.install.recommended_profile.clone();
         }
-        let essentials = policy::essentials_pack();
-        let mut signed_essentials = essentials.clone();
-        policy_ops::sign_policy_pack(&signing_key, &mut signed_essentials)?;
-        if !data.packs.iter().any(|pack| pack.id == essentials.id) {
-            data.packs.insert(0, essentials);
-        }
+        let signed_essentials =
+            super::integrity::normalize_restored_packs(&signing_key, &mut data)?;
         if let Some(respond) =
             surfaces_respond_store::load_persisted_respond_for_org(&backend, org, &signing_key)?
         {
@@ -426,6 +424,8 @@ impl AppState {
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            activity_reads: Arc::default(),
+            tail_polls: Arc::default(),
             #[cfg(test)]
             fail_persist: Arc::default(),
             #[cfg(test)]

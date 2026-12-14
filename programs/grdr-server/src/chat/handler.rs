@@ -17,8 +17,8 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
-use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
+use crate::store::{AppState, OutboxMode, org_owns_record};
 
 const TIMESTAMP_HEADER: &str = "x-slack-request-timestamp";
 const SIGNATURE_HEADER: &str = "x-slack-signature";
@@ -162,12 +162,27 @@ pub(super) async fn callback(
     {
         return refused();
     }
+    let local = state.outbox_mode() != OutboxMode::Shared;
+    if !local && spec.organisation_id != org.as_str() {
+        return refused();
+    }
     let (approval, author, packs) = {
         let guard = state.inner.read().await;
         let Some(approval) = guard
             .approvals
             .iter()
-            .find(|a| a.id == alert_id && matches!(a.state, ApprovalState::Pending { .. }))
+            .find(|a| {
+                a.id == alert_id
+                    && matches!(a.state, ApprovalState::Pending { .. })
+                    && org_owns_record(
+                        &guard,
+                        &spec.organisation_id,
+                        org.as_str(),
+                        &a.session_id,
+                        &a.device_id,
+                        local,
+                    )
+            })
             .cloned()
         else {
             return refused();
@@ -187,7 +202,11 @@ pub(super) async fn callback(
         {
             return refused();
         }
-        (approval, author, guard.packs.clone())
+        (
+            approval,
+            author,
+            guard.packs_for(&spec.organisation_id).to_vec(),
+        )
     };
     let Some(author) = author else {
         tracing::warn!(approval = %approval.id, "chat approval refused: no owner was bound before the Ask");
@@ -225,7 +244,10 @@ pub(super) async fn callback(
         scopes: vec!["response:write".to_owned()],
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
-    match state.decide_approval(&approval.id, input, &auth).await {
+    match state
+        .decide_approval(&spec.organisation_id, &approval.id, input, &auth)
+        .await
+    {
         Ok(_) => StatusCode::OK.into_response(),
         Err(err) => {
             tracing::warn!(code = %err.code, "chat approval could not be recorded");

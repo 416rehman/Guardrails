@@ -524,9 +524,12 @@ async fn unenrolled_signed_checkin_returns_signed_404_that_verifies_for_enrolmen
     let rep_key = replacement
         .key
         .public_info_for(&grdr_model::KeyPurpose::DEVICE_REPORTED);
-    state.revoke_endpoint(&candidate.id).await.unwrap();
     state
-        .allow_endpoint_reenrolment(&candidate.id, &rep_key)
+        .revoke_endpoint(state.org_id().as_str(), &candidate.id)
+        .await
+        .unwrap();
+    state
+        .allow_endpoint_reenrolment(state.org_id().as_str(), &candidate.id, &rep_key)
         .await
         .unwrap();
     let rep_report = replacement.report("candidate-host-2");

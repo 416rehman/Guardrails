@@ -28,7 +28,7 @@ pub async fn list_users(State(state): State<AppState>, request: Request<Body>) -
         state,
         request,
         |state, auth, req: ListUsersRequest| async move {
-            let users = state.users().await;
+            let users = state.users_for(&auth.tenant_id).await;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -72,10 +72,7 @@ pub async fn get_user(State(state): State<AppState>, request: Request<Body>) -> 
                 CollectionKind::Users,
                 &format!("user={}", req.id),
             );
-            let detail = state
-                .user_detail(&req.id)
-                .await
-                .map_err(crate::rpc::scoped_resource_error)?;
+            let detail = state.user_detail_for(&auth.tenant_id, &req.id).await?;
             Ok((user_detail_to_proto(&detail, Some(rev.clone())), Some(rev)))
         },
     )
@@ -89,7 +86,7 @@ pub async fn get_privacy_config(State(state): State<AppState>, request: Request<
         request,
         |state, auth, _req: GetPrivacyConfigRequest| async move {
             let rev = revision_for_ctx(&state, &auth, CollectionKind::PrivacyConfig, "privacy");
-            let cfg = state.privacy_config().await;
+            let cfg = state.privacy_config_for(&auth.tenant_id).await;
             Ok((
                 GetPrivacyConfigResponse {
                     config: Some(privacy_to_proto(&cfg)),

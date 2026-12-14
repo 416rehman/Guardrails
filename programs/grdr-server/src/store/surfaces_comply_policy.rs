@@ -36,7 +36,7 @@ pub(crate) fn stage_or_complete_downgrade(
 ) -> Result<Option<RetentionStateSummary>, CodedError> {
     let mut staged_summary: Option<RetentionStateSummary> = None;
     let retention_defaults = guard.defaults.config.retention.clone();
-    if let Some(ref mut comp) = guard.surfaces.compliance {
+    if let Some(comp) = guard.compliance_mut(input.tenant_id) {
         match comp.pending_profile_downgrade.clone() {
             None => {
                 comp.pending_profile_downgrade = Some(PendingProfileDowngrade {
@@ -94,7 +94,7 @@ pub(crate) fn stage_or_complete_downgrade(
         guard.audit.insert(
             0,
             AuditEntry {
-                organisation: None,
+                organisation: Some(input.tenant_id.to_owned()),
                 policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: input.now,
@@ -111,6 +111,7 @@ pub(crate) fn stage_or_complete_downgrade(
 
 pub(crate) fn apply_capture_schedule_update(
     comp: &mut ComplianceGovernanceState,
+    tenant_id: &str,
     profile: PrivacyCeilingProfile,
     requested_capture: Option<CaptureLevel>,
     actor: &str,
@@ -133,6 +134,7 @@ pub(crate) fn apply_capture_schedule_update(
                 effective_at,
             } => {
                 comp.pending_capture_change = Some(PendingCaptureChange {
+                    organisation: Some(tenant_id.to_owned()),
                     target_capture_level: capture_level_str(next_cap).to_owned(),
                     requested_at: now.to_string(),
                     effective_at: effective_at.to_string(),

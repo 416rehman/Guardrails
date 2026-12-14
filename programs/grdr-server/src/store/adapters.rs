@@ -81,27 +81,16 @@ impl ServerRelational {
         ctx: &SingleCtx,
         packs: &[PolicyPack],
         removed_pack_ids: &[&str],
-        audit_location: (&str, &str),
-        audit_json: &str,
+        kv_entries: &[(&str, &str, &str)],
         finding: Option<&Finding>,
     ) -> Result<(), CodedError> {
         match self {
-            Self::Sqlite(store) => store.write_policy_audit(
-                ctx,
-                packs,
-                removed_pack_ids,
-                audit_location,
-                audit_json,
-                finding,
-            ),
-            Self::Postgres(store) => store.write_policy_audit(
-                ctx,
-                packs,
-                removed_pack_ids,
-                audit_location,
-                audit_json,
-                finding,
-            ),
+            Self::Sqlite(store) => {
+                store.write_policy_audit(ctx, packs, removed_pack_ids, kv_entries, finding)
+            }
+            Self::Postgres(store) => {
+                store.write_policy_audit(ctx, packs, removed_pack_ids, kv_entries, finding)
+            }
         }
     }
 

@@ -13,9 +13,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use grdr_model::{AuditEntry, Finding, FindingClass, FindingLifecycle, FindingSeverity};
-use grdr_proto::common::{
-    ALL_METHODS, IdempotencyLevel, MethodDescriptor, SURFACES_AND_OPERATOR_METHODS,
-};
+use grdr_proto::common::{IdempotencyLevel, MethodDescriptor, all_methods};
 use jiff::Timestamp;
 use tower::ServiceExt as _;
 
@@ -29,9 +27,7 @@ const PEOPLE: &str = "/grdr.api.tenancy.v1alpha1.UserService/ListUsers";
 const CALL_LIMIT: Duration = Duration::from_secs(5);
 
 fn reads() -> impl Iterator<Item = &'static MethodDescriptor> {
-    ALL_METHODS
-        .iter()
-        .chain(SURFACES_AND_OPERATOR_METHODS)
+    all_methods()
         .filter(|method| method.idempotency == IdempotencyLevel::NoSideEffects)
         .filter(|method| !method.path.starts_with("/grdr.operator."))
 }

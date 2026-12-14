@@ -236,7 +236,7 @@ async fn organisation_credentials_scope_resources_exports_and_live_events() {
     );
     assert_eq!(
         post(&app_b, PERSON, "b", json!({"id":"usr_a"})).await.0,
-        StatusCode::FORBIDDEN
+        StatusCode::NOT_FOUND
     );
 
     let (status, findings) = post(&app_a, FINDINGS, "a", json!({})).await;
@@ -248,7 +248,7 @@ async fn organisation_credentials_scope_resources_exports_and_live_events() {
     let update = json!({"id":"fnd_a", "lifecycle":"FINDING_LIFECYCLE_ACKNOWLEDGED"});
     assert_eq!(
         post(&app_b, UPDATE_FINDING, "b", update.clone()).await.0,
-        StatusCode::FORBIDDEN
+        StatusCode::NOT_FOUND
     );
     assert_eq!(
         post(
@@ -259,7 +259,7 @@ async fn organisation_credentials_scope_resources_exports_and_live_events() {
         )
         .await
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::NOT_FOUND
     );
     assert_eq!(
         post(&app_a, UPDATE_FINDING, "agent", update.clone())
@@ -758,7 +758,7 @@ async fn cross_organisation_isolation_across_approvals_incidents_rest_and_mcp() 
         )
         .await
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::NOT_FOUND
     );
 
     let rest_get_b = app_b

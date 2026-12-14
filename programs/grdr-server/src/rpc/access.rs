@@ -36,6 +36,7 @@ pub(crate) struct SensitiveRead<'a> {
 }
 
 /// Appends the read's access record before its data leaves the server; `Err` refuses the read.
+#[cfg(test)]
 pub(crate) fn record_sensitive_read(
     state: &impl RpcState,
     desc: &MethodDescriptor,

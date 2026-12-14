@@ -196,6 +196,7 @@ impl FederationState {
 
     pub async fn append_audit(
         &self,
+        _org_id: &str,
         kind: &str,
         actor: &str,
         summary: String,

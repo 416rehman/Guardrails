@@ -29,7 +29,7 @@ use grdr_proto::common::{CollectionKind, ErrorClass};
 
 use crate::connect_error::{ApiError, ApiErrorInner, CODE_API_INTERNAL, ConnectCode};
 use crate::device_auth::require_tenant_console;
-use crate::exports::{build_audit_jsonl, build_ocsf_events};
+use crate::rpc::activity_reads::tenant_ctx;
 use crate::rpc::{revision_for_ctx, run_rpc_ctx};
 use crate::store::AppState;
 
@@ -97,7 +97,7 @@ pub async fn get_overview(State(state): State<AppState>, request: Request<Body>)
         request,
         |state, auth, _req: GetOverviewRequest| async move {
             let rev = revision_for_ctx(&state, &auth, CollectionKind::Overview, "overview");
-            let overview = state.overview().await;
+            let overview = state.overview(&auth.tenant_id).await;
             let proto = overview_to_proto(&overview, Some(rev.clone()));
             Ok((proto, Some(rev)))
         },
@@ -132,8 +132,8 @@ pub async fn export_ocsf(State(state): State<AppState>, request: Request<Body>) 
         request,
         |state, auth, _req: ExportOcsfRequest| async move {
             require_tenant_console(&state, &auth)?;
-            let guard = state.inner.read().await;
-            let events = build_ocsf_events(&guard);
+            let tenant = tenant_ctx(&auth)?;
+            let events = state.org_ocsf_events(&tenant, &auth.tenant_id).await?;
             let payload = serde_json::to_string_pretty(&events).unwrap_or_else(|_| "[]".into());
             Ok((
                 ExportOcsfResponse {
@@ -156,10 +156,8 @@ pub async fn export_audit_jsonl(State(state): State<AppState>, request: Request<
         |state, auth, _req: ExportAuditJsonlRequest| async move {
             require_tenant_console(&state, &auth)?;
             state.prune_support_retention().await;
-            let incidents = state.incidents().await;
-            let guard = state.inner.read().await;
-            let audit = state.audit_snapshot(&guard)?;
-            let payload = build_audit_jsonl(&guard, &incidents, &audit);
+            let tenant = tenant_ctx(&auth)?;
+            let payload = state.org_audit_jsonl(&tenant, &auth.tenant_id).await?;
             Ok((
                 ExportAuditJsonlResponse {
                     filename: "guardrails-audit.jsonl".into(),

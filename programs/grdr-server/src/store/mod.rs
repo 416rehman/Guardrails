@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 pub(crate) mod access_audit;
+pub(crate) mod activity_reads;
 mod adapters;
 mod browser;
 #[cfg(any(test, feature = "demo-seed"))]
@@ -12,10 +13,13 @@ pub(crate) mod connect_demo;
 mod connect_mdm;
 mod connector_ingest;
 mod decision_state;
+#[cfg(test)]
+pub(crate) use decision_state::record_attempt_and_receipt;
 pub(crate) mod defaults_source;
 mod deployment_credentials;
 pub(crate) mod detection_packs;
-mod device_audit;
+pub(crate) mod device_audit;
+pub(crate) use device_audit::AUDIT_ACCESS;
 pub(crate) mod device_credentials;
 mod device_inventory;
 #[cfg(test)]
@@ -68,7 +72,7 @@ pub(crate) mod support_access_store;
 pub(crate) mod support_policy;
 mod surfaces_comply;
 mod surfaces_comply_helpers;
-mod surfaces_comply_seed;
+pub(crate) mod surfaces_comply_seed;
 mod surfaces_exports;
 mod surfaces_holds;
 mod surfaces_operator;
@@ -176,6 +180,7 @@ use crate::chat::ChatCallbacks;
 use crate::feed::EventFeed;
 use crate::fleet_reply::FleetReplySigner;
 use crate::vpa::VpaHooks;
+pub(crate) use connect::CODE_CONNECT_NOT_FOUND;
 pub(crate) use operator_realm::{CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditRecord};
 use organisation::{Organisation, OrganisationDirectory};
 pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
@@ -187,7 +192,7 @@ pub use profile::{
 pub use state_types::DeviceOwner;
 pub(crate) use state_types::LiveStreamTicket;
 pub use state_types::StoreData;
-pub(crate) use surfaces_exports::{OutboxMode, outbox};
+pub(crate) use surfaces_exports::{OutboxMode, org_owns_device, org_owns_record, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 
@@ -244,6 +249,8 @@ pub struct AppState {
     /// Serialises pending support audit flushes inside one process.
     pub(crate) support_flush_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) activity_reads: Arc<activity_reads::ActivityReadGate>,
+    pub(crate) tail_polls: Arc<activity_reads::TailPollGate>,
     /// Makes store snapshots fail, to test what callers do when the store refuses a write.
     #[cfg(test)]
     pub(crate) fail_persist: Arc<std::sync::atomic::AtomicBool>,

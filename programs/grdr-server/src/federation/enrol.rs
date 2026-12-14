@@ -203,7 +203,7 @@ pub async fn admit_deployment_key(
         return Err(err);
     }
     let entry = AuditEntry {
-        organisation: None,
+        organisation: Some(ctx.tenant_id.clone()),
         id: format!("aud-{}", Uuid::now_v7().simple()),
         kind: "connect.enrol.deployment_key".into(),
         actor: auth_actor(auth.as_deref()).to_owned(),

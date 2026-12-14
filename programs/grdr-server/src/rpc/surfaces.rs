@@ -26,11 +26,10 @@ pub async fn explain_receipt(State(state): State<AppState>, request: Request<Bod
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ExplainReceipt",
         state,
         request,
-        |state, _auth, req: ExplainReceiptRequest| async move {
+        |state, auth, req: ExplainReceiptRequest| async move {
             let exp = state
-                .explain_receipt(&req.reference)
-                .await
-                .map_err(crate::rpc::scoped_resource_error)?;
+                .explain_receipt(&auth.tenant_id, &req.reference)
+                .await?;
             Ok((
                 ExplainReceiptResponse {
                     explanation: Some(exp),

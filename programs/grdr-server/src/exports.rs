@@ -157,14 +157,19 @@ fn attempt_key(attempt: &ActionAttempt) -> (&str, &str, &str) {
     (&attempt.device_id, &attempt.session_id, &attempt.id)
 }
 
-pub fn build_ocsf_events(data: &StoreData) -> Vec<OcsfEvent> {
+pub fn build_ocsf_events(data: &StoreData, audit: &[AuditEntry]) -> Vec<OcsfEvent> {
     let receipts_by_attempt: HashMap<_, _> = data
         .receipts
         .iter()
         .map(|receipt| (receipt_attempt_key(receipt), receipt))
         .collect();
 
-    let mut events = Vec::with_capacity(data.attempts.len().saturating_add(data.findings.len()));
+    let mut events = Vec::with_capacity(
+        data.attempts
+            .len()
+            .saturating_add(data.findings.len())
+            .saturating_add(audit.len()),
+    );
 
     for attempt in &data.attempts {
         let receipt = receipts_by_attempt.get(&attempt_key(attempt)).copied();
@@ -173,7 +178,7 @@ pub fn build_ocsf_events(data: &StoreData) -> Vec<OcsfEvent> {
     for finding in &data.findings {
         events.push(finding_to_ocsf(finding));
     }
-    events.extend(data.audit.iter().filter_map(|entry| {
+    events.extend(audit.iter().filter_map(|entry| {
         entry
             .policy_change
             .as_deref()

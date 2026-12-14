@@ -43,6 +43,8 @@ const SURFACES_KEY: &str = "surfaces";
 struct HeldSurfaces {
     #[serde(default)]
     compliance: Option<HeldCompliance>,
+    #[serde(default)]
+    compliance_by_org: std::collections::BTreeMap<String, HeldCompliance>,
 }
 
 #[derive(Default, Deserialize)]
@@ -164,10 +166,12 @@ impl TenantMaintenance {
             let guard = inner.read().await;
             return Ok(guard
                 .surfaces
-                .compliance
-                .as_ref()
-                .map(|c| c.legal_holds.clone())
-                .unwrap_or_default());
+                .compliance_by_org
+                .get(org.as_str())
+                .into_iter()
+                .chain(guard.surfaces.compliance.as_ref())
+                .flat_map(|c| c.legal_holds.iter().cloned())
+                .collect());
         }
         let raw = match self.open_storage(org) {
             Some(storage) => storage.kv_get(STATE_NAMESPACE, SURFACES_KEY)?,
@@ -184,9 +188,12 @@ impl TenantMaintenance {
             )
         })?;
         Ok(surfaces
-            .compliance
-            .map(|c| c.legal_holds)
-            .unwrap_or_default())
+            .compliance_by_org
+            .get(org.as_str())
+            .into_iter()
+            .chain(surfaces.compliance.as_ref())
+            .flat_map(|c| c.legal_holds.iter().cloned())
+            .collect())
     }
 
     fn stored_surfaces(&self, org: &OrgId) -> Result<Option<String>, CodedError> {

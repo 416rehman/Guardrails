@@ -18,7 +18,10 @@ use grdr_comply::{
     schedule_capture_change, try_default_registry,
 };
 use grdr_model::error::CODE_INVALID_INPUT;
-use grdr_model::{ApprovalState, AuditEntry, CodedError, FindingLifecycle, IntegrationHealthState};
+use grdr_model::{
+    ApprovalRequest, ApprovalState, AuditEntry, CodedError, FindingLifecycle,
+    IntegrationHealthState,
+};
 
 use crate::store::StoreData;
 use crate::store::surfaces_comply_helpers::{clean_customer_basis, comply_to_coded};
@@ -88,7 +91,7 @@ pub(crate) fn build_server_ropa_doc(
     let registry = try_default_registry().map_err(comply_to_coded)?;
     let retention = resolve_policy_for_comp(comp, tenant_id)?;
     let subprocessors = data
-        .integrations
+        .integrations_for(tenant_id)
         .iter()
         .filter(|i| i.state != IntegrationHealthState::NotConfigured)
         .map(|i| i.name.clone())
@@ -124,7 +127,7 @@ pub(crate) fn build_server_privacy_docs(
     now: Timestamp,
 ) -> Result<ServerPrivacyDocsBundle, CodedError> {
     let rules: Vec<RuleCatalogSummary> = data
-        .packs
+        .packs_for(tenant_id)
         .iter()
         .flat_map(|pack| {
             pack.rules.iter().map(move |rule| {
@@ -242,13 +245,15 @@ pub(crate) fn build_server_privacy_docs(
 
 pub(crate) fn build_server_oversight_doc(
     data: &StoreData,
+    approvals: &[ApprovalRequest],
     audit: &[AuditEntry],
     tenant_id: &str,
     now: Timestamp,
 ) -> Result<OversightQualityReport, CodedError> {
-    let mut events = Vec::with_capacity(data.approvals.len());
+    let mut events = Vec::with_capacity(approvals.len());
     let mut expected_classes = BTreeSet::new();
-    for apr in &data.approvals {
+    let cohort_size = count_oversight_reviewers(data, audit, tenant_id);
+    for apr in approvals {
         let rc = format!("{:?}", apr.action_class).to_ascii_lowercase();
         expected_classes.insert(rc.clone());
         let outcome = match apr.state {
@@ -278,7 +283,6 @@ pub(crate) fn build_server_oversight_doc(
             .unwrap_or(0),
             _ => 0,
         };
-        let cohort_size = count_oversight_reviewers(data, audit);
         events.push(OversightEventInput {
             rule_id: apr.rule_id.clone(),
             rule_class: rc,
@@ -299,16 +303,20 @@ pub(crate) fn build_server_oversight_doc(
         .map_err(comply_to_coded)
 }
 
-fn count_oversight_reviewers(data: &StoreData, audit: &[AuditEntry]) -> usize {
+fn count_oversight_reviewers(data: &StoreData, audit: &[AuditEntry], tenant_id: &str) -> usize {
     let mut reviewers = BTreeSet::new();
-    if let Some(ref comp) = data.surfaces.compliance {
+    if let Some(comp) = data.compliance_for(tenant_id) {
         for member in &comp.co_approver_group {
             let norm = member.trim().to_ascii_lowercase();
             if !norm.is_empty() {
                 reviewers.insert(norm);
             }
         }
-        for hold in &comp.legal_holds {
+        for hold in comp
+            .legal_holds
+            .iter()
+            .filter(|h| h.organisation == tenant_id)
+        {
             for a in &hold.approvers {
                 let norm = a.trim().to_ascii_lowercase();
                 if !norm.is_empty() {
@@ -316,7 +324,11 @@ fn count_oversight_reviewers(data: &StoreData, audit: &[AuditEntry]) -> usize {
                 }
             }
         }
-        for reid in &comp.reid_requests {
+        for reid in comp
+            .reid_requests
+            .iter()
+            .filter(|r| r.organisation == tenant_id)
+        {
             for a in &reid.approvers {
                 let norm = a.trim().to_ascii_lowercase();
                 if !norm.is_empty() {
@@ -362,11 +374,13 @@ pub(crate) fn activate_due_capture_change(
     Some(activated)
 }
 
-pub(crate) fn activate_due_capture_and_audit(guard: &mut StoreData, now: Timestamp) -> bool {
+pub(crate) fn activate_due_capture_and_audit(
+    guard: &mut StoreData,
+    tenant_id: &str,
+    now: Timestamp,
+) -> bool {
     let activated = guard
-        .surfaces
-        .compliance
-        .as_mut()
+        .compliance_mut(tenant_id)
         .and_then(|c| activate_due_capture_change(c, now));
     let Some(pending) = activated else {
         return false;
@@ -374,7 +388,7 @@ pub(crate) fn activate_due_capture_and_audit(guard: &mut StoreData, now: Timesta
     guard.audit.insert(
         0,
         AuditEntry {
-            organisation: None,
+            organisation: pending.organisation.or_else(|| Some(tenant_id.to_owned())),
             policy_change: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,

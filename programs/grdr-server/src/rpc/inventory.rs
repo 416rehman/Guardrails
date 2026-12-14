@@ -265,7 +265,7 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
         request,
         |state, auth, req: ListArtifactsRequest| async move {
             require_tenant_console(&state, &auth)?;
-            let artifacts = state.artifacts().await;
+            let artifacts = state.artifacts_for(&auth.tenant_id).await;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -310,7 +310,7 @@ pub async fn get_connect_config(State(state): State<AppState>, request: Request<
                 CollectionKind::ConnectConfig,
                 "connect_config",
             );
-            let cfg = state.connect_config().await?;
+            let cfg = state.connect_config(&auth.tenant_id).await?;
             Ok((connect_config_to_proto(&cfg, Some(rev.clone())), Some(rev)))
         },
     )
@@ -360,10 +360,7 @@ pub async fn revoke_deployment_key(
         request,
         |state, auth, req: RevokeDeploymentKeyRequest| async move {
             require_device_administrator(&state, &auth)?;
-            let key = state
-                .revoke_deployment_key(&req.id)
-                .await
-                .map_err(crate::rpc::scoped_resource_error)?;
+            let key = state.revoke_deployment_key(&req.id).await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
@@ -399,8 +396,7 @@ pub async fn render_mdm_config(State(state): State<AppState>, request: Request<B
                     include_browser_extension: req.include_browser_extension,
                     update_authority: req.update_authority,
                 })
-                .await
-                .map_err(crate::rpc::scoped_resource_error)?;
+                .await?;
             Ok((mdm_render_to_proto(&rendered), None))
         },
     )
@@ -415,7 +411,7 @@ pub async fn list_integrations(State(state): State<AppState>, request: Request<B
         |state, auth, _req: ListIntegrationsRequest| async move {
             let rev = revision_for_ctx(&state, &auth, CollectionKind::Integrations, "integrations");
             let integrations = state
-                .list_integrations()
+                .list_integrations(&auth.tenant_id)
                 .await
                 .iter()
                 .map(integration_to_proto)
@@ -440,11 +436,10 @@ pub async fn check_integration_readiness(
         "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
         state,
         request,
-        |state, _auth, req: CheckIntegrationReadinessRequest| async move {
+        |state, auth, req: CheckIntegrationReadinessRequest| async move {
             let entry = state
-                .check_integration_readiness(&req.id)
-                .await
-                .map_err(crate::rpc::scoped_resource_error)?;
+                .check_integration_readiness(&auth.tenant_id, &req.id)
+                .await?;
             state.bump_revision(CollectionKind::Integrations);
             state.bump_revision(CollectionKind::ConnectConfig);
             Ok((
