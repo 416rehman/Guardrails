@@ -33480,6 +33480,43 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
     },
 ];
 
+pub const REGISTERED_EMPTY_MESSAGES: &[&str] = &[
+    "grdr.api.activity.v1alpha1.DeleteSavedViewResponse",
+    "grdr.api.activity.v1alpha1.GetActivitySchemaRequest",
+    "grdr.api.activity.v1alpha1.GetQueryEntitiesRequest",
+    "grdr.api.activity.v1alpha1.GetQuerySchemaRequest",
+    "grdr.api.activity.v1alpha1.GetQueryUserIntentRequest",
+    "grdr.api.activity.v1alpha1.OrganisationScope",
+    "grdr.api.inventory.v1alpha1.AllowDeviceReenrolmentResponse",
+    "grdr.api.inventory.v1alpha1.GetConnectConfigRequest",
+    "grdr.api.inventory.v1alpha1.ListIntegrationsRequest",
+    "grdr.api.inventory.v1alpha1.RevokeDeviceResponse",
+    "grdr.api.inventory.v1alpha1.RotateDeviceKeyResponse",
+    "grdr.api.overview.v1alpha1.ExportAuditJsonlRequest",
+    "grdr.api.overview.v1alpha1.ExportOcsfRequest",
+    "grdr.api.overview.v1alpha1.GetHealthRequest",
+    "grdr.api.overview.v1alpha1.GetOverviewRequest",
+    "grdr.api.overview.v1alpha1.IssueLiveTicketRequest",
+    "grdr.api.overview.v1alpha1.ListKeysRequest",
+    "grdr.api.policy.v1alpha1.DeleteRuleResponse",
+    "grdr.api.policy.v1alpha1.ListBrowserPoliciesRequest",
+    "grdr.api.policy.v1alpha1.ListPacksRequest",
+    "grdr.api.response.v1alpha1.GetKillSwitchRequest",
+    "grdr.api.surfaces.v1alpha1.GetComplianceWorkspaceRequest",
+    "grdr.api.tenancy.v1alpha1.GetPrivacyConfigRequest",
+    "grdr.api.tenancy.v1alpha1.ListActiveSupportAccessRequest",
+    "grdr.api.tenancy.v1alpha1.ListSupportAccessRequest",
+    "grdr.common.v1alpha1.CoverageComplete",
+    "grdr.embed.v1alpha1.GetEngineHealthRequest",
+    "grdr.local.v1alpha1.GetStatusRequest",
+    "grdr.operator.v1alpha1.GetDeploymentHealthRequest",
+    "grdr.operator.v1alpha1.GetOperatorStateRequest",
+    "grdr.operator.v1alpha1.ListDeploymentKeysRequest",
+    "grdr.operator.v1alpha1.ListSupportGrantsRequest",
+    "grdr.operator.v1alpha1.ListTargetHealthRequest",
+    "grdr.provider.v1alpha1.GetCapabilitiesRequest",
+];
+
 pub fn find_field(path: &str) -> Option<&'static RegistryFieldSpec> {
     REGISTERED_FIELDS.iter().find(|entry| entry.path == path)
 }

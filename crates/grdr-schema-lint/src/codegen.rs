@@ -21,6 +21,8 @@ pub struct GeneratedRegistryDoc {
     pub namespace: String,
     pub options_package: String,
     pub fields: Vec<GeneratedFieldRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub empty_messages: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,11 +78,24 @@ pub fn generate_fields_json(ctx: &ResolvedSchemaContext) -> Result<String, LintE
             });
         }
     }
+    let mut empty_messages = ctx.empty_messages.clone();
+    empty_messages.sort();
+    let mut seen_empty = BTreeSet::new();
+    for msg in &empty_messages {
+        check_safe_ident(msg, "empty_message")?;
+        if !seen_empty.insert(msg.as_str()) {
+            return Err(LintError::CaptureOrCodegenViolation {
+                target: msg.clone(),
+                detail: format!("duplicate empty message `{msg}` in schema registry"),
+            });
+        }
+    }
     let doc = GeneratedRegistryDoc {
         schema_version: "grdr.fields.v1alpha1".into(),
         namespace: ctx.namespace.clone(),
         options_package: ctx.options_package.clone(),
         fields: rows,
+        empty_messages,
     };
     let mut out =
         serde_json::to_string_pretty(&doc).map_err(|e| LintError::CaptureOrCodegenViolation {
@@ -229,6 +244,22 @@ pub fn generate_registry_rs(ctx: &ResolvedSchemaContext) -> Result<String, LintE
         let _ = writeln!(out, "        repeated: {},", row.repeated);
         let _ = writeln!(out, "        map_entry: {map_expr},");
         let _ = writeln!(out, "    }},");
+    }
+    let _ = writeln!(out, "];");
+    let _ = writeln!(out);
+    let mut empty_messages = ctx.empty_messages.clone();
+    empty_messages.sort();
+    let mut seen_empty = BTreeSet::new();
+    let _ = writeln!(out, "pub const REGISTERED_EMPTY_MESSAGES: &[&str] = &[");
+    for msg in empty_messages {
+        check_safe_ident(&msg, "empty_message")?;
+        if !seen_empty.insert(msg.clone()) {
+            return Err(LintError::CaptureOrCodegenViolation {
+                target: msg,
+                detail: "duplicate empty message in registry codegen".into(),
+            });
+        }
+        let _ = writeln!(out, "    {msg:?},");
     }
     let _ = writeln!(out, "];");
     let _ = writeln!(out);

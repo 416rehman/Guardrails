@@ -10,7 +10,9 @@ use grdr_proto::canonical::common_types::Redaction;
 use grdr_schema::capture::{
     CaptureDisposition, CaptureLevelSpec, PendingReclassificationHold, ReclassHoldKind,
 };
-use grdr_schema::registry::{REGISTERED_FIELDS, RegistryFieldSpec, RegistryMapSpec};
+use grdr_schema::registry::{
+    REGISTERED_EMPTY_MESSAGES, REGISTERED_FIELDS, RegistryFieldSpec, RegistryMapSpec,
+};
 use grdr_schema::{CommitmentClass, ContentKind, DataClass};
 use serde_json::{Map, Value};
 
@@ -48,6 +50,9 @@ fn build_registry_index() -> Result<RegistryIndex, CaptureError> {
     for spec in REGISTERED_FIELDS {
         let full = full_message_name(spec.package, spec.message);
         messages.entry(full).or_default().push(spec);
+    }
+    for &empty_msg in REGISTERED_EMPTY_MESSAGES {
+        messages.entry(empty_msg.to_owned()).or_default();
     }
 
     let redaction_keys: BTreeSet<String> = serde_json::to_value(Redaction::default())

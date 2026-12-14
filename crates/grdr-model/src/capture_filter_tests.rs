@@ -19,7 +19,9 @@ use grdr_schema::capture::{
     CaptureDisposition, CaptureLevelSpec, PendingReclassificationHold, ReclassHoldKind,
     find_capture_level,
 };
-use grdr_schema::registry::{REGISTERED_FIELDS, RegistryFieldSpec, RegistryMapSpec};
+use grdr_schema::registry::{
+    REGISTERED_EMPTY_MESSAGES, REGISTERED_FIELDS, RegistryFieldSpec, RegistryMapSpec,
+};
 use grdr_schema::{CommitmentClass, DataClass};
 use serde_json::{Map, Value, json};
 
@@ -959,21 +961,60 @@ fn encoded_secrets_and_withheld_subtrees_and_holds_are_enforced() {
         to_disposition: "removed",
         from_sealable: None,
     }];
-    let out_succ = apply_capture_with_holds(
+    let err_succ = apply_capture_with_holds(
         EVENT_MSG,
         &sample_mcp_event(),
         level_spec("metadata"),
         &keys,
         None,
         &successor_hold,
-    )
-    .expect("successor hold");
+    );
+    let out_succ = err_succ.expect("successor hold");
     assert!(out_succ.value["envelope"].get("eventId").is_none());
     assert!(
         out_succ
             .withheld_fields
             .contains(&"grdr.event.v1alpha1.Envelope.event_id".to_owned())
     );
+
+    // Empty registered messages (`OrganisationScope`, `CoverageComplete`) pass as `{}` and fail closed on unknown keys or non-objects.
+    let scope_in = json!({ "organisation": {} });
+    let scope_out = apply_capture(
+        "grdr.api.activity.v1alpha1.ActivityScope",
+        &scope_in,
+        level_spec("metadata"),
+        &keys,
+    )
+    .expect("empty OrganisationScope passes");
+    assert_eq!(scope_out.value, scope_in);
+
+    let cov_in = json!({ "complete": {} });
+    let cov_out = apply_capture(
+        "grdr.common.v1alpha1.Coverage",
+        &cov_in,
+        level_spec("metadata"),
+        &keys,
+    )
+    .expect("empty CoverageComplete passes");
+    assert_eq!(cov_out.value, cov_in);
+
+    let bad_empty_field = apply_capture(
+        "grdr.api.activity.v1alpha1.ActivityScope",
+        &json!({ "organisation": { "bogus": "leak" } }),
+        level_spec("metadata"),
+        &keys,
+    )
+    .expect_err("unknown field inside empty message must fail closed");
+    assert_eq!(bad_empty_field.code(), CODE_CAPTURE_UNCLASSIFIED);
+
+    let bad_empty_shape = apply_capture(
+        "grdr.api.activity.v1alpha1.ActivityScope",
+        &json!({ "organisation": "not-an-object" }),
+        level_spec("metadata"),
+        &keys,
+    )
+    .expect_err("non-object empty message must fail closed");
+    assert_eq!(bad_empty_shape.code(), CODE_CAPTURE_UNCLASSIFIED);
 }
 
 fn make_sample_value(spec: &RegistryFieldSpec, token: &str) -> Value {
@@ -999,9 +1040,10 @@ fn make_sample_field_value(
         None => Value::String(token.to_owned()),
         Some(tn) => {
             let flat_msg = format!("{parent_msg}.{}", spec.field);
-            let target_msg = if REGISTERED_FIELDS
-                .iter()
-                .any(|f| format!("{}.{}", f.package, f.message) == tn)
+            let target_msg = if REGISTERED_EMPTY_MESSAGES.contains(&tn)
+                || REGISTERED_FIELDS
+                    .iter()
+                    .any(|f| format!("{}.{}", f.package, f.message) == tn)
             {
                 tn.to_owned()
             } else {
