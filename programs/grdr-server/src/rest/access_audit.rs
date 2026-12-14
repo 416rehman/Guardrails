@@ -19,7 +19,7 @@ use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_INTERNAL, ConnectCode, REQUEST_ID_HEADER, WireEncoding,
     encode_connect_error,
 };
-use crate::rpc::access::record_sensitive_read;
+use crate::rpc::activity_reads::record_sensitive_read_with_access_audit;
 use crate::store::AppState;
 use crate::store::access_audit::AccessChannel;
 
@@ -98,7 +98,7 @@ async fn record_or_abort(
         let err = audit_internal_err("Response payload could not be decoded for access audit.");
         return encode_connect_error(WireEncoding::Json, request_id, &err);
     };
-    if let Err(err) = record_sensitive_read(
+    if let Err(err) = record_sensitive_read_with_access_audit(
         app,
         desc,
         auth,
@@ -106,7 +106,9 @@ async fn record_or_abort(
         AccessChannel::Api,
         audit_request,
         &resp_json,
-    ) {
+    )
+    .await
+    {
         return encode_connect_error(WireEncoding::Json, request_id, &err);
     }
     Response::from_parts(parts, Body::from(bytes))
@@ -247,7 +249,7 @@ mod tests {
             confirmation: ConfirmAssertion::ConfirmedIntent,
         };
         let desc = snake_ep.method_descriptor().unwrap();
-        record_sensitive_read(
+        crate::rpc::access::record_sensitive_read(
             &state,
             desc,
             &auth,

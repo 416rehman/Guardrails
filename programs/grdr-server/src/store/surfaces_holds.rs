@@ -18,7 +18,8 @@ use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 use crate::auth::AuthContext;
 
 use super::surfaces_comply_helpers::comply_to_coded;
-use super::surfaces_comply_seed::ensure_compliance_seeded;
+use super::surfaces_comply_seed::ensure_compliance_seeded_for;
+use super::surfaces_exports::{OutboxMode, tenant_evidence_for_org};
 use super::surfaces_types::{DisclosureRecord, PendingLegalHoldRecord};
 use super::{AppState, StoreData};
 
@@ -29,6 +30,7 @@ const SECONDS_PER_DAY: i64 = 86_400;
 
 pub(crate) fn push_compliance_audit(
     guard: &mut super::StoreData,
+    org_id: &str,
     now: Timestamp,
     kind: &str,
     actor: String,
@@ -45,6 +47,7 @@ pub(crate) fn push_compliance_audit(
             actor,
             summary,
             target,
+            org_id: Some(org_id.to_owned()),
         },
     );
 }
@@ -73,9 +76,11 @@ impl AppState {
                 .unwrap_or(now);
         let hold_id = format!("hold_{}", Uuid::now_v7().simple());
 
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let mut guard = self.inner.write().await;
-        ensure_compliance_seeded(&mut guard, now);
-        let (pseudonyms, session_ids) = resolve_hold_targets(&guard, &target_ref);
+        ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
+        let evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
+        let (pseudonyms, session_ids) = resolve_hold_targets(&evidence, &target_ref);
 
         let rec = PendingLegalHoldRecord {
             hold_id: hold_id.clone(),
@@ -91,11 +96,12 @@ impl AppState {
             review_by: review_by.to_string(),
         };
 
-        if let Some(ref mut comp) = guard.surfaces.compliance {
+        if let Some(comp) = guard.compliance_mut(&auth.tenant_id) {
             comp.pending_holds.insert(0, rec.clone());
         }
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "compliance.hold.proposed",
             actor,
@@ -133,10 +139,11 @@ impl AppState {
             ));
         }
 
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let mut guard = self.inner.write().await;
-        ensure_compliance_seeded(&mut guard, now);
+        ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
         let ceiling = guard.operator_ceiling;
-        let comp = guard.surfaces.compliance.as_ref().ok_or_else(|| {
+        let comp = guard.compliance_for(&auth.tenant_id).ok_or_else(|| {
             CodedError::new(CODE_NOT_FOUND, "Compliance state uninitialized.", "Reload.")
         })?;
         let idx = comp
@@ -185,7 +192,8 @@ impl AppState {
         let distinct_approvers = validate_works_council_quorum(hold_id, &approvers, &quorum_policy)
             .map_err(comply_to_coded)?;
 
-        let (live_pseudonyms, live_sessions) = resolve_hold_targets(&guard, &pending.target_ref);
+        let evidence = tenant_evidence_for_org(&guard, &pending.organisation, local);
+        let (live_pseudonyms, live_sessions) = resolve_hold_targets(&evidence, &pending.target_ref);
         let mut pseudonyms = pending.pseudonyms.clone();
         for ps in live_pseudonyms {
             if !pseudonyms.contains(&ps) {
@@ -224,7 +232,7 @@ impl AppState {
             })
             .map_err(comply_to_coded)?;
 
-        if let Some(ref mut comp_mut) = guard.surfaces.compliance {
+        if let Some(comp_mut) = guard.compliance_mut(&auth.tenant_id) {
             comp_mut.pending_holds.remove(idx);
             comp_mut.legal_holds = ledger.holds;
             comp_mut.disclosures.insert(
@@ -248,6 +256,7 @@ impl AppState {
 
         push_compliance_audit(
             &mut guard,
+            &pending.organisation,
             now,
             "compliance.hold.created",
             auth.principal_id.clone(),
@@ -304,11 +313,11 @@ impl AppState {
         }
 
         let mut guard = self.inner.write().await;
-        ensure_compliance_seeded(&mut guard, now);
+        ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
         let ceiling = guard.operator_ceiling;
 
         let (profile, co_approver_group, existing_holds) = {
-            let comp = guard.surfaces.compliance.as_ref().ok_or_else(|| {
+            let comp = guard.compliance_for(&auth.tenant_id).ok_or_else(|| {
                 CodedError::new(CODE_NOT_FOUND, "Compliance state uninitialized.", "Reload.")
             })?;
             (
@@ -349,7 +358,7 @@ impl AppState {
         } else {
             released.scope.pseudonyms.join(", ")
         };
-        if let Some(ref mut comp) = guard.surfaces.compliance {
+        if let Some(comp) = guard.compliance_mut(&auth.tenant_id) {
             comp.legal_holds = ledger.holds;
             comp.disclosures.insert(
                 0,
@@ -371,6 +380,7 @@ impl AppState {
         }
         push_compliance_audit(
             &mut guard,
+            &auth.tenant_id,
             now,
             "compliance.hold.released",
             auth.principal_id.clone(),

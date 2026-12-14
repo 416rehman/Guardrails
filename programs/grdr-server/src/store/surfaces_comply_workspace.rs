@@ -39,7 +39,7 @@ pub(crate) fn assemble_workspace_response(
     persist_error: Option<&str>,
     now: Timestamp,
 ) -> GetComplianceWorkspaceResponse {
-    let state = guard.effective_compliance();
+    let state = guard.effective_compliance_for(tenant_id);
     let registry_res = try_default_registry();
 
     let mut error_note = persist_error.map(str::to_owned);
@@ -221,7 +221,7 @@ pub(crate) fn assemble_workspace_response(
         .unwrap_or_default();
 
     let disclosure_metrics = Some(compute_disclosure_metrics(&disclosures, now));
-    let first_run = Some(build_first_run_state(guard));
+    let first_run = Some(build_first_run_state(guard, evidence, tenant_id));
 
     GetComplianceWorkspaceResponse {
         frameworks,

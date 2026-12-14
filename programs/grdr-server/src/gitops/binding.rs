@@ -163,8 +163,12 @@ impl GitopsStore {
 
     /// The signed policy bundle for Git or Terraform. A console (tenant) export of the tenant's
     /// own enforced policy; the operator plane has no route to it.
-    pub async fn export_bundle(&self, app_state: &AppState) -> Result<GitopsBundle, ApiError> {
-        let packs = app_state.inner.read().await.packs.clone();
+    pub async fn export_bundle(
+        &self,
+        app_state: &AppState,
+        tenant_id: &str,
+    ) -> Result<GitopsBundle, ApiError> {
+        let packs = app_state.inner.read().await.packs_for(tenant_id).to_vec();
         let binding = self.load_binding()?.map(|v| v.value).unwrap_or_default();
         let mut bundle = GitopsBundle {
             schema: BUNDLE_SCHEMA.into(),
