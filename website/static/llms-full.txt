@@ -1276,11 +1276,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<<<<<<< HEAD
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:f9ff76bf24923b0f31255a99d95bd817291c0fefa512a7db79e810b8e1be6d86 -->
-=======
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:17e5831d79a043376951672629e097d888bf5b63cf6df4f4555d670f0501062d -->
->>>>>>> origin/main
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:dc9f4e77156913658f8a457ab302c755b7241a5c9a95444df55c6eaaf2a22510 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1302,11 +1298,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-<<<<<<< HEAD
-Generated automatically from `contracts/codes/registry.toml` (734 registered codes).
-=======
-Generated automatically from `contracts/codes/registry.toml` (738 registered codes).
->>>>>>> origin/main
+Generated automatically from `contracts/codes/registry.toml` (739 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
