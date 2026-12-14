@@ -14,7 +14,6 @@ renders = "none"
 [dependencies]
 grdr-crypto = { workspace = true }
 grdr-model = { workspace = true }
-grdr-schema = { workspace = true }
 serde = { workspace = true }
 
 [lints]

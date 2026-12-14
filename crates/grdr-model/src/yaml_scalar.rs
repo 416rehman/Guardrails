@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Inline flow sequence/mapping parsing and scalar unescaping for `yaml`.
+//! Inline flow sequence/mapping parsing and scalar unescaping for bounded YAML.
 
 use std::collections::BTreeMap;
 
-use crate::yaml::{YamlError, YamlValue};
+use crate::yaml::YamlValue;
 
 pub(super) const MAX_YAML_NESTING_DEPTH: usize = 32;
 const MAX_YAML_NODES: usize = 16_384;
@@ -21,9 +21,9 @@ impl ParseBudget {
         }
     }
 
-    pub(super) fn take_node(&mut self) -> Result<(), YamlError> {
+    pub(super) fn take_node(&mut self) -> Result<(), String> {
         if self.nodes_left == 0 {
-            return Err(YamlError("YAML node budget exceeded".into()));
+            return Err("YAML node budget exceeded".into());
         }
         self.nodes_left = self.nodes_left.saturating_sub(1);
         Ok(())
@@ -34,9 +34,9 @@ pub(super) fn insert_unique_key(
     map: &mut BTreeMap<String, YamlValue>,
     key: String,
     val: YamlValue,
-) -> Result<(), YamlError> {
+) -> Result<(), String> {
     if map.contains_key(&key) {
-        return Err(YamlError(format!("duplicate YAML mapping key `{key}`")));
+        return Err(format!("duplicate YAML mapping key `{key}`"));
     }
     map.insert(key, val);
     Ok(())
@@ -46,15 +46,15 @@ pub(super) fn parse_inline_or_scalar(
     raw: &str,
     depth: usize,
     budget: &mut ParseBudget,
-) -> Result<YamlValue, YamlError> {
+) -> Result<YamlValue, String> {
     if depth >= MAX_YAML_NESTING_DEPTH {
-        return Err(YamlError("YAML flow nesting depth exceeded".into()));
+        return Err("YAML flow nesting depth exceeded".into());
     }
     budget.take_node()?;
     let trimmed = raw.trim();
     if let Some(after_open) = trimmed.strip_prefix('[') {
         let Some(inner) = after_open.strip_suffix(']') else {
-            return Err(YamlError("unclosed inline YAML sequence `[`".into()));
+            return Err("unclosed inline YAML sequence `[`".into());
         };
         let inner = inner.trim();
         if inner.is_empty() {
@@ -72,14 +72,14 @@ pub(super) fn parse_inline_or_scalar(
     }
     if let Some(after_open) = trimmed.strip_prefix('{') {
         let Some(inner) = after_open.strip_suffix('}') else {
-            return Err(YamlError("unclosed inline YAML mapping `{`".into()));
+            return Err("unclosed inline YAML mapping `{`".into());
         };
         let inner = inner.trim();
         let mut map = BTreeMap::new();
         if !inner.is_empty() {
             for pair in split_top_level_commas(inner, depth.saturating_add(1))? {
                 let (k, v) = split_map_key(&pair)?
-                    .ok_or_else(|| YamlError(format!("invalid inline YAML map entry `{pair}`")))?;
+                    .ok_or_else(|| format!("invalid inline YAML map entry `{pair}`"))?;
                 insert_unique_key(
                     &mut map,
                     k,
@@ -96,7 +96,7 @@ pub(super) fn parse_inline_or_scalar(
                 .unwrap_or("");
             return Ok(YamlValue::Str(unescape_double_quoted_scalar(inner)?));
         }
-        return Err(YamlError("unterminated double-quoted YAML scalar".into()));
+        return Err("unterminated double-quoted YAML scalar".into());
     }
     if trimmed.starts_with('\'') {
         if trimmed.len() >= 2 && trimmed.ends_with('\'') {
@@ -105,7 +105,7 @@ pub(super) fn parse_inline_or_scalar(
                 .unwrap_or("");
             return Ok(YamlValue::Str(unescape_single_quoted_scalar(inner)?));
         }
-        return Err(YamlError("unterminated single-quoted YAML scalar".into()));
+        return Err("unterminated single-quoted YAML scalar".into());
     }
     match trimmed {
         "null" | "~" => Ok(YamlValue::Null),
@@ -117,7 +117,7 @@ pub(super) fn parse_inline_or_scalar(
     }
 }
 
-pub(super) fn split_map_key(line: &str) -> Result<Option<(String, &str)>, YamlError> {
+pub(super) fn split_map_key(line: &str) -> Result<Option<(String, &str)>, String> {
     let mut in_single = false;
     let mut in_double = false;
     let mut prev_esc = false;
@@ -144,7 +144,7 @@ pub(super) fn split_map_key(line: &str) -> Result<Option<(String, &str)>, YamlEr
     Ok(None)
 }
 
-fn unescape_map_key(raw_key: &str) -> Result<String, YamlError> {
+fn unescape_map_key(raw_key: &str) -> Result<String, String> {
     if raw_key.starts_with('"') {
         if raw_key.len() >= 2 && raw_key.ends_with('"') {
             let inner = raw_key
@@ -152,9 +152,7 @@ fn unescape_map_key(raw_key: &str) -> Result<String, YamlError> {
                 .unwrap_or("");
             return unescape_double_quoted_scalar(inner);
         }
-        return Err(YamlError(
-            "unterminated or malformed double-quoted YAML key".into(),
-        ));
+        return Err("unterminated or malformed double-quoted YAML key".into());
     }
     if raw_key.starts_with('\'') {
         if raw_key.len() >= 2 && raw_key.ends_with('\'') {
@@ -163,19 +161,15 @@ fn unescape_map_key(raw_key: &str) -> Result<String, YamlError> {
                 .unwrap_or("");
             return unescape_single_quoted_scalar(inner);
         }
-        return Err(YamlError(
-            "unterminated or malformed single-quoted YAML key".into(),
-        ));
+        return Err("unterminated or malformed single-quoted YAML key".into());
     }
     if raw_key.contains('"') || raw_key.contains('\'') {
-        return Err(YamlError(
-            "unexpected quote inside unquoted YAML key".into(),
-        ));
+        return Err("unexpected quote inside unquoted YAML key".into());
     }
     Ok(raw_key.to_owned())
 }
 
-fn split_top_level_commas(inner: &str, base_depth: usize) -> Result<Vec<String>, YamlError> {
+fn split_top_level_commas(inner: &str, base_depth: usize) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut current = String::new();
     let mut expected_closers: Vec<char> = Vec::new();
@@ -206,7 +200,7 @@ fn split_top_level_commas(inner: &str, base_depth: usize) -> Result<Vec<String>,
                     .saturating_add(expected_closers.len())
                     .saturating_add(1);
                 if next_depth >= MAX_YAML_NESTING_DEPTH {
-                    return Err(YamlError("YAML flow nesting depth exceeded".into()));
+                    return Err("YAML flow nesting depth exceeded".into());
                 }
                 expected_closers.push(']');
                 current.push(ch);
@@ -216,19 +210,17 @@ fn split_top_level_commas(inner: &str, base_depth: usize) -> Result<Vec<String>,
                     .saturating_add(expected_closers.len())
                     .saturating_add(1);
                 if next_depth >= MAX_YAML_NESTING_DEPTH {
-                    return Err(YamlError("YAML flow nesting depth exceeded".into()));
+                    return Err("YAML flow nesting depth exceeded".into());
                 }
                 expected_closers.push('}');
                 current.push(ch);
             }
             ']' | '}' => {
                 let Some(expected) = expected_closers.pop() else {
-                    return Err(YamlError(
-                        "unexpected closing delimiter in flow YAML".into(),
-                    ));
+                    return Err("unexpected closing delimiter in flow YAML".into());
                 };
                 if ch != expected {
-                    return Err(YamlError("mismatched delimiter in flow YAML".into()));
+                    return Err("mismatched delimiter in flow YAML".into());
                 }
                 current.push(ch);
             }
@@ -239,9 +231,7 @@ fn split_top_level_commas(inner: &str, base_depth: usize) -> Result<Vec<String>,
         }
     }
     if quote.is_some() || !expected_closers.is_empty() {
-        return Err(YamlError(
-            "unclosed quote or delimiter inside inline YAML".into(),
-        ));
+        return Err("unclosed quote or delimiter inside inline YAML".into());
     }
     if !current.trim().is_empty() {
         out.push(current.trim().to_owned());
@@ -283,7 +273,7 @@ pub(super) fn strip_unquoted_comment(line: &str) -> String {
     out
 }
 
-fn unescape_single_quoted_scalar(raw: &str) -> Result<String, YamlError> {
+fn unescape_single_quoted_scalar(raw: &str) -> Result<String, String> {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars();
     while let Some(ch) = chars.next() {
@@ -294,31 +284,25 @@ fn unescape_single_quoted_scalar(raw: &str) -> Result<String, YamlError> {
         if chars.next() == Some('\'') {
             out.push('\'');
         } else {
-            return Err(YamlError(
-                "unescaped single quote inside single-quoted YAML scalar".into(),
-            ));
+            return Err("unescaped single quote inside single-quoted YAML scalar".into());
         }
     }
     Ok(out)
 }
 
-fn unescape_double_quoted_scalar(raw: &str) -> Result<String, YamlError> {
+fn unescape_double_quoted_scalar(raw: &str) -> Result<String, String> {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars();
     while let Some(ch) = chars.next() {
         if ch != '\\' {
             if ch == '"' {
-                return Err(YamlError(
-                    "unescaped quote inside double-quoted YAML scalar".into(),
-                ));
+                return Err("unescaped quote inside double-quoted YAML scalar".into());
             }
             out.push(ch);
             continue;
         }
         let Some(esc) = chars.next() else {
-            return Err(YamlError(
-                "dangling backslash in double-quoted YAML scalar".into(),
-            ));
+            return Err("dangling backslash in double-quoted YAML scalar".into());
         };
         match esc {
             'a' => out.push('\u{0007}'),
@@ -346,21 +330,18 @@ fn unescape_double_quoted_scalar(raw: &str) -> Result<String, YamlError> {
     Ok(out)
 }
 
-fn take_yaml_hex(chars: &mut std::str::Chars<'_>, digits: usize) -> Result<char, YamlError> {
+fn take_yaml_hex(chars: &mut std::str::Chars<'_>, digits: usize) -> Result<char, String> {
     let mut buf = String::with_capacity(digits);
     for _ in 0..digits {
         let ch = chars
             .next()
-            .ok_or_else(|| YamlError("truncated hex escape in YAML double-quoted scalar".into()))?;
+            .ok_or_else(|| "truncated hex escape in YAML double-quoted scalar".to_owned())?;
         if !ch.is_ascii_hexdigit() {
-            return Err(YamlError(
-                "invalid hex digit in YAML double-quoted scalar".into(),
-            ));
+            return Err("invalid hex digit in YAML double-quoted scalar".into());
         }
         buf.push(ch);
     }
     let code = u32::from_str_radix(&buf, 16)
-        .map_err(|_| YamlError("invalid hex escape in YAML scalar".into()))?;
-    char::from_u32(code)
-        .ok_or_else(|| YamlError("invalid Unicode scalar value in YAML escape".into()))
+        .map_err(|_| "invalid hex escape in YAML scalar".to_owned())?;
+    char::from_u32(code).ok_or_else(|| "invalid Unicode scalar value in YAML escape".to_owned())
 }

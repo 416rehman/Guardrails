@@ -1650,7 +1650,6 @@ version = "0.1.0"
 dependencies = [
  "grdr-crypto",
  "grdr-model",
- "grdr-schema",
  "serde",
 ]
 
@@ -1686,14 +1685,17 @@ dependencies = [
 name = "grdr-model"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "grdr-crypto",
  "grdr-proto",
  "grdr-schema",
  "jiff 1.0.3",
  "prost",
+ "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "url",
  "uuid",
 ]
 

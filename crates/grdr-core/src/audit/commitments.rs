@@ -11,14 +11,7 @@ const COMMITMENT_ROOT_DOMAIN: &[u8] = b"grdr.audit.commitments.v1\0";
 pub const MIN_COMMITMENT_SALT_BYTES: usize = 16;
 pub const MAX_COMMITMENT_SALT_BYTES: usize = 64;
 
-pub fn withheld_classes_for_capture_level(level: &str) -> Option<Vec<CommitmentClass>> {
-    let spec = grdr_schema::capture::find_capture_level(level)?;
-    let list = CommitmentClass::ALL
-        .into_iter()
-        .filter(|&cls| spec.for_class(cls) == grdr_schema::capture::CaptureDisposition::Withheld)
-        .collect();
-    Some(list)
-}
+pub use grdr_model::withheld_classes_for_capture_level;
 
 pub fn generate_five_way_salts() -> Result<[[u8; 32]; 5], AuditVerifyError> {
     let mut salts = [[0u8; 32]; 5];

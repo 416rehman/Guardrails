@@ -7,4 +7,3 @@
 
 pub mod discover;
 pub mod yaml;
-mod yaml_scalar;

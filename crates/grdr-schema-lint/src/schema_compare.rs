@@ -9,6 +9,14 @@ pub use crate::reclass_toml::validate_reclassifications_entries;
 use crate::reclass_toml::{ReclassKind, ReclassificationEntry};
 use crate::{LintDomain, LintFinding, LintSeverity};
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MapEntrySnapshot {
+    pub key_type: String,
+    pub value_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_type_name: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldSnapshot {
     pub path: String,
@@ -25,6 +33,7 @@ pub struct FieldSnapshot {
     pub label: String,
     pub type_name: String,
     pub oneof_index: Option<i32>,
+    pub map_entry: Option<MapEntrySnapshot>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,6 +201,7 @@ fn check_field_transitions(
                     || bf.label != hf.label
                     || bf.type_name != hf.type_name
                     || bf.oneof_index != hf.oneof_index
+                    || bf.map_entry != hf.map_entry
                 {
                     findings.push(compare_err(
                         &bf.path,

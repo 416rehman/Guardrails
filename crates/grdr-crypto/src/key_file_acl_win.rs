@@ -13,8 +13,8 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS,
-    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
-    HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION, GENERIC_READ,
+    GENERIC_WRITE, GetLastError, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -38,6 +38,17 @@ use crate::key_file_acl_win_sec::{
 };
 
 const MAX_SID_CHARS: usize = 256;
+const REPLACE_MAX_ATTEMPTS: usize = 9;
+const REPLACE_INITIAL_BACKOFF_MS: u64 = 5;
+const REPLACE_MAX_BACKOFF_MS: u64 = 160;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MoveAttempt {
+    Moved,
+    AlreadyExists,
+    Retryable(u32),
+    Fatal(u32),
+}
 
 pub(crate) struct LocalFreeGuard(pub(crate) HLOCAL);
 
@@ -337,27 +348,31 @@ pub(crate) fn write_private_windows(
     } else {
         0
     };
-    #[allow(
-        unsafe_code,
-        reason = "Install private key file onto final destination path."
-    )]
-    // SAFETY: wide_tmp and wide_dst are valid NUL-terminated UTF-16 paths.
-    let moved = unsafe { MoveFileExW(wide_tmp.as_ptr(), wide_dst.as_ptr(), flags) };
-    if moved == 0 {
-        #[allow(
-            unsafe_code,
-            reason = "Read Win32 error code immediately after MoveFileExW."
-        )]
-        // SAFETY: GetLastError takes no pointers.
-        let code = unsafe { GetLastError() };
-        if !overwrite && (code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS) {
-            return Ok(WriteOutcome::AlreadyExists);
-        }
-        return Err(CryptoError::Io(format!(
-            "move {} -> {}: win32 error {code}",
-            tmp.display(),
-            path.display()
-        )));
+    let outcome = move_file_with_retry(
+        &tmp,
+        path,
+        || {
+            #[allow(
+                unsafe_code,
+                reason = "Install private key file onto final destination path."
+            )]
+            // SAFETY: wide_tmp and wide_dst are valid NUL-terminated UTF-16 paths.
+            let moved = unsafe { MoveFileExW(wide_tmp.as_ptr(), wide_dst.as_ptr(), flags) };
+            if moved != 0 {
+                return MoveAttempt::Moved;
+            }
+            #[allow(
+                unsafe_code,
+                reason = "Read Win32 error code immediately after MoveFileExW."
+            )]
+            // SAFETY: GetLastError takes no pointers.
+            let code = unsafe { GetLastError() };
+            classify_move_error(overwrite, code)
+        },
+        std::thread::sleep,
+    )?;
+    if outcome == WriteOutcome::AlreadyExists {
+        return Ok(WriteOutcome::AlreadyExists);
     }
     let max_bytes = content.len().max(crate::key_file_acl::MAX_KEY_FILE_BYTES);
     if read_verified_windows(path, max_bytes, scope)?.is_none() {
@@ -367,6 +382,52 @@ pub(crate) fn write_private_windows(
         )));
     }
     Ok(WriteOutcome::Written)
+}
+
+fn classify_move_error(overwrite: bool, code: u32) -> MoveAttempt {
+    if !overwrite && (code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS) {
+        return MoveAttempt::AlreadyExists;
+    }
+    if overwrite && (code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION) {
+        return MoveAttempt::Retryable(code);
+    }
+    MoveAttempt::Fatal(code)
+}
+
+fn move_io_error(tmp: &Path, dst: &Path, code: u32) -> CryptoError {
+    CryptoError::Io(format!(
+        "move {} -> {}: win32 error {code}",
+        tmp.display(),
+        dst.display()
+    ))
+}
+
+fn move_file_with_retry<M, S>(
+    tmp: &Path,
+    dst: &Path,
+    mut attempt_move: M,
+    mut sleep: S,
+) -> Result<WriteOutcome, CryptoError>
+where
+    M: FnMut() -> MoveAttempt,
+    S: FnMut(std::time::Duration),
+{
+    let mut delay_ms = REPLACE_INITIAL_BACKOFF_MS;
+    for attempt in 0..REPLACE_MAX_ATTEMPTS {
+        match attempt_move() {
+            MoveAttempt::Moved => return Ok(WriteOutcome::Written),
+            MoveAttempt::AlreadyExists => return Ok(WriteOutcome::AlreadyExists),
+            MoveAttempt::Retryable(code) => {
+                if attempt.saturating_add(1) >= REPLACE_MAX_ATTEMPTS {
+                    return Err(move_io_error(tmp, dst, code));
+                }
+                sleep(std::time::Duration::from_millis(delay_ms));
+                delay_ms = delay_ms.saturating_mul(2).min(REPLACE_MAX_BACKOFF_MS);
+            }
+            MoveAttempt::Fatal(code) => return Err(move_io_error(tmp, dst, code)),
+        }
+    }
+    Err(move_io_error(tmp, dst, ERROR_ACCESS_DENIED))
 }
 
 pub(crate) fn sid_to_string(sid: PSID) -> Result<String, CryptoError> {
@@ -663,5 +724,128 @@ mod tests {
         assert_eq!(kp1.key_id(), kp3.key_id());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_file_with_retry_recovers_within_bound_with_jitterless_backoff() {
+        let tmp = Path::new("deployment-keys.json.tmp");
+        let dst = Path::new("deployment-keys.json");
+
+        let mut sleeps = Vec::new();
+        let mut attempts = 0usize;
+        let outcome = move_file_with_retry(
+            tmp,
+            dst,
+            || {
+                attempts += 1;
+                if attempts <= 3 {
+                    classify_move_error(true, ERROR_ACCESS_DENIED)
+                } else {
+                    MoveAttempt::Moved
+                }
+            },
+            |d| sleeps.push(d.as_millis()),
+        )
+        .unwrap();
+        assert_eq!(outcome, WriteOutcome::Written);
+        assert_eq!(attempts, 4);
+        assert_eq!(sleeps, vec![5, 10, 20]);
+
+        let mut sharing_sleeps = Vec::new();
+        let mut sharing_attempts = 0usize;
+        let outcome = move_file_with_retry(
+            tmp,
+            dst,
+            || {
+                sharing_attempts += 1;
+                if sharing_attempts < REPLACE_MAX_ATTEMPTS {
+                    let code = if sharing_attempts.is_multiple_of(2) {
+                        ERROR_ACCESS_DENIED
+                    } else {
+                        ERROR_SHARING_VIOLATION
+                    };
+                    classify_move_error(true, code)
+                } else {
+                    MoveAttempt::Moved
+                }
+            },
+            |d| sharing_sleeps.push(d.as_millis()),
+        )
+        .unwrap();
+        assert_eq!(outcome, WriteOutcome::Written);
+        assert_eq!(sharing_attempts, REPLACE_MAX_ATTEMPTS);
+        assert_eq!(sharing_sleeps, vec![5, 10, 20, 40, 80, 160, 160, 160]);
+    }
+
+    #[test]
+    fn move_file_with_retry_exhausts_and_skips_non_transient_or_no_clobber() {
+        let tmp = Path::new("deployment-keys.json.tmp");
+        let dst = Path::new("deployment-keys.json");
+
+        for code in [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION] {
+            let mut sleeps = Vec::new();
+            let mut attempts = 0usize;
+            let err = move_file_with_retry(
+                tmp,
+                dst,
+                || {
+                    attempts += 1;
+                    classify_move_error(true, code)
+                },
+                |d| sleeps.push(d.as_millis()),
+            )
+            .unwrap_err();
+            assert_eq!(err.code(), crate::CODE_CRYPTO_IO);
+            assert!(err.to_string().contains(&format!("win32 error {code}")));
+            assert_eq!(attempts, REPLACE_MAX_ATTEMPTS);
+            assert_eq!(sleeps.len(), REPLACE_MAX_ATTEMPTS - 1);
+        }
+
+        let mut fatal_sleeps = Vec::new();
+        let mut fatal_attempts = 0usize;
+        let fatal_err = move_file_with_retry(
+            tmp,
+            dst,
+            || {
+                fatal_attempts += 1;
+                classify_move_error(true, ERROR_FILE_NOT_FOUND)
+            },
+            |d| fatal_sleeps.push(d.as_millis()),
+        )
+        .unwrap_err();
+        assert_eq!(fatal_err.code(), crate::CODE_CRYPTO_IO);
+        assert_eq!(fatal_attempts, 1);
+        assert!(fatal_sleeps.is_empty());
+
+        for no_clobber_code in [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION] {
+            let mut sleeps = Vec::new();
+            let mut attempts = 0usize;
+            let err = move_file_with_retry(
+                tmp,
+                dst,
+                || {
+                    attempts += 1;
+                    classify_move_error(false, no_clobber_code)
+                },
+                |d| sleeps.push(d.as_millis()),
+            )
+            .unwrap_err();
+            assert_eq!(err.code(), crate::CODE_CRYPTO_IO);
+            assert_eq!(attempts, 1);
+            assert!(sleeps.is_empty());
+        }
+
+        for exists_code in [ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS] {
+            let mut sleeps = Vec::new();
+            let outcome = move_file_with_retry(
+                tmp,
+                dst,
+                || classify_move_error(false, exists_code),
+                |d| sleeps.push(d.as_millis()),
+            )
+            .unwrap();
+            assert_eq!(outcome, WriteOutcome::AlreadyExists);
+            assert!(sleeps.is_empty());
+        }
     }
 }
