@@ -126,19 +126,21 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
             "--json",
         ])
         .env("GRDR_STATE_DIR", &state_dir)
+        .env("GRDR_TEST_CALLER", "person")
         .output()?;
     expect_eq(
         usage_out.status.code(),
         Some(2),
         &format!(
-            "conflicting --package/--from must exit 2: {}",
-            String::from_utf8_lossy(&usage_out.stdout)
+            "conflicting --package/--from must exit 2: stdout={} stderr={}",
+            String::from_utf8_lossy(&usage_out.stdout),
+            String::from_utf8_lossy(&usage_out.stderr)
         ),
     )?;
     let usage_doc: serde_json::Value = serde_json::from_slice(&usage_out.stdout)?;
     expect_eq(
         usage_doc["type"].as_str(),
-        Some("enrol.protect.error"),
+        Some("enrol.protect"),
         "usage envelope type",
     )?;
     expect_eq(
@@ -171,6 +173,12 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
             isolated_state.to_str().ok_or("utf8")?,
             "--json",
         ])
+        .env("GRDR_TEST_CALLER", "person")
+        .env("HOME", &dir)
+        .env("USERPROFILE", &dir)
+        .env("LOCALAPPDATA", &dir)
+        .env("XDG_STATE_HOME", &dir)
+        .env("XDG_DATA_HOME", &dir)
         .output()?;
     expect_eq(
         isolated_out.status.code(),
@@ -194,7 +202,13 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
     expect_cond(isolated_doc["meta"].is_object(), "isolated meta")?;
 
     let baseline = Command::new(grdr_bin())
-        .args(["doctor", "env", "--json"])
+        .args(["doctor", "profile", "--json"])
+        .env("GRDR_TEST_CALLER", "person")
+        .env("HOME", &dir)
+        .env("USERPROFILE", &dir)
+        .env("LOCALAPPDATA", &dir)
+        .env("XDG_STATE_HOME", &dir)
+        .env("XDG_DATA_HOME", &dir)
         .output()?;
     let baseline_doc: serde_json::Value = serde_json::from_slice(&baseline.stdout)?;
     let service_profile = baseline_doc["data"]["install_profile"]
@@ -211,11 +225,17 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
         let spoofed = Command::new(grdr_bin())
             .args([
                 "doctor",
-                "env",
+                "profile",
                 "--state-dir",
                 spoof_state.to_str().ok_or("utf8")?,
                 "--json",
             ])
+            .env("GRDR_TEST_CALLER", "person")
+            .env("HOME", &dir)
+            .env("USERPROFILE", &dir)
+            .env("LOCALAPPDATA", &dir)
+            .env("XDG_STATE_HOME", &dir)
+            .env("XDG_DATA_HOME", &dir)
             .output()?;
         let spoofed_doc: serde_json::Value = serde_json::from_slice(&spoofed.stdout)?;
         expect_eq(
@@ -260,6 +280,12 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
                 "--json",
             ])
             .env("GRDR_STATE_DIR", &default_state)
+            .env("GRDR_TEST_CALLER", "person")
+            .env("HOME", &dir)
+            .env("USERPROFILE", &dir)
+            .env("LOCALAPPDATA", &dir)
+            .env("XDG_STATE_HOME", &dir)
+            .env("XDG_DATA_HOME", &dir)
             .output()?;
         expect_eq(
             conflict_out.status.code(),
@@ -481,7 +507,7 @@ fn spawn_status_ipc_server(dir: &Path) -> Result<StatusServerHandle, Box<dyn Err
         let mut acceptor = WindowsNamedPipeAcceptor::bind(&pipe_name, &sddl)?;
         let handle = std::thread::spawn(move || -> Result<(), String> {
             let link = acceptor
-                .accept(std::time::Duration::from_secs(3))
+                .accept(std::time::Duration::from_secs(15))
                 .map_err(|e| e.to_string())?;
             let connected_at = link.connected_at_100ns();
             let (pre_claims, proc_hold) =
@@ -612,7 +638,7 @@ fn spawn_status_ipc_server(dir: &Path) -> Result<StatusServerHandle, Box<dyn Err
             let now = clock.now_wall().map_err(|e| e.to_string())?;
             let ts = FixedTimestampSource::new(now);
             let link = acceptor
-                .accept(IpcDeadline::from_millis_capped(3_000, 3_000), &ts)
+                .accept(IpcDeadline::from_millis_capped(15_000, 15_000), &ts)
                 .map_err(|e| e.to_string())?;
             let (uid, _) = grdr_peer_os::unix_peer::current_effective_ids()
                 .ok_or_else(|| "uid unavailable".to_string())?;

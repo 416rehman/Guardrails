@@ -169,6 +169,8 @@ where
         });
     }
 
+    let wire_mode = build_effective_wire_network_mode(&host, port, opts, cfg)?;
+
     let addrs = match host_parsed {
         url::Host::Ipv4(v4) => vec![SocketAddr::new(IpAddr::V4(v4), port)],
         url::Host::Ipv6(v6) => vec![SocketAddr::new(IpAddr::V6(v6), port)],
@@ -192,7 +194,6 @@ where
         }
     }
 
-    let wire_mode = build_effective_wire_network_mode(&host, port, opts, cfg)?;
     let dial_req = EgressDialRequest {
         purpose: DialPurpose::ArtifactDownload,
         host: host.clone(),
