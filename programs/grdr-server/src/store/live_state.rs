@@ -9,6 +9,7 @@ use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::OrgId;
 use grdr_schema::limits::LimitsConfig;
+use grdr_server_config::dir_lock::DirLock;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::connect_error::ApiError;
@@ -27,6 +28,7 @@ use super::{
 pub(crate) struct LivePrimaryCell {
     operator_plane: Arc<OperatorPlaneState>,
     limits: Arc<LimitsConfig>,
+    disk_dir_lock: std::sync::Mutex<Option<Arc<DirLock>>>,
     sync_lock: Mutex<()>,
     state: RwLock<AppState>,
 }
@@ -39,28 +41,55 @@ pub(crate) struct LiveAppState {
     cell: Arc<LivePrimaryCell>,
 }
 
+impl LivePrimaryCell {
+    fn new(app: &AppState) -> Arc<Self> {
+        Arc::new(Self {
+            operator_plane: Arc::clone(&app.operator_plane),
+            limits: Arc::clone(&app.limits),
+            disk_dir_lock: std::sync::Mutex::new(
+                app.storage.as_ref().map(|store| store.dir_lock()),
+            ),
+            sync_lock: Mutex::new(()),
+            state: RwLock::new(app.clone()),
+        })
+    }
+
+    fn lock_dir_lock(&self) -> Result<std::sync::MutexGuard<'_, Option<Arc<DirLock>>>, CodedError> {
+        self.disk_dir_lock.lock().map_err(|err| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("Live directory lock state is unavailable: {err}"),
+                "Restart the server.",
+            )
+        })
+    }
+
+    fn dir_lock(&self, current: &AppState) -> Result<Option<Arc<DirLock>>, CodedError> {
+        let guard = self.lock_dir_lock()?;
+        Ok(guard
+            .clone()
+            .or_else(|| current.storage.as_ref().map(|store| store.dir_lock())))
+    }
+
+    fn remember_dir_lock(&self, dir_lock: Arc<DirLock>) -> Result<(), CodedError> {
+        let mut guard = self.lock_dir_lock()?;
+        *guard = Some(dir_lock);
+        Ok(())
+    }
+}
+
 impl LiveAppState {
     pub(crate) fn from_app(app: &AppState) -> Self {
         if let Ok(mut guard) = app.operator_plane.live_primary.lock() {
             if let Some(cell) = guard.upgrade() {
                 return Self { cell };
             }
-            let cell = Arc::new(LivePrimaryCell {
-                operator_plane: Arc::clone(&app.operator_plane),
-                limits: Arc::clone(&app.limits),
-                sync_lock: Mutex::new(()),
-                state: RwLock::new(app.clone()),
-            });
+            let cell = LivePrimaryCell::new(app);
             *guard = Arc::downgrade(&cell);
             return Self { cell };
         }
         Self {
-            cell: Arc::new(LivePrimaryCell {
-                operator_plane: Arc::clone(&app.operator_plane),
-                limits: Arc::clone(&app.limits),
-                sync_lock: Mutex::new(()),
-                state: RwLock::new(app.clone()),
-            }),
+            cell: LivePrimaryCell::new(app),
         }
     }
 
@@ -133,7 +162,7 @@ impl LiveAppState {
             return Ok(current);
         }
 
-        let dir_lock = current.storage.as_ref().map(|store| store.dir_lock());
+        let dir_lock = self.cell.dir_lock(&current)?;
         if let Some(prev_storage) = &current.storage {
             prev_storage.retire_key();
         }
@@ -177,6 +206,9 @@ impl LiveAppState {
         next.operator_plane
             .attach_tenant_port(Arc::new(TenantMaintenance::from_app(&next)));
 
+        if let Some(store) = &next.storage {
+            self.cell.remember_dir_lock(store.dir_lock())?;
+        }
         if has_data {
             next.start_organisation_outbox_delivery().await?;
         }

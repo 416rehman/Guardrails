@@ -155,7 +155,7 @@ fn the_operator_plane_cannot_read_tenant_kv() {
     use grdr_ports::operator_namespaces::OPERATOR_ONLY_NAMESPACES;
 
     use super::StorageBackend;
-    use super::kv::Expect;
+    use super::kv::{Expect, KvError, Versioned};
 
     let dir = std::env::temp_dir().join(format!("grdr-op-kv-{}", uuid::Uuid::now_v7().simple()));
     let app = AppState::init_with_profile(
@@ -166,11 +166,23 @@ fn the_operator_plane_cannot_read_tenant_kv() {
         None,
     )
     .unwrap();
-    let namespaces = OPERATOR_ONLY_NAMESPACES.iter().copied().chain(["settings"]);
-    for ns in namespaces.clone() {
-        app.kv.put(ns, CANARY, Expect::Any, &CANARY).unwrap();
+    let raw_canary = serde_json::to_string(&Versioned {
+        version: 1,
+        value: CANARY,
+    })
+    .unwrap();
+    let storage = app.storage.as_ref().unwrap();
+    for ns in OPERATOR_ONLY_NAMESPACES {
+        let Err(KvError::Storage(err)) = app.kv.put(ns, CANARY, Expect::Any, &CANARY) else {
+            panic!("tenant KV must reject operator-only namespace {ns}");
+        };
+        assert_eq!(err.code, grdr_model::error::CODE_POLICY_DENIED);
+        assert!(storage.kv_insert(ns, CANARY, &raw_canary).unwrap());
     }
-    for ns in namespaces {
+    app.kv
+        .put("settings", CANARY, Expect::Any, &CANARY)
+        .unwrap();
+    for ns in OPERATOR_ONLY_NAMESPACES.iter().copied().chain(["settings"]) {
         assert!(
             app.operator_plane
                 .kv
