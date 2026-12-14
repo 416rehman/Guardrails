@@ -83,6 +83,14 @@ pub(crate) fn read_regular_bounded_utf8(path: &Path, max_bytes: usize) -> Option
     String::from_utf8(buf).ok()
 }
 
+fn parse_toml_bool(val: &str) -> Option<bool> {
+    match val {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
 fn apply_install_kv(cfg: &mut InstallSettings, section: &str, key: &str, val: &str) {
     match (section, key) {
         ("" | "install", "profile") => {
@@ -101,11 +109,11 @@ fn apply_install_kv(cfg: &mut InstallSettings, section: &str, key: &str, val: &s
                 cfg.update_authority = Some(a);
             }
         }
-        ("updates", "enabled") | ("" | "install", "updates.enabled") => match val {
-            "true" => cfg.updates_enabled = Some(true),
-            "false" => cfg.updates_enabled = Some(false),
-            _ => {}
-        },
+        ("updates", "enabled") | ("" | "install", "updates.enabled") => {
+            if let Some(flag) = parse_toml_bool(val) {
+                cfg.updates_enabled = Some(flag);
+            }
+        }
         ("updates", "channel") | ("" | "install", "updates.channel") => {
             if let Some(s) = unquote_toml(val)
                 && !s.trim().is_empty()
@@ -120,11 +128,16 @@ fn apply_install_kv(cfg: &mut InstallSettings, section: &str, key: &str, val: &s
                 cfg.pin_version = Some(s.trim().to_owned());
             }
         }
-        ("updates", "paused") => match val {
-            "true" => cfg.paused = Some(true),
-            "false" => cfg.paused = Some(false),
-            _ => {}
-        },
+        ("updates", "paused") => {
+            if let Some(flag) = parse_toml_bool(val) {
+                cfg.paused = Some(flag);
+            }
+        }
+        ("updates", "consistent_snapshots") | ("" | "install", "updates.consistent_snapshots") => {
+            if let Some(flag) = parse_toml_bool(val) {
+                cfg.consistent_snapshots = Some(flag);
+            }
+        }
         ("updates", "sources") | ("" | "install", "updates.sources") => {
             let items = parse_toml_string_array(val);
             if !items.is_empty() {
