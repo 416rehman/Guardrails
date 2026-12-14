@@ -47,8 +47,8 @@
     {
       "path": "docs/product/operate/server-profiles.md",
       "title": "Server Storage Profiles and Migrations",
-      "sha256": "15e536f4bc1fde72c8f9b4b2e2316fb0b0519047117c42015d42b23f01ef1887",
-      "bytes": 8704
+      "sha256": "17887b81aad5e696ad3ca384d0cc5f30301db623df6da5ae9d3267f61f506f30",
+      "bytes": 10991
     },
     {
       "path": "docs/product/operate/support-bundles-and-verify.md",
@@ -209,8 +209,8 @@
     {
       "path": "docs/product/reference/_generated/error-codes.md",
       "title": "Registered Error Codes (`contracts/codes/registry.toml`)",
-      "sha256": "1f3b536cf5684cd9529dc976e5a9775209bf063fef58fe6847e416af74d33403",
-      "bytes": 53197
+      "sha256": "8f03d89ace9af217c432b18ed6e7db5610e2f40599bf8790eebb3901eff1f400",
+      "bytes": 53423
     },
     {
       "path": "docs/product/reference/_generated/crate-layers.md",
