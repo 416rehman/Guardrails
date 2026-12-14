@@ -8,7 +8,6 @@ pub mod agent_names;
 pub mod binary;
 mod catalogue_generated;
 pub mod codec;
-pub mod host;
 pub mod manifest;
 mod match_norm;
 pub mod scanner;
@@ -24,12 +23,6 @@ pub use binary::{
 pub use codec::{
     encode_binary_floor, encoded_binary_floor_size, evaluate_failsafe,
     evaluate_failsafe_with_manifest,
-};
-pub use host::{
-    AssuranceVerdict, FastpathHostStatus, FastpathInterestView, HostCapabilityState,
-    HostEvalOutcome, HostProfile, HostRuleRequirements, LabelBundleState, REQ_COMMAND_PARSER,
-    REQ_NET_EGRESS_SENSOR, REQ_OS_FILE_SENSOR, REQ_SESSION_STORE, REQ_USER_IDENTITY,
-    evaluate_floor_with_host,
 };
 pub use manifest::{FailsafeRuleRow, FastpathTablesManifest};
 pub use match_norm::{

@@ -39,7 +39,7 @@ Squad
 - Owned paths (.claude/owners.toml routes them; team/01 section 2 wins over this summary):
   crates/grdr-export, crates/grdr-integrations (D-40), docs/spec/, conformance/.
 - Trust-core paths (D-63): none.
-- Requires: core, with grdr-ffi seams as soon as grdr-ffi exists; S-21 and an embedding partner
+- Requires: core, with embedding seams; S-21 and an embedding partner
   for L3 to L6 (D-41, D-60). docs/spec/ and conformance/vectors/ are gate data: a change to them is its
   own issue whose write set names them. Integration items use skill grdr-add-integration.
 

@@ -28,6 +28,6 @@ It only knows what the floor table holds. It does not run Cedar, track sessions 
 
 ## Related
 
-- [`grdr-fastpath-ffi`](../grdr-fastpath-ffi/): exposes the rule check to non-Rust callers.
+- [`grdr-browser-wasm`](../../platform/browser-ext/wasm-core/): browser-extension WebAssembly bindings over the fast-path floor.
 - [`grdr-wire`](../grdr-wire/): reads the signed floor file.
 - [`grdr-hook`](../../programs/grdr-hook/): the main caller.

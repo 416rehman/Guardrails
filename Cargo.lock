@@ -2858,28 +2858,6 @@ name = "grdr-fastpath"
 version = "0.1.0"
 
 [[package]]
-name = "grdr-fastpath-ffi"
-version = "0.1.0"
-dependencies = [
- "grdr-cabi-testkit",
- "grdr-fastpath",
-]
-
-[[package]]
-name = "grdr-ffi"
-version = "0.1.0"
-dependencies = [
- "grdr-cabi-testkit",
- "grdr-core",
- "grdr-fastpath",
- "grdr-model",
- "grdr-schema",
- "jiff 1.1.0",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "grdr-hook"
 version = "0.1.0"
 dependencies = [
@@ -3000,7 +2978,6 @@ dependencies = [
  "grdr-model",
  "grdr-peer-os",
  "grdr-schema",
- "grdr-wasm",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3814,19 +3791,6 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "zeroize",
-]
-
-[[package]]
-name = "grdr-wasm"
-version = "0.1.0"
-dependencies = [
- "grdr-core",
- "grdr-fastpath",
- "grdr-model",
- "grdr-schema",
- "jiff 1.1.0",
- "serde",
- "serde_json",
 ]
 
 [[package]]
