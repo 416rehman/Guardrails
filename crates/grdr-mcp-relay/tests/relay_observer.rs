@@ -1490,7 +1490,857 @@ mod round1_tests {
         // 4. Diagnostic truncation reads `[endpoint.mcp].diagnostic_max_chars` (256).
         let long_diag = "d".repeat(500);
         let truncated = sanitize_diagnostic(&long_diag);
-        assert!(truncated.len() <= limits.diagnostic_max_chars + 3);
-        assert!(sanitize_diagnostic_with_limit(&long_diag, 32).len() <= 35);
+        assert_eq!(truncated.chars().count(), limits.diagnostic_max_chars);
+        assert_eq!(
+            sanitize_diagnostic_with_limit(&long_diag, 32)
+                .chars()
+                .count(),
+            32
+        );
+    }
+}
+
+mod round2_tests {
+    use super::*;
+    use std::convert::Infallible;
+    use std::io;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll};
+
+    use axum::http::HeaderMap;
+    use futures_util::StreamExt;
+    use grdr_mcp_relay::{
+        ClientRequestOutcome, HookFuture, HttpPostRelayOptions, McpRelayHook, RelayChannel,
+        ServerResponseOutcome, UpstreamPostOutcome, relay_delete_upstream, relay_get_sse_upstream,
+        relay_post_to_upstream,
+    };
+    use grdr_schema::limits::EndpointMcpLimits;
+    use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader, ReadBuf};
+
+    fn test_http_identity(url: &str) -> McpServerIdentity {
+        McpServerIdentity::http("srv-round2", url)
+    }
+
+    fn test_http_config(url: &str, limits: EndpointMcpLimits) -> HttpRelayConfig {
+        HttpRelayConfig {
+            server_id: "srv-round2".to_string(),
+            upstream_url: url.to_string(),
+            ssrf_policy: SsrfPolicy::AllowLoopbackTestOnly,
+            limits,
+        }
+    }
+
+    type ObservedSink = Arc<StdMutex<Vec<McpObservedCall>>>;
+    type ObserverCallback = Box<dyn FnMut(McpObservedCall) + Send + 'static>;
+    type SharedObserver = Arc<Mutex<McpCallObserver<ObserverCallback>>>;
+
+    fn make_observer() -> (SharedObserver, ObservedSink) {
+        let log = Arc::new(StdMutex::new(Vec::new()));
+        let sink = Arc::clone(&log);
+        let cb: ObserverCallback = Box::new(move |call| {
+            if let Ok(mut guard) = sink.lock() {
+                guard.push(call);
+            }
+        });
+        let obs = McpCallObserver::new(cb);
+        (Arc::new(Mutex::new(obs)), log)
+    }
+
+    struct AbortCountingHook {
+        aborts: Arc<AtomicUsize>,
+    }
+
+    impl McpRelayHook for AbortCountingHook {
+        fn on_client_request<'a>(
+            &'a mut self,
+            _server: &'a McpServerIdentity,
+            _raw_frame: &'a str,
+            _limits: &'a EndpointMcpLimits,
+        ) -> HookFuture<'a, Result<ClientRequestOutcome, McpRelayError>> {
+            Box::pin(async { Ok(ClientRequestOutcome::Forward) })
+        }
+
+        fn on_server_response<'a>(
+            &'a mut self,
+            _channel: RelayChannel,
+            _server: &'a McpServerIdentity,
+            _raw_frame: &'a str,
+            _limits: &'a EndpointMcpLimits,
+        ) -> HookFuture<'a, Result<ServerResponseOutcome, McpRelayError>> {
+            Box::pin(async { Ok(ServerResponseOutcome::Forward) })
+        }
+
+        fn on_client_request_aborted(
+            &mut self,
+            _server: &McpServerIdentity,
+            _raw_frame: &str,
+            _limits: &EndpointMcpLimits,
+        ) {
+            self.aborts.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct FailingBufReader {
+        err_msg: String,
+    }
+
+    impl AsyncRead for FailingBufReader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(io::Error::other(self.err_msg.clone())))
+        }
+    }
+
+    impl AsyncBufRead for FailingBufReader {
+        fn poll_fill_buf(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
+            Poll::Ready(Err(io::Error::other(self.err_msg.clone())))
+        }
+
+        fn consume(self: Pin<&mut Self>, _amt: usize) {}
+    }
+
+    struct FailingWriter {
+        err_msg: String,
+    }
+
+    impl AsyncWrite for FailingWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Err(io::Error::other(self.err_msg.clone())))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(io::Error::other(self.err_msg.clone())))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn http_body_unmatched_responses_clear_pending_immediately_without_spurious_aborts() {
+        let app = Router::new()
+            .route(
+                "/auth-text",
+                post(|| async { (StatusCode::UNAUTHORIZED, "unauthorized-plain-text") }),
+            )
+            .route(
+                "/err-502",
+                post(|| async { (StatusCode::BAD_GATEWAY, "bad gateway plain text") }),
+            )
+            .route(
+                "/rpc-null-id",
+                post(|| async {
+                    axum::Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": null,
+                        "error": { "code": -32600, "message": "Invalid Request" }
+                    }))
+                }),
+            )
+            .route(
+                "/rpc-mismatch-id",
+                post(|| async {
+                    axum::Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": 999,
+                        "result": {}
+                    }))
+                }),
+            )
+            .route(
+                "/rpc-ok",
+                post(|| async {
+                    axum::Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": 105,
+                        "result": { "ok": true }
+                    }))
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let limits = load_embedded_limits().unwrap().endpoint.mcp;
+
+        // 1. 401 text body under ForwardAsHttpResponse (router path), 502 text, id: null, and id mismatch
+        // all clear pending immediately so a later matching response cannot revive them.
+        for (path, id_num, tool_name, expected_status) in [
+            ("/auth-text", 101, "t_401", StatusCode::UNAUTHORIZED),
+            ("/err-502", 102, "t_502", StatusCode::BAD_GATEWAY),
+            ("/rpc-null-id", 103, "t_null", StatusCode::OK),
+            ("/rpc-mismatch-id", 104, "t_mismatch", StatusCode::OK),
+        ] {
+            let url = format!("http://127.0.0.1:{port}{path}");
+            let (obs, log) = make_observer();
+            let router = build_relay_http_router(RelayHttpState {
+                hook: Arc::clone(&obs),
+                config: test_http_config(&url, limits.clone()),
+                expected_port: None,
+            });
+            let req_body = format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{id_num},\"method\":\"tools/call\",\"params\":{{\"name\":\"{tool_name}\",\"arguments\":{{}}}}}}"
+            );
+            let resp = router
+                .oneshot(
+                    AxumRequest::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .header("host", "127.0.0.1")
+                        .body(Body::from(req_body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), expected_status);
+            let calls = log.lock().unwrap().clone();
+            assert_eq!(calls.len(), 1, "expected immediate abort for {path}");
+            assert_eq!(calls[0].tool_name.as_deref(), Some(tool_name));
+            assert_eq!(calls[0].response_at, None);
+
+            log.lock().unwrap().clear();
+            obs.lock()
+                .await
+                .on_server_response(
+                    RelayChannel::HttpBody,
+                    &test_http_identity(&url),
+                    &format!("{{\"jsonrpc\":\"2.0\",\"id\":{id_num},\"result\":{{}}}}"),
+                    &limits,
+                )
+                .await
+                .unwrap();
+            assert!(
+                log.lock().unwrap().is_empty(),
+                "cleared pending call for {path} must not match later response"
+            );
+        }
+
+        // 2. Matched HttpBody response does NOT invoke on_client_request_aborted on custom hooks.
+        let url_ok = format!("http://127.0.0.1:{port}/rpc-ok");
+        let aborts = Arc::new(AtomicUsize::new(0));
+        let hook = Arc::new(Mutex::new(AbortCountingHook {
+            aborts: Arc::clone(&aborts),
+        }));
+        let outcome = relay_post_to_upstream(
+            hook,
+            &test_http_config(&url_ok, limits.clone()),
+            br#"{"jsonrpc":"2.0","id":105,"method":"tools/call","params":{"name":"t_ok","arguments":{}}}"#
+                .to_vec()
+                .into(),
+            HttpPostRelayOptions::new(&HeaderMap::new(), &[]),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, UpstreamPostOutcome::HttpResponse(_)));
+        assert_eq!(aborts.load(Ordering::SeqCst), 0);
+
+        // Unmatched HttpBody response DOES invoke on_client_request_aborted on custom hooks.
+        let url_502 = format!("http://127.0.0.1:{port}/err-502");
+        let aborts_err = Arc::new(AtomicUsize::new(0));
+        let hook_err = Arc::new(Mutex::new(AbortCountingHook {
+            aborts: Arc::clone(&aborts_err),
+        }));
+        let outcome_err = relay_post_to_upstream(
+            hook_err,
+            &test_http_config(&url_502, limits),
+            br#"{"jsonrpc":"2.0","id":106,"method":"tools/call","params":{"name":"t_err","arguments":{}}}"#
+                .to_vec()
+                .into(),
+            HttpPostRelayOptions::new(&HeaderMap::new(), &[]),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome_err, UpstreamPostOutcome::HttpResponse(_)));
+        assert_eq!(aborts_err.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn sse_disarms_on_matching_response_and_correlates_aborts_by_request_token() {
+        let (hold_eof_tx, hold_eof_rx) = tokio::sync::oneshot::channel::<()>();
+        let hold_eof_rx = Arc::new(Mutex::new(Some(hold_eof_rx)));
+
+        let (drop_stream_tx, drop_stream_rx) = tokio::sync::oneshot::channel::<()>();
+        let drop_stream_rx = Arc::new(Mutex::new(Some(drop_stream_rx)));
+
+        let (unresolved_tx, unresolved_rx) = tokio::sync::oneshot::channel::<()>();
+        let unresolved_rx = Arc::new(Mutex::new(Some(unresolved_rx)));
+
+        let call_seq = Arc::new(AtomicUsize::new(0));
+
+        let app = Router::new()
+            .route(
+                "/long-eof",
+                post({
+                    let hold_eof_rx = Arc::clone(&hold_eof_rx);
+                    let call_seq = Arc::clone(&call_seq);
+                    move || {
+                        let hold_eof_rx = Arc::clone(&hold_eof_rx);
+                        let seq = call_seq.fetch_add(1, Ordering::SeqCst);
+                        async move {
+                            if seq == 0 {
+                                let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<
+                                    Result<axum::body::Bytes, Infallible>,
+                                >();
+                                let _ = tx.send(Ok(axum::body::Bytes::from_static(
+                                    b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"n\":1}}\n\n",
+                                )));
+                                let rx_opt = hold_eof_rx.lock().await.take();
+                                tokio::spawn(async move {
+                                    if let Some(wait) = rx_opt {
+                                        let _ = wait.await;
+                                    }
+                                    let _ = tx.send(Ok(axum::body::Bytes::from_static(
+                                        b": trailing keepalive\n\n",
+                                    )));
+                                    drop(tx);
+                                });
+                                let stream =
+                                    futures_util::stream::unfold(rx, |mut rx| async move {
+                                        rx.recv().await.map(|v| (v, rx))
+                                    });
+                                (
+                                    [("content-type", "text/event-stream")],
+                                    Body::from_stream(stream),
+                                )
+                            } else {
+                                let stream = futures_util::stream::once(async {
+                                    Ok::<_, Infallible>(axum::body::Bytes::from_static(
+                                        b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"n\":2}}\n\n",
+                                    ))
+                                });
+                                (
+                                    [("content-type", "text/event-stream")],
+                                    Body::from_stream(stream),
+                                )
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/long-drop",
+                post({
+                    let drop_stream_rx = Arc::clone(&drop_stream_rx);
+                    move || {
+                        let drop_stream_rx = Arc::clone(&drop_stream_rx);
+                        async move {
+                            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<
+                                Result<axum::body::Bytes, Infallible>,
+                            >();
+                            let _ = tx.send(Ok(axum::body::Bytes::from_static(
+                                b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"n\":1}}\n\n",
+                            )));
+                            let rx_opt = drop_stream_rx.lock().await.take();
+                            tokio::spawn(async move {
+                                if let Some(wait) = rx_opt {
+                                    let _ = wait.await;
+                                }
+                                drop(tx);
+                            });
+                            let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                                rx.recv().await.map(|v| (v, rx))
+                            });
+                            (
+                                [("content-type", "text/event-stream")],
+                                Body::from_stream(stream),
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/unresolved-overlap",
+                post({
+                    let unresolved_rx = Arc::clone(&unresolved_rx);
+                    move || {
+                        let unresolved_rx = Arc::clone(&unresolved_rx);
+                        async move {
+                            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<
+                                Result<axum::body::Bytes, Infallible>,
+                            >();
+                            let _ = tx.send(Ok(axum::body::Bytes::from_static(b": ping\n\n")));
+                            let rx_opt = unresolved_rx.lock().await.take();
+                            tokio::spawn(async move {
+                                if let Some(wait) = rx_opt {
+                                    let _ = wait.await;
+                                }
+                                let _ = tx.send(Ok(axum::body::Bytes::from_static(
+                                    b"data: {\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"no id\"}}\n\n",
+                                )));
+                                drop(tx);
+                            });
+                            let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                                rx.recv().await.map(|v| (v, rx))
+                            });
+                            (
+                                [("content-type", "text/event-stream")],
+                                Body::from_stream(stream),
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/unresolved-eof",
+                post(|| async {
+                    let stream = futures_util::stream::once(async {
+                        Ok::<_, Infallible>(axum::body::Bytes::from_static(
+                            b": ping\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32000,\"message\":\"err\"}}\n\n",
+                        ))
+                    });
+                    (
+                        [("content-type", "text/event-stream")],
+                        Body::from_stream(stream),
+                    )
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let limits = load_embedded_limits().unwrap().endpoint.mcp;
+
+        // A. Stream 1 delivers id: 1 and stays open; Request 2 reuses id: 1; Stream 1 finishes via EOF.
+        let url_eof = format!("http://127.0.0.1:{port}/long-eof");
+        let cfg_eof = test_http_config(&url_eof, limits.clone());
+        let (obs_a, log_a) = make_observer();
+        let UpstreamPostOutcome::HttpResponse(resp1) = relay_post_to_upstream(
+            Arc::clone(&obs_a),
+            &cfg_eof,
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"first_eof","arguments":{}}}"#
+                .to_vec()
+                .into(),
+            HttpPostRelayOptions::new(&HeaderMap::new(), &[]),
+        )
+        .await
+        .unwrap()
+        else {
+            panic!("expected HttpResponse");
+        };
+        let mut s1 = resp1.into_body().into_data_stream();
+        let first_chunk = s1.next().await.unwrap().unwrap();
+        assert!(!first_chunk.is_empty());
+        assert_eq!(log_a.lock().unwrap().len(), 1);
+        assert!(log_a.lock().unwrap()[0].response_at.is_some());
+
+        // Second request reuses id: 1 on the same server_id while Stream 1 is still open.
+        obs_a
+            .lock()
+            .await
+            .on_client_request(
+                &test_http_identity(&url_eof),
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"second_eof","arguments":{}}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        let _ = hold_eof_tx.send(());
+        while let Some(item) = s1.next().await {
+            item.unwrap();
+        }
+        // Closing Stream 1 must NOT have cancelled `second_eof`.
+        assert_eq!(log_a.lock().unwrap().len(), 1);
+        obs_a
+            .lock()
+            .await
+            .on_server_response(
+                RelayChannel::HttpSse,
+                &test_http_identity(&url_eof),
+                r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        let calls_a = log_a.lock().unwrap().clone();
+        assert_eq!(calls_a.len(), 2);
+        assert_eq!(calls_a[1].tool_name.as_deref(), Some("second_eof"));
+        assert!(calls_a[1].response_at.is_some());
+
+        // B. Stream 1 delivers id: 1 and stays open; Request 2 reuses id: 1; Stream 1 is DROPPED.
+        let url_drop = format!("http://127.0.0.1:{port}/long-drop");
+        let (obs_b, log_b) = make_observer();
+        let UpstreamPostOutcome::HttpResponse(resp_drop) = relay_post_to_upstream(
+            Arc::clone(&obs_b),
+            &test_http_config(&url_drop, limits.clone()),
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"first_drop","arguments":{}}}"#
+                .to_vec()
+                .into(),
+            HttpPostRelayOptions::new(&HeaderMap::new(), &[]),
+        )
+        .await
+        .unwrap()
+        else {
+            panic!("expected HttpResponse");
+        };
+        let mut s_drop = resp_drop.into_body().into_data_stream();
+        let _ = s_drop.next().await.unwrap().unwrap();
+        assert_eq!(log_b.lock().unwrap().len(), 1);
+        assert!(log_b.lock().unwrap()[0].response_at.is_some());
+
+        obs_b
+            .lock()
+            .await
+            .on_client_request(
+                &test_http_identity(&url_drop),
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"second_drop","arguments":{}}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        drop(s_drop);
+        let _ = drop_stream_tx.send(());
+        assert_eq!(log_b.lock().unwrap().len(), 1);
+        obs_b
+            .lock()
+            .await
+            .on_server_response(
+                RelayChannel::HttpSse,
+                &test_http_identity(&url_drop),
+                r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        let calls_b = log_b.lock().unwrap().clone();
+        assert_eq!(calls_b.len(), 2);
+        assert_eq!(calls_b[1].tool_name.as_deref(), Some("second_drop"));
+        assert!(calls_b[1].response_at.is_some());
+
+        // C. Overlapping UNRESOLVED SSE stream closes after Request 2 reuses id: 1 -> token prevents aborting Request 2.
+        let url_ov = format!("http://127.0.0.1:{port}/unresolved-overlap");
+        let (obs_c, log_c) = make_observer();
+        let UpstreamPostOutcome::HttpResponse(resp_ov) = relay_post_to_upstream(
+            Arc::clone(&obs_c),
+            &test_http_config(&url_ov, limits.clone()),
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"stale_sse","arguments":{}}}"#
+                .to_vec()
+                .into(),
+            HttpPostRelayOptions::new(&HeaderMap::new(), &[]),
+        )
+        .await
+        .unwrap()
+        else {
+            panic!("expected HttpResponse");
+        };
+        let mut s_ov = resp_ov.into_body().into_data_stream();
+        let _ = s_ov.next().await.unwrap().unwrap();
+        // Second request with same id: 1 arrives before Stream 1 resolves -> evicts stale_sse.
+        obs_c
+            .lock()
+            .await
+            .on_client_request(
+                &test_http_identity(&url_ov),
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fresh_sse","arguments":{}}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        assert_eq!(log_c.lock().unwrap().len(), 1);
+        assert_eq!(
+            log_c.lock().unwrap()[0].tool_name.as_deref(),
+            Some("stale_sse")
+        );
+        assert_eq!(log_c.lock().unwrap()[0].response_at, None);
+
+        let _ = unresolved_tx.send(());
+        while let Some(item) = s_ov.next().await {
+            item.unwrap();
+        }
+        // Stream 1 finishing without a response must NOT cancel `fresh_sse`.
+        assert_eq!(log_c.lock().unwrap().len(), 1);
+        obs_c
+            .lock()
+            .await
+            .on_server_response(
+                RelayChannel::HttpSse,
+                &test_http_identity(&url_ov),
+                r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#,
+                &limits,
+            )
+            .await
+            .unwrap();
+        let calls_c = log_c.lock().unwrap().clone();
+        assert_eq!(calls_c.len(), 2);
+        assert_eq!(calls_c[1].tool_name.as_deref(), Some("fresh_sse"));
+        assert!(calls_c[1].response_at.is_some());
+
+        // D. Unresolved SSE stream with only ping + id:null clears pending immediately on EOF.
+        let url_unres = format!("http://127.0.0.1:{port}/unresolved-eof");
+        let (obs_d, log_d) = make_observer();
+        let UpstreamPostOutcome::HttpResponse(resp_unres) = relay_post_to_upstream(
+            Arc::clone(&obs_d),
+            &test_http_config(&url_unres, limits.clone()),
+            br#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"orphan_sse","arguments":{}}}"#
+                .to_vec()
+                .into(),
+            HttpPostRelayOptions::new(&HeaderMap::new(), &[]),
+        )
+        .await
+        .unwrap()
+        else {
+            panic!("expected HttpResponse");
+        };
+        let mut s_unres = resp_unres.into_body().into_data_stream();
+        while let Some(item) = s_unres.next().await {
+            item.unwrap();
+        }
+        let calls_d = log_d.lock().unwrap().clone();
+        assert_eq!(calls_d.len(), 1);
+        assert_eq!(calls_d[0].tool_name.as_deref(), Some("orphan_sse"));
+        assert_eq!(calls_d[0].response_at, None);
+    }
+
+    #[tokio::test]
+    async fn parameterized_diagnostic_max_chars_applies_across_http_sse_ssrf_and_stdio() {
+        let mut limits = load_embedded_limits().unwrap().endpoint.mcp;
+        limits.diagnostic_max_chars = 12;
+
+        // 1. Stdio read and write errors truncate diagnostics to `limits.diagnostic_max_chars` (12).
+        let long_err = "E".repeat(120);
+        let stdio_id = McpServerIdentity::stdio("srv-diag-stdio", &["cat".into()]);
+        let mut obs_read = McpCallObserver::new(|_| {});
+        let (_cw, cr) = tokio::io::duplex(64);
+        let (co_w, _co_r) = tokio::io::duplex(64);
+        let (ci_w, _ci_r) = tokio::io::duplex(64);
+        let err_read = run_stdio_relay(
+            &mut obs_read,
+            &stdio_id,
+            &limits,
+            BufReader::new(cr),
+            co_w,
+            ci_w,
+            FailingBufReader {
+                err_msg: long_err.clone(),
+            },
+        )
+        .await
+        .unwrap_err();
+        match err_read {
+            McpRelayError::Transport(detail) => {
+                assert_eq!(detail.chars().count(), 12);
+                assert_eq!(detail, "EEEEEEEEEEEE");
+            }
+            other => panic!("expected Transport error, got {other:?}"),
+        }
+
+        let mut obs_write = McpCallObserver::new(|_| {});
+        let (mut cw2, cr2) = tokio::io::duplex(256);
+        cw2.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n")
+            .await
+            .unwrap();
+        drop(cw2);
+        let (co_w2, _co_r2) = tokio::io::duplex(64);
+        let (_cho_w2, cho_r2) = tokio::io::duplex(64);
+        let err_write = run_stdio_relay(
+            &mut obs_write,
+            &stdio_id,
+            &limits,
+            BufReader::new(cr2),
+            co_w2,
+            FailingWriter {
+                err_msg: "W".repeat(120),
+            },
+            BufReader::new(cho_r2),
+        )
+        .await
+        .unwrap_err();
+        match err_write {
+            McpRelayError::Transport(detail) => {
+                assert_eq!(detail.chars().count(), 12);
+                assert_eq!(detail, "WWWWWWWWWWWW");
+            }
+            other => panic!("expected Transport error, got {other:?}"),
+        }
+
+        // 2. SSRF forbidden host diagnostic truncates to `limits.diagnostic_max_chars` (12).
+        let long_host = format!("{}.internal", "h".repeat(80));
+        let (obs_ssrf, _) = make_observer();
+        let Err(ssrf_err) = relay_post_to_upstream(
+            obs_ssrf,
+            &test_http_config(&format!("https://{long_host}/mcp"), limits.clone()),
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.to_vec().into(),
+            HttpPostRelayOptions::new(&HeaderMap::new(), &[]),
+        )
+        .await
+        else {
+            panic!("internal host must be rejected");
+        };
+        match ssrf_err {
+            McpRelayError::InvalidUrlOrSsrf(msg) => {
+                assert!(msg.contains("`hhhhhhhhhhhh`"), "got {msg}");
+            }
+            other => panic!("expected InvalidUrlOrSsrf, got {other:?}"),
+        }
+
+        // 3. HTTP POST/GET/DELETE transport errors & Content-Encoding diagnostic truncate to 12 chars.
+        let app = Router::new().route(
+            "/bad-enc",
+            post(|| async {
+                (
+                    StatusCode::OK,
+                    [("content-encoding", "unknown_encoding_that_is_very_long")],
+                    "ok",
+                )
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let (obs_enc, _) = make_observer();
+        let Err(enc_err) = relay_post_to_upstream(
+            obs_enc,
+            &test_http_config(&format!("http://127.0.0.1:{port}/bad-enc"), limits.clone()),
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.to_vec().into(),
+            HttpPostRelayOptions::new(&HeaderMap::new(), &[]),
+        )
+        .await
+        else {
+            panic!("unknown content-encoding must be rejected");
+        };
+        match enc_err {
+            McpRelayError::InvalidUtf8OrFraming(msg) => {
+                let diag = msg
+                    .strip_prefix("upstream Content-Encoding rejected: ")
+                    .expect("prefix");
+                assert_eq!(diag.chars().count(), 12, "diag={diag}");
+            }
+            other => panic!("expected InvalidUtf8OrFraming, got {other:?}"),
+        }
+
+        // Closed port for POST, GET SSE, and DELETE connect errors.
+        let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        drop(dead_listener);
+        let dead_cfg = test_http_config(&format!("http://127.0.0.1:{dead_port}/mcp"), limits);
+
+        let (obs_post, _) = make_observer();
+        let Err(post_err) = relay_post_to_upstream(
+            obs_post,
+            &dead_cfg,
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.to_vec().into(),
+            HttpPostRelayOptions::new(&HeaderMap::new(), &[]),
+        )
+        .await
+        else {
+            panic!("closed port POST must fail");
+        };
+        match post_err {
+            McpRelayError::Transport(msg) => {
+                let diag = msg.strip_prefix("upstream POST failed: ").expect("prefix");
+                assert_eq!(diag.chars().count(), 12, "diag={diag}");
+            }
+            other => panic!("expected Transport, got {other:?}"),
+        }
+
+        let (obs_get, _) = make_observer();
+        let get_err = relay_get_sse_upstream(obs_get, &dead_cfg, &HeaderMap::new(), &[])
+            .await
+            .expect_err("closed port GET SSE must fail");
+        match get_err {
+            McpRelayError::Transport(msg) => {
+                let diag = msg
+                    .strip_prefix("upstream SSE connect failed: ")
+                    .expect("prefix");
+                assert_eq!(diag.chars().count(), 12, "diag={diag}");
+            }
+            other => panic!("expected Transport, got {other:?}"),
+        }
+
+        let del_err = relay_delete_upstream(&dead_cfg, &HeaderMap::new(), &[])
+            .await
+            .expect_err("closed port DELETE must fail");
+        match del_err {
+            McpRelayError::Transport(msg) => {
+                let diag = msg
+                    .strip_prefix("upstream DELETE failed: ")
+                    .expect("prefix");
+                assert_eq!(diag.chars().count(), 12, "diag={diag}");
+            }
+            other => panic!("expected Transport, got {other:?}"),
+        }
+
+        // 4. Truncated HTTP body read and truncated SSE stream chunk error truncate to 12 chars.
+        let trunc_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trunc_port = trunc_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            for idx in 0..2 {
+                let Ok((mut sock, _)) = trunc_listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut req_buf = [0_u8; 1024];
+                    let _ = sock.read(&mut req_buf).await;
+                    let payload = if idx == 0 {
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n{\"jsonrpc\":\"2.0\"".as_slice()
+                    } else {
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nZZ\r\nbad\r\n".as_slice()
+                    };
+                    let _ = sock.write_all(payload).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let mut trunc_limits = load_embedded_limits().unwrap().endpoint.mcp;
+        trunc_limits.diagnostic_max_chars = 12;
+        let trunc_url = format!("http://127.0.0.1:{trunc_port}/mcp");
+        let trunc_cfg = test_http_config(&trunc_url, trunc_limits);
+
+        let (obs_body_trunc, _) = make_observer();
+        let Err(body_err) = relay_post_to_upstream(
+            obs_body_trunc,
+            &trunc_cfg,
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.to_vec().into(),
+            HttpPostRelayOptions::new(&HeaderMap::new(), &[]),
+        )
+        .await
+        else {
+            panic!("truncated HTTP body must fail");
+        };
+        match body_err {
+            McpRelayError::Transport(msg) => {
+                let diag = msg
+                    .strip_prefix("upstream body read failed: ")
+                    .expect("prefix");
+                assert_eq!(diag.chars().count(), 12, "diag={diag}");
+            }
+            other => panic!("expected Transport, got {other:?}"),
+        }
+
+        let (obs_sse_trunc, _) = make_observer();
+        let UpstreamPostOutcome::HttpResponse(sse_resp) = relay_post_to_upstream(
+            obs_sse_trunc,
+            &trunc_cfg,
+            br#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.to_vec().into(),
+            HttpPostRelayOptions::new(&HeaderMap::new(), &[]),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected HttpResponse");
+        };
+        let mut sse_stream = sse_resp.into_body().into_data_stream();
+        let sse_chunk_err = sse_stream
+            .next()
+            .await
+            .expect("chunk item")
+            .expect_err("malformed chunked SSE must error");
+        assert_eq!(sse_chunk_err.to_string().chars().count(), 12);
     }
 }

@@ -14,6 +14,7 @@ pub mod hook;
 pub mod http;
 pub mod http_router;
 pub mod observer;
+mod pending;
 pub mod sse;
 pub mod ssrf;
 pub mod stdio;

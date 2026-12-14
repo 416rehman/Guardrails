@@ -34,6 +34,7 @@ struct PendingObservedCall {
     tool_name: Option<String>,
     tool_digest: Option<String>,
     jsonrpc_id: Value,
+    request_token: Option<u64>,
     request_at: Timestamp,
     started: Instant,
 }
@@ -113,6 +114,7 @@ where
         server: &McpServerIdentity,
         raw_frame: &str,
         limits: &EndpointMcpLimits,
+        request_token: Option<u64>,
     ) {
         let trimmed = raw_frame.trim();
         if trimmed.is_empty() {
@@ -180,6 +182,7 @@ where
                 tool_name: req.tool_name,
                 tool_digest,
                 jsonrpc_id: id_val,
+                request_token,
                 request_at,
                 started,
             },
@@ -191,6 +194,7 @@ where
         server: &McpServerIdentity,
         raw_frame: &str,
         limits: &EndpointMcpLimits,
+        expected_token: Option<u64>,
     ) {
         let trimmed = raw_frame.trim();
         if trimmed.is_empty() {
@@ -204,7 +208,14 @@ where
             return;
         };
         let key = (server.server_id.clone(), canonical_id_key(&id_val));
-        if let Some(entry) = self.pending.remove(&key) {
+        let token_matches = self
+            .pending
+            .get(&key)
+            .is_some_and(|entry| match expected_token {
+                Some(tok) => entry.request_token == Some(tok),
+                None => true,
+            });
+        if token_matches && let Some(entry) = self.pending.remove(&key) {
             self.pending_order.retain(|item| item != &key);
             (self.on_call)(observed_without_response(entry));
         }
@@ -311,7 +322,18 @@ where
         raw_frame: &'a str,
         limits: &'a EndpointMcpLimits,
     ) -> HookFuture<'a, Result<ClientRequestOutcome, McpRelayError>> {
-        self.record_client_frame(server, raw_frame, limits);
+        self.record_client_frame(server, raw_frame, limits, None);
+        Box::pin(async { Ok(ClientRequestOutcome::Forward) })
+    }
+
+    fn on_client_request_tracked<'a>(
+        &'a mut self,
+        server: &'a McpServerIdentity,
+        raw_frame: &'a str,
+        limits: &'a EndpointMcpLimits,
+        request_token: u64,
+    ) -> HookFuture<'a, Result<ClientRequestOutcome, McpRelayError>> {
+        self.record_client_frame(server, raw_frame, limits, Some(request_token));
         Box::pin(async { Ok(ClientRequestOutcome::Forward) })
     }
 
@@ -340,7 +362,17 @@ where
         raw_frame: &str,
         limits: &EndpointMcpLimits,
     ) {
-        self.cancel_client_frame(server, raw_frame, limits);
+        self.cancel_client_frame(server, raw_frame, limits, None);
+    }
+
+    fn on_client_request_aborted_tracked(
+        &mut self,
+        server: &McpServerIdentity,
+        raw_frame: &str,
+        limits: &EndpointMcpLimits,
+        request_token: u64,
+    ) {
+        self.cancel_client_frame(server, raw_frame, limits, Some(request_token));
     }
 
     fn on_relay_drop(&mut self, server: &McpServerIdentity) {
@@ -360,6 +392,49 @@ fn observed_without_response(entry: PendingObservedCall) -> McpObservedCall {
         response_at: None,
         duration: None,
     }
+}
+
+pub(crate) fn extract_client_request_id_key(
+    raw_bytes: &[u8],
+    limits: &EndpointMcpLimits,
+) -> Option<String> {
+    let trimmed = std::str::from_utf8(raw_bytes).ok()?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let req = parse_mcp_request(trimmed, limits.max_frame_bytes, limits.json_max_depth).ok()?;
+    req.id.as_ref().map(canonical_id_key)
+}
+
+pub(crate) fn server_frame_resolves_id_key(
+    raw_frame: &str,
+    expected_id_key: &str,
+    limits: &EndpointMcpLimits,
+) -> bool {
+    let trimmed = raw_frame.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Ok(val) = parse_strict_mcp_json(trimmed, limits.max_frame_bytes, limits.json_max_depth)
+    else {
+        return false;
+    };
+    match &val {
+        Value::Object(_) => object_resolves_id_key(&val, expected_id_key),
+        Value::Array(items) => items
+            .iter()
+            .any(|item| item.is_object() && object_resolves_id_key(item, expected_id_key)),
+        _ => false,
+    }
+}
+
+fn object_resolves_id_key(obj: &Value, expected_id_key: &str) -> bool {
+    if obj.get("method").and_then(Value::as_str).is_some() {
+        return false;
+    }
+    obj.get("id")
+        .filter(|v| !v.is_null())
+        .is_some_and(|id_val| canonical_id_key(id_val) == expected_id_key)
 }
 
 fn canonical_id_key(id: &Value) -> String {

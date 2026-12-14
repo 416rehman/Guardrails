@@ -11,7 +11,7 @@ use tokio::net::lookup_host;
 use url::Url;
 
 use crate::McpRelayError;
-use crate::error::sanitize_diagnostic;
+use crate::error::{embedded_diagnostic_max_chars, sanitize_diagnostic_with_limit};
 
 const FORBIDDEN_HOSTNAMES: &[&str] = &[
     "metadata.google.internal",
@@ -37,8 +37,20 @@ pub async fn resolve_and_vet_upstream(
     raw_url: &str,
     policy: SsrfPolicy,
 ) -> Result<VettedUpstream, McpRelayError> {
-    let mut parsed = Url::parse(raw_url.trim())
-        .map_err(|e| McpRelayError::InvalidUrlOrSsrf(format!("invalid upstream MCP URL: {e}")))?;
+    resolve_and_vet_upstream_with_diag_limit(raw_url, policy, embedded_diagnostic_max_chars()).await
+}
+
+pub(crate) async fn resolve_and_vet_upstream_with_diag_limit(
+    raw_url: &str,
+    policy: SsrfPolicy,
+    diag_max_chars: usize,
+) -> Result<VettedUpstream, McpRelayError> {
+    let mut parsed = Url::parse(raw_url.trim()).map_err(|e| {
+        McpRelayError::InvalidUrlOrSsrf(format!(
+            "invalid upstream MCP URL: {}",
+            sanitize_diagnostic_with_limit(&e.to_string(), diag_max_chars)
+        ))
+    })?;
     let is_http = parsed.scheme() == "http";
     if parsed.scheme() != "https" && !(policy == SsrfPolicy::AllowLoopbackTestOnly && is_http) {
         return Err(McpRelayError::InvalidUrlOrSsrf(
@@ -67,7 +79,10 @@ pub async fn resolve_and_vet_upstream(
     }
     if raw_host != host && !raw_host.starts_with('[') {
         parsed.set_host(Some(&host)).map_err(|e| {
-            McpRelayError::InvalidUrlOrSsrf(format!("invalid upstream MCP host: {e}"))
+            McpRelayError::InvalidUrlOrSsrf(format!(
+                "invalid upstream MCP host: {}",
+                sanitize_diagnostic_with_limit(&e.to_string(), diag_max_chars)
+            ))
         })?;
     }
     let port = parsed.port_or_known_default().ok_or_else(|| {
@@ -80,7 +95,7 @@ pub async fn resolve_and_vet_upstream(
         if is_forbidden_hostname(&host, policy) {
             return Err(McpRelayError::InvalidUrlOrSsrf(format!(
                 "hostname `{}` is restricted by SSRF guard",
-                sanitize_diagnostic(&host)
+                sanitize_diagnostic_with_limit(&host, diag_max_chars)
             )));
         }
         lookup_host((host.as_str(), port))
@@ -88,7 +103,7 @@ pub async fn resolve_and_vet_upstream(
             .map_err(|e| {
                 McpRelayError::InvalidUrlOrSsrf(format!(
                     "DNS resolution failed: {}",
-                    sanitize_diagnostic(&e.to_string())
+                    sanitize_diagnostic_with_limit(&e.to_string(), diag_max_chars)
                 ))
             })?
             .collect()
@@ -126,13 +141,26 @@ pub fn build_pinned_http_client(
     vetted: &VettedUpstream,
     timeout: Duration,
 ) -> Result<reqwest::Client, McpRelayError> {
+    build_pinned_http_client_with_diag_limit(vetted, timeout, embedded_diagnostic_max_chars())
+}
+
+pub(crate) fn build_pinned_http_client_with_diag_limit(
+    vetted: &VettedUpstream,
+    timeout: Duration,
+    diag_max_chars: usize,
+) -> Result<reqwest::Client, McpRelayError> {
     reqwest::Client::builder()
         .resolve(&vetted.host, vetted.pinned_addr)
         .redirect(Policy::none())
         .no_proxy()
         .timeout(timeout)
         .build()
-        .map_err(|e| McpRelayError::Transport(format!("failed building pinned HTTP client: {e}")))
+        .map_err(|e| {
+            McpRelayError::Transport(format!(
+                "failed building pinned HTTP client: {}",
+                sanitize_diagnostic_with_limit(&e.to_string(), diag_max_chars)
+            ))
+        })
 }
 
 pub fn verify_pinned_peer(

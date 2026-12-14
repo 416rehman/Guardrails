@@ -9,7 +9,7 @@ use grdr_mcp_proto::McpResponse;
 use grdr_schema::limits::EndpointMcpLimits;
 
 use crate::McpRelayError;
-use crate::error::sanitize_diagnostic;
+use crate::error::sanitize_diagnostic_with_limit;
 use crate::hook::{
     ClientRequestOutcome, McpRelayHook, McpServerIdentity, RelayChannel, ServerResponseOutcome,
 };
@@ -106,11 +106,12 @@ where
     let mut child_eof = false;
     let mut child_in_opt = Some(child_in);
     let max_bytes = limits.stdio_line_max_bytes;
+    let diag_max = limits.diagnostic_max_chars;
 
     while !client_eof || !child_eof {
         tokio::select! {
             biased;
-            res = next_bounded_line(&mut child_out, &mut child_scratch, max_bytes), if !child_eof => {
+            res = next_bounded_line(&mut child_out, &mut child_scratch, max_bytes, diag_max), if !child_eof => {
                 match res? {
                     LineEvent::Eof => child_eof = true,
                     LineEvent::Line { raw_bytes, had_newline } => {
@@ -127,7 +128,7 @@ where
                     }
                 }
             }
-            res = next_bounded_line(&mut client_in, &mut client_scratch, max_bytes), if !client_eof => {
+            res = next_bounded_line(&mut client_in, &mut client_scratch, max_bytes, diag_max), if !client_eof => {
                 match res? {
                     LineEvent::Eof => {
                         client_eof = true;
@@ -172,11 +173,12 @@ where
 {
     let text = std::str::from_utf8(raw_bytes)
         .map_err(|_| McpRelayError::InvalidUtf8OrFraming("non-UTF8 stdio client frame".into()))?;
+    let diag_max = limits.diagnostic_max_chars;
     match hook.on_client_request(server, text, limits).await? {
-        ClientRequestOutcome::Reply(resp) => write_json_line(client_out, &resp).await,
+        ClientRequestOutcome::Reply(resp) => write_json_line(client_out, &resp, diag_max).await,
         ClientRequestOutcome::Forward => {
             if let Some(child_in) = child_in_opt.as_mut() {
-                write_raw_frame(child_in, raw_bytes, had_newline).await?;
+                write_raw_frame(child_in, raw_bytes, had_newline, diag_max).await?;
             }
             Ok(())
         }
@@ -199,17 +201,20 @@ where
 {
     let text = std::str::from_utf8(raw_bytes)
         .map_err(|_| McpRelayError::InvalidUtf8OrFraming("non-UTF8 stdio server frame".into()))?;
+    let diag_max = limits.diagnostic_max_chars;
     match hook
         .on_server_response(RelayChannel::Stdio, server, text, limits)
         .await?
     {
-        ServerResponseOutcome::Forward => write_raw_frame(client_out, raw_bytes, had_newline).await,
+        ServerResponseOutcome::Forward => {
+            write_raw_frame(client_out, raw_bytes, had_newline, diag_max).await
+        }
         ServerResponseOutcome::Replace(replaced) => {
-            write_raw_frame(client_out, replaced.as_bytes(), true).await
+            write_raw_frame(client_out, replaced.as_bytes(), true, diag_max).await
         }
         ServerResponseOutcome::ReplyToServer(resp) => {
             if let Some(child_in) = child_in_opt.as_mut() {
-                write_json_line(child_in, &resp).await?;
+                write_json_line(child_in, &resp, diag_max).await?;
             }
             Ok(())
         }
@@ -220,6 +225,7 @@ async fn next_bounded_line<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     scratch: &mut Vec<u8>,
     max_bytes: usize,
+    diag_max_chars: usize,
 ) -> Result<LineEvent, McpRelayError> {
     loop {
         if let Some(nl_pos) = scratch.iter().position(|&b| b == b'\n') {
@@ -236,7 +242,7 @@ async fn next_bounded_line<R: AsyncBufRead + Unpin>(
         let available = reader
             .fill_buf()
             .await
-            .map_err(|e| McpRelayError::Transport(sanitize_diagnostic(&e.to_string())))?;
+            .map_err(|e| stdio_transport_err(&e, diag_max_chars))?;
         if available.is_empty() {
             if scratch.is_empty() {
                 return Ok(LineEvent::Eof);
@@ -265,29 +271,42 @@ async fn next_bounded_line<R: AsyncBufRead + Unpin>(
 async fn write_json_line<W: AsyncWrite + Unpin>(
     writer: &mut W,
     resp: &McpResponse,
+    diag_max_chars: usize,
 ) -> Result<(), McpRelayError> {
-    let encoded = serde_json::to_string(resp)
-        .map_err(|e| McpRelayError::InvalidUtf8OrFraming(e.to_string()))?;
-    write_raw_frame(writer, encoded.as_bytes(), true).await
+    let encoded = serde_json::to_string(resp).map_err(|e| {
+        McpRelayError::InvalidUtf8OrFraming(sanitize_diagnostic_with_limit(
+            &e.to_string(),
+            diag_max_chars,
+        ))
+    })?;
+    write_raw_frame(writer, encoded.as_bytes(), true, diag_max_chars).await
 }
 
 async fn write_raw_frame<W: AsyncWrite + Unpin>(
     writer: &mut W,
     bytes: &[u8],
     with_newline: bool,
+    diag_max_chars: usize,
 ) -> Result<(), McpRelayError> {
     writer
         .write_all(bytes)
         .await
-        .map_err(|e| McpRelayError::Transport(sanitize_diagnostic(&e.to_string())))?;
+        .map_err(|e| stdio_transport_err(&e, diag_max_chars))?;
     if with_newline {
         writer
             .write_all(b"\n")
             .await
-            .map_err(|e| McpRelayError::Transport(sanitize_diagnostic(&e.to_string())))?;
+            .map_err(|e| stdio_transport_err(&e, diag_max_chars))?;
     }
     writer
         .flush()
         .await
-        .map_err(|e| McpRelayError::Transport(sanitize_diagnostic(&e.to_string())))
+        .map_err(|e| stdio_transport_err(&e, diag_max_chars))
+}
+
+fn stdio_transport_err(err: &std::io::Error, diag_max_chars: usize) -> McpRelayError {
+    McpRelayError::Transport(sanitize_diagnostic_with_limit(
+        &err.to_string(),
+        diag_max_chars,
+    ))
 }

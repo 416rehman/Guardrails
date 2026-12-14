@@ -51,13 +51,16 @@ impl From<McpRelayError> for CodedError {
     }
 }
 
+pub(crate) fn embedded_diagnostic_max_chars() -> usize {
+    *EMBEDDED_DIAG_MAX_CHARS.get_or_init(|| {
+        load_embedded_limits().map_or(0, |cfg| cfg.endpoint.mcp.diagnostic_max_chars)
+    })
+}
+
 /// Sanitizes untrusted diagnostic strings using the `[endpoint.mcp].diagnostic_max_chars` bound.
 #[must_use]
 pub fn sanitize_diagnostic(raw: &str) -> String {
-    let max_chars = *EMBEDDED_DIAG_MAX_CHARS.get_or_init(|| {
-        load_embedded_limits().map_or(0, |cfg| cfg.endpoint.mcp.diagnostic_max_chars)
-    });
-    sanitize_diagnostic_with_limit(raw, max_chars)
+    sanitize_diagnostic_with_limit(raw, embedded_diagnostic_max_chars())
 }
 
 /// Sanitizes untrusted diagnostic strings and truncates to `max_chars`.

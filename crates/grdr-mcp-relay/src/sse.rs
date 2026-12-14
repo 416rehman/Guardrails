@@ -20,8 +20,9 @@ use grdr_llm_proto::stream::{SseFrame, SseLineDecoder, next_raw_sse_line};
 use grdr_schema::limits::EndpointMcpLimits;
 
 use crate::McpRelayError;
-use crate::error::sanitize_diagnostic;
+use crate::error::{embedded_diagnostic_max_chars, sanitize_diagnostic_with_limit};
 use crate::hook::{McpRelayHook, McpServerIdentity, RelayChannel, ServerResponseOutcome};
+use crate::pending::{PendingRequestLifecycle, PendingRequestPayload};
 
 /// Session header and request abort context attached to an upstream SSE response.
 #[derive(Debug, Clone, Default)]
@@ -51,7 +52,7 @@ struct SseRelayState<H: McpRelayHook + 'static> {
     current_frame_raw: Vec<u8>,
     total_bytes: usize,
     pending_out: VecDeque<Bytes>,
-    pending_request_frame: Option<Bytes>,
+    pending_request: PendingRequestLifecycle,
     done: bool,
 }
 
@@ -99,33 +100,28 @@ impl<H: McpRelayHook + 'static> SseRelayState<H> {
     }
 
     async fn abort_pending_request(&mut self) {
-        let Some(raw_bytes) = self.pending_request_frame.take() else {
-            return;
-        };
-        let Ok(raw_frame) = std::str::from_utf8(&raw_bytes) else {
-            return;
-        };
-        let mut guard = self.hook.lock().await;
-        guard.on_client_request_aborted(&self.server, raw_frame, &self.limits);
+        self.pending_request
+            .notify_abort(&self.hook, &self.server, &self.limits)
+            .await;
     }
 }
 
 impl<H: McpRelayHook + 'static> Drop for SseRelayState<H> {
     fn drop(&mut self) {
-        let Some(raw_bytes) = self.pending_request_frame.take() else {
-            return;
-        };
-        let Ok(raw_frame) = std::str::from_utf8(&raw_bytes) else {
-            return;
-        };
-        if let Ok(mut guard) = self.hook.try_lock() {
-            guard.on_client_request_aborted(&self.server, raw_frame, &self.limits);
-        }
+        self.pending_request
+            .try_notify_abort_in_drop(&self.hook, &self.server, &self.limits);
     }
 }
 
 pub fn reject_non_identity_encoding(
     headers: &reqwest::header::HeaderMap,
+) -> Result<(), McpRelayError> {
+    reject_non_identity_encoding_with_diag_limit(headers, embedded_diagnostic_max_chars())
+}
+
+pub(crate) fn reject_non_identity_encoding_with_diag_limit(
+    headers: &reqwest::header::HeaderMap,
+    diag_max_chars: usize,
 ) -> Result<(), McpRelayError> {
     let Some(hdr) = headers.get("content-encoding") else {
         return Ok(());
@@ -136,7 +132,7 @@ pub fn reject_non_identity_encoding(
     let encodings = parse_content_encoding_header(enc_str).map_err(|e| {
         McpRelayError::InvalidUtf8OrFraming(format!(
             "upstream Content-Encoding rejected: {}",
-            sanitize_diagnostic(&e.to_string())
+            sanitize_diagnostic_with_limit(&e.to_string(), diag_max_chars)
         ))
     })?;
     if !encodings.is_empty() {
@@ -154,14 +150,47 @@ pub fn stream_upstream_sse<H: McpRelayHook + 'static>(
     resp: reqwest::Response,
     options: SseStreamOptions<'_>,
 ) -> Response {
+    let pending = options
+        .pending_request_frame
+        .map(|raw| PendingRequestLifecycle::armed(raw, &limits, None))
+        .unwrap_or(PendingRequestLifecycle::Resolved);
+    stream_upstream_sse_inner(
+        hook,
+        server,
+        limits,
+        resp,
+        options.override_session_id,
+        pending,
+    )
+}
+
+pub(crate) fn stream_upstream_sse_with_pending<H: McpRelayHook + 'static>(
+    hook: Arc<Mutex<H>>,
+    server: McpServerIdentity,
+    limits: EndpointMcpLimits,
+    resp: reqwest::Response,
+    override_session_id: Option<&str>,
+    pending_payload: Option<PendingRequestPayload>,
+) -> Response {
+    let pending = PendingRequestLifecycle::from_optional_payload(pending_payload);
+    stream_upstream_sse_inner(hook, server, limits, resp, override_session_id, pending)
+}
+
+fn stream_upstream_sse_inner<H: McpRelayHook + 'static>(
+    hook: Arc<Mutex<H>>,
+    server: McpServerIdentity,
+    limits: EndpointMcpLimits,
+    resp: reqwest::Response,
+    override_session_id: Option<&str>,
+    pending_request: PendingRequestLifecycle,
+) -> Response {
     let status = resp.status();
     let upstream_sid = resp
         .headers()
         .get("mcp-session-id")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let resolved_sid = options
-        .override_session_id
+    let resolved_sid = override_session_id
         .or(upstream_sid.as_deref())
         .map(str::to_owned);
     let max_event_bytes = limits.sse_event_max_bytes;
@@ -175,7 +204,7 @@ pub fn stream_upstream_sse<H: McpRelayHook + 'static>(
         current_frame_raw: Vec::new(),
         total_bytes: 0,
         pending_out: VecDeque::new(),
-        pending_request_frame: options.pending_request_frame,
+        pending_request,
         done: false,
     };
     let stream = futures_util::stream::unfold(state, |mut st| async move {
@@ -221,7 +250,9 @@ async fn step_sse_stream<H: McpRelayHook + 'static>(st: &mut SseRelayState<H>) -
         Ok(Err(err)) => {
             st.done = true;
             st.abort_pending_request().await;
-            return SsePumpStep::Emit(Err(io::Error::other(err.to_string())));
+            let sanitized =
+                sanitize_diagnostic_with_limit(&err.to_string(), st.limits.diagnostic_max_chars);
+            return SsePumpStep::Emit(Err(io::Error::other(sanitized)));
         }
         Ok(Ok(Some(b))) => b,
         Ok(Ok(None)) => return finish_sse_stream(st).await,
@@ -308,10 +339,14 @@ async fn dispatch_sse_event<H: McpRelayHook + 'static>(
     };
     match outcome {
         Ok(ServerResponseOutcome::Forward) => {
+            st.pending_request
+                .disarm_if_resolved(&event.frame.data, &st.limits);
             st.pending_out.push_back(Bytes::from(event.raw_bytes));
             Ok(())
         }
         Ok(ServerResponseOutcome::Replace(replaced)) => {
+            st.pending_request
+                .disarm_if_resolved(&event.frame.data, &st.limits);
             st.pending_out
                 .push_back(encode_sse_frame(&event.frame, &replaced));
             Ok(())

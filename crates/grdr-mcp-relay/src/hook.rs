@@ -111,6 +111,26 @@ pub trait McpRelayHook: Send {
     ) {
     }
 
+    fn on_client_request_tracked<'a>(
+        &'a mut self,
+        server: &'a McpServerIdentity,
+        raw_frame: &'a str,
+        limits: &'a EndpointMcpLimits,
+        _request_token: u64,
+    ) -> HookFuture<'a, Result<ClientRequestOutcome, McpRelayError>> {
+        self.on_client_request(server, raw_frame, limits)
+    }
+
+    fn on_client_request_aborted_tracked(
+        &mut self,
+        server: &McpServerIdentity,
+        raw_frame: &str,
+        limits: &EndpointMcpLimits,
+        _request_token: u64,
+    ) {
+        self.on_client_request_aborted(server, raw_frame, limits);
+    }
+
     fn on_relay_drop(&mut self, _server: &McpServerIdentity) {}
 }
 
