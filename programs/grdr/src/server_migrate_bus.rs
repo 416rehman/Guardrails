@@ -10,7 +10,7 @@ use grdr_model::CodedError;
 use grdr_ports::{BusAppendMessage, BusMessage, BusPort, OrgId, SingleCtx, TenantCtx};
 
 use crate::server_migrate::source::{migrate_sql_err, open_sqlite_readonly, table_exists};
-use crate::server_migrate::state::ParityRecord;
+use crate::server_migrate::state::{DigestAlgorithm, ParityRecord};
 use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, CODE_MIGRATE_TARGET_NOT_EMPTY};
 
 /// JetStream deduplicates on this header, and a resumed run skips messages carrying it.
@@ -145,6 +145,7 @@ pub(super) fn replay_unconsumed_tail(
     }
     Ok(ParityRecord {
         item: "bus_tail".into(),
+        digest_algorithm: DigestAlgorithm::Sha256,
         source_count: source.count,
         target_count: replayed.count,
         source_digest: source.digest(),
