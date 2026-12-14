@@ -13,7 +13,7 @@ use grdr_model::{
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_store_local::checkpoint::{
-    AuditCheckpointPayload, LaneCheckpointHead, save_audit_checkpoint,
+    AuditCheckpointPayload, LaneCheckpointHead, save_audit_checkpoint_with_sync,
 };
 use grdr_store_local::daemon_codecs::{encode_grant_json, encode_pack_json, encode_receipt_json};
 use grdr_store_local::spool_io::SpoolLane;
@@ -176,6 +176,15 @@ pub(crate) fn persist_checkpoint(
     now: Timestamp,
     recorder_head_seq: u64,
 ) -> Result<(), String> {
+    persist_checkpoint_with_sync(guard, now, recorder_head_seq, true)
+}
+
+fn persist_checkpoint_with_sync(
+    guard: &mut DaemonData,
+    now: Timestamp,
+    recorder_head_seq: u64,
+    fsync: bool,
+) -> Result<(), String> {
     let mut lanes = BTreeMap::new();
     for lane in SpoolLane::all() {
         if let Some((head_seq, head_hash, durable_through_seq)) = guard.spool.head_state(lane) {
@@ -201,7 +210,8 @@ pub(crate) fn persist_checkpoint(
     let ckpt_path = guard
         .state_dir
         .join(crate::snapshot_custody::AUDIT_CHECKPOINT_FILE);
-    save_audit_checkpoint(&ckpt_path, &payload, &guard.signing_key).map_err(|e| e.to_string())?;
+    save_audit_checkpoint_with_sync(&ckpt_path, &payload, &guard.signing_key, fsync)
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -319,7 +329,7 @@ pub(crate) fn record_decision_audit(
 ) -> Result<DecideVerdictFrame, String> {
     let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
     record_decision_audit_with_id(
-        guard, attempt_id, receipt_id, req, out, now, principal, None,
+        guard, attempt_id, receipt_id, req, out, now, principal, None, true,
     )
 }
 
@@ -358,9 +368,19 @@ pub(crate) fn record_decision_audit_with_id(
     now: Timestamp,
     principal: CallerPrincipal,
     workload: Option<&grdr_model::Workload>,
+    fsync_snapshots_on_allow: bool,
 ) -> Result<DecideVerdictFrame, String> {
     record_decision_audit_with_lineage(
-        guard, attempt_id, receipt_id, req, None, out, now, principal, workload,
+        guard,
+        attempt_id,
+        receipt_id,
+        req,
+        None,
+        out,
+        now,
+        principal,
+        workload,
+        fsync_snapshots_on_allow,
     )
 }
 
@@ -375,6 +395,7 @@ pub(crate) fn record_decision_audit_with_lineage(
     now: Timestamp,
     principal: CallerPrincipal,
     workload: Option<&grdr_model::Workload>,
+    fsync_snapshots_on_allow: bool,
 ) -> Result<DecideVerdictFrame, String> {
     if out.authored_records.len() > MAX_ENGINE_AUTHORED_RECORDS {
         return Err("GRDR-DAEM-0002: engine authored record count exceeded cap".to_string());
@@ -438,30 +459,33 @@ pub(crate) fn record_decision_audit_with_lineage(
         control_point,
         now,
     )?;
+    let must_fsync = out.verdict != WireVerdict::Allow;
+    let aux_fsync = must_fsync || fsync_snapshots_on_allow;
     guard
         .local_store
         .append_receipt_wal(&signed)
         .map_err(|e| format!("append receipt WAL: {e}"))?;
     for rec in auxiliary_records {
-        crate::engine_snapshot::persist_auxiliary_authored_record(
+        crate::engine_snapshot::persist_auxiliary_authored_record_with_sync(
             guard,
             allow_snapshot_writes,
             rec,
+            aux_fsync,
         )?;
     }
     let receipt_bytes = encode_receipt_json(&signed).map_err(|e| e.to_string())?;
-    let must_fsync = out.verdict != WireVerdict::Allow;
     let sp_out = guard
         .spool
         .append(SpoolLane::Decision, &receipt_bytes, must_fsync)
         .map_err(|e| format!("append decision spool: {e}"))?;
 
     let hashed_session = session_recorder_key(&guard.device_id, &req.session_id);
-    let recorder_seq = match guard.recorder.append_event(
-        now.as_second(),
-        "decision",
-        "receipt",
+    let owner = principal.account_key().unwrap_or_default();
+    let recorder_seq = match grdr_store_local::activity_local::record_receipt(
+        &mut guard.recorder,
         &hashed_session,
+        &owner,
+        &signed,
         &receipt_bytes,
     ) {
         Ok(id) => {
@@ -483,7 +507,7 @@ pub(crate) fn record_decision_audit_with_lineage(
             .map_err(|e| format!("append authored record spool: {e}"))?;
     }
 
-    persist_checkpoint(guard, now, recorder_seq)?;
+    persist_checkpoint_with_sync(guard, now, recorder_seq, must_fsync)?;
     guard.receipts_total = guard.receipts_total.saturating_add(1);
     let claimed_out = signed.claimed_session_id.clone();
     let root_out = signed.root_session_id.clone();

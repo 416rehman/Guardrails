@@ -13,7 +13,8 @@ use grdr_model::CodedError;
 use grdr_proto::common::find_method;
 use grdr_wire::device_request::{
     CHECKIN_PATH, DEVICE_NOT_ENROLLED, DeviceRequestProof, DeviceRequestTarget, ENROL_DEVICE_PATH,
-    ENROL_TOKEN_HEADER, INGEST_PATH, ROTATE_DEVICE_KEY_PATH, SignedDeviceRequest,
+    ENROL_TOKEN_HEADER, INGEST_PATH, PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH,
+    ROTATE_DEVICE_KEY_PATH, SignedDeviceRequest,
 };
 use grdr_wire::fleet_response::{HEADER_CONTENT_DIGEST, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT};
 use jiff::Timestamp;
@@ -186,6 +187,11 @@ fn client_ip(
 }
 
 pub(crate) fn device_scope(path: &str) -> Option<&'static str> {
+    match path {
+        REPORT_UPDATE_PATH => return Some("inventory:write"),
+        PENDING_COMMANDS_PATH => return Some("inventory:read"),
+        _ => {}
+    }
     let method = match path {
         ENROL_DEVICE_PATH | CHECKIN_PATH | INGEST_PATH | ROTATE_DEVICE_KEY_PATH => path,
         REST_INGEST_PATH => INGEST_PATH,
@@ -213,6 +219,42 @@ pub(crate) fn require_device_administrator(auth: &AuthContext) -> Result<(), Cod
         ));
     }
     Ok(())
+}
+
+pub(crate) async fn require_device_admin_for(
+    state: &AppState,
+    auth: &AuthContext,
+    device_id: &str,
+) -> Result<(), CodedError> {
+    if auth.plane != AuthPlane::Console {
+        return Err(forbidden(
+            "This operation requires the organisation's Console.",
+        ));
+    }
+    if GitopsStore::is_agent_lineage(auth) {
+        return Err(CodedError::new(
+            grdr_model::error::CODE_POLICY_DENIED,
+            "Agent sessions cannot administer device credentials.",
+            "Use an authorised Console account.",
+        ));
+    }
+    let owner = state
+        .inner
+        .read()
+        .await
+        .respond
+        .device_orgs
+        .get(device_id)
+        .cloned();
+    match owner {
+        Some(org) if org == auth.tenant_id => Ok(()),
+        Some(_) => Err(CodedError::new(
+            grdr_model::error::CODE_NOT_FOUND,
+            format!("Device `{device_id}` was not found in this organisation."),
+            "Check the device identifier in Inventory.",
+        )),
+        None => require_tenant_console(auth),
+    }
 }
 
 pub(crate) async fn require_device_proof(
@@ -275,6 +317,8 @@ pub(crate) async fn require_device_proof(
                 ENROL_DEVICE_PATH => "device.enrol_denied",
                 INGEST_PATH | REST_INGEST_PATH => "device.ingest_denied",
                 ROTATE_DEVICE_KEY_PATH => "device.rotation_denied",
+                REPORT_UPDATE_PATH => "device.update_report_denied",
+                PENDING_COMMANDS_PATH => "device.commands_denied",
                 _ => "device.checkin_denied",
             };
             let (error, sign_binding) = match state
@@ -477,8 +521,20 @@ pub(crate) async fn audit_denial<T>(
         // A standby process is unavailable, not denying the device, and may not write audit.
         Err(error) if error.code == crate::store::CODE_STORE_WRITER_STANDBY => Err(error.into()),
         Err(error) => {
+            let org_id = state
+                .inner
+                .read()
+                .await
+                .org_for_device(&endpoint.proof.device_id)
+                .to_owned();
             state
-                .audit_endpoint(kind, "device", &endpoint.proof.device_id, &error.code)
+                .audit_org_endpoint(
+                    &org_id,
+                    kind,
+                    "device",
+                    &endpoint.proof.device_id,
+                    &error.code,
+                )
                 .await?;
             Err(error.into())
         }

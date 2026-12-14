@@ -72,7 +72,7 @@ pub(crate) fn evaluate_live_evidence_with_lake(
         Ok(manifest) => compute_pipeline_lag_seconds(data, manifest, now),
         Err(()) => MAX_COMPLIANCE_LAG_SECONDS.saturating_add(1),
     };
-    let pack_digest = compute_live_pack_digest(data).map_err(comply_to_coded)?;
+    let pack_digest = compute_live_pack_digest(data, organisation).map_err(comply_to_coded)?;
     let pack_queries = default_evidence_queries().map_err(comply_to_coded)?;
 
     let specs = [
@@ -160,9 +160,9 @@ pub(crate) fn compute_pipeline_lag_seconds(
     lag
 }
 
-fn compute_live_pack_digest(data: &StoreData) -> Result<String, ComplyError> {
+fn compute_live_pack_digest(data: &StoreData, organisation: &str) -> Result<String, ComplyError> {
     let mut material = default_compliance_pack_digest()?;
-    for pack in &data.packs {
+    for pack in data.packs_for(organisation) {
         material.push(':');
         material.push_str(&pack.id);
         material.push('@');
@@ -318,16 +318,28 @@ pub(crate) fn compute_disclosure_metrics(
     }
 }
 
-pub(crate) fn build_first_run_state(data: &StoreData) -> FirstRunState {
-    let fr = &data.surfaces.first_run;
-    let agent_count = data.devices.iter().map(|d| d.agents.len()).sum::<usize>();
-    let hook_count = data
+pub(crate) fn build_first_run_state(
+    data: &StoreData,
+    evidence: &StoreData,
+    tenant_id: &str,
+) -> FirstRunState {
+    let fr = data.first_run_for(tenant_id);
+    let agent_count = evidence
+        .devices
+        .iter()
+        .map(|d| d.agents.len())
+        .sum::<usize>();
+    let hook_count = evidence
         .devices
         .iter()
         .flat_map(|d| d.agents.iter())
         .filter(|a| a.hook_installed)
         .count();
-    let rule_count = data.packs.iter().map(|p| p.rules.len()).sum::<usize>();
+    let rule_count = data
+        .packs_for(tenant_id)
+        .iter()
+        .map(|p| p.rules.len())
+        .sum::<usize>();
 
     let steps = vec![
         SetupStep {

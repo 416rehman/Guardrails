@@ -1678,6 +1678,7 @@ dependencies = [
  "grdr-proto",
  "grdr-schema",
  "jiff 1.0.3",
+ "prost",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1701,6 +1702,8 @@ dependencies = [
 name = "grdr-peer-os"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "grdr-crypto",
  "grdr-model",
  "grdr-ports",
  "grdr-schema",

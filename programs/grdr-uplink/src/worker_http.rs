@@ -9,7 +9,7 @@ use std::net::IpAddr;
 
 use grdr_wire::WireError;
 use grdr_wire::checkin_reply::verify_checkin_reply;
-use grdr_wire::device_request::INGEST_PATH;
+use grdr_wire::device_request::{INGEST_PATH, PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH};
 use grdr_wire::messages::UplinkCommandFrame;
 
 use crate::auth::{
@@ -461,6 +461,179 @@ pub(crate) fn execute_live_flush_batch(
     )?;
     check_and_record_replay(seen_digests, &req_headers.request_sig_digest_b64)?;
     apply_connect_ingest_ack(watermarks, lane, batch.max_seq, expected_count, &body)
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct ReportUpdateDirective {
+    pub(crate) server_url: Option<String>,
+    #[serde(default)]
+    pub(crate) resolved_ips: Vec<IpAddr>,
+    pub(crate) report: grdr_model::update::UpdateReport,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct FetchCommandsDirective {
+    pub(crate) server_url: Option<String>,
+    #[serde(default)]
+    pub(crate) resolved_ips: Vec<IpAddr>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn post_signed_fleet_json(
+    pool: &mut WorkerHttpPool,
+    env: LiveEnv<'_>,
+    verifier: Option<&mut ResponseVerifier>,
+    seen_digests: &mut VecDeque<String>,
+    server_url: &str,
+    resolved_ips: &[IpAddr],
+    rpc_path: &str,
+    req_kind: RequestKind,
+    req_bytes: &[u8],
+) -> Result<Vec<u8>, UplinkError> {
+    ensure_live_egress_allowed(
+        &env,
+        verifier.as_deref(),
+        "offline-queued: awaiting pinned fleet trust anchor or credentials",
+    )?;
+    let verifier = verifier.ok_or_else(|| UplinkError::AckUnverified {
+        reason: "offline-queued: awaiting pinned fleet trust anchor".to_owned(),
+    })?;
+    let client = pool.client_for_target(
+        env.network_mode,
+        env.proxy,
+        server_url,
+        resolved_ips,
+        DialPurpose::FleetControl,
+        env.tls_pins,
+        env.tls_options,
+        env.now_mono_ms,
+    )?;
+    let target_url = append_rpc_path(server_url, rpc_path)?;
+    let req_headers = build_bound_request_headers(
+        None,
+        env.signer,
+        req_kind,
+        &target_url,
+        req_bytes,
+        env.now_wall_s,
+    )?;
+    let (headers, body) = pool.post_bounded_json(
+        &client,
+        &target_url,
+        req_bytes,
+        &req_headers,
+        env.outbound_auth,
+    )?;
+    let proof = extract_signed_response_headers(&headers)?;
+    verifier.verify_response(
+        &req_headers,
+        &SignedResponse {
+            content_digest: &proof.content_digest,
+            signature_input: &proof.signature_input,
+            signature: &proof.signature,
+            response_cert: proof.response_cert.as_ref(),
+            server_time_unix_s: proof.server_time_unix_s,
+            body: &body,
+        },
+        env.now_wall_s,
+        env.now_mono_ms,
+    )?;
+    check_and_record_replay(seen_digests, &req_headers.request_sig_digest_b64)?;
+    Ok(body)
+}
+
+pub(crate) fn execute_live_report_update(
+    pool: &mut WorkerHttpPool,
+    env: LiveEnv<'_>,
+    verifier: Option<&mut ResponseVerifier>,
+    seen_digests: &mut VecDeque<String>,
+    default_server_url: Option<&str>,
+    cmd: &UplinkCommandFrame,
+) -> Result<Vec<u8>, UplinkError> {
+    let dir: ReportUpdateDirective =
+        serde_json::from_slice(&cmd.payload).map_err(|e| UplinkError::InvalidEndpoint {
+            detail: format!("invalid report_update JSON: {e}"),
+        })?;
+    let server_url = dir
+        .server_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(default_server_url)
+        .ok_or_else(|| UplinkError::InvalidEndpoint {
+            detail: "report_update missing enrolled server_url".to_owned(),
+        })?;
+    let proto_req = grdr_model::proto_conv::update_report_to_proto(&dir.report);
+    let req_bytes = serde_json::to_vec(&proto_req).map_err(|e| UplinkError::Transport {
+        detail: format!("encode UpdateReport JSON: {e}"),
+    })?;
+    let body = post_signed_fleet_json(
+        pool,
+        env,
+        verifier,
+        seen_digests,
+        server_url,
+        &dir.resolved_ips,
+        REPORT_UPDATE_PATH,
+        RequestKind::PushBatch,
+        &req_bytes,
+    )?;
+    let ack: grdr_proto::canonical::fleet::ReportUpdateResponse = serde_json::from_slice(&body)
+        .map_err(|e| UplinkError::AckUnverified {
+            reason: format!("invalid ReportUpdateResponse JSON: {e}"),
+        })?;
+    if !ack.accepted {
+        return Err(UplinkError::AckUnverified {
+            reason: "server rejected UpdateReport".to_owned(),
+        });
+    }
+    Ok(body)
+}
+
+pub(crate) fn execute_live_fetch_commands(
+    pool: &mut WorkerHttpPool,
+    env: LiveEnv<'_>,
+    verifier: Option<&mut ResponseVerifier>,
+    seen_digests: &mut VecDeque<String>,
+    default_server_url: Option<&str>,
+    cmd: &UplinkCommandFrame,
+) -> Result<Vec<u8>, UplinkError> {
+    let dir: FetchCommandsDirective = if cmd.payload.is_empty() {
+        FetchCommandsDirective {
+            server_url: None,
+            resolved_ips: Vec::new(),
+        }
+    } else {
+        serde_json::from_slice(&cmd.payload).map_err(|e| UplinkError::InvalidEndpoint {
+            detail: format!("invalid fetch_commands JSON: {e}"),
+        })?
+    };
+    let server_url = dir
+        .server_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(default_server_url)
+        .ok_or_else(|| UplinkError::InvalidEndpoint {
+            detail: "fetch_commands missing enrolled server_url".to_owned(),
+        })?;
+    let proto_req = grdr_proto::canonical::fleet::PendingCommandsRequest {
+        device_id: env.device_id.to_owned(),
+    };
+    let req_bytes = serde_json::to_vec(&proto_req).map_err(|e| UplinkError::Transport {
+        detail: format!("encode PendingCommandsRequest JSON: {e}"),
+    })?;
+    post_signed_fleet_json(
+        pool,
+        env,
+        verifier,
+        seen_digests,
+        server_url,
+        &dir.resolved_ips,
+        PENDING_COMMANDS_PATH,
+        RequestKind::CommandPoll,
+        &req_bytes,
+    )
 }
 
 #[cfg(test)]

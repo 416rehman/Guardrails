@@ -191,7 +191,9 @@ fn apply_install_kv(cfg: &mut LocalInstallConfig, section: &str, key: &str, val:
                 };
             }
         }
-        ("" | "install", "update_authority") => {
+        ("" | "install", "update_authority")
+        | ("updates", "authority")
+        | ("" | "install", "updates.authority") => {
             if let Some(s) = unquote_toml(val) {
                 cfg.update_authority = match s.to_ascii_lowercase().as_str() {
                     "self" | "self_managed" => Some(UpdateAuthorityKind::SelfManaged),

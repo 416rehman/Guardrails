@@ -399,13 +399,22 @@ impl AppState {
         })
     }
 
-    pub(crate) async fn revoke_endpoint(&self, id: &str) -> Result<(), CodedError> {
-        let _inventory = self.inner.write().await;
+    pub(crate) async fn revoke_endpoint(&self, org_id: &str, id: &str) -> Result<(), CodedError> {
+        let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
+        let guard = self.inner.write().await;
+        if !super::surfaces_exports::org_owns_device(&guard, org_id, id, local) {
+            return Err(CodedError::new(
+                grdr_model::error::CODE_NOT_FOUND,
+                format!("Device `{id}` was not found in this organisation."),
+                "Check the device identifier in Inventory.",
+            ));
+        }
         self.update_credentials(|credentials| {
             let device = credentials.devices.get_mut(id).ok_or_else(not_enrolled)?;
             device.status = CredentialStatus::Revoked;
             Ok(())
         })?;
+        drop(guard);
         if let Err(err) = self.forget_device_tls_pins(id) {
             tracing::warn!(code = %err.code, message = %err.message, "Could not drop a revoked device's server certificate report");
         }
@@ -414,11 +423,20 @@ impl AppState {
 
     pub(crate) async fn allow_endpoint_reenrolment(
         &self,
+        org_id: &str,
         id: &str,
         key: &TrustedKeyInfo,
     ) -> Result<(), CodedError> {
         valid_key(key)?;
-        let _inventory = self.inner.write().await;
+        let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
+        let guard = self.inner.write().await;
+        if !super::surfaces_exports::org_owns_device(&guard, org_id, id, local) {
+            return Err(CodedError::new(
+                grdr_model::error::CODE_NOT_FOUND,
+                format!("Device `{id}` was not found in this organisation."),
+                "Check the device identifier in Inventory.",
+            ));
+        }
         self.update_credentials(|credentials| {
             let status = &credentials.devices.get(id).ok_or_else(not_enrolled)?.status;
             if !matches!(

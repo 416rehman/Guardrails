@@ -23,7 +23,9 @@ use grdr_updater::handover::{
 };
 use grdr_updater::journal_key::{JournalKeyCreation, load_journal_signer};
 use grdr_updater::slots::{SlotActivationManager, UpdateAuthority};
-use grdr_updater::worker::{UpdaterWorkerConfig, run_stdio_daemon_worker_with_config};
+use grdr_updater::worker::{
+    UpdaterWorkerConfig, UpdaterWorkerRuntimeOptions, run_stdio_daemon_worker_with_runtime,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -55,6 +57,19 @@ enum UpdaterCommand {
         expected_sha256: String,
         #[arg(long, default_value_t = DEFAULT_HANDOVER_WINDOW_MS)]
         window_ms: u64,
+        /// Optional `<state_dir>` where co-resident `grdr-hook` reads signed `handover` + `handover.pub`.
+        #[arg(long)]
+        handover_dir: Option<PathBuf>,
+    },
+    /// Validate and single-use consume an active handover marker on startup.
+    ConsumeHandover {
+        #[arg(long)]
+        state_root: PathBuf,
+        #[arg(long)]
+        install_profile: InstallProfile,
+        /// Optional `<state_dir>` where co-resident `grdr-hook` reads signed `handover` + `handover.pub`.
+        #[arg(long)]
+        handover_dir: Option<PathBuf>,
     },
     /// Report configured update authority mode cleanly.
     InspectAuthority {
@@ -83,6 +98,12 @@ enum UpdaterCommand {
         deployment_root_json: Option<PathBuf>,
         #[arg(long)]
         deployment_id: Option<String>,
+        #[arg(long)]
+        handover_dir: Option<PathBuf>,
+        #[arg(long)]
+        pgp_keyring: Option<PathBuf>,
+        #[arg(long, default_value = "stable")]
+        channel: String,
     },
 }
 
@@ -122,6 +143,7 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             binary,
             expected_sha256,
             window_ms,
+            handover_dir,
         } => {
             let parsed_auth = parse_authority(&authority)?;
             if parsed_auth == UpdateAuthority::Image {
@@ -138,18 +160,18 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             let confined_bin =
                 confine_path_under_root(&canonical_root, &binary).map_err(|e| e.to_string())?;
             let journal_path = state_root.join("slots.journal.json");
+            let signer =
+                load_journal_signer(install_profile, &state_root, JournalKeyCreation::FirstStart)
+                    .map_err(|e| e.to_string())?;
             if parsed_auth == UpdateAuthority::SelfManaged
                 || path_exists_nofollow(&journal_path).map_err(|e| e.to_string())?
             {
-                let signer = load_journal_signer(
-                    install_profile,
-                    &state_root,
-                    JournalKeyCreation::ExistingOnly,
+                let mgr = SlotActivationManager::open_existing(
+                    state_root.clone(),
+                    parsed_auth,
+                    signer.clone(),
                 )
                 .map_err(|e| e.to_string())?;
-                let mgr =
-                    SlotActivationManager::open_existing(state_root.clone(), parsed_auth, signer)
-                        .map_err(|e| e.to_string())?;
                 let active = mgr.active_slot();
                 if active.slot != parsed_slot || active.sha256 != expected_sha256 {
                     return Err(format!(
@@ -167,7 +189,13 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                     ));
                 }
             }
-            let coord = HandoverCoordinator::new(&state_root);
+            let export_dir = handover_dir.or_else(|| {
+                state_root
+                    .parent()
+                    .filter(|_| state_root.file_name().is_some_and(|n| n == "updater-slots"))
+                    .map(PathBuf::from)
+            });
+            let coord = HandoverCoordinator::new(&state_root).with_signing(signer, export_dir);
             let marker = coord
                 .prepare_handover(
                     parsed_slot,
@@ -181,6 +209,35 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                 slot = ?marker.target_slot,
                 expires_mono_ms = marker.expires_mono_ms,
                 "handover marker prepared"
+            );
+            Ok(())
+        }
+        UpdaterCommand::ConsumeHandover {
+            state_root,
+            install_profile,
+            handover_dir,
+        } => {
+            ensure_safe_dir(&state_root).map_err(|e| e.to_string())?;
+            let signer = load_journal_signer(
+                install_profile,
+                &state_root,
+                JournalKeyCreation::ExistingOnly,
+            )
+            .map_err(|e| e.to_string())?;
+            let export_dir = handover_dir.or_else(|| {
+                state_root
+                    .parent()
+                    .filter(|_| state_root.file_name().is_some_and(|n| n == "updater-slots"))
+                    .map(PathBuf::from)
+            });
+            let coord = HandoverCoordinator::new(&state_root).with_signing(signer, export_dir);
+            let marker = coord
+                .validate_and_consume(&clock)
+                .map_err(|e| e.to_string())?;
+            tracing::info!(
+                slot = ?marker.target_slot,
+                sha256 = %marker.target_sha256,
+                "handover marker consumed"
             );
             Ok(())
         }
@@ -213,6 +270,9 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             project_root_json,
             deployment_root_json,
             deployment_id,
+            handover_dir,
+            pgp_keyring,
+            channel,
         } => {
             let parsed_auth = parse_authority(&authority)?;
             if let Some(ref dep_id) = deployment_id {
@@ -242,7 +302,13 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                 }
                 None => None,
             };
-            run_stdio_daemon_worker_with_config(
+            let keyring_bytes = match pgp_keyring {
+                Some(path) => {
+                    Some(read_bounded_bytes(&path, 1_048_576).map_err(|e| e.to_string())?)
+                }
+                None => None,
+            };
+            run_stdio_daemon_worker_with_runtime(
                 &state_root,
                 UpdaterWorkerConfig {
                     authority: parsed_auth,
@@ -251,16 +317,19 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                     deployment_root,
                     deployment_id,
                 },
+                UpdaterWorkerRuntimeOptions {
+                    handover_dir,
+                    pgp_keyring: keyring_bytes,
+                    channel,
+                    ..UpdaterWorkerRuntimeOptions::default()
+                },
             )
         }
     }
 }
 
 fn parse_authority(authority: &str) -> Result<UpdateAuthority, String> {
-    match authority.to_ascii_lowercase().as_str() {
-        "self" | "self_managed" => Ok(UpdateAuthority::SelfManaged),
-        "managed" => Ok(UpdateAuthority::Managed),
-        "image" => Ok(UpdateAuthority::Image),
-        _ => Err(format!("invalid update authority '{authority}'")),
-    }
+    authority
+        .parse::<UpdateAuthority>()
+        .map_err(|e| e.to_string())
 }

@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod activity;
+pub mod aip_filter;
 pub mod api;
 pub mod artifacts;
 pub mod browser;
@@ -24,6 +26,7 @@ pub mod query_ir;
 pub mod session_join;
 pub mod signing;
 mod trace;
+pub mod update;
 
 pub use grdr_schema::{
     AuditLane, CommitmentClass, ContentKind, DataClass as CanonicalDataClass, FiveWayCommitments,
@@ -44,4 +47,8 @@ pub use policy::*;
 pub use query_catalog::*;
 pub use query_ir::*;
 pub use signing::*;
-pub use trace::receipt_target_fingerprint;
+pub use trace::{is_target_fingerprint, receipt_target_fingerprint};
+pub use update::{
+    UnknownUpdateAuthority, UnknownUpdateOutcome, UpdateAttemptOutcome, UpdateAuthority,
+    UpdateReport,
+};

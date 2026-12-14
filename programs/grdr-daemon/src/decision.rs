@@ -90,6 +90,8 @@ impl DaemonState {
         workload: Option<&grdr_model::Workload>,
     ) -> Result<DecideVerdictFrame, String> {
         validate_control_point_for_origin(origin, req)?;
+        let _interactive_guard =
+            (origin != DecisionOrigin::BuiltInSensor).then(|| self.enter_interactive_decide());
         // Every step below (engine, Grants, approvals, floor, Receipt) judges this one target.
         let resolved_target = req.with_resolved_target();
         let req: &DecideRequestFrame = &resolved_target;
@@ -395,7 +397,16 @@ pub(crate) fn commit_outcome_and_queue_with_lineage(
         }
     }
     let mut frame = match crate::receipt_audit::record_decision_audit_with_lineage(
-        guard, attempt_id, receipt_id, req, resolved, out, now, principal, workload,
+        guard,
+        attempt_id,
+        receipt_id,
+        req,
+        resolved,
+        out,
+        now,
+        principal,
+        workload,
+        origin != DecisionOrigin::BuiltInSensor,
     ) {
         Ok(frame) => frame,
         Err(err) => {

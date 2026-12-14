@@ -24,5 +24,16 @@ thiserror = { workspace = true }
 [build-dependencies]
 grdr-agents = { workspace = true }
 
+[dev-dependencies]
+grdr-agents = { workspace = true }
+grdr-core = { workspace = true }
+grdr-model = { workspace = true }
+grdr-schema = { workspace = true }
+
+[[bench]]
+name = "hook_lookup"
+harness = false
+test = false
+
 [lints]
 workspace = true
