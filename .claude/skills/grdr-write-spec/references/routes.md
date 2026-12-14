@@ -7,7 +7,7 @@ Sources: spine D-61 and D-63; team/01 sections 5 and 6; team/06 sections 2 and 6
 An RFC is required for a change to the following. The persona council and `eval-architecture` review it on its design issue and the chief architect decides; there is no waiting period (owner instruction 7):
 
 - the spine, `docs/design/00-decisions.md`;
-- a public crate: layers 0 to 2 (`grdr-proto`, `grdr-schema`, `grdr-model`, `grdr-core`, `grdr-fastpath`, `grdr-ffi`, `grdr-wasm`, `grdr-ports`, `grdr-crypto`, `grdr-wire` and the other layer 0 to 2 crates of design/03 section 2);
+- a public crate: layers 0 to 2 (`grdr-proto`, `grdr-schema`, `grdr-model`, `grdr-core`, `grdr-fastpath`, `grdr-ports`, `grdr-crypto`, `grdr-wire` and the other layer 0 to 2 crates of design/03 section 2);
 - a same-layer dependency edge in `architecture.toml`, at any layer (design/03 section 2);
 - a wire format: `contracts/proto/grdr/**`, IPC framing;
 - the Cedar schema under `contracts/cedar/`.

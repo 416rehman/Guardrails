@@ -10,7 +10,7 @@ allowed_in = "everywhere, the embedded build closure included"
 [[class]]
 name = "weak-copyleft"
 licences = ["MPL-2.0"]
-allowed_in = "unmodified, as a dependency of layer 3 and 4 programs only; never in layers 0 to 2, grdr-ffi, grdr-wasm or the embedded closure"
+allowed_in = "unmodified, as a dependency of layer 3 and 4 programs only; never in layers 0 to 2 or the embedded closure"
 
 [[class]]
 name = "kernel"

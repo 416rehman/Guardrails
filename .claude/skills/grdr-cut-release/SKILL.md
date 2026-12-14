@@ -37,7 +37,7 @@ prompt names no issue or no release pull request, stop and say so in one line.
 ## 1. The versioning rules you check against
 
 - **Decoupled components.** Each component has its own version, changelog and tag
-  `<component>-v<version>`: every public crate (layers 0 to 2, `grdr-ffi`, `grdr-wasm`), each SDK,
+  `<component>-v<version>`: every public crate (layers 0 to 2), each SDK,
   each program, the eBPF object and the optional Windows driver, which keeps its own train (D-17). A
   component's version moves only with commits that change it, never to match another component.
 - **One bundle version.** The product bundle version names the set of component versions shipped

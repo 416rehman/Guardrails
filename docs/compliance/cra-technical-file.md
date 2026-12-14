@@ -13,13 +13,13 @@ implementing work item E7.1 of `docs/design/29-compliance-and-privacy.md` and
   runtime containment, signed audit receipts, and compliance evidence export.
 - **Software architecture:** Layered Cargo workspace (`Cargo.toml`, `docs/design/03-system-architecture-and-modularity.md`):
   - Layer 0/1 pure engine, protocol, and verification crates: `grdr-schema`, `grdr-strings`,
-    `grdr-model`, `grdr-crypto`, `grdr-core`, `grdr-fastpath`, `grdr-fastpath-ffi`,
-    `grdr-ffi`, `grdr-policy-ref`, `grdr-schema-lint`, `grdr-wire`, `grdr-proto`,
+    `grdr-model`, `grdr-crypto`, `grdr-core`, `grdr-fastpath`,
+    `grdr-policy-ref`, `grdr-schema-lint`, `grdr-wire`, `grdr-proto`,
     `grdr-messages`, `grdr-llm-proto`, `grdr-mcp-proto`, `grdr-ui-model`
   - Layer 2/3 platform services, containment, storage, and compliance crates:
     `grdr-agents`, `grdr-broker`, `grdr-sandbox-engine`, `grdr-update`, `grdr-comply`,
     `grdr-lake`, `grdr-integrations`, `grdr-export`, `grdr-compat`, `grdr-identity`,
-    `grdr-review`, `grdr-jobs`, `grdr-wasm`, `grdr-ports`, `grdr-ports-testkit`,
+    `grdr-review`, `grdr-jobs`, `grdr-ports`, `grdr-ports-testkit`,
     `grdr-blob`, `grdr-bus-log`, `grdr-bus-nats`, `grdr-rel-postgres`, `grdr-rel-sqlite`,
     `grdr-store-local`, `grdr-os-clock`, `grdr-os-service`, `grdr-ipc-os`, `grdr-peer-os`,
     `grdr-sensor-linux`, `grdr-sensor-macos`, `grdr-sensor-windows`, `grdr-conformance`,
