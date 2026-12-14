@@ -47,7 +47,7 @@ export type OperatorLoadPhase =
   | { kind: "ready"; data: OperatorSessionSnapshot }
   | { kind: "error"; message: string; staleData?: OperatorSessionSnapshot };
 
-const READ_SCOPES = ["operator:read", "operator:*"];
+const READ_ROLES = ["platform-operator", "gitops-operator", "platform-observer"];
 
 export function createOperatorQueryClient(): QueryClient {
   return new QueryClient({
@@ -78,7 +78,7 @@ function isPermissionDeniedError(err: unknown): boolean {
 
 function hasDeploymentReadScope(session: BffSessionInfo | null): boolean {
   if (!session) return true;
-  return session.account.scopes.some((scope) => READ_SCOPES.includes(scope));
+  return session.account.roles.some((role) => READ_ROLES.includes(role));
 }
 
 function buildStatusSentence(methods: BffAuthMethods | null): string {

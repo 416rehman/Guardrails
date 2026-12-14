@@ -374,7 +374,7 @@ service OperatorService {
   // Reads deployment health.
   rpc GetDeploymentHealth(GetDeploymentHealthRequest) returns (GetDeploymentHealthResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operator:read";
+    option (grdr.common.v1alpha1.permission) = "deployment.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_HEALTH;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -383,7 +383,7 @@ service OperatorService {
   // Lists deployment verification keys.
   rpc ListDeploymentKeys(ListDeploymentKeysRequest) returns (ListDeploymentKeysResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operator:read";
+    option (grdr.common.v1alpha1.permission) = "key.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -392,7 +392,7 @@ service OperatorService {
   // Invokes GetOperatorState.
   rpc GetOperatorState(GetOperatorStateRequest) returns (GetOperatorStateResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operator:read";
+    option (grdr.common.v1alpha1.permission) = "deployment.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -400,7 +400,7 @@ service OperatorService {
   }
   // Invokes StageConfigRevision.
   rpc StageConfigRevision(StageConfigRevisionRequest) returns (StageConfigRevisionResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:write";
+    option (grdr.common.v1alpha1.permission) = "setting.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_PROPOSE;
@@ -408,7 +408,7 @@ service OperatorService {
   }
   // Invokes ApplyConfigRevision.
   rpc ApplyConfigRevision(ApplyConfigRevisionRequest) returns (ApplyConfigRevisionResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:write";
+    option (grdr.common.v1alpha1.permission) = "setting.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -416,7 +416,7 @@ service OperatorService {
   }
   // Invokes RollbackConfigRevision.
   rpc RollbackConfigRevision(RollbackConfigRevisionRequest) returns (RollbackConfigRevisionResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:write";
+    option (grdr.common.v1alpha1.permission) = "setting.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -424,7 +424,7 @@ service OperatorService {
   }
   // Invokes RunUpgradePreflight.
   rpc RunUpgradePreflight(RunUpgradePreflightRequest) returns (RunUpgradePreflightResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:write";
+    option (grdr.common.v1alpha1.permission) = "deployment.manage";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -432,7 +432,7 @@ service OperatorService {
   }
   // Invokes ResetTargetBreaker.
   rpc ResetTargetBreaker(ResetTargetBreakerRequest) returns (ResetTargetBreakerResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:write";
+    option (grdr.common.v1alpha1.permission) = "deployment.manage";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -440,7 +440,7 @@ service OperatorService {
   }
   // Invokes RunBackupDrill.
   rpc RunBackupDrill(RunBackupDrillRequest) returns (RunBackupDrillResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:backup";
+    option (grdr.common.v1alpha1.permission) = "backup.run";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_BULK;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -448,7 +448,7 @@ service OperatorService {
   }
   // Asks for metadata access to one organisation: the organisation approves support access, a second operator approves break-glass.
   rpc RequestSupportAccess(RequestSupportAccessRequest) returns (RequestSupportAccessResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:support";
+    option (grdr.common.v1alpha1.permission) = "support_access.request";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -456,7 +456,7 @@ service OperatorService {
   }
   // Second operator approval that opens a break-glass grant; needs a passkey step-up.
   rpc ApproveBreakGlass(ApproveBreakGlassRequest) returns (ApproveBreakGlassResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:break_glass";
+    option (grdr.common.v1alpha1.permission) = "break_glass.approve";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -464,7 +464,7 @@ service OperatorService {
   }
   // Withdraws the caller's pending request or ends the caller's access early.
   rpc EndSupportAccess(EndSupportAccessRequest) returns (EndSupportAccessResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:support";
+    option (grdr.common.v1alpha1.permission) = "support_access.request";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -472,16 +472,16 @@ service OperatorService {
   }
   // Ends a break-glass grant now: its approver or a security on-call operator.
   rpc RevokeBreakGlass(RevokeBreakGlassRequest) returns (RevokeBreakGlassResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:break_glass";
+    option (grdr.common.v1alpha1.permission) = "break_glass.revoke";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
     option (grdr.common.v1alpha1.mcp_exposed) = false;
   }
-  // Lists support grants and the operator log of support access; also allows operator:break_glass.
+  // Lists support grants and the operator log of support access.
   rpc ListSupportGrants(ListSupportGrantsRequest) returns (ListSupportGrantsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operator:support";
+    option (grdr.common.v1alpha1.permission) = "support_grants.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -490,7 +490,7 @@ service OperatorService {
   // Reads an organisation's overview under the caller's active grant.
   rpc GetOrganisationOverview(GetOrganisationOverviewRequest) returns (GetOrganisationOverviewResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operator:support";
+    option (grdr.common.v1alpha1.permission) = "support_access.meta.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -499,7 +499,7 @@ service OperatorService {
   // Reads an organisation's audit log under the caller's active grant.
   rpc ListOrganisationAuditEvents(ListOrganisationAuditEventsRequest) returns (ListOrganisationAuditEventsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operator:support";
+    option (grdr.common.v1alpha1.permission) = "support_access.meta.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_SENSITIVE_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -508,7 +508,7 @@ service OperatorService {
   // Reads how many pinning devices accept the waiting server certificate.
   rpc GetServerCertificateRotation(GetServerCertificateRotationRequest) returns (GetServerCertificateRotationResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operator:read";
+    option (grdr.common.v1alpha1.permission) = "deployment.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -516,7 +516,7 @@ service OperatorService {
   }
   // Serves the waiting server certificate without waiting for the remaining devices.
   rpc ApproveServerCertificateSwitch(ApproveServerCertificateSwitchRequest) returns (ApproveServerCertificateSwitchResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:write";
+    option (grdr.common.v1alpha1.permission) = "deployment.manage";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;

@@ -32,7 +32,7 @@ pub async fn list_packs(
     Extension(auth): Extension<AuthContext>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let rev = revision_for_ctx(&state, &auth, CollectionKind::Packs, "packs");
@@ -59,7 +59,7 @@ pub async fn list_browser_policies(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let policies: Vec<_> = state
@@ -80,10 +80,7 @@ pub async fn update_browser_policy(
     Path(id): Path<String>,
     body: axum::body::Bytes,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
@@ -143,10 +140,7 @@ pub async fn create_rule(
     Extension(auth): Extension<AuthContext>,
     Json(req): Json<CreateRuleRequest>,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
@@ -193,10 +187,7 @@ pub async fn update_rule(
     Path(id): Path<String>,
     Json(req): Json<UpdateRuleRequest>,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
@@ -238,10 +229,7 @@ pub async fn delete_rule(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("policy:write", AssuranceRule::Typed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Typed)) {
         return api_error_json_response(&err);
     }
     let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
@@ -270,10 +258,9 @@ pub async fn rule_action(
     };
     match action {
         "mode" => {
-            if let Err(err) = authorize_rest(
-                &auth,
-                RestPolicy::human_write("policy:write", AssuranceRule::Confirmed),
-            ) {
+            if let Err(err) =
+                authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed))
+            {
                 return api_error_json_response(&err);
             }
             let _policy = match gitops.require_unlocked_for_direct_write(&auth).await {
@@ -309,7 +296,7 @@ pub async fn rule_action(
             }
         }
         "replay" => {
-            if let Err(err) = authorize_rest(&auth, RestPolicy::read("policy:read")) {
+            if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
                 return api_error_json_response(&err);
             }
             let Ok(Value::Object(obj)) =

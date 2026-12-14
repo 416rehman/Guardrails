@@ -21,7 +21,8 @@ use jiff::Timestamp;
 use zeroize::Zeroizing;
 
 use crate::auth::{
-    AuthContext, AuthLayerState, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, single_header,
+    AuthContext, AuthLayerState, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind,
+    single_header,
 };
 use crate::connect_codec::{extract_request_id, negotiate_encoding};
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
@@ -188,8 +189,8 @@ fn client_ip(
 
 pub(crate) fn device_scope(path: &str) -> Option<&'static str> {
     match path {
-        REPORT_UPDATE_PATH => return Some("inventory:write"),
-        PENDING_COMMANDS_PATH => return Some("inventory:read"),
+        REPORT_UPDATE_PATH => return Some(crate::access::perm::DEVICE_SELF_REPORT_UPDATE),
+        PENDING_COMMANDS_PATH => return Some(crate::access::perm::DEVICE_SELF_PENDING_COMMANDS),
         _ => {}
     }
     let method = match path {
@@ -197,7 +198,7 @@ pub(crate) fn device_scope(path: &str) -> Option<&'static str> {
         REST_INGEST_PATH => INGEST_PATH,
         _ => return None,
     };
-    find_method(method).map(|descriptor| descriptor.scope)
+    find_method(method).map(|descriptor| descriptor.permission)
 }
 
 pub(crate) fn require_tenant_console(auth: &AuthContext) -> Result<(), CodedError> {
@@ -359,7 +360,10 @@ pub(crate) async fn require_device_proof(
         principal_id: endpoint.proof.device_id.clone(),
         tenant_id: DEFAULT_TENANT.into(),
         plane: AuthPlane::Device,
-        scopes: vec![scope.to_owned()],
+        kind: PrincipalKind::Device,
+        roles: Vec::new(),
+        token_scopes: Some(vec![scope.to_owned()]),
+        sponsor: None,
         confirmation: ConfirmAssertion::None,
     });
     parts.extensions.insert(Arc::new(endpoint));
