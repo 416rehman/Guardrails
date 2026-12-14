@@ -11407,6 +11407,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -11421,6 +11422,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -11435,6 +11437,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -11449,6 +11452,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -11463,6 +11467,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "bool",
       "repeated": false
     },
     {
@@ -11477,6 +11482,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -11491,6 +11497,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -11505,6 +11512,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": true
     },
     {
@@ -11519,6 +11527,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -11547,6 +11556,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -11991,6 +12001,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": true
     },
     {
@@ -12005,6 +12016,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "bool",
       "repeated": false
     },
     {
@@ -12019,6 +12031,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -12033,6 +12046,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -12047,6 +12061,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": true
     },
     {
@@ -12061,6 +12076,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -12075,6 +12091,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "uint64",
       "repeated": false
     },
     {
@@ -12388,6 +12405,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -12402,6 +12420,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -12416,6 +12435,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": true
     },
     {
@@ -12430,6 +12450,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "string",
       "repeated": false
     },
     {
@@ -12444,6 +12465,7 @@
       "policy_readable": false,
       "sealable": false,
       "type_name": null,
+      "scalar_type": "uint64",
       "repeated": false
     },
     {
