@@ -87,6 +87,20 @@ pub struct SyncedTufMetadata {
     pub rollout: Option<SignedMetadata<SignedRolloutPlan>>,
 }
 
+enum SelectedTargets<'a> {
+    Borrowed(&'a SignedMetadata<TargetsMetadata>),
+    Owned(SignedMetadata<TargetsMetadata>),
+}
+
+impl SelectedTargets<'_> {
+    fn as_ref(&self) -> &SignedMetadata<TargetsMetadata> {
+        match self {
+            Self::Borrowed(m) => m,
+            Self::Owned(m) => m,
+        }
+    }
+}
+
 /// Run TUF §5.3-5.6 metadata sync and verification without downloading a target payload.
 pub fn sync_tuf_metadata(
     trust: &mut UpdateTrust,
@@ -269,20 +283,6 @@ pub fn sync_and_verify_tuf_repository(
         rotated_roots: meta.rotated_roots,
         rollout: rollout_decision,
     })
-}
-
-enum SelectedTargets<'a> {
-    Borrowed(&'a SignedMetadata<TargetsMetadata>),
-    Owned(SignedMetadata<TargetsMetadata>),
-}
-
-impl SelectedTargets<'_> {
-    fn as_ref(&self) -> &SignedMetadata<TargetsMetadata> {
-        match self {
-            Self::Borrowed(m) => m,
-            Self::Owned(m) => m,
-        }
-    }
 }
 
 fn select_targets_metadata<'a>(

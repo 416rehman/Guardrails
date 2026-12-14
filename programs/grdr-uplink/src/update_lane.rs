@@ -73,13 +73,6 @@ pub struct PollUpdateDirective {
     pub staging_dir: PathBuf,
 }
 
-fn default_metadata_files() -> Vec<String> {
-    DEFAULT_METADATA_FILES
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect()
-}
-
 /// Result returned by `grdr-uplink` after polling and staging TUF metadata and optional payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedUpdateRepoOutcome {
@@ -94,6 +87,13 @@ pub struct StagedUpdateRepoOutcome {
     pub staged_delta_rel_path: Option<String>,
     #[serde(default)]
     pub skipped_reason: Option<String>,
+}
+
+fn default_metadata_files() -> Vec<String> {
+    DEFAULT_METADATA_FILES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
 }
 
 /// Resolve ordered update origins from `install.toml` `update_sources`, enrolled `server_url`,

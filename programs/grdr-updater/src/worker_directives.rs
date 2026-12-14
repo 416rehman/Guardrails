@@ -18,10 +18,6 @@ use crate::error::UpdaterError;
 use crate::handover::{DEFAULT_HANDOVER_WINDOW_MS, HandoverCoordinator};
 use crate::slots::SlotActivationManager;
 
-const fn default_handover_ms() -> u64 {
-    DEFAULT_HANDOVER_WINDOW_MS
-}
-
 #[derive(Debug, Deserialize)]
 pub(crate) struct HandoverDirective {
     pub(crate) slot: String,
@@ -103,6 +99,10 @@ pub(crate) struct RollbackDirective {
 pub(crate) struct SignedBinaryStatement {
     #[serde(default)]
     pub(crate) security_floor: Option<u64>,
+}
+
+const fn default_handover_ms() -> u64 {
+    DEFAULT_HANDOVER_WINDOW_MS
 }
 
 impl VerifyAndActivateDirective {

@@ -42,6 +42,12 @@ struct SignedTufJournal {
     signature_b64: String,
 }
 
+type RestoredWatermarks = (
+    BTreeMap<TufRootKind, u64>,
+    BTreeMap<TufRootKind, u64>,
+    BTreeMap<(TufRootKind, TufRole), u64>,
+);
+
 #[allow(dead_code)]
 pub(crate) fn load_or_init_tuf_state(
     state_root: &Path,
@@ -334,12 +340,6 @@ pub(crate) fn reset_persisted_versions(
         state.targets.remove(&format!("{kind_key}::binaries"));
     }
 }
-
-type RestoredWatermarks = (
-    BTreeMap<TufRootKind, u64>,
-    BTreeMap<TufRootKind, u64>,
-    BTreeMap<(TufRootKind, TufRole), u64>,
-);
 
 fn parse_root_kind_key(key: &str) -> Option<TufRootKind> {
     match key {

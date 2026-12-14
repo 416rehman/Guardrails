@@ -195,9 +195,20 @@ pub(crate) fn ensure_private_staging_dir(dir: &Path) -> Result<(), UplinkError> 
     Ok(())
 }
 
+fn allow_existing_staging_component(
+    is_symlink: bool,
+    is_dir: bool,
+    has_more: bool,
+    is_os_root_alias_dir: bool,
+) -> bool {
+    (!is_symlink && is_dir) || (is_symlink && has_more && is_os_root_alias_dir)
+}
+
 pub(crate) fn create_private_dir_components(dir: &Path) -> Result<(), UplinkError> {
     let mut acc = std::path::PathBuf::new();
-    for comp in dir.components() {
+    let mut comps = dir.components().peekable();
+    while let Some(comp) = comps.next() {
+        let has_more = comps.peek().is_some();
         acc.push(comp.as_os_str());
         if matches!(
             comp,
@@ -207,9 +218,17 @@ pub(crate) fn create_private_dir_components(dir: &Path) -> Result<(), UplinkErro
         }
         match std::fs::symlink_metadata(&acc) {
             Ok(meta) => {
-                if (is_symlink_or_reparse(&meta) && !is_os_root_alias(&acc, &meta))
-                    || !meta.is_dir()
-                {
+                let is_symlink = is_symlink_or_reparse(&meta);
+                let is_os_root_alias_dir = is_symlink
+                    && has_more
+                    && is_os_root_alias(&acc, &meta)
+                    && std::fs::metadata(&acc).is_ok_and(|target| target.is_dir());
+                if !allow_existing_staging_component(
+                    is_symlink,
+                    meta.is_dir(),
+                    has_more,
+                    is_os_root_alias_dir,
+                ) {
                     return Err(UplinkError::StagingError {
                         detail: format!(
                             "refusing symlink or non-directory staging component {}",
@@ -486,6 +505,60 @@ mod tests {
             Path::new("var"),
             Path::new("private/var")
         ));
+    }
+
+    #[test]
+    fn allows_existing_macos_root_alias_only_as_dir_ancestor() {
+        let cases = [
+            (
+                "macos root-alias ancestor dir",
+                true,
+                false,
+                true,
+                true,
+                true,
+            ),
+            (
+                "macos root-alias as leaf root",
+                true,
+                false,
+                false,
+                true,
+                false,
+            ),
+            (
+                "macos root-alias non-dir leaf",
+                true,
+                false,
+                false,
+                false,
+                false,
+            ),
+            (
+                "non-alias symlink ancestor",
+                true,
+                false,
+                true,
+                false,
+                false,
+            ),
+            ("regular file ancestor", false, false, true, false, false),
+            ("regular file leaf", false, false, false, false, false),
+            ("regular directory ancestor", false, true, true, false, true),
+            ("regular directory leaf", false, true, false, false, true),
+        ];
+        for (label, is_symlink, is_dir, has_more, is_os_root_alias_dir, expected) in cases {
+            assert_eq!(
+                allow_existing_staging_component(
+                    is_symlink,
+                    is_dir,
+                    has_more,
+                    is_os_root_alias_dir,
+                ),
+                expected,
+                "{label}"
+            );
+        }
     }
 
     #[test]
