@@ -9,6 +9,8 @@ export interface DocCorpusEntry {
   routePath: string;
   publicUrl: string;
   markdownRelPath: string;
+  sourceFullPath: string;
+  frontmatter: Record<string, unknown>;
   title: string;
   description: string;
   body: string;

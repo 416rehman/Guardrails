@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_model::PolicyAuditSource;
-use grdr_model::error::CODE_POLICY_DENIED;
-use grdr_schema::cedar::{TenantAction, TenantCaller, tenant_allows};
-
+use crate::access::{RoleSource, Target};
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
-use crate::routes::rest::authz::permission_err;
 use crate::step_up::require_step_up;
 use crate::store::AppState;
+use grdr_model::PolicyAuditSource;
 
 use super::binding::{PackChange, apply_packs_to_store, failed_precondition};
 use super::operations::{agent_propose_only_err, gitops_locked_err};
@@ -19,6 +16,7 @@ use super::types::{
 };
 
 const ETAG_MISMATCH_REASON: &str = "ETAG_MISMATCH";
+const APPROVE_PERMISSION: &str = crate::access::perm::POLICY_CHANGE_APPROVE;
 
 /// What the caller already established before asking for the rollout, and the version of the
 /// change it established it on. `commit_rollout` re-checks both under the store lock.
@@ -55,6 +53,7 @@ fn needs_step_up(rec: &PolicyChangeRecord) -> bool {
 
 /// The checks each entry point made before the lock, made again on the record read under it.
 fn revalidate_for_rollout(
+    roles: &dyn RoleSource,
     rec: &PolicyChangeRecord,
     auth: &AuthContext,
     intent: RolloutIntent,
@@ -77,45 +76,55 @@ fn revalidate_for_rollout(
             ) {
                 return refuse("Only checked or awaiting-approval PolicyChanges can be approved.");
             }
-            authorize_approval(rec, auth)?;
+            authorize_approval(roles, rec, auth)?;
         }
         RolloutIntent::Resume { .. } => {
             if rec.state != PolicyChangeState::Halted {
                 return refuse("Only halted PolicyChanges can be resumed.");
             }
-            if needs_step_up(rec) {
-                authorize_approval(rec, auth)?;
-            }
+            authorize_approval(roles, rec, auth)?;
         }
     }
     Ok(())
 }
 
-fn authorize_approval(rec: &PolicyChangeRecord, auth: &AuthContext) -> Result<(), ApiError> {
-    if !auth.allows_scope("policy:approve") {
-        return Err(permission_err(
-            CODE_POLICY_DENIED,
-            "MISSING_APPROVE_SCOPE",
-            "Approving a PolicyChange requires `policy:approve` scope.",
-            "Authenticate with a principal carrying `policy:approve`.",
-        ));
-    }
-    if !tenant_allows(
-        TenantCaller::Account,
-        TenantAction::Approve {
-            actor: &auth.principal_id,
-            initiator: &rec.proposer_id,
+/// Cedar decides an approval-plane decision (`approve`, `deny`, `resume`) on the change itself,
+/// enforcing base policies including proposer self-approval forbids.
+fn authorize_change_decision(
+    roles: &dyn RoleSource,
+    rec: &PolicyChangeRecord,
+    auth: &AuthContext,
+) -> Result<(), ApiError> {
+    crate::access::require_on(
+        roles,
+        auth,
+        APPROVE_PERMISSION,
+        Target::PolicyChange {
+            id: &rec.id,
+            author: &rec.proposer_id,
+            author_sponsor: rec.proposer_sponsor.as_deref(),
         },
-        &auth.tenant_id,
-        &rec.tenant_id,
-    ) {
-        return Err(permission_err(
-            CODE_POLICY_DENIED,
-            "PROPOSER_SELF_APPROVAL_FORBIDDEN",
-            "PolicyChange proposer cannot self-approve their own change.",
-            "Request approval from a distinct second reviewer.",
-        ));
+    )
+}
+
+/// Prefer a Cedar base-policy forbid reason (such as self-approval or separation of duties) over
+/// a plain missing-permission denial when combining fallback checks.
+fn prefer_cedar_forbid(primary: ApiError, decision: ApiError) -> ApiError {
+    if primary.reason() == "PERMISSION_DENIED" && decision.reason() != "PERMISSION_DENIED" {
+        decision
+    } else {
+        primary
     }
+}
+
+/// Cedar decides the approval on the change itself, so the base policy that forbids an author
+/// approving their own change applies.
+fn authorize_approval(
+    roles: &dyn RoleSource,
+    rec: &PolicyChangeRecord,
+    auth: &AuthContext,
+) -> Result<(), ApiError> {
+    authorize_change_decision(roles, rec, auth)?;
     if needs_step_up(rec) {
         require_step_up(auth)?;
     }
@@ -138,7 +147,7 @@ impl GitopsStore {
         }
         self.ensure_unlocked().await?;
         let rec = self.get_change(auth, change_id).await?;
-        authorize_approval(&rec, auth)?;
+        authorize_approval(&self.kv, &rec, auth)?;
         if rec.state != PolicyChangeState::AwaitingApproval
             && rec.state != PolicyChangeState::Checked
         {
@@ -176,6 +185,7 @@ impl GitopsStore {
         let loaded = self.load_change(auth, change_id)?;
         let loaded_version = loaded.version;
         let mut slot = loaded.value;
+        authorize_change_decision(&self.kv, &slot, auth)?;
         if matches!(
             slot.state,
             PolicyChangeState::Applied | PolicyChangeState::Denied | PolicyChangeState::Superseded
@@ -207,6 +217,22 @@ impl GitopsStore {
         let loaded = self.load_change(auth, change_id)?;
         let loaded_version = loaded.version;
         let mut slot = loaded.value;
+        if matches!(
+            slot.state,
+            PolicyChangeState::RollingOut | PolicyChangeState::Halted
+        ) {
+            if let Err(rollout_err) =
+                crate::access::require(&self.kv, auth, super::store::ROLLOUT_PERMISSION)
+                && let Err(approve_err) = authorize_change_decision(&self.kv, &slot, auth)
+            {
+                return Err(prefer_cedar_forbid(rollout_err, approve_err));
+            }
+        } else if let Err(propose_err) =
+            super::store::authorize_change_proposer(&self.kv, &slot, auth)
+            && let Err(approve_err) = authorize_change_decision(&self.kv, &slot, auth)
+        {
+            return Err(prefer_cedar_forbid(propose_err, approve_err));
+        }
         if matches!(
             slot.state,
             PolicyChangeState::Applied
@@ -247,9 +273,7 @@ impl GitopsStore {
                 "Only halted PolicyChanges can be resumed.",
             ));
         }
-        if needs_step_up(&rec) {
-            authorize_approval(&rec, auth)?;
-        }
+        authorize_approval(&self.kv, &rec, auth)?;
         self.commit_rollout(
             app_state,
             auth,
@@ -283,7 +307,7 @@ impl GitopsStore {
             return Err(changed_underfoot());
         }
         let mut rec = loaded.value;
-        revalidate_for_rollout(&rec, auth, intent)?;
+        revalidate_for_rollout(&self.kv, &rec, auth, intent)?;
         let candidate_packs = self.load_candidates(auth, change_id)?.ok_or_else(|| {
             failed_precondition(
                 "CHECK_REQUIRED",
@@ -322,6 +346,8 @@ impl GitopsStore {
             PackChange::Console {
                 org_id: &rec.tenant_id,
                 actor: &rec.proposer_id,
+                author: &rec.proposer_id,
+                author_sponsor: rec.proposer_sponsor.as_deref(),
                 approver,
                 source,
                 source_ref: Some(rec.source_ref.as_str()).filter(|s| !s.is_empty()),

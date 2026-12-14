@@ -34,23 +34,8 @@ const CODE_LAUNCH_DENIED: &str = "GRDR-AUTH-0001";
 const TOKEN_BYTES: usize = 32;
 const TOKEN_LENGTH: usize = TOKEN_BYTES * 2;
 const LAUNCH_STYLE: &str = "pre { white-space: pre-wrap; overflow-wrap: anywhere; }";
-const LOCAL_SCOPES: &[&str] = &[
-    "activity:read",
-    "activity:write",
-    "audit:read",
-    "compliance:read",
-    "integrations:read",
-    "inventory:read",
-    "keys:read",
-    "operations:read",
-    "overview:read",
-    "policy:read",
-    crate::routes::gitops::PROPOSAL_SCOPE,
-    "privacy:read",
-    "response:read",
-    "review:read",
-    "users:read",
-];
+/// The local Console reads everything and proposes policy changes; it never approves or acts.
+const LOCAL_ROLES: &[&str] = &["auditor", "policy-contributor"];
 const LAUNCH_SCRIPT: &str = r##"
 const token = location.hash.slice(1);
 history.replaceState(null, "", location.pathname);
@@ -119,6 +104,8 @@ impl ConsoleLaunch {
         }
         let origin = bff.origin().origin().ascii_serialization();
         let host = origin.strip_prefix("http://")?.to_owned();
+        bff.bind_sign_in(&launch_account(&organisation), &SignIn::LocalConsole)
+            .ok()?;
         Some((
             Self {
                 organisation,
@@ -222,7 +209,7 @@ impl ConsoleLaunch {
                 Account {
                     id: LAUNCH_PRINCIPAL_ID.into(),
                     tenant: self.organisation.to_string(),
-                    scopes: LOCAL_SCOPES.iter().map(ToString::to_string).collect(),
+                    roles: LOCAL_ROLES.iter().map(|role| (*role).to_string()).collect(),
                 },
                 SignIn::LocalConsole,
             )
@@ -246,6 +233,14 @@ impl LaunchCode {
             expires_at: Instant::now().checked_add(lifetime)?,
         };
         Some(Self { token, access })
+    }
+}
+
+fn launch_account(organisation: &grdr_ports::OrgId) -> Account {
+    Account {
+        id: LAUNCH_PRINCIPAL_ID.into(),
+        tenant: organisation.to_string(),
+        roles: LOCAL_ROLES.iter().map(ToString::to_string).collect(),
     }
 }
 

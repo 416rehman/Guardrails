@@ -32,11 +32,8 @@ use self::types::{
     trim_simulated_hits,
 };
 use super::{AppState, StoreData};
+use crate::access::perm;
 use crate::auth::{AuthContext, AuthPlane};
-
-const APPROVER_SCOPE: &str = "policy:approve";
-const READER_SCOPE: &str = "policy:read";
-const WRITER_SCOPE: &str = "policy:write";
 
 #[cfg_attr(
     not(test),
@@ -56,7 +53,12 @@ impl AppState {
         now: Timestamp,
     ) -> Result<InstalledDetectionPackSummary, CodedError> {
         require_console_tenant(auth, org_id)?;
-        require_scope(auth, WRITER_SCOPE, "Installing a detection pack")?;
+        require_permission(
+            self,
+            auth,
+            perm::POLICY_DRAFT_WRITE,
+            "Installing a detection pack",
+        )?;
         if content.pack_id.trim().is_empty() || content.raw_rules_yaml.is_empty() {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,
@@ -121,6 +123,7 @@ impl AppState {
             pack_id: content.pack_id.clone(),
             version: content.version.clone(),
             installed_at: now,
+            installed_by: auth.principal_id.clone(),
             rules,
         };
 
@@ -289,7 +292,12 @@ impl AppState {
         now: Timestamp,
     ) -> Result<Vec<DetectionRuleOverview>, CodedError> {
         require_console_tenant(auth, org_id)?;
-        require_scope(auth, READER_SCOPE, "Listing detection pack rules")?;
+        require_permission(
+            self,
+            auth,
+            perm::POLICY_READ,
+            "Listing detection pack rules",
+        )?;
         self.list_detection_rules_internal(org_id, pack_id, now)
             .await
     }
@@ -340,15 +348,16 @@ pub(super) fn require_console_tenant(auth: &AuthContext, org_id: &str) -> Result
     Ok(())
 }
 
-pub(super) fn require_scope(
+pub(super) fn require_permission(
+    state: &AppState,
     auth: &AuthContext,
-    scope: &str,
+    permission: &str,
     action: &str,
 ) -> Result<(), CodedError> {
-    if !auth.allows_scope(scope) {
+    if !crate::access::permits(state, auth, permission) {
         return Err(CodedError::new(
             CODE_UNAUTHORIZED,
-            format!("{action} requires `{scope}`."),
+            format!("{action} requires `{permission}`."),
             "Authenticate with a principal authorized for this detection pack action.",
         ));
     }

@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 use super::browser_support_tests::{BrowserPerson, browser, send};
 use super::soft_passkey_tests::SoftPasskey;
 use super::{Account, Bff, FETCH_SITE, OPERATOR_TENANT};
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::{
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
+};
 use crate::routes;
 use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 use crate::store::{AppState, StorageBackend};
@@ -29,12 +31,13 @@ struct Operator {
     router: Router,
 }
 
-fn principal(id: &str, scopes: &[&str]) -> PrincipalIdentity {
+fn principal(id: &str, roles: &[&str]) -> PrincipalIdentity {
     PrincipalIdentity {
         principal_id: id.into(),
         tenant_id: OPERATOR_TENANT.into(),
         plane: AuthPlane::Operator,
-        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+        kind: PrincipalKind::ServiceAccount,
+        roles: roles.iter().map(|s| (*s).to_owned()).collect(),
         assurance: ConfirmAssertion::None,
     }
 }
@@ -60,11 +63,11 @@ fn operator_with(bootstrap: bool, named: bool) -> (Operator, String) {
         BTreeMap::from([
             (
                 "alice-token".into(),
-                principal("opr_alice", &["operator:support"]),
+                principal("opr_alice", &["support-staff"]),
             ),
             (
                 "oncall-token".into(),
-                principal("opr_dave", &["operator:break_glass"]),
+                principal("opr_dave", &["security-oncall"]),
             ),
         ])
     } else {
@@ -114,11 +117,11 @@ async fn bearer(op: &Operator, method: &str, token: &str, body: Value) -> (Statu
     (status, body)
 }
 
-async fn sign_in(op: &Operator, id: &str, scopes: &[&str]) -> BrowserPerson {
+async fn sign_in(op: &Operator, id: &str, roles: &[&str]) -> BrowserPerson {
     let account = Account {
         id: id.into(),
         tenant: OPERATOR_TENANT.into(),
-        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+        roles: roles.iter().map(|s| (*s).to_owned()).collect(),
     };
     BrowserPerson::sign_in(&op.router, &op.bff, HOST, account).await
 }
@@ -198,7 +201,7 @@ fn break_glass_body() -> Value {
 
 /// Alice signs in to the Operator Plane and asks for break-glass; returns the grant and Alice.
 async fn break_glass_request(op: &Operator) -> (String, BrowserPerson) {
-    let alice = sign_in(op, "opr_alice", &["operator:support"]).await;
+    let alice = sign_in(op, "opr_alice", &["support-staff"]).await;
     let path = format!("{SERVICE}RequestSupportAccess");
     let (status, body) = alice
         .post(&op.router, &path, &break_glass_body(), false)
@@ -227,7 +230,7 @@ async fn a_service_token_never_asks_for_break_glass() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     let (grant, _) = break_glass_request(&op).await;
-    let bob = sign_in(&op, "opr_bob", &["operator:break_glass"]).await;
+    let bob = sign_in(&op, "opr_bob", &["security-oncall"]).await;
     assert_eq!(approve(&op, &bob, &grant, true).await.0, StatusCode::OK);
     let (status, _) = bearer(
         &op,
@@ -248,7 +251,7 @@ async fn a_second_person_opens_break_glass_only_with_a_fresh_passkey_proof() {
     let (op, token) = operator(true);
     let boot = enrol_bootstrap(&op, &token).await;
     let (grant, alice) = break_glass_request(&op).await;
-    let bob = sign_in(&op, "opr_bob", &["operator:break_glass"]).await;
+    let bob = sign_in(&op, "opr_bob", &["security-oncall"]).await;
 
     let (status, _) = approve(&op, &bob, &grant, false).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "no passkey proof");
@@ -309,7 +312,7 @@ async fn a_second_person_opens_break_glass_only_with_a_fresh_passkey_proof() {
 async fn break_glass_does_not_open_when_its_notice_cannot_be_stored() {
     let (op, _) = operator(false);
     let (grant, alice) = break_glass_request(&op).await;
-    let bob = sign_in(&op, "opr_bob", &["operator:break_glass"]).await;
+    let bob = sign_in(&op, "opr_bob", &["security-oncall"]).await;
     op.app
         .fail_persist
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -336,12 +339,7 @@ async fn break_glass_does_not_open_when_its_notice_cannot_be_stored() {
 #[tokio::test]
 async fn the_requester_cannot_approve_their_own_break_glass_in_the_browser() {
     let (op, _) = operator(false);
-    let alice = sign_in(
-        &op,
-        "opr_alice",
-        &["operator:break_glass", "operator:support"],
-    )
-    .await;
+    let alice = sign_in(&op, "opr_alice", &["security-oncall", "support-staff"]).await;
     let path = format!("{SERVICE}RequestSupportAccess");
     let (status, body) = alice
         .post(
@@ -380,7 +378,7 @@ async fn the_shared_operator_token_stops_working_once_an_operator_signs_in_witho
     let account = Account {
         id: "opr_erin".into(),
         tenant: OPERATOR_TENANT.into(),
-        scopes: vec!["operator:read".into()],
+        roles: vec!["platform-observer".into()],
     };
     op.bff.issue(account).unwrap();
     let (status, body) = bearer(&op, "GetOperatorState", SHARED, json!({})).await;
@@ -391,7 +389,7 @@ async fn the_shared_operator_token_stops_working_once_an_operator_signs_in_witho
 async fn break_glass_only_operator_lists_approves_and_revokes_without_support_or_read_scopes() {
     let (op, _) = operator(false);
     let (grant, _) = break_glass_request(&op).await;
-    let dave = sign_in(&op, "opr_dave", &["operator:break_glass"]).await;
+    let dave = sign_in(&op, "opr_dave", &["security-oncall"]).await;
 
     let (status, grants) = dave
         .post(

@@ -141,6 +141,10 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             u64::try_from(s.tenancy.organisation_name_max_bytes).unwrap_or(u64::MAX),
         ),
         (
+            "server.tenancy.custom_role_name_max_chars",
+            u64::from(s.tenancy.custom_role_name_max_chars),
+        ),
+        (
             "server.lake.row_group_max_rows",
             u64::from(s.lake.row_group_max_rows),
         ),

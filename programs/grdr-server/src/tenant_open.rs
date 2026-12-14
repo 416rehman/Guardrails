@@ -849,7 +849,7 @@ mod tests {
             .issue(crate::bff::Account {
                 id: "acc_b".into(),
                 tenant: org_b.id.to_string(),
-                scopes: vec!["overview:read".into()],
+                roles: vec!["auditor".into()],
             })
             .unwrap();
         let mut sess_headers = axum::http::HeaderMap::new();
@@ -992,11 +992,8 @@ mod tests {
                 principal_id: "acc_b".into(),
                 tenant_id: org_b.id.to_string(),
                 plane: AuthPlane::Console,
-                scopes: vec![
-                    "connect:write".into(),
-                    "inventory:read".into(),
-                    "keys:write".into(),
-                ],
+                kind: crate::auth::PrincipalKind::Person,
+                roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
                 assurance: crate::auth::ConfirmAssertion::None,
             },
         );
@@ -1006,11 +1003,8 @@ mod tests {
                 principal_id: "acc_c".into(),
                 tenant_id: org_c.id.to_string(),
                 plane: AuthPlane::Console,
-                scopes: vec![
-                    "connect:write".into(),
-                    "inventory:read".into(),
-                    "keys:write".into(),
-                ],
+                kind: crate::auth::PrincipalKind::Person,
+                roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
                 assurance: crate::auth::ConfirmAssertion::None,
             },
         );

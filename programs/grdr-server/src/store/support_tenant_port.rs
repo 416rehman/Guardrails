@@ -23,7 +23,6 @@ use jiff::Timestamp;
 use super::live_state::LiveAppState;
 use super::organisation_purge::TenantMaintenance;
 use super::support_access::SupportGrantRecord;
-use super::support_access_audit::LIVE_SCOPE;
 use super::support_access_notice::{break_glass_finding, notice_id};
 use super::support_access_store::all_grants;
 use super::{AppState, StorageBackend};
@@ -341,14 +340,15 @@ impl AppState {
     }
 
     pub(crate) fn emit_support_live_for(&self, org_id: &str, topic: &str, summary: String) {
+        let perm = crate::access::perm::OVERVIEW_READ;
         if org_id == self.org_id().as_str() {
-            self.emit_live(org_id, LIVE_SCOPE, topic, summary, None);
+            self.emit_live(org_id, perm, topic, summary, None);
             return;
         }
         if let Ok(org) = OrgId::new(org_id)
             && let Ok(port) = self.operator_plane.tenant_port()
         {
-            port.emit_support_live(&org, LIVE_SCOPE, topic, summary);
+            port.emit_support_live(&org, perm, topic, summary);
         }
     }
 

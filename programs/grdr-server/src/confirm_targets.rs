@@ -62,7 +62,8 @@ use grdr_proto::api::surfaces::{
     SwitchProviderOrgRequest, UpdateCompliancePolicyRequest,
 };
 use grdr_proto::api::tenancy::{
-    GetPrivacyConfigRequest, GetUserRequest, ListUsersRequest, UpdatePrivacyConfigRequest,
+    CreateRoleRequest, DeleteRoleRequest, GetPrivacyConfigRequest, GetUserRequest,
+    ListRolesRequest, ListUsersRequest, UpdatePrivacyConfigRequest, UpdateRoleRequest,
 };
 use grdr_proto::api::verdict::{EvaluateBrowserRequest, EvaluateRequest, IngestBatchRequest};
 use grdr_proto::canonical::fleet::{PendingCommandsRequest, ReportUpdateRequest};
@@ -251,6 +252,10 @@ impl_non_typed_confirm_target!(
     GetUserRequest,
     GetPrivacyConfigRequest,
     UpdatePrivacyConfigRequest,
+    ListRolesRequest,
+    CreateRoleRequest,
+    UpdateRoleRequest,
+    DeleteRoleRequest,
     // Verdict
     EvaluateRequest,
     EvaluateBrowserRequest,

@@ -32,6 +32,7 @@ pub(in crate::store) use snapshot::signed_packs_by_org;
 
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
 pub(super) const KV_KEY_RECEIPTS: &str = "receipts";
+pub(super) const KV_KEY_RULE_AUTHORS: &str = "rule_authors";
 pub(super) const KV_KEY_PACKS_BY_ORG: &str = "packs_by_org";
 pub(super) const KV_KEY_RULE_HITS: &str = "rule_hits_by_org";
 /// What the store dropped to stay bounded, so Activity Coverage survives a restart.

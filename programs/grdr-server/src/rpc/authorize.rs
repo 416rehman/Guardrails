@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Realm, scope and confirmation checks every Connect call passes before its quota.
+//! Realm, permission and confirmation checks every Connect call passes before its quota.
 
 use axum::http::HeaderMap;
 use grdr_proto::common::{ErrorClass, MethodDescriptor};
 
+use crate::access::RoleSource;
 use crate::auth::{AuthContext, AuthPlane};
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 
@@ -14,6 +15,7 @@ use super::{CODE_PERMISSION_DENIED, OPERATOR_PACKAGE_PREFIX};
 pub(super) fn authorize_descriptor(
     desc: &MethodDescriptor,
     auth: &AuthContext,
+    roles: &dyn RoleSource,
     headers: &HeaderMap,
 ) -> Result<(), ApiError> {
     let operator_service = desc.service.starts_with(OPERATOR_PACKAGE_PREFIX);
@@ -35,18 +37,7 @@ pub(super) fn authorize_descriptor(
             "Use a device credential for device requests and a Console credential for administration.",
         ));
     }
-    let allowed =
-        auth.allows_scope(desc.scope) || desc.alt_scope.is_some_and(|alt| auth.allows_scope(alt));
-    if !allowed {
-        let expected = match desc.alt_scope {
-            Some(alt) => format!("`{}` or `{alt}`", desc.scope),
-            None => format!("`{}`", desc.scope),
-        };
-        return Err(permission_denied_err(
-            &format!("Missing required scope {expected} for {}.", desc.method),
-            "Authenticate with a principal carrying the required scope.",
-        ));
-    }
+    crate::access::require_route_capability(roles, auth, desc.permission)?;
     crate::confirm::precheck_rpc_confirmation(desc, auth, headers)?;
     Ok(())
 }

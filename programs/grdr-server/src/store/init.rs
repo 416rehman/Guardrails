@@ -411,6 +411,9 @@ impl AppState {
                 &[signing_key.public_info_for(&KeyPurpose::fleet_delegable())],
             )?;
         }
+        let role_cache = Arc::new(crate::access::RoleCache::from_limits(
+            &limits.server.tenancy,
+        ));
         let write_gate = Arc::new(write_revision::WriteGate::new(
             limits.server.rpc.write_lock_stripes,
         ));
@@ -425,6 +428,8 @@ impl AppState {
             limits,
             defaults,
             kv,
+            role_bindings: Arc::default(),
+            role_cache,
             policy_gate,
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),

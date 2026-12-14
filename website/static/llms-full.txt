@@ -45,7 +45,7 @@ Agent harnesses, detection fingerprints, compliance controls, and integrations a
 
 Endpoints report an explicit **Assurance level** (`AL0` discovery-only through `AL4` signed OS/kernel enforcement with verified binary floor) derived from observed sensor, hook, and hardware key attestation evidence.
 
-<!-- source: docs/product/embed/port-contracts.md sha256:ee2a4077c635f61aaf9546cf34f4662d84335ee70a309b0ebc146b9d795a5d01 -->
+<!-- source: docs/product/embed/port-contracts.md sha256:c19a9ae4e890e1383c398bf0eb11846d13f1a29d71e8c146c6e47c636ad9c8ca -->
 ---
 id: port-contracts
 type: reference
@@ -57,6 +57,7 @@ shapes:
 covers:
   - grdr-ports
   - grdr-compat
+  - grdr-saas
 owner_squad: platform
 stability: beta
 title: Port Contracts and Workspace Layers
@@ -81,7 +82,7 @@ External security and EDR vendors integrate through the output-only Agent Teleme
 
 ## Sole Cryptography Boundary
 
-`grdr-crypto` is the sole crate permitted to invoke Ed25519, SHA-256, HMAC, or ChaCha20-Poly1305 primitives directly. Higher layers (`grdr-lake`, `grdr-server`) call `grdr-crypto` helpers exclusively.
+`grdr-crypto` is the sole crate permitted to invoke Ed25519, SHA-256, HMAC, or ChaCha20-Poly1305 primitives directly. Higher layers (`grdr-saas`, `grdr-lake`, `grdr-server`) call `grdr-crypto` helpers exclusively.
 
 See [Adding a Port Adapter](../../extending/adding-a-port-adapter.md) for conformance harness requirements (`grdr-ports-testkit`).
 
@@ -321,7 +322,52 @@ Every issue, pull request, and feature is designed with MIT axiomatic design (Su
 - Rust only for native code: no C, C++, or Objective-C, ever.
 - UI changes pass the UI judge (`grdr-visual-audit`) with real screenshots; non-UI changes pass the security judge (`grdr-security-audit`); changes touching both pass both.
 
-<!-- source: docs/product/operate/server-profiles.md sha256:11915965663291ecd5f04ff297061c0a63219263866aa818a55532b01fbbc2ac -->
+<!-- source: docs/product/operate/saas-cells.md sha256:59003df30bc176b295c236bcce41c78ee4c1fb60c2a340290eebfdc42ef5ecd7 -->
+---
+id: saas-cells
+type: explanation
+personas:
+  - operator
+shapes:
+  - hosted
+  - msp
+covers:
+  - grdr-saas
+  - cell-router
+  - portability
+  - billing
+owner_squad: saas-ops
+stability: alpha
+title: Hosted SaaS Cells, Portability, and Billing
+---
+
+# Hosted SaaS Cells, Portability, and Billing
+
+Multi-tenant hosted operations are implemented in `crates/grdr-saas`.
+
+## 4096-Bucket Regional Cell Sharding
+
+- Devices hash via SHA-256 into deterministic shard buckets across `[0, 4096)`.
+- Each cell owns a contiguous bucket range and capacity vector tracking CPU, active sessions, storage, and write IOPS utilization.
+- New tenant placements enforce regional residency pinning (`GRDR-SAAS-0003`) and trigger splits at the 70% utilization soft cap (`docs/ops/bounds.toml` and `contracts/limits.toml`) leaving 20% emergency headroom.
+- Splitting a hot cell halves `[start, end)` at the midpoint (`[0, 2048)` and `[2048, 4096)`) and reassigns matching organisations cleanly without gaps or overlapping ownership.
+
+## Lossless Organisation Portability
+
+Organisations can migrate between hosted cells or export cleanly to self-hosted clusters:
+
+- Signed migration bundles carry `lake/` Parquet/blob artifacts, `audit/` hash-chained logs, active revocation IDs, and the current kill-switch epoch under strict single-organisation tenant scoping (`GRDR-SAAS-0004` rejects cross-tenant or delegated exports/imports).
+- Every payload blob matches its declared manifest byte length and SHA-256 digest (`GRDR-SAAS-0005` rejects tampering or unmanifested blobs), and imports enforce monotonic watermark checks so old bundles cannot downgrade security state.
+- Endpoints receive Ed25519-signed cell redirect receipts checked against minimum supported client SemVer requirements and HTTPS endpoint validation.
+
+## Usage Ledger, Billing, and Dunning Safety
+
+- The usage ledger scopes idempotency keys strictly per organisation and drops stale telemetry older than the 35-day late-usage window (`GRDR-SAAS-0006`).
+- Monthly statements are Ed25519-signed and emitted uniformly across statement file, Stripe Meter, and Kill Bill adapters.
+- Billing reconciliation blocks invoice issuance (`GRDR-SAAS-0007`) whenever any billed metric deviates beyond policy tolerance (`0%` exact line check or `10 bps` drift tolerance) or fails price/subtotal validation.
+- Local endpoint enforcement remains active throughout `14`-day payment retry, past-due, and `60`-day suspended dunning states so endpoints never lose local protection while billing resolves.
+
+<!-- source: docs/product/operate/server-profiles.md sha256:17887b81aad5e696ad3ca384d0cc5f30301db623df6da5ae9d3267f61f506f30 -->
 ---
 id: server-profiles
 type: how-to
@@ -380,9 +426,9 @@ Add `--check-object-store-data` to also write, read back, list, range-read, over
 
 ## Move an embedded install to `ha` or `distributed`
 
-Stop the embedded server first and run the migration as the account the cluster server runs as, so the files it writes belong to that account. Pass the cluster's boot configuration with `--config`: the migration then writes exactly where the cluster reads (`server.data_dir` and `storage.object_store.dir`) and uses its database, bus and trust anchors. Set the cluster's directory-only database role in `GRDR_OPERATOR_POSTGRES_DSN` (it is never read from the command line), the same value the cluster server starts with: the organisation records move through it. Without `--config`, pass `--to`, `--target-object-store-dir` (and `--target-data-dir` when the state directory is not the `<object-store-dir>-state` sibling), `--postgres-dsn` and, for `distributed`, `--nats-url`. A flag may repeat the configuration but never contradict it.
+Stop the embedded server first and run the migration as the account the cluster server runs as, so the files it writes belong to that account. Pass the cluster's boot configuration with `--config`: the migration then writes exactly where the cluster reads (`server.data_dir` and `storage.object_store.dir`) and uses its database, bus and trust anchors. Without `--config`, pass `--to`, `--target-object-store-dir` (and `--target-data-dir` when the state directory is not the `<object-store-dir>-state` sibling), `--postgres-dsn` and, for `distributed`, `--nats-url`. A flag may repeat the configuration but never contradict it.
 
-`--to ha` copies the embedded server into PostgreSQL and the cluster directories; `--to distributed` instead replays the bus messages no consumer has processed yet onto NATS JetStream. The command runs the same checks as preflight before it writes anything, and refuses a database, bus, organisation directory or directory that already holds data, a data directory holding files the server does not own, and an embedded server that is still running. It copies the organisation itself into the cluster's organisation directory, every organisation's records, the operator plane state (through the directory role, beside the organisation records, so every replica shares it) and key, the event lake and its catalogue, the signing key, lake key, deployment ID, federation, response and job state, and verifies each one by count and SHA-256 digest (`keyed per-run hmac-sha256` for `outbox-jobs.sqlite3`, so the printed digest reveals nothing about endpoint tokens). Files are written to hidden staging directories and moved into place together only after every check matches. If anything fails, the database stays marked incomplete, cluster servers refuse to start on it, and the command exits non-zero; rerun with `--resume` from the same embedded directory to finish it.
+`--to ha` copies the embedded server into PostgreSQL and the cluster directories; `--to distributed` instead replays the bus messages no consumer has processed yet onto NATS JetStream. The command runs the same checks as preflight before it writes anything, and refuses a database, bus or directory that already holds data, a data directory holding files the server does not own, and an embedded server that is still running. It copies every organisation's records, the event lake and its catalogue, the signing key, lake key, deployment ID, federation, response and job state, and verifies each one by count and SHA-256 digest (`keyed per-run hmac-sha256` for `outbox-jobs.sqlite3`, so the printed digest reveals nothing about endpoint tokens). Files are written to hidden staging directories and moved into place together only after every check matches. If anything fails, the database stays marked incomplete, cluster servers refuse to start on it, and the command exits non-zero; rerun with `--resume` from the same embedded directory to finish it.
 
 Export destinations, dead letters and egress settings move too (dead letters stream in bounded chunks rather than buffering whole queues in memory). The migration seals them with the cluster's shared outbox key (`storage.outbox.key_file` from `--config`, or `--outbox-key-file`) and refuses a key the cluster's servers do not share (`GRDR-MIGRATE-0014`). Before you migrate:
 
@@ -1211,8 +1257,8 @@ Guardrails ADR separates dynamic domain content from compiled core engines. Foll
 4. Pipe an inert JSON hook event into `cargo run -p grdr-hook` and verify deterministic fail-closed evaluation.
 5. Verify hash-chained local receipts using `cargo run -p grdr -- audit verify --json`.
 
-<!-- source: docs/training/operator-lab.md sha256:559d5f046a052bdd76962f8cabd755a8b9aa59df2e2c8755060de5280813a8a0 -->
-# Lab 2: Operator Split-Plane and Recovery Drills
+<!-- source: docs/training/operator-lab.md sha256:60c3f5254f1c62490f8979910bbfc29a12f9887047187c8cf8be1c2d4f751bbd -->
+# Lab 2: Operator Split-Plane, Recovery Drills, and SaaS Cells
 
 ## Objectives
 
@@ -1222,15 +1268,15 @@ Guardrails ADR separates dynamic domain content from compiled core engines. Foll
 4. Inspect `crates/grdr-saas/tests/saas_ops_tests.rs` and run `cargo test -p grdr-saas --locked` to validate cell splitting (`[0, 4096)`), signed bundle roundtrips (`lake/` + `audit/`), and zero-variance billing reconciliation.
 5. Walk through [FLEET-VERIFY.md](../runbooks/FLEET-VERIFY.md) and [RB-01](../runbooks/RB-01-cell-restore-and-dr.md).
 
-<!-- source: docs/training/README.md sha256:d187c85c4c2d2cf5a00fdb0149bd8838c4df151b4a7d752a56feb81e8ac1d6ad -->
+<!-- source: docs/training/README.md sha256:bd653db273f5a4f52922cd48298b0a514099f3d7c49796ce13b72fa548fbcd0b -->
 # Guardrails ADR Training Labs
 
 Hands-on self-paced labs designed for onboarding solo developers, SRE operators, and external extenders.
 
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
-- [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict` and run `grdr doctor`.
+- [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:72f4bc28c43977fa5235b407a950ed32b71885afc387d7fe3ba069c7f3f2a4a2 -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:17e5831d79a043376951672629e097d888bf5b63cf6df4f4555d670f0501062d -->
 ---
 id: ref-error-codes
 type: reference
@@ -1252,7 +1298,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (731 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (738 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1350,6 +1396,9 @@ Generated automatically from `contracts/codes/registry.toml` (731 registered cod
 | `GRDR-AUTH-0011` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
 | `GRDR-AUTH-0012` | `grdr-server` | `programs/grdr-server/src/confirm.rs` |
 | `GRDR-AUTH-0403` | `grdr-server` | `programs/grdr-server/src/rpc/mod.rs` |
+| `GRDR-AUTH-0500` | `grdr-server` | `programs/grdr-server/src/access/cedar.rs` |
+| `GRDR-AUTH-0501` | `grdr-server` | `programs/grdr-server/src/access/bindings.rs` |
+| `GRDR-AUTH-0502` | `grdr-server` | `programs/grdr-server/src/access/bindings.rs` |
 | `GRDR-BLOB-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-BLOB-0002` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BLOB-0003` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
@@ -1682,6 +1731,7 @@ Generated automatically from `contracts/codes/registry.toml` (731 registered cod
 | `GRDR-LINT-0007` | `grdr-schema-lint` | `crates/grdr-schema-lint/src/lib.rs` |
 | `GRDR-LINT-0008` | `grdr-schema-lint` | `crates/grdr-schema-lint/src/lib.rs` |
 | `GRDR-LINT-0009` | `grdr-schema-lint` | `crates/grdr-schema-lint/src/lib.rs` |
+| `GRDR-LINT-0010` | `grdr-schema-lint` | `crates/grdr-schema-lint/src/permission_lint.rs` |
 | `GRDR-LLM-0001` | `grdr-llm-proto` | `crates/grdr-llm-proto/src/error.rs` |
 | `GRDR-LLM-0002` | `grdr-llm-proto` | `crates/grdr-llm-proto/src/error.rs` |
 | `GRDR-LLM-0003` | `grdr-llm-proto` | `crates/grdr-llm-proto/src/error.rs` |
@@ -1753,15 +1803,9 @@ Generated automatically from `contracts/codes/registry.toml` (731 registered cod
 | `GRDR-NATS-0002` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0003` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
 | `GRDR-NATS-0004` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/config.rs` |
-| `GRDR-NATS-0005` | `grdr-bus-nats` | `crates/grdr-bus-nats/src/js_purge.rs` |
 | `GRDR-OPERATOR-0001` | `grdr-server` | `programs/grdr-server/src/store/operator_realm_ledger_ops.rs` |
 | `GRDR-OPERATOR-0002` | `grdr-server` | `programs/grdr-server/src/store/surfaces_operator_ops.rs` |
 | `GRDR-OPERATOR-0003` | `grdr-server` | `programs/grdr-server/src/store/support_access_audit.rs` |
-| `GRDR-ORG-0001` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |
-| `GRDR-ORG-0002` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |
-| `GRDR-ORG-0003` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |
-| `GRDR-ORG-0004` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |
-| `GRDR-ORG-0005` | `grdr-server` | `programs/grdr-server/src/store/organisation.rs` |
 | `GRDR-PEER-0001` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0002` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0003` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
@@ -1834,6 +1878,14 @@ Generated automatically from `contracts/codes/registry.toml` (731 registered cod
 | `GRDR-RUN-0005` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0006` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0007` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
+| `GRDR-SAAS-0001` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
+| `GRDR-SAAS-0002` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
+| `GRDR-SAAS-0003` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
+| `GRDR-SAAS-0004` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
+| `GRDR-SAAS-0005` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
+| `GRDR-SAAS-0006` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
+| `GRDR-SAAS-0007` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
+| `GRDR-SAAS-0008` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SANDBOX-0001` | `grdr-sandbox-engine` | `crates/grdr-sandbox-engine/src/lib.rs` |
 | `GRDR-SANDBOX-0002` | `grdr-sandbox-engine` | `crates/grdr-sandbox-engine/src/lib.rs` |
 | `GRDR-SANDBOX-0003` | `grdr-sandbox-engine` | `crates/grdr-sandbox-engine/src/lib.rs` |
@@ -1846,6 +1898,7 @@ Generated automatically from `contracts/codes/registry.toml` (731 registered cod
 | `GRDR-SCHEMA-0005` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0006` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0007` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
+| `GRDR-SCHEMA-0008` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0100` | `grdr-schema` | `crates/grdr-schema/src/special_actions.rs` |
 | `GRDR-SENSOR-0001` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
 | `GRDR-SENSOR-0002` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
@@ -1988,7 +2041,7 @@ Generated automatically from `contracts/codes/registry.toml` (731 registered cod
 | `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 
-<!-- source: docs/product/reference/_generated/crate-layers.md sha256:827004caa3869b79e45ea9d406eca6569b85b69f3908f4cb8b7f98b143222620 -->
+<!-- source: docs/product/reference/_generated/crate-layers.md sha256:8d6995e1a7b8fe15e01146ce658c49d4d55ca48b1722561a7010b5f9c3c45e1b -->
 ---
 id: ref-crate-layers
 type: reference
@@ -2008,7 +2061,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (70 registered crates).
+Generated automatically from `contracts/architecture.toml` (71 registered crates).
 
 | Layer | Crate |
 | --- | --- |
@@ -2049,6 +2102,7 @@ Generated automatically from `contracts/architecture.toml` (70 registered crates
 | `3` | `grdr-peer-os` |
 | `3` | `grdr-rel-postgres` |
 | `3` | `grdr-rel-sqlite` |
+| `3` | `grdr-saas` |
 | `3` | `grdr-sandbox-engine` |
 | `3` | `grdr-sensor-host` |
 | `3` | `grdr-sensor-linux` |

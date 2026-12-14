@@ -16,7 +16,7 @@ use grdr_model::{
 use jiff::Timestamp;
 use serde_json::Value;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
 use crate::store::outbox::OutboxWorker;
 use crate::store::{AppState, OutboxMode, org_owns_record};
 
@@ -241,7 +241,10 @@ pub(super) async fn callback(
         principal_id: principal.clone(),
         tenant_id: state.org_id().to_string(),
         plane: AuthPlane::Console,
-        scopes: vec!["response:write".to_owned()],
+        kind: PrincipalKind::Person,
+        roles: vec!["responder".to_owned()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     };
     match state

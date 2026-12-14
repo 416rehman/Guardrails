@@ -13,21 +13,23 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use grdr_model::{AuditEntry, Finding, FindingClass, FindingLifecycle, FindingSeverity};
-use grdr_proto::common::{IdempotencyLevel, MethodDescriptor, all_methods};
+use grdr_proto::common::{IdempotencyLevel, MethodDescriptor, served_methods};
 use jiff::Timestamp;
 use tower::ServiceExt as _;
 
 use super::AppState;
 use super::organisation_tests::tenant;
 use super::users::DirectoryUserRecord;
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::{
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
+};
 
 const CANARY: &str = "isolation-canary-a";
 const PEOPLE: &str = "/grdr.api.tenancy.v1alpha1.UserService/ListUsers";
 const CALL_LIMIT: Duration = Duration::from_secs(5);
 
 fn reads() -> impl Iterator<Item = &'static MethodDescriptor> {
-    all_methods()
+    served_methods()
         .filter(|method| method.idempotency == IdempotencyLevel::NoSideEffects)
         .filter(|method| !method.path.starts_with("/grdr.operator."))
 }
@@ -37,7 +39,8 @@ fn full_access(app: &AppState) -> PrincipalIdentity {
         tenant_id: app.org_id().to_string(),
         principal_id: "acc_reader".into(),
         plane: AuthPlane::Console,
-        scopes: vec!["*".into()],
+        kind: PrincipalKind::Person,
+        roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
         assurance: ConfirmAssertion::None,
     }
 }

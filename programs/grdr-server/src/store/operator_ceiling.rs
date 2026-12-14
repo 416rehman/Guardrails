@@ -483,12 +483,15 @@ mod tests {
     }
 
     fn operator() -> crate::auth::AuthContext {
-        use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+        use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
         AuthContext {
             principal_id: "op-admin".into(),
             tenant_id: "operator-realm".into(),
             plane: AuthPlane::Operator,
-            scopes: vec!["operator:write".into()],
+            kind: PrincipalKind::Person,
+            roles: vec![crate::access::PLATFORM_OPERATOR_ROLE.into()],
+            token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::StepUpVerified,
         }
     }

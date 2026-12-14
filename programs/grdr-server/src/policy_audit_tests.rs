@@ -14,7 +14,9 @@ use grdr_proto::api::response::ListAuditEventsResponse;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::{
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
+};
 use crate::routes::build_router_with_security;
 use crate::store::policy_ops::CODE_POLICY_SUBJECT_REQUIRED;
 use crate::store::{AppState, StorageBackend};
@@ -25,52 +27,23 @@ const BOB: &str = "bob";
 const CAROL: &str = "carol";
 
 fn router(state: AppState) -> Router {
-    let rw_scopes = vec![
-        "policy:read".into(),
-        "policy:write".into(),
-        "policy:propose".into(),
-        "audit:read".into(),
-        "overview:read".into(),
-        "audit:export".into(),
-    ];
-    let approver_scopes = vec![
-        "policy:read".into(),
-        "policy:write".into(),
-        "policy:approve".into(),
-        "audit:read".into(),
-        "overview:read".into(),
-        "audit:export".into(),
-    ];
+    let roles = crate::access::builtin_roles_without_response();
     let principal_tokens = [
-        (
-            ALICE,
-            ALICE,
-            ConfirmAssertion::ConfirmedIntent,
-            rw_scopes.clone(),
-        ),
-        (
-            BOB,
-            BOB,
-            ConfirmAssertion::ConfirmedIntent,
-            rw_scopes.clone(),
-        ),
-        ("empty", " ", ConfirmAssertion::ConfirmedIntent, rw_scopes),
-        (
-            CAROL,
-            CAROL,
-            ConfirmAssertion::StepUpVerified,
-            approver_scopes,
-        ),
+        (ALICE, ALICE, ConfirmAssertion::ConfirmedIntent),
+        (BOB, BOB, ConfirmAssertion::ConfirmedIntent),
+        ("empty", " ", ConfirmAssertion::ConfirmedIntent),
+        (CAROL, CAROL, ConfirmAssertion::StepUpVerified),
     ]
     .into_iter()
-    .map(|(token, principal, assurance, scopes)| {
+    .map(|(token, principal, assurance)| {
         (
             token.into(),
             PrincipalIdentity {
                 principal_id: principal.into(),
                 tenant_id: "org-default".into(),
                 plane: AuthPlane::Console,
-                scopes,
+                kind: PrincipalKind::Person,
+                roles: roles.clone(),
                 assurance,
             },
         )

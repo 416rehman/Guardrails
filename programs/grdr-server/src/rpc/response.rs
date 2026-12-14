@@ -75,6 +75,7 @@ pub async fn decide_approval(State(state): State<AppState>, request: Request<Bod
         state,
         request,
         |state, auth, req: DecideApprovalRequest| async move {
+            state.require_approval_decider(&auth, &req.id).await?;
             let approval = state
                 .decide_approval_as(
                     &req.id,
@@ -260,6 +261,7 @@ pub async fn set_kill_switch(State(state): State<AppState>, request: Request<Bod
                     "Supply Session, Device, or Organisation.",
                 )
             })?;
+            crate::access::require_kill_scope(&state, &auth, scope)?;
             let ks = state
                 .set_kill_switch_as(
                     &auth,

@@ -34,7 +34,8 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::auth::{
-    AuthContext, AuthPlane, ConfirmAssertion, LifecycleClass, single_header, with_lifecycle,
+    AuthContext, AuthPlane, ConfirmAssertion, LifecycleClass, PrincipalKind, single_header,
+    with_lifecycle,
 };
 use crate::auth_principals::parse_confirm_assertion;
 use crate::routes::rest::rate_limit::{RateLimitConfig, TenantRateLimiter};
@@ -54,7 +55,8 @@ pub(crate) const OPERATOR_TENANT: &str = "operator-realm";
 pub(crate) struct Account {
     pub id: String,
     pub tenant: String,
-    pub scopes: Vec<String>,
+    /// Built-in or custom roles bound to the account.
+    pub roles: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -90,6 +92,7 @@ pub(super) enum BrowserPlane {
 pub(crate) struct Bff {
     limits: Arc<grdr_schema::limits::LimitsConfig>,
     console: Option<AppState>,
+    role_bindings: Arc<crate::access::RoleBindings>,
     kv: DurableKv,
     plane: BrowserPlane,
     origin: Url,
@@ -161,16 +164,18 @@ impl Bff {
         };
         let origin_text = origin.origin().ascii_serialization();
         let (_, authority) = origin_text.split_once("://").ok_or(Error::Invalid)?;
-        let (key, kv, console) = match plane {
+        let (key, kv, console, role_bindings) = match plane {
             BrowserPlane::Console => (
                 app.signing_key.derive_aead_key(realm),
                 app.kv.clone(),
                 Some(app.clone()),
+                Arc::clone(&app.role_bindings),
             ),
             BrowserPlane::Operator => (
                 app.operator_plane.cookie_key.clone(),
                 app.operator_plane.kv.clone(),
                 None,
+                Arc::clone(&app.operator_plane.role_bindings),
             ),
         };
         Ok(Self {
@@ -179,6 +184,7 @@ impl Bff {
             rate_limit: TenantRateLimiter::new(RateLimitConfig::from_limits(&app.limits)),
             limits: app.limits,
             console,
+            role_bindings,
             plane,
             authority: authority.to_owned(),
             origin_text,
@@ -199,6 +205,7 @@ impl Bff {
         Ok(Self {
             key: base.key.clone(),
             kv: app.kv.clone(),
+            role_bindings: Arc::clone(&app.role_bindings),
             rate_limit: TenantRateLimiter::new(RateLimitConfig::from_limits(&app.limits)),
             limits: app.limits.clone(),
             console: Some(app),
@@ -311,18 +318,28 @@ impl Bff {
         } else {
             base_confirm
         };
+        let account = session.value.account;
+        let roles = self.role_bindings.roles(&account.tenant, &account.id);
         let auth = AuthContext {
-            principal_id: session.value.account.id,
-            tenant_id: session.value.account.tenant,
-            scopes: session.value.account.scopes,
+            principal_id: account.id,
+            tenant_id: account.tenant,
             plane,
+            kind: PrincipalKind::Person,
+            roles,
+            token_scopes: None,
+            sponsor: None,
             confirmation,
         };
         if !is_preview
             && plane == AuthPlane::Operator
             && operator_policy::requires_passkey(request.uri().path())
         {
-            operator_policy::authorize_passkey_action(&auth, request.uri().path(), proof_age)?;
+            operator_policy::authorize_passkey_action(
+                &self.kv,
+                &auth,
+                request.uri().path(),
+                proof_age,
+            )?;
         }
         Ok(Some(auth))
     }
@@ -354,6 +371,37 @@ impl Bff {
     fn accepts_account(&self, account: &Account) -> bool {
         self.expected_tenant()
             .is_some_and(|tenant| account.tenant == tenant)
+    }
+
+    /// Registers the roles of the account a sign-in names in the one binding store. Accounts of
+    /// the sign-in providers were registered when their configuration loaded, so this only adds
+    /// the built-in sign-ins, and refuses an account whose roles differ from its binding.
+    pub(crate) fn bind_sign_in(&self, account: &Account, source: &SignIn) -> Result<(), Error> {
+        let binding = crate::access::Binding {
+            kind: PrincipalKind::Person,
+            roles: account.roles.clone(),
+        };
+        let source = match source {
+            SignIn::LocalConsole => crate::access::BindingSource::LocalConsole,
+            SignIn::OperatorBootstrap => crate::access::BindingSource::OperatorBootstrap,
+            SignIn::Oidc(_) | SignIn::Saml(_) => crate::access::BindingSource::BrowserSignIn,
+            #[cfg(test)]
+            SignIn::Test => {
+                self.role_bindings
+                    .rebind(&account.tenant, &account.id, binding);
+                return Ok(());
+            }
+        };
+        self.role_bindings
+            .bind(source, &account.tenant, &account.id, binding)
+            .map_err(|conflict| {
+                tracing::error!(
+                    code = crate::access::CODE_ROLE_BINDING_CONFLICT,
+                    %conflict,
+                    "Refused a sign-in"
+                );
+                Error::Forbidden
+            })
     }
 
     fn accepts_sign_in(&self, account: &Account, source: &SignIn) -> bool {

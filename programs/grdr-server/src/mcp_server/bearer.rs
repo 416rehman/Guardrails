@@ -13,8 +13,8 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 use crate::auth::{
-    AuthContext, AuthPlane, ConfirmAssertion, LifecycleAdmission, ServerSecurityConfig,
-    bearer_token, lifecycle_admission,
+    AuthContext, AuthPlane, ConfirmAssertion, LifecycleAdmission, PrincipalKind,
+    ServerSecurityConfig, bearer_token, lifecycle_admission,
 };
 use crate::federation::FederationState;
 
@@ -95,11 +95,19 @@ pub(super) async fn require_mcp_bearer(
         .insert(grdr_ports::TenantCtx::single(
             state.federation.app.org_id().clone(),
         ));
+    let roles = state
+        .federation
+        .app
+        .role_bindings
+        .roles(&verified.tenant_id, &verified.sponsor_id);
     request.extensions_mut().insert(AuthContext {
         principal_id: format!("{AGENT_PRINCIPAL_PREFIX}{}", verified.subject),
         tenant_id: verified.tenant_id,
         plane: AuthPlane::Console,
-        scopes: verified.scopes,
+        kind: PrincipalKind::AgentSession,
+        roles,
+        token_scopes: Some(verified.scopes),
+        sponsor: Some(verified.sponsor_id),
         confirmation: ConfirmAssertion::None,
     });
     next.run(request).await

@@ -26,7 +26,7 @@ use super::support_access_store::{
     RequestQuotaCheck, StoredGrant, find_grant, insert_grant, raced, release_request_slot,
     replace_grant, reserve_request_slot, restore_grant, settings,
 };
-use super::support_policy::{Caller, SupportAction, authorize};
+use super::support_policy::{Caller, SupportAction, SupportTarget, authorize};
 
 /// Whether a grant write rolls back when logging fails (`FailClosed`) or stands regardless (`MustStand`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,12 +292,15 @@ impl AppState {
         let now = Timestamp::now();
         let (_, cfg) = settings(&self.operator_kv, &new.org_id)?;
         authorize(
+            self,
             auth,
             call.caller,
             SupportAction::Request,
-            &new.org_id,
-            None,
-            cfg.break_glass_allowed,
+            SupportTarget {
+                org_id: &new.org_id,
+                grant: None,
+                break_glass_allowed: cfg.break_glass_allowed,
+            },
             now,
         )?;
         if new.kind == GrantKind::BreakGlass && !cfg.break_glass_allowed {
@@ -395,12 +398,15 @@ impl AppState {
                     ));
                 }
                 authorize(
+                    self,
                     auth,
                     call.caller,
                     SupportAction::ApproveBreakGlass,
-                    &grant.org_id,
-                    Some(grant),
-                    cfg.break_glass_allowed,
+                    SupportTarget {
+                        org_id: &grant.org_id,
+                        grant: Some(grant),
+                        break_glass_allowed: cfg.break_glass_allowed,
+                    },
                     now,
                 )?;
                 Ok(Some(Planned {
@@ -455,12 +461,15 @@ impl AppState {
                 }
                 let (_, cfg) = settings(&self.operator_kv, &grant.org_id)?;
                 authorize(
+                    self,
                     auth,
                     call.caller,
                     SupportAction::End,
-                    &grant.org_id,
-                    Some(grant),
-                    cfg.break_glass_allowed,
+                    SupportTarget {
+                        org_id: &grant.org_id,
+                        grant: Some(grant),
+                        break_glass_allowed: cfg.break_glass_allowed,
+                    },
                     now,
                 )?;
                 plan_end(grant, &auth.principal_id, now).map(Some)

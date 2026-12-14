@@ -81,7 +81,8 @@ pub(crate) fn with_second_operator(mut security: ServerSecurityConfig) -> Server
             tenant_id: crate::bff::OPERATOR_TENANT.into(),
             principal_id: "opr_second".into(),
             plane: AuthPlane::Operator,
-            scopes: vec!["operator:*".into()],
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["platform-operator".into()],
             assurance: ConfirmAssertion::None,
         },
     );
@@ -1217,7 +1218,8 @@ async fn embedded_disk_replacement_updates_operator_routes_background_tasks_and_
             tenant_id: OPERATOR_TENANT.into(),
             principal_id: "opr_step_up".into(),
             plane: AuthPlane::Operator,
-            scopes: vec!["operator:*".into()],
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["platform-operator".into(), "gitops-operator".into()],
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -1329,7 +1331,7 @@ async fn embedded_disk_replacement_updates_operator_routes_background_tasks_and_
         Account {
             id: "opr_alice".into(),
             tenant: OPERATOR_TENANT.into(),
-            scopes: vec!["operator:*".into()],
+            roles: vec!["platform-operator".into(), "support-staff".into()],
         },
     )
     .await;
@@ -1340,7 +1342,7 @@ async fn embedded_disk_replacement_updates_operator_routes_background_tasks_and_
         Account {
             id: "opr_dave".into(),
             tenant: OPERATOR_TENANT.into(),
-            scopes: vec!["operator:break_glass".into()],
+            roles: vec!["security-oncall".into()],
         },
     )
     .await;

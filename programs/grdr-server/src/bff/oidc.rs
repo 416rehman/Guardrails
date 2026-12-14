@@ -458,7 +458,7 @@ mod tests {
                     Account {
                         id: "acc_signed_in".into(),
                         tenant: FIXTURE_ID.into(),
-                        scopes: vec![],
+                        roles: vec![],
                     },
                 )]),
             },

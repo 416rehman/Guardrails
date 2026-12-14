@@ -381,7 +381,7 @@ mod tests {
     use grdr_proto::api::surfaces::UpdateCompliancePolicyRequest;
     use grdr_wire::defaults::{DefaultsLoadPaths, load_effective_defaults_from};
 
-    use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+    use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
     use crate::store::{AppState, SeedMode, StorageBackend, surfaces_operator::OperatorView};
 
     struct TempDefaultsDir(PathBuf);
@@ -488,8 +488,11 @@ mod tests {
             tenant_id: org_id.clone(),
             principal_id: "dpo@acme.test".into(),
             plane: AuthPlane::Console,
+            kind: PrincipalKind::Person,
+            roles: vec!["privacy-officer".into()],
+            token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::StepUpVerified,
-            scopes: vec!["compliance:write".into()],
         };
         let _ = state
             .update_compliance_policy(

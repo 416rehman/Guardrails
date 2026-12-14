@@ -1,33 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::sync::LazyLock;
+use grdr_proto::common::{AuditClass, MethodDescriptor, SUPPORT_ACCESS_METHODS, served_methods};
 
-use cedar_policy::{
-    Authorizer, Context, Decision, Entities, EntityId, EntityTypeName, EntityUid, PolicySet,
-    Request,
-};
-use grdr_proto::common::{AuditClass, MethodDescriptor, SUPPORT_ACCESS_METHODS, all_methods};
-use grdr_schema::cedar::{CedarPlane, validate_policy_source};
-use serde_json::json;
-
+use crate::access::{RoleSource, Target};
 use crate::auth::{AuthContext, AuthPlane};
 
 use super::Error;
 
 const OPERATOR_SERVICE: &str = "grdr.operator.v1alpha1.OperatorService";
-const PASSKEY_POLICY: &str = r#"
-permit(principal is Grdr::Operator::OperatorUser,
-       action == Grdr::Operator::Action::"setting.write",
-       resource is Grdr::Operator::DeploymentSetting);
-
-forbid(principal,
-       action == Grdr::Operator::Action::"setting.write",
-       resource)
-unless { context.person_proof_age_s >= 0 && context.person_proof_age_s <= 300 };
-"#;
-static POLICY: LazyLock<Option<PolicySet>> =
-    LazyLock::new(|| validate_policy_source(CedarPlane::Operator, PASSKEY_POLICY).ok());
+/// The resource a revision change is decided on; `contracts/access/operator.cedar` requires a
+/// recent passkey proof for `setting.write` on it.
+const REVISION: &str = "revision";
 
 /// Deployment methods the Operator web app offers; the rest stay with bearer tokens.
 const DEPLOYMENT_BROWSER_METHODS: &[&str] = &[
@@ -52,7 +36,7 @@ fn operator_method(path: &str) -> Option<&'static MethodDescriptor> {
                 .find(|method| method.path == path)
         })
         .or_else(|| {
-            all_methods().find(|method| {
+            served_methods().find(|method| {
                 method.service == OPERATOR_SERVICE
                     && method.path == path
                     && DEPLOYMENT_BROWSER_METHODS.contains(&method.method)
@@ -63,7 +47,8 @@ fn operator_method(path: &str) -> Option<&'static MethodDescriptor> {
 /// A critical change to deployment settings, which a browser session makes only with a fresh
 /// passkey. Support access methods have their own base policy (`store::support_policy`).
 fn is_setting_write(method: &MethodDescriptor) -> bool {
-    method.scope == "operator:write" && method.audit == AuditClass::CriticalMutation
+    method.permission == crate::access::perm::SETTING_WRITE
+        && method.audit == AuditClass::CriticalMutation
 }
 
 pub(crate) fn requires_passkey(path: &str) -> bool {
@@ -74,10 +59,11 @@ pub(super) fn allows_browser_route(path: &str) -> bool {
     operator_method(path).is_some()
 }
 
-/// Applies the operator base forbids to a passkey-protected RPC: only a person who proved their
-/// passkey in the last five minutes may change a setting. Support access, break-glass included,
-/// is decided by the support base policy on every route (`store::support_policy`).
+/// Applies the operator base forbids to a passkey-protected RPC: only a person whose Operator
+/// roles grant `setting.write` and who proved their passkey in the last five minutes may apply or
+/// roll back a configuration revision. Support access is decided by `store::support_policy`.
 pub(super) fn authorize_passkey_action(
+    roles: &dyn RoleSource,
     auth: &AuthContext,
     path: &str,
     proof_age_secs: Option<i64>,
@@ -92,83 +78,65 @@ pub(super) fn authorize_passkey_action(
         (true, Some(age)) if age >= 0 => age,
         _ => -1,
     };
-    match allowed(
-        &auth.principal_id,
-        "OperatorUser",
-        &auth.scopes,
+    crate::access::decide_with_proof_age(
+        roles,
+        auth,
+        method.permission,
+        Target::Named { id: REVISION },
         person_proof_age_s,
-        method.method,
-    )? {
-        true => Ok(()),
-        false => Err(Error::Forbidden),
-    }
-}
-
-fn allowed(
-    principal: &str,
-    kind: &str,
-    scopes: &[String],
-    proof_age: i64,
-    setting: &str,
-) -> Result<bool, Error> {
-    let policy = POLICY.as_ref().ok_or(Error::Unavailable)?;
-    let context = Context::from_json_value(
-        json!({
-            "roles": [],
-            "token_scopes": scopes,
-            "person_proof_age_s": proof_age,
-        }),
-        None,
     )
-    .map_err(|_| Error::Unavailable)?;
-    let request = Request::new(
-        uid(&format!("Grdr::Operator::{kind}"), principal)?,
-        uid("Grdr::Operator::Action", "setting.write")?,
-        uid("Grdr::Operator::DeploymentSetting", setting)?,
-        context,
-        None,
-    )
-    .map_err(|_| Error::Unavailable)?;
-    Ok(Authorizer::new()
-        .is_authorized(&request, policy, &Entities::empty())
-        .decision()
-        == Decision::Allow)
-}
-
-fn uid(ty: &str, id: &str) -> Result<EntityUid, Error> {
-    let ty = ty
-        .parse::<EntityTypeName>()
-        .map_err(|_| Error::Unavailable)?;
-    Ok(EntityUid::from_type_name_and_id(ty, EntityId::new(id)))
+    .map_err(|_| Error::Forbidden)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::{ConfirmAssertion, PrincipalKind};
+    use crate::store::{AppState, StorageBackend};
+
+    fn operator(kind: PrincipalKind, roles: &[&str], step_up: bool) -> AuthContext {
+        AuthContext {
+            principal_id: "opr_owner".into(),
+            tenant_id: super::super::OPERATOR_TENANT.into(),
+            plane: AuthPlane::Operator,
+            kind,
+            roles: roles.iter().map(ToString::to_string).collect(),
+            token_scopes: None,
+            sponsor: None,
+            confirmation: if step_up {
+                ConfirmAssertion::StepUpVerified
+            } else {
+                ConfirmAssertion::None
+            },
+        }
+    }
 
     fn path(method: &str) -> String {
         format!("/{OPERATOR_SERVICE}/{method}")
     }
 
     #[test]
-    fn an_operator_permit_cannot_override_the_passkey_forbid() {
+    fn a_revision_needs_the_role_and_a_recent_passkey_proof() {
+        let app = AppState::init(StorageBackend::Memory, false).unwrap();
+        let person = operator(PrincipalKind::Person, &["platform-operator"], true);
         for method in ["ApplyConfigRevision", "RollbackConfigRevision"] {
-            assert!(requires_passkey(&path(method)), "{method}");
-            let scopes = ["operator:*".to_owned()];
-            assert!(!allowed("opr_owner", "OperatorUser", &scopes, -1, method).unwrap());
-            assert!(!allowed("opr_owner", "OperatorUser", &scopes, 301, method).unwrap());
-            assert!(
-                !allowed(
-                    "opr_automation",
-                    "OperatorServiceAccount",
-                    &scopes,
-                    0,
-                    method
-                )
-                .unwrap()
-            );
-            assert!(allowed("opr_owner", "OperatorUser", &scopes, 300, method).unwrap());
+            assert!(authorize_passkey_action(&app, &person, &path(method), Some(300)).is_ok());
+            assert!(authorize_passkey_action(&app, &person, &path(method), Some(301)).is_err());
+            assert!(authorize_passkey_action(&app, &person, &path(method), None).is_err());
+            let no_proof = operator(PrincipalKind::Person, &["platform-operator"], false);
+            assert!(authorize_passkey_action(&app, &no_proof, &path(method), Some(0)).is_err());
+            let observer = operator(PrincipalKind::Person, &["platform-observer"], true);
+            assert!(authorize_passkey_action(&app, &observer, &path(method), Some(0)).is_err());
+            let automation = operator(PrincipalKind::ServiceAccount, &["platform-operator"], true);
+            assert!(authorize_passkey_action(&app, &automation, &path(method), Some(0)).is_err());
         }
+    }
+
+    #[test]
+    fn other_setting_writes_are_not_held_to_the_revision_proof() {
+        let app = AppState::init(StorageBackend::Memory, false).unwrap();
+        let token = operator(PrincipalKind::ServiceAccount, &["platform-operator"], false);
+        assert!(crate::access::require(&app, &token, crate::access::perm::SETTING_WRITE).is_ok());
     }
 
     #[test]
@@ -186,7 +154,7 @@ mod tests {
             assert!(allows_browser_route(method.path), "{}", method.method);
             assert!(!requires_passkey(method.path), "{}", method.method);
         }
-        for method in all_methods().filter(|m| m.service == OPERATOR_SERVICE) {
+        for method in served_methods().filter(|m| m.service == OPERATOR_SERVICE) {
             assert_eq!(
                 requires_passkey(method.path),
                 allows_browser_route(method.path) && is_setting_write(method),

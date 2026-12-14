@@ -165,7 +165,7 @@ impl AppState {
 
         self.emit_live(
             &tenant_id,
-            "policy:read",
+            crate::access::perm::POLICY_READ,
             "policy.changed",
             format!("Created rule {} in {} mode", rule.title, rule.mode.label()),
             None,
@@ -231,7 +231,7 @@ impl AppState {
 
         self.emit_live(
             &tenant_id,
-            "policy:read",
+            crate::access::perm::POLICY_READ,
             "policy.changed",
             format!("Rule {} set to {}", updated.title, updated.mode.label()),
             None,
@@ -330,7 +330,7 @@ impl AppState {
 
         self.emit_live(
             &tenant_id,
-            "policy:read",
+            crate::access::perm::POLICY_READ,
             "policy.changed",
             format!("Updated rule {}", updated.title),
             None,
@@ -379,7 +379,7 @@ impl AppState {
 
         self.emit_live(
             &tenant_id,
-            "policy:read",
+            crate::access::perm::POLICY_READ,
             "policy.changed",
             format!("Deleted rule {}", removed.title),
             None,

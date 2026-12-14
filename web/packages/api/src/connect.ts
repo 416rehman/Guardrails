@@ -43,6 +43,10 @@ export const CONNECT_PATHS = {
   getUser: "/grdr.api.tenancy.v1alpha1.UserService/GetUser",
   getPrivacyConfig: "/grdr.api.tenancy.v1alpha1.UserService/GetPrivacyConfig",
   updatePrivacyConfig: "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig",
+  listRoles: "/grdr.api.tenancy.v1alpha1.RoleService/ListRoles",
+  createRole: "/grdr.api.tenancy.v1alpha1.RoleService/CreateRole",
+  updateRole: "/grdr.api.tenancy.v1alpha1.RoleService/UpdateRole",
+  deleteRole: "/grdr.api.tenancy.v1alpha1.RoleService/DeleteRole",
   listApprovals: "/grdr.api.response.v1alpha1.ResponseService/ListApprovals",
   decideApproval: "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",
   listFindings: "/grdr.api.response.v1alpha1.ResponseService/ListFindings",
@@ -156,6 +160,16 @@ export interface ConfirmPostOptions {
   quorum?: boolean;
   previewNonce?: string;
   onPreview?: (preview: ConfirmPreview) => Promise<boolean> | boolean | void;
+}
+
+export interface StepUpChallenge {
+  challenge: string;
+  expires_unix: number;
+}
+
+export interface StepUpProof {
+  challenge: string;
+  proof: string;
 }
 
 export function connectLiveUrl(): string {
@@ -307,6 +321,26 @@ async function postJson<T>(
   return (await resp.json()) as T;
 }
 
+export async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function requestStepUpChallenge(): Promise<StepUpChallenge> {
+  const res = await connectPost<{
+    challenge?: { challenge?: unknown; expiresUnix?: unknown; expires_unix?: unknown };
+  }>("/v1/step-up:challenge", {});
+  const nonce = typeof res.challenge?.challenge === "string" ? res.challenge.challenge.trim() : "";
+  if (!nonce) {
+    throw new Error("Server returned an invalid step-up challenge.");
+  }
+  const expiresRaw = res.challenge?.expiresUnix ?? res.challenge?.expires_unix;
+  return {
+    challenge: nonce,
+    expires_unix: typeof expiresRaw === "number" ? expiresRaw : 0,
+  };
+}
+
 export async function previewAction(
   path: string,
   body: unknown = {},
@@ -343,8 +377,7 @@ export async function connectPasskeyPost<T>(
     confirmHeaders["X-Grdr-Confirm-Typed"] = typedText;
   }
   const payload = JSON.stringify(body);
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
-  const body_sha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const body_sha256 = await sha256Hex(payload);
   const challenge = await connectPost<{
     id: string;
     options: { publicKey: PublicKeyCredentialRequestOptionsJSON };

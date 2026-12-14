@@ -138,7 +138,7 @@ mod tests {
             .issue(Account {
                 id: "acc_author".into(),
                 tenant: FIXTURE_ID.into(),
-                scopes: vec![],
+                roles: vec![],
             })
             .unwrap();
         let cookie = issued.to_str().unwrap().split(';').next().unwrap();

@@ -226,6 +226,10 @@ impl RpcState for LiveAppState {
         self.limits_config()
     }
 
+    fn role_source(&self) -> &dyn crate::access::RoleSource {
+        &self.cell.operator_plane.kv
+    }
+
     fn app_state(&self) -> Option<&AppState> {
         None
     }

@@ -16,7 +16,9 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio_stream::wrappers::BroadcastStream;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, constant_time_eq, single_header};
+use crate::auth::{
+    AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind, constant_time_eq, single_header,
+};
 use crate::store::kv::{Expect, KvError, Versioned};
 
 use super::{
@@ -89,6 +91,7 @@ impl Bff {
         if !self.accepts_sign_in(&account, &source) {
             return Err(Error::Forbidden);
         }
+        self.bind_sign_in(&account, &source)?;
         super::bootstrap::record_operator_sign_in(self)?;
         let limits = &self.limits.server.rest;
         let lifetime = limits.console_session_secs;
@@ -286,19 +289,26 @@ pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Resul
     }
     let rx = app.live_tx.subscribe();
     let mut lifecycle_rx = app.operator_plane.org_lifecycle_tx.subscribe();
+    let roles = app
+        .role_bindings
+        .roles(&session.account.tenant, &session.account.id);
     let auth = AuthContext {
         principal_id: session.account.id,
         tenant_id: session.account.tenant,
         plane: AuthPlane::Console,
-        scopes: session.account.scopes,
+        kind: PrincipalKind::Person,
+        roles,
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::None,
     };
     let active = Arc::clone(&bff);
+    let app = app.clone();
     let active_key = key.clone();
     let stream = BroadcastStream::new(rx).filter_map(move |message| {
-        let event = message
-            .ok()
-            .filter(|event| event.tenant == auth.tenant_id && auth.allows_scope(event.scope));
+        let event = message.ok().filter(|event| {
+            event.tenant == auth.tenant_id && crate::access::permits(&app, &auth, event.permission)
+        });
         let event = event.and_then(|event| {
             active.read_session(&active_key).ok()?;
             let topic = event.event.topic.clone();
@@ -375,7 +385,7 @@ mod tests {
                 .issue(Account {
                     id: "acc_user".into(),
                     tenant: FIXTURE_ID.into(),
-                    scopes: vec![],
+                    roles: vec![],
                 })
                 .unwrap();
             let cookie = issued.to_str().unwrap().split(';').next().unwrap();

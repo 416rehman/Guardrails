@@ -245,7 +245,7 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
         error_detail(cross_tenant).await["message"]
             .as_str()
             .unwrap()
-            .contains("provider:act_as")
+            .contains("delegation.use")
     );
 
     let prop_body = json!({
@@ -291,13 +291,103 @@ async fn only_the_console_origin_can_exchange_and_use_the_link() {
     for (k, v) in apply_confirm {
         apply_req = apply_req.header(k, v);
     }
-    let forbidden = send(&app, apply_req, "{}").await;
-    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    let submitted = send(&app, apply_req, "{}").await;
+    assert_eq!(submitted.status(), StatusCode::OK);
+    let submitted: Value =
+        serde_json::from_slice(&to_bytes(submitted.into_body(), 32_768).await.unwrap()).unwrap();
+    assert_eq!(
+        submitted["change"]["state"], "AWAITING_APPROVAL",
+        "the local Console only proposes, so its widening change waits for an approver"
+    );
+
+    for suffix in ["check", "simulate"] {
+        let denied = send(
+            &app,
+            local_request(
+                Method::POST,
+                &format!("/v1/policy-changes/{change_id}:{suffix}"),
+            )
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &cookie)
+            .header("x-grdr-csrf", csrf),
+            "{}",
+        )
+        .await;
+        assert_eq!(
+            denied.status(),
+            StatusCode::FORBIDDEN,
+            "local Console must not run :{suffix}"
+        );
+    }
 
     let tok_src = crate::confirm::test_support::pair_headers(&[
         ("content-type", "application/json"),
         ("authorization", "Bearer console-token"),
     ]);
+    let other_body = json!({
+        "title": "Admin proposal",
+        "operations": [{"kind": "update_rule_mode", "rule_id": "essentials.credential-stores", "mode": "watch"}]
+    })
+    .to_string();
+    let other_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &app,
+        Method::POST,
+        "/v1/policy-changes",
+        &tok_src,
+        other_body.as_bytes(),
+    )
+    .await;
+    let mut other_req = local_request(Method::POST, "/v1/policy-changes")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer console-token")
+        .header("idempotency-key", "admin-proposal");
+    for (k, v) in other_confirm {
+        other_req = other_req.header(k, v);
+    }
+    let other_created = send(&app, other_req, other_body).await;
+    assert_eq!(other_created.status(), StatusCode::OK);
+    let other_json: Value =
+        serde_json::from_slice(&to_bytes(other_created.into_body(), 32_768).await.unwrap())
+            .unwrap();
+    let other_id = other_json["change"]["id"].as_str().unwrap();
+    let other_cancel_path = format!("/v1/policy-changes/{other_id}:cancel");
+    let other_cancel_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &app,
+        Method::POST,
+        &other_cancel_path,
+        &switch_src,
+        b"{}",
+    )
+    .await;
+    let mut other_cancel_req = local_request(Method::POST, &other_cancel_path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &cookie)
+        .header("x-grdr-csrf", csrf)
+        .header("idempotency-key", "launch-cancel-other");
+    for (k, v) in other_cancel_confirm {
+        other_cancel_req = other_cancel_req.header(k, v);
+    }
+    let other_cancel = send(&app, other_cancel_req, "{}").await;
+    assert_eq!(other_cancel.status(), StatusCode::FORBIDDEN);
+    let own_cancel_path = format!("/v1/policy-changes/{change_id}:cancel");
+    let own_cancel_confirm = crate::confirm::test_support::preview_confirm_headers(
+        &app,
+        Method::POST,
+        &own_cancel_path,
+        &switch_src,
+        b"{}",
+    )
+    .await;
+    let mut own_cancel_req = local_request(Method::POST, &own_cancel_path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &cookie)
+        .header("x-grdr-csrf", csrf)
+        .header("idempotency-key", "launch-cancel-own");
+    for (k, v) in own_cancel_confirm {
+        own_cancel_req = own_cancel_req.header(k, v);
+    }
+    let own_cancel = send(&app, own_cancel_req, "{}").await;
+    assert_eq!(own_cancel.status(), StatusCode::OK);
     let prior_mode = state_privacy(&app, &cookie).await;
     let invalid_body = json!({
         "identityMode": "IDENTITY_MODE_PSEUDONYMOUS",
@@ -513,7 +603,7 @@ async fn https_bff_origin_cannot_mint_a_local_launch_link() {
             Account {
                 id: LAUNCH_PRINCIPAL_ID.into(),
                 tenant: state.org_id().to_string(),
-                scopes: vec![],
+                roles: vec![],
             },
             SignIn::LocalConsole,
         ),

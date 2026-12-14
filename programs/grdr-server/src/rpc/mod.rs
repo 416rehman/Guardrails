@@ -19,6 +19,7 @@ mod paging;
 pub mod policy;
 pub(crate) mod quota;
 pub mod response;
+pub mod roles;
 pub mod saved_views;
 pub mod support_access;
 #[cfg(test)]
@@ -27,6 +28,7 @@ mod support_access_store_tests;
 mod support_access_tests;
 pub mod surfaces;
 pub mod tenancy;
+pub mod tenancy_routes;
 pub mod verdict;
 
 use std::future::Future;
@@ -68,6 +70,7 @@ pub(crate) const CODE_PERMISSION_DENIED: &str = "GRDR-AUTH-0403";
 pub(crate) trait RpcState {
     fn organisation(&self) -> Option<&grdr_ports::OrgId>;
     fn limits(&self) -> &Arc<LimitsConfig>;
+    fn role_source(&self) -> &dyn crate::access::RoleSource;
     fn app_state(&self) -> Option<&AppState>;
     fn confirm_kv(&self, plane: AuthPlane) -> &crate::store::kv::DurableKv;
     fn record_access(
@@ -96,6 +99,10 @@ impl RpcState for AppState {
 
     fn limits(&self) -> &Arc<LimitsConfig> {
         &self.limits
+    }
+
+    fn role_source(&self) -> &dyn crate::access::RoleSource {
+        self
     }
 
     fn app_state(&self) -> Option<&AppState> {

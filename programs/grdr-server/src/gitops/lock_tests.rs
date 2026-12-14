@@ -535,9 +535,8 @@ async fn reconcile_trusts_only_the_signers_configured_on_the_binding() {
 async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_lock() {
     let token = "operator-token-from-the-file";
     let read_only_token = "operator-readonly-token-from-file";
-    let digest = grdr_crypto::encode_lower_hex(&grdr_crypto::sha256_digest(token.as_bytes()));
-    let ro_digest =
-        grdr_crypto::encode_lower_hex(&grdr_crypto::sha256_digest(read_only_token.as_bytes()));
+    let keyless_token = "operator-keyless-token-from-file";
+    let hex = |t: &str| grdr_crypto::encode_lower_hex(&grdr_crypto::sha256_digest(t.as_bytes()));
     let raw = json!({
         "schema": "grdr.principals.v1alpha1",
         "principals": [
@@ -545,16 +544,23 @@ async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_
                 "id": "op-file",
                 "tenant": "operator-realm",
                 "plane": "operator",
-                "scopes": ["operator:read", "operator:write"],
-                "token_sha256": digest,
+                "roles": ["gitops-operator"],
+                "token_sha256": hex(token),
                 "step_up_public_key": operator_key("op-file").public_key_b64(),
             },
             {
                 "id": "op-reader",
                 "tenant": "operator-realm",
                 "plane": "operator",
-                "scopes": ["operator:read"],
-                "token_sha256": ro_digest,
+                "roles": ["platform-observer"],
+                "token_sha256": hex(read_only_token),
+            },
+            {
+                "id": "op-keyless",
+                "tenant": "operator-realm",
+                "plane": "operator",
+                "roles": ["gitops-operator"],
+                "token_sha256": hex(keyless_token),
             },
         ],
     })
@@ -570,20 +576,25 @@ async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_
     let body = git_binding_body();
     let op_app = crate::routes::build_operator_router_with_security(state, None, security);
 
-    let (st_ro, _) = send_req(
-        &op_app,
-        "PUT",
-        "/v1/gitops-binding",
-        read_only_token,
-        Some("idem-ro"),
-        Some(body.clone()),
-    )
-    .await;
-    assert_eq!(
-        st_ro,
-        StatusCode::FORBIDDEN,
-        "read-only operator cannot write gitops binding"
-    );
+    for (who, caller) in [
+        ("read-only operator", read_only_token),
+        ("built-in operator", "built-in-operator"),
+    ] {
+        let (status, _) = send_req(
+            &op_app,
+            "PUT",
+            "/v1/gitops-binding",
+            caller,
+            Some(&format!("idem-{caller}")),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "the {who} does not hold gitops.manage"
+        );
+    }
     let (st_file, bound) = send_req(
         &op_app,
         "PUT",
@@ -594,32 +605,32 @@ async fn a_principals_file_gives_the_shipped_binary_operators_who_can_reach_the_
     )
     .await;
     assert_eq!(st_file, StatusCode::OK, "{bound}");
-    let (st_built_in, pending_bi) = send_req(
+    let (st_keyless, pending) = send_req(
         &op_app,
         "POST",
         "/v1/gitops-binding:change",
-        "built-in-operator",
-        Some("idem-bi"),
+        keyless_token,
+        Some("idem-keyless"),
         Some(json!({ "reason": "rotate", "binding": { "source": "none" } })),
     )
     .await;
-    assert_eq!(st_built_in, StatusCode::OK, "{pending_bi}");
-    let bi_op_id = pending_bi["operation"]["id"].as_str().unwrap();
-    let (st_bi_chal, bi_chal_body) = send_req(
+    assert_eq!(st_keyless, StatusCode::OK, "{pending}");
+    let op_id = pending["operation"]["id"].as_str().unwrap();
+    let (st_chal, chal_body) = send_req(
         &op_app,
         "POST",
-        &format!("/v1/gitops-operations/{bi_op_id}:challenge"),
-        "built-in-operator",
-        Some("idem-bi-chal"),
+        &format!("/v1/gitops-operations/{op_id}:challenge"),
+        keyless_token,
+        Some("idem-keyless-chal"),
         Some(json!({})),
     )
     .await;
     assert_eq!(
-        st_bi_chal,
+        st_chal,
         StatusCode::PRECONDITION_FAILED,
-        "built-in operator without step-up approval key cannot challenge lock operation: {bi_chal_body}"
+        "an operator without an approval key cannot challenge a lock operation: {chal_body}"
     );
-    assert_eq!(reason(&bi_chal_body), "STEP_UP_KEY_NOT_REGISTERED");
+    assert_eq!(reason(&chal_body), "STEP_UP_KEY_NOT_REGISTERED");
 }
 
 #[tokio::test]
@@ -982,7 +993,7 @@ async fn the_sweep_settles_an_operation_left_applying_that_nobody_loads_again() 
 
 #[tokio::test]
 async fn an_edit_whose_binding_update_fails_after_the_packs_changed_is_audited_applied() {
-    use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+    use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
 
     use super::store::{BINDING_KEY, GitopsStore, NS_BINDING, NS_OPERATIONS};
     use super::types::{AttestRequest, GitopsOperation, GitopsOperationState};
@@ -1015,7 +1026,10 @@ async fn an_edit_whose_binding_update_fails_after_the_packs_changed_is_audited_a
         principal_id: "op-bob".into(),
         tenant_id: "operator-realm".into(),
         plane: AuthPlane::Operator,
-        scopes: vec!["operator:write".into()],
+        kind: PrincipalKind::ServiceAccount,
+        roles: vec!["gitops-operator".into()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     };
 
@@ -1619,6 +1633,8 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
         PackChange::Console {
             org_id: "org-beta",
             actor: "alice",
+            author: "alice",
+            author_sponsor: None,
             approver: Some("carol"),
             source: grdr_model::PolicyAuditSource::Api,
             source_ref: None,
@@ -1724,6 +1740,8 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
         PackChange::Console {
             org_id: "org-beta",
             actor: "alice",
+            author: "alice",
+            author_sponsor: None,
             approver: Some("carol"),
             source: grdr_model::PolicyAuditSource::Api,
             source_ref: None,
@@ -1801,6 +1819,8 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
         PackChange::Console {
             org_id: "org-beta",
             actor: "alice",
+            author: "alice",
+            author_sponsor: None,
             approver: Some("carol"),
             source: grdr_model::PolicyAuditSource::Api,
             source_ref: None,

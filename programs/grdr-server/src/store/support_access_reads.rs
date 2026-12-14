@@ -18,7 +18,7 @@ use super::support_access_store::{
     StoredGrant, all_grants, begin_counted_read, find_grant, mark_read_recorded, settings,
     undo_counted_read,
 };
-use super::support_policy::{SupportAction, authorize};
+use super::support_policy::{SupportAction, SupportTarget, authorize};
 
 /// Verified grant and timestamp held between pre-read authorisation and post-audit commit.
 pub(crate) struct PreparedSupportRead {
@@ -80,12 +80,15 @@ impl AppState {
         let (_, cfg) = settings(&self.operator_kv, &org)?;
         let target_org = self.support_target_org_for_policy(&org)?;
         authorize(
+            self,
             call.auth,
             call.caller,
             SupportAction::Read,
-            &target_org,
-            Some(&stored.record),
-            cfg.break_glass_allowed,
+            SupportTarget {
+                org_id: &target_org,
+                grant: Some(&stored.record),
+                break_glass_allowed: cfg.break_glass_allowed,
+            },
             now,
         )?;
         self.operator_realm

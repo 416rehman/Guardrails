@@ -200,7 +200,10 @@ pub async fn live_stream(
     let check_org = state.org_id().clone();
     let stream_state = state.clone();
     let events = BroadcastStream::new(rx).filter_map(move |msg| match msg {
-        Ok(event) if event.tenant == auth.tenant_id && auth.allows_scope(event.scope) => {
+        Ok(event)
+            if event.tenant == auth.tenant_id
+                && crate::access::permits(&stream_state, &auth, event.permission) =>
+        {
             if !is_org_stream_open(&stream_state, stream_state.org_id()) {
                 return None;
             }

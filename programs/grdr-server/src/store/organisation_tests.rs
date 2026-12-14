@@ -78,7 +78,19 @@ fn principal(app: &AppState, account: &str) -> PrincipalIdentity {
         tenant_id: app.org_id().to_string(),
         principal_id: account.into(),
         plane: AuthPlane::Console,
-        scopes: vec!["*".into()],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: crate::access::builtin_roles_without_response(),
+        assurance: ConfirmAssertion::None,
+    }
+}
+
+fn responder_principal(app: &AppState, account: &str) -> PrincipalIdentity {
+    PrincipalIdentity {
+        tenant_id: app.org_id().to_string(),
+        principal_id: account.into(),
+        plane: AuthPlane::Console,
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["responder".into()],
         assurance: ConfirmAssertion::None,
     }
 }
@@ -190,6 +202,10 @@ async fn organisation_credentials_scope_resources_exports_and_live_events() {
     security
         .principal_tokens
         .insert("b".into(), principal(&b, "acc_b"));
+    security.principal_tokens.insert(
+        "b_responder".into(),
+        responder_principal(&b, "acc_b_responder"),
+    );
     security
         .principal_tokens
         .insert("agent".into(), principal(&a, "agent:sensor"));
@@ -270,7 +286,7 @@ async fn organisation_credentials_scope_resources_exports_and_live_events() {
         post(
             &app_b,
             "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
-            "b",
+            "b_responder",
             json!({"action": "KILL_ACTION_RELEASE", "scope": "KILL_SCOPE_ORGANISATION", "targetId": a.org_id().as_str()}),
         )
         .await
@@ -316,14 +332,14 @@ async fn organisation_credentials_scope_resources_exports_and_live_events() {
     assert_eq!(stream.status(), StatusCode::OK);
     a.emit_live(
         a.org_id().as_str(),
-        "overview:read",
+        crate::access::perm::OVERVIEW_READ,
         "exclusive-a",
         "only organisation A".into(),
         None,
     );
     b.emit_live(
         b.org_id().as_str(),
-        "overview:read",
+        crate::access::perm::OVERVIEW_READ,
         "exclusive-b",
         "only organisation B".into(),
         None,
@@ -557,7 +573,8 @@ async fn postgres_listener_routes_authenticated_principals_to_distinct_organisat
             tenant_id: b.to_string(),
             principal_id: "acc_b".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::Person,
+            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
             assurance: ConfirmAssertion::None,
         },
     );
@@ -567,7 +584,8 @@ async fn postgres_listener_routes_authenticated_principals_to_distinct_organisat
             tenant_id: b.to_string(),
             principal_id: "device-enroller-b".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["device:checkin".into(), "ingest:write".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["owner".into()],
             assurance: ConfirmAssertion::None,
         },
     );
@@ -710,6 +728,10 @@ async fn cross_organisation_isolation_across_approvals_incidents_rest_and_mcp() 
     security
         .principal_tokens
         .insert("b".into(), principal(&b, "acc_b"));
+    security.principal_tokens.insert(
+        "b_responder".into(),
+        responder_principal(&b, "acc_b_responder"),
+    );
     let app_a =
         crate::routes::build_console_router_with_security(a.clone(), None, security.clone());
     let app_b = crate::routes::build_console_router_with_security(b.clone(), None, security);

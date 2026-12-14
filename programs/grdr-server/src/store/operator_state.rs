@@ -123,6 +123,7 @@ pub struct OperatorPlaneState {
     pub(crate) ceiling: Arc<std::sync::RwLock<HeldCeiling>>,
     pub(crate) ceiling_epoch: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) ceiling_targets: Arc<Mutex<Vec<WeakCeilingTarget>>>,
+    pub(crate) role_bindings: Arc<crate::access::RoleBindings>,
     pub(crate) revisions: Arc<RevisionTable>,
     pub(crate) cookie_key: AeadKey,
     pub(crate) limits: Arc<LimitsConfig>,
@@ -147,6 +148,10 @@ impl RpcState for OperatorPlaneState {
 
     fn limits(&self) -> &Arc<LimitsConfig> {
         &self.limits
+    }
+
+    fn role_source(&self) -> &dyn crate::access::RoleSource {
+        &self.kv
     }
 
     fn app_state(&self) -> Option<&super::AppState> {
@@ -230,6 +235,7 @@ impl OperatorPlaneState {
             ))),
             ceiling_epoch: Arc::default(),
             ceiling_targets: Arc::default(),
+            role_bindings: Arc::default(),
             revisions: Arc::new(RevisionTable::new()),
             cookie_key: operator_key.derive_aead_key(OPERATOR_COOKIE_REALM),
             limits,

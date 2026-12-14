@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_crypto::verify_bytes;
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
@@ -14,6 +14,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
+use crate::store::RuleAuthor;
 use crate::store::kv::etag_mismatch;
 use crate::store::policy_ops::policy_subject_required;
 use crate::store::{AppState, OperatorAuditRecord};
@@ -32,10 +33,12 @@ pub const OPERATOR_GITOPS_ACTOR: &str = "operator:gitops";
 /// Who changed the policy packs, and what each audit log records about it.
 #[derive(Debug, Clone, Copy)]
 pub enum PackChange<'a> {
-    /// A console PolicyChange: tenant audit entries naming the console proposer and approver.
+    /// A console PolicyChange: tenant audit entries naming the proposer, author, and approver.
     Console {
         org_id: &'a str,
         actor: &'a str,
+        author: &'a str,
+        author_sponsor: Option<&'a str>,
         approver: Option<&'a str>,
         source: PolicyAuditSource,
         source_ref: Option<&'a str>,
@@ -250,6 +253,7 @@ pub async fn apply_packs_to_store(
             source_ref,
             change_id,
             summary,
+            ..
         } => PolicyApplyAudit {
             org_id: Some(org_id),
             actor,
@@ -306,6 +310,14 @@ pub async fn apply_packs_to_store(
     };
     let drift = matches!(change, PackChange::Operator { bypass: true, .. });
     let maybe_finding = drift.then(|| drift_finding(&after));
+    let previous_authors = store.rule_authors.clone();
+    update_rule_authors_from_pack_change(
+        &before_packs,
+        &next_packs,
+        console_org.is_none(),
+        &change,
+        &mut store.rule_authors,
+    );
     let previous_audit = store.audit.clone();
     let previous_findings = drift.then(|| store.findings.clone());
     let prev_rule_hits = store.rule_hits_by_org.clone();
@@ -322,6 +334,7 @@ pub async fn apply_packs_to_store(
             app_state.persist_org_policy_audit(
                 &store.packs_by_org,
                 Some(&store.rule_hits_by_org),
+                Some(&store.rule_authors),
                 &store.audit,
                 maybe_finding.as_ref(),
             )
@@ -338,8 +351,11 @@ pub async fn apply_packs_to_store(
             app_state.persist_policy_audit(
                 &store.packs,
                 &removed_pack_refs,
-                Some(&store.packs_by_org),
-                Some(&store.rule_hits_by_org),
+                crate::store::PolicyAuditKv {
+                    packs_by_org: Some(&store.packs_by_org),
+                    rule_hits_by_org: Some(&store.rule_hits_by_org),
+                    rule_authors: Some(&store.rule_authors),
+                },
                 &store.audit,
                 maybe_finding.as_ref(),
             )
@@ -351,6 +367,7 @@ pub async fn apply_packs_to_store(
         res
     };
     if let Err(err) = persisted {
+        store.rule_authors = previous_authors;
         store.rule_hits_by_org = prev_rule_hits;
         store.audit = previous_audit;
         if let Some(findings) = previous_findings {
@@ -370,6 +387,53 @@ pub async fn apply_packs_to_store(
         app_state.bump_revision(CollectionKind::Findings);
     }
     Ok(())
+}
+
+fn update_rule_authors_from_pack_change(
+    previous_packs: &[PolicyPack],
+    next_packs: &[PolicyPack],
+    global_replace: bool,
+    change: &PackChange<'_>,
+    rule_authors: &mut BTreeMap<String, RuleAuthor>,
+) {
+    let prev_rules: BTreeMap<&str, &PolicyRule> = previous_packs
+        .iter()
+        .flat_map(|p| p.rules.iter())
+        .map(|r| (r.id.as_str(), r))
+        .collect();
+    let next_ids: BTreeSet<&str> = next_packs
+        .iter()
+        .flat_map(|p| p.rules.iter())
+        .map(|r| r.id.as_str())
+        .collect();
+    if global_replace {
+        rule_authors.retain(|id, _| next_ids.contains(id.as_str()));
+    } else {
+        for id in prev_rules.keys() {
+            if !next_ids.contains(id) {
+                rule_authors.remove(*id);
+            }
+        }
+    }
+    let PackChange::Console {
+        author,
+        author_sponsor,
+        ..
+    } = change
+    else {
+        return;
+    };
+    for rule in next_packs.iter().flat_map(|p| p.rules.iter()) {
+        if prev_rules.get(rule.id.as_str()) != Some(&rule) {
+            rule_authors.insert(
+                rule.id.clone(),
+                RuleAuthor {
+                    author: (*author).to_owned(),
+                    author_sponsor: author_sponsor.map(str::to_owned),
+                },
+            );
+        }
+    }
 }
 
 /// A High tamper Finding for a two-operator EditAnyway bypass, so the tenant sees that its

@@ -160,7 +160,7 @@ message CancelOrganisationDeletionResponse {
 service OrganisationService {
   // Creates an organisation in the deployment.
   rpc CreateOrganisation(CreateOrganisationRequest) returns (CreateOrganisationResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:organisation:write";
+    option (grdr.common.v1alpha1.permission) = "organisation.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -169,7 +169,7 @@ service OrganisationService {
   // Reads lifecycle metadata for one organisation.
   rpc GetOrganisation(GetOrganisationRequest) returns (GetOrganisationResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operator:organisation:read";
+    option (grdr.common.v1alpha1.permission) = "organisation.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -178,7 +178,7 @@ service OrganisationService {
   // Lists registered organisations.
   rpc ListOrganisations(ListOrganisationsRequest) returns (ListOrganisationsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "operator:organisation:read";
+    option (grdr.common.v1alpha1.permission) = "organisation.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -186,7 +186,7 @@ service OrganisationService {
   }
   // Stops organisation changes and new enrolments.
   rpc SuspendOrganisation(SuspendOrganisationRequest) returns (SuspendOrganisationResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:organisation:write";
+    option (grdr.common.v1alpha1.permission) = "organisation.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -194,7 +194,7 @@ service OrganisationService {
   }
   // Makes a suspended organisation active again.
   rpc ResumeOrganisation(ResumeOrganisationRequest) returns (ResumeOrganisationResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:organisation:write";
+    option (grdr.common.v1alpha1.permission) = "organisation.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -206,7 +206,7 @@ service OrganisationService {
   // and changes are refused. When the cancel window ends every request is refused, and once no
   // legal hold pins it the organisation is shredded, credentials and key first.
   rpc DeleteOrganisation(DeleteOrganisationRequest) returns (DeleteOrganisationResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:organisation:write";
+    option (grdr.common.v1alpha1.permission) = "organisation.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
@@ -215,7 +215,7 @@ service OrganisationService {
   // Withdraws a deletion request that awaits a second operator, or a scheduled deletion before
   // its shred date.
   rpc CancelOrganisationDeletion(CancelOrganisationDeletionRequest) returns (CancelOrganisationDeletionResponse) {
-    option (grdr.common.v1alpha1.scope) = "operator:organisation:write";
+    option (grdr.common.v1alpha1.permission) = "organisation.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;

@@ -188,6 +188,7 @@ pub(crate) use operator_realm::{
     AuditHistory, CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditRecord, SERVER_ACTOR,
 };
 use organisation::{Organisation, OrganisationDirectory};
+pub(crate) use policy_audit::PolicyAuditKv;
 pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
 #[cfg(test)]
 pub use profile::{
@@ -195,8 +196,8 @@ pub use profile::{
     ProfileAdapterSet, RelationalAdapterKind, validate_profile_adapters,
 };
 pub use state_types::DeviceOwner;
-pub(crate) use state_types::LiveStreamTicket;
 pub use state_types::StoreData;
+pub(crate) use state_types::{LiveStreamTicket, RuleAuthor, is_baseline_rule, resolve_rule_author};
 pub(crate) use surfaces_exports::{OutboxMode, org_owns_device, org_owns_record, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
@@ -204,7 +205,7 @@ pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 #[derive(Clone)]
 pub(crate) struct TenantLiveEvent {
     pub tenant: String,
-    pub scope: &'static str,
+    pub permission: &'static str,
     pub event: LiveEvent,
 }
 
@@ -246,6 +247,9 @@ pub struct AppState {
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub defaults: Arc<grdr_wire::defaults::ResolvedDefaults>,
     pub kv: kv::DurableKv,
+    /// Roles bound to each configured principal, resolved per request.
+    pub(crate) role_bindings: Arc<crate::access::RoleBindings>,
+    pub(crate) role_cache: Arc<crate::access::RoleCache>,
     /// Serialises every change to the policy packs and the GitOps binding across the console and
     /// operator planes, so a rollout and a new lock can never interleave.
     pub(crate) policy_gate: Arc<tokio::sync::Mutex<()>>,
@@ -367,14 +371,14 @@ impl AppState {
     pub(crate) fn emit_live(
         &self,
         tenant: &str,
-        scope: &'static str,
+        permission: &'static str,
         topic: &str,
         summary: String,
         verdict: Option<Verdict>,
     ) {
         let _ = self.live_tx.send(TenantLiveEvent {
             tenant: tenant.into(),
-            scope,
+            permission,
             event: LiveEvent {
                 id: format!("evt_{}", Uuid::now_v7().simple()),
                 topic: topic.into(),

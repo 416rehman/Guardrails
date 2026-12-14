@@ -54,7 +54,8 @@ pub(super) async fn run_console_request(
     };
     if ctx.plane != AuthPlane::Console
         || !tenant_allows(caller, action, &ctx.tenant_id, app.org_id().as_str())
-        || (path == LIVE_EVENTS && !ctx.allows_scope("overview:read"))
+        || (path == LIVE_EVENTS
+            && !crate::access::permits(app, &ctx, crate::access::perm::OVERVIEW_READ))
     {
         return encode_connect_error(
             WireEncoding::Json,

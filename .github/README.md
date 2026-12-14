@@ -25,6 +25,7 @@ Contributors, to see what runs on their pull request, and maintainers.
 | --- | --- |
 | `verify` | Format, lint and tests on each operating system the plan job selects; `cargo-deny`; the web console end-to-end tests |
 | `docs` | The repository rules for pull requests (`.claude/hooks/docs-check.mjs --ci`), the hook tests, and the architecture, licence-header and deployment checks |
+| `docs-site` | Builds, link-checks and deploys the static documentation site under `resources/docs/` to GitHub Pages |
 | `branch-check` | Branch name and pull request hygiene |
 | `scan` | Secret scan (gitleaks), workflow lint (zizmor), dependency scan (osv-scanner) and source scan (Semgrep) |
 | `codeql` | CodeQL code scanning |
@@ -45,11 +46,12 @@ cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
 cargo deny --config security/deny.toml check
+node scripts/dev/build-pool.mjs verify --cwd <wt>
 node scripts/check-docs.mjs
 node scripts/check-architecture.mjs
 ```
 
-`scripts/check-docs.mjs` is not one of the CI jobs above; run it yourself when you change documentation.
+Site checks for `resources/docs/` run in `.github/workflows/docs-site.yml` and locally via `node scripts/dev/build-pool.mjs verify --cwd <wt>` (the `docs` verify area, which runs `pnpm --dir resources/docs run check`). `node scripts/check-docs.mjs` validates the remaining repository lifecycle and data contracts.
 
 ## Related
 

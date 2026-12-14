@@ -12,10 +12,12 @@ use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::access::is_bindable_role;
+use crate::auth::{
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
+};
 use crate::bff::browser_support_tests::BrowserPerson;
 use crate::bff::{Account, Bff};
-use crate::principals::is_valid_plane_scope;
 use crate::routes;
 use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 use crate::store::support_access::{Approval, GrantKind, GrantLifecycle, SupportGrantRecord};
@@ -43,10 +45,10 @@ pub(super) struct Planes {
 /// The Operator Plane accounts tests sign in as people; any other name is a bearer token.
 fn staff_account(who: &str) -> Option<(&'static str, &'static str, &'static str)> {
     match who {
-        "alice" => Some(("alice", "opr_alice", "operator:support")),
-        "alice-case" => Some(("alice-case", "opr_Alice", "operator:support")),
-        "carol" => Some(("carol", "opr_carol", "operator:support")),
-        "dave" => Some(("dave", "opr_dave", "operator:break_glass")),
+        "alice" => Some(("alice", "opr_alice", "support-staff")),
+        "alice-case" => Some(("alice-case", "opr_Alice", "support-staff")),
+        "carol" => Some(("carol", "opr_carol", "support-staff")),
+        "dave" => Some(("dave", "opr_dave", "security-oncall")),
         _ => None,
     }
 }
@@ -55,14 +57,15 @@ fn principal(
     id: &str,
     tenant: &str,
     plane: AuthPlane,
-    scopes: &[&str],
+    roles: &[&str],
     assurance: ConfirmAssertion,
 ) -> PrincipalIdentity {
     PrincipalIdentity {
         principal_id: id.into(),
         tenant_id: tenant.into(),
         plane,
-        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+        kind: PrincipalKind::ServiceAccount,
+        roles: roles.iter().map(|r| (*r).to_owned()).collect(),
         assurance,
     }
 }
@@ -80,32 +83,35 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
         ..Default::default()
     };
     let operator =
-        |id, scopes, assurance| principal(id, realm, AuthPlane::Operator, scopes, assurance);
-    let console = |id, tenant, scopes, assurance| {
-        principal(id, tenant, AuthPlane::Console, scopes, assurance)
-    };
+        |id, roles, assurance| principal(id, realm, AuthPlane::Operator, roles, assurance);
+    let console =
+        |id, tenant, roles, assurance| principal(id, tenant, AuthPlane::Console, roles, assurance);
     for (token, identity) in [
         (
             "alice-token",
-            operator("opr_alice", &["operator:support"], ConfirmAssertion::None),
+            operator("opr_alice", &["support-staff"], ConfirmAssertion::None),
         ),
         (
             "alice-case-token",
-            operator("opr_Alice", &["operator:support"], ConfirmAssertion::None),
+            operator("opr_Alice", &["support-staff"], ConfirmAssertion::None),
         ),
         (
             "bob-token",
-            operator("opr_bob", &["operator:*"], ConfirmAssertion::StepUpVerified),
+            operator(
+                "opr_bob",
+                &["platform-operator", "support-staff", "security-oncall"],
+                ConfirmAssertion::StepUpVerified,
+            ),
         ),
         (
             "carol-token",
-            operator("opr_carol", &["operator:support"], ConfirmAssertion::None),
+            operator("opr_carol", &["support-staff"], ConfirmAssertion::None),
         ),
         (
             "oncall-token",
             operator(
                 "opr_dave",
-                &["operator:break_glass"],
+                &["security-oncall"],
                 ConfirmAssertion::StepUpVerified,
             ),
         ),
@@ -114,7 +120,7 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
             console(
                 "acc_owner",
                 DEFAULT_TENANT,
-                &["*"],
+                &["owner"],
                 ConfirmAssertion::StepUpVerified,
             ),
         ),
@@ -123,7 +129,7 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
             console(
                 "acc_admin",
                 DEFAULT_TENANT,
-                &["*"],
+                &["owner"],
                 ConfirmAssertion::ConfirmedIntent,
             ),
         ),
@@ -132,25 +138,27 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
             console(
                 "acc_viewer",
                 DEFAULT_TENANT,
-                &["overview:read"],
+                &["responder"],
                 ConfirmAssertion::None,
             ),
         ),
         (
             "agent-token",
-            console(
-                "acc_agent",
-                DEFAULT_TENANT,
-                &["support:approve", "mcp:tools"],
-                ConfirmAssertion::StepUpVerified,
-            ),
+            PrincipalIdentity {
+                principal_id: "acc_agent".into(),
+                tenant_id: DEFAULT_TENANT.into(),
+                plane: AuthPlane::Console,
+                kind: PrincipalKind::AgentSession,
+                roles: vec!["owner".into()],
+                assurance: ConfirmAssertion::StepUpVerified,
+            },
         ),
         (
             "other-org-token",
             console(
                 "acc_other",
                 "org-other",
-                &["*"],
+                &["owner"],
                 ConfirmAssertion::StepUpVerified,
             ),
         ),
@@ -183,7 +191,7 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
     );
     security.bff = Some(console_bff.clone());
     let console = routes::build_console_router_with_security(state.clone(), None, security);
-    let owner = console_person(&console, &console_bff, "acc_owner", &["*"]).await;
+    let owner = console_person(&console, &console_bff, "acc_owner", &["owner"]).await;
     Planes {
         console,
         operator,
@@ -196,7 +204,7 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
 }
 
 /// The signed-in Operator Plane person `name`, signing them in on first use.
-async fn staff(planes: &Planes, name: &'static str, id: &str, scope: &str) -> Arc<BrowserPerson> {
+async fn staff(planes: &Planes, name: &'static str, id: &str, role: &str) -> Arc<BrowserPerson> {
     let mut staff = planes.staff.lock().await;
     if let Some(person) = staff.get(name) {
         return person.clone();
@@ -204,7 +212,7 @@ async fn staff(planes: &Planes, name: &'static str, id: &str, scope: &str) -> Ar
     let account = Account {
         id: id.into(),
         tenant: crate::bff::OPERATOR_TENANT.into(),
-        scopes: vec![scope.to_owned()],
+        roles: vec![role.to_owned()],
     };
     let person = Arc::new(
         BrowserPerson::sign_in(
@@ -229,8 +237,8 @@ pub(super) async fn operator_rpc(
 ) -> (StatusCode, Value) {
     let path = format!("{OPERATOR}{method}");
     match staff_account(who) {
-        Some((name, id, scope)) => {
-            staff(planes, name, id, scope)
+        Some((name, id, role)) => {
+            staff(planes, name, id, role)
                 .await
                 .post(&planes.operator, &path, &body, false)
                 .await
@@ -239,11 +247,11 @@ pub(super) async fn operator_rpc(
     }
 }
 
-async fn console_person(router: &Router, bff: &Bff, id: &str, scopes: &[&str]) -> BrowserPerson {
+async fn console_person(router: &Router, bff: &Bff, id: &str, roles: &[&str]) -> BrowserPerson {
     let account = Account {
         id: id.into(),
         tenant: DEFAULT_TENANT.into(),
-        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+        roles: roles.iter().map(|r| (*r).to_owned()).collect(),
     };
     BrowserPerson::sign_in(router, bff, CONSOLE_HOST, account).await
 }
@@ -453,7 +461,7 @@ async fn metadata_reads_need_an_approved_grant_held_by_the_caller_until_revoked(
         &planes.console,
         &planes.console_bff,
         "acc_approver",
-        &["support:approve", "support:read"],
+        &["security-admin", "auditor"],
     )
     .await;
     let (status, _) = admin
@@ -743,8 +751,8 @@ async fn break_glass_is_never_opened_with_a_bearer_token() {
 
 /// Dave, on the security on-call rota, opens a break-glass request with a fresh passkey proof.
 pub(super) async fn dave_opens(planes: &Planes, grant: &str) -> (StatusCode, Value) {
-    let (name, id, scope) = staff_account("dave").unwrap();
-    staff(planes, name, id, scope)
+    let (name, id, role) = staff_account("dave").unwrap();
+    staff(planes, name, id, role)
         .await
         .post(
             &planes.operator,
@@ -1174,21 +1182,24 @@ async fn a_grant_for_another_organisation_reaches_nothing_here() {
 
 #[test]
 fn operator_roles_come_from_the_method_table() {
-    for scope in [
-        "operator:support",
-        "operator:break_glass",
-        "operator:read",
-        "operator:*",
+    for role in [
+        "support-staff",
+        "security-oncall",
+        "platform-observer",
+        "platform-operator",
+        "gitops-operator",
     ] {
-        assert!(is_valid_plane_scope(AuthPlane::Operator, scope), "{scope}");
+        assert!(is_bindable_role(AuthPlane::Operator, role), "{role}");
     }
-    for scope in ["operator:anything", "support:read", "overview:read"] {
-        assert!(!is_valid_plane_scope(AuthPlane::Operator, scope), "{scope}");
+    for role in [
+        "operator:anything",
+        "support:read",
+        "overview:read",
+        "owner",
+    ] {
+        assert!(!is_bindable_role(AuthPlane::Operator, role), "{role}");
     }
-    assert!(!is_valid_plane_scope(
-        AuthPlane::Console,
-        "operator:support"
-    ));
+    assert!(!is_bindable_role(AuthPlane::Console, "support-staff"));
 }
 
 async fn call_operator_with_idempotency(
@@ -1240,12 +1251,12 @@ async fn call_staff_with_idempotency(
     planes: &Planes,
     name: &'static str,
     id: &str,
-    scope: &str,
+    role: &str,
     path: &str,
     key: &str,
     body: Value,
 ) -> (StatusCode, Value, axum::http::HeaderMap) {
-    let person = staff(planes, name, id, scope).await;
+    let person = staff(planes, name, id, role).await;
     let body_str = body.to_string();
     let origin = format!("https://{}", person.host);
     let src = crate::confirm::test_support::pair_headers(&[
@@ -1299,7 +1310,7 @@ async fn operator_service_idempotency_uses_operator_kv_and_leaves_tenant_kv_unto
         &planes,
         "alice",
         "opr_alice",
-        "operator:support",
+        "support-staff",
         &req_path,
         "op-support-key-1",
         req_body.clone(),
@@ -1313,7 +1324,7 @@ async fn operator_service_idempotency_uses_operator_kv_and_leaves_tenant_kv_unto
         &planes,
         "alice",
         "opr_alice",
-        "operator:support",
+        "support-staff",
         &req_path,
         "op-support-key-1",
         req_body,
@@ -1428,10 +1439,7 @@ async fn operator_service_idempotency_uses_operator_kv_and_leaves_tenant_kv_unto
 
 #[tokio::test]
 async fn break_glass_only_operator_can_list_grants_and_is_denied_support_and_read_endpoints() {
-    assert!(is_valid_plane_scope(
-        AuthPlane::Operator,
-        "operator:break_glass"
-    ));
+    assert!(is_bindable_role(AuthPlane::Operator, "security-oncall"));
     let planes = planes().await;
     let grant_id = grant_id(&planes, "alice", "break_glass").await;
 
@@ -1555,7 +1563,7 @@ async fn multi_org_support_access_routes_isolated_notices_audits_and_reads_to_ta
                 "acc_a_owner",
                 org_a.as_str(),
                 AuthPlane::Console,
-                &["*"],
+                &["owner"],
                 ConfirmAssertion::StepUpVerified,
             ),
         ),
@@ -1565,7 +1573,7 @@ async fn multi_org_support_access_routes_isolated_notices_audits_and_reads_to_ta
                 "acc_b_owner",
                 org_b.id.as_str(),
                 AuthPlane::Console,
-                &["*"],
+                &["owner"],
                 ConfirmAssertion::StepUpVerified,
             ),
         ),
@@ -1610,7 +1618,7 @@ async fn multi_org_support_access_routes_isolated_notices_audits_and_reads_to_ta
         Account {
             id: "opr_alice".into(),
             tenant: realm.into(),
-            scopes: vec!["operator:support".into()],
+            roles: vec!["support-staff".into()],
         },
     )
     .await;
@@ -1621,7 +1629,7 @@ async fn multi_org_support_access_routes_isolated_notices_audits_and_reads_to_ta
         Account {
             id: "opr_dave".into(),
             tenant: realm.into(),
-            scopes: vec!["operator:break_glass".into()],
+            roles: vec!["security-oncall".into()],
         },
     )
     .await;
@@ -1632,7 +1640,7 @@ async fn multi_org_support_access_routes_isolated_notices_audits_and_reads_to_ta
         Account {
             id: "acc_a_owner".into(),
             tenant: org_a.as_str().into(),
-            scopes: vec!["*".into()],
+            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
         },
     )
     .await;
@@ -1643,7 +1651,7 @@ async fn multi_org_support_access_routes_isolated_notices_audits_and_reads_to_ta
         Account {
             id: "acc_b_owner".into(),
             tenant: org_b.id.as_str().into(),
-            scopes: vec!["*".into()],
+            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
         },
     )
     .await;

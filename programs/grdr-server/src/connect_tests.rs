@@ -507,7 +507,8 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
             principal_id: "acc_reviewer".into(),
             tenant_id: state.org_id().to_string(),
             plane: AuthPlane::Console,
-            scopes: vec!["response:approve".into()],
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["policy-approver".into()],
             assurance: ConfirmAssertion::None,
         },
     );

@@ -5,7 +5,7 @@ use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use grdr_crypto::sha256_hex;
-use grdr_proto::common::all_methods;
+use grdr_proto::common::served_methods;
 use grdr_proto::descriptor::load_embedded_descriptor_set;
 use serde_json::{Map, Value, json};
 
@@ -100,6 +100,9 @@ fn operation_object(endpoint: &EndpointSpec, page: PageBounds) -> Value {
     if endpoint.agent_runtime {
         op.insert("x-grdr-agent-runtime".into(), json!(true));
     }
+    if let Some(permission) = &endpoint.permission {
+        op.insert("x-grdr-permission".into(), json!(permission));
+    }
     op.insert(
         "responses".into(),
         json!({
@@ -130,7 +133,7 @@ pub fn build_openapi_document(page: PageBounds) -> Result<Value, &'static Endpoi
     }
 
     let mut rpc_methods = Vec::new();
-    for spec in all_methods() {
+    for spec in served_methods() {
         if spec.service.contains("OperatorService") || spec.service.contains("OrganisationService")
         {
             continue;
@@ -139,6 +142,7 @@ pub fn build_openapi_document(page: PageBounds) -> Result<Value, &'static Endpoi
             "service": spec.service,
             "method": spec.method,
             "connectPath": spec.path,
+            "permission": spec.permission,
             "idempotency": format!("{:?}", spec.idempotency),
             "mcpExposed": spec.mcp_exposed,
         }));

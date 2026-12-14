@@ -15,7 +15,7 @@ use prost::Message;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
 use crate::confirm::{ConfirmRequestTarget, try_preview_rpc, verify_rpc_execution};
 use crate::connect_codec::{
     decode_connect_request, encode_connect_response, extract_request_id, negotiate_encoding,
@@ -123,17 +123,21 @@ where
 {
     let method_path = desc.path;
 
-    let auth = if method_path == PUBLIC_HEALTH_PATH {
+    let public = method_path == PUBLIC_HEALTH_PATH;
+    let auth = if public {
         AuthContext {
             principal_id: PUBLIC_HEALTH_PRINCIPAL_ID.into(),
             tenant_id: String::new(),
             plane: AuthPlane::Console,
-            scopes: vec!["overview:read".into()],
+            kind: PrincipalKind::ServiceAccount,
+            roles: Vec::new(),
+            token_scopes: None,
+            sponsor: None,
             confirmation: ConfirmAssertion::None,
         }
     } else if let Some(ctx) = parts.extensions.get::<AuthContext>().cloned() {
         ctx
-    } else if desc.scope == "policy:write" {
+    } else if desc.permission == crate::access::perm::POLICY_DRAFT_WRITE {
         return encode_connect_error(
             encoding,
             &request_id,
@@ -150,7 +154,7 @@ where
         );
     };
 
-    if method_path != PUBLIC_HEALTH_PATH
+    if !public
         && auth.plane == AuthPlane::Console
         && !matches!(
             parts.extensions.get::<grdr_ports::TenantCtx>(),
@@ -168,7 +172,9 @@ where
             ),
         );
     }
-    if desc.scope == "policy:write" && auth.principal_id.trim().is_empty() {
+    if desc.permission == crate::access::perm::POLICY_DRAFT_WRITE
+        && auth.principal_id.trim().is_empty()
+    {
         return encode_connect_error(
             encoding,
             &request_id,
@@ -176,7 +182,9 @@ where
         );
     }
 
-    if let Err(err) = authorize_descriptor(desc, &auth, &parts.headers) {
+    if !public
+        && let Err(err) = authorize_descriptor(desc, &auth, state.role_source(), &parts.headers)
+    {
         return encode_connect_error(encoding, &request_id, &err);
     }
 

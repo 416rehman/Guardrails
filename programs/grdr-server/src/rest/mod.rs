@@ -7,6 +7,7 @@ mod authz_confirm;
 pub mod collections;
 pub mod collections_ops;
 pub mod endpoints;
+mod endpoints_match;
 pub mod etag;
 pub mod guard;
 pub mod idempotency;
@@ -44,11 +45,14 @@ use axum::response::{IntoResponse, Response};
 use tower::ServiceExt as _;
 
 use crate::auth::{
-    AuthContext, AuthLayerState, require_console_auth, require_dedicated_operator_auth,
+    AuthContext, AuthLayerState, AuthPlane, require_console_auth, require_dedicated_operator_auth,
 };
 use crate::store::{AppState, LiveAppState};
 
-use endpoints::{EndpointPlane, find_endpoint, requires_idempotency_key, traffic_class};
+use endpoints::{
+    EndpointPlane, find_endpoint, find_endpoint_on, path_served_on, requires_idempotency_key,
+    traffic_class,
+};
 use etag::source_collection;
 use idempotency::{
     IdempotencyCache, IdempotencyLookup, idempotency_error_response, replay_response,
@@ -136,7 +140,10 @@ fn attach_v1_layers(
             app.clone(),
             access_audit::sensitive_read_audit_middleware,
         ))
-        .route_layer(middleware::from_fn_with_state(app, if_match_middleware))
+        .route_layer(middleware::from_fn_with_state(
+            app.clone(),
+            if_match_middleware,
+        ))
         .route_layer(middleware::from_fn_with_state(
             auth_state.limits.clone(),
             idempotency_middleware,
@@ -145,6 +152,7 @@ fn attach_v1_layers(
             auth_state.limits.clone(),
             rate_limit_middleware,
         ))
+        .route_layer(middleware::from_fn_with_state(app, permission_middleware))
         .layer(middleware::from_fn(validate_path_encoding_middleware))
         .layer(middleware::from_fn(access_audit::request_id_middleware))
 }
@@ -156,6 +164,87 @@ async fn validate_path_encoding_middleware(request: Request<Body>, next: Next) -
     next.run(request).await
 }
 
+/// Every operation runs only when the caller may exercise the catalogue permission its manifest
+/// entry names; an operation the manifest does not describe for the caller's plane is refused.
+async fn permission_middleware(
+    State(app): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let Some(auth) = request.extensions().get::<AuthContext>() else {
+        return idempotency_error_response(
+            "UNAUTHENTICATED",
+            StatusCode::UNAUTHORIZED,
+            "Authentication context required.",
+        );
+    };
+    let own_plane = match auth.plane {
+        AuthPlane::Console => EndpointPlane::Console,
+        AuthPlane::Operator => EndpointPlane::Operator,
+        AuthPlane::Device => EndpointPlane::Device,
+    };
+    let Some(endpoint) = find_endpoint_on(own_plane, request.method(), request.uri().path()) else {
+        if path_served_on(own_plane, request.uri().path()) {
+            return idempotency_error_response(
+                "METHOD_NOT_ALLOWED",
+                StatusCode::METHOD_NOT_ALLOWED,
+                "This path does not accept that method.",
+            );
+        }
+        return idempotency_error_response(
+            "OPERATION_NOT_FOUND",
+            StatusCode::NOT_FOUND,
+            "No operation is declared for this method and path.",
+        );
+    };
+    let permissions = endpoint.permissions_for(own_plane);
+    if permissions.is_empty() {
+        return idempotency_error_response(
+            "PERMISSION_UNDECLARED",
+            StatusCode::FORBIDDEN,
+            "This operation names no permission, so it is refused.",
+        );
+    }
+    if let Err(err) = require_any_endpoint_capability(&app, auth, &permissions) {
+        return crate::routes::gitops::api_error_json_response(&err);
+    }
+    next.run(request).await
+}
+
+fn require_any_endpoint_capability(
+    app: &AppState,
+    auth: &AuthContext,
+    permissions: &[&str],
+) -> Result<(), crate::connect_error::ApiError> {
+    let mut best_err: Option<crate::connect_error::ApiError> = None;
+    for permission in permissions {
+        match crate::access::require_route_capability(app, auth, permission) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let replace = match &best_err {
+                    None => true,
+                    Some(prev) => {
+                        prev.reason() == "PERMISSION_DENIED" && err.reason() != "PERMISSION_DENIED"
+                    }
+                };
+                if replace {
+                    best_err = Some(err);
+                }
+            }
+        }
+    }
+    Err(best_err.unwrap_or_else(|| {
+        crate::connect_error::ApiError::new(crate::connect_error::ApiErrorInner {
+            code: crate::connect_error::ConnectCode::PermissionDenied,
+            grdr_code: grdr_model::error::CODE_POLICY_DENIED.into(),
+            reason: "PERMISSION_DENIED".into(),
+            class: grdr_proto::common::ErrorClass::Permission,
+            message: "This operation requires a declared catalogue permission.".into(),
+            fix: "Assign a role that grants one of the operation's permissions.".into(),
+            metadata: std::collections::BTreeMap::new(),
+        })
+    }))
+}
 /// AIP-154, as on the Connect API: a mutation of a resource with an etag runs under its
 /// collection's write lock, is refused when its `If-Match` names an older write revision, and
 /// moves the write revision on when it succeeds.

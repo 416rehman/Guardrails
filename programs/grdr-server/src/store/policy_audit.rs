@@ -16,8 +16,14 @@ use grdr_proto::common::CollectionKind;
 use grdr_review::{ReviewRequirement, diff_policy_packs};
 
 use super::policy_ops::PolicyWriter;
-use super::state_types::RuleHitCounters;
+use super::state_types::{RuleAuthor, RuleHitCounters};
 use super::{AppState, StoreData};
+
+pub(crate) struct PolicyAuditKv<'a> {
+    pub(crate) packs_by_org: Option<&'a BTreeMap<String, Vec<PolicyPack>>>,
+    pub(crate) rule_hits_by_org: Option<&'a BTreeMap<String, BTreeMap<String, RuleHitCounters>>>,
+    pub(crate) rule_authors: Option<&'a BTreeMap<String, RuleAuthor>>,
+}
 
 pub(super) struct RuleChangeEvent<'a> {
     pub(super) writer: PolicyWriter<'a>,
@@ -39,15 +45,15 @@ impl AppState {
         &self,
         packs: &[PolicyPack],
         removed_pack_ids: &[&str],
-        packs_by_org: Option<&BTreeMap<String, Vec<PolicyPack>>>,
-        rule_hits_by_org: Option<&BTreeMap<String, BTreeMap<String, RuleHitCounters>>>,
+        kv: PolicyAuditKv<'_>,
         audit: &[AuditEntry],
         finding: Option<&Finding>,
     ) -> Result<(), CodedError> {
         let Some(storage) = &self.storage else {
             return Ok(());
         };
-        let packs_by_org_json = packs_by_org
+        let packs_by_org_json = kv
+            .packs_by_org
             .map(|by_org| {
                 let signed_by_org = super::persistence::signed_packs_by_org(by_org);
                 encode_policy_kv(
@@ -56,7 +62,8 @@ impl AppState {
                 )
             })
             .transpose()?;
-        let rule_hits_json = rule_hits_by_org
+        let rule_hits_json = kv
+            .rule_hits_by_org
             .map(|hits| {
                 encode_policy_kv(
                     hits,
@@ -64,12 +71,24 @@ impl AppState {
                 )
             })
             .transpose()?;
-        let mut extra_kv = Vec::with_capacity(2);
+        let rule_authors_json = kv
+            .rule_authors
+            .map(|authors| {
+                encode_policy_kv(
+                    authors,
+                    "The server could not serialize the policy rule author map.",
+                )
+            })
+            .transpose()?;
+        let mut extra_kv = Vec::with_capacity(3);
         if let Some(raw) = packs_by_org_json.as_deref() {
             extra_kv.push((super::persistence::KV_KEY_PACKS_BY_ORG, raw));
         }
         if let Some(raw) = rule_hits_json.as_deref() {
             extra_kv.push((super::persistence::KV_KEY_RULE_HITS, raw));
+        }
+        if let Some(raw) = rule_authors_json.as_deref() {
+            extra_kv.push((super::persistence::KV_KEY_RULE_AUTHORS, raw));
         }
         storage.persist_policy_audit(packs, removed_pack_ids, &extra_kv, audit, finding)
     }
@@ -78,14 +97,18 @@ impl AppState {
         &self,
         packs_by_org: &BTreeMap<String, Vec<PolicyPack>>,
         rule_hits_by_org: Option<&BTreeMap<String, BTreeMap<String, RuleHitCounters>>>,
+        rule_authors: Option<&BTreeMap<String, RuleAuthor>>,
         audit: &[AuditEntry],
         finding: Option<&Finding>,
     ) -> Result<(), CodedError> {
         self.persist_policy_audit(
             &[],
             &[],
-            Some(packs_by_org),
-            rule_hits_by_org,
+            PolicyAuditKv {
+                packs_by_org: Some(packs_by_org),
+                rule_hits_by_org,
+                rule_authors,
+            },
             audit,
             finding,
         )
@@ -117,6 +140,16 @@ impl AppState {
             .ok_or_else(pack_revision_error)?
             .id
             .clone();
+        let previous_author = match &event.after {
+            Some(_) => data.rule_authors.insert(
+                target.clone(),
+                RuleAuthor {
+                    author: event.writer.principal.to_owned(),
+                    author_sponsor: None,
+                },
+            ),
+            None => data.rule_authors.remove(&target),
+        };
         let deleted_rule_id =
             (event.before.is_some() && event.after.is_none()).then(|| target.clone());
         let id = format!("aud_{}", Uuid::now_v7().simple());
@@ -127,7 +160,7 @@ impl AppState {
             kind: event.kind.into(),
             actor: event.writer.principal.to_owned(),
             summary,
-            target,
+            target: target.clone(),
             policy_change: Some(Box::new(PolicyAuditChange {
                 change_id: id.clone(),
                 source: event.writer.source,
@@ -163,6 +196,7 @@ impl AppState {
             self.persist_org_policy_audit(
                 &data.packs_by_org,
                 Some(&data.rule_hits_by_org),
+                Some(&data.rule_authors),
                 &data.audit,
                 None,
             )
@@ -171,6 +205,14 @@ impl AppState {
             data.audit = prev_audit;
             data.packs_by_org = prev_packs_by_org;
             data.rule_hits_by_org = prev_rule_hits;
+            match previous_author {
+                Some(prev) => {
+                    data.rule_authors.insert(target, prev);
+                }
+                None => {
+                    data.rule_authors.remove(&target);
+                }
+            }
             return Err(err);
         }
         self.observe_live_feed(data);
