@@ -2,11 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Strict JSON `HandoverMarker` v1 reader and bounded window validator (`0 < rem <= 2000ms`).
+//! Strict JSON `HandoverMarker` v1 reader, Ed25519 verifier, and bounded window validator (`0 < rem <= 2000ms`).
 
+use std::fmt::Write as _;
 use std::io::Read;
 use std::path::Path;
 
+use grdr_crypto::verify_bytes;
+use grdr_os_clock::{Clock, SystemClock};
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, open_nofollow_dir, open_nofollow_file, verify_open_dir_trust,
     verify_open_file_trust,
@@ -14,8 +17,10 @@ use grdr_peer_os::fs_open::{
 
 use crate::json_lexer::JsonScanner;
 
-pub const HANDOVER_MARKER_MAX_MS: u64 = 2000;
+pub const HANDOVER_MARKER_MAX_MS: u64 = 2_000;
+const HANDOVER_MARKER_DOMAIN: &str = "grdr-handover-marker-v1";
 const MAX_HANDOVER_MARKER_BYTES: u64 = 65_536;
+const MAX_HANDOVER_PUB_BYTES: u64 = 512;
 const MAX_HANDOVER_SKIP_DEPTH: usize = 8;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -29,18 +34,20 @@ enum HandoverMarkerStatus {
 struct HandoverFields {
     version: Option<u64>,
     marker_status: HandoverMarkerStatus,
+    target_slot: Option<String>,
+    target_binary_path: Option<String>,
+    target_sha256: Option<String>,
+    boot_id: Option<String>,
     created_mono_ms: Option<u64>,
     expires_mono_ms: Option<u64>,
+    issued_wall_unix_ms: Option<i64>,
+    expires_wall_unix_ms: Option<i64>,
+    key_id: Option<String>,
+    signature_b64: Option<String>,
 }
 
-/// Validate `<state_dir>/handover` (`grdr-updater` JSON `HandoverMarker` v1)
-/// and return remaining milliseconds only inside `(0..=2000]`.
-#[must_use]
-pub fn active_handover_remaining_ms(state_dir: &Path, now_ms: u64) -> Option<u64> {
-    active_handover_remaining_ms_for_profile(state_dir, now_ms, false)
-}
-
-/// Validate `<state_dir>/handover` enforcing profile-appropriate directory and file trust.
+/// Validate `<state_dir>/handover` signature against `<state_dir>/handover.pub`, enforcing
+/// directory/file trust, `boot_id`, monotonic bounds, and `0 < rem <= 2000ms`.
 #[must_use]
 pub fn active_handover_remaining_ms_for_profile(
     state_dir: &Path,
@@ -48,52 +55,91 @@ pub fn active_handover_remaining_ms_for_profile(
     protected: bool,
 ) -> Option<u64> {
     let dir_file = open_nofollow_dir(state_dir).ok()?;
-    if verify_open_dir_trust(&dir_file, state_dir, protected).is_err() {
+    verify_open_dir_trust(&dir_file, state_dir, protected).ok()?;
+
+    let (trusted_kid, pub_b64) = read_handover_pubkey(state_dir, protected)?;
+    let raw_marker = read_trusted_marker_bytes(
+        &state_dir.join("handover"),
+        MAX_HANDOVER_MARKER_BYTES,
+        protected,
+    )?;
+    let raw = std::str::from_utf8(&raw_marker).ok()?;
+    let fields = parse_handover_marker_fields(raw)?;
+
+    let host_boot_id = SystemClock::new().boot_id().ok();
+    verify_handover_fields(
+        &fields,
+        &trusted_kid,
+        &pub_b64,
+        host_boot_id.as_deref(),
+        now_ms,
+    )
+}
+
+fn read_handover_pubkey(state_dir: &Path, protected: bool) -> Option<(String, String)> {
+    let pub_bytes = read_trusted_marker_bytes(
+        &state_dir.join("handover.pub"),
+        MAX_HANDOVER_PUB_BYTES,
+        protected,
+    )?;
+    let pub_str = std::str::from_utf8(&pub_bytes).ok()?;
+    let (kid, b64) = pub_str.trim().split_once(':')?;
+    let kid = kid.trim();
+    let b64 = b64.trim();
+    if kid.is_empty() || b64.is_empty() {
         return None;
     }
-    let marker = state_dir.join("handover");
-    let file = open_nofollow_file(&marker, OpenNofollowAccess::ReadOnly, 0o600).ok()?;
+    Some((kid.to_owned(), b64.to_owned()))
+}
+
+fn read_trusted_marker_bytes(path: &Path, max_bytes: u64, protected: bool) -> Option<Vec<u8>> {
+    let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o644).ok()?;
+    verify_open_file_trust(&file, protected).ok()?;
     let meta = file.metadata().ok()?;
-    if meta.len() > MAX_HANDOVER_MARKER_BYTES {
-        return None;
-    }
-    if verify_open_file_trust(&file, protected).is_err() {
+    if meta.len() > max_bytes {
         return None;
     }
     let mut buf = Vec::new();
-    file.take(MAX_HANDOVER_MARKER_BYTES.saturating_add(1))
+    file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)
         .ok()?;
-    let cap = usize::try_from(MAX_HANDOVER_MARKER_BYTES).unwrap_or(usize::MAX);
+    let cap = usize::try_from(max_bytes).unwrap_or(usize::MAX);
     if buf.len() > cap {
         return None;
     }
-    let raw = std::str::from_utf8(&buf).ok()?.trim();
-    if !raw.starts_with('{') || !raw.ends_with('}') {
-        return None;
-    }
-    let expires_ms = parse_handover_marker_json(raw, now_ms)?;
-    let remaining = expires_ms.checked_sub(now_ms)?;
-    if remaining == 0 || remaining > HANDOVER_MARKER_MAX_MS {
-        None
-    } else {
-        Some(remaining)
-    }
+    Some(buf)
 }
 
-fn parse_handover_marker_json(raw: &str, now_ms: u64) -> Option<u64> {
-    let mut scanner = JsonScanner::new(raw.as_bytes());
-    let mut fields = HandoverFields::default();
-    scan_handover_object(&mut scanner, &mut fields).ok()?;
-    scanner.skip_ws();
-    if scanner.pos() != raw.len() {
+fn verify_handover_fields(
+    fields: &HandoverFields,
+    trusted_kid: &str,
+    pub_b64: &str,
+    host_boot_id: Option<&str>,
+    now_ms: u64,
+) -> Option<u64> {
+    if fields.version != Some(1) || fields.marker_status != HandoverMarkerStatus::Active {
         return None;
     }
-    if fields.version != Some(1) || fields.marker_status != HandoverMarkerStatus::Active {
+    let target_slot = fields.target_slot.as_deref()?;
+    if !matches!(target_slot, "slot_a" | "slot_b") {
+        return None;
+    }
+    let target_binary_path = fields.target_binary_path.as_deref()?;
+    let target_sha256 = fields.target_sha256.as_deref()?;
+    if target_binary_path.is_empty() || target_sha256.len() != 64 {
+        return None;
+    }
+    let boot_id = fields.boot_id.as_deref().unwrap_or("");
+    if !boot_id.is_empty()
+        && let Some(host_boot) = host_boot_id
+        && boot_id != host_boot
+    {
         return None;
     }
     let created = fields.created_mono_ms?;
     let expires = fields.expires_mono_ms?;
+    let issued_wall = fields.issued_wall_unix_ms?;
+    let expires_wall = fields.expires_wall_unix_ms?;
     if now_ms < created {
         return None;
     }
@@ -101,7 +147,62 @@ fn parse_handover_marker_json(raw: &str, now_ms: u64) -> Option<u64> {
     if window == 0 || window > HANDOVER_MARKER_MAX_MS {
         return None;
     }
-    Some(expires)
+    let remaining = expires.checked_sub(now_ms)?;
+    if remaining == 0 || remaining > HANDOVER_MARKER_MAX_MS {
+        return None;
+    }
+    let key_id = fields.key_id.as_deref()?;
+    let sig_b64 = fields.signature_b64.as_deref()?;
+    if key_id != trusted_kid || sig_b64.is_empty() {
+        return None;
+    }
+
+    let canonical = format!(
+        "{{\"version\":1,\"marker_status\":\"active\",\"target_slot\":\"{}\",\"target_binary_path\":\"{}\",\"target_sha256\":\"{}\",\"boot_id\":\"{}\",\"created_mono_ms\":{created},\"expires_mono_ms\":{expires},\"issued_wall_unix_ms\":{issued_wall},\"expires_wall_unix_ms\":{expires_wall}}}",
+        serde_escape_json(target_slot),
+        serde_escape_json(target_binary_path),
+        serde_escape_json(target_sha256),
+        serde_escape_json(boot_id),
+    );
+    verify_bytes(
+        pub_b64,
+        HANDOVER_MARKER_DOMAIN,
+        canonical.as_bytes(),
+        sig_b64,
+    )
+    .ok()?;
+    Some(remaining)
+}
+
+fn serde_escape_json(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn parse_handover_marker_fields(raw: &str) -> Option<HandoverFields> {
+    let mut scanner = JsonScanner::new(raw.as_bytes());
+    let mut fields = HandoverFields::default();
+    scan_handover_object(&mut scanner, &mut fields).ok()?;
+    scanner.skip_ws();
+    if scanner.pos() != raw.len() {
+        return None;
+    }
+    Some(fields)
 }
 
 fn scan_handover_object(scanner: &mut JsonScanner<'_>, out: &mut HandoverFields) -> Result<(), ()> {
@@ -125,31 +226,36 @@ fn scan_handover_object(scanner: &mut JsonScanner<'_>, out: &mut HandoverFields)
         match scanner.peek() {
             Some(b'"') => {
                 let val = scanner.read_string().map_err(|_| ())?;
-                if key == "marker_status" {
-                    out.marker_status = if val == "active" {
-                        HandoverMarkerStatus::Active
-                    } else {
-                        HandoverMarkerStatus::MissingOrOther
-                    };
+                match key.as_str() {
+                    "marker_status" => {
+                        out.marker_status = if val == "active" {
+                            HandoverMarkerStatus::Active
+                        } else {
+                            HandoverMarkerStatus::MissingOrOther
+                        };
+                    }
+                    "target_slot" => out.target_slot = Some(val),
+                    "target_binary_path" => out.target_binary_path = Some(val),
+                    "target_sha256" => out.target_sha256 = Some(val),
+                    "boot_id" => out.boot_id = Some(val),
+                    "key_id" => out.key_id = Some(val),
+                    "signature_b64" => out.signature_b64 = Some(val),
+                    _ => {}
                 }
             }
             Some(b'-' | b'0'..=b'9') => {
                 let start = scanner.pos();
                 scanner.skip_number().map_err(|_| ())?;
                 let end = scanner.pos();
-                if matches!(
-                    key.as_str(),
-                    "version" | "created_mono_ms" | "expires_mono_ms"
-                ) {
-                    let slice = scanner.slice_bytes(start, end).ok_or(())?;
-                    let text = std::str::from_utf8(slice).map_err(|_| ())?;
-                    let num = text.parse::<u64>().ok();
-                    match key.as_str() {
-                        "version" => out.version = num,
-                        "created_mono_ms" => out.created_mono_ms = num,
-                        "expires_mono_ms" => out.expires_mono_ms = num,
-                        _ => {}
-                    }
+                let slice = scanner.slice_bytes(start, end).ok_or(())?;
+                let text = std::str::from_utf8(slice).map_err(|_| ())?;
+                match key.as_str() {
+                    "version" => out.version = text.parse::<u64>().ok(),
+                    "created_mono_ms" => out.created_mono_ms = text.parse::<u64>().ok(),
+                    "expires_mono_ms" => out.expires_mono_ms = text.parse::<u64>().ok(),
+                    "issued_wall_unix_ms" => out.issued_wall_unix_ms = text.parse::<i64>().ok(),
+                    "expires_wall_unix_ms" => out.expires_wall_unix_ms = text.parse::<i64>().ok(),
+                    _ => {}
                 }
             }
             Some(b't' | b'f' | b'n') => scanner.skip_keyword().map_err(|_| ())?,

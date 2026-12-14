@@ -5,8 +5,9 @@
 //! Privileged daemon state, signing keypair, segmented hash-chained spool, zstd SQLite
 //! flight recorder (`recorder.db`), signed `audit.checkpoint`, and floor fallback evaluation.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use grdr_crypto::{KeyFileScope, load_or_create_keypair_with_scope};
@@ -31,10 +32,12 @@ use crate::ladder_codec::{load_ladder_state, load_prior_floor_rules};
 use crate::receipt_audit::{now_wall_checked, persist_snapshot};
 use crate::sensor_ingest::SensorIngestLimiter;
 use crate::snapshot_custody::{AUDIT_CHECKPOINT_FILE, DAEMON_SIGNING_KEY_FILE, RECORDER_FILE};
+pub(crate) use crate::types::RuleStateBackup;
 pub use crate::types::{
     AuthenticatedClientInfo, CallerPrincipal, ChildSlot, DaemonData, DaemonLifecycle,
     DecisionOrigin, FleetEnrollment, ProcessIdentity, SupervisedProxyIdentity, UplinkState,
 };
+use crate::types::{FastFloorMeta, InteractiveDecideGuard};
 
 #[derive(Clone)]
 pub struct DaemonState {
@@ -42,6 +45,7 @@ pub struct DaemonState {
     pub engine: Arc<Mutex<ChildSlot>>,
     pub uplink_child: Arc<Mutex<ChildSlot>>,
     pub updater_child: Arc<Mutex<ChildSlot>>,
+    pub(crate) pending_handover: Arc<Mutex<Option<crate::update_handover::HandoverPlan>>>,
     pub ipc_drops: Arc<AtomicU64>,
     pub(crate) supervised_proxy: Arc<Mutex<SupervisedProxyIdentity>>,
     pub(crate) sensor_ingest_limiter: Arc<Mutex<SensorIngestLimiter>>,
@@ -52,61 +56,8 @@ pub struct DaemonState {
     /// The worker sending the engine a bundle it missed; supervision runs one at a time and
     /// shutdown waits for it.
     pub(crate) bundle_resend: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
-}
-
-pub(crate) struct RuleStateBackup {
-    packs: Vec<PolicyPack>,
-    grants: Vec<grdr_model::Grant>,
-    revoked_grant_ids: std::collections::VecDeque<String>,
-    local_grant_owners: std::collections::HashMap<String, CallerPrincipal>,
-    approvals: Vec<grdr_store_local::StoredLocalApproval>,
-    approval_targets: std::collections::BTreeMap<String, String>,
-    approval_streaks: std::collections::BTreeMap<String, grdr_store_local::StoredApprovalStreak>,
-    pending_approvals: Vec<crate::approval_ops::PendingApproval>,
-    kill_switch: grdr_model::KillSwitchState,
-    trusted_keys: Vec<grdr_model::TrustedKeyInfo>,
-    last_checkin_server_s: Option<i64>,
-    epoch: u64,
-    prior_floor_rules: Vec<grdr_wire::floor_bin::FloorRuleRecord>,
-    floor: CompiledFloorCache,
-}
-
-impl RuleStateBackup {
-    pub(crate) fn capture(guard: &DaemonData) -> Self {
-        Self {
-            packs: guard.packs.clone(),
-            grants: guard.grants.clone(),
-            revoked_grant_ids: guard.revoked_grant_ids.clone(),
-            local_grant_owners: guard.local_grant_owners.clone(),
-            approvals: guard.approvals.clone(),
-            approval_targets: guard.approval_targets.clone(),
-            approval_streaks: guard.approval_streaks.clone(),
-            pending_approvals: guard.pending_approvals.clone(),
-            kill_switch: guard.kill_switch.clone(),
-            trusted_keys: guard.trusted_keys.clone(),
-            last_checkin_server_s: guard.last_checkin_server_s,
-            epoch: guard.epoch,
-            prior_floor_rules: guard.prior_floor_rules.clone(),
-            floor: guard.floor.clone(),
-        }
-    }
-
-    pub(crate) fn restore(self, guard: &mut DaemonData) {
-        guard.packs = self.packs;
-        guard.grants = self.grants;
-        guard.revoked_grant_ids = self.revoked_grant_ids;
-        guard.local_grant_owners = self.local_grant_owners;
-        guard.approvals = self.approvals;
-        guard.approval_targets = self.approval_targets;
-        guard.approval_streaks = self.approval_streaks;
-        guard.pending_approvals = self.pending_approvals;
-        guard.kill_switch = self.kill_switch;
-        guard.trusted_keys = self.trusted_keys;
-        guard.last_checkin_server_s = self.last_checkin_server_s;
-        guard.epoch = self.epoch;
-        guard.prior_floor_rules = self.prior_floor_rules;
-        guard.floor = self.floor;
-    }
+    floor_meta: FastFloorMeta,
+    interactive_decides_in_flight: Arc<AtomicUsize>,
 }
 
 impl DaemonState {
@@ -296,6 +247,21 @@ impl DaemonState {
             ),
             None => (DaemonLifecycle::Healthy, String::new()),
         };
+        #[cfg(windows)]
+        let registry_auth = grdr_peer_os::win_registry::read_windows_update_authority();
+        #[cfg(not(windows))]
+        let registry_auth = None;
+        let env_auth = std::env::var("GRDR_UPDATE_AUTHORITY").ok();
+        let update_env = grdr_wire::install_settings::resolve_update_environment(
+            profile,
+            &data_dir,
+            Some(&state_dir),
+            registry_auth,
+            env_auth.as_deref(),
+        );
+        if let Some(ref reason) = update_env.missing_project_root_reason {
+            tracing::warn!(%reason, "release TUF project-root.json absent");
+        }
         let mut data = DaemonData {
             device_id,
             hostname,
@@ -346,17 +312,25 @@ impl DaemonState {
             sensors: Vec::new(),
             recorded_sensor_gaps: Vec::new(),
             endpoint_gaps: Vec::new(),
+            update_authority: update_env.authority,
+            update_status: None,
+            update_missing_root_reason: update_env.missing_project_root_reason,
+            pending_update_reports: VecDeque::new(),
+            executed_command_ids: VecDeque::new(),
+            handover_consumed: false,
         };
         let grants = std::mem::take(&mut data.grants);
         data.grants = grants
             .into_iter()
             .filter(|grant| crate::grant_ops::valid_server_grant(&data, grant))
             .collect();
+        let floor_meta = FastFloorMeta::new(data.floor.digest_hex.clone(), data.epoch);
         Ok(Self {
             inner: Arc::new(Mutex::new(data)),
             engine: Arc::new(Mutex::new(ChildSlot::empty())),
             uplink_child: Arc::new(Mutex::new(ChildSlot::empty())),
             updater_child: Arc::new(Mutex::new(ChildSlot::empty())),
+            pending_handover: Arc::new(Mutex::new(None)),
             ipc_drops: Arc::new(AtomicU64::new(0)),
             supervised_proxy: Arc::new(Mutex::new(SupervisedProxyIdentity::Inactive)),
             sensor_ingest_limiter: Arc::new(
@@ -364,7 +338,32 @@ impl DaemonState {
             ),
             bundle_push: Arc::new(Mutex::new(())),
             bundle_resend: Arc::new(Mutex::new(None)),
+            floor_meta,
+            interactive_decides_in_flight: Arc::new(AtomicUsize::new(0)),
         })
+    }
+
+    #[must_use]
+    pub(crate) fn floor_snapshot(&self) -> (String, u64) {
+        self.floor_meta.snapshot()
+    }
+
+    #[must_use]
+    pub(crate) fn current_epoch(&self) -> u64 {
+        self.floor_meta.epoch()
+    }
+
+    pub(crate) fn enter_interactive_decide(&self) -> InteractiveDecideGuard {
+        self.interactive_decides_in_flight
+            .fetch_add(1, Ordering::AcqRel);
+        InteractiveDecideGuard {
+            counter: Arc::clone(&self.interactive_decides_in_flight),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn has_interactive_decide_in_flight(&self) -> bool {
+        self.interactive_decides_in_flight.load(Ordering::Acquire) > 0
     }
 
     #[must_use]
@@ -425,7 +424,9 @@ impl DaemonState {
         .map_err(|e| e.to_string())?;
         guard.prior_floor_rules = next_floor.doc.rules.clone();
         guard.floor = next_floor;
-        persist_snapshot(guard)
+        persist_snapshot(guard)?;
+        self.floor_meta.sync(&guard.floor.digest_hex, guard.epoch);
+        Ok(())
     }
 
     pub fn recompile_floor(&self, packs: Option<Vec<PolicyPack>>) -> Result<(), String> {
@@ -838,6 +839,47 @@ mod tests {
             "secondary child fault must never mask recovery reason: {}",
             summary_after_child.degraded_reason
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fast_floor_meta_and_interactive_guard_never_block_on_inner_lock() {
+        let root = crate::dir_guard::private_ephemeral_base_dir()
+            .join(format!("grdr-fast-meta-{}", uuid::Uuid::now_v7().simple()));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::User,
+        )
+        .expect("init state");
+        let (initial_digest, initial_epoch) = state.floor_snapshot();
+        assert_eq!(state.current_epoch(), initial_epoch);
+
+        {
+            let _held = state.inner.lock().expect("lock inner");
+            assert_eq!(
+                state.floor_snapshot(),
+                (initial_digest.clone(), initial_epoch)
+            );
+            assert_eq!(state.current_epoch(), initial_epoch);
+            assert!(!state.has_interactive_decide_in_flight());
+            let guard = state.enter_interactive_decide();
+            assert!(state.has_interactive_decide_in_flight());
+            drop(guard);
+            assert!(!state.has_interactive_decide_in_flight());
+        }
+
+        state
+            .recompile_floor(Some(vec![grdr_model::eval::essentials_pack()]))
+            .expect("recompile floor");
+        let (next_digest, next_epoch) = state.floor_snapshot();
+        assert_eq!(next_epoch, initial_epoch.saturating_add(1));
+        assert_ne!(next_digest, initial_digest);
+        let inner = state.inner.lock().expect("lock inner");
+        assert_eq!(next_digest, inner.floor.digest_hex);
+        assert_eq!(next_epoch, inner.epoch);
+        drop(inner);
 
         let _ = std::fs::remove_dir_all(&root);
     }
