@@ -102,6 +102,7 @@ impl SupervisedProcess {
         }
     }
 
+    #[cfg(test)]
     pub fn kill(&mut self) -> io::Result<()> {
         match self {
             Self::Inherited(child) => child.kill(),
@@ -110,6 +111,7 @@ impl SupervisedProcess {
         }
     }
 
+    #[cfg(test)]
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
         match self {
             Self::Inherited(child) => child.wait(),

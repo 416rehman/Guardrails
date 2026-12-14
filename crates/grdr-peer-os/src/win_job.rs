@@ -205,14 +205,17 @@ mod tests {
             unsafe_code,
             reason = "Verify extended limits via QueryInformationJobObject"
         )]
-        let ok_ext = unsafe {
-            QueryInformationJobObject(
-                job.handle.as_raw_handle() as HANDLE,
-                JobObjectExtendedLimitInformation,
-                (&raw mut queried_ext).cast(),
-                ext_size,
-                &mut returned,
-            )
+        let ok_ext = {
+            // SAFETY: `job.handle` is an open Win32 job handle and `queried_ext` is stack-allocated with exact `ext_size`.
+            unsafe {
+                QueryInformationJobObject(
+                    job.handle.as_raw_handle() as HANDLE,
+                    JobObjectExtendedLimitInformation,
+                    (&raw mut queried_ext).cast(),
+                    ext_size,
+                    &mut returned,
+                )
+            }
         };
         assert_ne!(ok_ext, 0);
         let flags = queried_ext.BasicLimitInformation.LimitFlags;
@@ -229,14 +232,17 @@ mod tests {
             unsafe_code,
             reason = "Verify UI restrictions via QueryInformationJobObject"
         )]
-        let ok_ui = unsafe {
-            QueryInformationJobObject(
-                job.handle.as_raw_handle() as HANDLE,
-                JobObjectBasicUIRestrictions,
-                (&raw mut queried_ui).cast(),
-                ui_size,
-                &mut returned,
-            )
+        let ok_ui = {
+            // SAFETY: `job.handle` is an open Win32 job handle and `queried_ui` is stack-allocated with exact `ui_size`.
+            unsafe {
+                QueryInformationJobObject(
+                    job.handle.as_raw_handle() as HANDLE,
+                    JobObjectBasicUIRestrictions,
+                    (&raw mut queried_ui).cast(),
+                    ui_size,
+                    &mut returned,
+                )
+            }
         };
         assert_ne!(ok_ui, 0);
         assert_ne!(

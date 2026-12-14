@@ -399,12 +399,7 @@ mod win_impl {
         sig_policy.Anonymous.Flags = 0x1;
         match set_policy_raw(ProcessSignaturePolicy, &sig_policy, "BinarySignature") {
             Ok(()) => {}
-            Err((err, _msg))
-                if matches!(
-                    err,
-                    ERROR_ACCESS_DENIED | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER
-                ) =>
-            {
+            Err((ERROR_ACCESS_DENIED | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER, _)) => {
                 partial_reasons.push("microsoft-signed-only-inactive");
             }
             Err((_, msg)) => return Err(PeerError::Unverifiable(msg)),
