@@ -51,6 +51,18 @@ fn a_rebranded_manifest_changes_every_name_and_keeps_the_namespace() {
     assert_eq!(rebuilt.identity.namespace, brand.identity.namespace);
     assert_eq!(rebuilt.windows_scm_services(), brand.windows_scm_services());
     assert_eq!(rebuilt.data_dirs().namespace, brand.identity.namespace);
+    assert_eq!(
+        rebuilt.windows_product_registry_subkey().as_deref(),
+        Some("SOFTWARE\\AcmeSentinel")
+    );
+    let uninstall_toml = include_str!("../../../../deploy/packaging/uninstall.toml");
+    let subkey = brand
+        .windows_product_registry_subkey()
+        .expect("embedded windows product registry subkey");
+    assert!(
+        uninstall_toml.contains(&format!("HKLM\\{subkey}")),
+        "uninstall manifest missing HKLM\\{subkey}"
+    );
 }
 
 #[test]

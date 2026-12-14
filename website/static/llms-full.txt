@@ -1276,7 +1276,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:131fa935d91af39ecdde32f3fb6e93804ac5655ee3690f515ce2d2ab93ee733c -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:2d017815aab5360063d6f4c9ddc55b9c93ea7cc512296bb8af500abc73221876 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1298,7 +1298,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (704 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (719 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1668,6 +1668,17 @@ Generated automatically from `contracts/codes/registry.toml` (704 registered cod
 | `GRDR-INT-0008` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0009` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0010` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INT-0011` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INT-0012` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INT-0013` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INT-0014` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INT-0015` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INT-0016` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INT-0017` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INT-0018` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INT-0019` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INT-0020` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INT-0021` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INTEG-0001` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INTEL-0001` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
 | `GRDR-INTEL-0002` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
@@ -1940,6 +1951,10 @@ Generated automatically from `contracts/codes/registry.toml` (704 registered cod
 | `GRDR-UPDATER-0014` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPDATER-0015` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPDATER-0016` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
+| `GRDR-UPDATER-0017` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
+| `GRDR-UPDATER-0018` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
+| `GRDR-UPDATER-0019` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
+| `GRDR-UPDATER-0020` | `grdr-updater` | `programs/grdr-updater/src/error.rs` |
 | `GRDR-UPLINK-0001` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0002` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0003` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |

@@ -72,4 +72,10 @@ pub(crate) struct Args {
     /// with the service stopped.
     #[arg(long, conflicts_with_all = ["self_test", "enrol_approver"])]
     pub(crate) reset_state: bool,
+    /// Seal a bounded single-use handover marker for the active update slot and exit.
+    #[arg(long, conflicts_with_all = ["self_test", "enrol_approver", "reset_state"])]
+    pub(crate) prepare_handover: bool,
+    /// Resume after an in-place binary swap, adopting preserved listeners and consuming the handover marker.
+    #[arg(long, conflicts_with_all = ["self_test", "enrol_approver", "reset_state", "prepare_handover"])]
+    pub(crate) handover: bool,
 }

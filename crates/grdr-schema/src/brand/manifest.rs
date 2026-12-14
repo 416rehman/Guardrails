@@ -199,4 +199,17 @@ impl BrandManifest {
             os.windows_proxy_service.clone(),
         ]
     }
+
+    /// Registry subkey under `HKLM` where the Windows installer stores product settings
+    /// (`deploy/packaging/wix/generate-services-wxi.mjs`: `SOFTWARE\<compact product name>`).
+    #[must_use]
+    pub fn windows_product_registry_subkey(&self) -> Option<String> {
+        let compact: String = self
+            .identity
+            .product_name
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect();
+        (!compact.is_empty()).then(|| format!("SOFTWARE\\{compact}"))
+    }
 }

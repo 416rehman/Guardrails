@@ -24,6 +24,8 @@ pub(crate) const HOOK_KEYS: &[&str] = &[
     "offline_fallback_alloc_rounds",
     "offline_bucket_pointer_max_bytes",
     "offline_write_max_attempts",
+    "offline_lock_timeout_ms",
+    "offline_lock_poll_ms",
 ];
 pub(crate) const HOOK_ALLOWED_SECTION: (&str, &[&str]) = (HOOK_SECTION, HOOK_KEYS);
 
@@ -41,6 +43,7 @@ const MAX_FALLBACK_ALLOC_ROUNDS: usize = 64;
 const MIN_BUCKET_POINTER_MAX_BYTES: u64 = 64;
 const MAX_BUCKET_POINTER_MAX_BYTES: u64 = 4096;
 const MAX_WRITE_ATTEMPTS: usize = 16;
+const MAX_OFFLINE_LOCK_TIMEOUT_MS: u64 = 60_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointHookLimits {
@@ -68,6 +71,10 @@ pub struct EndpointHookLimits {
     pub offline_bucket_pointer_max_bytes: u64,
     /// Maximum write attempts when an unsealed Protected bucket is reaped mid-write.
     pub offline_write_max_attempts: usize,
+    /// Per-attempt wait timeout in milliseconds when acquiring the offline hook spool file lock.
+    pub offline_lock_timeout_ms: u64,
+    /// Polling interval in milliseconds while waiting for the offline hook spool file lock.
+    pub offline_lock_poll_ms: u64,
 }
 
 pub(crate) fn parse_hook(sections: &SectionMap<'_>) -> Result<EndpointHookLimits, LimitsError> {
@@ -120,6 +127,8 @@ pub(crate) fn parse_hook(sections: &SectionMap<'_>) -> Result<EndpointHookLimits
             HOOK_SECTION,
             "offline_write_max_attempts",
         )?,
+        offline_lock_timeout_ms: req_u64(sections, HOOK_SECTION, "offline_lock_timeout_ms")?,
+        offline_lock_poll_ms: req_u64(sections, HOOK_SECTION, "offline_lock_poll_ms")?,
     })
 }
 
@@ -208,6 +217,18 @@ pub(crate) fn validate_hook(limits: &EndpointHookLimits) -> Result<(), LimitsErr
             reason: format!("must be in 1..={MAX_WRITE_ATTEMPTS}"),
         });
     }
+    if !(1..=MAX_OFFLINE_LOCK_TIMEOUT_MS).contains(&limits.offline_lock_timeout_ms) {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.offline_lock_timeout_ms"),
+            reason: format!("must be in 1..={MAX_OFFLINE_LOCK_TIMEOUT_MS}"),
+        });
+    }
+    if !(1..=limits.offline_lock_timeout_ms).contains(&limits.offline_lock_poll_ms) {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.offline_lock_poll_ms"),
+            reason: "must be in 1..=offline_lock_timeout_ms".to_string(),
+        });
+    }
     Ok(())
 }
 
@@ -230,6 +251,8 @@ mod tests {
             offline_fallback_alloc_rounds: 8,
             offline_bucket_pointer_max_bytes: 256,
             offline_write_max_attempts: 2,
+            offline_lock_timeout_ms: 50,
+            offline_lock_poll_ms: 5,
         };
         assert!(validate_hook(&ok).is_ok());
         for bad in [
@@ -283,6 +306,22 @@ mod tests {
             },
             EndpointHookLimits {
                 offline_write_max_attempts: 0,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                offline_lock_timeout_ms: 0,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                offline_lock_timeout_ms: MAX_OFFLINE_LOCK_TIMEOUT_MS + 1,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                offline_lock_poll_ms: 0,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                offline_lock_poll_ms: 51,
                 ..ok.clone()
             },
         ] {

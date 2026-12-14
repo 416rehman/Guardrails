@@ -23,10 +23,9 @@ pub mod vpa;
 pub(crate) mod vpa_auth;
 pub mod vpa_callout;
 pub mod vpa_jwks;
-#[cfg(test)]
+mod wasm_host;
 pub mod wasm_runtime;
-#[cfg(test)]
-pub(crate) mod wasm_verify;
+mod wasm_verify;
 pub mod yaml_manifest;
 
 #[cfg(test)]
@@ -39,6 +38,8 @@ mod sdk_tests;
 mod test_support;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wasm_tests;
 
 pub use compile_targets::{CompileTargetKind, CompileTargetOutput, compile_down_to_target};
 pub use enrichment::{AssetThreatContext, EnrichedFinding, enrich_finding_context};
@@ -81,6 +82,13 @@ pub use outbox::{
     CircuitBreakerConfig, CircuitState, ExportCursor, ExportEnvelope, ExportStream, OutboxItem,
     OutboxItemState, OutboxLimits, OutboxQueue,
 };
+#[cfg(test)]
+pub use plugin_creds::{
+    HighWaterCursor, MintedShortLivedCredential, PluginCredentialKind, PluginRegistration,
+    PortableIntegrationMember, ReconcilePlan, ReconcilerObject, TenantIntegrationBundle,
+    filter_post_import_replay, mint_short_lived_plugin_credential, plan_siem_reconcile,
+    verify_bundle_secret_free,
+};
 pub use pollers::{
     CompliancePage, CompliancePollRequest, McpRegistryEntry, McpRegistryPage, TimeWindowSlice,
     parse_defender_agents_info, parse_falcon_guardian_entities, parse_mcp_registry_page,
@@ -103,14 +111,11 @@ pub use vpa_callout::{
     CalloutBounds, CalloutOutcome, CalloutProvider, call_restrict_only_provider,
 };
 pub use vpa_jwks::{JwksCache, jwt_key_id};
-#[cfg(test)]
 pub use wasm_runtime::{
-    ComponentLifecycle, EmittedConnectorRecord, HighWaterCursor, MintedShortLivedCredential,
-    PluginCredentialKind, PluginRegistration, PortableIntegrationMember, ReconcilePlan,
-    ReconcilerObject, TenantIntegrationBundle, WasmComponentLimits, WasmComponentManifest,
-    WasmComponentRuntime, WasmExportKind, WasmGrant, WasmInvocationReport, detect_grant_widening,
-    detect_manifest_widening, filter_post_import_replay, mint_short_lived_plugin_credential,
-    plan_siem_reconcile, validate_wasm_component_bytes, verify_bundle_secret_free,
+    CONNECTOR_WORLD, ComponentLifecycle, EmittedConnectorRecord, WasmComponentArtifact,
+    WasmComponentLimits, WasmComponentManifest, WasmComponentRuntime, WasmComponentSignature,
+    WasmExportKind, WasmGrant, WasmHostContext, WasmInvocationFailure, WasmInvocationReport,
+    detect_manifest_widening,
 };
 pub use yaml_manifest::parse_integration_yaml_manifest;
 
@@ -140,6 +145,28 @@ pub enum IntegrationError {
     OutboxState(String),
     #[error("GRDR-INT-0010: transient transport failure: {0}")]
     Transient(String),
+    #[error("GRDR-INT-0011: invalid connector component or declaration")]
+    InvalidComponent,
+    #[error("GRDR-INT-0012: connector component signature or digest is untrusted")]
+    UntrustedComponent,
+    #[error("GRDR-INT-0013: connector component has an unsupported or ungranted host import")]
+    ComponentImports,
+    #[error("GRDR-INT-0014: connector sandbox could not be configured")]
+    ComponentSetup,
+    #[error("GRDR-INT-0015: connector instance is outside the required lifecycle state")]
+    ComponentInactive,
+    #[error("GRDR-INT-0016: connector exhausted its computation budget")]
+    ComponentFuel,
+    #[error("GRDR-INT-0017: connector exceeded its invocation deadline")]
+    ComponentDeadline,
+    #[error("GRDR-INT-0018: connector execution trapped or exceeded a sandbox resource limit")]
+    ComponentTrap,
+    #[error("GRDR-INT-0019: connector host effect outside approved scope")]
+    ComponentEffectDenied,
+    #[error("GRDR-INT-0020: connector host effect could not complete")]
+    ComponentEffect,
+    #[error("GRDR-INT-0021: connector payload is invalid or exceeded its budget")]
+    ComponentPayload,
 }
 
 impl From<grdr_egress::EgressError> for IntegrationError {

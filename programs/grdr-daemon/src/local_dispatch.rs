@@ -76,7 +76,7 @@ pub fn handle_authenticated_client<S: FrameStream>(
                 let mono = clock
                     .boot_uptime()
                     .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-                let epoch = state.inner.lock().map_or(1, |g| g.epoch);
+                let epoch = state.current_epoch();
                 if let Err(err) = chan.send_frame(WireFrame::with_payload(
                     stream_id,
                     0,
@@ -160,7 +160,7 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
     caller: &CallerPrincipal,
     origin: DecisionOrigin,
 ) {
-    let epoch = state.inner.lock().map_or(1, |g| g.epoch);
+    let epoch = state.current_epoch();
     let accepted_mono = clock
         .boot_uptime()
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -238,6 +238,7 @@ pub(crate) fn dispatch_with_access(
     let accessible = match kind {
         LocalCommandKind::Ping
         | LocalCommandKind::Status
+        | LocalCommandKind::UpdateStatus
         | LocalCommandKind::QuerySpool
         | LocalCommandKind::ListReceipts
         | LocalCommandKind::ReadActivity => true,
@@ -296,6 +297,15 @@ pub(crate) fn dispatch_with_access(
         LocalCommandKind::QuerySpool => handle_query_spool(req, state),
         LocalCommandKind::SetRuleMode => {
             crate::rule_ops::handle_set_rule_mode(req, state, privileged_caller, caller)
+        }
+        LocalCommandKind::UpdateStatus
+        | LocalCommandKind::UpdateCheck
+        | LocalCommandKind::UpdateApply
+        | LocalCommandKind::UpdateRollback
+        | LocalCommandKind::UpdatePause
+        | LocalCommandKind::UpdateResume
+        | LocalCommandKind::UpdatePin => {
+            crate::update_ops::handle_local_update_command(kind, req, state, privileged_caller)
         }
         LocalCommandKind::Unspecified => {
             local_err(req, "GRDR-DAEM-0004", "unspecified local command kind")
