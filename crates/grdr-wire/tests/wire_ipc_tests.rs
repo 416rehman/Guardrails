@@ -518,6 +518,56 @@ fn run_peer_auth_checks() -> Result<(), Box<dyn Error>> {
         other => return Err(format!("expected Transient refusal, got {other:?}").into()),
     }
 
+    // Protected Windows daemon authenticating during SERVICE_START_PENDING or transitioning
+    // StartPending -> Running with matching PID and LocalSystem SID must succeed, while Stopped fails.
+    for state in [ScmServiceState::StartPending, ScmServiceState::Running] {
+        let valid_protected = WindowsPeerClaims {
+            pid: 88,
+            peer_sid: "S-1-5-18".into(),
+            integrity_rid: 0x4000,
+            is_app_container: false,
+            logon_session: None,
+            thread_token_open_as_self: false,
+            peer_started_at_100ns: None,
+            server_pid_from_pipe: Some(88),
+            pipe_owner_sid: Some("S-1-5-18".into()),
+            scm_pre_pids: vec![88],
+            scm_post_pids: vec![88],
+            scm_state: state,
+            scm_expected_sid: Some("S-1-5-18".into()),
+        };
+        grdr_wire::peer_policy::verify_server_peer(
+            &OsPeerClaims::Windows(valid_protected),
+            100,
+            &win_cli_policy,
+        )?;
+    }
+    let stopped_protected = WindowsPeerClaims {
+        pid: 88,
+        peer_sid: "S-1-5-18".into(),
+        integrity_rid: 0x4000,
+        is_app_container: false,
+        logon_session: None,
+        thread_token_open_as_self: false,
+        peer_started_at_100ns: None,
+        server_pid_from_pipe: Some(88),
+        pipe_owner_sid: Some("S-1-5-18".into()),
+        scm_pre_pids: vec![88],
+        scm_post_pids: vec![88],
+        scm_state: ScmServiceState::Stopped,
+        scm_expected_sid: Some("S-1-5-18".into()),
+    };
+    if !matches!(
+        grdr_wire::peer_policy::verify_server_peer(
+            &OsPeerClaims::Windows(stopped_protected),
+            100,
+            &win_cli_policy,
+        ),
+        Err(Refusal::UntrustedServerIdentity(_))
+    ) {
+        return Err("Protected server with ScmServiceState::Stopped must fail closed".into());
+    }
+
     // P8 Refusal::Display must redact paths, UIDs, and SIDs.
     let path_refusal = Refusal::UnsafeEndpointPath(grdr_wire::peer_auth::Evidence::PathUnsafe {
         path: "/home/alice/.local/state/guardrails/decide.sock".into(),

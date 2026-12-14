@@ -26,6 +26,12 @@ pub(crate) const IPC_KEYS: &[&str] = &[
     "bundle_resend_max_attempts",
     "proxy_restart_exit_backoff_s",
     "proxy_restart_spawn_backoff_s",
+    "scm_min_wait_ms",
+    "scm_max_wait_ms",
+    "scm_poll_interval_ms",
+    "scm_shutdown_poll_ms",
+    "scm_max_start_args",
+    "scm_max_arg_utf16",
 ];
 pub(crate) const IPC_ALLOWED_SECTION: (&str, &[&str]) = (IPC_SECTION, IPC_KEYS);
 
@@ -49,6 +55,12 @@ pub struct EndpointIpcLimits {
     pub bundle_resend_max_attempts: u32,
     pub proxy_restart_exit_backoff_s: u64,
     pub proxy_restart_spawn_backoff_s: u64,
+    pub scm_min_wait_ms: u64,
+    pub scm_max_wait_ms: u64,
+    pub scm_poll_interval_ms: u64,
+    pub scm_shutdown_poll_ms: u64,
+    pub scm_max_start_args: usize,
+    pub scm_max_arg_utf16: usize,
 }
 
 pub(crate) fn parse_ipc(sections: &SectionMap<'_>) -> Result<EndpointIpcLimits, LimitsError> {
@@ -84,6 +96,12 @@ pub(crate) fn parse_ipc(sections: &SectionMap<'_>) -> Result<EndpointIpcLimits, 
             IPC_SECTION,
             "proxy_restart_spawn_backoff_s",
         )?,
+        scm_min_wait_ms: req_u64(sections, IPC_SECTION, "scm_min_wait_ms")?,
+        scm_max_wait_ms: req_u64(sections, IPC_SECTION, "scm_max_wait_ms")?,
+        scm_poll_interval_ms: req_u64(sections, IPC_SECTION, "scm_poll_interval_ms")?,
+        scm_shutdown_poll_ms: req_u64(sections, IPC_SECTION, "scm_shutdown_poll_ms")?,
+        scm_max_start_args: req_usize(sections, IPC_SECTION, "scm_max_start_args")?,
+        scm_max_arg_utf16: req_usize(sections, IPC_SECTION, "scm_max_arg_utf16")?,
     })
 }
 
@@ -142,9 +160,47 @@ pub(crate) fn validate_ipc(ipc: &EndpointIpcLimits) -> Result<(), LimitsError> {
             "endpoint.ipc.proxy_restart_spawn_backoff_s",
             ipc.proxy_restart_spawn_backoff_s,
         ),
+        ("endpoint.ipc.scm_min_wait_ms", ipc.scm_min_wait_ms),
+        ("endpoint.ipc.scm_max_wait_ms", ipc.scm_max_wait_ms),
+        (
+            "endpoint.ipc.scm_poll_interval_ms",
+            ipc.scm_poll_interval_ms,
+        ),
+        (
+            "endpoint.ipc.scm_shutdown_poll_ms",
+            ipc.scm_shutdown_poll_ms,
+        ),
+        (
+            "endpoint.ipc.scm_max_start_args",
+            u64::try_from(ipc.scm_max_start_args).unwrap_or(u64::MAX),
+        ),
+        (
+            "endpoint.ipc.scm_max_arg_utf16",
+            u64::try_from(ipc.scm_max_arg_utf16).unwrap_or(u64::MAX),
+        ),
     ] {
         ensure_positive_u64(k, v)?;
     }
+    ensure_le(
+        "endpoint.ipc.scm_min_wait_ms",
+        ipc.scm_min_wait_ms,
+        ipc.scm_max_wait_ms,
+    )?;
+    ensure_le(
+        "endpoint.ipc.scm_poll_interval_ms",
+        ipc.scm_poll_interval_ms,
+        ipc.scm_max_wait_ms,
+    )?;
+    ensure_le(
+        "endpoint.ipc.scm_shutdown_poll_ms",
+        ipc.scm_shutdown_poll_ms,
+        ipc.scm_max_wait_ms,
+    )?;
+    ensure_le(
+        "endpoint.ipc.child_startup_timeout_ms",
+        ipc.child_startup_timeout_ms,
+        ipc.scm_max_wait_ms,
+    )?;
     ensure_le(
         "endpoint.ipc.read_timeout_ms",
         ipc.read_timeout_ms,
@@ -186,6 +242,12 @@ mod tests {
             bundle_resend_max_attempts: 6,
             proxy_restart_exit_backoff_s: 2,
             proxy_restart_spawn_backoff_s: 5,
+            scm_min_wait_ms: 100,
+            scm_max_wait_ms: 60_000,
+            scm_poll_interval_ms: 25,
+            scm_shutdown_poll_ms: 100,
+            scm_max_start_args: 64,
+            scm_max_arg_utf16: 32_768,
         };
         assert!(validate_ipc(&good).is_ok());
         for bad in [

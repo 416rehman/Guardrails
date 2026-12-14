@@ -59,6 +59,8 @@ pub mod win_peer;
 #[cfg(windows)]
 mod win_proc;
 #[cfg(windows)]
+mod win_service_acl;
+#[cfg(windows)]
 mod win_spool_acl;
 #[cfg(windows)]
 mod win_tcb;

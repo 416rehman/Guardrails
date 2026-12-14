@@ -483,6 +483,7 @@ mod tests {
                 &[],
                 &guard.forced_deny_rule_ids,
                 engine_required,
+                crate::dir_guard::DirTrust::UserOwned,
                 guard.epoch,
                 1_900_000_000,
                 &guard.state_dir,

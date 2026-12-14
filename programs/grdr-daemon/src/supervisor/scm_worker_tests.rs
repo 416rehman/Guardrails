@@ -66,7 +66,7 @@ fn private_pipe_handshake_accepts_expected_pid_and_rejects_mismatched_pid() {
     };
     use grdr_peer_os::win_worker_containment::daemon_client_identity_policy;
     use grdr_wire::frame::IPC_WIRE_VERSION;
-    use grdr_wire::messages::{ChannelProfileKind, HelloFrame};
+    use grdr_wire::messages::ChannelProfileKind;
     use grdr_wire::peer_auth::open;
 
     let my_sid = current_process_sid().expect("current sid");
@@ -144,6 +144,9 @@ fn private_pipe_handshake_accepts_expected_pid_and_rejects_mismatched_pid() {
             )
         });
 
+        use grdr_wire::messages::HelloFrame;
+        use grdr_wire::peer_auth::{Refusal, VerifiedPeer};
+
         let result = accept_verified_private_pipe_worker(
             &mut acceptor,
             EndpointServiceKind::ProviderEngine,
@@ -151,13 +154,14 @@ fn private_pipe_handshake_accepts_expected_pid_and_rejects_mismatched_pid() {
             &server_policy,
             expected_sid,
             &budget,
+            None::<fn(&VerifiedPeer, &HelloFrame) -> Result<(), Refusal>>,
         );
         let client_res = client_thread.join().expect("client thread");
         if should_accept {
+            let accepted = result.expect("matching PID + SID must accept");
             assert!(
-                result.is_ok(),
-                "matching PID + SID must accept: {:?}",
-                result.err()
+                accepted.peer_started_at_100ns > 0,
+                "accepted worker must report non-zero start time"
             );
             assert!(
                 client_res.is_ok(),
@@ -165,7 +169,10 @@ fn private_pipe_handshake_accepts_expected_pid_and_rejects_mismatched_pid() {
                 client_res.err()
             );
         } else {
-            let err = result.expect_err("mismatched GetNamedPipeClientProcessId or SID must fail");
+            let err = match result {
+                Ok(_) => panic!("mismatched GetNamedPipeClientProcessId or SID must fail"),
+                Err(err) => err,
+            };
             assert!(
                 err.to_string()
                     .contains(grdr_wire::CODE_WIRE_PEER_PID_REUSE)
@@ -203,9 +210,11 @@ fn scm_proxy_worker_heartbeat_exit_and_clean_stop_transitions() {
     use grdr_wire::messages::{ChannelProfileKind, HeartbeatFrame, HelloFrame};
     use grdr_wire::peer_auth::open;
 
-    use crate::state::{DaemonState, now_wall};
+    use super::worker_process::ScmWorkerProcess;
+    use crate::state::{DaemonState, ProcessIdentity, SupervisedProxyIdentity, now_wall};
     use crate::supervisor::child_link::ChildLink;
     use crate::supervisor::scm_proxy::ScmProxyWorker;
+    use grdr_wire::peer_auth::VerifiedPeer;
 
     let my_sid = current_process_sid().expect("current sid");
     let my_pid = std::process::id();
@@ -248,6 +257,8 @@ fn scm_proxy_worker_heartbeat_exit_and_clean_stop_transitions() {
     .expect("daemon state");
 
     let client_pipe = pipe_name.clone();
+    let reg_slot = std::sync::Arc::clone(&daemon_state.supervised_proxy);
+    let client_reg_slot = std::sync::Arc::clone(&reg_slot);
     let proxy_thread = std::thread::spawn(move || {
         let (names, client_policy) =
             daemon_client_identity_policy(Profile::User).expect("client policy");
@@ -282,6 +293,19 @@ fn scm_proxy_worker_heartbeat_exit_and_clean_stop_transitions() {
             65_536,
         )
         .expect("open");
+        {
+            let guard = client_reg_slot.lock().expect("lock client proxy identity");
+            assert!(
+                matches!(
+                    &*guard,
+                    SupervisedProxyIdentity::Running(ProcessIdentity {
+                        pid,
+                        started_at_ticks,
+                    }) if *pid == my_pid && *started_at_ticks != 0
+                ),
+                "proxy identity must already be Running when open() returns ReadyFrame"
+            );
+        }
         let frame = chan.recv_frame().expect("recv heartbeat");
         if let Some(WirePayload::Heartbeat(hb)) = frame.payload {
             let reply = WireFrame::with_payload(
@@ -300,28 +324,49 @@ fn scm_proxy_worker_heartbeat_exit_and_clean_stop_transitions() {
         drop(chan);
     });
 
-    let channel = accept_verified_private_pipe_worker(
+    let reg_hook_slot = std::sync::Arc::clone(&reg_slot);
+    let accepted = accept_verified_private_pipe_worker(
         &mut acceptor,
         EndpointServiceKind::ProviderProxy,
         my_pid,
         &server_policy,
         &my_sid,
         &budget,
+        Some(|peer: &VerifiedPeer, _hello: &HelloFrame| {
+            let started_at_ticks = peer.started_at_ticks().unwrap_or(0);
+            assert_ne!(started_at_ticks, 0);
+            let mut guard = reg_hook_slot.lock().expect("lock proxy identity");
+            *guard = SupervisedProxyIdentity::Running(ProcessIdentity {
+                pid: peer.pid().unwrap_or(0),
+                started_at_ticks,
+            });
+            Ok(())
+        }),
     )
     .expect("accept proxy pipe");
+    assert!(
+        daemon_state.is_supervised_proxy_peer(Some(my_pid), Some(accepted.peer_started_at_100ns)),
+        "SupervisedProxyIdentity must be Running before ReadyFrame returns"
+    );
 
-    let link = ChildLink::start(ChildRole::Uplink, channel, budget).expect("start link");
+    // Mismatched creation timestamp must fail closed with PidReuse instead of opening handle.
+    assert!(matches!(
+        open_worker_process_for_job(my_pid, Some(accepted.peer_started_at_100ns.wrapping_add(1))),
+        Err(grdr_peer_os::PeerError::PidReuse)
+    ));
+
+    let link = ChildLink::start(ChildRole::Proxy, accepted.channel, budget).expect("start link");
     let now = now_wall();
     let mut monitor = ChildHeartbeatMonitor::new("grdr-proxy", now);
     monitor.mark_running(my_pid, now);
 
-    let proc_handle =
-        grdr_peer_os::win_worker_containment::open_worker_process_for_job(my_pid, None)
-            .expect("open handle");
+    let proc_handle = open_worker_process_for_job(my_pid, Some(accepted.peer_started_at_100ns))
+        .expect("open handle with verified start time");
     let mut worker = ScmProxyWorker::new_for_test(
         ScmWorkerProcess::new_for_test(
             "GuardrailsNonExistentServiceForUnitTest",
             my_pid,
+            accepted.peer_started_at_100ns,
             50,
             Some(proc_handle),
         ),
@@ -340,7 +385,53 @@ fn scm_proxy_worker_heartbeat_exit_and_clean_stop_transitions() {
             break;
         }
     }
-    assert!(fault.is_err(), "closed proxy pipe must fault tick cleanly");
+    let err = fault.expect_err("closed proxy pipe must fault tick cleanly");
+    assert!(
+        matches!(
+            err,
+            SupervisorError::LinkFailed {
+                role: "grdr-proxy",
+                ..
+            }
+        ),
+        "expected ChildRole::Proxy LinkFailed error, got {err:?}"
+    );
     worker.close_and_stop();
     let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[cfg(windows)]
+#[test]
+fn protected_client_policy_and_worker_stop_idempotency_hold() {
+    use grdr_peer_os::win_worker_containment::daemon_client_identity_policy;
+    use grdr_wire::peer_auth::{ClientIdentityPolicy, Profile};
+
+    let (names, policy) =
+        daemon_client_identity_policy(Profile::Protected).expect("protected client policy");
+    assert!(!names.is_empty());
+    assert_eq!(
+        policy,
+        ClientIdentityPolicy {
+            profile: Profile::Protected,
+            allowed_server_uids: vec![],
+            expected_windows_sids: vec!["S-1-5-18".to_owned()],
+            minimum_integrity_rid: 0x3000,
+            require_start_time_before_connect: true,
+            require_kernel_peer_token: false,
+        }
+    );
+
+    let mut proc = super::worker_process::ScmWorkerProcess::new_for_test(
+        "GuardrailsNonExistentServiceForUnitTest",
+        std::process::id(),
+        12345,
+        50,
+        None,
+    );
+    assert_eq!(proc.started_at_100ns(), 12345);
+    let first = proc.stop_and_wait().expect("first stop");
+    let second = proc
+        .stop_and_wait()
+        .expect("second stop must reuse cached exit");
+    assert_eq!(first, second);
 }

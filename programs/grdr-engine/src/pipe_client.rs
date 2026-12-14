@@ -15,16 +15,6 @@ use grdr_wire::windows_identity::{DeclaredWindowsIdentities, WindowsServiceRole}
 
 use crate::types::{Args, EngineError, parse_install_profile, resolve_default_detect_mode};
 
-#[cfg(windows)]
-struct SystemTimestampSource;
-
-#[cfg(windows)]
-impl grdr_ipc_os::transport::TimestampSource for SystemTimestampSource {
-    fn now_utc(&self) -> jiff::Timestamp {
-        jiff::Timestamp::now()
-    }
-}
-
 pub(crate) struct ResolvedEngineConfig {
     pub(crate) device_id: String,
     pub(crate) max_sessions: usize,
@@ -33,6 +23,16 @@ pub(crate) struct ResolvedEngineConfig {
     pub(crate) infer_bin: Option<PathBuf>,
     pub(crate) ipc_pipe: Option<String>,
     pub(crate) notify_scm_running: bool,
+}
+
+#[cfg(windows)]
+struct SystemTimestampSource;
+
+#[cfg(windows)]
+impl grdr_ipc_os::transport::TimestampSource for SystemTimestampSource {
+    fn now_utc(&self) -> jiff::Timestamp {
+        jiff::Timestamp::now()
+    }
 }
 
 #[cfg(windows)]
@@ -125,17 +125,19 @@ pub(crate) fn run_resolved_pipe_loop(cfg: ResolvedEngineConfig) -> Result<(), En
         .ok_or_else(|| EngineError::PeerRejected("missing --ipc-pipe".to_owned()))?;
     let limits = grdr_wire::limits::embedded_limits()
         .map_err(|err| EngineError::IpcFrame(err.to_string()))?;
+    let watchdog_ms = limits.daemon_heartbeat_watchdog_ms();
     let read_timeout = std::time::Duration::from_millis(
         limits
             .read_timeout_ms
-            .clamp(100, crate::types::DAEMON_HEARTBEAT_TIMEOUT_MS),
+            .clamp(limits.scm_min_wait_ms, watchdog_ms),
     );
     let mut chan = open_verified_named_pipe(
         pipe_name,
         cfg.profile,
         cfg.notify_scm_running,
+        cfg.infer_bin.is_some(),
         read_timeout,
-        limits.max_frame_bytes,
+        &limits,
     )?;
     crate::run_authenticated_engine_loop(
         &mut chan,
@@ -162,8 +164,9 @@ pub(crate) fn open_verified_named_pipe(
     pipe_name: &str,
     profile: InstallProfile,
     notify_scm_running: bool,
+    allow_child_processes: bool,
     read_timeout: std::time::Duration,
-    max_frame_bytes: usize,
+    limits: &grdr_wire::limits::EmbeddedLimits,
 ) -> Result<
     grdr_wire::peer_auth::AuthenticatedChannel<
         grdr_ipc_os::proto_io::ProtoIpcStream<grdr_ipc_os::WindowsNamedPipeLink>,
@@ -179,11 +182,14 @@ pub(crate) fn open_verified_named_pipe(
         current_filetime_100ns, probe_scm_services, read_windows_pipe_server,
     };
     use grdr_peer_os::win_worker_containment::{
-        apply_engine_self_containment, daemon_client_identity_policy,
+        apply_engine_mitigations, daemon_client_identity_policy, lower_engine_to_low_integrity,
     };
     use grdr_wire::frame::IPC_WIRE_VERSION;
     use grdr_wire::messages::{ChannelProfileKind, EndpointServiceKind, HelloFrame};
     use grdr_wire::peer_auth::{OsPeerClaims, Profile, open};
+
+    let containment = apply_engine_mitigations(allow_child_processes)
+        .map_err(|err| EngineError::PeerRejected(format!("engine mitigations: {err}")))?;
 
     let auth_profile = if profile == InstallProfile::Protected {
         Profile::Protected
@@ -198,7 +204,7 @@ pub(crate) fn open_verified_named_pipe(
     };
     let pre_scm = probe_scm_services(&daemon_name_refs);
     let connect_deadline =
-        IpcDeadline::from_millis_capped(crate::types::DAEMON_HEARTBEAT_TIMEOUT_MS, 60_000);
+        IpcDeadline::from_millis_capped(limits.child_startup_timeout_ms, limits.scm_max_wait_ms);
     let link = WindowsNamedPipeConnector::with_policy(WindowsPipeOpenPolicy::default())
         .connect(&addr, connect_deadline, &SystemTimestampSource)
         .map_err(|err| EngineError::IpcFrame(err.to_string()))?;
@@ -218,6 +224,10 @@ pub(crate) fn open_verified_named_pipe(
     grdr_wire::fill_random_bytes(&mut nonce)
         .map_err(|err| EngineError::IpcFrame(err.to_string()))?;
     let stream = ProtoIpcStream::with_timeouts(link, read_timeout, read_timeout);
+    let mut capabilities = vec!["grdr-engine".to_owned()];
+    if let Some(partial) = containment.joined_reason() {
+        capabilities.push(format!("sandbox-partial:{partial}"));
+    }
     let (channel, _ready) = open(
         stream,
         &OsPeerClaims::Windows(claims),
@@ -233,15 +243,14 @@ pub(crate) fn open_verified_named_pipe(
             },
             client_nonce: nonce.to_vec(),
             pid: std::process::id(),
-            capabilities: vec!["grdr-engine".to_owned()],
+            capabilities,
         },
-        max_frame_bytes,
+        limits.max_frame_bytes,
     )
     .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
 
-    // Lower token integrity after the daemon handshake verifies High IL and before untrusted frames.
-    apply_engine_self_containment()
-        .map_err(|err| EngineError::PeerRejected(format!("engine self-containment: {err}")))?;
+    lower_engine_to_low_integrity()
+        .map_err(|err| EngineError::PeerRejected(format!("engine low integrity: {err}")))?;
     Ok(channel)
 }
 
@@ -250,8 +259,9 @@ pub(crate) fn open_verified_named_pipe(
     _pipe_name: &str,
     _profile: InstallProfile,
     _notify_scm_running: bool,
+    _allow_child_processes: bool,
     _read_timeout: std::time::Duration,
-    _max_frame_bytes: usize,
+    _limits: &grdr_wire::limits::EmbeddedLimits,
 ) -> Result<
     grdr_wire::peer_auth::AuthenticatedChannel<
         grdr_ipc_os::proto_io::DuplexPipe<std::fs::File, std::fs::File>,

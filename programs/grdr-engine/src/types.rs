@@ -21,7 +21,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub(crate) const DEFAULT_MAX_ENGINE_SESSIONS: usize = 256;
-pub(crate) const DAEMON_HEARTBEAT_TIMEOUT_MS: u64 = 5_000;
 pub(crate) const CREDIT_REPLENISH_BATCH: u32 = DEFAULT_INITIAL_CREDIT / 2;
 
 pub(crate) const RESERVED_INTERNAL_REQUEST_PREFIX: &str = "__grdr_";
@@ -51,7 +50,7 @@ pub(crate) const RECORD_TYPE_COMPILED_DOWN: &str = "compiled_down";
 pub(crate) enum EngineError {
     #[error("GRDR-ENGINE-0001: IPC framing error: {0}")]
     IpcFrame(String),
-    #[error("GRDR-ENGINE-0002: inherited peer handshake rejected: {0}")]
+    #[error("GRDR-ENGINE-0002: peer handshake rejected: {0}")]
     PeerRejected(String),
     #[error("GRDR-ENGINE-0003: invalid policy bundle payload: {0}")]
     InvalidBundle(String),

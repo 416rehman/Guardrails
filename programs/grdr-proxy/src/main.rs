@@ -275,10 +275,15 @@ async fn run_proxy(cli: Cli, is_scm_service: bool) -> Result<(), Box<dyn std::er
     } else if cli.exit_with_parent {
         spawn_stdin_eof_watcher(shutdown_tx.clone())?;
     }
+    let limits = grdr_wire::limits::embedded_limits()?;
+    let poll_ms = limits.scm_shutdown_poll_ms;
+    let ctrl_timeout_ms = limits.connect_timeout_ms;
+    let poll_cap_ms = limits.scm_max_wait_ms;
+
     if is_scm_service {
         let scm_shutdown_tx = shutdown_tx;
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_millis(100));
+            let mut ticker = tokio::time::interval(Duration::from_millis(poll_ms));
             loop {
                 ticker.tick().await;
                 if grdr_os_service::unix_control::shutdown_requested() {
@@ -297,7 +302,7 @@ async fn run_proxy(cli: Cli, is_scm_service: bool) -> Result<(), Box<dyn std::er
             while !*ctrl_shutdown.borrow() {
                 tokio::select! {
                     _ = ctrl_shutdown.changed() => break,
-                    res = serve_local_control_once(&bound, Arc::clone(&ctrl_state), 500) => {
+                    res = serve_local_control_once(&bound, Arc::clone(&ctrl_state), ctrl_timeout_ms) => {
                         match res {
                             Ok(_) => {}
                             Err(ProxyError::Transport(ref msg)) if msg.contains("timed out") => {}
@@ -313,7 +318,8 @@ async fn run_proxy(cli: Cli, is_scm_service: bool) -> Result<(), Box<dyn std::er
     }
 
     let poll_state = Arc::clone(&state);
-    let poll_interval = Duration::from_millis(cli.control_poll_ms.clamp(500, 60_000));
+    let poll_interval =
+        Duration::from_millis(cli.control_poll_ms.clamp(ctrl_timeout_ms, poll_cap_ms));
     let mut poll_shutdown = shutdown_rx.clone();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(poll_interval);

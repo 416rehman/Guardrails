@@ -3,7 +3,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 //! Cross-platform process abstraction over inherited `std::process::Child` workers and
-//! Windows SCM worker services (`ChildRole::Engine`, `ChildRole::Uplink`).
+//! Windows SCM worker services (`ChildRole::Engine`, `ChildRole::Uplink`, `ChildRole::Proxy`).
 
 use std::io;
 use std::process::{Child, ExitStatus};
@@ -18,6 +18,11 @@ use grdr_wire::peer_auth::{
 use crate::supervisor::scm_worker::ScmWorkerProcess;
 use crate::supervisor::{ChildRole, SupervisorError};
 
+const MEMORY_HARD_NUMERATOR: u32 = 15;
+const MEMORY_RESTART_NUMERATOR: u32 = 13;
+const MEMORY_RUNG_DENOMINATOR: u32 = 10;
+const MEMORY_MIN_MB: u32 = 16;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryRungs {
     pub soft_mb: u32,
@@ -25,36 +30,42 @@ pub struct MemoryRungs {
     pub hard_mb: u32,
 }
 
+/// Underlying OS process handle supervised by [`crate::supervisor::SupervisedChild`].
+pub enum SupervisedProcess {
+    Inherited(Child),
+    #[cfg(windows)]
+    ScmService(ScmWorkerProcess),
+}
+
 impl MemoryRungs {
-    #[must_use]
-    pub fn for_role(role: ChildRole) -> Self {
-        let soft_mb = match grdr_wire::limits::embedded_limits() {
-            Ok(cfg) => match role {
-                ChildRole::Engine => cfg.engine_memory_mb,
-                ChildRole::Uplink => cfg.uplink_memory_mb,
-                ChildRole::Updater => cfg.updater_memory_mb,
-            },
-            Err(_) => 32,
+    pub fn for_role(role: ChildRole) -> Result<Self, SupervisorError> {
+        let cfg = grdr_wire::limits::embedded_limits()
+            .map_err(|err| SupervisorError::LimitsUnavailable(err.to_string()))?;
+        let soft_mb = match role {
+            ChildRole::Engine => cfg.engine_memory_mb,
+            ChildRole::Uplink => cfg.uplink_memory_mb,
+            ChildRole::Proxy => cfg.proxy_memory_mb,
+            ChildRole::Updater => cfg.updater_memory_mb,
         };
         let hard_mb = soft_mb
-            .saturating_mul(15)
+            .saturating_mul(MEMORY_HARD_NUMERATOR)
             .saturating_add(9)
-            .saturating_div(10)
-            .max(16);
+            .saturating_div(MEMORY_RUNG_DENOMINATOR)
+            .max(MEMORY_MIN_MB);
         let restart_mb = if role == ChildRole::Engine {
             soft_mb
-                .saturating_mul(13)
+                .saturating_mul(MEMORY_RESTART_NUMERATOR)
                 .saturating_add(9)
-                .saturating_div(10)
-                .max(16)
+                .saturating_div(MEMORY_RUNG_DENOMINATOR)
+                .max(MEMORY_MIN_MB)
         } else {
             hard_mb
         };
-        Self {
+        Ok(Self {
             soft_mb,
             restart_mb,
             hard_mb,
-        }
+        })
     }
 
     #[must_use]
@@ -71,13 +82,6 @@ impl MemoryRungs {
     pub const fn hard_bytes(self) -> u64 {
         (self.hard_mb as u64).saturating_mul(1024 * 1024)
     }
-}
-
-/// Underlying OS process handle supervised by [`crate::supervisor::SupervisedChild`].
-pub enum SupervisedProcess {
-    Inherited(Child),
-    #[cfg(windows)]
-    ScmService(ScmWorkerProcess),
 }
 
 impl SupervisedProcess {
@@ -102,10 +106,7 @@ impl SupervisedProcess {
         match self {
             Self::Inherited(child) => child.kill(),
             #[cfg(windows)]
-            Self::ScmService(scm) => {
-                scm.stop_and_wait();
-                Ok(())
-            }
+            Self::ScmService(scm) => scm.stop_and_wait().map(|_| ()),
         }
     }
 
@@ -113,10 +114,21 @@ impl SupervisedProcess {
         match self {
             Self::Inherited(child) => child.wait(),
             #[cfg(windows)]
+            Self::ScmService(scm) => scm.stop_and_wait(),
+        }
+    }
+
+    pub fn kill_and_wait(&mut self) {
+        match self {
+            Self::Inherited(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            #[cfg(windows)]
             Self::ScmService(scm) => {
-                use std::os::windows::process::ExitStatusExt as _;
-                scm.stop_and_wait();
-                Ok(ExitStatus::from_raw(0))
+                if let Err(err) = scm.stop_and_wait() {
+                    tracing::warn!(pid = scm.pid(), error = %err, "failed stopping SCM worker");
+                }
             }
         }
     }

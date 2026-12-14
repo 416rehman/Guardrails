@@ -63,7 +63,7 @@ impl<S: FrameStream> PendingPeer<S> {
     }
 
     pub fn first_frame_with_claims<F>(
-        mut self,
+        self,
         expected_service: EndpointServiceKind,
         floor_digest: &str,
         epoch: u64,
@@ -73,6 +73,32 @@ impl<S: FrameStream> PendingPeer<S> {
     ) -> Result<(AuthenticatedChannel<S>, HelloFrame), Refusal>
     where
         F: FnOnce(&mut S) -> Result<OsPeerClaims, Refusal>,
+    {
+        self.first_frame_with_hooks(
+            expected_service,
+            floor_digest,
+            epoch,
+            handover_stage,
+            max_frame_bytes,
+            post_read,
+            None::<fn(&VerifiedPeer, &HelloFrame) -> Result<(), Refusal>>,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn first_frame_with_hooks<F, R>(
+        mut self,
+        expected_service: EndpointServiceKind,
+        floor_digest: &str,
+        epoch: u64,
+        handover_stage: HandoverStage,
+        max_frame_bytes: usize,
+        post_read: Option<F>,
+        before_ready: Option<R>,
+    ) -> Result<(AuthenticatedChannel<S>, HelloFrame), Refusal>
+    where
+        F: FnOnce(&mut S) -> Result<OsPeerClaims, Refusal>,
+        R: FnOnce(&VerifiedPeer, &HelloFrame) -> Result<(), Refusal>,
     {
         let bounded_max = validate_max_frame_limit(max_frame_bytes)?;
         let bytes = self.stream.recv_frame_bytes(bounded_max).map_err(|err| {
@@ -97,6 +123,12 @@ impl<S: FrameStream> PendingPeer<S> {
                 return Err(refusal);
             }
         };
+        if let Some(hook) = before_ready
+            && let Err(refusal) = hook(&peer, &hello)
+        {
+            self.send_handshake_refusal(frame.stream_id, &refusal, bounded_max);
+            return Err(refusal);
+        }
 
         let mut server_entropy = [0u8; SERVER_NONCE_ENTROPY_LEN];
         fill_random(&mut server_entropy).map_err(|_| {

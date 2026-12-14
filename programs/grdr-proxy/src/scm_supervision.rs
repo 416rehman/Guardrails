@@ -51,27 +51,41 @@ pub fn start_pipe_supervision(
     };
     use grdr_wire::peer_auth::{Evidence, OsPeerClaims, Refusal, open};
 
-    let limits = embedded_limits().map_err(|e| io::Error::other(e.to_string()))?;
+    use crate::CODE_PROXY_SCM_SUPERVISION;
+    use grdr_wire::{CODE_WIRE_IPC_END_OF_STREAM, CODE_WIRE_IPC_TIMED_OUT};
+
+    let map_scm = |context: &str, err: &dyn std::fmt::Display| {
+        io::Error::other(format!("{CODE_PROXY_SCM_SUPERVISION}: {context}: {err}"))
+    };
+    let map_denied = |context: &str, err: &dyn std::fmt::Display| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{CODE_PROXY_SCM_SUPERVISION}: {context}: {err}"),
+        )
+    };
+
+    let limits = embedded_limits().map_err(|e| map_scm("embedded limits", &e))?;
     let (daemon_names, client_policy) = daemon_client_identity_policy(profile)
-        .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
+        .map_err(|e| map_denied("daemon identity policy", &e))?;
     let daemon_name_refs: Vec<&str> = daemon_names.iter().map(String::as_str).collect();
     let addr = LocalEndpointAddress::WindowsPipe { pipe_name };
     let pre_scm = probe_scm_services(&daemon_name_refs);
-    let connect_deadline = IpcDeadline::from_millis_capped(limits.child_startup_timeout_ms, 60_000);
+    let connect_deadline =
+        IpcDeadline::from_millis_capped(limits.child_startup_timeout_ms, limits.scm_max_wait_ms);
     let link = WindowsNamedPipeConnector::with_policy(WindowsPipeOpenPolicy::default())
         .connect(&addr, connect_deadline, &SystemTimestampSource)
-        .map_err(|e| io::Error::other(e.to_string()))?;
+        .map_err(|e| map_scm("connect daemon pipe", &e))?;
     let claims =
         read_windows_pipe_server(link.borrowed_handle(), profile, &daemon_name_refs, &pre_scm)
-            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
+            .map_err(|e| map_denied("verify daemon pipe server", &e))?;
     let connected_ticks = current_filetime_100ns();
     if notify_scm_running {
-        report_scm_state(ScmState::Running, 0).map_err(|e| io::Error::other(e.to_string()))?;
+        report_scm_state(ScmState::Running, 0).map_err(|e| map_scm("report SCM running", &e))?;
     }
     let read_timeout = Duration::from_millis(limits.read_timeout_ms.max(1));
     let stream = ProtoIpcStream::with_timeouts(link, read_timeout, read_timeout);
     let mut nonce = [0u8; 32];
-    grdr_wire::fill_random_bytes(&mut nonce).map_err(|e| io::Error::other(e.to_string()))?;
+    grdr_wire::fill_random_bytes(&mut nonce).map_err(|e| map_scm("nonce RNG", &e))?;
     let (mut chan, _ready) = open(
         stream,
         &OsPeerClaims::Windows(claims),
@@ -91,7 +105,8 @@ pub fn start_pipe_supervision(
         },
         limits.max_frame_bytes,
     )
-    .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
+    .map_err(|e| map_denied("open daemon pipe", &e))?;
+    let watchdog_ms = limits.daemon_heartbeat_watchdog_ms();
 
     std::thread::Builder::new()
         .name("grdr-proxy-scm-pipe".to_owned())
@@ -131,24 +146,41 @@ pub fn start_pipe_supervision(
                         }
                     }
                     Err(Refusal::ProtocolRejected(Evidence::FrameError { ref detail }))
-                        if detail.contains(grdr_wire::CODE_WIRE_IPC_TIMED_OUT) =>
+                        if detail.contains(CODE_WIRE_IPC_END_OF_STREAM) =>
+                    {
+                        break;
+                    }
+                    Err(Refusal::ProtocolRejected(Evidence::FrameError { ref detail }))
+                        if detail.contains(CODE_WIRE_IPC_TIMED_OUT) =>
                     {
                         if shutdown_requested() {
                             break;
                         }
                         timeout_elapsed_ms =
                             timeout_elapsed_ms.saturating_add(limits.read_timeout_ms);
-                        if timeout_elapsed_ms >= 5_000 {
-                            tracing::warn!("grdr-proxy daemon heartbeat watchdog timed out");
+                        if timeout_elapsed_ms >= watchdog_ms {
+                            tracing::warn!(
+                                code = CODE_PROXY_SCM_SUPERVISION,
+                                watchdog_ms,
+                                "grdr-proxy daemon heartbeat watchdog timed out"
+                            );
                             break;
                         }
                     }
-                    Err(_) => break,
+                    Err(ref err) => {
+                        tracing::warn!(
+                            code = CODE_PROXY_SCM_SUPERVISION,
+                            %err,
+                            "grdr-proxy daemon supervision channel closed"
+                        );
+                        break;
+                    }
                 }
             }
             let _ = shutdown_tx.send(true);
         })
         .map(|_| ())
+        .map_err(|e| map_scm("spawn proxy pipe thread", &e))
 }
 
 #[cfg(not(windows))]

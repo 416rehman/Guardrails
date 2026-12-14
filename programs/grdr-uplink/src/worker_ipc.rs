@@ -111,7 +111,8 @@ pub fn run_named_pipe_daemon_worker(
         pipe_name: pipe_name.to_string(),
     };
     let pre_scm = probe_scm_services(&daemon_name_refs);
-    let connect_deadline = IpcDeadline::from_millis_capped(limits.child_startup_timeout_ms, 60_000);
+    let connect_deadline =
+        IpcDeadline::from_millis_capped(limits.child_startup_timeout_ms, limits.scm_max_wait_ms);
     let link = WindowsNamedPipeConnector::with_policy(WindowsPipeOpenPolicy::default())
         .connect(&addr, connect_deadline, &SystemTimestampSource)
         .map_err(|e| format!("GRDR-UPLINK-0012: connect daemon pipe failed: {e}"))?;
@@ -194,12 +195,12 @@ fn run_uplink_worker_channel<S: FrameStream>(
                 if grdr_os_service::unix_control::shutdown_requested() {
                     break;
                 }
+                let watchdog_ms = limits.daemon_heartbeat_watchdog_ms();
                 timeout_elapsed_ms = timeout_elapsed_ms.saturating_add(limits.read_timeout_ms);
-                if timeout_elapsed_ms >= 5_000 {
-                    return Err(
-                        "GRDR-UPLINK-0013: daemon heartbeat watchdog timeout exceeded 5s"
-                            .to_string(),
-                    );
+                if timeout_elapsed_ms >= watchdog_ms {
+                    return Err(format!(
+                        "GRDR-UPLINK-0013: daemon heartbeat watchdog timeout exceeded {watchdog_ms} ms"
+                    ));
                 }
                 continue;
             }

@@ -19,7 +19,7 @@ use windows_sys::Win32::System::Services::{
     SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW,
 };
 
-use super::{MAX_SCM_ARG_UTF16, MAX_SCM_START_ARGS, ScmState, to_wide_nul, validate_service_name};
+use super::{ScmState, scm_bounds, to_wide_nul, validate_service_name};
 use crate::ServiceError;
 use crate::unix_control::{request_reload, request_shutdown};
 
@@ -245,16 +245,17 @@ fn decode_service_main_args(
     if argc <= 1 || argv.is_null() {
         return Ok(Vec::new());
     }
+    let bounds = scm_bounds()?;
     let total = usize::try_from(argc)
         .map_err(|_| ServiceError::NotifyFailed("ServiceMain argc overflows usize".to_string()))?;
     let extra = total.saturating_sub(1);
-    if extra > MAX_SCM_START_ARGS {
+    if extra > bounds.max_start_args {
         return Err(ServiceError::NotifyFailed(format!(
-            "ServiceMain received {extra} arguments exceeding bound {MAX_SCM_START_ARGS}"
+            "ServiceMain received {extra} arguments exceeding bound {}",
+            bounds.max_start_args
         )));
     }
     let mut out = Vec::with_capacity(extra);
-    // `argv[0]` is always the SCM service name; start arguments follow from index 1.
     for idx in 1..total {
         // SAFETY: `argv` holds at least `argc` pointers allocated by Win32 SCM for `ServiceMain`.
         let ptr = unsafe { *argv.add(idx) };
@@ -265,7 +266,7 @@ fn decode_service_main_args(
         }
         let mut units = Vec::new();
         let mut terminated = false;
-        for offset in 0..MAX_SCM_ARG_UTF16 {
+        for offset in 0..bounds.max_arg_utf16 {
             // SAFETY: SCM strings are NUL-terminated UTF-16 and reads stop at NUL or bound.
             let ch = unsafe { *ptr.add(offset) };
             if ch == 0 {
@@ -307,10 +308,11 @@ fn register_handler(name: &[u16]) -> Result<(), ServiceError> {
     let mut active = STATUS
         .lock()
         .map_err(|_| ServiceError::NotifyFailed("SCM status lock poisoned".into()))?;
-    // SAFETY: the dispatcher supplies a validated, NUL-terminated UTF-16 name. The handler
-    // uses process-owned state and does not dereference the null context or event data.
-    let handle =
-        unsafe { RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control_handler), null()) };
+    let handle = {
+        // SAFETY: the dispatcher supplies a validated, NUL-terminated UTF-16 name. The handler
+        // uses process-owned state and does not dereference the null context or event data.
+        unsafe { RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control_handler), null()) }
+    };
     if handle.is_null() {
         return Err(ServiceError::NotifyFailed(format!(
             "RegisterServiceCtrlHandlerExW failed: {}",

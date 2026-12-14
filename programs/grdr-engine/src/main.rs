@@ -9,6 +9,7 @@
 
 mod codec;
 mod detections;
+mod engine_logging;
 mod infer_client;
 mod intel_match;
 mod pipe_client;
@@ -40,30 +41,40 @@ use grdr_wire::peer_auth::{
 use crate::pipeline::StatelessEngine;
 use crate::reply_fit::fit_engine_result;
 use crate::types::{
-    Args, BindWorkspaceBaselineEnvelope, CREDIT_REPLENISH_BATCH, DAEMON_HEARTBEAT_TIMEOUT_MS,
-    ERROR_CODE_INVALID_BUNDLE, EngineError, IntelPacksSyncEnvelope, LOCAL_CMD_BIND_BASELINE,
-    LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT, LOCAL_CMD_SNAPSHOT_EXPORT,
-    LOCAL_CMD_SNAPSHOT_SYNC, LOCAL_CMD_SPAWN_QUARANTINED_CHILD, LOCAL_CMD_TRUST_KEYS_SYNC,
-    RECORD_TYPE_COMPILED_DOWN, SnapshotRestoreEnvelope, SpawnQuarantinedChildEnvelope,
-    TrustKeysSyncEnvelope, parse_install_profile, resolve_default_detect_mode,
+    Args, BindWorkspaceBaselineEnvelope, CREDIT_REPLENISH_BATCH, ERROR_CODE_INVALID_BUNDLE,
+    EngineError, IntelPacksSyncEnvelope, LOCAL_CMD_BIND_BASELINE, LOCAL_CMD_INTEL_PACKS_SYNC,
+    LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT, LOCAL_CMD_SNAPSHOT_EXPORT, LOCAL_CMD_SNAPSHOT_SYNC,
+    LOCAL_CMD_SPAWN_QUARANTINED_CHILD, LOCAL_CMD_TRUST_KEYS_SYNC, RECORD_TYPE_COMPILED_DOWN,
+    SnapshotRestoreEnvelope, SpawnQuarantinedChildEnvelope, TrustKeysSyncEnvelope,
+    parse_install_profile, resolve_default_detect_mode,
 };
 
 fn main() -> ExitCode {
-    if let Err(err) = grdr_peer_os::process_name::adopt_launch_name() {
-        eprintln!("grdr-engine: cannot set the process name: {err}");
-    }
     let args = Args::parse();
+    #[cfg(windows)]
+    let scm_mode = grdr_peer_os::win_worker_containment::should_dispatch_as_scm_worker(
+        grdr_wire::windows_identity::WindowsServiceRole::Engine,
+        args.service,
+        args.ipc_pipe.as_deref(),
+    );
+    #[cfg(not(windows))]
+    let scm_mode = args.service;
+    engine_logging::init_engine_logging(scm_mode);
+
+    if let Err(err) = grdr_peer_os::process_name::adopt_launch_name() {
+        tracing::warn!(%err, "grdr-engine: cannot set the process name");
+    }
     let defaults = match grdr_wire::defaults::load_effective_defaults() {
         Ok(d) => d,
         Err(err) => {
-            eprintln!("{err}");
+            tracing::error!("{err}");
             return ExitCode::FAILURE;
         }
     };
     let profile = match parse_install_profile(args.profile.as_deref(), &defaults) {
         Ok(p) => p,
         Err(err) => {
-            eprintln!("{err}");
+            tracing::error!("{err}");
             return ExitCode::FAILURE;
         }
     };
@@ -71,7 +82,7 @@ fn main() -> ExitCode {
         match resolve_default_detect_mode(profile, args.detect_mode.as_deref(), &defaults) {
             Ok(m) => m,
             Err(err) => {
-                eprintln!("{err}");
+                tracing::error!("{err}");
                 return ExitCode::FAILURE;
             }
         };
@@ -86,7 +97,7 @@ fn main() -> ExitCode {
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("{err}");
+                tracing::error!("{err}");
                 ExitCode::FAILURE
             }
         };
@@ -96,7 +107,7 @@ fn main() -> ExitCode {
         match pipe_client::try_run_as_scm_service(&args, profile, detect_mode) {
             Ok(outcome) => outcome,
             Err(err) => {
-                eprintln!("{err}");
+                tracing::error!("{err}");
                 return ExitCode::FAILURE;
             }
         }
@@ -104,7 +115,7 @@ fn main() -> ExitCode {
         return match scm_outcome {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("{err}");
+                tracing::error!("{err}");
                 ExitCode::FAILURE
             }
         };
@@ -122,7 +133,7 @@ fn main() -> ExitCode {
         }) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("{err}");
+                tracing::error!("{err}");
                 ExitCode::FAILURE
             }
         };
@@ -137,7 +148,7 @@ fn main() -> ExitCode {
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("{err}");
+            tracing::error!("{err}");
             ExitCode::FAILURE
         }
     }
@@ -210,7 +221,9 @@ fn run_inherited_loop(
     let max_frame_bytes =
         embedded_max_frame_bytes().map_err(|err| EngineError::IpcFrame(err.to_string()))?;
     let pipe = inherited_stdio_pipe().map_err(|err| EngineError::IpcFrame(err.to_string()))?;
-    let hb_dur = Duration::from_millis(DAEMON_HEARTBEAT_TIMEOUT_MS);
+    let limits = grdr_wire::limits::embedded_limits()
+        .map_err(|err| EngineError::IpcFrame(err.to_string()))?;
+    let hb_dur = Duration::from_millis(limits.daemon_heartbeat_watchdog_ms());
     let stream = ProtoIpcStream::with_timeouts(pipe, hb_dur, hb_dur);
 
     let policy = ServerIdentityPolicy {
@@ -255,6 +268,9 @@ pub(crate) fn run_authenticated_engine_loop<S: grdr_wire::peer_auth::FrameStream
     infer_bin: Option<PathBuf>,
     max_frame_bytes: usize,
 ) -> Result<(), EngineError> {
+    let limits = grdr_wire::limits::embedded_limits()
+        .map_err(|err| EngineError::IpcFrame(err.to_string()))?;
+    let watchdog_ms = limits.daemon_heartbeat_watchdog_ms();
     let clock = SystemClock::new();
     let initial_mono = mono_ms_checked(&clock)?;
     let initial_wall = clock
@@ -276,7 +292,7 @@ pub(crate) fn run_authenticated_engine_loop<S: grdr_wire::peer_auth::FrameStream
         }
         let now_mono = mono_ms_checked(&clock)?;
         let since_hb = now_mono.saturating_sub(engine.last_daemon_hb_mono_ms);
-        if since_hb > DAEMON_HEARTBEAT_TIMEOUT_MS {
+        if since_hb > watchdog_ms {
             return Err(EngineError::DaemonHeartbeatLost {
                 elapsed_ms: since_hb,
             });
@@ -294,7 +310,7 @@ pub(crate) fn run_authenticated_engine_loop<S: grdr_wire::peer_auth::FrameStream
                     }
                     let elapsed_ms =
                         mono_ms_checked(&clock)?.saturating_sub(engine.last_daemon_hb_mono_ms);
-                    if elapsed_ms >= DAEMON_HEARTBEAT_TIMEOUT_MS {
+                    if elapsed_ms >= watchdog_ms {
                         return Err(EngineError::DaemonHeartbeatLost { elapsed_ms });
                     }
                     continue;

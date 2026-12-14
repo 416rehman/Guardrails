@@ -7,18 +7,20 @@
 #[cfg(windows)]
 #[path = "win_scm_host.rs"]
 mod host;
+#[path = "win_scm_state.rs"]
+mod state;
 
 #[cfg(windows)]
 pub use host::{
     ScmDispatchOutcome, dispatch_service, dispatch_service_with_args, report_scm_state,
     try_dispatch_service_with_args,
 };
-
-use crate::ServiceError;
-
-const MAX_SERVICE_NAME_LEN: usize = 256;
-pub(crate) const MAX_SCM_START_ARGS: usize = 64;
-pub(crate) const MAX_SCM_ARG_UTF16: usize = 32_768;
+#[cfg(windows)]
+pub(crate) use state::scm_bounds;
+pub(crate) use state::{
+    DemandStartStep, StopStateAction, evaluate_demand_start_step, evaluate_stop_step,
+    validate_service_name, validate_start_args,
+};
 
 #[cfg(not(windows))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,44 +44,8 @@ pub struct ScmServiceProbe {
     pub running: bool,
 }
 
-fn validate_service_name(service_name: &str) -> Result<&str, ServiceError> {
-    let trimmed = service_name.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > MAX_SERVICE_NAME_LEN
-        || service_name.contains('\0')
-        || service_name.contains('\\')
-        || service_name.contains('/')
-    {
-        return Err(ServiceError::NotifyFailed(
-            "invalid SCM service name".to_string(),
-        ));
-    }
-    Ok(trimmed)
-}
-
-pub(crate) fn validate_start_args(args: &[&str]) -> Result<Vec<Vec<u16>>, ServiceError> {
-    if args.len() > MAX_SCM_START_ARGS {
-        return Err(ServiceError::NotifyFailed(format!(
-            "SCM service start arg count exceeds bound {MAX_SCM_START_ARGS}"
-        )));
-    }
-    let mut encoded = Vec::with_capacity(args.len());
-    for arg in args {
-        if arg.contains('\0') {
-            return Err(ServiceError::NotifyFailed(
-                "SCM service start argument contains NUL".to_string(),
-            ));
-        }
-        let wide: Vec<u16> = arg.encode_utf16().chain(std::iter::once(0)).collect();
-        if wide.len() > MAX_SCM_ARG_UTF16 {
-            return Err(ServiceError::NotifyFailed(
-                "SCM service start argument exceeds UTF-16 limit".to_string(),
-            ));
-        }
-        encoded.push(wide);
-    }
-    Ok(encoded)
-}
+#[cfg(not(windows))]
+use crate::ServiceError;
 
 #[cfg(windows)]
 fn to_wide_nul(name: &str) -> Vec<u16> {
@@ -92,8 +58,8 @@ mod win_impl {
     use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Foundation::{
-        ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE,
-        GetLastError,
+        ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_CANNOT_ACCEPT_CTRL,
+        ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_NOT_ACTIVE, GetLastError,
     };
     use windows_sys::Win32::System::Services::{
         CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx,
@@ -102,10 +68,17 @@ mod win_impl {
         SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOP_PENDING, SERVICE_STOPPED, StartServiceW,
     };
 
-    use super::{ScmServiceProbe, to_wide_nul, validate_service_name, validate_start_args};
+    use super::state::scm_bounds;
+    use super::{
+        DemandStartStep, ScmServiceProbe, StopStateAction, evaluate_demand_start_step,
+        evaluate_stop_step, to_wide_nul, validate_service_name, validate_start_args,
+    };
     use crate::ServiceError;
 
-    const MAX_DEMAND_START_MS: u64 = 60_000;
+    struct RawServiceStatus {
+        probe: ScmServiceProbe,
+        win32_exit_code: u32,
+    }
 
     struct ScopedScHandle(SC_HANDLE);
 
@@ -173,7 +146,8 @@ mod win_impl {
         timeout_ms: u64,
     ) -> Result<u32, ServiceError> {
         let name = validate_service_name(service_name)?;
-        let wide_args = validate_start_args(args)?;
+        let bounds = scm_bounds()?;
+        let wide_args = validate_start_args(args, bounds)?;
         let arg_ptrs: Vec<*const u16> = wide_args.iter().map(|w| w.as_ptr()).collect();
         let argc = u32::try_from(arg_ptrs.len()).map_err(|_| {
             ServiceError::NotifyFailed("SCM service start argument count overflows u32".into())
@@ -241,18 +215,25 @@ mod win_impl {
         }
 
         let start = Instant::now();
-        let max_wait = Duration::from_millis(timeout_ms.clamp(100, MAX_DEMAND_START_MS));
+        let max_wait =
+            Duration::from_millis(timeout_ms.clamp(bounds.min_wait_ms, bounds.max_wait_ms));
+        let poll = Duration::from_millis(bounds.poll_interval_ms);
         loop {
-            let status = query_handle_status(svc_raw, name)?;
-            if status.running
-                && let Some(pid) = status.pid
-            {
-                return Ok(pid);
-            }
-            if status.state_code == SERVICE_STOP_PENDING || status.state_code == SERVICE_PAUSED {
-                return Err(ServiceError::NotifyFailed(
-                    "SCM service entered stop-pending or paused during start".to_string(),
-                ));
+            let raw = query_raw_status(svc_raw)?;
+            match evaluate_demand_start_step(raw.probe) {
+                DemandStartStep::Running(pid) => return Ok(pid),
+                DemandStartStep::FailedStopped => {
+                    return Err(ServiceError::NotifyFailed(format!(
+                        "SCM service '{name}' stopped during start (win32_exit={})",
+                        raw.win32_exit_code
+                    )));
+                }
+                DemandStartStep::FailedUnexpectedState => {
+                    return Err(ServiceError::NotifyFailed(
+                        "SCM service entered stop-pending or paused during start".to_string(),
+                    ));
+                }
+                DemandStartStep::Pending => {}
             }
             if start.elapsed() >= max_wait {
                 return Err(ServiceError::NotifyFailed(format!(
@@ -260,7 +241,7 @@ mod win_impl {
                     max_wait.as_millis()
                 )));
             }
-            std::thread::sleep(Duration::from_millis(25));
+            std::thread::sleep(poll);
         }
     }
 
@@ -270,6 +251,7 @@ mod win_impl {
     )]
     pub fn stop_service(service_name: &str, timeout_ms: u64) -> Result<(), ServiceError> {
         let name = validate_service_name(service_name)?;
+        let bounds = scm_bounds()?;
         // SAFETY: opens local SCM cleanly.
         let scm_raw = unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT) };
         if scm_raw.is_null() {
@@ -296,40 +278,45 @@ mod win_impl {
         }
         let _svc = ScopedScHandle(svc_raw);
 
-        let initial = query_handle_status(svc_raw, name)?;
-        if initial.state_code == SERVICE_STOPPED {
-            return Ok(());
-        }
-        if initial.state_code != SERVICE_STOP_PENDING {
-            let mut status = SERVICE_STATUS {
-                dwServiceType: 0,
-                dwCurrentState: 0,
-                dwControlsAccepted: 0,
-                dwWin32ExitCode: 0,
-                dwServiceSpecificExitCode: 0,
-                dwCheckPoint: 0,
-                dwWaitHint: 0,
-            };
-            // SAFETY: `svc_raw` is valid with `SERVICE_STOP` and `status` is stack-allocated.
-            let ok = unsafe { ControlService(svc_raw, SERVICE_CONTROL_STOP, &mut status) };
-            if ok == 0 {
-                // SAFETY: GetLastError has no safety preconditions.
-                let err = unsafe { GetLastError() };
-                if err == ERROR_SERVICE_NOT_ACTIVE {
-                    return Ok(());
-                }
-                return Err(ServiceError::NotifyFailed(format!(
-                    "ControlService(STOP) failed with win32 error {err}"
-                )));
-            }
-        }
-
         let start = Instant::now();
-        let max_wait = Duration::from_millis(timeout_ms.clamp(100, MAX_DEMAND_START_MS));
+        let max_wait =
+            Duration::from_millis(timeout_ms.clamp(bounds.min_wait_ms, bounds.max_wait_ms));
+        let poll = Duration::from_millis(bounds.poll_interval_ms);
+        let mut control_sent = false;
         loop {
             let status = query_handle_status(svc_raw, name)?;
-            if status.state_code == SERVICE_STOPPED {
-                return Ok(());
+            match evaluate_stop_step(status.state_code, control_sent) {
+                StopStateAction::AlreadyStopped => return Ok(()),
+                StopStateAction::WaitPending => {}
+                StopStateAction::SendStopControl => {
+                    let mut svc_status = SERVICE_STATUS {
+                        dwServiceType: 0,
+                        dwCurrentState: 0,
+                        dwControlsAccepted: 0,
+                        dwWin32ExitCode: 0,
+                        dwServiceSpecificExitCode: 0,
+                        dwCheckPoint: 0,
+                        dwWaitHint: 0,
+                    };
+                    let ok = {
+                        // SAFETY: `svc_raw` is valid with `SERVICE_STOP` and `svc_status` is stack-allocated.
+                        unsafe { ControlService(svc_raw, SERVICE_CONTROL_STOP, &mut svc_status) }
+                    };
+                    if ok != 0 {
+                        control_sent = true;
+                    } else {
+                        // SAFETY: GetLastError has no safety preconditions.
+                        let err = unsafe { GetLastError() };
+                        if err == ERROR_SERVICE_NOT_ACTIVE {
+                            return Ok(());
+                        }
+                        if err != ERROR_SERVICE_CANNOT_ACCEPT_CTRL {
+                            return Err(ServiceError::NotifyFailed(format!(
+                                "ControlService(STOP) failed with win32 error {err}"
+                            )));
+                        }
+                    }
+                }
             }
             if start.elapsed() >= max_wait {
                 return Err(ServiceError::NotifyFailed(format!(
@@ -337,15 +324,19 @@ mod win_impl {
                     max_wait.as_millis()
                 )));
             }
-            std::thread::sleep(Duration::from_millis(25));
+            std::thread::sleep(poll);
         }
     }
 
-    #[allow(unsafe_code, reason = "QueryServiceStatusEx queries Win32 service PID")]
     fn query_handle_status(
         svc_raw: SC_HANDLE,
         _service_name: &str,
     ) -> Result<ScmServiceProbe, ServiceError> {
+        query_raw_status(svc_raw).map(|raw| raw.probe)
+    }
+
+    #[allow(unsafe_code, reason = "QueryServiceStatusEx queries Win32 service PID")]
+    fn query_raw_status(svc_raw: SC_HANDLE) -> Result<RawServiceStatus, ServiceError> {
         let mut ssp = SERVICE_STATUS_PROCESS {
             dwServiceType: 0,
             dwCurrentState: 0,
@@ -358,7 +349,10 @@ mod win_impl {
             dwServiceFlags: 0,
         };
         let mut needed: u32 = 0;
-        let struct_size = u32::try_from(std::mem::size_of::<SERVICE_STATUS_PROCESS>()).unwrap_or(0);
+        let struct_size =
+            u32::try_from(std::mem::size_of::<SERVICE_STATUS_PROCESS>()).map_err(|_| {
+                ServiceError::NotifyFailed("SERVICE_STATUS_PROCESS size overflows u32".into())
+            })?;
         // SAFETY: `ssp` is stack-allocated storage sized to `SERVICE_STATUS_PROCESS`.
         let ok = unsafe {
             QueryServiceStatusEx(
@@ -380,17 +374,34 @@ mod win_impl {
                 "QueryServiceStatusEx returned truncated status bytes".to_string(),
             ));
         }
-        Ok(ScmServiceProbe {
-            state_code: ssp.dwCurrentState,
-            pid: (ssp.dwProcessId != 0).then_some(ssp.dwProcessId),
-            running: ssp.dwCurrentState == SERVICE_RUNNING,
+        Ok(RawServiceStatus {
+            probe: ScmServiceProbe {
+                state_code: ssp.dwCurrentState,
+                pid: (ssp.dwProcessId != 0).then_some(ssp.dwProcessId),
+                running: ssp.dwCurrentState == SERVICE_RUNNING,
+            },
+            win32_exit_code: ssp.dwWin32ExitCode,
         })
+    }
+
+    /// Emits a non-NUL diagnostic line via Win32 `OutputDebugStringW` for detached SCM services.
+    #[allow(
+        unsafe_code,
+        reason = "Win32 OutputDebugStringW emits UTF-16 debug string"
+    )]
+    pub fn emit_windows_debug_log(message: &str) {
+        let wide = to_wide_nul(message);
+        // SAFETY: `wide` is NUL-terminated UTF-16 valid for the call duration.
+        unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringW(wide.as_ptr())
+        };
     }
 }
 
 #[cfg(windows)]
 pub use win_impl::{
-    demand_start_service, demand_start_service_with_args, query_service_process, stop_service,
+    demand_start_service, demand_start_service_with_args, emit_windows_debug_log,
+    query_service_process, stop_service,
 };
 
 #[cfg(not(windows))]
@@ -411,7 +422,8 @@ pub fn demand_start_service_with_args(
     _timeout_ms: u64,
 ) -> Result<u32, ServiceError> {
     let name = validate_service_name(service_name)?;
-    let _ = validate_start_args(args)?;
+    let bounds = scm_bounds()?;
+    let _ = validate_start_args(args, bounds)?;
     Err(ServiceError::NotifyFailed(format!(
         "Win32 SCM demand-start unavailable on non-Windows host for '{name}'"
     )))
@@ -424,6 +436,9 @@ pub fn stop_service(service_name: &str, _timeout_ms: u64) -> Result<(), ServiceE
         "Win32 SCM stop unavailable on non-Windows host for '{name}'"
     )))
 }
+
+#[cfg(not(windows))]
+pub fn emit_windows_debug_log(_message: &str) {}
 
 #[cfg(not(windows))]
 pub fn report_scm_state(_state: ScmState, _exit_code: u32) -> Result<(), ServiceError> {
@@ -448,19 +463,4 @@ pub fn try_dispatch_service_with_args(
 ) -> Result<ScmDispatchOutcome, ServiceError> {
     let _ = validate_service_name(service_name)?;
     Ok(ScmDispatchOutcome::NotStartedByScm)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn start_arg_validation_rejects_nul_overlong_and_excessive_counts() {
-        assert!(validate_start_args(&["--ipc-pipe", r"\\.\pipe\grdr-svc-1"]).is_ok());
-        assert!(validate_start_args(&["ok\0bad"]).is_err());
-        let too_many: Vec<&str> = vec!["--flag"; MAX_SCM_START_ARGS + 1];
-        assert!(validate_start_args(&too_many).is_err());
-        let huge = "a".repeat(MAX_SCM_ARG_UTF16);
-        assert!(validate_start_args(&[huge.as_str()]).is_err());
-    }
 }

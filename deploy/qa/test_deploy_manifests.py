@@ -375,6 +375,7 @@ class DeployManifestTests(unittest.TestCase):
             "core-datadir-aces.wxi",
             "core-statedir-aces.wxi",
             "proxy-datadir-aces.wxi",
+            "proxy-statedir-aces.wxi",
             "daemon-service-aces.wxi",
             "engine-service-aces.wxi",
             "uplink-service-aces.wxi",
@@ -493,6 +494,8 @@ class DeployManifestTests(unittest.TestCase):
             )
             proxy_aces = ET.parse(pathlib.Path(tmpdir) / "proxy-datadir-aces.wxi").findall("util:PermissionEx", ns)
             self.assertEqual({el.attrib["User"] for el in proxy_aces}, {os_id["windows_proxy_service"]})
+            proxy_state_aces = ET.parse(pathlib.Path(tmpdir) / "proxy-statedir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual({el.attrib["User"] for el in proxy_state_aces}, {os_id["windows_proxy_service"]})
             for svc in win_svc["services"]:
                 svc_aces = ET.parse(pathlib.Path(tmpdir) / f"{svc['role']}-service-aces.wxi").findall("util:PermissionEx", ns)
                 self.assertGreaterEqual(len(svc_aces), 2, f"{svc['role']}-service-aces.wxi must have ACEs")

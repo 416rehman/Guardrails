@@ -24,6 +24,8 @@ use grdr_wire::floor_bin::{
 use grdr_wire::messages::{WireActionClass, WireControlPoint};
 use thiserror::Error;
 
+use crate::dir_guard::DirTrust;
+
 const FLOOR_TTL_SECS: i64 = 7 * 24 * 3600;
 const ALL_FAST_ACTION_CLASSES: [FastActionClass; 15] = [
     FastActionClass::Exec,
@@ -72,6 +74,7 @@ impl CompiledFloorCache {
         prior_rules: &[FloorRuleRecord],
         forced_deny_rule_ids: &BTreeSet<String>,
         engine_required: bool,
+        dir_trust: DirTrust,
         epoch: u64,
         now_unix_s: i64,
         state_dir: &Path,
@@ -222,21 +225,21 @@ impl CompiledFloorCache {
             .map_err(|err| FloorCompileError::Failed(err.to_string()))?;
         let digest_hex = sha256_hex(&bytes);
 
-        check_no_ancestor_symlinks(state_dir)
-            .map_err(|err| FloorCompileError::Failed(err.to_string()))?;
-        fs::create_dir_all(state_dir)
-            .map_err(|err| FloorCompileError::Failed(format!("create state dir: {err}")))?;
-        atomic_write_sync(state_dir, &state_dir.join("floor.bin"), &bytes)?;
+        crate::dir_guard::ensure_dir_secure(state_dir, true, dir_trust)
+            .map_err(FloorCompileError::Failed)?;
+        let floor_bin_path = state_dir.join("floor.bin");
+        atomic_write_sync(state_dir, &floor_bin_path, &bytes)?;
         let pub_record = format!(
             "{}:{}\n",
             signing_key.key_id(),
             signing_key.public_key_b64()
         );
-        atomic_write_sync(
-            state_dir,
-            &state_dir.join("floor.pub"),
-            pub_record.as_bytes(),
-        )?;
+        let floor_pub_path = state_dir.join("floor.pub");
+        atomic_write_sync(state_dir, &floor_pub_path, pub_record.as_bytes())?;
+        if dir_trust == DirTrust::PrivilegedOwned {
+            grant_protected_floor_read_access(&floor_bin_path)?;
+            grant_protected_floor_read_access(&floor_pub_path)?;
+        }
 
         Ok(Self {
             epoch,
@@ -367,6 +370,27 @@ fn atomic_write_sync(state_dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), 
     Ok(())
 }
 
+fn grant_protected_floor_read_access(path: &Path) -> Result<(), FloorCompileError> {
+    #[cfg(windows)]
+    {
+        use grdr_wire::windows_identity::{DeclaredWindowsIdentities, WindowsServiceRole};
+        let ids = DeclaredWindowsIdentities::embedded().map_err(FloorCompileError::Failed)?;
+        let proxy_sid = ids
+            .service(WindowsServiceRole::Proxy)
+            .map(|svc| svc.service_sid.as_str())
+            .ok_or_else(|| {
+                FloorCompileError::Failed("missing declared Windows proxy service identity".into())
+            })?;
+        grdr_peer_os::win_peer::ensure_service_readable_private_file(path, proxy_sid)
+            .map_err(|err| FloorCompileError::Failed(err.to_string()))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 const fn map_action_class(cls: ActionClass) -> FastActionClass {
     match cls {
         ActionClass::Exec => FastActionClass::Exec,
@@ -409,6 +433,7 @@ mod tests {
             prior,
             &BTreeSet::new(),
             engine_required,
+            DirTrust::UserOwned,
             1,
             1_900_000_000,
             &state_dir("compile"),
@@ -554,5 +579,35 @@ mod tests {
                 .any(|rule| rule.rule_id == "egress.block"),
             "pattern rows still never weaken (D-02)"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn protected_floor_grant_refuses_foreign_user_owner_without_bypass() {
+        let key = SigningKeypair::generate().unwrap();
+        let dir = state_dir("protected-foreign");
+        crate::dir_guard::ensure_dir_secure(&dir, true, DirTrust::UserOwned).unwrap();
+        let floor = CompiledFloorCache::compile_and_write(
+            &[],
+            &[],
+            &BTreeSet::new(),
+            true,
+            DirTrust::UserOwned,
+            1,
+            1_900_000_000,
+            &dir,
+            &key,
+        )
+        .expect("user floor compile");
+        assert!(!floor.digest_hex.is_empty());
+        let caller = grdr_peer_os::win_peer::current_process_sid().expect("caller sid");
+        if !grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()
+            .expect("ids")
+            .is_trusted_service_sid(&caller)
+        {
+            let err = grant_protected_floor_read_access(&dir.join("floor.bin"))
+                .expect_err("non-privileged owner must be rejected by Protected floor ACL grant");
+            assert!(matches!(err, FloorCompileError::Failed(_)));
+        }
     }
 }

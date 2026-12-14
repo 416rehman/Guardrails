@@ -4,25 +4,22 @@
 
 //! Protected Windows SCM `grdr-proxy` worker supervision slot and 1-second heartbeat loop.
 
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::supervision::ChildHeartbeatMonitor;
-use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::HeartbeatFrame;
 use jiff::Timestamp;
 
 use crate::runtime_loops::ProxyRestartSpec;
-use crate::state::{DaemonState, now_wall};
-use crate::supervisor::ChildRole;
+use crate::state::{DaemonState, SupervisedProxyIdentity, now_wall};
 use crate::supervisor::child_link::{ChildLink, LinkHealth};
 use crate::supervisor::link_fault::LinkFault;
 use crate::supervisor::scm_worker::ScmWorkerProcess;
 #[cfg(windows)]
-use crate::supervisor::scm_worker::launch_scm_worker_channel;
-
-const PROXY_MEMORY_LIMIT_NUMERATOR: u32 = 15;
-const PROXY_MEMORY_LIMIT_DENOMINATOR: u32 = 10;
+use crate::supervisor::scm_worker::{WindowsScmLaunchRequest, launch_scm_worker_channel};
+use crate::supervisor::{ChildRole, MemoryRungs, SupervisorError};
 
 /// Live Windows SCM-backed `grdr-proxy` worker with private supervision heartbeat channel.
 pub(crate) struct ScmProxyWorker {
@@ -56,21 +53,20 @@ impl ScmProxyWorker {
     }
 
     /// Steps 1-second heartbeat, RSS rung, and SCM liveness supervision for Protected `grdr-proxy`.
-    /// Returns `Err(reason)` if `grdr-proxy` exited, timed out, or crossed its hard memory rung.
-    pub(crate) fn tick(&mut self, state: &DaemonState, now: Timestamp) -> Result<(), String> {
+    /// Returns `Err(SupervisorError)` if `grdr-proxy` exited, timed out, or crossed its hard memory rung.
+    pub(crate) fn tick(
+        &mut self,
+        state: &DaemonState,
+        now: Timestamp,
+    ) -> Result<(), SupervisorError> {
         if let Ok(Some(status)) = self.scm.try_wait() {
-            let reason = format!("proxy-exited:{status}");
-            self.link.close(LinkFault::Exited(status));
-            return Err(reason);
+            let fault = LinkFault::Exited(status);
+            self.link.close(fault);
+            return Err(fault.error(ChildRole::Proxy));
         }
         let acked = match self.link.health(Instant::now()) {
             LinkHealth::Faulted(fault) => {
-                return Err(format!(
-                    "proxy-{}",
-                    fault
-                        .reason(ChildRole::Uplink)
-                        .trim_start_matches("uplink-")
-                ));
+                return Err(proxy_fault_error(fault));
             }
             LinkHealth::Live { acked } => acked,
         };
@@ -83,8 +79,12 @@ impl ScmProxyWorker {
                 .unwrap_or(hb.rss_bytes)
                 .max(hb.rss_bytes);
             if rss > self.hard_memory_bytes {
-                self.link.close(LinkFault::MemoryLimit("rss-hard-limit"));
-                return Err(format!("proxy-rss-hard-limit:{rss}"));
+                let fault = LinkFault::MemoryLimit("rss-hard-limit");
+                self.link.close(fault);
+                return Err(SupervisorError::LinkFailed {
+                    role: ChildRole::Proxy.name(),
+                    reason: format!("proxy-rss-hard-limit:{rss}"),
+                });
             }
             if rss > self.soft_memory_bytes {
                 tracing::warn!(
@@ -97,7 +97,10 @@ impl ScmProxyWorker {
             let decision = self.monitor.tick_missed_heartbeat(now);
             if decision.should_kill_and_restart {
                 self.link.close(LinkFault::Unresponsive);
-                return Err("proxy-unresponsive".to_owned());
+                return Err(SupervisorError::LinkFailed {
+                    role: ChildRole::Proxy.name(),
+                    reason: "proxy-unresponsive".to_owned(),
+                });
             }
         }
         let epoch = state.inner.lock().map_or(1, |guard| guard.epoch);
@@ -119,8 +122,20 @@ impl ScmProxyWorker {
 
     pub(crate) fn close_and_stop(&mut self) {
         self.link.close(LinkFault::Closed);
-        self.scm.stop_and_wait();
+        if let Err(err) = self.scm.stop_and_wait() {
+            tracing::warn!(pid = self.scm.pid(), error = %err, "failed stopping SCM grdr-proxy");
+        }
     }
+}
+
+fn proxy_fault_error(fault: LinkFault) -> SupervisorError {
+    if fault == LinkFault::Unresponsive {
+        return SupervisorError::LinkFailed {
+            role: ChildRole::Proxy.name(),
+            reason: "proxy-unresponsive".to_owned(),
+        };
+    }
+    fault.error(ChildRole::Proxy)
 }
 
 /// Returns `true` when `grdr-proxy` is managed through Windows SCM on a Protected install.
@@ -132,82 +147,113 @@ pub(crate) const fn use_windows_protected_proxy_scm(protected_profile: bool) -> 
 #[cfg(windows)]
 pub(crate) fn spawn_scm_proxy_worker(
     spec: &ProxyRestartSpec,
-    state: &DaemonState,
-) -> Result<ScmProxyWorker, String> {
+    supervised_proxy: &Arc<Mutex<SupervisedProxyIdentity>>,
+) -> Result<ScmProxyWorker, SupervisorError> {
     use grdr_peer_os::{OsPeerReader, PeerReader};
-    use grdr_wire::messages::EndpointServiceKind;
+    use grdr_wire::messages::{EndpointServiceKind, HelloFrame};
+    use grdr_wire::peer_auth::{Evidence, Refusal, VerifiedPeer};
     use grdr_wire::windows_identity::WindowsServiceRole;
 
     use crate::child_loop::pinned_binary::verify_binary_ancestors_and_file;
-    use crate::state::{ProcessIdentity, SupervisedProxyIdentity};
+    use crate::state::ProcessIdentity;
     use crate::supervisor::child_link::LinkBudget;
 
-    let _verified = verify_binary_ancestors_and_file(&spec.bin_path, true)?;
-    let budget = LinkBudget::from_limits().map_err(|e| e.to_string())?;
+    let _verified = verify_binary_ancestors_and_file(&spec.bin_path, true)
+        .map_err(SupervisorError::ChildError)?;
+    let budget = LinkBudget::from_limits()?;
+    let memory_rungs = MemoryRungs::for_role(ChildRole::Proxy)?;
     let extra = build_proxy_scm_args(spec);
-    let (mut channel, scm_process) = launch_scm_worker_channel(
-        WindowsServiceRole::Proxy,
-        EndpointServiceKind::ProviderProxy,
-        &extra,
-        &budget,
-        None,
-    )
-    .map_err(|e| e.to_string())?;
-    channel
-        .stream_mut()
-        .set_timeouts(budget.frame_io, budget.frame_io)
-        .map_err(|e| format!("configure grdr-proxy pipe timeouts failed: {e}"))?;
 
-    let obs = OsPeerReader
-        .read_peer(scm_process.pid())
-        .map_err(|e| format!("read SCM grdr-proxy peer observation failed: {e}"))?;
-    if obs.started_at_ticks == 0 {
-        return Err(format!(
-            "missing start time for SCM grdr-proxy pid {}",
-            scm_process.pid()
-        ));
+    let reg_slot = Arc::clone(supervised_proxy);
+    let mut accepted = launch_scm_worker_channel(
+        WindowsScmLaunchRequest {
+            role: WindowsServiceRole::Proxy,
+            service_kind: EndpointServiceKind::ProviderProxy,
+            role_args: &extra,
+            budget: &budget,
+            engine_job: None,
+        },
+        Some(move |peer: &VerifiedPeer, _hello: &HelloFrame| {
+            let pid = peer.pid().filter(|p| *p != 0).ok_or_else(|| {
+                Refusal::UnauthenticatedPeer(Evidence::MissingPeerToken {
+                    detail: "verified proxy pipe peer missing PID".to_owned(),
+                })
+            })?;
+            let started_at_ticks = peer
+                .started_at_ticks()
+                .filter(|t| *t != 0)
+                .ok_or(Refusal::UnauthenticatedPeer(Evidence::StartTimeMissing))?;
+            let mut guard = reg_slot.lock().map_err(|_| {
+                Refusal::UnauthenticatedPeer(Evidence::MissingPeerToken {
+                    detail: "supervised proxy registration lock poisoned".to_owned(),
+                })
+            })?;
+            *guard = SupervisedProxyIdentity::Running(ProcessIdentity {
+                pid,
+                started_at_ticks,
+            });
+            Ok(())
+        }),
+    )?;
+
+    let finish = (|| -> Result<ScmProxyWorker, SupervisorError> {
+        accepted
+            .channel
+            .stream_mut()
+            .set_timeouts(budget.frame_io, budget.frame_io)
+            .map_err(|e| {
+                SupervisorError::ChildError(format!(
+                    "configure grdr-proxy pipe timeouts failed: {e}"
+                ))
+            })?;
+        let obs = OsPeerReader
+            .read_peer(accepted.scm_process.pid())
+            .map_err(|e| {
+                SupervisorError::ChildError(format!(
+                    "read SCM grdr-proxy peer observation failed: {e}"
+                ))
+            })?;
+        if obs.started_at_ticks == 0
+            || obs.started_at_ticks != accepted.scm_process.started_at_100ns()
+        {
+            return Err(SupervisorError::ChildError(format!(
+                "grdr-proxy start-time mismatch for pid {} (pipe={} os={})",
+                accepted.scm_process.pid(),
+                accepted.scm_process.started_at_100ns(),
+                obs.started_at_ticks
+            )));
+        }
+        let link = ChildLink::start(ChildRole::Proxy, accepted.channel, budget)?;
+        let now = now_wall();
+        let mut monitor = ChildHeartbeatMonitor::new("grdr-proxy", now);
+        monitor.mark_running(accepted.scm_process.pid(), now);
+        Ok(ScmProxyWorker {
+            scm: accepted.scm_process,
+            link,
+            monitor,
+            hard_memory_bytes: memory_rungs.hard_bytes(),
+            soft_memory_bytes: memory_rungs.soft_bytes(),
+            awaiting_heartbeat: false,
+            hb_seq: 1,
+        })
+    })();
+    if finish.is_err()
+        && let Ok(mut guard) = supervised_proxy.lock()
+    {
+        *guard = SupervisedProxyIdentity::Inactive;
     }
-    let link = ChildLink::start(ChildRole::Uplink, channel, budget).map_err(|e| e.to_string())?;
-    if let Ok(mut slot) = state.supervised_proxy.lock() {
-        *slot = SupervisedProxyIdentity::Running(ProcessIdentity {
-            pid: scm_process.pid(),
-            started_at_ticks: obs.started_at_ticks,
-        });
-    }
-    let soft_mb = embedded_limits().map_or(30u32, |l| l.proxy_memory_mb);
-    let soft_bytes = u64::from(soft_mb).saturating_mul(1024 * 1024);
-    let hard_mb = soft_mb
-        .saturating_mul(PROXY_MEMORY_LIMIT_NUMERATOR)
-        .saturating_add(9)
-        .saturating_div(PROXY_MEMORY_LIMIT_DENOMINATOR)
-        .max(16);
-    let hard_bytes = u64::from(hard_mb).saturating_mul(1024 * 1024);
-    let now = now_wall();
-    let mut monitor = ChildHeartbeatMonitor::new("grdr-proxy", now);
-    monitor.mark_running(scm_process.pid(), now);
-    Ok(ScmProxyWorker {
-        scm: scm_process,
-        link,
-        monitor,
-        hard_memory_bytes: hard_bytes,
-        soft_memory_bytes: soft_bytes,
-        awaiting_heartbeat: false,
-        hb_seq: 1,
-    })
+    finish
 }
 
 #[cfg(not(windows))]
 pub(crate) fn spawn_scm_proxy_worker(
     _spec: &ProxyRestartSpec,
-    _state: &DaemonState,
-) -> Result<ScmProxyWorker, String> {
-    let _ = (
-        PROXY_MEMORY_LIMIT_NUMERATOR,
-        PROXY_MEMORY_LIMIT_DENOMINATOR,
-        embedded_limits,
-        now_wall,
-    );
-    Err("Windows SCM proxy launch unavailable on non-Windows host".to_owned())
+    _supervised_proxy: &Arc<Mutex<SupervisedProxyIdentity>>,
+) -> Result<ScmProxyWorker, SupervisorError> {
+    let _ = (now_wall, ChildRole::Proxy, MemoryRungs::for_role);
+    Err(SupervisorError::ChildError(
+        "Windows SCM proxy launch unavailable on non-Windows host".to_owned(),
+    ))
 }
 
 #[cfg(windows)]

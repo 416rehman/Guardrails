@@ -9,7 +9,7 @@
 mod win_impl {
     use std::ffi::c_void;
     use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
-    use std::ptr::{null, null_mut};
+    use std::ptr::null_mut;
 
     use grdr_wire::peer_auth::{ClientIdentityPolicy, Profile, ServerIdentityPolicy};
     use grdr_wire::windows_identity::{DeclaredWindowsIdentities, WindowsServiceRole};
@@ -23,6 +23,7 @@ mod win_impl {
     };
     use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
     use windows_sys::Win32::System::SystemServices::{
+        PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY, PROCESS_MITIGATION_CHILD_PROCESS_POLICY,
         PROCESS_MITIGATION_DYNAMIC_CODE_POLICY, PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY,
         PROCESS_MITIGATION_IMAGE_LOAD_POLICY, PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY,
         SE_GROUP_INTEGRITY, SE_GROUP_INTEGRITY_ENABLED,
@@ -30,9 +31,10 @@ mod win_impl {
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
         PROCESS_MITIGATION_POLICY, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
-        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, ProcessDynamicCodePolicy,
-        ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, ProcessSystemCallDisablePolicy,
-        SetProcessMitigationPolicy, WaitForSingleObject,
+        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, ProcessChildProcessPolicy,
+        ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy,
+        ProcessSignaturePolicy, ProcessSystemCallDisablePolicy, SetProcessMitigationPolicy,
+        WaitForSingleObject,
     };
 
     use crate::PeerError;
@@ -40,6 +42,27 @@ mod win_impl {
 
     const MAX_WELL_KNOWN_SID_BYTES: usize = 68;
     const LOW_INTEGRITY_RID: u32 = 0x1000;
+    const STILL_ACTIVE_CODE: u32 = STILL_ACTIVE as u32;
+    const INTEGRITY_SID_ATTRS: u32 = (SE_GROUP_INTEGRITY | SE_GROUP_INTEGRITY_ENABLED) as u32;
+    const MITIGATION_IMAGE_LOAD_FLAGS: u32 = 0x7;
+
+    /// Result of applying headless worker mitigations and Low IL confinement.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct EngineContainmentReport {
+        pub partial_reasons: Vec<&'static str>,
+    }
+
+    impl EngineContainmentReport {
+        #[must_use]
+        pub fn is_partial(&self) -> bool {
+            !self.partial_reasons.is_empty()
+        }
+
+        #[must_use]
+        pub fn joined_reason(&self) -> Option<String> {
+            (!self.partial_reasons.is_empty()).then(|| self.partial_reasons.join(";"))
+        }
+    }
 
     /// Returns `true` when `stdin` is attached to an OS pipe (`FILE_TYPE_PIPE`), distinguishing
     /// inherited-stdio worker invocations from Windows SCM service starts.
@@ -57,16 +80,34 @@ mod win_impl {
         unsafe { GetFileType(stdin_raw) == FILE_TYPE_PIPE }
     }
 
-    /// Lowers the current process token integrity level to Low IL and enables headless worker
-    /// process mitigations (Win32k syscall disable, extension point disable, dynamic code prohibition,
-    /// and image load restrictions). Must be called before reading untrusted frames on `grdr-engine`.
+    /// Applies headless worker process mitigations (Win32k syscall disable, extension point
+    /// disable, dynamic code prohibition, image load hardening with PreferSystem32Images,
+    /// child-process disable when no helper binaries are configured, and Microsoft-signed-only
+    /// image policy when supported). Must run before reading untrusted frames on `grdr-engine`.
+    pub fn apply_engine_mitigations(
+        allow_child_processes: bool,
+    ) -> Result<EngineContainmentReport, PeerError> {
+        let mut partial_reasons = Vec::new();
+        apply_mitigation_policies(allow_child_processes, &mut partial_reasons)?;
+        Ok(EngineContainmentReport { partial_reasons })
+    }
+
+    /// Lowers the current process token integrity level to Low IL.
+    pub fn lower_engine_to_low_integrity() -> Result<(), PeerError> {
+        lower_current_process_to_low_il()
+    }
+
+    /// Applies process mitigations and lowers the current process token integrity level to Low IL.
     #[allow(
         unsafe_code,
         reason = "Win32 SetTokenInformation(WinLowLabelSid) and SetProcessMitigationPolicy confinement"
     )]
-    pub fn apply_engine_self_containment() -> Result<(), PeerError> {
+    pub fn apply_engine_self_containment(
+        allow_child_processes: bool,
+    ) -> Result<EngineContainmentReport, PeerError> {
+        let report = apply_engine_mitigations(allow_child_processes)?;
         lower_current_process_to_low_il()?;
-        apply_mitigation_policies()
+        Ok(report)
     }
 
     /// Opens a live worker process handle suitable for job attachment and exit/RSS tracking,
@@ -226,7 +267,7 @@ mod win_impl {
         let mut code: u32 = 0;
         // SAFETY: `code` is stack-allocated storage and `raw` is live.
         let ok = unsafe { GetExitCodeProcess(raw, &mut code) };
-        if ok != 0 && code == u32::try_from(STILL_ACTIVE).unwrap_or(259) {
+        if ok != 0 && code == STILL_ACTIVE_CODE {
             return None;
         }
         #[allow(clippy::cast_possible_wrap)]
@@ -272,7 +313,9 @@ mod win_impl {
             return Ok(());
         }
         let mut sid_buf = [0u8; MAX_WELL_KNOWN_SID_BYTES];
-        let mut sid_len = u32::try_from(sid_buf.len()).unwrap_or(68);
+        let mut sid_len = u32::try_from(sid_buf.len()).map_err(|_| {
+            PeerError::Unverifiable("well-known SID buffer length exceeds u32".to_string())
+        })?;
         // SAFETY: `sid_buf` has `MAX_WELL_KNOWN_SID_BYTES` writable bytes matching `sid_len`.
         let sid_ok = unsafe {
             CreateWellKnownSid(
@@ -291,11 +334,13 @@ mod win_impl {
         let tml = TOKEN_MANDATORY_LABEL {
             Label: SID_AND_ATTRIBUTES {
                 Sid: sid_buf.as_mut_ptr().cast::<c_void>() as PSID,
-                Attributes: u32::try_from(SE_GROUP_INTEGRITY | SE_GROUP_INTEGRITY_ENABLED)
-                    .unwrap_or(0x60),
+                Attributes: INTEGRITY_SID_ATTRS,
             },
         };
-        let tml_len = u32::try_from(std::mem::size_of::<TOKEN_MANDATORY_LABEL>()).unwrap_or(16);
+        let tml_len =
+            u32::try_from(std::mem::size_of::<TOKEN_MANDATORY_LABEL>()).map_err(|_| {
+                PeerError::Unverifiable("TOKEN_MANDATORY_LABEL size exceeds u32".to_string())
+            })?;
         // SAFETY: `tok` is opened with TOKEN_ADJUST_DEFAULT and `tml` stays alive during the call.
         let set_ok = unsafe {
             SetTokenInformation(
@@ -314,14 +359,15 @@ mod win_impl {
         Ok(())
     }
 
-    fn apply_mitigation_policies() -> Result<(), PeerError> {
+    fn apply_mitigation_policies(
+        allow_child_processes: bool,
+        partial_reasons: &mut Vec<&'static str>,
+    ) -> Result<(), PeerError> {
         let mut win32k = PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY::default();
-        // Bit 0: DisallowWin32kSystemCalls.
         win32k.Anonymous.Flags = 0x1;
         set_policy(ProcessSystemCallDisablePolicy, &win32k, "Win32kDisable")?;
 
         let mut ext = PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY::default();
-        // Bit 0: DisableExtensionPoints.
         ext.Anonymous.Flags = 0x1;
         set_policy(
             ProcessExtensionPointDisablePolicy,
@@ -330,24 +376,57 @@ mod win_impl {
         )?;
 
         let mut dyn_code = PROCESS_MITIGATION_DYNAMIC_CODE_POLICY::default();
-        // Bit 0: ProhibitDynamicCode.
         dyn_code.Anonymous.Flags = 0x1;
         set_policy(ProcessDynamicCodePolicy, &dyn_code, "DynamicCodeDisable")?;
 
         let mut img_load = PROCESS_MITIGATION_IMAGE_LOAD_POLICY::default();
-        // Bits 0..=1: NoRemoteImages | NoLowMandatoryLabelImages.
-        img_load.Anonymous.Flags = 0x3;
+        img_load.Anonymous.Flags = MITIGATION_IMAGE_LOAD_FLAGS;
         set_policy(ProcessImageLoadPolicy, &img_load, "ImageLoadHardening")?;
+
+        if allow_child_processes {
+            partial_reasons.push("child-process-mitigation-relaxed-for-helpers");
+        } else {
+            let mut child_proc = PROCESS_MITIGATION_CHILD_PROCESS_POLICY::default();
+            child_proc.Anonymous.Flags = 0x1;
+            set_policy(
+                ProcessChildProcessPolicy,
+                &child_proc,
+                "ChildProcessDisable",
+            )?;
+        }
+
+        let mut sig_policy = PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY::default();
+        sig_policy.Anonymous.Flags = 0x1;
+        match set_policy_raw(ProcessSignaturePolicy, &sig_policy, "BinarySignature") {
+            Ok(()) => {}
+            Err((err, _msg))
+                if matches!(
+                    err,
+                    ERROR_ACCESS_DENIED | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER
+                ) =>
+            {
+                partial_reasons.push("microsoft-signed-only-inactive");
+            }
+            Err((_, msg)) => return Err(PeerError::Unverifiable(msg)),
+        }
 
         Ok(())
     }
 
-    #[allow(unsafe_code, reason = "Win32 SetProcessMitigationPolicy kernel call")]
     fn set_policy<T>(
         policy: PROCESS_MITIGATION_POLICY,
         value: &T,
         label: &str,
     ) -> Result<(), PeerError> {
+        set_policy_raw(policy, value, label).map_err(|(_, msg)| PeerError::Unverifiable(msg))
+    }
+
+    #[allow(unsafe_code, reason = "Win32 SetProcessMitigationPolicy kernel call")]
+    fn set_policy_raw<T>(
+        policy: PROCESS_MITIGATION_POLICY,
+        value: &T,
+        label: &str,
+    ) -> Result<(), (u32, String)> {
         // SAFETY: `value` points to an initialized Win32 mitigation policy struct matching `policy`.
         let ok = unsafe {
             SetProcessMitigationPolicy(
@@ -361,15 +440,41 @@ mod win_impl {
         }
         // SAFETY: GetLastError has no safety preconditions.
         let err = unsafe { GetLastError() };
-        if matches!(
+        Err((
             err,
-            ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER | ERROR_ACCESS_DENIED
-        ) {
-            return Ok(());
+            format!("SetProcessMitigationPolicy({label}) failed with win32 error {err}"),
+        ))
+    }
+
+    #[cfg(test)]
+    #[allow(
+        unsafe_code,
+        reason = "Win32 GetProcessMitigationPolicy kernel query in tests"
+    )]
+    pub(crate) fn query_policy_flags_for_test(
+        policy: PROCESS_MITIGATION_POLICY,
+        label: &str,
+    ) -> Result<u32, PeerError> {
+        use windows_sys::Win32::System::Threading::GetProcessMitigationPolicy;
+        let mut flags: u32 = 0;
+        let ok = {
+            // SAFETY: all queried mitigation policy structs begin with a single u32 Flags word (size 4 bytes).
+            unsafe {
+                GetProcessMitigationPolicy(
+                    GetCurrentProcess(),
+                    policy,
+                    (&raw mut flags).cast::<c_void>(),
+                    std::mem::size_of::<u32>(),
+                )
+            }
+        };
+        if ok == 0 {
+            return Err(PeerError::Unverifiable(format!(
+                "GetProcessMitigationPolicy({label}) failed: {}",
+                std::io::Error::last_os_error()
+            )));
         }
-        Err(PeerError::Unverifiable(format!(
-            "SetProcessMitigationPolicy({label}) failed with win32 error {err}"
-        )))
+        Ok(flags)
     }
 
     #[allow(
@@ -384,26 +489,46 @@ mod win_impl {
         let mut exited = created;
         let mut kernel = created;
         let mut user = created;
-        // SAFETY: `proc_raw` is valid open handle and four FILETIME buffers are stack-local.
-        let ok =
-            unsafe { GetProcessTimes(proc_raw, &mut created, &mut exited, &mut kernel, &mut user) };
+        let ok = {
+            // SAFETY: `proc_raw` is valid open handle and four FILETIME buffers are stack-local.
+            unsafe { GetProcessTimes(proc_raw, &mut created, &mut exited, &mut kernel, &mut user) }
+        };
         if ok == 0 {
             return Err(PeerError::Unverifiable(format!(
                 "GetProcessTimes failed: {}",
                 std::io::Error::last_os_error()
             )));
         }
-        let _ = null::<u8>();
         Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
     }
 }
 
 #[cfg(windows)]
 pub use win_impl::{
-    apply_engine_self_containment, daemon_client_identity_policy, open_worker_process_for_job,
+    EngineContainmentReport, apply_engine_mitigations, apply_engine_self_containment,
+    daemon_client_identity_policy, lower_engine_to_low_integrity, open_worker_process_for_job,
     process_handle_has_exited, should_dispatch_as_scm_worker, stdio_is_inherited_pipe,
     worker_server_identity_policy,
 };
+
+#[cfg(not(windows))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EngineContainmentReport {
+    pub partial_reasons: Vec<&'static str>,
+}
+
+#[cfg(not(windows))]
+impl EngineContainmentReport {
+    #[must_use]
+    pub fn is_partial(&self) -> bool {
+        !self.partial_reasons.is_empty()
+    }
+
+    #[must_use]
+    pub fn joined_reason(&self) -> Option<String> {
+        None
+    }
+}
 
 #[cfg(not(windows))]
 #[must_use]
@@ -412,25 +537,95 @@ pub fn stdio_is_inherited_pipe() -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn apply_engine_self_containment() -> Result<(), crate::PeerError> {
+pub fn apply_engine_mitigations(
+    _allow_child_processes: bool,
+) -> Result<EngineContainmentReport, crate::PeerError> {
+    Ok(EngineContainmentReport::default())
+}
+
+#[cfg(not(windows))]
+pub fn lower_engine_to_low_integrity() -> Result<(), crate::PeerError> {
     Ok(())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(not(windows))]
+pub fn apply_engine_self_containment(
+    _allow_child_processes: bool,
+) -> Result<EngineContainmentReport, crate::PeerError> {
+    Ok(EngineContainmentReport::default())
+}
+
+#[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use super::*;
+    #[cfg(windows)]
     use std::process::Command;
 
+    #[cfg(windows)]
     const SUBPROC_ENV: &str = "GRDR_TEST_ENGINE_SELF_CONTAINMENT";
 
+    #[cfg(windows)]
     #[test]
     fn engine_self_containment_lowers_to_low_il_and_applies_mitigations() {
+        use windows_sys::Win32::System::Threading::{
+            ProcessChildProcessPolicy, ProcessDynamicCodePolicy,
+            ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, ProcessSignaturePolicy,
+            ProcessSystemCallDisablePolicy,
+        };
+
         if std::env::var_os(SUBPROC_ENV).is_some() {
-            apply_engine_self_containment().expect("apply self containment in child");
+            let report =
+                apply_engine_self_containment(false).expect("apply self containment in child");
             let sid = crate::win_peer::current_process_sid().expect("read own sid at Low IL");
             assert!(!sid.is_empty());
             let il = win_impl::current_process_il_for_test().expect("read own IL");
             assert!(il <= 0x1000, "expected Low IL (<= 0x1000), got {il:#x}");
+
+            let win32k = win_impl::query_policy_flags_for_test(
+                ProcessSystemCallDisablePolicy,
+                "Win32kDisable",
+            )
+            .expect("query Win32kDisable");
+            assert_ne!(win32k & 0x1, 0);
+
+            let ext = win_impl::query_policy_flags_for_test(
+                ProcessExtensionPointDisablePolicy,
+                "ExtensionPointDisable",
+            )
+            .expect("query ExtensionPointDisable");
+            assert_ne!(ext & 0x1, 0);
+
+            let dyn_code = win_impl::query_policy_flags_for_test(
+                ProcessDynamicCodePolicy,
+                "DynamicCodeDisable",
+            )
+            .expect("query DynamicCodeDisable");
+            assert_ne!(dyn_code & 0x1, 0);
+
+            let img_load =
+                win_impl::query_policy_flags_for_test(ProcessImageLoadPolicy, "ImageLoadHardening")
+                    .expect("query ImageLoadHardening");
+            assert_eq!(img_load & 0x7, 0x7);
+
+            let child_proc = win_impl::query_policy_flags_for_test(
+                ProcessChildProcessPolicy,
+                "ChildProcessDisable",
+            )
+            .expect("query ChildProcessDisable");
+            assert_ne!(child_proc & 0x1, 0);
+
+            let sig =
+                win_impl::query_policy_flags_for_test(ProcessSignaturePolicy, "BinarySignature")
+                    .expect("query BinarySignature");
+            if sig & 0x1 == 0 {
+                assert!(
+                    report
+                        .partial_reasons
+                        .contains(&"microsoft-signed-only-inactive"),
+                    "unsigned fallback must record partial reason, got {report:?}"
+                );
+            }
             return;
         }
         let exe = std::env::current_exe().expect("test exe");
@@ -446,6 +641,7 @@ mod tests {
         assert!(status.success(), "containment child exited {status}");
     }
 
+    #[cfg(windows)]
     #[test]
     fn identity_policy_binds_service_sids_only_in_protected_profile() {
         use grdr_wire::peer_auth::Profile;

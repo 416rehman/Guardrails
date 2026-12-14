@@ -29,6 +29,12 @@ pub struct EmbeddedLimits {
     pub bundle_resend_max_attempts: u32,
     pub proxy_restart_exit_backoff_s: u64,
     pub proxy_restart_spawn_backoff_s: u64,
+    pub scm_min_wait_ms: u64,
+    pub scm_max_wait_ms: u64,
+    pub scm_poll_interval_ms: u64,
+    pub scm_shutdown_poll_ms: u64,
+    pub scm_max_start_args: usize,
+    pub scm_max_arg_utf16: usize,
     pub enrolment_record_max_bytes: u64,
     pub enrolment_credential_max_bytes: u64,
     pub enrolment_audit_scan_max_bytes: u64,
@@ -120,6 +126,15 @@ pub struct EmbeddedLimits {
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
 
+impl EmbeddedLimits {
+    /// Derived worker-side watchdog timeout matching daemon `ChildLink` hang detection.
+    #[must_use]
+    pub const fn daemon_heartbeat_watchdog_ms(self) -> u64 {
+        self.read_timeout_ms
+            .saturating_mul(self.child_hang_factor as u64)
+    }
+}
+
 pub fn embedded_limits() -> Result<EmbeddedLimits, IpcFrameError> {
     let cached = CACHED_LIMITS.get_or_init(load_from_schema);
     match cached {
@@ -169,6 +184,12 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         bundle_resend_max_attempts: cfg.endpoint.ipc.bundle_resend_max_attempts,
         proxy_restart_exit_backoff_s: cfg.endpoint.ipc.proxy_restart_exit_backoff_s,
         proxy_restart_spawn_backoff_s: cfg.endpoint.ipc.proxy_restart_spawn_backoff_s,
+        scm_min_wait_ms: cfg.endpoint.ipc.scm_min_wait_ms,
+        scm_max_wait_ms: cfg.endpoint.ipc.scm_max_wait_ms,
+        scm_poll_interval_ms: cfg.endpoint.ipc.scm_poll_interval_ms,
+        scm_shutdown_poll_ms: cfg.endpoint.ipc.scm_shutdown_poll_ms,
+        scm_max_start_args: cfg.endpoint.ipc.scm_max_start_args,
+        scm_max_arg_utf16: cfg.endpoint.ipc.scm_max_arg_utf16,
         enrolment_record_max_bytes: cfg.endpoint.enrolment.record_max_bytes,
         enrolment_credential_max_bytes: cfg.endpoint.enrolment.credential_file_max_bytes,
         enrolment_audit_scan_max_bytes: cfg.endpoint.enrolment.audit_scan_max_bytes,

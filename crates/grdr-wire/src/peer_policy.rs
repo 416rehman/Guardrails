@@ -250,8 +250,10 @@ fn verify_windows_server_claims(
     }
 
     if policy.profile == Profile::Protected {
-        if win.scm_state != ScmServiceState::Running
-            || win.scm_pre_pids.is_empty()
+        if !matches!(
+            win.scm_state,
+            ScmServiceState::Running | ScmServiceState::StartPending
+        ) || win.scm_pre_pids.is_empty()
             || win.scm_post_pids.is_empty()
         {
             return Err(Refusal::UntrustedServerIdentity(

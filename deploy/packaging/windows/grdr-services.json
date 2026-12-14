@@ -126,7 +126,8 @@
       "network": "loopback_and_policy_upstreams",
       "outbound_network": true,
       "dir_acls": {
-        "DataDir": "read"
+        "DataDir": "read",
+        "StateDir": "read"
       },
       "service_dacl": {
         "allow_system": true,

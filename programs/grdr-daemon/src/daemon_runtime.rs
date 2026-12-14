@@ -240,14 +240,15 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     )?;
 
     let sensor = SensorThread::start(device_id.clone(), hostname, state.clone());
-    proxy_slot.start_or_supervise(&state, now_wall().as_second());
-
     let mut loop_err = notify_systemd_msg("READY=1\n")
         .and_then(|()| {
             report_scm_state(ScmState::Running, 0)
                 .map_err(|err| DaemonError::RuntimeFailed(err.to_string()))
         })
         .err();
+    if loop_err.is_none() {
+        proxy_slot.start_or_supervise(&state, now_wall().as_second());
+    }
 
     let clock = SystemClock::new();
     let mut scheduler = SchedulerCadence::new(&device_id);

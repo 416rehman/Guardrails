@@ -133,84 +133,6 @@ pub fn restrict_windows_file_handle_dacl(handle: BorrowedHandle<'_>) -> Result<(
     restrict_windows_handle_dacl(handle, "", "file")
 }
 
-/// Creates `dir` safely (no ancestor or leaf reparse points) with a protected
-/// DACL granting full access only to `LocalSystem` (`SY`), Administrators (`BA`), and `service_sid`.
-pub fn ensure_service_writable_private_dir(
-    dir: &std::path::Path,
-    service_sid: &str,
-) -> Result<(), PeerError> {
-    use std::os::windows::io::AsHandle as _;
-    if !service_sid.starts_with("S-1-5-80-") {
-        return Err(PeerError::Unverifiable(format!(
-            "service staging directory requires NT SERVICE SID (`S-1-5-80-*`), got `{service_sid}`"
-        )));
-    }
-    crate::fs_open::check_no_ancestor_symlinks(dir)?;
-    std::fs::create_dir_all(dir)
-        .map_err(|e| PeerError::PathUnsafe(format!("create {} failed: {e}", dir.display())))?;
-    let dac_handle = crate::fs_open::open_nofollow_dir_write_dac(dir)?;
-    let sec = query_handle_security_sddl(dac_handle.as_handle())?;
-    let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
-    let caller_sid = current_process_sid()?;
-    validate_owner_sid(&sec.owner_sid, owner_token, Some(&caller_sid), false)?;
-    let identities = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()
-        .map_err(PeerError::Unverifiable)?;
-    let sddl =
-        crate::win_acl_sddl::build_restricted_handle_sddl_for("OICI", service_sid, identities)?;
-    apply_handle_protected_sddl_dacl(dac_handle.as_handle(), &sddl, "service-directory")?;
-    let verified_handle = crate::fs_open::open_nofollow_dir(dir)?;
-    crate::fs_open::verify_open_dir_trust(&verified_handle, dir, false)
-}
-
-/// Applies a protected DACL granting full access to `LocalSystem` (`SY`) and Administrators
-/// (`BA`), and read-only access (`FR`) to `service_sid`, on an existing private file.
-pub fn ensure_service_readable_private_file(
-    path: &std::path::Path,
-    service_sid: &str,
-) -> Result<(), PeerError> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    use std::os::windows::io::AsHandle as _;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const WRITE_DAC_AND_QUERY: u32 = 0x0016_0081;
-
-    if !service_sid.starts_with("S-1-5-80-") || !crate::win_acl_sddl::is_valid_sddl_sid(service_sid)
-    {
-        return Err(PeerError::Unverifiable(format!(
-            "service file grant requires NT SERVICE SID (`S-1-5-80-*`), got `{service_sid}`"
-        )));
-    }
-    crate::fs_open::check_no_ancestor_symlinks(path)?;
-    let pre = std::fs::symlink_metadata(path)
-        .map_err(|e| crate::fs_open::io_open_error("stat private file", path, e))?;
-    if crate::fs_open::is_reparse_or_symlink(&pre) || !pre.is_file() {
-        return Err(PeerError::PathUnsafe(format!(
-            "refusing non-regular service file at {}",
-            path.display()
-        )));
-    }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.access_mode(WRITE_DAC_AND_QUERY);
-    opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    let dac_file = opts
-        .open(path)
-        .map_err(|e| crate::fs_open::io_open_error("open private file", path, e))?;
-    let identities = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()
-        .map_err(PeerError::Unverifiable)?;
-    let daemon_trustee = identities
-        .daemon()
-        .map(|d| d.account_sid.as_str())
-        .filter(|sid| *sid != grdr_wire::windows_identity::SID_LOCAL_SYSTEM)
-        .unwrap_or("SY");
-    let sddl = format!("D:P(A;;FA;;;{daemon_trustee})(A;;FA;;;BA)(A;;FR;;;{service_sid})");
-    apply_handle_protected_sddl_dacl(dac_file.as_handle(), &sddl, "service-file")?;
-    let verified = crate::fs_open::open_nofollow_file(
-        path,
-        crate::fs_open::OpenNofollowAccess::ReadOnly,
-        0o600,
-    )?;
-    crate::fs_open_trust::verify_open_file_trust(&verified, false)
-}
-
 #[allow(
     unsafe_code,
     reason = "Win32 GetSecurityInfo owner verify + ConvertStringSecurityDescriptorToSecurityDescriptorW + SetSecurityInfo protected DACL on open handle"
@@ -362,10 +284,14 @@ fn dacl_to_sddl(sec_desc: PSECURITY_DESCRIPTOR, info: u32) -> Result<String, Pee
             std::io::Error::last_os_error()
         )));
     }
-    let mut units = Vec::with_capacity(usize::try_from(sddl_len).unwrap_or(64).min(1024));
+    let initial_cap = usize::try_from(sddl_len)
+        .map_err(|_| PeerError::Unverifiable("SDDL buffer length exceeds usize".to_string()))?
+        .min(MAX_SDDL_CODE_UNITS);
+    let mut units = Vec::with_capacity(initial_cap);
     let mut terminated = false;
     for offset in 0..MAX_SDDL_CODE_UNITS {
-        let off_isize = isize::try_from(offset).unwrap_or(isize::MAX);
+        let off_isize = isize::try_from(offset)
+            .map_err(|_| PeerError::Unverifiable("SDDL offset exceeds isize".to_string()))?;
         let ch = {
             // SAFETY: `ConvertSecurityDescriptorToStringSecurityDescriptorW` allocates a NUL-terminated UTF-16 string; loop terminates at NUL or `MAX_SDDL_CODE_UNITS`.
             unsafe { *sddl_ptr.offset(off_isize) }

@@ -57,6 +57,7 @@ pub enum SupervisorError {
 pub enum ChildRole {
     Engine,
     Uplink,
+    Proxy,
     Updater,
 }
 
@@ -101,6 +102,7 @@ impl ChildRole {
         match self {
             Self::Engine => "grdr-engine",
             Self::Uplink => "grdr-uplink",
+            Self::Proxy => "grdr-proxy",
             Self::Updater => "grdr-updater",
         }
     }
@@ -111,6 +113,7 @@ impl ChildRole {
         match self {
             Self::Engine => "engine",
             Self::Uplink => "uplink",
+            Self::Proxy => "proxy",
             Self::Updater => "updater",
         }
     }
@@ -120,6 +123,7 @@ impl ChildRole {
         match self {
             Self::Engine => EndpointServiceKind::ProviderEngine,
             Self::Uplink => EndpointServiceKind::ProviderUplink,
+            Self::Proxy => EndpointServiceKind::ProviderProxy,
             Self::Updater => EndpointServiceKind::ProviderUpdater,
         }
     }
@@ -193,10 +197,11 @@ impl SupervisedChild {
             }
         };
         let mut supervised = Self::from_channel(spec, child, channel, budget, now)?;
-        supervised.sandbox_partial_reason = containment
+        let partial = containment
             .as_ref()
             .and_then(|launch| launch.sandbox_report.partial_reason.as_deref())
             .map(|reason| format!("{ENGINE_SANDBOX_PARTIAL}: {reason}"));
+        supervised.sandbox_partial_reason = partial;
         supervised.containment = containment;
         Ok(supervised)
     }
@@ -217,6 +222,7 @@ impl SupervisedChild {
             SupervisedProcess::Inherited(child),
             channel,
             budget,
+            None,
             now,
         )
     }
@@ -228,6 +234,7 @@ impl SupervisedChild {
         scm_process: scm_worker::ScmWorkerProcess,
         channel: AuthenticatedChannel<S>,
         budget: LinkBudget,
+        sandbox_partial_reason: Option<String>,
         now: Timestamp,
     ) -> Result<Self, SupervisorError>
     where
@@ -238,6 +245,7 @@ impl SupervisedChild {
             SupervisedProcess::ScmService(scm_process),
             channel,
             budget,
+            sandbox_partial_reason,
             now,
         )
     }
@@ -247,16 +255,17 @@ impl SupervisedChild {
         mut child: SupervisedProcess,
         channel: AuthenticatedChannel<S>,
         budget: LinkBudget,
+        sandbox_partial_reason: Option<String>,
         now: Timestamp,
     ) -> Result<Self, SupervisorError>
     where
         S: FrameStream + Send + 'static,
     {
+        let memory_rungs = MemoryRungs::for_role(spec.role)?;
         let link = match ChildLink::start(spec.role, channel, budget) {
             Ok(link) => link,
             Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                child.kill_and_wait();
                 return Err(err);
             }
         };
@@ -270,10 +279,10 @@ impl SupervisedChild {
             link,
             monitor,
             ladder,
-            memory_rungs: MemoryRungs::for_role(spec.role),
+            memory_rungs,
             last_rss_bytes: 0,
             unhealthy_reason: None,
-            sandbox_partial_reason: None,
+            sandbox_partial_reason,
             containment: None,
             awaiting_heartbeat: false,
             acked_epoch: None,
@@ -372,15 +381,7 @@ impl SupervisedChild {
 
     pub fn kill_and_wait(&mut self) {
         self.link.close(LinkFault::Closed);
-        if let Err(err) = self.child.kill() {
-            let still_running = self.child.try_wait().ok().flatten().is_none();
-            if still_running {
-                tracing::warn!(role = self.role.name(), error = %err, "failed to kill child");
-            }
-        }
-        if let Err(err) = self.child.wait() {
-            tracing::warn!(role = self.role.name(), error = %err, "failed waiting on child exit");
-        }
+        self.child.kill_and_wait();
     }
 
     pub fn record_crash_event(

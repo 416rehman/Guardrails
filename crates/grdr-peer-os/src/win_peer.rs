@@ -220,37 +220,44 @@ mod win_impl {
         Ok((imp_level, thread_sid, thread_il, thread_ac, session_id))
     }
 
-    fn pair_scm_service_pids(
+    fn protected_scm_server_claims(
+        server_pid: u32,
+        pipe_owner_sid: String,
         service_names: &[&str],
         pre_scm: &[Option<ScmServiceProbe>],
         post_scm: &[Option<ScmServiceProbe>],
-        server_pid: u32,
-    ) -> (Vec<u32>, Vec<u32>, bool) {
-        if service_names.is_empty()
-            || pre_scm.len() != service_names.len()
-            || post_scm.len() != service_names.len()
-        {
-            return (Vec::new(), Vec::new(), false);
+        identities: Option<&grdr_wire::windows_identity::DeclaredWindowsIdentities>,
+    ) -> WindowsPeerClaims {
+        let (scm_pre_pids, scm_post_pids, scm_state) =
+            crate::scm_probe::pair_scm_service_pids(service_names, pre_scm, post_scm, server_pid);
+        let state_active = matches!(
+            scm_state,
+            ScmServiceState::Running | ScmServiceState::StartPending
+        );
+        let pid_matched = state_active
+            && !scm_pre_pids.is_empty()
+            && scm_pre_pids == scm_post_pids
+            && scm_post_pids.contains(&server_pid);
+        let integrity_rid = match (pid_matched, identities) {
+            (true, Some(ids)) => service_account_integrity_rid_for(&pipe_owner_sid, ids),
+            _ => 0,
+        };
+        let scm_expected_sid = identities.and_then(|ids| expected_scm_daemon_sid(pid_matched, ids));
+        WindowsPeerClaims {
+            pid: server_pid,
+            peer_sid: pipe_owner_sid.clone(),
+            integrity_rid,
+            is_app_container: false,
+            logon_session: None,
+            thread_token_open_as_self: false,
+            peer_started_at_100ns: None,
+            server_pid_from_pipe: Some(server_pid),
+            pipe_owner_sid: Some(pipe_owner_sid),
+            scm_pre_pids,
+            scm_post_pids,
+            scm_state,
+            scm_expected_sid,
         }
-        for (pre, post) in pre_scm.iter().zip(post_scm.iter()) {
-            let Some(p_pre) = pre else { continue };
-            let Some(p_post) = post else { continue };
-            if !p_post.running {
-                continue;
-            }
-            if p_pre.pid == Some(server_pid) && p_post.pid == Some(server_pid) {
-                return (vec![server_pid], vec![server_pid], true);
-            }
-            if p_post.pid == Some(server_pid)
-                && let Some(old_pid) = p_pre.pid
-            {
-                return (vec![old_pid], vec![server_pid], true);
-            }
-        }
-        let pre_pids: Vec<u32> = pre_scm.iter().flatten().filter_map(|p| p.pid).collect();
-        let post_pids: Vec<u32> = post_scm.iter().flatten().filter_map(|p| p.pid).collect();
-        let any_running = post_scm.iter().flatten().any(|p| p.running);
-        (pre_pids, post_pids, any_running)
     }
 
     fn service_account_integrity_rid_for(
@@ -321,45 +328,20 @@ mod win_impl {
         let pipe_owner_sid = psid_to_string(owner_psid)?;
 
         let post_scm = probe_scm_services(service_names);
-        let (scm_pre_pids, scm_post_pids, scm_running) =
-            pair_scm_service_pids(service_names, pre_scm, &post_scm, server_pid);
-        let scm_state = if service_names.is_empty() {
-            ScmServiceState::Unknown
-        } else if scm_running {
-            ScmServiceState::Running
-        } else {
-            ScmServiceState::Stopped
-        };
-
         if profile == Profile::Protected {
-            let pid_matched = scm_running
-                && !scm_pre_pids.is_empty()
-                && scm_pre_pids == scm_post_pids
-                && scm_post_pids.contains(&server_pid);
             let identities =
                 grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded().ok();
-            let integrity_rid = match (pid_matched, identities) {
-                (true, Some(ids)) => service_account_integrity_rid_for(&pipe_owner_sid, ids),
-                _ => 0,
-            };
-            let scm_expected_sid =
-                identities.and_then(|ids| expected_scm_daemon_sid(pid_matched, ids));
-            return Ok(WindowsPeerClaims {
-                pid: server_pid,
-                peer_sid: pipe_owner_sid.clone(),
-                integrity_rid,
-                is_app_container: false,
-                logon_session: None,
-                thread_token_open_as_self: false,
-                peer_started_at_100ns: None,
-                server_pid_from_pipe: Some(server_pid),
-                pipe_owner_sid: Some(pipe_owner_sid),
-                scm_pre_pids,
-                scm_post_pids,
-                scm_state,
-                scm_expected_sid,
-            });
+            return Ok(protected_scm_server_claims(
+                server_pid,
+                pipe_owner_sid,
+                service_names,
+                pre_scm,
+                &post_scm,
+                identities,
+            ));
         }
+        let (scm_pre_pids, scm_post_pids, scm_state) =
+            crate::scm_probe::pair_scm_service_pids(service_names, pre_scm, &post_scm, server_pid);
 
         let (started_100ns, proc_sid, integrity_rid, is_app_container, _proc_hold) =
             read_process_claims_held(server_pid)?;
@@ -509,8 +491,18 @@ mod win_impl {
 
     #[cfg(test)]
     mod tests {
+        use grdr_wire::peer_auth::{
+            ClientIdentityPolicy, OsPeerClaims, Profile, Refusal, RefusalCategory, ScmServiceState,
+        };
+        use grdr_wire::peer_policy::verify_server_peer;
+
+        use crate::scm_probe::{
+            SERVICE_RUNNING_STATE, SERVICE_START_PENDING_STATE, ScmServiceProbe,
+        };
+
         use super::{
-            SYSTEM_INTEGRITY_RID, expected_scm_daemon_sid, service_account_integrity_rid_for,
+            SYSTEM_INTEGRITY_RID, expected_scm_daemon_sid, protected_scm_server_claims,
+            service_account_integrity_rid_for,
         };
 
         fn service_account_integrity_rid(sid: &str) -> u32 {
@@ -610,14 +602,101 @@ mod win_impl {
                 assert_eq!(expected_scm_daemon_sid(false, &ids), None);
             }
         }
+
+        #[test]
+        fn protected_scm_probe_pairing_authenticates_start_pending_and_running_only() {
+            let ids = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()
+                .expect("embedded");
+            let policy = ClientIdentityPolicy {
+                profile: Profile::Protected,
+                allowed_server_uids: vec![],
+                expected_windows_sids: vec!["S-1-5-18".to_owned()],
+                minimum_integrity_rid: SYSTEM_INTEGRITY_RID,
+                require_start_time_before_connect: true,
+                require_kernel_peer_token: true,
+            };
+            let probe = |state_code: u32, pid: Option<u32>| {
+                Some(ScmServiceProbe {
+                    state_code,
+                    pid,
+                    running: state_code == SERVICE_RUNNING_STATE,
+                })
+            };
+
+            // SERVICE_START_PENDING and StartPending -> Running with stable PID succeed.
+            for (pre_state, post_state, expected_state) in [
+                (
+                    SERVICE_START_PENDING_STATE,
+                    SERVICE_START_PENDING_STATE,
+                    ScmServiceState::StartPending,
+                ),
+                (
+                    SERVICE_START_PENDING_STATE,
+                    SERVICE_RUNNING_STATE,
+                    ScmServiceState::Running,
+                ),
+                (
+                    SERVICE_RUNNING_STATE,
+                    SERVICE_RUNNING_STATE,
+                    ScmServiceState::Running,
+                ),
+            ] {
+                let claims = protected_scm_server_claims(
+                    4242,
+                    "S-1-5-18".to_owned(),
+                    &["grdr-daemon"],
+                    &[probe(pre_state, Some(4242))],
+                    &[probe(post_state, Some(4242))],
+                    Some(ids),
+                );
+                assert_eq!(claims.scm_state, expected_state);
+                assert_eq!(claims.integrity_rid, SYSTEM_INTEGRITY_RID);
+                assert!(verify_server_peer(&OsPeerClaims::Windows(claims), 100, &policy).is_ok());
+            }
+
+            // Stopped (code 1) and StopPending (code 3) fail closed.
+            for inactive in [1u32, 3u32] {
+                let claims = protected_scm_server_claims(
+                    4242,
+                    "S-1-5-18".to_owned(),
+                    &["grdr-daemon"],
+                    &[probe(inactive, Some(4242))],
+                    &[probe(inactive, Some(4242))],
+                    Some(ids),
+                );
+                assert_eq!(claims.scm_state, ScmServiceState::Stopped);
+                assert!(matches!(
+                    verify_server_peer(&OsPeerClaims::Windows(claims), 100, &policy),
+                    Err(Refusal::UntrustedServerIdentity(_))
+                ));
+            }
+
+            // PID rotation across pre -> post returns TransientServerRestart.
+            let rotated = protected_scm_server_claims(
+                4242,
+                "S-1-5-18".to_owned(),
+                &["grdr-daemon"],
+                &[probe(SERVICE_START_PENDING_STATE, Some(4000))],
+                &[probe(SERVICE_START_PENDING_STATE, Some(4242))],
+                Some(ids),
+            );
+            assert!(matches!(
+                verify_server_peer(&OsPeerClaims::Windows(rotated), 100, &policy),
+                Err(ref r) if r.category() == RefusalCategory::Transient
+            ));
+        }
     }
 }
 
 #[cfg(windows)]
 pub use crate::win_acl::{
-    ensure_service_readable_private_file, ensure_service_writable_private_dir,
     restrict_windows_dir_handle_dacl, restrict_windows_file_handle_dacl,
     verify_windows_path_security,
+};
+#[cfg(windows)]
+pub use crate::win_service_acl::{
+    ensure_protected_shared_dir, ensure_service_readable_private_file,
+    ensure_service_writable_private_dir,
 };
 #[cfg(windows)]
 pub use win_impl::{

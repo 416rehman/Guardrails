@@ -5,6 +5,12 @@
 //! Read-only Windows Service Control Manager (SCM) process probe for server peer authentication
 //! (`ADR-0051`, without pulling `grdr-os-service` into `grdr-peer-os` / `grdr-hook`).
 
+use grdr_wire::peer_types::ScmServiceState;
+
+pub(crate) const SERVICE_RUNNING_STATE: u32 = 4;
+pub const SERVICE_START_PENDING_STATE: u32 = 2;
+const MAX_SERVICE_NAME_LEN: usize = 256;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScmServiceProbe {
     pub state_code: u32,
@@ -12,7 +18,13 @@ pub struct ScmServiceProbe {
     pub running: bool,
 }
 
-const MAX_SERVICE_NAME_LEN: usize = 256;
+impl ScmServiceProbe {
+    /// True when the service holds a live PID in `SERVICE_RUNNING` or `SERVICE_START_PENDING`.
+    #[must_use]
+    pub const fn is_active_server(self) -> bool {
+        self.running || self.state_code == SERVICE_START_PENDING_STATE
+    }
+}
 
 pub(crate) fn validate_windows_sid(raw_sid: &str) -> Result<&str, ()> {
     crate::tcp_peer::parse_windows_sid(raw_sid).map(|(sid, _)| sid)
@@ -41,7 +53,7 @@ mod win_scm_probe {
         SERVICE_STATUS_PROCESS,
     };
 
-    use super::{ScmServiceProbe, validate_service_name};
+    use super::{SERVICE_RUNNING_STATE, ScmServiceProbe, validate_service_name};
 
     struct ScopedScHandle(SC_HANDLE);
 
@@ -89,7 +101,7 @@ mod win_scm_probe {
             dwServiceFlags: 0,
         };
         let mut needed: u32 = 0;
-        let struct_size = u32::try_from(std::mem::size_of::<SERVICE_STATUS_PROCESS>()).unwrap_or(0);
+        let struct_size = u32::try_from(std::mem::size_of::<SERVICE_STATUS_PROCESS>()).ok()?;
         // SAFETY: `ssp` is stack storage sized to `SERVICE_STATUS_PROCESS`.
         let ok = unsafe {
             QueryServiceStatusEx(
@@ -106,7 +118,8 @@ mod win_scm_probe {
         Some(ScmServiceProbe {
             state_code: ssp.dwCurrentState,
             pid: (ssp.dwProcessId != 0).then_some(ssp.dwProcessId),
-            running: ssp.dwCurrentState == SERVICE_RUNNING,
+            running: ssp.dwCurrentState == SERVICE_RUNNING
+                && SERVICE_RUNNING == SERVICE_RUNNING_STATE,
         })
     }
 }
@@ -125,4 +138,52 @@ pub fn probe_scm_services(service_names: &[&str]) -> Vec<Option<ScmServiceProbe>
         .iter()
         .all(|s| validate_service_name(s).is_some());
     Vec::new()
+}
+
+#[cfg(windows)]
+pub(crate) fn pair_scm_service_pids(
+    service_names: &[&str],
+    pre_scm: &[Option<ScmServiceProbe>],
+    post_scm: &[Option<ScmServiceProbe>],
+    server_pid: u32,
+) -> (Vec<u32>, Vec<u32>, ScmServiceState) {
+    if service_names.is_empty() {
+        return (Vec::new(), Vec::new(), ScmServiceState::Unknown);
+    }
+    if pre_scm.len() != service_names.len() || post_scm.len() != service_names.len() {
+        return (Vec::new(), Vec::new(), ScmServiceState::Stopped);
+    }
+    for (pre, post) in pre_scm.iter().zip(post_scm.iter()) {
+        let Some(p_pre) = pre else { continue };
+        let Some(p_post) = post else { continue };
+        if !p_post.is_active_server() {
+            continue;
+        }
+        let state = if p_post.running {
+            ScmServiceState::Running
+        } else {
+            ScmServiceState::StartPending
+        };
+        if p_pre.is_active_server()
+            && p_pre.pid == Some(server_pid)
+            && p_post.pid == Some(server_pid)
+        {
+            return (vec![server_pid], vec![server_pid], state);
+        }
+        if p_post.pid == Some(server_pid)
+            && let Some(old_pid) = p_pre.pid
+        {
+            return (vec![old_pid], vec![server_pid], state);
+        }
+    }
+    let pre_pids: Vec<u32> = pre_scm.iter().flatten().filter_map(|p| p.pid).collect();
+    let post_pids: Vec<u32> = post_scm.iter().flatten().filter_map(|p| p.pid).collect();
+    let state = if post_scm.iter().flatten().any(|p| p.running) {
+        ScmServiceState::Running
+    } else if post_scm.iter().flatten().any(|p| p.is_active_server()) {
+        ScmServiceState::StartPending
+    } else {
+        ScmServiceState::Stopped
+    };
+    (pre_pids, post_pids, state)
 }
