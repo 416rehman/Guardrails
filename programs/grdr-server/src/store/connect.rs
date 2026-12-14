@@ -20,15 +20,15 @@ use super::connect_mdm::{
     CODE_CONNECT_INVALID, DEMO_ORIGIN, default_installers, render_mdm_artifact,
 };
 
-const CODE_CONNECT_NOT_FOUND: &str = "GRDR-CONNECT-0002";
+pub(crate) const CODE_CONNECT_NOT_FOUND: &str = "GRDR-CONNECT-0002";
 const SECONDS_PER_DAY: i64 = 86_400;
 
 impl AppState {
-    pub async fn connect_config(&self) -> Result<ConnectConfigResponse, CodedError> {
+    pub async fn connect_config(&self, org_id: &str) -> Result<ConnectConfigResponse, CodedError> {
         let deployment_keys = self.deployment_keys()?;
         let guard = self.inner.read().await;
         let integrations = guard
-            .integrations
+            .integrations_for(org_id)
             .iter()
             .cloned()
             .map(|mut item| {
@@ -149,6 +149,7 @@ impl AppState {
             ),
             target: key.id.clone(),
             timestamp: now,
+            org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
@@ -174,6 +175,7 @@ impl AppState {
             summary: format!("Revoked deployment key `{}`", updated.label),
             target: updated.id.clone(),
             timestamp: now,
+            org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
@@ -206,11 +208,11 @@ impl AppState {
         render_mdm_artifact(&req, DEMO_ORIGIN, selected_key)
     }
 
-    pub async fn list_integrations(&self) -> Vec<IntegrationEntry> {
+    pub async fn list_integrations(&self, org_id: &str) -> Vec<IntegrationEntry> {
         let mut entries: Vec<IntegrationEntry> = {
             let guard = self.inner.read().await;
             guard
-                .integrations
+                .integrations_for(org_id)
                 .iter()
                 .cloned()
                 .map(|mut item| {
@@ -220,10 +222,11 @@ impl AppState {
                 .collect()
         };
         if let Some(worker) = crate::store::outbox::OutboxWorker::existing_for_state(self)
-            && let Ok(org_id) = OrgId::new(crate::auth::DEFAULT_TENANT)
+            && let Ok(parsed_org) = OrgId::new(org_id)
         {
-            for (dest_id, plugin_id, health) in
-                worker.plugin_hosts.integration_snapshots_for_org(&org_id)
+            for (dest_id, plugin_id, health) in worker
+                .plugin_hosts
+                .integration_snapshots_for_org(&parsed_org)
             {
                 entries.push(plugin_integration_entry(&dest_id, &plugin_id, health));
             }
@@ -233,14 +236,20 @@ impl AppState {
 
     pub async fn check_integration_readiness(
         &self,
+        org_id: &str,
         id: &str,
     ) -> Result<IntegrationEntry, CodedError> {
         let now = Timestamp::now();
         {
             let mut guard = self.inner.write().await;
-            if let Some(idx) = guard.integrations.iter().position(|item| item.id == id) {
+            if let Some(idx) = guard
+                .integrations_for(org_id)
+                .iter()
+                .position(|item| item.id == id)
+            {
                 let updated = {
-                    let entry = guard.integrations.get_mut(idx).ok_or_else(|| {
+                    let entries = guard.org_integrations_mut(org_id);
+                    let entry = entries.get_mut(idx).ok_or_else(|| {
                         CodedError::new(CODE_CONNECT_NOT_FOUND, "Missing entry", "Retry")
                     })?;
                     if entry.state != IntegrationHealthState::NotConfigured {
@@ -262,13 +271,14 @@ impl AppState {
                 guard.audit.insert(
                     0,
                     AuditEntry {
+                        policy_change: None,
                         id: format!("aud-{}", Uuid::now_v7().simple()),
                         kind: "integration.readiness.checked".into(),
                         actor: "console-operator".into(),
                         summary: format!("Checked readiness for `{}`", updated.name),
                         target: updated.id.clone(),
                         timestamp: now,
-                        policy_change: None,
+                        org_id: Some(org_id.to_owned()),
                     },
                 );
                 self.persist_store(&guard)?;
@@ -277,18 +287,18 @@ impl AppState {
         }
 
         if let Some(worker) = crate::store::outbox::OutboxWorker::existing_for_state(self)
-            && let Ok(org_id) = OrgId::new(crate::auth::DEFAULT_TENANT)
+            && let Ok(parsed_org) = OrgId::new(org_id)
             && let Some(plugin_id) = worker
                 .plugin_hosts
-                .integration_snapshots_for_org(&org_id)
+                .integration_snapshots_for_org(&parsed_org)
                 .into_iter()
                 .find(|(dest_id, _, _)| dest_id == id)
                 .map(|(_, pid, _)| pid)
         {
-            worker.probe_destination_health(&org_id, id).await;
+            worker.probe_destination_health(&parsed_org, id).await;
             let health = worker
                 .plugin_hosts
-                .integration_snapshots_for_org(&org_id)
+                .integration_snapshots_for_org(&parsed_org)
                 .into_iter()
                 .find(|(dest_id, _, _)| dest_id == id)
                 .map(|(_, _, h)| h)
@@ -300,13 +310,14 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    policy_change: None,
                     id: format!("aud-{}", Uuid::now_v7().simple()),
                     kind: "integration.readiness.checked".into(),
                     actor: "console-operator".into(),
                     summary: format!("Checked readiness for `{}`", entry.name),
                     target: entry.id.clone(),
                     timestamp: now,
-                    policy_change: None,
+                    org_id: Some(org_id.to_owned()),
                 },
             );
             self.persist_store(&guard)?;

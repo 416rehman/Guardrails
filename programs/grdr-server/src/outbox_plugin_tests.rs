@@ -450,7 +450,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
 
     let snap_healthy = worker.snapshot_destination(&org_id, "ciso-assistant");
     assert_eq!(snap_healthy.plugin_health, Some(ConnectorHealth::Healthy));
-    let integrations = state.list_integrations().await;
+    let integrations = state.list_integrations(org_id.as_str()).await;
     let listed = integrations
         .iter()
         .find(|e| e.id == "ciso-assistant")
@@ -485,7 +485,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
         .expect("connector present");
     assert_eq!(degraded_conn.circuit_state, "degraded");
 
-    let degraded_list = state.list_integrations().await;
+    let degraded_list = state.list_integrations(org_id.as_str()).await;
     let degraded_entry = degraded_list
         .iter()
         .find(|e| e.id == "ciso-assistant")
@@ -496,7 +496,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
     let mut recovered = false;
     while Instant::now() < deadline {
         let checked = state
-            .check_integration_readiness("ciso-assistant")
+            .check_integration_readiness(org_id.as_str(), "ciso-assistant")
             .await
             .expect("readiness probe");
         if checked.state == IntegrationHealthState::Connected {
