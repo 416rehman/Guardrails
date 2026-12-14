@@ -11,6 +11,7 @@ mod codec;
 mod detections;
 mod infer_client;
 mod intel_match;
+mod pipe_client;
 mod pipeline;
 mod reply_fit;
 mod types;
@@ -83,6 +84,42 @@ fn main() -> ExitCode {
             detect_mode,
             args.infer_bin,
         ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if let Some(scm_outcome) =
+        match pipe_client::try_run_as_scm_service(&args, profile, detect_mode) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                eprintln!("{err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    {
+        return match scm_outcome {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if let Some(pipe_name) = args.ipc_pipe {
+        return match pipe_client::run_resolved_pipe_loop(pipe_client::ResolvedEngineConfig {
+            device_id: args.device_id,
+            max_sessions: args.max_sessions,
+            profile,
+            detect_mode,
+            infer_bin: args.infer_bin,
+            ipc_pipe: Some(pipe_name),
+            notify_scm_running: false,
+        }) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("{err}");
@@ -198,6 +235,26 @@ fn run_inherited_loop(
         )
         .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
 
+    run_authenticated_engine_loop(
+        &mut chan,
+        device_id,
+        max_sessions,
+        profile,
+        detect_mode,
+        infer_bin,
+        max_frame_bytes,
+    )
+}
+
+pub(crate) fn run_authenticated_engine_loop<S: grdr_wire::peer_auth::FrameStream>(
+    chan: &mut grdr_wire::peer_auth::AuthenticatedChannel<S>,
+    device_id: &str,
+    max_sessions: usize,
+    profile: InstallProfile,
+    detect_mode: Mode,
+    infer_bin: Option<PathBuf>,
+    max_frame_bytes: usize,
+) -> Result<(), EngineError> {
     let clock = SystemClock::new();
     let initial_mono = mono_ms_checked(&clock)?;
     let initial_wall = clock
@@ -214,6 +271,9 @@ fn run_inherited_loop(
     )?;
 
     loop {
+        if grdr_os_service::unix_control::shutdown_requested() {
+            return Ok(());
+        }
         let now_mono = mono_ms_checked(&clock)?;
         let since_hb = now_mono.saturating_sub(engine.last_daemon_hb_mono_ms);
         if since_hb > DAEMON_HEARTBEAT_TIMEOUT_MS {
@@ -229,9 +289,15 @@ fn run_inherited_loop(
                     return Ok(());
                 }
                 if detail.contains("GRDR-WIRE-0037") {
+                    if grdr_os_service::unix_control::shutdown_requested() {
+                        return Ok(());
+                    }
                     let elapsed_ms =
                         mono_ms_checked(&clock)?.saturating_sub(engine.last_daemon_hb_mono_ms);
-                    return Err(EngineError::DaemonHeartbeatLost { elapsed_ms });
+                    if elapsed_ms >= DAEMON_HEARTBEAT_TIMEOUT_MS {
+                        return Err(EngineError::DaemonHeartbeatLost { elapsed_ms });
+                    }
+                    continue;
                 }
                 return Err(EngineError::IpcFrame(detail));
             }
@@ -257,7 +323,7 @@ fn run_inherited_loop(
                         epoch: engine.epoch,
                     }),
                 );
-                send_with_credit_grant(&mut chan, reply)?;
+                send_with_credit_grant(chan, reply)?;
             }
             Some(WirePayload::CreditGrant(_)) => {
                 engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
@@ -295,13 +361,13 @@ fn run_inherited_loop(
                         health: None,
                     }),
                 );
-                send_with_credit_grant(&mut chan, reply)?;
+                send_with_credit_grant(chan, reply)?;
             }
             Some(WirePayload::EngineForward(fwd)) => {
                 engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
                 let res = engine.evaluate_forward(&fwd, now_wall)?;
                 let reply = fit_engine_result(frame.stream_id, res, max_frame_bytes);
-                send_with_credit_grant(&mut chan, reply)?;
+                send_with_credit_grant(chan, reply)?;
             }
             Some(_) => {
                 return Err(EngineError::ProtocolError(

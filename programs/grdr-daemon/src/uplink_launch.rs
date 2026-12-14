@@ -253,6 +253,17 @@ impl UplinkLauncher {
                 return;
             }
         };
+        if self.profile == Profile::Protected
+            && paths.dir_trust == DirTrust::PrivilegedOwned
+            && let Err(err) =
+                crate::supervisor::scm_worker::prepare_uplink_staging_dir(&paths.state_dir)
+        {
+            publish_degraded(
+                state,
+                format!("{CODE_ENROLMENT}: failed preparing Protected uplink staging dir: {err}"),
+            );
+            return;
+        }
         let spec = uplink_spec(
             bin,
             paths,
@@ -300,6 +311,9 @@ fn stage_uplink_tls_anchors(
     };
     ensure_existing_dir_trusted_or_private(state_dir, dir_trust)?;
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&path, pem.as_bytes())?;
+    if dir_trust == DirTrust::PrivilegedOwned {
+        crate::supervisor::scm_worker::grant_uplink_tls_anchors_read(&path)?;
+    }
     Ok(Some(path))
 }
 

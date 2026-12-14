@@ -14,7 +14,10 @@ use grdr_peer_os::{OsPeerReader, PeerReader};
 
 use crate::child_loop::minimal_child_env;
 use crate::child_loop::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
-use crate::state::{DaemonState, ProcessIdentity, SupervisedProxyIdentity};
+use crate::state::{DaemonState, ProcessIdentity, SupervisedProxyIdentity, now_wall};
+use crate::supervisor::scm_proxy::{
+    ScmProxyWorker, spawn_scm_proxy_worker, use_windows_protected_proxy_scm,
+};
 
 /// Supervised `grdr-proxy` process slot owned by the daemon main loop.
 pub(crate) struct ProxyProcessSlot {
@@ -36,21 +39,38 @@ pub(crate) struct ProxyRestartSpec {
     pub(crate) state_dir: PathBuf,
 }
 
-struct SupervisedProxyProcess {
-    child: Child,
-    // Closing this pipe wakes `grdr-proxy --exit-with-parent` if daemon drops or exits without Job/PDEATHSIG.
-    stdin_parent_pipe: Option<ChildStdin>,
+enum SupervisedProxyProcess {
+    Inherited {
+        child: Child,
+        // Closing this pipe wakes `grdr-proxy --exit-with-parent` if daemon drops or exits without Job/PDEATHSIG.
+        stdin_parent_pipe: Option<ChildStdin>,
+        #[cfg(windows)]
+        job: KillOnCloseJob,
+    },
     #[cfg(windows)]
-    job: KillOnCloseJob,
+    ScmService(Box<ScmProxyWorker>),
 }
 
 impl Drop for SupervisedProxyProcess {
     fn drop(&mut self) {
-        drop(self.stdin_parent_pipe.take());
-        #[cfg(windows)]
-        let _ = self.job.terminate(1);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        match self {
+            Self::Inherited {
+                child,
+                stdin_parent_pipe,
+                #[cfg(windows)]
+                job,
+            } => {
+                drop(stdin_parent_pipe.take());
+                #[cfg(windows)]
+                let _ = job.terminate(1);
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            #[cfg(windows)]
+            Self::ScmService(worker) => {
+                worker.close_and_stop();
+            }
+        }
     }
 }
 
@@ -71,23 +91,51 @@ impl ProxyProcessSlot {
         };
         let (exit_backoff_s, spawn_backoff_s) = restart_backoffs_s();
         if let Some(process) = self.process.as_mut() {
-            match process.child.try_wait() {
-                Ok(None) => return,
-                Ok(Some(status)) => {
-                    tracing::warn!(%status, "grdr-proxy exited; scheduling restart");
-                    clear_supervised_proxy_identity(state);
-                    self.process = None;
-                    self.retry_not_before_s = now_s.saturating_add(exit_backoff_s);
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "failed checking grdr-proxy status");
-                    clear_supervised_proxy_identity(state);
-                    self.process = None;
-                    self.retry_not_before_s = now_s.saturating_add(exit_backoff_s);
+            match process {
+                SupervisedProxyProcess::Inherited { child, .. } => match child.try_wait() {
+                    Ok(None) => return,
+                    Ok(Some(status)) => {
+                        tracing::warn!(%status, "grdr-proxy exited; scheduling restart");
+                        clear_supervised_proxy_identity(state);
+                        self.process = None;
+                        self.retry_not_before_s = now_s.saturating_add(exit_backoff_s);
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "failed checking grdr-proxy status");
+                        clear_supervised_proxy_identity(state);
+                        self.process = None;
+                        self.retry_not_before_s = now_s.saturating_add(exit_backoff_s);
+                    }
+                },
+                #[cfg(windows)]
+                SupervisedProxyProcess::ScmService(worker) => {
+                    if let Err(reason) = worker.tick(state, now_wall()) {
+                        tracing::warn!(%reason, "SCM grdr-proxy faulted; scheduling restart");
+                        clear_supervised_proxy_identity(state);
+                        drop(self.process.take());
+                        self.retry_not_before_s = now_s.saturating_add(exit_backoff_s);
+                    } else {
+                        return;
+                    }
                 }
             }
         }
         if now_s < self.retry_not_before_s {
+            return;
+        }
+        if use_windows_protected_proxy_scm(spec.protected_profile) {
+            #[cfg(windows)]
+            match spawn_scm_proxy_worker(spec, state) {
+                Ok(worker) => {
+                    self.process = Some(SupervisedProxyProcess::ScmService(Box::new(worker)));
+                    self.retry_not_before_s = 0;
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed starting SCM grdr-proxy");
+                    clear_supervised_proxy_identity(state);
+                    self.retry_not_before_s = now_s.saturating_add(spawn_backoff_s);
+                }
+            }
             return;
         }
         let prepared = match prepare_proxy_command(spec) {
@@ -185,13 +233,15 @@ fn spawn_and_register_proxy_child(
         let _ = proc_child.wait();
         return Err(err);
     }
-    let mut supervised = SupervisedProxyProcess {
-        child: proc_child,
+    let mut child_proc = proc_child;
+    let identity_res = capture_supervised_proxy_identity(&mut child_proc);
+    let supervised = SupervisedProxyProcess::Inherited {
+        child: child_proc,
         stdin_parent_pipe,
         #[cfg(windows)]
         job,
     };
-    match capture_supervised_proxy_identity(&mut supervised.child) {
+    match identity_res {
         Ok(identity) => {
             *slot = SupervisedProxyIdentity::Running(identity);
             Ok(supervised)

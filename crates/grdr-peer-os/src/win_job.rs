@@ -11,9 +11,14 @@ use std::ptr::null;
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_JOB_MEMORY,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+    JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
+    JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
+    JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+    JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    TerminateJobObject,
 };
 
 #[derive(Debug)]
@@ -24,6 +29,15 @@ pub struct KillOnCloseJob {
 impl KillOnCloseJob {
     /// Creates an anonymous job whose processes are killed when its last handle closes.
     pub fn create() -> io::Result<Self> {
+        Self::create_worker_job(None, false)
+    }
+
+    /// Creates an anonymous job with optional memory limit and UI handle/desktop restrictions,
+    /// killing all assigned processes when the last handle closes.
+    pub fn create_worker_job(
+        memory_limit_bytes: Option<u64>,
+        ui_restricted: bool,
+    ) -> io::Result<Self> {
         #[allow(unsafe_code, reason = "Win32 CreateJobObjectW for an anonymous job")]
         // SAFETY: null security attributes and a null name create a fresh unnamed job object.
         let raw = unsafe { CreateJobObjectW(null(), null()) };
@@ -36,12 +50,16 @@ impl KillOnCloseJob {
 
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if let Some(bytes) = memory_limit_bytes.filter(|b| *b > 0) {
+            let mem = usize::try_from(bytes).unwrap_or(usize::MAX);
+            info.BasicLimitInformation.LimitFlags |=
+                JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY;
+            info.ProcessMemoryLimit = mem;
+            info.JobMemoryLimit = mem;
+        }
         let info_size = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
             .map_err(|_| io::Error::other("job limit structure size exceeds u32"))?;
-        #[allow(
-            unsafe_code,
-            reason = "Win32 SetInformationJobObject kill-on-close limit"
-        )]
+        #[allow(unsafe_code, reason = "Win32 SetInformationJobObject extended limits")]
         // SAFETY: `handle` is a live job object and `info` is an initialised structure of
         // `info_size` bytes that outlives the call.
         let ok = unsafe {
@@ -54,6 +72,37 @@ impl KillOnCloseJob {
         };
         if ok == 0 {
             return Err(io::Error::last_os_error());
+        }
+
+        if ui_restricted {
+            let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+                UIRestrictionsClass: JOB_OBJECT_UILIMIT_DESKTOP
+                    | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
+                    | JOB_OBJECT_UILIMIT_EXITWINDOWS
+                    | JOB_OBJECT_UILIMIT_GLOBALATOMS
+                    | JOB_OBJECT_UILIMIT_HANDLES
+                    | JOB_OBJECT_UILIMIT_READCLIPBOARD
+                    | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+                    | JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+            };
+            let ui_size = u32::try_from(std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>())
+                .map_err(|_| io::Error::other("job UI restriction size exceeds u32"))?;
+            #[allow(
+                unsafe_code,
+                reason = "Win32 SetInformationJobObject basic UI restrictions"
+            )]
+            // SAFETY: `handle` is a live job object and `ui` outlives the call.
+            let ui_ok = unsafe {
+                SetInformationJobObject(
+                    handle.as_raw_handle() as HANDLE,
+                    JobObjectBasicUIRestrictions,
+                    std::ptr::from_ref(&ui).cast(),
+                    ui_size,
+                )
+            };
+            if ui_ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
         }
         Ok(Self { handle })
     }

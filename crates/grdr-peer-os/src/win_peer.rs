@@ -615,6 +615,7 @@ mod win_impl {
 
 #[cfg(windows)]
 pub use crate::win_acl::{
+    ensure_service_readable_private_file, ensure_service_writable_private_dir,
     restrict_windows_dir_handle_dacl, restrict_windows_file_handle_dacl,
     verify_windows_path_security,
 };

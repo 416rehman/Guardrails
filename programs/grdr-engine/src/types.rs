@@ -81,6 +81,10 @@ pub(crate) struct Args {
     pub(crate) profile: Option<String>,
     #[arg(long)]
     pub(crate) detect_mode: Option<String>,
+    #[arg(long)]
+    pub(crate) ipc_pipe: Option<String>,
+    #[arg(long, default_value_t = false)]
+    pub(crate) service: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

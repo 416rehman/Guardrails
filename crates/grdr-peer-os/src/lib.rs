@@ -76,6 +76,7 @@ mod win_tcp_peer;
 mod win_token;
 #[cfg(windows)]
 mod win_toolhelp;
+pub mod win_worker_containment;
 
 use std::path::Path;
 

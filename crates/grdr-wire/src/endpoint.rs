@@ -212,6 +212,7 @@ const fn service_endpoint_slug(service: EndpointServiceKind) -> &'static str {
         EndpointServiceKind::ProviderEngine => "provider-engine",
         EndpointServiceKind::ProviderUplink => "provider-uplink",
         EndpointServiceKind::ProviderUpdater => "provider-updater",
+        EndpointServiceKind::ProviderProxy => "provider-proxy",
         EndpointServiceKind::SensorIngest => "sensor-ingest",
         EndpointServiceKind::Unspecified => "grdr",
     }

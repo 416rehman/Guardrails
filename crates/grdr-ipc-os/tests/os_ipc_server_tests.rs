@@ -194,3 +194,65 @@ fn run_stdio_duplex() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn single_instance_private_pipe_rejects_second_server_and_second_client() {
+    let res = run_single_instance_private_pipe_test();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+#[cfg(windows)]
+fn run_single_instance_private_pipe_test() -> Result<(), Box<dyn std::error::Error>> {
+    use std::time::Duration;
+
+    use grdr_ipc_os::LocalEndpointAddress;
+    use grdr_ipc_os::endpoint::WindowsPipeOpenPolicy;
+    use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline};
+    use grdr_ipc_os::windows_pipe::WindowsNamedPipeConnector;
+    use grdr_ipc_os::windows_pipe_server::WindowsNamedPipeAcceptor;
+
+    let pipe_name = format!(r"\\.\pipe\grdr-private-single-{}", std::process::id());
+    let sddl = "D:(A;;GA;;;OW)(A;;0x00120083;;;OW)S:(ML;;NW;;;ME)";
+    let mut acceptor = WindowsNamedPipeAcceptor::bind_single_instance(&pipe_name, sddl)?;
+    if WindowsNamedPipeAcceptor::bind_single_instance(&pipe_name, sddl).is_ok() {
+        return Err("second bind on single-instance pipe must fail".into());
+    }
+
+    let addr = LocalEndpointAddress::WindowsPipe {
+        pipe_name: pipe_name.clone(),
+    };
+    let srv = std::thread::spawn(move || {
+        let stream = acceptor.accept(Duration::from_secs(3))?;
+        let second = acceptor.accept(Duration::from_millis(50));
+        if !matches!(second, Err(grdr_ipc_os::IpcError::Stopped)) {
+            return Err::<_, Box<dyn std::error::Error + Send + Sync>>(
+                "single-instance acceptor must stop after accepting one client".into(),
+            );
+        }
+        Ok(stream)
+    });
+
+    let connector = WindowsNamedPipeConnector::with_policy(WindowsPipeOpenPolicy::default());
+    let first_link = connector.connect(
+        &addr,
+        IpcDeadline::call_default(),
+        &FixedTimestampSource::new(jiff::Timestamp::UNIX_EPOCH),
+    )?;
+    let stream = srv
+        .join()
+        .map_err(|_| "server thread panicked".to_string())?
+        .map_err(|e| e.to_string())?;
+
+    let second_client = connector.connect(
+        &addr,
+        IpcDeadline::from_millis_capped(100, 1_000),
+        &FixedTimestampSource::new(jiff::Timestamp::UNIX_EPOCH),
+    );
+    if second_client.is_ok() {
+        return Err("second client must be rejected on nMaxInstances=1 private pipe".into());
+    }
+    drop(first_link);
+    drop(stream);
+    Ok(())
+}

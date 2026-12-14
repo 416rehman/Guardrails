@@ -13,14 +13,10 @@ use std::time::Instant;
 
 use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
 use grdr_os_service::ladder::{CrashLoopLadder, HealthTransitionEvent};
-use grdr_os_service::rss::child_process_rss_bytes;
 use grdr_os_service::supervision::{ChildHeartbeatMonitor, ChildLifecycle};
 use grdr_sandbox_engine::spawn::{ContainedLaunch, ENGINE_SANDBOX_PARTIAL};
-use grdr_wire::frame::{IPC_WIRE_VERSION, embedded_max_frame_bytes};
-use grdr_wire::messages::{ChannelProfileKind, EndpointServiceKind, HeartbeatFrame, HelloFrame};
-use grdr_wire::peer_auth::{
-    AuthenticatedChannel, ClientIdentityPolicy, FrameStream, OsPeerClaims, Profile, open,
-};
+use grdr_wire::messages::{EndpointServiceKind, HeartbeatFrame};
+use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 use jiff::Timestamp;
 use thiserror::Error;
 
@@ -35,6 +31,11 @@ pub(crate) mod bundle_delivery;
 pub(crate) mod child_link;
 pub(crate) mod link_fault;
 pub(crate) mod link_io;
+pub(crate) mod process;
+pub(crate) mod scm_proxy;
+pub(crate) mod scm_worker;
+
+pub(crate) use process::{MemoryRungs, SupervisedProcess, open_child_channel};
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SupervisorError {
@@ -59,13 +60,6 @@ pub enum ChildRole {
     Updater,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MemoryRungs {
-    pub soft_mb: u32,
-    pub restart_mb: u32,
-    pub hard_mb: u32,
-}
-
 #[derive(Clone, Debug)]
 pub struct RestartSpec {
     pub role: ChildRole,
@@ -82,7 +76,7 @@ pub struct RestartSpec {
 pub struct SupervisedChild {
     pub role: ChildRole,
     pub ladder_path: PathBuf,
-    pub child: Child,
+    pub child: SupervisedProcess,
     link: ChildLink,
     pub monitor: ChildHeartbeatMonitor,
     pub ladder: CrashLoopLadder,
@@ -131,54 +125,6 @@ impl ChildRole {
     }
 }
 
-impl MemoryRungs {
-    #[must_use]
-    pub fn for_role(role: ChildRole) -> Self {
-        let soft_mb = match grdr_wire::limits::embedded_limits() {
-            Ok(cfg) => match role {
-                ChildRole::Engine => cfg.engine_memory_mb,
-                ChildRole::Uplink => cfg.uplink_memory_mb,
-                ChildRole::Updater => cfg.updater_memory_mb,
-            },
-            Err(_) => 32,
-        };
-        let hard_mb = soft_mb
-            .saturating_mul(15)
-            .saturating_add(9)
-            .saturating_div(10)
-            .max(16);
-        let restart_mb = if role == ChildRole::Engine {
-            soft_mb
-                .saturating_mul(13)
-                .saturating_add(9)
-                .saturating_div(10)
-                .max(16)
-        } else {
-            hard_mb
-        };
-        Self {
-            soft_mb,
-            restart_mb,
-            hard_mb,
-        }
-    }
-
-    #[must_use]
-    pub const fn soft_bytes(self) -> u64 {
-        (self.soft_mb as u64).saturating_mul(1024 * 1024)
-    }
-
-    #[must_use]
-    pub const fn restart_bytes(self) -> u64 {
-        (self.restart_mb as u64).saturating_mul(1024 * 1024)
-    }
-
-    #[must_use]
-    pub const fn hard_bytes(self) -> u64 {
-        (self.hard_mb as u64).saturating_mul(1024 * 1024)
-    }
-}
-
 impl Drop for SupervisedChild {
     fn drop(&mut self) {
         self.kill_and_wait();
@@ -187,6 +133,9 @@ impl Drop for SupervisedChild {
 
 impl SupervisedChild {
     pub fn spawn(spec: &RestartSpec, now: Timestamp) -> Result<Self, SupervisorError> {
+        if scm_worker::use_windows_protected_scm(spec.role, spec.protected_profile) {
+            return scm_worker::spawn_scm_supervised_child(spec, now);
+        }
         let PreparedChild {
             mut command,
             containment,
@@ -255,7 +204,47 @@ impl SupervisedChild {
     /// Supervises `child`, whose requests travel over the already opened `channel`.
     pub(crate) fn from_channel<S>(
         spec: &RestartSpec,
-        mut child: Child,
+        child: Child,
+        channel: AuthenticatedChannel<S>,
+        budget: LinkBudget,
+        now: Timestamp,
+    ) -> Result<Self, SupervisorError>
+    where
+        S: FrameStream + Send + 'static,
+    {
+        Self::from_process_and_channel(
+            spec,
+            SupervisedProcess::Inherited(child),
+            channel,
+            budget,
+            now,
+        )
+    }
+
+    /// Supervises a Windows SCM worker service whose requests travel over its verified private pipe.
+    #[cfg(windows)]
+    pub(crate) fn from_scm_channel<S>(
+        spec: &RestartSpec,
+        scm_process: scm_worker::ScmWorkerProcess,
+        channel: AuthenticatedChannel<S>,
+        budget: LinkBudget,
+        now: Timestamp,
+    ) -> Result<Self, SupervisorError>
+    where
+        S: FrameStream + Send + 'static,
+    {
+        Self::from_process_and_channel(
+            spec,
+            SupervisedProcess::ScmService(scm_process),
+            channel,
+            budget,
+            now,
+        )
+    }
+
+    fn from_process_and_channel<S>(
+        spec: &RestartSpec,
+        mut child: SupervisedProcess,
         channel: AuthenticatedChannel<S>,
         budget: LinkBudget,
         now: Timestamp,
@@ -341,7 +330,7 @@ impl SupervisedChild {
         if !alive {
             return false;
         }
-        self.last_rss_bytes = match child_process_rss_bytes(&mut self.child) {
+        self.last_rss_bytes = match self.child.rss_bytes() {
             Some(kernel_bytes) => kernel_bytes.max(reported_rss.unwrap_or(0)),
             None => reported_rss.unwrap_or(self.last_rss_bytes),
         };
@@ -457,41 +446,4 @@ impl SupervisedChild {
         }
         true
     }
-}
-
-pub(crate) fn open_child_channel<S: FrameStream>(
-    role: ChildRole,
-    stream: S,
-) -> Result<AuthenticatedChannel<S>, SupervisorError> {
-    let max_bytes = embedded_max_frame_bytes()
-        .map_err(|e| SupervisorError::ChildError(format!("embedded limits failed: {e}")))?;
-    let mut nonce = [0u8; 32];
-    grdr_wire::fill_random_bytes(&mut nonce)
-        .map_err(|err| SupervisorError::ChildError(format!("child nonce RNG: {err}")))?;
-    open(
-        stream,
-        &OsPeerClaims::Inherited,
-        0,
-        &ClientIdentityPolicy {
-            profile: Profile::Inherited,
-            allowed_server_uids: vec![],
-            expected_windows_sids: vec![],
-            minimum_integrity_rid: 0,
-            require_start_time_before_connect: false,
-            require_kernel_peer_token: false,
-        },
-        HelloFrame {
-            protocol_version: IPC_WIRE_VERSION,
-            service: role.service_kind() as i32,
-            profile: ChannelProfileKind::Inherited as i32,
-            client_nonce: nonce.to_vec(),
-            pid: std::process::id(),
-            capabilities: vec![role.name().to_string()],
-        },
-        max_bytes,
-    )
-    .map(|(channel, _ready)| channel)
-    .map_err(|err| {
-        SupervisorError::ChildError(format!("handshake with {} failed: {err}", role.name()))
-    })
 }

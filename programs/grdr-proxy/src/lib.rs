@@ -48,6 +48,7 @@ pub mod router;
 mod router_forward;
 mod router_http;
 mod router_otlp;
+pub mod scm_supervision;
 mod session_pools;
 pub mod sr39;
 pub mod streaming;

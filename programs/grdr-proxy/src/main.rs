@@ -24,6 +24,7 @@ use grdr_proxy::egress::EgressGuardConfig;
 use grdr_proxy::local_control::poll_daemon_local_once;
 use grdr_proxy::otlp::{OtlpCollectorConfig, OtlpUpstreamShipper};
 use grdr_proxy::router::{ProxyGatewayState, build_proxy_router};
+use grdr_proxy::scm_supervision::start_pipe_supervision;
 use grdr_proxy::tls_ca::TlsInterceptionMode;
 use grdr_proxy::tunnel::{UpstreamProxyConfig, run_tunnel_listener};
 use grdr_proxy::web_bot_auth::WebBotAuthSigner;
@@ -104,6 +105,12 @@ struct Cli {
     /// Exit cleanly when stdin closes (used when supervised by grdr-daemon).
     #[arg(long, default_value_t = false)]
     exit_with_parent: bool,
+    /// Single-instance private named pipe for Windows SCM / daemon supervision.
+    #[arg(long)]
+    ipc_pipe: Option<String>,
+    /// Dispatch as a Windows SCM service.
+    #[arg(long, default_value_t = false)]
+    service: bool,
 }
 
 struct LoopbackListeners {
@@ -111,8 +118,7 @@ struct LoopbackListeners {
     sockets: Vec<TcpListener>,
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> std::process::ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -122,6 +128,75 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let cli = Cli::parse();
+    #[cfg(windows)]
+    if grdr_peer_os::win_worker_containment::should_dispatch_as_scm_worker(
+        grdr_wire::windows_identity::WindowsServiceRole::Proxy,
+        cli.service,
+        cli.ipc_pipe.as_deref(),
+    ) {
+        let Ok(ids) = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded() else {
+            eprintln!("declared Windows identities unavailable");
+            return std::process::ExitCode::FAILURE;
+        };
+        let Some(service_name) = ids
+            .service(grdr_wire::windows_identity::WindowsServiceRole::Proxy)
+            .map(|svc| svc.service_name.clone())
+        else {
+            eprintln!("missing declared proxy SCM service name");
+            return std::process::ExitCode::FAILURE;
+        };
+        let base_protected = cli.protected;
+        let service_label = service_name.clone();
+        match grdr_os_service::win_scm::try_dispatch_service_with_args(
+            &service_name,
+            move |scm_args| {
+                let mut argv = vec!["grdr-proxy".to_owned()];
+                if base_protected && !scm_args.iter().any(|arg| arg == "--protected") {
+                    argv.push("--protected".to_owned());
+                }
+                argv.extend(scm_args);
+                let parsed = Cli::try_parse_from(argv).map_err(|err| {
+                    grdr_os_service::ServiceError::NotifyFailed(format!(
+                        "invalid SCM start arguments for {service_label}: {err}"
+                    ))
+                })?;
+                if parsed.ipc_pipe.is_none() {
+                    return Err(grdr_os_service::ServiceError::NotifyFailed(format!(
+                        "{service_label} started by SCM without --ipc-pipe"
+                    )));
+                }
+                run_proxy_sync(parsed, true)
+                    .map_err(|err| grdr_os_service::ServiceError::NotifyFailed(err.to_string()))
+            },
+        ) {
+            Ok(grdr_os_service::win_scm::ScmDispatchOutcome::Dispatched) => {
+                return std::process::ExitCode::SUCCESS;
+            }
+            Ok(grdr_os_service::win_scm::ScmDispatchOutcome::NotStartedByScm) => {}
+            Err(err) => {
+                eprintln!("{err}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    }
+
+    match run_proxy_sync(cli, false) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_proxy_sync(cli: Cli, is_scm_service: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(run_proxy(cli, is_scm_service))
+}
+
+async fn run_proxy(cli: Cli, is_scm_service: bool) -> Result<(), Box<dyn std::error::Error>> {
     let profile = if cli.protected {
         Profile::Protected
     } else {
@@ -195,8 +270,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    if cli.exit_with_parent {
-        spawn_stdin_eof_watcher(shutdown_tx)?;
+    if let Some(pipe_name) = cli.ipc_pipe {
+        start_pipe_supervision(pipe_name, profile, is_scm_service, shutdown_tx.clone())?;
+    } else if cli.exit_with_parent {
+        spawn_stdin_eof_watcher(shutdown_tx.clone())?;
+    }
+    if is_scm_service {
+        let scm_shutdown_tx = shutdown_tx;
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_millis(100));
+            loop {
+                ticker.tick().await;
+                if grdr_os_service::unix_control::shutdown_requested() {
+                    let _ = scm_shutdown_tx.send(true);
+                    break;
+                }
+            }
+        });
     }
 
     if let Some(ctrl_ep) = cli.control_endpoint {
