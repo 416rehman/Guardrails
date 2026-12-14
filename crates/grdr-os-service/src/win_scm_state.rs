@@ -5,23 +5,32 @@
 //! Pure SCM start/stop state evaluation and `contracts/limits.toml`-backed parameter bounds.
 
 use crate::ServiceError;
+#[cfg(any(windows, test))]
 use crate::win_scm::ScmServiceProbe;
 
 pub(crate) const MAX_SERVICE_NAME_LEN: usize = 256;
+#[cfg(any(windows, test))]
 pub(crate) const SERVICE_STOPPED_RAW: u32 = 1;
+#[cfg(any(windows, test))]
 pub(crate) const SERVICE_START_PENDING_RAW: u32 = 2;
+#[cfg(any(windows, test))]
 pub(crate) const SERVICE_STOP_PENDING_RAW: u32 = 3;
+#[cfg(any(windows, test))]
 pub(crate) const SERVICE_PAUSED_RAW: u32 = 7;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ScmBounds {
+    #[cfg(windows)]
     pub(crate) min_wait_ms: u64,
+    #[cfg(windows)]
     pub(crate) max_wait_ms: u64,
+    #[cfg(windows)]
     pub(crate) poll_interval_ms: u64,
     pub(crate) max_start_args: usize,
     pub(crate) max_arg_utf16: usize,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DemandStartStep {
     Running(u32),
@@ -30,6 +39,7 @@ pub(crate) enum DemandStartStep {
     FailedUnexpectedState,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StopStateAction {
     AlreadyStopped,
@@ -42,8 +52,11 @@ pub(crate) fn scm_bounds() -> Result<ScmBounds, ServiceError> {
         ServiceError::NotifyFailed(format!("embedded SCM limits unavailable: {err}"))
     })?;
     Ok(ScmBounds {
+        #[cfg(windows)]
         min_wait_ms: limits.scm_min_wait_ms,
+        #[cfg(windows)]
         max_wait_ms: limits.scm_max_wait_ms,
+        #[cfg(windows)]
         poll_interval_ms: limits.scm_poll_interval_ms,
         max_start_args: limits.scm_max_start_args,
         max_arg_utf16: limits.scm_max_arg_utf16,
@@ -93,6 +106,7 @@ pub(crate) fn validate_start_args(
     Ok(encoded)
 }
 
+#[cfg(any(windows, test))]
 pub(crate) const fn evaluate_demand_start_step(probe: ScmServiceProbe) -> DemandStartStep {
     if probe.running
         && let Some(pid) = probe.pid
@@ -106,6 +120,7 @@ pub(crate) const fn evaluate_demand_start_step(probe: ScmServiceProbe) -> Demand
     }
 }
 
+#[cfg(any(windows, test))]
 pub(crate) const fn evaluate_stop_step(state_code: u32, control_sent: bool) -> StopStateAction {
     match state_code {
         SERVICE_STOPPED_RAW => StopStateAction::AlreadyStopped,

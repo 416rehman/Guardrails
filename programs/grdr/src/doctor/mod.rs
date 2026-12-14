@@ -170,7 +170,7 @@ pub fn handle_doctor_args(args: DoctorCliArgs) -> ExitCode {
                         class: "INTERNAL",
                         message: err,
                         message_id: "DOCTOR_CONTRACT_ERROR",
-                        fix: "Report this diagnostic schema mismatch to the Guardrails maintainers.",
+                        fix: "Report this diagnostic schema mismatch to the package maintainers.",
                     },
                     None,
                     ExitStatusCode::Usage,

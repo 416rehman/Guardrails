@@ -8,7 +8,11 @@ use std::collections::BTreeMap;
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 
-use crate::dist_parse::{parse_dist_manifest_toml, parse_support_bus_map_strict};
+use crate::dist_parse::parse_dist_manifest_toml;
+use crate::dist_toml::parse_support_bus_map_strict;
+pub use crate::dist_trust::{
+    is_valid_apple_team_id, is_valid_macos_signing_id_prefix, is_valid_sha256_lower_hex,
+};
 use crate::tenant::ProfileKind;
 
 pub const CODE_CFG_PROFILE_CLOSURE: &str = "GRDR-CFG-0007";
@@ -36,9 +40,21 @@ pub struct DistManifest {
     pub compatibility_matrix: String,
     pub tier1_adapters: Vec<String>,
     pub contrib_adapters: Vec<String>,
+    pub trust: DistTrust,
     pub signing: DistSigning,
     #[serde(default)]
     pub update_sources: Vec<DistUpdateSource>,
+}
+
+/// Native platform binary signature trust configuration from `[trust]` in `dist.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DistTrust {
+    pub require_platform_signature: bool,
+    pub windows_authenticode_thumbprints: Vec<String>,
+    pub windows_authenticode_subjects: Vec<String>,
+    pub macos_team_id: String,
+    pub macos_signing_id_prefix: String,
+    pub linux_pgp_keyring_path: String,
 }
 
 /// Release signing identity, SLSA builder and DSSE payload types pinned in `[signing]` in `dist.toml`.
@@ -89,6 +105,17 @@ pub struct ResolvedProfileClosure {
     pub blob_adapter: String,
     pub keys_adapter: String,
     pub admitted_adapters: Vec<String>,
+}
+
+impl DistTrust {
+    /// Returns `true` when any platform publisher pin or keyring path is configured in `[trust]`.
+    #[must_use]
+    pub fn has_any_platform_pin(&self) -> bool {
+        !self.windows_authenticode_thumbprints.is_empty()
+            || !self.windows_authenticode_subjects.is_empty()
+            || !self.macos_team_id.is_empty()
+            || !self.linux_pgp_keyring_path.is_empty()
+    }
 }
 
 impl DistSigning {
@@ -521,5 +548,94 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn dist_trust_pins_parse_strictly_and_reject_malformed_inputs() {
+        let embedded = load_embedded_dist_manifest().expect("embedded dist");
+        assert!(!embedded.trust.require_platform_signature);
+        assert!(embedded.trust.windows_authenticode_thumbprints.is_empty());
+        assert!(embedded.trust.windows_authenticode_subjects.is_empty());
+        assert!(embedded.trust.macos_team_id.is_empty());
+        assert!(is_valid_macos_signing_id_prefix(
+            &embedded.trust.macos_signing_id_prefix
+        ));
+        assert!(embedded.trust.linux_pgp_keyring_path.is_empty());
+        assert!(!embedded.trust.has_any_platform_pin());
+
+        let populated = EMBEDDED_DIST_TOML
+            .replace(
+                "require_platform_signature = false",
+                "require_platform_signature = true",
+            )
+            .replace(
+                "windows_authenticode_thumbprints = []",
+                "windows_authenticode_thumbprints = [\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"]",
+            )
+            .replace(
+                "windows_authenticode_subjects = []",
+                "windows_authenticode_subjects = [\"Example Publisher Ltd\"]",
+            )
+            .replace("macos_team_id = \"\"", "macos_team_id = \"ABCDE12345\"")
+            .replace(
+                "linux_pgp_keyring_path = \"\"",
+                "linux_pgp_keyring_path = \"/etc/grdr/release-signing.asc\"",
+            );
+        let parsed = parse_dist_toml(&populated).expect("populated trust pins parse");
+        assert!(parsed.trust.require_platform_signature);
+        assert_eq!(parsed.trust.windows_authenticode_thumbprints.len(), 1);
+        assert_eq!(
+            parsed.trust.windows_authenticode_subjects,
+            vec!["Example Publisher Ltd"]
+        );
+        assert_eq!(parsed.trust.macos_team_id, "ABCDE12345");
+        assert_eq!(
+            parsed.trust.linux_pgp_keyring_path,
+            "/etc/grdr/release-signing.asc"
+        );
+        assert!(parsed.trust.has_any_platform_pin());
+
+        let upper_thumbprint = EMBEDDED_DIST_TOML.replace(
+            "windows_authenticode_thumbprints = []",
+            "windows_authenticode_thumbprints = [\"0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef\"]",
+        );
+        assert!(parse_dist_toml(&upper_thumbprint).is_err());
+
+        let short_thumbprint = EMBEDDED_DIST_TOML.replace(
+            "windows_authenticode_thumbprints = []",
+            "windows_authenticode_thumbprints = [\"deadbeef\"]",
+        );
+        assert!(parse_dist_toml(&short_thumbprint).is_err());
+
+        let subject_without_thumbprint = EMBEDDED_DIST_TOML.replace(
+            "windows_authenticode_subjects = []",
+            "windows_authenticode_subjects = [\"Example Publisher\"]",
+        );
+        assert!(parse_dist_toml(&subject_without_thumbprint).is_err());
+
+        let bad_team_id =
+            EMBEDDED_DIST_TOML.replace("macos_team_id = \"\"", "macos_team_id = \"bad\"");
+        assert!(parse_dist_toml(&bad_team_id).is_err());
+
+        let bad_prefix = populated.replace(
+            &format!(
+                "macos_signing_id_prefix = \"{}\"",
+                embedded.trust.macos_signing_id_prefix
+            ),
+            "macos_signing_id_prefix = \"bad prefix/with space\"",
+        );
+        assert!(parse_dist_toml(&bad_prefix).is_err());
+
+        let traversal_keyring = EMBEDDED_DIST_TOML.replace(
+            "linux_pgp_keyring_path = \"\"",
+            "linux_pgp_keyring_path = \"../escape.asc\"",
+        );
+        assert!(parse_dist_toml(&traversal_keyring).is_err());
+
+        let unknown_trust_key = EMBEDDED_DIST_TOML.replace(
+            "require_platform_signature = false",
+            "require_platform_signature = false\nunknown_trust_flag = true",
+        );
+        assert!(parse_dist_toml(&unknown_trust_key).is_err());
     }
 }

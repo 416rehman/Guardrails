@@ -45,12 +45,16 @@ pub(crate) struct StopServiceOnErr {
     pub(crate) service_name: String,
     pub(crate) timeout_ms: u64,
     pub(crate) armed: bool,
+    pub(crate) on_rollback: Option<Box<dyn FnOnce()>>,
 }
 
 #[cfg(windows)]
 impl Drop for StopServiceOnErr {
     fn drop(&mut self) {
         if self.armed {
+            if let Some(cb) = self.on_rollback.take() {
+                cb();
+            }
             let _ = stop_service(&self.service_name, self.timeout_ms);
         }
     }

@@ -5,6 +5,24 @@
 //! Windows worker process self-containment (`WinLowLabelSid` + `SetProcessMitigationPolicy`),
 //! SCM service process handles, and inherited-pipe detection.
 
+/// Result of applying headless worker mitigations and Low IL confinement.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EngineContainmentReport {
+    pub partial_reasons: Vec<&'static str>,
+}
+
+impl EngineContainmentReport {
+    #[must_use]
+    pub fn is_partial(&self) -> bool {
+        !self.partial_reasons.is_empty()
+    }
+
+    #[must_use]
+    pub fn joined_reason(&self) -> Option<String> {
+        (!self.partial_reasons.is_empty()).then(|| self.partial_reasons.join(";"))
+    }
+}
+
 #[cfg(windows)]
 mod win_impl {
     use std::ffi::c_void;
@@ -37,6 +55,7 @@ mod win_impl {
         WaitForSingleObject,
     };
 
+    use super::EngineContainmentReport;
     use crate::PeerError;
     use crate::win_token::{ScopedWinHandle, read_token_integrity_rid};
 
@@ -45,24 +64,6 @@ mod win_impl {
     const STILL_ACTIVE_CODE: u32 = STILL_ACTIVE as u32;
     const INTEGRITY_SID_ATTRS: u32 = (SE_GROUP_INTEGRITY | SE_GROUP_INTEGRITY_ENABLED) as u32;
     const MITIGATION_IMAGE_LOAD_FLAGS: u32 = 0x7;
-
-    /// Result of applying headless worker mitigations and Low IL confinement.
-    #[derive(Clone, Debug, Default, PartialEq, Eq)]
-    pub struct EngineContainmentReport {
-        pub partial_reasons: Vec<&'static str>,
-    }
-
-    impl EngineContainmentReport {
-        #[must_use]
-        pub fn is_partial(&self) -> bool {
-            !self.partial_reasons.is_empty()
-        }
-
-        #[must_use]
-        pub fn joined_reason(&self) -> Option<String> {
-            (!self.partial_reasons.is_empty()).then(|| self.partial_reasons.join(";"))
-        }
-    }
 
     /// Returns `true` when `stdin` is attached to an OS pipe (`FILE_TYPE_PIPE`), distinguishing
     /// inherited-stdio worker invocations from Windows SCM service starts.
@@ -500,30 +501,10 @@ mod win_impl {
 
 #[cfg(windows)]
 pub use win_impl::{
-    EngineContainmentReport, apply_engine_mitigations, apply_engine_self_containment,
-    daemon_client_identity_policy, lower_engine_to_low_integrity, open_worker_process_for_job,
-    process_handle_has_exited, should_dispatch_as_scm_worker, stdio_is_inherited_pipe,
-    worker_server_identity_policy,
+    apply_engine_mitigations, apply_engine_self_containment, daemon_client_identity_policy,
+    lower_engine_to_low_integrity, open_worker_process_for_job, process_handle_has_exited,
+    should_dispatch_as_scm_worker, stdio_is_inherited_pipe, worker_server_identity_policy,
 };
-
-#[cfg(not(windows))]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EngineContainmentReport {
-    pub partial_reasons: Vec<&'static str>,
-}
-
-#[cfg(not(windows))]
-impl EngineContainmentReport {
-    #[must_use]
-    pub fn is_partial(&self) -> bool {
-        !self.partial_reasons.is_empty()
-    }
-
-    #[must_use]
-    pub fn joined_reason(&self) -> Option<String> {
-        None
-    }
-}
 
 #[cfg(not(windows))]
 #[must_use]
@@ -552,10 +533,24 @@ pub fn apply_engine_self_containment(
 
 #[cfg(test)]
 mod tests {
+    use super::EngineContainmentReport;
     #[cfg(windows)]
     use super::*;
     #[cfg(windows)]
     use std::process::Command;
+
+    #[test]
+    fn containment_report_joined_reason_matches_is_partial() {
+        let empty = EngineContainmentReport::default();
+        assert!(!empty.is_partial());
+        assert_eq!(empty.joined_reason(), None);
+
+        let partial = EngineContainmentReport {
+            partial_reasons: vec!["a", "b"],
+        };
+        assert!(partial.is_partial());
+        assert_eq!(partial.joined_reason().as_deref(), Some("a;b"));
+    }
 
     #[cfg(windows)]
     const SUBPROC_ENV: &str = "GRDR_TEST_ENGINE_SELF_CONTAINMENT";

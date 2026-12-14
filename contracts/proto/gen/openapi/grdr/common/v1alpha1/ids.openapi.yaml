@@ -1,0 +1,168 @@
+openapi: 3.1.0
+info:
+  title: grdr.common.v1alpha1
+  description: API documentation for grdr.common.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.common.v1alpha1.ClockReading:
+      type: object
+      properties:
+        observedAt:
+          title: observed_at
+          description: UTC wall-clock observation timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        monotonicNs:
+          type: string
+          title: monotonic_ns
+          format: int64
+          description: Endpoint boot-relative monotonic nanoseconds for intra-epoch ordering.
+        epoch:
+          type: string
+          title: epoch
+          format: int64
+          description: Boot or clock epoch identifier.
+      title: ClockReading
+      additionalProperties: false
+      description: Timestamp plus monotonic clock reading emitted together per ADR-0047.
+    grdr.common.v1alpha1.Digest:
+      type: object
+      properties:
+        algorithm:
+          title: algorithm
+          description: Hash or MAC algorithm identifier.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.HashAlgorithm'
+        algorithmOther:
+          type:
+            - string
+            - "null"
+          title: algorithm_other
+          description: Optional open algorithm label when algorithm is HASH_ALGORITHM_OTHER.
+        value:
+          type: string
+          title: value
+          format: byte
+          description: Raw digest bytes (32 bytes for SHA-256 / HMAC-SHA256).
+      title: Digest
+      additionalProperties: false
+      description: Algorithm-tagged cryptographic digest reference.
+    grdr.common.v1alpha1.ExecutableRef:
+      type: object
+      properties:
+        name:
+          type: string
+          title: name
+          description: Basename or catalogue executable label.
+        identity:
+          type: string
+          title: identity
+          description: Typed executable identity such as exe_sha256:... digest.
+        signer:
+          type:
+            - string
+            - "null"
+          title: signer
+          description: Signing subject or bundle identifier when verified on the endpoint.
+        executablePath:
+          type:
+            - string
+            - "null"
+          title: executable_path
+          description: Full executable path gated by capture level and sealable under D-35.
+      title: ExecutableRef
+      additionalProperties: false
+      description: Executable identity reference keyed by basename and content/identity digest.
+    grdr.common.v1alpha1.HashAlgorithm:
+      type: string
+      title: HashAlgorithm
+      enum:
+        - HASH_ALGORITHM_UNSPECIFIED
+        - HASH_ALGORITHM_SHA256
+        - HASH_ALGORITHM_HMAC_SHA256
+        - HASH_ALGORITHM_OTHER
+      description: Digest or keyed MAC algorithm tag carried on Digest fields (open enum).
+    grdr.common.v1alpha1.PathClass:
+      type: string
+      title: PathClass
+      enum:
+        - PATH_CLASS_UNSPECIFIED
+        - PATH_CLASS_WORKSPACE
+        - PATH_CLASS_HOME
+        - PATH_CLASS_SYSTEM
+        - PATH_CLASS_TEMP
+        - PATH_CLASS_SENSITIVE
+        - PATH_CLASS_EXTERNAL
+      description: Normalised path category preserving structure while hiding local home paths.
+    grdr.common.v1alpha1.PathRef:
+      type: object
+      properties:
+        pathClass:
+          title: path_class
+          description: Path classification (workspace, home, system, temp, sensitive, external).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.PathClass'
+        prefixTemplate:
+          type: string
+          title: prefix_template
+          description: Templated path prefix with home/workspace variables rather than user names.
+        pathDigest:
+          type: string
+          title: path_digest
+          description: HMAC-SHA256 digest of the canonicalised full path under the device/org key.
+        displayPath:
+          type:
+            - string
+            - "null"
+          title: display_path
+          description: Clear or redacted target path gated by capture level and sealable under D-35.
+      title: PathRef
+      additionalProperties: false
+      description: Privacy-minimised filesystem path reference with reserved sealed twin slot.
+    grdr.common.v1alpha1.TargetRef:
+      type: object
+      properties:
+        targetDigest:
+          type: string
+          title: target_digest
+          description: Domain-separated digest of the canonical target value.
+        classification:
+          type: string
+          title: classification
+          description: Structural host, scheme, or path class safe for metadata tier.
+        value:
+          type:
+            - string
+            - "null"
+          title: value
+          description: Raw or redacted target string gated by capture level and sealable under D-35.
+      title: TargetRef
+      additionalProperties: false
+      description: Policy-safe target locator shared across events, verdicts, and findings.
+    grdr.common.v1alpha1.TraceContext:
+      type: object
+      properties:
+        traceId:
+          type: string
+          title: trace_id
+          description: 16-byte or 32-hex W3C trace identifier.
+        spanId:
+          type: string
+          title: span_id
+          description: 8-byte or 16-hex W3C span identifier.
+        parentSpanId:
+          type:
+            - string
+            - "null"
+          title: parent_span_id
+          description: Optional parent span identifier.
+      title: TraceContext
+      additionalProperties: false
+      description: W3C Trace Context correlation metadata for telemetry envelopes.
+security: []

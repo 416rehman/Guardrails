@@ -16,11 +16,10 @@ pub use host::{
     try_dispatch_service_with_args,
 };
 #[cfg(windows)]
-pub(crate) use state::scm_bounds;
 pub(crate) use state::{
     DemandStartStep, StopStateAction, evaluate_demand_start_step, evaluate_stop_step,
-    validate_service_name, validate_start_args,
 };
+pub(crate) use state::{scm_bounds, validate_service_name, validate_start_args};
 
 #[cfg(not(windows))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -463,4 +462,20 @@ pub fn try_dispatch_service_with_args(
 ) -> Result<ScmDispatchOutcome, ServiceError> {
     let _ = validate_service_name(service_name)?;
     Ok(ScmDispatchOutcome::NotStartedByScm)
+}
+
+#[cfg(all(test, not(windows)))]
+mod non_windows_tests {
+    use super::*;
+
+    #[test]
+    fn non_windows_demand_start_validates_args_and_fails_cleanly() {
+        let err = demand_start_service_with_args("grdr-engine", &["--ipc-pipe", "ok"], 100)
+            .expect_err("non-Windows demand start must fail");
+        assert!(err.to_string().contains("unavailable on non-Windows"));
+
+        let bad = demand_start_service_with_args("grdr-engine", &["bad\0arg"], 100)
+            .expect_err("NUL arg must fail validation");
+        assert!(bad.to_string().contains("NUL"));
+    }
 }

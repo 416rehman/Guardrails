@@ -165,16 +165,16 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
         PIPE_TYPE_BYTE, PIPE_WAIT,
     };
 
-    struct SdGuard(PSECURITY_DESCRIPTOR);
+    struct LocalSdGuard(PSECURITY_DESCRIPTOR);
 
-    impl Drop for SdGuard {
+    impl Drop for LocalSdGuard {
         #[allow(
             unsafe_code,
-            reason = "Frees Win32 SDDL security descriptor allocated for test pipe"
+            reason = "Frees Win32 SDDL security descriptor via LocalFree"
         )]
         fn drop(&mut self) {
             if !self.0.is_null() {
-                // SAFETY: `self.0` came from `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
+                // SAFETY: `self.0` was allocated by `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
                 unsafe {
                     LocalFree(self.0);
                 }
@@ -186,19 +186,19 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
     let pipe_name = format!(r"\\.\pipe\grdr-peer-live-{}", std::process::id());
     let mut wide: Vec<u16> = pipe_name.encode_utf16().collect();
     wide.push(0);
-
     // Pin pipe owner to current user SID so elevated admin tokens (where default TokenOwner is
     // BUILTIN\Administrators) still satisfy `read_windows_pipe_server` owner parity.
     let sddl = format!("O:{sid}D:P(A;;GA;;;{sid})");
     let mut wide_sddl: Vec<u16> = sddl.encode_utf16().collect();
     wide_sddl.push(0);
     let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+
     #[allow(
         unsafe_code,
-        reason = "Convert explicit owner SDDL into Win32 SECURITY_DESCRIPTOR for test pipe"
+        reason = "Converts SDDL security descriptor for live named pipe test"
     )]
     let conv_ok = {
-        // SAFETY: `wide_sddl` is NUL-terminated UTF-16 and `sd` is freed by `_sd_guard`.
+        // SAFETY: `wide_sddl` is NUL-terminated UTF-16 and `sd` is freed on all paths by `_sd_guard`.
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 wide_sddl.as_ptr(),
@@ -208,7 +208,7 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
             )
         }
     };
-    let _sd_guard = SdGuard(sd);
+    let _sd_guard = LocalSdGuard(sd);
     if conv_ok == 0 || sd.is_null() {
         return Err(format!(
             "ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {}",
@@ -217,7 +217,7 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
     let sa = SECURITY_ATTRIBUTES {
-        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(0),
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>())?,
         lpSecurityDescriptor: sd,
         bInheritHandle: 0,
     };
@@ -227,7 +227,7 @@ fn run_windows_pipe_live_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
         reason = "Live named pipe integration test handle creation"
     )]
     let raw = {
-        // SAFETY: `wide` is NUL-terminated UTF-16 pipe name and `sa` stays live across `CreateNamedPipeW`.
+        // SAFETY: `wide` is NUL-terminated UTF-16 pipe name and `sa` holds a live security descriptor for `CreateNamedPipeW`.
         unsafe {
             CreateNamedPipeW(
                 wide.as_ptr(),

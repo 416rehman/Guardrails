@@ -9,9 +9,13 @@ use std::path::Path;
 
 use jiff::Timestamp;
 
+#[cfg(windows)]
 use crate::child_loop::pinned_binary::verify_binary_ancestors_and_file;
+#[cfg(windows)]
+use crate::supervisor::MemoryRungs;
+#[cfg(windows)]
 use crate::supervisor::child_link::LinkBudget;
-use crate::supervisor::{ChildRole, MemoryRungs, RestartSpec, SupervisedChild, SupervisorError};
+use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild, SupervisorError};
 
 #[cfg(windows)]
 use grdr_ipc_os::proto_io::ProtoIpcStream;
@@ -50,11 +54,14 @@ use grdr_wire::peer_auth::{
 };
 #[cfg(windows)]
 use grdr_wire::windows_identity::DeclaredWindowsIdentities;
+#[cfg(any(windows, test))]
 use grdr_wire::windows_identity::WindowsServiceRole;
 
+#[cfg(windows)]
 #[path = "scm_worker_process.rs"]
 mod worker_process;
 
+#[cfg(windows)]
 pub(crate) use worker_process::ScmWorkerProcess;
 #[cfg(windows)]
 use worker_process::{StopServiceOnErr, WorkerLivenessProbe};
@@ -174,6 +181,7 @@ pub(crate) fn spawn_scm_supervised_child(
             engine_job: job_spec,
         },
         None::<fn(&VerifiedPeer, &HelloFrame) -> Result<(), Refusal>>,
+        None,
     )?;
     accepted
         .channel
@@ -225,6 +233,7 @@ pub(crate) fn spawn_scm_supervised_child(
     )))
 }
 
+#[cfg(any(windows, test))]
 fn prepare_scm_start_args(role: WindowsServiceRole, extra_args: &[String]) -> Vec<String> {
     let tail = if role == WindowsServiceRole::Uplink {
         match extra_args.first().map(String::as_str) {
@@ -259,6 +268,7 @@ fn random_worker_pipe_name(role: WindowsServiceRole) -> Result<String, Superviso
 pub(crate) fn launch_scm_worker_channel<R>(
     req: WindowsScmLaunchRequest<'_>,
     before_ready: Option<R>,
+    on_rollback: Option<Box<dyn FnOnce()>>,
 ) -> Result<AcceptedScmWorker, SupervisorError>
 where
     R: FnOnce(&VerifiedPeer, &HelloFrame) -> Result<(), Refusal>,
@@ -304,6 +314,7 @@ where
         service_name: service_name.clone(),
         timeout_ms,
         armed: true,
+        on_rollback,
     };
 
     let server_policy = worker_server_identity_policy(Profile::Protected, req.role)
@@ -338,6 +349,7 @@ where
     };
 
     rollback.armed = false;
+    rollback.on_rollback = None;
     Ok(AcceptedScmWorker {
         channel: accepted.channel,
         hello_capabilities: accepted.hello_capabilities,

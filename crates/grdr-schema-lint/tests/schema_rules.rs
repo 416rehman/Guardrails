@@ -9,11 +9,12 @@ use std::fs;
 use std::path::PathBuf;
 
 use grdr_proto::descriptor::{DescriptorSet, FieldLabel, FieldType, load_embedded_descriptor_set};
-use grdr_schema::{DataClass, SchemaKind, parse_brand_identity_toml, schema_base_uri, schema_for};
+use grdr_schema::{BrandManifest, DataClass, SchemaKind, schema_base_uri, schema_for};
 use grdr_schema_lint::{
     CaptureConfig, CaptureLevelRow, EnumValueSnapshot, FieldSnapshot, LintError, ReclassKind,
-    ReclassificationEntry, check_descriptor_set, compare_schemas_sl12, parse_capture_toml,
-    parse_reclassifications_toml, sync_or_check_generated_artifacts, validate_capture_sl13,
+    ReclassificationEntry, check_descriptor_set, compare_schemas_sl12, generate_capture_rs,
+    generate_fields_json, generate_registry_rs, parse_capture_toml, parse_reclassifications_toml,
+    sync_or_check_generated_artifacts, validate_capture_sl13,
 };
 
 type TestRes = Result<(), Box<dyn Error>>;
@@ -72,7 +73,7 @@ fn live_inputs() -> Result<LiveInputs, Box<dyn Error>> {
 fn descriptor_checks_reject_foreign_sha256_tamper_and_sl08_to_sl11_violations() -> TestRes {
     let (set, disk_paths, foreign_toml, brand_toml, surfaces_toml, _) = live_inputs()?;
 
-    let bad_foreign = foreign_toml.replace("7b591d4f", "00000000");
+    let bad_foreign = foreign_toml.replace("478420cf", "00000000");
     let mut findings = Vec::new();
     check_descriptor_set(
         &set,
@@ -227,13 +228,15 @@ fn descriptor_checks_enforce_sl01_sl04_sl05_sl06_and_sl07() -> TestRes {
 
 #[test]
 fn dynamic_brand_namespace_resolves_custom_options_package_and_uris() -> TestRes {
-    let (mut set, mut disk_paths, foreign_toml, _brand_toml, surfaces_toml, _) = live_inputs()?;
-    let custom_brand = r#"
-[identity]
-namespace = "acme"
-domain = "acme.example"
-"#;
-    let parsed_brand = parse_brand_identity_toml(custom_brand);
+    let (mut set, mut disk_paths, foreign_toml, brand_toml, surfaces_toml, _) = live_inputs()?;
+    let shipped = BrandManifest::parse_source(&brand_toml)?;
+    let custom_brand = &brand_toml
+        .replace(
+            &format!("namespace = \"{}\"", shipped.identity.namespace),
+            "namespace = \"acme\"",
+        )
+        .replace(&shipped.identity.domain, "acme.example");
+    let parsed_brand = BrandManifest::parse_source(custom_brand)?.identity;
     check_eq(parsed_brand.namespace.as_str(), "acme", "namespace")?;
     check_eq(parsed_brand.domain.as_str(), "acme.example", "domain")?;
     check_eq(DataClass::Identifier.wire_name(), "identifier", "wire_name")?;
@@ -1012,5 +1015,77 @@ fn toml_compare_and_codegen_adversarial_inputs_fail_closed() -> TestRes {
         generate_registry_rs(&ctx).is_err(),
         "codegen must reject unsafe identifier",
     )?;
+    Ok(())
+}
+
+#[test]
+fn codegen_emits_scalar_type_and_lattice_meet_without_ord() -> TestRes {
+    let (set, disk_paths, foreign_toml, brand_toml, surfaces_toml, capture_cfg) = live_inputs()?;
+    let mut findings = Vec::new();
+    let mut ctx = check_descriptor_set(
+        &set,
+        &disk_paths,
+        &foreign_toml,
+        &brand_toml,
+        &surfaces_toml,
+        &mut findings,
+    )?;
+    check(findings.is_empty(), "live descriptor check must be clean")?;
+
+    let capture_rs = generate_capture_rs(&capture_cfg, &[])?;
+    check(
+        capture_rs.contains("pub const fn meet_strictest(self, other: Self) -> Self"),
+        "capture.rs must emit meet_strictest",
+    )?;
+    check(
+        !capture_rs.contains("PartialOrd, Ord"),
+        "CaptureDisposition must not derive PartialOrd or Ord",
+    )?;
+
+    let registry_rs = generate_registry_rs(&ctx)?;
+    check(
+        registry_rs.contains("pub scalar_type: Option<&'static str>,"),
+        "RegistryFieldSpec must expose scalar_type",
+    )?;
+    check(
+        registry_rs.contains("scalar_type: Some(\"string\"),"),
+        "string fields must emit scalar_type Some(\"string\")",
+    )?;
+    check(
+        registry_rs.contains("scalar_type: Some(\"uint64\"),"),
+        "uint64 fields must emit scalar_type Some(\"uint64\")",
+    )?;
+    check(
+        registry_rs.contains("scalar_type: Some(\"bytes\"),"),
+        "bytes fields must emit scalar_type Some(\"bytes\")",
+    )?;
+    check(
+        registry_rs.contains("scalar_type: Some(\"bool\"),"),
+        "bool fields must emit scalar_type Some(\"bool\")",
+    )?;
+    check(
+        registry_rs.contains("scalar_type: Some(\"enum\"),"),
+        "enum fields must emit scalar_type Some(\"enum\")",
+    )?;
+
+    let fields_json = generate_fields_json(&ctx)?;
+    check(
+        fields_json.contains("\"scalar_type\": \"string\""),
+        "fields.json must include scalar_type for scalar fields",
+    )?;
+
+    if let Some(first_scalar) = ctx
+        .fields
+        .iter_mut()
+        .find(|f| f.wire_type != 11 && f.map_entry.is_none())
+    {
+        first_scalar.wire_type = 0;
+        check(
+            generate_registry_rs(&ctx).is_err(),
+            "codegen must reject non-message field lacking scalar_type",
+        )?;
+    } else {
+        return Err("expected at least one scalar field in descriptor context".into());
+    }
     Ok(())
 }

@@ -12,8 +12,8 @@ use grdr_wire::windows_identity::{DeclaredWindowsIdentities, SID_LOCAL_SYSTEM};
 use crate::PeerError;
 use crate::win_acl::{apply_handle_protected_sddl_dacl, query_handle_security_sddl};
 use crate::win_acl_sddl::{
-    build_restricted_handle_sddl_for, is_declared_guardrails_service_sid_for,
-    parse_owner_sddl_token, validate_owner_sid,
+    build_restricted_handle_sddl_for, is_declared_product_service_sid_for, parse_owner_sddl_token,
+    validate_owner_sid,
 };
 use crate::win_peer::current_process_sid;
 
@@ -103,26 +103,59 @@ fn require_declared_service_sid(
     identities: &DeclaredWindowsIdentities,
     context: &str,
 ) -> Result<(), PeerError> {
-    if !is_declared_guardrails_service_sid_for(service_sid, identities) {
+    if !is_declared_product_service_sid_for(service_sid, identities) {
         return Err(PeerError::Unverifiable(format!(
-            "{context} requires a declared Guardrails NT SERVICE SID, got `{service_sid}`"
+            "{context} requires a declared product NT SERVICE SID, got `{service_sid}`"
         )));
     }
     Ok(())
 }
 
-fn daemon_sddl_trustee(identities: &DeclaredWindowsIdentities) -> Result<&str, PeerError> {
-    let daemon_sid = identities
+fn daemon_account_sid(identities: &DeclaredWindowsIdentities) -> Result<&str, PeerError> {
+    identities
         .daemon()
         .map(|d| d.account_sid.as_str())
         .ok_or_else(|| {
             PeerError::Unverifiable("declared Windows daemon identity missing".to_string())
-        })?;
+        })
+}
+
+fn daemon_sddl_trustee(identities: &DeclaredWindowsIdentities) -> Result<&str, PeerError> {
+    let daemon_sid = daemon_account_sid(identities)?;
     if daemon_sid == SID_LOCAL_SYSTEM {
         Ok("SY")
     } else {
         Ok(daemon_sid)
     }
+}
+
+pub(crate) fn build_protected_shared_dir_sddl_for(
+    reader_sids: &[String],
+    caller_sid: Option<&str>,
+    identities: &DeclaredWindowsIdentities,
+) -> Result<String, PeerError> {
+    let daemon_sid = daemon_account_sid(identities)?;
+    let daemon_trustee = daemon_sddl_trustee(identities)?;
+    let mut seen_readers: Vec<&str> = Vec::with_capacity(reader_sids.len());
+    for sid in reader_sids {
+        if sid == daemon_sid {
+            continue;
+        }
+        require_declared_service_sid(sid, identities, "protected directory grant")?;
+        if !seen_readers.contains(&sid.as_str()) {
+            seen_readers.push(sid.as_str());
+        }
+    }
+    let mut sddl = format!("D:P(A;OICI;FA;;;{daemon_trustee})(A;OICI;FA;;;BA)");
+    if let Some(caller) = caller_sid
+        && !identities.is_trusted_service_sid(caller)
+    {
+        sddl.push_str(&format!("(A;OICI;FA;;;{caller})"));
+    }
+    for sid in seen_readers {
+        sddl.push_str(&format!("(A;;FRFX;;;{sid})"));
+    }
+    Ok(sddl)
 }
 
 fn validate_owner_before_dacl(
@@ -176,31 +209,11 @@ pub(crate) fn ensure_protected_shared_dir_checked(
     protected: bool,
 ) -> Result<(), PeerError> {
     let identities = DeclaredWindowsIdentities::embedded().map_err(PeerError::Unverifiable)?;
-    for sid in reader_sids {
-        require_declared_service_sid(sid, identities, "protected directory grant")?;
-    }
     let caller_sid = (!protected).then(current_process_sid).transpose()?;
+    let sddl = build_protected_shared_dir_sddl_for(reader_sids, caller_sid.as_deref(), identities)?;
     ensure_dir_chain_reparse_safe(dir, identities, caller_sid.as_deref(), protected)?;
     let dac_handle = crate::fs_open::open_nofollow_dir_write_dac(dir)?;
     validate_owner_before_dacl(dac_handle.as_handle(), caller_sid.as_deref(), protected)?;
-    let daemon_trustee = daemon_sddl_trustee(identities)?;
-    let mut sddl = format!("D:P(A;OICI;FA;;;{daemon_trustee})(A;OICI;FA;;;BA)");
-    if let Some(caller) = caller_sid.as_deref()
-        && !identities.is_trusted_service_sid(caller)
-    {
-        sddl.push_str(&format!("(A;OICI;FA;;;{caller})"));
-    }
-    for sid in reader_sids {
-        let trustee = if sid == SID_LOCAL_SYSTEM {
-            "SY"
-        } else {
-            sid.as_str()
-        };
-        if trustee == daemon_trustee {
-            continue;
-        }
-        sddl.push_str(&format!("(A;;FRFX;;;{trustee})"));
-    }
     apply_handle_protected_sddl_dacl(dac_handle.as_handle(), &sddl, "protected-shared-directory")?;
     let verified_handle = crate::fs_open::open_nofollow_dir(dir)?;
     crate::fs_open::verify_open_dir_trust(&verified_handle, dir, protected)

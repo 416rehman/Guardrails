@@ -4,13 +4,10 @@
 
 use std::sync::OnceLock;
 
-use grdr_schema::brand::{brand_identity, is_valid_brand_identity, load_embedded_brand_display};
 use grdr_schema::limits::load_embedded_limits;
 use serde::{Deserialize, Serialize};
 
 use crate::MacOsSensorError;
-
-include!(concat!(env!("OUT_DIR"), "/generated_brand.rs"));
 
 const TRANSCRIPT_CHUNK_CAP_BYTES: usize = 65_536;
 const BYTES_PER_MIB: u64 = 1_048_576;
@@ -50,25 +47,19 @@ pub struct MacOsLimitsSnapshot {
 impl MacOsBrandConfig {
     pub fn try_embedded() -> Result<&'static Self, MacOsSensorError> {
         let cached = BRAND_CACHE.get_or_init(|| {
-            let identity = brand_identity();
-            if !is_valid_brand_identity(&identity) {
-                return Err(MacOsSensorError::Source(
-                    "invalid embedded brand identity in brand.toml".into(),
-                ));
-            }
-            let display = load_embedded_brand_display().map_err(|err| {
-                MacOsSensorError::Source(format!("failed loading embedded brand display: {err}"))
-            })?;
+            let brand = grdr_schema::brand::embedded()
+                .map_err(|err| MacOsSensorError::Source(err.to_string()))?;
+            let os = &brand.os_identity;
             Ok(Self {
-                namespace: identity.namespace,
-                product_name: display.product_name,
-                short_name: display.short_name,
-                app_bundle_name: BRAND_APP_BUNDLE_NAME.to_string(),
-                macos_bundle_id: BRAND_MACOS_BUNDLE_ID.to_string(),
-                macos_daemon_label: BRAND_MACOS_DAEMON_LABEL.to_string(),
-                macos_agent_label: display.macos_agent_label,
-                macos_netext_bundle_id: BRAND_MACOS_NETEXT_BUNDLE_ID.to_string(),
-                macos_esext_bundle_id: BRAND_MACOS_ESEXT_BUNDLE_ID.to_string(),
+                namespace: brand.identity.namespace.clone(),
+                product_name: brand.identity.product_name.clone(),
+                short_name: brand.identity.short_name.clone(),
+                app_bundle_name: os.app_bundle_name.clone(),
+                macos_bundle_id: os.macos_bundle_id.clone(),
+                macos_daemon_label: os.macos_daemon_label.clone(),
+                macos_agent_label: os.macos_agent_label.clone(),
+                macos_netext_bundle_id: os.macos_netext_bundle_id.clone(),
+                macos_esext_bundle_id: os.macos_esext_bundle_id.clone(),
             })
         });
         cached.as_ref().map_err(Clone::clone)

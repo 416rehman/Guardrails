@@ -295,15 +295,17 @@ pub fn autostart_spec_for_platform(
             "autostart binary path must be non-empty without control characters".to_owned(),
         ));
     }
+    let brand = crate::brand::tray_brand()?;
     match os_target {
         "macos" => {
-            let brand =
-                grdr_schema::load_embedded_brand_display().map_err(TrayError::BrandMetadata)?;
-            let label = escape_plist_xml(&brand.macos_agent_label);
+            let label = escape_plist_xml(&brand.os_identity.macos_agent_label);
             let escaped = escape_plist_xml(binary_path);
             Ok(AutostartSpec {
                 os_target: "macos-launch-agent".to_owned(),
-                path_hint: format!("~/Library/LaunchAgents/{}.plist", brand.macos_agent_label),
+                path_hint: format!(
+                    "~/Library/LaunchAgents/{}.plist",
+                    brand.os_identity.macos_agent_label
+                ),
                 payload: format!(
                     "<plist version=\"1.0\"><dict><key>Label</key><string>{label}</string><key>ProgramArguments</key><array><string>{escaped}</string><string>--run-mode</string><string>watch</string></array><key>RunAtLoad</key><true/></dict></plist>"
                 ),
@@ -313,10 +315,13 @@ pub fn autostart_spec_for_platform(
             let escaped = escape_desktop_exec(binary_path);
             Ok(AutostartSpec {
                 os_target: "xdg-autostart".to_owned(),
-                path_hint: "~/.config/autostart/grdr-tray.desktop".to_owned(),
+                path_hint: format!(
+                    "~/.config/autostart/{}-tray.desktop",
+                    brand.identity.namespace
+                ),
                 payload: format!(
                     "[Desktop Entry]\nType=Application\nName={} Tray\nExec={escaped} --run-mode watch\nX-GNOME-Autostart-enabled=true\n",
-                    grdr_strings::BRAND_NAME
+                    brand.identity.product_name
                 ),
             })
         }
@@ -328,8 +333,10 @@ pub fn autostart_spec_for_platform(
             }
             Ok(AutostartSpec {
                 os_target: "windows-run-key".to_owned(),
-                path_hint: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GuardrailsTray"
-                    .to_owned(),
+                path_hint: format!(
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\{}Tray",
+                    brand.identity.short_name
+                ),
                 payload: format!("\"{binary_path}\" --run-mode watch"),
             })
         }
@@ -415,7 +422,9 @@ fn private_tray_tmp_dir() -> Result<PathBuf, TrayError> {
         .ok_or_else(|| {
             TrayError::DaemonIpc("missing LOCALAPPDATA/USERPROFILE for tray temp dir".to_owned())
         })?;
-    let dir = base.join("Guardrails").join("tray-tmp");
+    let dir = base
+        .join(&crate::brand::tray_brand()?.identity.short_name)
+        .join("tray-tmp");
     grdr_peer_os::fs_open::create_private_dir_all(&dir)
         .map_err(|e| TrayError::DaemonIpc(format!("failed creating private tray dir: {e}")))?;
     Ok(dir)

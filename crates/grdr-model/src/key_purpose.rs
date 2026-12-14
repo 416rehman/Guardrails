@@ -63,6 +63,8 @@ key_purposes! {
     OrgIntel => "org-intel", FleetDelegable;
     /// The certificate chain and signature of a fleet check-in reply.
     CheckinReply => "checkin-reply", FleetDelegable;
+    /// Signed update command directives addressed to enrolled endpoints.
+    UpdateCommand => "update-command", FleetDelegable;
     /// The manifest of the kernel object the sensor loads.
     KernelObject => "kernel-object", KernelLoader;
     /// Envelopes exchanged between Guardrails programs.
@@ -74,6 +76,19 @@ key_purposes! {
     ConnectorPlugin => "connector-plugin", DeviceLocal;
     /// An operator's Windows event-source settings.
     EtwSources => "etw-sources", DeviceLocal;
+}
+
+/// Why a `--pinned-key` value was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PinnedKeyError {
+    #[error("no purpose before the key id")]
+    NoPurpose,
+    #[error("unknown purpose `{0}`")]
+    UnknownPurpose(String),
+    #[error("no `=` between the key id and the key")]
+    NoKey,
+    #[error("empty key id or a key too short to be one")]
+    BadKey,
 }
 
 impl KeyPurpose {
@@ -120,19 +135,6 @@ impl<'de> Deserialize<'de> for KeyPurpose {
         let name = String::deserialize(deserializer)?;
         Self::parse(&name).ok_or_else(|| serde::de::Error::custom("unknown key purpose"))
     }
-}
-
-/// Why a `--pinned-key` value was refused.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum PinnedKeyError {
-    #[error("no purpose before the key id")]
-    NoPurpose,
-    #[error("unknown purpose `{0}`")]
-    UnknownPurpose(String),
-    #[error("no `=` between the key id and the key")]
-    NoKey,
-    #[error("empty key id or a key too short to be one")]
-    BadKey,
 }
 
 /// Reads purpose names and drops those this build does not know: a newer server's purpose grants
@@ -301,6 +303,7 @@ mod tests {
             KeyPurpose::Receipt,
             KeyPurpose::OrgIntel,
             KeyPurpose::CheckinReply,
+            KeyPurpose::UpdateCommand,
         ] {
             assert!(delegable.contains(&allowed), "{}", allowed.name());
         }
@@ -315,9 +318,11 @@ mod tests {
                 purpose.name()
             );
         }
+        assert!(!KeyPurpose::DEVICE_SIGNED.contains(&KeyPurpose::UpdateCommand));
         let claimed = TrustedKeyInfo::new("dev", "AAAA", &KeyPurpose::ALL);
         let stored = TrustedKeyInfo::device_key(claimed.key_id, claimed.public_key_b64);
         assert_eq!(stored.purposes, KeyPurpose::DEVICE_REPORTED);
+        assert!(!stored.allows(KeyPurpose::UpdateCommand));
     }
 
     #[test]

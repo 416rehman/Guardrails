@@ -16,7 +16,9 @@ use grdr_peer_os::{OsPeerReader, PeerReader};
 
 use crate::child_loop::minimal_child_env;
 use crate::child_loop::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
-use crate::state::{DaemonState, ProcessIdentity, SupervisedProxyIdentity, now_wall};
+#[cfg(windows)]
+use crate::state::now_wall;
+use crate::state::{DaemonState, ProcessIdentity, SupervisedProxyIdentity};
 use crate::supervisor::SupervisorError;
 use crate::supervisor::scm_proxy::{
     ScmProxyWorker, spawn_scm_proxy_worker, use_windows_protected_proxy_scm,
@@ -158,6 +160,7 @@ impl ProxyProcessSlot {
             return;
         }
         if use_windows_protected_proxy_scm(spec.protected_profile) {
+            clear_supervised_proxy_identity(state);
             let launch_spec = spec.clone();
             let reg_slot = Arc::clone(&state.supervised_proxy);
             match std::thread::Builder::new()
@@ -198,12 +201,15 @@ impl ProxyProcessSlot {
     /// Stops any supervised `grdr-proxy` child synchronously and clears the registered peer identity.
     pub(crate) fn kill_and_wait(&mut self, state: &DaemonState) {
         clear_supervised_proxy_identity(state);
-        if let Some(handle) = self.pending_scm_start.take()
-            && let Ok(Ok(mut worker)) = handle.join()
-        {
-            worker.close_and_stop();
+        if let Some(handle) = self.pending_scm_start.take() {
+            let joined = handle.join();
+            clear_supervised_proxy_identity(state);
+            if let Ok(Ok(mut worker)) = joined {
+                worker.close_and_stop();
+            }
         }
         drop(self.process.take());
+        clear_supervised_proxy_identity(state);
     }
 }
 
@@ -399,5 +405,49 @@ mod tests {
                 .any(|w| w == ["--control-endpoint", "ep-ctrl"])
         );
         assert!(args_user.iter().any(|a| a == "--exit-with-parent"));
+    }
+
+    #[test]
+    fn kill_and_wait_clears_proxy_identity_set_during_pending_scm_start() {
+        let dir = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-proxy-slot-test-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            dir.join("data"),
+            dir.join("data").join("state"),
+            grdr_model::InstallProfile::Protected,
+        )
+        .expect("init DaemonState");
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let reg_slot = Arc::clone(&state.supervised_proxy);
+        let handle = std::thread::spawn(move || {
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv();
+            if let Ok(mut guard) = reg_slot.lock() {
+                *guard = SupervisedProxyIdentity::Running(ProcessIdentity {
+                    pid: 5150,
+                    started_at_ticks: 777,
+                });
+            }
+            Err(SupervisorError::ChildError(
+                "late launch failure".to_owned(),
+            ))
+        });
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("starter entered");
+
+        let mut slot = ProxyProcessSlot::empty();
+        slot.pending_scm_start = Some(handle);
+        release_tx.send(()).expect("release starter");
+        slot.kill_and_wait(&state);
+
+        assert_eq!(
+            *state.supervised_proxy.lock().expect("proxy lock"),
+            SupervisedProxyIdentity::Inactive
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

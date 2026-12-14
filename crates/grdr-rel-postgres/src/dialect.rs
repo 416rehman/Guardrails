@@ -53,6 +53,7 @@ pub enum PostgresStatementId {
     InsertSearchRow,
     SearchEntities,
     AppliedMigrations,
+    ClockNowMs,
 }
 
 pub struct PostgresSqlRegistry;
@@ -104,6 +105,7 @@ impl PostgresSqlRegistry {
         PostgresStatementId::InsertSearchRow,
         PostgresStatementId::SearchEntities,
         PostgresStatementId::AppliedMigrations,
+        PostgresStatementId::ClockNowMs,
     ];
 
     pub fn sql_for(id: PostgresStatementId) -> &'static str {
@@ -288,7 +290,9 @@ impl PostgresSqlRegistry {
                 "DELETE FROM operator_kv WHERE namespace = $1 AND entry_key = $2"
             }
             PostgresStatementId::DeleteOperatorKvIfUnchanged => {
-                "DELETE FROM operator_kv WHERE namespace = $1 AND entry_key = $2 AND value_json = $3::jsonb RETURNING 1"
+                "DELETE FROM operator_kv
+                 WHERE namespace = $1 AND entry_key = $2 AND value_json = $3::jsonb
+                 RETURNING 1"
             }
             // Expiry is judged against the earlier of the caller's clock and the database
             // clock, so a replica whose clock runs ahead cannot treat a live record as expired.
@@ -390,8 +394,17 @@ impl PostgresSqlRegistry {
                  LIMIT $3"
             }
             PostgresStatementId::AppliedMigrations => crate::schema_pg::PG_LEDGER_SELECT_SQL,
+            PostgresStatementId::ClockNowMs => {
+                "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint::text"
+            }
         }
     }
+}
+
+/// Declares the operator realm for one transaction: the only way past the `operator_kv` row
+/// policy. Tenant transactions never set it.
+pub fn operator_realm_statements() -> Vec<String> {
+    vec!["SET LOCAL grdr.realm = 'operator'".to_owned()]
 }
 
 pub fn rls_write_statements(ctx: &SingleCtx) -> Result<Vec<String>, CodedError> {
@@ -438,6 +451,27 @@ fn sanitize_rls_token(raw: &str) -> Result<String, CodedError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_operator_transactions_declare_the_operator_realm() {
+        use grdr_ports::OrgId;
+
+        let org = OrgId::new("org-a").unwrap();
+        let tenant = rls_session_statements(&TenantCtx::Single(SingleCtx::new(org))).unwrap();
+        assert!(tenant.iter().all(|sql| !sql.contains("grdr.realm")));
+        assert_eq!(
+            operator_realm_statements(),
+            vec!["SET LOCAL grdr.realm = 'operator'".to_owned()]
+        );
+        let policy = crate::POSTGRES_MIGRATIONS
+            .iter()
+            .map(|m| m.sql)
+            .find(|sql| sql.contains("operator_kv_realm_rls"))
+            .unwrap();
+        assert!(policy.contains("FORCE ROW LEVEL SECURITY"));
+        assert!(policy.contains("USING (current_setting('grdr.realm', true) = 'operator')"));
+        assert!(policy.contains("WITH CHECK (current_setting('grdr.realm', true) = 'operator')"));
+    }
 
     #[test]
     fn operator_kv_cas_sql_compares_canonical_jsonb() {

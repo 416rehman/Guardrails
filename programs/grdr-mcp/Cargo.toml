@@ -21,11 +21,13 @@ grdr-fastpath = { workspace = true }
 grdr-ipc-os = { workspace = true }
 grdr-llm-proto = { workspace = true }
 grdr-mcp-proto = { workspace = true }
+grdr-mcp-relay = { workspace = true }
 grdr-model = { workspace = true }
 grdr-os-clock = { workspace = true }
 grdr-peer-os = { workspace = true }
 grdr-ports = { workspace = true }
 grdr-sandbox-engine = { workspace = true }
+grdr-schema = { workspace = true }
 grdr-strings = { workspace = true }
 grdr-wire = { workspace = true }
 jiff = { workspace = true }

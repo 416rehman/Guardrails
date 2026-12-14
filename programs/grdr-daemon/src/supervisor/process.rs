@@ -15,6 +15,7 @@ use grdr_wire::peer_auth::{
     AuthenticatedChannel, ClientIdentityPolicy, FrameStream, OsPeerClaims, Profile, open,
 };
 
+#[cfg(windows)]
 use crate::supervisor::scm_worker::ScmWorkerProcess;
 use crate::supervisor::{ChildRole, SupervisorError};
 
@@ -44,6 +45,7 @@ impl MemoryRungs {
         let soft_mb = match role {
             ChildRole::Engine => cfg.engine_memory_mb,
             ChildRole::Uplink => cfg.uplink_memory_mb,
+            #[cfg(windows)]
             ChildRole::Proxy => cfg.proxy_memory_mb,
             ChildRole::Updater => cfg.updater_memory_mb,
         };

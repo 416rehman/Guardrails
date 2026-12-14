@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[cfg(windows)]
 use std::time::Duration;
 
 use super::*;
@@ -434,4 +435,40 @@ fn protected_client_policy_and_worker_stop_idempotency_hold() {
         .stop_and_wait()
         .expect("second stop must reuse cached exit");
     assert_eq!(first, second);
+}
+
+#[cfg(windows)]
+#[test]
+fn stop_service_on_err_runs_proxy_identity_rollback_when_post_hook_launch_fails() {
+    use std::sync::{Arc, Mutex};
+
+    use crate::state::{ProcessIdentity, SupervisedProxyIdentity};
+
+    let slot = Arc::new(Mutex::new(SupervisedProxyIdentity::Inactive));
+    let rollback_slot = Arc::clone(&slot);
+    let post_hook_result: Result<(), SupervisorError> = (|| {
+        let _rollback = super::worker_process::StopServiceOnErr {
+            service_name: "GuardrailsNonExistentServiceForUnitTest".to_owned(),
+            timeout_ms: 50,
+            armed: true,
+            on_rollback: Some(Box::new(move || {
+                if let Ok(mut guard) = rollback_slot.lock() {
+                    *guard = SupervisedProxyIdentity::Inactive;
+                }
+            })),
+        };
+        *slot.lock().expect("lock") = SupervisedProxyIdentity::Running(ProcessIdentity {
+            pid: std::process::id(),
+            started_at_ticks: 99,
+        });
+        Err(SupervisorError::ChildError(
+            "post-hook open_worker_process_for_job failed".to_owned(),
+        ))
+    })();
+
+    assert!(post_hook_result.is_err());
+    assert_eq!(
+        *slot.lock().expect("lock"),
+        SupervisedProxyIdentity::Inactive
+    );
 }

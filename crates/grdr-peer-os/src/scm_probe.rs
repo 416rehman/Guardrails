@@ -5,8 +5,10 @@
 //! Read-only Windows Service Control Manager (SCM) process probe for server peer authentication
 //! (`ADR-0051`, without pulling `grdr-os-service` into `grdr-peer-os` / `grdr-hook`).
 
+#[cfg(windows)]
 use grdr_wire::peer_types::ScmServiceState;
 
+#[cfg(windows)]
 pub(crate) const SERVICE_RUNNING_STATE: u32 = 4;
 pub const SERVICE_START_PENDING_STATE: u32 = 2;
 const MAX_SERVICE_NAME_LEN: usize = 256;

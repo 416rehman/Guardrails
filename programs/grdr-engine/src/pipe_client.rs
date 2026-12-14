@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+#[cfg(windows)]
 use clap::Parser;
 use grdr_model::{InstallProfile, Mode};
 #[cfg(windows)]
@@ -13,7 +14,9 @@ use grdr_os_service::win_scm::{ScmState, report_scm_state, try_dispatch_service_
 #[cfg(windows)]
 use grdr_wire::windows_identity::{DeclaredWindowsIdentities, WindowsServiceRole};
 
-use crate::types::{Args, EngineError, parse_install_profile, resolve_default_detect_mode};
+use crate::types::{Args, EngineError};
+#[cfg(windows)]
+use crate::types::{parse_install_profile, resolve_default_detect_mode};
 
 pub(crate) struct ResolvedEngineConfig {
     pub(crate) device_id: String,
@@ -264,7 +267,9 @@ pub(crate) fn open_verified_named_pipe(
     _limits: &grdr_wire::limits::EmbeddedLimits,
 ) -> Result<
     grdr_wire::peer_auth::AuthenticatedChannel<
-        grdr_ipc_os::proto_io::DuplexPipe<std::fs::File, std::fs::File>,
+        grdr_ipc_os::proto_io::ProtoIpcStream<
+            grdr_ipc_os::proto_io::DuplexPipe<std::fs::File, std::fs::File>,
+        >,
     >,
     EngineError,
 > {

@@ -9,8 +9,6 @@ use std::path::{Path, PathBuf};
 
 use grdr_model::enrolment::CaptureLevel;
 use grdr_model::{InstallProfile, Mode};
-use grdr_schema::brand::brand_identity;
-use grdr_schema::brand_dirs::brand_data_dirs;
 pub use grdr_schema::defaults::{
     BaselineDefaults, CaptureDefaults, DefaultLayerKind, DefaultsConfig, DefaultsError,
     DefaultsLayerInput, DeploymentKeyDefaults, EMBEDDED_DEFAULTS_TOML, InstallDefaults,
@@ -250,20 +248,22 @@ fn resolve_install_path(
 
 fn system_config_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    let ns = brand_identity().namespace;
-    let win_dir =
-        brand_data_dirs().map_or_else(|| "Guardrails".to_string(), |d| d.windows_data_dir);
+    let Ok(brand) = grdr_schema::brand::embedded() else {
+        return dirs;
+    };
+    let ns = &brand.identity.namespace;
+    let win_dir = &brand.os_identity.windows_data_dir;
     #[cfg(windows)]
     {
-        dirs.push(PathBuf::from(r"C:\ProgramData").join(&win_dir));
+        dirs.push(PathBuf::from(r"C:\ProgramData").join(win_dir));
     }
     #[cfg(target_os = "macos")]
     {
-        dirs.push(PathBuf::from("/Library/Application Support").join(&ns));
+        dirs.push(PathBuf::from("/Library/Application Support").join(ns));
     }
     #[cfg(target_os = "linux")]
     {
-        dirs.push(PathBuf::from("/etc").join(&ns));
+        dirs.push(PathBuf::from("/etc").join(ns));
     }
     let _ = (ns, win_dir);
     dirs

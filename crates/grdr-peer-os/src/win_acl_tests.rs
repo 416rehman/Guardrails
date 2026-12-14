@@ -8,13 +8,15 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use grdr_wire::windows_identity::{
-    DeclaredWindowsIdentities, SID_TRUSTED_INSTALLER, WindowsServiceRole,
+    DeclaredWindowsIdentities, SID_LOCAL_SERVICE, SID_LOCAL_SYSTEM, SID_NETWORK_SERVICE,
+    SID_TRUSTED_INSTALLER, WindowsServiceRole,
 };
 
 use super::{
-    ensure_protected_shared_dir, ensure_protected_shared_dir_checked,
-    ensure_service_readable_private_file, ensure_service_readable_private_file_checked,
-    ensure_service_writable_private_dir, ensure_service_writable_private_dir_checked,
+    build_protected_shared_dir_sddl_for, ensure_protected_shared_dir,
+    ensure_protected_shared_dir_checked, ensure_service_readable_private_file,
+    ensure_service_readable_private_file_checked, ensure_service_writable_private_dir,
+    ensure_service_writable_private_dir_checked,
 };
 use crate::PeerError;
 use crate::fs_open::{
@@ -54,7 +56,16 @@ fn rejects_undeclared_service_sids_and_trusted_installer() {
     fs::write(&file, b"ok").expect("seed file");
 
     let undeclared_sid = "S-1-5-80-1111111111-2222222222-3333333333-4444444444-5555555555";
-    for bad_sid in [undeclared_sid, SID_TRUSTED_INSTALLER, "S-1-1-0", "SY"] {
+    for bad_sid in [
+        undeclared_sid,
+        SID_TRUSTED_INSTALLER,
+        "S-1-1-0",
+        "SY",
+        SID_LOCAL_SERVICE,
+        "LS",
+        SID_NETWORK_SERVICE,
+        "NS",
+    ] {
         assert!(
             matches!(
                 ensure_service_writable_private_dir(&dir, bad_sid),
@@ -77,6 +88,14 @@ fn rejects_undeclared_service_sids_and_trusted_installer() {
             "shared dir accepted undeclared SID {bad_sid}"
         );
     }
+    assert!(matches!(
+        ensure_service_writable_private_dir(&dir, SID_LOCAL_SYSTEM),
+        Err(PeerError::Unverifiable(_))
+    ));
+    assert!(matches!(
+        ensure_service_readable_private_file(&file, SID_LOCAL_SYSTEM),
+        Err(PeerError::Unverifiable(_))
+    ));
 }
 
 #[test]
@@ -233,4 +252,66 @@ fn applies_protected_sddl_to_declared_service_dirs_and_files_when_owner_trusted(
     )
     .expect("query floor_file SDDL");
     assert!(file_sec.dacl_sddl.contains(&format!("FR;;;{proxy_sid})")));
+}
+
+#[test]
+fn protected_shared_dir_accepts_manifest_dir_reader_sids_for_data_and_state_dirs() {
+    let ids = DeclaredWindowsIdentities::embedded().expect("embedded identities");
+    let data_readers = ids.dir_reader_sids("DataDir");
+    let state_readers = ids.dir_reader_sids("StateDir");
+    assert!(data_readers.contains(&SID_LOCAL_SYSTEM.to_owned()));
+    assert!(state_readers.contains(&SID_LOCAL_SYSTEM.to_owned()));
+
+    let data_sddl =
+        build_protected_shared_dir_sddl_for(&data_readers, None, ids).expect("DataDir SDDL");
+    assert!(data_sddl.starts_with("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
+    assert!(!data_sddl.contains("FRFX;;;SY"));
+    assert!(!data_sddl.contains(SID_LOCAL_SYSTEM));
+
+    let state_sddl =
+        build_protected_shared_dir_sddl_for(&state_readers, None, ids).expect("StateDir SDDL");
+    assert!(!state_sddl.contains("FRFX;;;SY"));
+    assert!(!state_sddl.contains(SID_LOCAL_SYSTEM));
+
+    for role in [
+        WindowsServiceRole::Engine,
+        WindowsServiceRole::Uplink,
+        WindowsServiceRole::Proxy,
+    ] {
+        let worker_sid = &ids.service(role).expect("worker").service_sid;
+        assert!(data_sddl.contains(&format!("(A;;FRFX;;;{worker_sid})")));
+        assert!(state_sddl.contains(&format!("(A;;FRFX;;;{worker_sid})")));
+    }
+
+    let caller_sid = crate::win_peer::current_process_sid().expect("caller sid");
+    if crate::win_acl_sddl::is_privileged_os_filesystem_sid(&caller_sid) {
+        return;
+    }
+
+    let root = temp_test_root("manifest-shared-dirs");
+    let data_dir = root.0.join("data");
+    let state_dir = data_dir.join("state");
+    ensure_protected_shared_dir_checked(&data_dir, &data_readers, false)
+        .expect("DataDir ACL validation must accept daemon S-1-5-18 alongside worker SIDs");
+    ensure_protected_shared_dir_checked(&state_dir, &state_readers, false)
+        .expect("StateDir ACL validation must accept daemon S-1-5-18 alongside worker SIDs");
+
+    for dir in [&data_dir, &state_dir] {
+        let sec = query_handle_security_sddl(open_nofollow_dir(dir).expect("open dir").as_handle())
+            .expect("query dir SDDL");
+        assert!(!sec.dacl_sddl.contains(SID_LOCAL_SYSTEM));
+        for role in [
+            WindowsServiceRole::Engine,
+            WindowsServiceRole::Uplink,
+            WindowsServiceRole::Proxy,
+        ] {
+            let worker_sid = &ids.service(role).expect("worker").service_sid;
+            assert!(
+                sec.dacl_sddl.contains(&format!(";;;{worker_sid})")),
+                "{} missing worker {role:?}: {}",
+                dir.display(),
+                sec.dacl_sddl
+            );
+        }
+    }
 }

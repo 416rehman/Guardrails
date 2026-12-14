@@ -189,15 +189,17 @@ impl DeclaredWindowsIdentities {
         out
     }
 
-    /// Returns daemon SCM probe candidates derived from `brand.toml`.
+    /// Returns declared Windows SCM service names derived from `brand.toml` and
+    /// `grdr-services.json`, with the daemon service first.
     #[must_use]
     pub fn scm_daemon_probe_names(&self) -> Vec<String> {
-        let mut names = Vec::new();
+        let mut names = Vec::with_capacity(self.services.len());
         if let Some(d) = self.daemon() {
             push_unique(&mut names, d.service_name.clone());
         }
-        push_unique(&mut names, self.short_name.clone());
-        push_unique(&mut names, format!("{}Handover", self.short_name));
+        for svc in &self.services {
+            push_unique(&mut names, svc.service_name.clone());
+        }
         names
     }
 
@@ -369,5 +371,32 @@ mod tests {
         assert!(ids.proxy_token_matches(custom_proxy));
         assert!(ids.proxy_token_matches(SID_LOCAL_SERVICE));
         assert!(!ids.proxy_token_matches(SID_LOCAL_SYSTEM));
+    }
+
+    #[test]
+    fn dir_reader_sids_and_worker_predicate_reflect_declared_services() {
+        let ids = DeclaredWindowsIdentities::embedded().expect("embedded");
+        assert!(!ids.is_declared_worker_service_sid(SID_LOCAL_SYSTEM));
+        for role in [
+            WindowsServiceRole::Engine,
+            WindowsServiceRole::Uplink,
+            WindowsServiceRole::Proxy,
+        ] {
+            let sid = &ids.service(role).expect("worker").service_sid;
+            assert!(ids.is_declared_worker_service_sid(sid), "{role:?}");
+        }
+        for dir_id in ["DataDir", "StateDir"] {
+            let readers = ids.dir_reader_sids(dir_id);
+            assert!(readers.contains(&SID_LOCAL_SYSTEM.to_owned()), "{dir_id}");
+            for role in [
+                WindowsServiceRole::Engine,
+                WindowsServiceRole::Uplink,
+                WindowsServiceRole::Proxy,
+            ] {
+                let sid = &ids.service(role).expect("worker").account_sid;
+                assert!(readers.contains(sid), "{dir_id} missing {role:?}");
+            }
+        }
+        assert!(ids.dir_reader_sids("UnknownDir").is_empty());
     }
 }

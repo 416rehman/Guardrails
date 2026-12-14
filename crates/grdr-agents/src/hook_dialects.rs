@@ -239,7 +239,7 @@ impl HookFormatState {
         match Self::of(manifest) {
             Self::Declared { .. } => Ok(()),
             Self::NoHookFormat | Self::NoNativeHook => Err(format!(
-                "{CODE_NO_HOOK_FORMAT}: agent `{}` has no hook format: its catalogue entry declares no hook.response_format, so Guardrails cannot answer its hook calls",
+                "{CODE_NO_HOOK_FORMAT}: agent `{}` has no hook format: its catalogue entry declares no hook.response_format, so the product cannot answer its hook calls",
                 manifest.id
             )),
         }

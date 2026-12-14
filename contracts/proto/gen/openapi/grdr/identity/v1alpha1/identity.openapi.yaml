@@ -1,0 +1,261 @@
+openapi: 3.1.0
+info:
+  title: grdr.identity.v1alpha1
+  description: API documentation for grdr.identity.v1alpha1
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.common.v1alpha1.AgentLifecycle:
+      type: string
+      title: AgentLifecycle
+      enum:
+        - AGENT_LIFECYCLE_UNSPECIFIED
+        - AGENT_LIFECYCLE_DISCOVERED
+        - AGENT_LIFECYCLE_ACTIVE
+        - AGENT_LIFECYCLE_SUSPENDED
+        - AGENT_LIFECYCLE_RETIRED
+      description: Lifecycle status of an agent instance on endpoints and registries (15-29).
+    grdr.common.v1alpha1.AttributionEvidenceKind:
+      type: string
+      title: AttributionEvidenceKind
+      enum:
+        - ATTRIBUTION_EVIDENCE_KIND_UNSPECIFIED
+        - ATTRIBUTION_EVIDENCE_KIND_SESSION_CONTAINER
+        - ATTRIBUTION_EVIDENCE_KIND_HOOK_CORRELATION
+        - ATTRIBUTION_EVIDENCE_KIND_DECLARED_ONLY
+        - ATTRIBUTION_EVIDENCE_KIND_LINEAGE
+        - ATTRIBUTION_EVIDENCE_KIND_HUMAN_ENTRY
+        - ATTRIBUTION_EVIDENCE_KIND_SYSTEM_PRINCIPAL
+        - ATTRIBUTION_EVIDENCE_KIND_INFLUENCED
+        - ATTRIBUTION_EVIDENCE_KIND_EXEC_TAG
+        - ATTRIBUTION_EVIDENCE_KIND_OTHER
+      description: Deterministic evidence category supporting agent attribution edges (open enum, 06 R-15).
+    grdr.common.v1alpha1.ContainmentMode:
+      type: string
+      title: ContainmentMode
+      enum:
+        - CONTAINMENT_MODE_UNSPECIFIED
+        - CONTAINMENT_MODE_NONE
+        - CONTAINMENT_MODE_DELEGATE
+        - CONTAINMENT_MODE_WRAP_TOOLS
+        - CONTAINMENT_MODE_WRAP_AGENT
+      description: Session/process sandbox containment enforcement strategy (D-21).
+    grdr.common.v1alpha1.CredentialMode:
+      type: string
+      title: CredentialMode
+      enum:
+        - CREDENTIAL_MODE_UNSPECIFIED
+        - CREDENTIAL_MODE_VENDOR_LOGIN
+        - CREDENTIAL_MODE_GATEWAY
+        - CREDENTIAL_MODE_KEY_HELPER
+        - CREDENTIAL_MODE_FEDERATED
+      description: Model/upstream credential custody mechanism configured for an agent instance (D-27).
+    grdr.common.v1alpha1.IdentityProof:
+      type: string
+      title: IdentityProof
+      enum:
+        - IDENTITY_PROOF_UNSPECIFIED
+        - IDENTITY_PROOF_OBSERVED
+        - IDENTITY_PROOF_SELF_ASSERTED
+        - IDENTITY_PROOF_IDP_ISSUED
+        - IDENTITY_PROOF_ATTESTED
+      description: Identity proof strength backing a principal or workload identity (D-27, design/15).
+    grdr.identity.v1alpha1.AgentIdentity:
+      type: object
+      properties:
+        spiffeId:
+          type: string
+          title: spiffe_id
+          description: Workload SPIFFE URI scoped to organisation trust domain (`spiffe://org_<id>/...`).
+        agentInstanceId:
+          type: string
+          title: agent_instance_id
+          description: Linked concrete agent instance identifier (agi_...).
+        identityProof:
+          title: identity_proof
+          description: Verification grade of identity binding (`observed`, `self_asserted`, `idp_issued`, `attested`).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.IdentityProof'
+        externalIds:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.identity.v1alpha1.ExternalId'
+          title: external_ids
+          description: Federated external identity records.
+        sponsor:
+          type:
+            - string
+            - "null"
+          title: sponsor
+          description: Human or team sponsor pseudonym responsible for the workload identity.
+        lifecycle:
+          title: lifecycle
+          description: Instance lifecycle status.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.AgentLifecycle'
+        containmentMode:
+          title: containment_mode
+          description: Effective sandbox containment mode.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentMode'
+        credentialMode:
+          title: credential_mode
+          description: Active credential delivery mode (`vendor_login`, `gateway`, `key_helper`, `federated`).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CredentialMode'
+        ceilingRef:
+          type:
+            - string
+            - "null"
+          title: ceiling_ref
+          description: Reference identifier of the narrow authority ceiling policy bound to this identity.
+      title: AgentIdentity
+      additionalProperties: false
+      description: Workload SPIFFE-style identity and authority ceiling seams reserved in base schema (15-01).
+    grdr.identity.v1alpha1.Ceiling:
+      type: object
+      properties:
+        ceilingId:
+          type: string
+          title: ceiling_id
+          description: Ceiling identifier referenced by AgentIdentity.ceiling_ref.
+        allowedCredentialClasses:
+          type: array
+          items:
+            type: string
+          title: allowed_credential_classes
+          description: Maximum credential sensitivity classes permitted.
+        maxTtlSeconds:
+          type: integer
+          title: max_ttl_seconds
+          description: Maximum lease duration in seconds (at most 900 s per D-27).
+        requiresContainment:
+          type: boolean
+          title: requires_containment
+          description: True when active sandbox containment is mandatory before credential release.
+      title: Ceiling
+      additionalProperties: false
+      description: Authority ceiling bounding scopes an agent identity may ever hold across delegation hops.
+    grdr.identity.v1alpha1.Correlation:
+      type: object
+      properties:
+        sessionId:
+          type: string
+          title: session_id
+          description: Session identifier inside the trace.
+        grade:
+          type: string
+          title: grade
+          description: Outward attribution grade reached (`tag`, `receipt`, `credential`).
+        externalObjectId:
+          type: string
+          title: external_object_id
+          description: External forge, cloud request, or commit object identifier.
+        delegatorPseudonym:
+          type: string
+          title: delegator_pseudonym
+          description: Pseudonym of delegating principal.
+      title: Correlation
+      additionalProperties: false
+      description: RFC 8693 `act` chain correlation linking agent session to human delegator.
+    grdr.identity.v1alpha1.ExternalId:
+      type: object
+      properties:
+        system:
+          type: string
+          title: system
+          description: Upstream identity system name (okta, entra, aws_iam, github_app, spiffe_federation).
+        externalId:
+          type: string
+          title: external_id
+          description: Opaque external subject or workload identifier.
+        joinMethod:
+          type: string
+          title: join_method
+          description: Directory join method (`scim`, `oidc_id_jag`, `pod_svid`, `manual`).
+      title: ExternalId
+      additionalProperties: false
+      description: External identity directory or workload system linkage on an agent instance.
+    grdr.identity.v1alpha1.Lease:
+      type: object
+      properties:
+        leaseId:
+          type: string
+          title: lease_id
+          description: Unique lease identifier.
+        agentInstanceId:
+          type: string
+          title: agent_instance_id
+          description: Holder agent instance identifier.
+        scopeClasses:
+          type: array
+          items:
+            type: string
+          title: scope_classes
+          description: Scoped credential classes granted by this lease.
+        mode:
+          title: mode
+          description: Issuance mechanism.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.CredentialMode'
+        peerVerified:
+          type: boolean
+          title: peer_verified
+          description: Kernel-peer verification result at lease creation.
+        issuedAt:
+          title: issued_at
+          description: Lease issuance timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        expiresAt:
+          title: expires_at
+          description: Mandatory expiry timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+      title: Lease
+      additionalProperties: false
+      description: Short-lived device/gateway credential lease bounded to <=15 minutes (design/15).
+    grdr.identity.v1alpha1.LocalAttestation:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Endpoint device identifier.
+        agentInstanceId:
+          type: string
+          title: agent_instance_id
+          description: Target agent instance identifier.
+        evidence:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.AttributionEvidenceKind'
+          title: evidence
+          description: Attribution signals supporting the local attestation (`session-container`, etc.).
+        proof:
+          title: proof
+          description: Resulting identity proof tier (User profile never yields ATTESTED).
+          $ref: '#/components/schemas/grdr.common.v1alpha1.IdentityProof'
+        bootKeyId:
+          type: string
+          title: boot_key_id
+          description: Ephemeral per-boot signing key identifier.
+        signature:
+          type: string
+          title: signature
+          description: Signature over canonical attestation payload.
+        attestedAt:
+          title: attested_at
+          description: Attestation issuance timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        evidenceOther:
+          type:
+            - string
+            - "null"
+          title: evidence_other
+          description: Optional open attestation evidence label when OTHER is selected.
+      title: LocalAttestation
+      additionalProperties: false
+      description: Per-boot hardware or service-signed attestation proving local workload lineage (15-03).
+security: []

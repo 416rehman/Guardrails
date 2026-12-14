@@ -21,6 +21,7 @@ pub mod enrolment_file;
 pub mod hook_spool;
 pub mod install_layout;
 pub mod install_settings;
+mod install_settings_toml;
 pub mod socket_units;
 pub mod tar_archive;
 #[cfg(feature = "json-envelope")]
@@ -59,10 +60,6 @@ pub mod peer_auth;
 pub mod peer_policy;
 pub mod peer_types;
 pub mod windows_identity;
-pub use grdr_schema::{
-    BrandDisplayStrings, BrandWindowsIdentity, load_embedded_brand_display,
-    load_embedded_brand_windows, parse_brand_display_toml, parse_brand_windows_toml,
-};
 pub mod tls_fips {
     pub use grdr_crypto::{
         FipsStartupMode, FipsTlsPolicy, TlsCipherSuite, TlsKeyExchangeGroup,

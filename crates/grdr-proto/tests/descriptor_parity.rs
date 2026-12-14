@@ -688,8 +688,8 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             fleet::PendingCommandsResponse::KNOWN_TAGS,
         ),
         (
-            "grdr.fleet.v1alpha1.UpdateReport",
-            fleet::UpdateReport::KNOWN_TAGS,
+            "grdr.fleet.v1alpha1.ReportUpdateRequest",
+            fleet::ReportUpdateRequest::KNOWN_TAGS,
         ),
         (
             "grdr.fleet.v1alpha1.ReportUpdateResponse",
@@ -973,6 +973,10 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             operator_support::GetOrganisationOverviewRequest::KNOWN_TAGS,
         ),
         (
+            "grdr.operator.v1alpha1.GetOrganisationOverviewResponse",
+            operator_support::GetOrganisationOverviewResponse::KNOWN_TAGS,
+        ),
+        (
             "grdr.operator.v1alpha1.ListOrganisationAuditEventsRequest",
             operator_support::ListOrganisationAuditEventsRequest::KNOWN_TAGS,
         ),
@@ -1072,8 +1076,10 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
 #[test]
 fn generated_enum_tables_match_embedded_descriptor() -> Result<(), String> {
     let set = load_embedded_descriptor_set().map_err(|e| e.to_string())?;
-    let expected_rust =
-        grdr_proto::enum_codegen::render_rust_enum_tables(&set).map_err(|e| e.to_string())?;
+    let brand = grdr_schema::brand::embedded().map_err(|e| e.to_string())?;
+    let holder = &brand.legal.copyright_holder;
+    let expected_rust = grdr_proto::enum_codegen::render_rust_enum_tables(&set, holder)
+        .map_err(|e| e.to_string())?;
     let actual_rust = include_str!("../src/common/enum_tables.rs").replace("\r\n", "\n");
     ensure_eq(
         &actual_rust,
@@ -1082,7 +1088,7 @@ fn generated_enum_tables_match_embedded_descriptor() -> Result<(), String> {
     )?;
 
     let expected_ts =
-        grdr_proto::enum_codegen::render_ts_enum_tables(&set).map_err(|e| e.to_string())?;
+        grdr_proto::enum_codegen::render_ts_enum_tables(&set, holder).map_err(|e| e.to_string())?;
     let actual_ts =
         include_str!("../../../web/packages/api/src/enum_tables.ts").replace("\r\n", "\n");
     ensure_eq(

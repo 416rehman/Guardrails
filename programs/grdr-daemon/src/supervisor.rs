@@ -57,6 +57,7 @@ pub enum SupervisorError {
 pub enum ChildRole {
     Engine,
     Uplink,
+    #[cfg(windows)]
     Proxy,
     Updater,
 }
@@ -102,6 +103,7 @@ impl ChildRole {
         match self {
             Self::Engine => "grdr-engine",
             Self::Uplink => "grdr-uplink",
+            #[cfg(windows)]
             Self::Proxy => "grdr-proxy",
             Self::Updater => "grdr-updater",
         }
@@ -113,6 +115,7 @@ impl ChildRole {
         match self {
             Self::Engine => "engine",
             Self::Uplink => "uplink",
+            #[cfg(windows)]
             Self::Proxy => "proxy",
             Self::Updater => "updater",
         }
@@ -123,6 +126,7 @@ impl ChildRole {
         match self {
             Self::Engine => EndpointServiceKind::ProviderEngine,
             Self::Uplink => EndpointServiceKind::ProviderUplink,
+            #[cfg(windows)]
             Self::Proxy => EndpointServiceKind::ProviderProxy,
             Self::Updater => EndpointServiceKind::ProviderUpdater,
         }

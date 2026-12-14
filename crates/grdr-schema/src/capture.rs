@@ -7,7 +7,7 @@ use crate::CommitmentClass;
 pub const CAPTURE_SCHEMA_VERSION: &str = "grdr.capture.v1alpha1";
 pub const DEFAULT_CAPTURE_LEVEL: &str = "metadata";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureDisposition {
     Withheld,
     Redacted,
@@ -84,6 +84,23 @@ pub const CAPTURE_LEVELS: &[CaptureLevelSpec] = &[
 ];
 
 pub const RECLASSIFICATION_HOLDS: &[PendingReclassificationHold] = &[];
+
+impl CaptureDisposition {
+    /// Returns the strictest lattice meet of two dispositions, converging incomparable protections to `Withheld`.
+    pub const fn meet_strictest(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Withheld, _) | (_, Self::Withheld) => Self::Withheld,
+            (Self::Full, x) | (x, Self::Full) => x,
+            (Self::Redacted, Self::Redacted) => Self::Redacted,
+            (Self::DigestOnly, Self::DigestOnly) => Self::DigestOnly,
+            (Self::Pseudonymous, Self::Pseudonymous) => Self::Pseudonymous,
+            (Self::Redacted, Self::DigestOnly | Self::Pseudonymous)
+            | (Self::DigestOnly | Self::Pseudonymous, Self::Redacted)
+            | (Self::DigestOnly, Self::Pseudonymous)
+            | (Self::Pseudonymous, Self::DigestOnly) => Self::Withheld,
+        }
+    }
+}
 
 impl CaptureLevelSpec {
     pub const fn for_class(&self, class: CommitmentClass) -> CaptureDisposition {
