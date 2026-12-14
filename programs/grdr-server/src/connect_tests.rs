@@ -1353,18 +1353,18 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     std::fs::create_dir_all(&contract_dir).unwrap();
     let db_path = contract_dir.join("relational.sqlite3");
     const NEXT_EXPAND: grdr_ports::MigrationStep = grdr_ports::MigrationStep {
-        version: 7,
-        name: "0007_expand_future",
+        version: 8,
+        name: "0008_expand_future",
         phase: grdr_ports::MigrationPhase::Expand,
         release: "0.2.0",
         requires: 0,
     };
     const NEXT_CONTRACT: grdr_ports::MigrationStep = grdr_ports::MigrationStep {
-        version: 8,
-        name: "0008_contract_future",
+        version: 9,
+        name: "0009_contract_future",
         phase: grdr_ports::MigrationPhase::Contract,
         release: "0.3.0",
-        requires: 7,
+        requires: 8,
     };
     let mut future = grdr_rel_sqlite::SQLITE_MIGRATIONS.to_vec();
     future.push(grdr_ports::DialectMigration {
@@ -1659,4 +1659,505 @@ async fn org_intel_rpc_lifecycle_role_ceiling_watermark_and_checkin() {
     )
     .await;
     assert_eq!(st, StatusCode::PRECONDITION_FAILED);
+}
+
+#[tokio::test]
+async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-org-intel-isolation-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    let org_b = "org-tenant-b";
+    let tok_a = "tok-org-a";
+    let tok_b = "tok-org-b";
+    let tok_agent = "tok-org-agent";
+    let security = ServerSecurityConfig {
+        api_token: Some("console-fallback".into()),
+        operator_token: Some("test-operator-token".into()),
+        principal_tokens: std::collections::BTreeMap::from([
+            (
+                tok_a.to_owned(),
+                crate::auth::PrincipalIdentity {
+                    principal_id: "acc_alice".into(),
+                    tenant_id: crate::auth::DEFAULT_TENANT.into(),
+                    plane: crate::auth::AuthPlane::Console,
+                    scopes: vec![
+                        "policy:read".into(),
+                        "policy:write".into(),
+                        "overview:read".into(),
+                    ],
+                    assurance: crate::auth::ConfirmAssertion::ConfirmedIntent,
+                },
+            ),
+            (
+                tok_b.to_owned(),
+                crate::auth::PrincipalIdentity {
+                    principal_id: "acc_bob".into(),
+                    tenant_id: org_b.into(),
+                    plane: crate::auth::AuthPlane::Console,
+                    scopes: vec![
+                        "policy:read".into(),
+                        "policy:write".into(),
+                        "overview:read".into(),
+                    ],
+                    assurance: crate::auth::ConfirmAssertion::ConfirmedIntent,
+                },
+            ),
+            (
+                tok_agent.to_owned(),
+                crate::auth::PrincipalIdentity {
+                    principal_id: "agent:auto".into(),
+                    tenant_id: org_b.into(),
+                    plane: crate::auth::AuthPlane::Console,
+                    scopes: vec!["policy:read".into(), "policy:write".into()],
+                    assurance: crate::auth::ConfirmAssertion::ConfirmedIntent,
+                },
+            ),
+        ]),
+        ..Default::default()
+    };
+    let app = routes::build_router_with_security(state.clone(), None, security.clone());
+    let operator = routes::build_operator_router_with_security(state.clone(), None, security);
+    let mut live_rx = state.live_tx.subscribe();
+
+    let ep_a = crate::device_auth_tests::TestEndpoint::named(&state, "dev-iso-a");
+    ep_a.enrol(&app, &state, "host-a").await;
+    let ep_b = crate::device_auth_tests::TestEndpoint::named(&state, "dev-iso-b");
+    ep_b.enrol(&app, &state, "host-b").await;
+    {
+        let mut guard = state.inner.write().await;
+        guard
+            .respond
+            .device_orgs
+            .insert(ep_b.id.clone(), org_b.to_owned());
+    }
+
+    let post_as = |token: &'static str, path: &'static str, body: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::post(path)
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .header("x-grdr-confirm", "confirmed")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header("connect-protocol-version", "1")
+                        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let val: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            (status, val)
+        }
+    };
+
+    let sample = include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+    let exp = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(3600))
+        .unwrap();
+
+    // 1. Register org A and org B organisation keys and check Packs revision bump + GitOps lock layer.
+    let key_a = grdr_crypto::SigningKeypair::generate().unwrap();
+    let key_b = grdr_crypto::SigningKeypair::generate().unwrap();
+    let rev_before = state
+        .revisions
+        .current(grdr_proto::common::CollectionKind::Packs);
+
+    let (st_agent, _) = post_as(
+        tok_agent,
+        "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
+        serde_json::to_value(RegisterOrgIntelKeyRequest {
+            key: Some(key_to_proto(
+                &key_b.public_info_for(&[KeyPurpose::OrgIntelOrganisation]),
+            )),
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st_agent, StatusCode::FORBIDDEN);
+
+    let (st, _) = post_as(
+        tok_a,
+        "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
+        serde_json::to_value(RegisterOrgIntelKeyRequest {
+            key: Some(key_to_proto(
+                &key_a.public_info_for(&[KeyPurpose::OrgIntelOrganisation]),
+            )),
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let rev_after = state
+        .revisions
+        .current(grdr_proto::common::CollectionKind::Packs);
+    assert!(rev_after > rev_before);
+
+    let (st, _) = post_as(
+        tok_b,
+        "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
+        serde_json::to_value(RegisterOrgIntelKeyRequest {
+            key: Some(key_to_proto(
+                &key_b.public_info_for(&[KeyPurpose::OrgIntelOrganisation]),
+            )),
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 2. Org A uploads a Block pack; Org B uploads its own Ask pack and cannot use Org A's key.
+    let pack_a = grdr_intel::sign_org_intel_pack(
+        &key_a,
+        grdr_intel::OrgIntelPackDraft {
+            id: "org.a.only",
+            version: 1,
+            expires_at: exp,
+            mode: Mode::Block,
+            signer_role: grdr_intel::OrgIntelSignerRole::Organisation,
+            pack: sample,
+        },
+    )
+    .unwrap();
+    let (st, _) = post_as(
+        tok_a,
+        "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
+        serde_json::to_value(UpsertOrgIntelPackRequest {
+            signed_pack: Some(signed_org_intel_pack_to_proto(&pack_a)),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Org B cannot upload a pack signed by Org A's registered key.
+    let (st, _) = post_as(
+        tok_b,
+        "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
+        serde_json::to_value(UpsertOrgIntelPackRequest {
+            signed_pack: Some(signed_org_intel_pack_to_proto(&pack_a)),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let pack_b = grdr_intel::sign_org_intel_pack(
+        &key_b,
+        grdr_intel::OrgIntelPackDraft {
+            id: "org.b.only",
+            version: 1,
+            expires_at: exp,
+            mode: Mode::Ask,
+            signer_role: grdr_intel::OrgIntelSignerRole::Organisation,
+            pack: sample,
+        },
+    )
+    .unwrap();
+    let (st, _) = post_as(
+        tok_b,
+        "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
+        serde_json::to_value(UpsertOrgIntelPackRequest {
+            signed_pack: Some(signed_org_intel_pack_to_proto(&pack_b)),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 3. List and Delete are strictly isolated by tenant.
+    let (st, list_a) = post_as(
+        tok_a,
+        "/grdr.api.policy.v1alpha1.PolicyService/ListOrgIntelPacks",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ids_a: Vec<&str> = list_a["packs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    assert_eq!(ids_a, vec!["org.a.only"]);
+
+    let (st, list_b) = post_as(
+        tok_b,
+        "/grdr.api.policy.v1alpha1.PolicyService/ListOrgIntelPacks",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ids_b: Vec<&str> = list_b["packs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    assert_eq!(ids_b, vec!["org.b.only"]);
+
+    let (st, _) = post_as(
+        tok_b,
+        "/grdr.api.policy.v1alpha1.PolicyService/DeleteOrgIntelPack",
+        serde_json::to_value(DeleteOrgIntelPackRequest {
+            id: "org.a.only".into(),
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // 4. Device check-in delivers only the device's own organisation packs.
+    let checkin_body = serde_json::json!({ "hostname": "host" });
+    let (st, reply_a) = crate::device_auth_tests::post(
+        &app,
+        ep_a.request(grdr_wire::device_request::CHECKIN_PATH, &checkin_body, None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let decoded_a =
+        grdr_wire::checkin_reply::decode_checkin_reply(&serde_json::to_vec(&reply_a).unwrap())
+            .unwrap();
+    let check_ids_a: Vec<&str> = decoded_a
+        .org_intel_packs
+        .iter()
+        .map(|p| p.id.as_str())
+        .collect();
+    assert_eq!(check_ids_a, vec!["org.a.only"]);
+
+    let (st, reply_b) = crate::device_auth_tests::post(
+        &app,
+        ep_b.request(grdr_wire::device_request::CHECKIN_PATH, &checkin_body, None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let decoded_b =
+        grdr_wire::checkin_reply::decode_checkin_reply(&serde_json::to_vec(&reply_b).unwrap())
+            .unwrap();
+    let check_ids_b: Vec<&str> = decoded_b
+        .org_intel_packs
+        .iter()
+        .map(|p| p.id.as_str())
+        .collect();
+    assert_eq!(check_ids_b, vec!["org.b.only"]);
+
+    // 5. Audit entries and live events preserve actual caller principal and tenant org_id.
+    {
+        let guard = state.inner.read().await;
+        let bob_audits: Vec<_> = guard
+            .audit
+            .iter()
+            .filter(|a| a.kind.starts_with("org_intel.") && a.org_id.as_deref() == Some(org_b))
+            .collect();
+        assert!(!bob_audits.is_empty());
+        assert!(bob_audits.iter().all(|a| a.actor == "acc_bob"));
+        assert!(
+            guard
+                .audit
+                .iter()
+                .all(|a| !a.kind.starts_with("org_intel.") || a.actor != "console-operator")
+        );
+    }
+    let mut live_tenants = Vec::new();
+    while let Ok(ev) = live_rx.try_recv() {
+        if ev.event.topic == "policy.org_intel" {
+            live_tenants.push(ev.tenant);
+        }
+    }
+    assert!(live_tenants.contains(&crate::auth::DEFAULT_TENANT.to_owned()));
+    assert!(live_tenants.contains(&org_b.to_owned()));
+
+    // 6. AuthPlane::Operator is rejected with PermissionDenied on all four RPCs and 401/404 on routers.
+    let op_policy_router = crate::rpc::policy_org_intel::policy_routes()
+        .layer(axum::Extension(crate::routes::gitops::GitopsStore::new(
+            &state,
+        )))
+        .with_state(state.clone());
+    let op_ctx = crate::auth::AuthContext {
+        principal_id: "opr_admin".into(),
+        tenant_id: "operator-realm".into(),
+        plane: crate::auth::AuthPlane::Operator,
+        scopes: vec!["*".into()],
+        confirmation: crate::auth::ConfirmAssertion::ConfirmedIntent,
+    };
+    for (path, payload) in [
+        (
+            "/grdr.api.policy.v1alpha1.PolicyService/ListOrgIntelPacks",
+            serde_json::json!({}),
+        ),
+        (
+            "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
+            serde_json::json!({}),
+        ),
+        (
+            "/grdr.api.policy.v1alpha1.PolicyService/DeleteOrgIntelPack",
+            serde_json::json!({ "id": "org.a.only" }),
+        ),
+        (
+            "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
+            serde_json::json!({}),
+        ),
+    ] {
+        let mut req = Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("connect-protocol-version", "1")
+            .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+            .unwrap();
+        req.extensions_mut().insert(op_ctx.clone());
+        let resp = op_policy_router.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "path {path}");
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let val: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(val["code"], "permission_denied", "path {path}: {val}");
+
+        let op_resp = operator
+            .clone()
+            .oneshot(
+                Request::post(path)
+                    .header(header::AUTHORIZATION, "Bearer test-operator-token")
+                    .header("x-grdr-confirm", "confirmed")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("connect-protocol-version", "1")
+                    .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            op_resp.status(),
+            StatusCode::NOT_FOUND,
+            "operator router {path}"
+        );
+    }
+
+    drop(app);
+    drop(operator);
+    drop(op_policy_router);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn org_intel_watermark_blocks_equivocation_deleted_replay_and_cas_conflict() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let tenant = crate::auth::DEFAULT_TENANT;
+    let sample_a = include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+    let sample_b = sample_a.replace("\"1.0.0\"", "\"1.0.1\"");
+    let exp = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(3600))
+        .unwrap();
+
+    let first = state
+        .upsert_org_intel_pack(
+            tenant,
+            "acc-alice",
+            crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
+                id: "org.eq".into(),
+                version: 1,
+                expires_at: exp,
+                mode: Mode::Ask,
+                pack: sample_a.to_owned(),
+            },
+            jiff::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+
+    // Same-version idempotent retry succeeds, while different content fails.
+    let replay_same = state
+        .upsert_org_intel_pack(
+            tenant,
+            "acc-alice",
+            crate::store::org_intel_ops::UpsertOrgIntelPackInput::Signed(first.clone()),
+            jiff::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay_same.content_digest(), first.content_digest());
+
+    let err_eq = state
+        .upsert_org_intel_pack(
+            tenant,
+            "acc-alice",
+            crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
+                id: "org.eq".into(),
+                version: 1,
+                expires_at: exp,
+                mode: Mode::Ask,
+                pack: sample_b.clone(),
+            },
+            jiff::Timestamp::now(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err_eq.code, grdr_model::error::CODE_CONFLICT);
+
+    // Deleting version 1 blocks both identical replay and equivocation at version 1.
+    state
+        .delete_org_intel_pack(tenant, "acc-alice", "org.eq")
+        .await
+        .unwrap();
+    let err_del_same = state
+        .upsert_org_intel_pack(
+            tenant,
+            "acc-alice",
+            crate::store::org_intel_ops::UpsertOrgIntelPackInput::Signed(first),
+            jiff::Timestamp::now(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err_del_same.code, grdr_model::error::CODE_CONFLICT);
+
+    // Version 2 after deletion succeeds.
+    let v2 = state
+        .upsert_org_intel_pack(
+            tenant,
+            "acc-alice",
+            crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
+                id: "org.eq".into(),
+                version: 2,
+                expires_at: exp,
+                mode: Mode::Ask,
+                pack: sample_b,
+            },
+            jiff::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v2.version, 2);
+
+    // Failing watermark CAS write must leave the committed v2 pack untouched.
+    state.kv.fail_writes_in(Some("org_intel"));
+    let err_fail = state
+        .upsert_org_intel_pack(
+            tenant,
+            "acc-alice",
+            crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
+                id: "org.eq".into(),
+                version: 3,
+                expires_at: exp,
+                mode: Mode::Ask,
+                pack: sample_a.to_owned(),
+            },
+            jiff::Timestamp::now(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err_fail.code, grdr_model::error::CODE_STORE_IO);
+    state.kv.fail_writes_in(None);
+    let active = state.list_org_intel_packs(tenant).await.unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].version, 2);
 }

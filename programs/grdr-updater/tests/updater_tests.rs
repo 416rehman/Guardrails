@@ -1132,3 +1132,83 @@ fn run_slots_and_handover_tests() -> TestResult {
     let _ = std::fs::remove_dir_all(&managed_dir);
     Ok(())
 }
+
+#[test]
+fn org_intel_tuf_dsse_enforces_512kib_budget_and_grdr_intel_p7_validation() {
+    let sample = include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+    let artifact = sample.as_bytes();
+    let max_org_intel = grdr_updater::p7_delta::max_bytes_for_pack(PackKind::OrgIntel);
+    let max_global_intel = grdr_updater::p7_delta::max_bytes_for_pack(PackKind::Intel);
+    assert_eq!(max_org_intel, 512 * 1024);
+    assert!(max_org_intel < max_global_intel);
+
+    enforce_p7_json_purity("org-intel", artifact).expect("valid org-intel sample passes P7");
+
+    let forbidden = sample.replacen("{", r#"{"mode":"block","#, 1);
+    assert!(
+        enforce_p7_json_purity("org-intel", forbidden.as_bytes()).is_err(),
+        "org-intel payload with mode field must fail grdr_intel validation"
+    );
+
+    let now = jiff::Timestamp::from_second(1_780_000_000).expect("now");
+    let matrix = CompatMatrix::default_v1();
+    let target_path = "packs/org-intel.json";
+    let proj = build_single_root_chain(
+        TufRootKind::Project,
+        "bin/grdrd",
+        PackKind::Binary,
+        "0.2.0",
+        1,
+        b"bin-v1",
+        now,
+    )
+    .expect("proj chain");
+    let dep = build_single_root_chain(
+        TufRootKind::Deployment,
+        target_path,
+        PackKind::OrgIntel,
+        "1.0.0",
+        2,
+        artifact,
+        now,
+    )
+    .expect("dep chain");
+    let dsse = sign_target_dsse(target_path, artifact, &dep.signer).expect("dsse");
+    let mut verifier =
+        DualRootVerifier::with_timestamp(proj.root, Some(dep.root), now).expect("verifier");
+    let verified = verifier
+        .verify_bundle(
+            &StagedUpdateBundle {
+                root_kind: TufRootKind::Deployment,
+                pack_kind: PackKind::OrgIntel,
+                channel: "org-intel",
+                target_path,
+                component_name: "grdr-daemon",
+                snapshot_published_unix_s: now.as_second(),
+                artifact_bytes: artifact,
+                timestamp: &dep.timestamp,
+                snapshot: &dep.snapshot,
+                targets: &dep.targets,
+                binaries_targets: None,
+                freshness: None,
+                dsse_envelope: &dsse,
+                compat_matrix: &matrix,
+            },
+            now,
+        )
+        .expect("OrgIntel TUF+DSSE bundle verifies cleanly");
+    assert_eq!(verified.pack_kind(), PackKind::OrgIntel);
+
+    let oversized = vec![b' '; usize::try_from(max_org_intel).expect("fits") + 1];
+    assert!(
+        matches!(
+            grdr_updater::p7_delta::enforce_p7_json_purity_for_kind(
+                Some(PackKind::OrgIntel),
+                "org-intel",
+                &oversized,
+            ),
+            Err(UpdaterError::BudgetExceeded { .. })
+        ),
+        "PackKind::OrgIntel exceeding 512 KiB budget must fail"
+    );
+}

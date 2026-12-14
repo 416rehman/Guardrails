@@ -20,7 +20,8 @@ use grdr_update::{
 use crate::dsse_guard::verify_dsse_envelope_strict;
 use crate::error::UpdaterError;
 use crate::p7_delta::{
-    SignedPackCompatHeader, enforce_p7_json_purity, max_bytes_for_pack, validate_safe_target_path,
+    SignedPackCompatHeader, enforce_p7_json_purity_for_kind, max_bytes_for_pack,
+    validate_safe_target_path,
 };
 use crate::tuf_freshness::{assess_cdn_lag_window, verify_bundle_freshness_window};
 use crate::tuf_journal::{
@@ -415,7 +416,11 @@ impl DualRootVerifier {
             }];
             check_bundle_compatibility(bundle.compat_matrix, &specs, &[], &self.host_capabilities)?;
         } else {
-            enforce_p7_json_purity(bundle.channel, bundle.artifact_bytes)?;
+            enforce_p7_json_purity_for_kind(
+                Some(bundle.pack_kind),
+                bundle.channel,
+                bundle.artifact_bytes,
+            )?;
             let signed_compat: SignedPackCompatHeader =
                 serde_json::from_slice(bundle.artifact_bytes).map_err(|e| {
                     UpdaterError::TufVerification {

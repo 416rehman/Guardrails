@@ -98,6 +98,13 @@ GRDR-BLOB-0004 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" 
 GRDR-BLOB-0005 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" }
 GRDR-BOOT-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/main.rs" }
 GRDR-BOOT-0003 = { owner = "grdr", file = "programs/grdr/src/server_init.rs" }
+GRDR-BRAND-0001 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0002 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0003 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0004 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0005 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0006 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
+GRDR-BRAND-0007 = { owner = "grdr-schema", file = "crates/grdr-schema/src/brand/error.rs" }
 GRDR-BRK-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-BRK-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-BRK-0003 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
@@ -482,7 +489,7 @@ GRDR-NATS-0001 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/con
 GRDR-NATS-0002 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/config.rs" }
 GRDR-NATS-0003 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/config.rs" }
 GRDR-NATS-0004 = { owner = "grdr-bus-nats", file = "crates/grdr-bus-nats/src/config.rs" }
-GRDR-OPERATOR-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/store/operator_realm_ledger.rs" }
+GRDR-OPERATOR-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/store/operator_realm_ledger_ops.rs" }
 GRDR-OPERATOR-0002 = { owner = "grdr-server", file = "programs/grdr-server/src/store/surfaces_operator_ops.rs" }
 GRDR-OPERATOR-0003 = { owner = "grdr-server", file = "programs/grdr-server/src/store/support_access_audit.rs" }
 GRDR-PEER-0001 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }

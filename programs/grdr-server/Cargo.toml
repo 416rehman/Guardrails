@@ -44,7 +44,7 @@ grdr-proto = { workspace = true }
 grdr-rel-postgres = { workspace = true }
 grdr-rel-sqlite = { workspace = true }
 grdr-review = { workspace = true }
-grdr-schema = { workspace = true }
+grdr-schema = { workspace = true, features = ["cedar"] }
 grdr-server-config = { workspace = true }
 grdr-strings = { workspace = true }
 grdr-wire = { workspace = true }
@@ -79,6 +79,7 @@ grdr-ports-testkit = { workspace = true }
 grdr-os-clock = { workspace = true }
 grdr-uplink = { path = "../grdr-uplink" }
 rcgen = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

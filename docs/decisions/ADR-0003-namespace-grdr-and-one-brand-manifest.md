@@ -1,12 +1,14 @@
 # ADR-0003: The technical namespace is `grdr` and every name comes from one brand manifest
 
-- Status: proposed
+- Status: proposed, partly superseded by ADR-0058
 - Date: 2026-11-11
 - Decided by: chief architect
 - Spine: D-66, P14
 - Requires: the recorded registry and trademark search, before the first release
 - RFC: not required: no spine, public-crate, wire or schema change
 - Work items: [WI-0003]; the D-66 search is a work item still to be filed
+
+Partly superseded by ADR-0058 (2026-12-05): the repository identity is distribution configuration in `dist.toml`, not brand.
 
 ## Context
 The owner named the product Guardrails ADR, published by Loonaro (owner instruction 25). The command `guardrails` belongs to another project and `grd` is taken on the package registries, so identifiers use `grdr`. A self-hosted, white-label or OEM build must change every name and host without a code change (D-41 L6).

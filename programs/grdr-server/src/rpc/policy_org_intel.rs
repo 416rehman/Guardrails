@@ -23,7 +23,7 @@ use grdr_proto::common::CollectionKind;
 
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::routes::gitops;
-use crate::rpc::{policy, revision_for_ctx, run_rpc, run_rpc_ctx};
+use crate::rpc::{policy, revision_for_ctx, run_rpc_ctx};
 use crate::store::AppState;
 use crate::store::org_intel_ops::UpsertOrgIntelPackInput;
 
@@ -72,11 +72,11 @@ pub(crate) fn policy_routes() -> Router<AppState> {
         )
         .route(
             "/grdr.api.policy.v1alpha1.PolicyService/DeleteOrgIntelPack",
-            post(delete_org_intel_pack).route_layer(lock),
+            post(delete_org_intel_pack).route_layer(lock.clone()),
         )
         .route(
             "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
-            post(register_org_intel_key),
+            post(register_org_intel_key).route_layer(lock),
         )
 }
 
@@ -91,7 +91,7 @@ pub async fn list_org_intel_packs(
         |state, auth, _req: ListOrgIntelPacksRequest| async move {
             let rev = revision_for_ctx(&state, &auth, CollectionKind::Packs, "org_intel_packs");
             let packs = state
-                .list_org_intel_packs()
+                .list_org_intel_packs(&auth.tenant_id)
                 .await?
                 .iter()
                 .map(signed_org_intel_pack_to_proto)
@@ -112,14 +112,16 @@ pub async fn upsert_org_intel_pack(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
         state,
         request,
-        |state, req: UpsertOrgIntelPackRequest| async move {
+        |state, auth, req: UpsertOrgIntelPackRequest| async move {
             let input = parse_upsert_input(req)?;
             let now = Timestamp::now();
-            let saved = state.upsert_org_intel_pack(input, now).await?;
+            let saved = state
+                .upsert_org_intel_pack(&auth.tenant_id, &auth.principal_id, input, now)
+                .await?;
             state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
@@ -137,12 +139,14 @@ pub async fn delete_org_intel_pack(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/DeleteOrgIntelPack",
         state,
         request,
-        |state, req: DeleteOrgIntelPackRequest| async move {
-            state.delete_org_intel_pack(&req.id).await?;
+        |state, auth, req: DeleteOrgIntelPackRequest| async move {
+            state
+                .delete_org_intel_pack(&auth.tenant_id, &auth.principal_id, &req.id)
+                .await?;
             state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((DeleteOrgIntelPackResponse { id: req.id }, None))
@@ -155,11 +159,11 @@ pub async fn register_org_intel_key(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
         state,
         request,
-        |state, req: RegisterOrgIntelKeyRequest| async move {
+        |state, auth, req: RegisterOrgIntelKeyRequest| async move {
             let pb_key = req.key.ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -176,7 +180,10 @@ pub async fn register_org_intel_key(
                     "Supply a valid key_id, base64 key, and org-intel purpose.",
                 )
             })?;
-            let saved = state.register_org_intel_key(key).await?;
+            let saved = state
+                .register_org_intel_key(&auth.tenant_id, &auth.principal_id, key)
+                .await?;
+            state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 RegisterOrgIntelKeyResponse {

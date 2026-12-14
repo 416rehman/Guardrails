@@ -34,6 +34,7 @@ mod floor_compiler;
 mod grant_ops;
 mod grant_signer;
 mod intel_packs;
+mod intel_packs_plan;
 mod ipc_server;
 mod ladder_codec;
 mod local_dispatch;

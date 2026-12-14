@@ -25,10 +25,19 @@ pub enum OrgIntelSignerRole {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrgIntelWatermarkState {
+    Active,
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrgIntelWatermark {
     pub version: u64,
     pub signer_role: OrgIntelSignerRole,
+    pub content_digest: String,
+    pub state: OrgIntelWatermarkState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +94,12 @@ pub enum OrgIntelVerifyError {
         version: u64,
         min_version: u64,
     },
+    #[error(
+        "org-intel pack `{id}` version {version} conflicts with different content at the same version"
+    )]
+    ContentEquivocation { id: String, version: u64 },
+    #[error("org-intel pack `{id}` version {version} was deleted")]
+    DeletedVersion { id: String, version: u64 },
     #[error("deployment key cannot replace organisation-owned org-intel pack `{id}`")]
     RoleDowngrade { id: String },
 }
@@ -129,6 +144,34 @@ impl OrgIntelSignerRole {
             "organisation" => Some(Self::Organisation),
             _ => None,
         }
+    }
+}
+
+impl OrgIntelWatermark {
+    #[must_use]
+    pub fn active(pack: &SignedOrgIntelPack) -> Self {
+        Self {
+            version: pack.version,
+            signer_role: pack.signer_role,
+            content_digest: pack.content_digest(),
+            state: OrgIntelWatermarkState::Active,
+        }
+    }
+
+    #[must_use]
+    pub fn deleted_from_pack(pack: &SignedOrgIntelPack) -> Self {
+        Self {
+            version: pack.version,
+            signer_role: pack.signer_role,
+            content_digest: pack.content_digest(),
+            state: OrgIntelWatermarkState::Deleted,
+        }
+    }
+
+    #[must_use]
+    pub fn into_deleted(mut self) -> Self {
+        self.state = OrgIntelWatermarkState::Deleted;
+        self
     }
 }
 
@@ -304,6 +347,20 @@ pub fn check_org_intel_watermark(
             version: pack.version,
             min_version: existing.version,
         });
+    }
+    if pack.version == existing.version {
+        if existing.state == OrgIntelWatermarkState::Deleted {
+            return Err(OrgIntelVerifyError::DeletedVersion {
+                id: pack.id.clone(),
+                version: pack.version,
+            });
+        }
+        if pack.content_digest() != existing.content_digest {
+            return Err(OrgIntelVerifyError::ContentEquivocation {
+                id: pack.id.clone(),
+                version: pack.version,
+            });
+        }
     }
     Ok(())
 }
@@ -504,16 +561,60 @@ mod tests {
             Err(OrgIntelVerifyError::Expired)
         );
 
-        // Watermark blocks rollback and deployment downgrade of org-owned id.
+        // Watermark blocks rollback, same-version equivocation, deleted replay, and role downgrade.
         let mut hwms = BTreeMap::new();
-        hwms.insert(
-            "org-rules".to_owned(),
-            OrgIntelWatermark {
-                version: 3,
-                signer_role: OrgIntelSignerRole::Organisation,
-            },
-        );
+        hwms.insert("org-rules".to_owned(), OrgIntelWatermark::active(&valid));
         assert_eq!(check_org_intel_watermark(&valid, &hwms), Ok(()));
+
+        let equivocating = sign_org_intel_pack(
+            &org_key,
+            OrgIntelPackDraft {
+                id: "org-rules",
+                version: 3,
+                expires_at: exp,
+                mode: Mode::Block,
+                signer_role: OrgIntelSignerRole::Organisation,
+                pack: "{\"ok\":false}",
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            check_org_intel_watermark(&equivocating, &hwms),
+            Err(OrgIntelVerifyError::ContentEquivocation {
+                id: "org-rules".to_owned(),
+                version: 3,
+            })
+        );
+
+        let mut deleted_hwms = BTreeMap::new();
+        deleted_hwms.insert(
+            "org-rules".to_owned(),
+            OrgIntelWatermark::deleted_from_pack(&valid),
+        );
+        assert_eq!(
+            check_org_intel_watermark(&valid, &deleted_hwms),
+            Err(OrgIntelVerifyError::DeletedVersion {
+                id: "org-rules".to_owned(),
+                version: 3,
+            })
+        );
+        let next_after_delete = sign_org_intel_pack(
+            &org_key,
+            OrgIntelPackDraft {
+                id: "org-rules",
+                version: 4,
+                expires_at: exp,
+                mode: Mode::Block,
+                signer_role: OrgIntelSignerRole::Organisation,
+                pack: "{\"ok\":true}",
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            check_org_intel_watermark(&next_after_delete, &deleted_hwms),
+            Ok(())
+        );
+
         let mut older = valid.clone();
         older.version = 2;
         assert_eq!(

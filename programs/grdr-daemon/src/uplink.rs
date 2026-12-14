@@ -961,6 +961,7 @@ mod tests {
         let link =
             crate::enrolment_record::FleetLink::Enrolled(crate::enrolment_record::EnrolledLink {
                 server_url: server.to_owned(),
+                server_org_id: None,
                 trust: grdr_model::enrolment::FleetTrust {
                     spki_pins: vec!["a".repeat(64)],
                     ..Default::default()
@@ -1189,6 +1190,106 @@ mod tests {
             refused_at >= released_at,
             "refused_at {refused_at} must be read after bundle_order released at {released_at}"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn checkin_delivers_org_intel_packs_and_backup_restores_on_bundle_failure() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (state, base) = pinned_state("org-intel-backup", &chain);
+        let exp = now
+            .checked_add(jiff::SignedDuration::from_secs(3600))
+            .expect("exp");
+        let sample =
+            include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+
+        let pack_v1 = grdr_intel::sign_org_intel_pack(
+            &chain.fleet,
+            grdr_intel::OrgIntelPackDraft {
+                id: "org.checkin.v1",
+                version: 1,
+                expires_at: exp,
+                mode: grdr_model::Mode::Ask,
+                signer_role: grdr_intel::OrgIntelSignerRole::Deployment,
+                pack: sample,
+            },
+        )
+        .expect("sign org intel v1");
+
+        let mut reply_ok = full_reply(&state, &chain, now);
+        reply_ok.org_intel_packs = vec![pack_v1.clone()];
+        reply_ok.tls_pins = vec!["a".repeat(64)];
+        let bytes_ok = reply_json(&reply_ok);
+        apply_checkin_reply(
+            &state,
+            "https://fleet.example.test",
+            &bytes_ok,
+            &chain.sign(&bytes_ok),
+            &chain.cert_b64,
+        )
+        .expect("check-in with org_intel_packs succeeds");
+        {
+            let guard = state.inner.lock().expect("lock");
+            assert_eq!(guard.org_intel_packs, vec![pack_v1.clone()]);
+            assert!(guard.server_pins.published.is_none());
+        }
+
+        // Seed pending server_pins.published and force prepare_engine_bundle_from_data to fail via SafeRecovery.
+        let pack_v2 = grdr_intel::sign_org_intel_pack(
+            &chain.fleet,
+            grdr_intel::OrgIntelPackDraft {
+                id: "org.checkin.v2",
+                version: 2,
+                expires_at: exp,
+                mode: grdr_model::Mode::Watch,
+                signer_role: grdr_intel::OrgIntelSignerRole::Deployment,
+                pack: sample,
+            },
+        )
+        .expect("sign org intel v2");
+        let later = now
+            .checked_add(jiff::SignedDuration::from_secs(10))
+            .expect("later");
+        let mut reply_fail = full_reply(&state, &chain, later);
+        reply_fail.org_intel_packs = vec![pack_v2];
+        reply_fail.tls_pins = vec!["b".repeat(64)];
+        let bytes_fail = reply_json(&reply_fail);
+
+        {
+            let mut guard = state.inner.lock().expect("lock");
+            guard.server_pins.published = Some(vec!["a".repeat(64)]);
+            guard.lifecycle = crate::types::DaemonLifecycle::SafeRecovery {
+                code: "GRDR-DAEM-0001",
+                snapshot_code: "GRDR-DAEM-0001",
+                detail: "simulated bundle preparation failure".to_owned(),
+            };
+        }
+        let err = apply_checkin_reply(
+            &state,
+            "https://fleet.example.test",
+            &bytes_fail,
+            &chain.sign(&bytes_fail),
+            &chain.cert_b64,
+        )
+        .expect_err("bundle failure triggers rollback");
+        assert!(
+            err.contains("simulated bundle preparation failure"),
+            "{err}"
+        );
+        {
+            let guard = state.inner.lock().expect("lock");
+            assert_eq!(
+                guard.org_intel_packs,
+                vec![pack_v1],
+                "RuleStateBackup::restore must restore prior org_intel_packs"
+            );
+            assert_eq!(
+                guard.server_pins.published,
+                Some(vec!["a".repeat(64)]),
+                "RuleStateBackup::restore must restore prior server_pins.published"
+            );
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 }

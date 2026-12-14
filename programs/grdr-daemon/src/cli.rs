@@ -15,10 +15,7 @@ pub(crate) enum CliProfile {
 }
 
 #[derive(Debug, Parser)]
-#[command(
-    name = "grdr-daemon",
-    about = "Guardrails ADR privileged endpoint daemon"
-)]
+#[command(name = "grdr-daemon", about = "Privileged endpoint daemon")]
 // grdr:allow-s4 independent CLI boolean flags parsed by clap
 pub(crate) struct Args {
     #[arg(long, value_enum)]

@@ -228,7 +228,7 @@ impl AppState {
         };
 
         drop(guard);
-        let org_intel_packs = self.active_org_intel_packs(now).await?;
+        let org_intel_packs = self.active_org_intel_packs(&device_org, now).await?;
         if let Err(err) = self.record_device_tls_pins(&device.id, server_tls.as_ref()) {
             tracing::warn!(code = %err.code, message = %err.message, "Could not store the server certificate keys a device accepts");
         }

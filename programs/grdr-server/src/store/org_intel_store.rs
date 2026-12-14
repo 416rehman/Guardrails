@@ -1,29 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_crypto::{SigningKeypair, open_token, seal_token, validate_public_key_b64};
-use grdr_intel::{
-    OrgIntelVerifyError, OrgIntelWatermark, SignedOrgIntelPack, check_org_intel_watermark,
-    verify_org_intel_pack_signature,
-};
+use grdr_intel::{OrgIntelVerifyError, OrgIntelWatermark, SignedOrgIntelPack};
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_STORE_IO};
-use grdr_model::{AuditEntry, CodedError, Finding, KeyPurpose, TrustedKeyInfo};
+use grdr_model::{AuditEntry, CodedError, KeyPurpose, TrustedKeyInfo};
+use grdr_ports::OrgId;
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use super::integrity::{Artifact, server_keys};
-use super::kv::{DurableKv, Expect, KvError, Versioned};
-use super::persistence::EmbeddedStorage;
+use super::kv::{DurableKv, Expect, KvError, TenantKvView};
 use super::{AppState, MAX_RETAINED_EVENTS};
 
 pub(super) const KV_NAMESPACE_ORG_INTEL: &str = "org_intel";
+pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
+pub(super) const KV_KEY_ORG_INTEL_ORGS: &str = "org_intel_orgs";
 pub(super) const KV_PREFIX_PACK: &str = "pack:";
-pub(super) const KV_KEY_KEYS: &str = "trusted_keys";
-pub(super) const KV_KEY_WATERMARKS: &str = "watermarks";
+const KV_KEY_KEYS: &str = "trusted_keys";
+const KV_KEY_WATERMARKS: &str = "watermarks";
 pub(super) const SEAL_DOMAIN_KEYS: &str = "grdr.store.org_intel_keys.v1";
 pub(super) const SEAL_DOMAIN_WATERMARKS: &str = "grdr.store.org_intel_watermarks.v1";
+pub(super) const SEAL_DOMAIN_ORG_REGISTRY: &str = "grdr.store.org_intel_orgs.v1";
+const MAX_ORG_REGISTRY_CAS_RETRIES: usize = 16;
+
+pub(super) fn org_keys_key(org_id: &OrgId) -> String {
+    format!("tenant/{}/{KV_KEY_KEYS}", org_id.as_str())
+}
+
+pub(super) fn org_watermarks_key(org_id: &OrgId) -> String {
+    format!("tenant/{}/{KV_KEY_WATERMARKS}", org_id.as_str())
+}
+
+pub(super) fn org_pack_prefix(org_id: &OrgId) -> String {
+    format!("tenant/{}/{KV_PREFIX_PACK}", org_id.as_str())
+}
+
+pub(super) fn org_pack_key(org_id: &OrgId, id: &str) -> String {
+    format!("{}{id}", org_pack_prefix(org_id))
+}
 
 pub(super) fn kv_storage_err(err: KvError) -> CodedError {
     match err {
@@ -42,13 +58,14 @@ pub(super) fn invalid_input(message: impl Into<String>, fix: impl Into<String>) 
 
 pub(super) fn verify_error_to_coded(err: &OrgIntelVerifyError) -> CodedError {
     match err {
-        OrgIntelVerifyError::Rollback { .. } | OrgIntelVerifyError::RoleDowngrade { .. } => {
-            CodedError::new(
-                CODE_CONFLICT,
-                err.to_string(),
-                "Advance the pack version and keep signer role ownership unchanged.",
-            )
-        }
+        OrgIntelVerifyError::Rollback { .. }
+        | OrgIntelVerifyError::RoleDowngrade { .. }
+        | OrgIntelVerifyError::ContentEquivocation { .. }
+        | OrgIntelVerifyError::DeletedVersion { .. } => CodedError::new(
+            CODE_CONFLICT,
+            err.to_string(),
+            "Advance the pack version and keep signer role ownership unchanged.",
+        ),
         _ => invalid_input(
             err.to_string(),
             "Provide a valid, non-expired, properly signed org-intel envelope.",
@@ -97,12 +114,14 @@ pub(super) fn unseal_json<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(&plain).map_err(|_| ())
 }
 
-pub(super) fn load_sealed_keys(
-    kv: &DurableKv,
+pub(super) fn load_sealed_keys_for_org(
+    kv: &TenantKvView<'_>,
     signing_key: &SigningKeypair,
+    org_id: &OrgId,
 ) -> Result<(Option<u64>, Vec<TrustedKeyInfo>), CodedError> {
+    let keys_key = org_keys_key(org_id);
     let Some(ver) = kv
-        .get::<String>(KV_NAMESPACE_ORG_INTEL, KV_KEY_KEYS)
+        .get::<String>(KV_NAMESPACE_ORG_INTEL, &keys_key)
         .map_err(kv_storage_err)?
     else {
         return Ok((None, Vec::new()));
@@ -110,7 +129,7 @@ pub(super) fn load_sealed_keys(
     let keys = unseal_json(
         signing_key,
         SEAL_DOMAIN_KEYS,
-        KV_KEY_KEYS.as_bytes(),
+        keys_key.as_bytes(),
         &ver.value,
     )
     .map_err(|()| {
@@ -123,12 +142,14 @@ pub(super) fn load_sealed_keys(
     Ok((Some(ver.version), keys))
 }
 
-pub(super) fn load_sealed_watermarks(
-    kv: &DurableKv,
+pub(super) fn load_sealed_watermarks_for_org(
+    kv: &TenantKvView<'_>,
     signing_key: &SigningKeypair,
+    org_id: &OrgId,
 ) -> Result<(Option<u64>, BTreeMap<String, OrgIntelWatermark>), CodedError> {
+    let wm_key = org_watermarks_key(org_id);
     let Some(ver) = kv
-        .get::<String>(KV_NAMESPACE_ORG_INTEL, KV_KEY_WATERMARKS)
+        .get::<String>(KV_NAMESPACE_ORG_INTEL, &wm_key)
         .map_err(kv_storage_err)?
     else {
         return Ok((None, BTreeMap::new()));
@@ -136,7 +157,7 @@ pub(super) fn load_sealed_watermarks(
     let wms = unseal_json(
         signing_key,
         SEAL_DOMAIN_WATERMARKS,
-        KV_KEY_WATERMARKS.as_bytes(),
+        wm_key.as_bytes(),
         &ver.value,
     )
     .map_err(|()| {
@@ -147,6 +168,58 @@ pub(super) fn load_sealed_watermarks(
         )
     })?;
     Ok((Some(ver.version), wms))
+}
+
+pub(super) fn register_org_intel_tenant(
+    kv: &DurableKv,
+    signing_key: &SigningKeypair,
+    org_id: &OrgId,
+) -> Result<(), CodedError> {
+    for _ in 0..MAX_ORG_REGISTRY_CAS_RETRIES {
+        let existing = kv
+            .get::<String>(KV_NAMESPACE_STATE, KV_KEY_ORG_INTEL_ORGS)
+            .map_err(kv_storage_err)?;
+        let (ver, mut orgs) = match existing {
+            Some(v) => {
+                let decoded = unseal_json::<BTreeSet<String>>(
+                    signing_key,
+                    SEAL_DOMAIN_ORG_REGISTRY,
+                    KV_KEY_ORG_INTEL_ORGS.as_bytes(),
+                    &v.value,
+                )
+                .map_err(|()| {
+                    CodedError::new(
+                        CODE_STORE_IO,
+                        "Stored org-intel tenant registry seal could not be opened.",
+                        "Inspect or restore the server org-intel tenant registry.",
+                    )
+                })?;
+                (Some(v.version), decoded)
+            }
+            None => (None, BTreeSet::new()),
+        };
+        if orgs.contains(org_id.as_str()) {
+            return Ok(());
+        }
+        orgs.insert(org_id.as_str().to_owned());
+        let sealed = seal_json(
+            signing_key,
+            SEAL_DOMAIN_ORG_REGISTRY,
+            KV_KEY_ORG_INTEL_ORGS.as_bytes(),
+            &orgs,
+        )?;
+        match kv.put(
+            KV_NAMESPACE_STATE,
+            KV_KEY_ORG_INTEL_ORGS,
+            expect_from_version(ver),
+            &sealed,
+        ) {
+            Ok(_) => return Ok(()),
+            Err(KvError::Mismatch { .. }) => continue,
+            Err(err) => return Err(kv_storage_err(err)),
+        }
+    }
+    Err(kv_storage_err(KvError::Mismatch { current: None }))
 }
 
 pub(super) fn signed_pack_wire_bytes(pack: &SignedOrgIntelPack) -> Result<usize, CodedError> {
@@ -165,83 +238,6 @@ fn is_valid_key_id(key_id: &str, max_chars: usize) -> bool {
         && !key_id.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-pub(super) fn verify_org_intel_kv_rows(
-    storage: &EmbeddedStorage,
-    signing_key: &SigningKeypair,
-    findings: &mut Vec<Finding>,
-    now: Timestamp,
-) -> Result<(), CodedError> {
-    let mut org_keys: Vec<TrustedKeyInfo> = Vec::new();
-    if let Some(raw) = storage.kv_get(KV_NAMESPACE_ORG_INTEL, KV_KEY_KEYS)? {
-        let valid = serde_json::from_str::<Versioned<String>>(&raw)
-            .ok()
-            .and_then(|v| {
-                unseal_json::<Vec<TrustedKeyInfo>>(
-                    signing_key,
-                    SEAL_DOMAIN_KEYS,
-                    KV_KEY_KEYS.as_bytes(),
-                    &v.value,
-                )
-                .ok()
-            });
-        match valid {
-            Some(keys) => org_keys = keys,
-            None => {
-                storage.quarantine(KV_KEY_KEYS, Artifact::OrgIntelKey(&raw), findings, now)?;
-                storage.kv_delete(KV_NAMESPACE_ORG_INTEL, KV_KEY_KEYS)?;
-            }
-        }
-    }
-
-    let mut watermarks: BTreeMap<String, OrgIntelWatermark> = BTreeMap::new();
-    if let Some(raw) = storage.kv_get(KV_NAMESPACE_ORG_INTEL, KV_KEY_WATERMARKS)? {
-        let valid = serde_json::from_str::<Versioned<String>>(&raw)
-            .ok()
-            .and_then(|v| {
-                unseal_json::<BTreeMap<String, OrgIntelWatermark>>(
-                    signing_key,
-                    SEAL_DOMAIN_WATERMARKS,
-                    KV_KEY_WATERMARKS.as_bytes(),
-                    &v.value,
-                )
-                .ok()
-            });
-        match valid {
-            Some(wms) => watermarks = wms,
-            None => {
-                storage.quarantine(
-                    KV_KEY_WATERMARKS,
-                    Artifact::OrgIntelPack(&raw),
-                    findings,
-                    now,
-                )?;
-                storage.kv_delete(KV_NAMESPACE_ORG_INTEL, KV_KEY_WATERMARKS)?;
-            }
-        }
-    }
-
-    let mut all_keys = server_keys(signing_key);
-    all_keys.extend(org_keys);
-
-    for (key, raw) in storage.kv_list(KV_NAMESPACE_ORG_INTEL)? {
-        if !key.starts_with(KV_PREFIX_PACK) {
-            continue;
-        }
-        let ok = serde_json::from_str::<Versioned<SignedOrgIntelPack>>(&raw)
-            .ok()
-            .is_some_and(|ver| {
-                key == format!("{KV_PREFIX_PACK}{}", ver.value.id)
-                    && verify_org_intel_pack_signature(&ver.value, &all_keys).is_ok()
-                    && check_org_intel_watermark(&ver.value, &watermarks).is_ok()
-            });
-        if !ok {
-            storage.quarantine(&key, Artifact::OrgIntelPack(&raw), findings, now)?;
-            storage.kv_delete(KV_NAMESPACE_ORG_INTEL, &key)?;
-        }
-    }
-    Ok(())
-}
-
 impl AppState {
     pub(super) fn org_intel_byte_cap(&self) -> usize {
         usize::try_from(self.limits.packs.org_intel_max_kb)
@@ -254,22 +250,31 @@ impl AppState {
         usize::try_from(self.limits.packs.org_intel_max_files).unwrap_or(usize::MAX)
     }
 
-    pub(super) fn all_org_intel_verification_keys(
+    pub(super) fn all_org_intel_verification_keys_for_org(
         &self,
+        org_kv: &TenantKvView<'_>,
+        org_id: &OrgId,
     ) -> Result<Vec<TrustedKeyInfo>, CodedError> {
         let mut keys = self.trusted_keys();
-        let (_, org_keys) = load_sealed_keys(&self.kv, &self.signing_key)?;
+        let (_, org_keys) = load_sealed_keys_for_org(org_kv, &self.signing_key, org_id)?;
         keys.extend(org_keys);
         Ok(keys)
     }
 
     pub(super) async fn record_org_intel_audit(
         &self,
+        org_id: &OrgId,
+        actor: &str,
         now: Timestamp,
         kind: &str,
         target: &str,
         summary: String,
     ) -> Result<(), CodedError> {
+        let actor_label = if actor.trim().is_empty() {
+            "console-admin"
+        } else {
+            actor.trim()
+        };
         let mut guard = self.inner.write().await;
         let snapshot_before = guard.audit.clone();
         guard.audit.insert(
@@ -278,10 +283,10 @@ impl AppState {
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: kind.to_owned(),
-                actor: "console-operator".to_owned(),
+                actor: actor_label.to_owned(),
                 summary,
                 target: target.to_owned(),
-                org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
+                org_id: Some(org_id.as_str().to_owned()),
                 policy_change: None,
             },
         );
@@ -295,8 +300,11 @@ impl AppState {
 
     pub(crate) async fn register_org_intel_key(
         &self,
+        tenant_id: &str,
+        actor: &str,
         key: TrustedKeyInfo,
     ) -> Result<TrustedKeyInfo, CodedError> {
+        let org_id = OrgId::new(tenant_id)?;
         let now = Timestamp::now();
         let max_id_chars = usize::try_from(self.limits.uplink.schedule.checkin_key_id_max_chars)
             .unwrap_or(128)
@@ -339,7 +347,9 @@ impl AppState {
 
         {
             let _kv_gate = self.kv.lock().await;
-            let (kv_version, mut keys) = load_sealed_keys(&self.kv, &self.signing_key)?;
+            let org_kv = self.kv.for_org(&org_id).map_err(kv_storage_err)?;
+            let (kv_version, mut keys) =
+                load_sealed_keys_for_org(&org_kv, &self.signing_key, &org_id)?;
             if let Some(existing) = keys.iter_mut().find(|k| k.key_id == key.key_id) {
                 if existing.public_key_b64 != key.public_key_b64 {
                     return Err(CodedError::new(
@@ -352,16 +362,18 @@ impl AppState {
             } else {
                 keys.push(key.clone());
             }
+            let keys_key = org_keys_key(&org_id);
             let sealed = seal_json(
                 &self.signing_key,
                 SEAL_DOMAIN_KEYS,
-                KV_KEY_KEYS.as_bytes(),
+                keys_key.as_bytes(),
                 &keys,
             )?;
-            self.kv
+            register_org_intel_tenant(&self.kv, &self.signing_key, &org_id)?;
+            org_kv
                 .put(
                     KV_NAMESPACE_ORG_INTEL,
-                    KV_KEY_KEYS,
+                    &keys_key,
                     expect_from_version(kv_version),
                     &sealed,
                 )
@@ -369,6 +381,8 @@ impl AppState {
         }
 
         self.record_org_intel_audit(
+            &org_id,
+            actor,
             now,
             "org_intel.key_registered",
             &key.key_id,
@@ -376,7 +390,7 @@ impl AppState {
         )
         .await?;
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            org_id.as_str(),
             "policy:read",
             "policy.org_intel",
             format!("Registered org-intel key `{}`", key.key_id),

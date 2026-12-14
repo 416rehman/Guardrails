@@ -32,10 +32,11 @@ import {
   SiWindsurf,
   SiZedindustries,
 } from "@icons-pack/react-simple-icons";
-import guardrailsMarkPng from "./assets/guardrails-mark.png";
 import heroWaveLightPng from "./assets/hero-wave-light.png";
 import heroWaveDarkPng from "./assets/hero-wave-dark.png";
+import { useThemeTick } from "./charts";
 import { GrdrIcon, type GrdrIconName } from "./components";
+import { brandLogoDark, brandLogoLight } from "./generated-brand";
 
 type SimpleIconComponent = ComponentType<{
   size?: number | string;
@@ -90,16 +91,18 @@ export function iconKeyShouldMirror(iconKey: string): boolean {
   return Boolean(entry?.mirror);
 }
 
-export function GuardrailsMark({
+/** The product logo the brand manifest names, in the variant for the current theme. */
+export function BrandMark({
   size = 24,
   ariaLabel,
 }: {
   size?: number;
   ariaLabel?: string;
 }) {
+  const theme = useThemeTick();
   return (
     <img
-      src={guardrailsMarkPng}
+      src={theme === "dark" ? brandLogoDark : brandLogoLight}
       width={size}
       height={size}
       alt={ariaLabel ?? ""}
@@ -133,8 +136,8 @@ export function HarnessIcon({
   const entry = resolveHarnessCatalogEntry(name, extraCatalog);
   const color = TONE_COLOR_VARS[entry?.tone ?? "primary"] ?? "var(--ink-primary)";
 
-  if (entry?.simpleIcon === "guardrails-mark") {
-    return <GuardrailsMark size={size} />;
+  if (entry?.simpleIcon === "brand-mark") {
+    return <BrandMark size={size} />;
   }
   if (entry?.simpleIcon) {
     const BrandIcon = SIMPLE_ICON_COMPONENTS[entry.simpleIcon];

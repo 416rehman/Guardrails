@@ -369,9 +369,12 @@ async fn org_intel_kv_rows_are_verified_and_quarantined_on_restart() {
     let exp = jiff::Timestamp::now()
         .checked_add(jiff::SignedDuration::from_secs(3600))
         .unwrap();
+    let org_id = grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap();
 
     state
         .upsert_org_intel_pack(
+            crate::auth::DEFAULT_TENANT,
+            "acc-admin",
             crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
                 id: "org.quarantine.test".into(),
                 version: 1,
@@ -386,21 +389,61 @@ async fn org_intel_kv_rows_are_verified_and_quarantined_on_restart() {
 
     // Tamper the persisted pack payload in tenant_kv behind the server's back.
     let storage = state.storage.as_ref().unwrap();
-    let row_key = "pack:org.quarantine.test";
-    let raw = storage.kv_get("org_intel", row_key).unwrap().unwrap();
+    let row_key = super::org_intel_store::org_pack_key(&org_id, "org.quarantine.test");
+    let raw = storage
+        .kv_get_for_org(&org_id, "org_intel", &row_key)
+        .unwrap()
+        .unwrap();
     let mut ver: super::kv::Versioned<grdr_intel::SignedOrgIntelPack> =
         serde_json::from_str(&raw).unwrap();
     ver.value.version = 99;
     let tampered = serde_json::to_string(&ver).unwrap();
     assert!(
         storage
-            .kv_put_if_unchanged("org_intel", row_key, Some(&raw), &tampered)
+            .kv_put_if_unchanged_for_org(&org_id, "org_intel", &row_key, Some(&raw), &tampered)
+            .unwrap()
+    );
+
+    // Also tamper the sealed watermarks row for a second org so Hardening 4 watermark quarantine is covered.
+    let org_b = grdr_ports::OrgId::new("org-watermark-tamper").unwrap();
+    state
+        .upsert_org_intel_pack(
+            org_b.as_str(),
+            "acc-b",
+            crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
+                id: "org.b.pack".into(),
+                version: 1,
+                expires_at: exp,
+                mode: Mode::Watch,
+                pack: sample.to_owned(),
+            },
+            jiff::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    let wm_key = super::org_intel_store::org_watermarks_key(&org_b);
+    let wm_raw = storage
+        .kv_get_for_org(&org_b, "org_intel", &wm_key)
+        .unwrap()
+        .unwrap();
+    let mut wm_ver: super::kv::Versioned<String> = serde_json::from_str(&wm_raw).unwrap();
+    wm_ver.value = "corrupt-seal".to_owned();
+    let wm_tampered = serde_json::to_string(&wm_ver).unwrap();
+    assert!(
+        storage
+            .kv_put_if_unchanged_for_org(&org_b, "org_intel", &wm_key, Some(&wm_raw), &wm_tampered)
             .unwrap()
     );
     drop(state);
 
     let reopened = dir.open();
-    assert!(reopened.list_org_intel_packs().await.unwrap().is_empty());
+    assert!(
+        reopened
+            .list_org_intel_packs(crate::auth::DEFAULT_TENANT)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let data = reopened.inner.read().await;
     assert!(
         data.findings.iter().any(|f| {
@@ -408,20 +451,45 @@ async fn org_intel_kv_rows_are_verified_and_quarantined_on_restart() {
                 && f.title.contains("Organisation intel pack")
                 && f.summary.contains(CODE_STORE_CORRUPT)
         }),
-        "expected quarantine finding: {:?}",
+        "expected quarantine finding for tampered pack: {:?}",
+        data.findings
+    );
+    assert!(
+        data.findings.iter().any(|f| {
+            f.class == FindingClass::Tamper
+                && f.title.contains("Organisation intel watermark")
+                && f.summary.contains(CODE_STORE_CORRUPT)
+        }),
+        "expected quarantine finding for tampered watermark: {:?}",
         data.findings
     );
     let quarantine = reopened
         .storage
         .as_ref()
         .unwrap()
-        .kv_list("store_quarantine")
+        .kv_list_for_org(&org_id, "store_quarantine")
         .unwrap();
     assert!(
         quarantine
             .iter()
-            .any(|(_, row)| row.contains("org_intel_pack") && row.contains(row_key)),
-        "expected org_intel_pack record in quarantine: {quarantine:?}"
+            .any(|(_, row)| row.contains("org_intel_pack") && row.contains(&row_key)),
+        "expected org_intel_pack record in org quarantine: {quarantine:?}"
+    );
+    let quarantine_b = reopened
+        .storage
+        .as_ref()
+        .unwrap()
+        .kv_list_for_org(&org_b, "store_quarantine")
+        .unwrap();
+    assert!(
+        quarantine_b
+            .iter()
+            .any(|(_, row)| row.contains("org_intel_watermark") && row.contains(&wm_key)),
+        "expected org_intel_watermark record in org_b quarantine: {quarantine_b:?}"
+    );
+    assert!(
+        quarantine_b.iter().all(|(_, row)| !row.contains(&row_key)),
+        "org_b quarantine must stay isolated from org_id: {quarantine_b:?}"
     );
 }
 

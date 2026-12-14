@@ -142,7 +142,7 @@ impl AppState {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
-        let ceiling = guard.operator_ceiling;
+        let ceiling = guard.operator_ceiling();
         let comp = guard.compliance_for(&auth.tenant_id).ok_or_else(|| {
             CodedError::new(CODE_NOT_FOUND, "Compliance state uninitialized.", "Reload.")
         })?;
@@ -314,7 +314,7 @@ impl AppState {
 
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
-        let ceiling = guard.operator_ceiling;
+        let ceiling = guard.operator_ceiling();
 
         let (profile, co_approver_group, existing_holds) = {
             let comp = guard.compliance_for(&auth.tenant_id).ok_or_else(|| {

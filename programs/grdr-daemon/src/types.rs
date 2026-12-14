@@ -4,7 +4,7 @@
 
 //! Core shared data structures for `grdr-daemon`.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 use grdr_crypto::SigningKeypair;
@@ -124,6 +124,8 @@ pub struct DaemonData {
     pub(crate) dir_trust: crate::dir_guard::DirTrust,
     pub uplink: UplinkState,
     pub fleet: FleetEnrollment,
+    pub(crate) enrolled_deployment_id: Option<String>,
+    pub(crate) enrolled_org_id: Option<String>,
     pub lifecycle: DaemonLifecycle,
     pub degraded_reason: String,
     pub sandbox_partial_reason: Option<String>,
@@ -178,7 +180,7 @@ pub struct DaemonData {
     pub update_status: Option<grdr_wire::update_ipc::UpdateStatusSnapshot>,
     pub update_missing_root_reason: Option<String>,
     pub pending_update_reports: VecDeque<grdr_model::UpdateReport>,
-    pub executed_command_ids: VecDeque<String>,
+    pub executed_command_ids: BTreeMap<String, i64>,
     pub handover_consumed: bool,
 }
 
@@ -203,6 +205,7 @@ pub(crate) struct RuleStateBackup {
     kill_switch: KillSwitchState,
     trusted_keys: Vec<TrustedKeyInfo>,
     org_intel_packs: Vec<grdr_intel::SignedOrgIntelPack>,
+    server_pins_published: Option<Vec<String>>,
     last_checkin_server_s: Option<i64>,
     epoch: u64,
     prior_floor_rules: Vec<FloorRuleRecord>,
@@ -451,6 +454,7 @@ impl RuleStateBackup {
             kill_switch: guard.kill_switch.clone(),
             trusted_keys: guard.trusted_keys.clone(),
             org_intel_packs: guard.org_intel_packs.clone(),
+            server_pins_published: guard.server_pins.published.clone(),
             last_checkin_server_s: guard.last_checkin_server_s,
             epoch: guard.epoch,
             prior_floor_rules: guard.prior_floor_rules.clone(),
@@ -470,6 +474,7 @@ impl RuleStateBackup {
         guard.kill_switch = self.kill_switch;
         guard.trusted_keys = self.trusted_keys;
         guard.org_intel_packs = self.org_intel_packs;
+        guard.server_pins.published = self.server_pins_published;
         guard.last_checkin_server_s = self.last_checkin_server_s;
         guard.epoch = self.epoch;
         guard.prior_floor_rules = self.prior_floor_rules;

@@ -161,13 +161,15 @@ pub(crate) fn verify_unix_server_path_post(
 }
 
 #[cfg(unix)]
-pub(crate) fn probe_guardrails_scm() -> ScmProbeResult {
+pub(crate) fn probe_product_services() -> ScmProbeResult {
     Vec::new()
 }
 
 #[cfg(windows)]
-pub(crate) fn probe_guardrails_scm() -> ScmProbeResult {
-    let names = crate::brand::HookBrandConfig::embedded().windows_scm_services();
+pub(crate) fn probe_product_services() -> ScmProbeResult {
+    let names = crate::brand::HookBrandConfig::embedded()
+        .map(crate::brand::HookBrandConfig::windows_scm_services)
+        .unwrap_or_default();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     grdr_peer_os::win_peer::probe_scm_services(&refs)
 }

@@ -5,6 +5,7 @@
 pub mod activity;
 pub mod aip_filter;
 pub mod api;
+mod api_sessions;
 pub mod artifacts;
 pub mod browser;
 pub mod capture_filter;

@@ -10,7 +10,7 @@ use grdr_model::{
     KeyPurpose, PolicyPack, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, verify_pack,
     verify_receipt,
 };
-use grdr_ports::TenantCtx;
+use grdr_ports::{OrgId, SingleCtx, TenantCtx};
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
@@ -31,6 +31,7 @@ pub(super) enum Artifact<'a> {
     DecisionReceipt(&'a Value),
     OrgIntelPack(&'a str),
     OrgIntelKey(&'a str),
+    OrgIntelWatermark(&'a str),
 }
 
 #[derive(Serialize)]
@@ -156,7 +157,20 @@ impl EmbeddedStorage {
             }
         }
         super::session_evidence::resolve_stored_provenance(&mut data, &device_receipt_ids);
-        super::org_intel_ops::verify_org_intel_storage(self, signing_key, &mut data.findings, now)?;
+        let mut extra_orgs: Vec<String> = data.packs_by_org.keys().cloned().collect();
+        extra_orgs.extend(data.respond.device_orgs.values().cloned());
+        extra_orgs.extend(
+            data.audit
+                .iter()
+                .filter_map(|entry| entry.org_id.as_ref().cloned()),
+        );
+        super::org_intel_ops::verify_org_intel_storage(
+            self,
+            &extra_orgs,
+            signing_key,
+            &mut data.findings,
+            now,
+        )?;
         Ok(data)
     }
 
@@ -236,11 +250,29 @@ impl EmbeddedStorage {
         findings: &mut Vec<Finding>,
         now: Timestamp,
     ) -> Result<(), CodedError> {
+        self.quarantine_for_org(
+            self.org_ctx.organisation_id(),
+            row_id,
+            artifact,
+            findings,
+            now,
+        )
+    }
+
+    pub(super) fn quarantine_for_org(
+        &self,
+        org_id: &OrgId,
+        row_id: &str,
+        artifact: Artifact<'_>,
+        findings: &mut Vec<Finding>,
+        now: Timestamp,
+    ) -> Result<(), CodedError> {
         let title = match artifact {
             Artifact::PolicyPack(_) => "Policy pack set aside",
             Artifact::DecisionReceipt(_) => "Decision receipt set aside",
             Artifact::OrgIntelPack(_) => "Organisation intel pack set aside",
             Artifact::OrgIntelKey(_) => "Organisation intel key record set aside",
+            Artifact::OrgIntelWatermark(_) => "Organisation intel watermark set aside",
         };
         let record = QuarantineRecord {
             code: CODE_STORE_CORRUPT,
@@ -250,8 +282,9 @@ impl EmbeddedStorage {
         let encoded = encode(&record)?;
         let digest = sha256_hex(encoded.as_bytes());
         let finding_id = format!("fnd_store_{digest}");
+        let ctx = SingleCtx::new(org_id.clone());
         self.relational
-            .put_kv(&self.org_ctx, QUARANTINE, &digest, &encoded)?;
+            .put_kv(&ctx, QUARANTINE, &digest, &encoded)?;
         if !findings.iter().any(|finding| finding.id == finding_id) {
             let finding = Finding {
                 id: finding_id,
@@ -269,7 +302,7 @@ impl EmbeddedStorage {
                 target: digest,
                 detected_at: now,
             };
-            self.relational.upsert_finding(&self.org_ctx, &finding)?;
+            self.relational.upsert_finding(&ctx, &finding)?;
             findings.insert(0, finding);
         }
         Ok(())

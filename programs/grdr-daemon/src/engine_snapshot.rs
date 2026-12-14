@@ -117,7 +117,7 @@ pub(crate) fn persist_encrypted_engine_snapshot_with_sync(
     ensure_data_dir_for_state(data_dir, state_dir, dir_trust)?;
     ensure_dir_secure(&eng_dir, false, dir_trust)?;
 
-    let prev_hwm = read_and_verify_hwm(data_dir, signing_key, device_id)?;
+    let prev_hwm = read_and_verify_hwm(data_dir, signing_key, device_id, dir_trust)?;
     let lineage_id = match prev_hwm.as_ref() {
         Some(hwm) => hwm.lineage_id.clone(),
         None => encode_lower_hex(
@@ -163,12 +163,13 @@ pub(crate) fn load_encrypted_engine_snapshot(
     state_dir: &Path,
     signing_key: &SigningKeypair,
     device_id: &str,
+    dir_trust: DirTrust,
 ) -> Result<Option<serde_json::Value>, String> {
     let eng_dir = engine_state_dir(state_dir);
-    verify_private_dir_if_exists(data_dir)?;
-    verify_private_dir_if_exists(&eng_dir)?;
+    verify_private_dir_if_exists(data_dir, dir_trust)?;
+    verify_private_dir_if_exists(&eng_dir, dir_trust)?;
 
-    let hwm_opt = read_and_verify_hwm(data_dir, signing_key, device_id)?;
+    let hwm_opt = read_and_verify_hwm(data_dir, signing_key, device_id, dir_trust)?;
     let snap_path = eng_dir.join(ENGINE_SNAPSHOT_FILE);
     check_no_ancestor_symlinks(&snap_path).map_err(|e| {
         format!(
@@ -202,7 +203,7 @@ pub(crate) fn load_encrypted_engine_snapshot(
         }
     }
 
-    let raw = read_verified_private_text(&snap_path, MAX_SNAPSHOT_FILE_BYTES)?;
+    let raw = read_verified_private_text(&snap_path, MAX_SNAPSHOT_FILE_BYTES, dir_trust)?;
     let (lineage_id, epoch, seq, token) = parse_snapshot_wire_line(&raw)?;
     let restorable = match hwm_opt {
         Some(hwm) => {
@@ -259,7 +260,7 @@ pub(crate) fn initialize_engine_child(
     child: &ChildLink,
     state: &DaemonState,
 ) -> Result<(), String> {
-    let (signing_key, device_id, epoch, dir_trust, pack_blobs, engine_keys, bundle, in_recovery) = {
+    let (signing_key, device_id, epoch, pack_blobs, engine_keys, bundle, in_recovery) = {
         let guard = state
             .inner
             .lock()
@@ -274,7 +275,6 @@ pub(crate) fn initialize_engine_child(
             guard.signing_key.clone(),
             guard.device_id.clone(),
             guard.epoch,
-            guard.dir_trust,
             pack_blobs,
             if in_recovery {
                 Vec::new()
@@ -303,14 +303,19 @@ pub(crate) fn initialize_engine_child(
 
     sync_org_intel_packs(child, state);
 
-    let (data_dir, state_dir) = {
+    let (data_dir, state_dir, dir_trust) = {
         let guard = state
             .inner
             .lock()
             .map_err(|_| "daemon state lock poisoned".to_string())?;
-        (guard.data_dir.clone(), guard.state_dir.clone())
+        (
+            guard.data_dir.clone(),
+            guard.state_dir.clone(),
+            guard.dir_trust,
+        )
     };
-    let snapshot = load_encrypted_engine_snapshot(&data_dir, &state_dir, &signing_key, &device_id)?;
+    let snapshot =
+        load_encrypted_engine_snapshot(&data_dir, &state_dir, &signing_key, &device_id, dir_trust)?;
     let restore_env = SnapshotRestoreWire {
         snapshot_key_hex: derive_snapshot_mac_key_hex(&signing_key),
         pack_blobs,
@@ -450,6 +455,7 @@ fn read_and_verify_hwm(
     data_dir: &Path,
     signing_key: &SigningKeypair,
     device_id: &str,
+    dir_trust: DirTrust,
 ) -> Result<Option<EngineSnapshotHwm>, String> {
     let hwm_path = data_dir.join(ENGINE_SNAPSHOT_HWM_FILE);
     check_no_ancestor_symlinks(&hwm_path).map_err(|e| e.to_string())?;
@@ -462,7 +468,7 @@ fn read_and_verify_hwm(
             }
         }
     }
-    let raw = read_verified_private_text(&hwm_path, MAX_HWM_FILE_BYTES)?;
+    let raw = read_verified_private_text(&hwm_path, MAX_HWM_FILE_BYTES, dir_trust)?;
     let hwm: EngineSnapshotHwm = serde_json::from_str(&raw)
         .map_err(|e| format!("GRDR-DAEM-0001: corrupt snapshot HWM JSON: {e}"))?;
     if hwm.device_id != device_id {

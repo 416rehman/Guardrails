@@ -6,14 +6,18 @@ use std::path::{Path, PathBuf};
 
 use grdr_crypto::SigningKeypair;
 use grdr_intel::{
-    OrgIntelPackDraft, OrgIntelSignerRole, OrgIntelWatermark, SignedOrgIntelPack,
-    sign_org_intel_pack,
+    OrgIntelPackDraft, OrgIntelSignerRole, OrgIntelWatermark, OrgIntelWatermarkState,
+    SignedOrgIntelPack, sign_org_intel_pack,
 };
 use grdr_model::{KeyPurpose, Mode, SigningKeypairExt as _, TrustedKeyInfo};
 use grdr_wire::limits::embedded_limits;
 use jiff::{SignedDuration, Timestamp};
 
-use super::{INTEL_PACKS_SUBDIR, ORG_INTEL_REFUSAL_CODE, build_org_intel_sync_plan};
+use crate::dir_guard::DirTrust;
+
+use super::{
+    INTEL_PACKS_SUBDIR, ORG_INTEL_REFUSAL_CODE, build_org_intel_sync_plan, should_sync_org_intel,
+};
 
 fn scratch_dir(tag: &str) -> PathBuf {
     let dir = crate::dir_guard::private_ephemeral_base_dir()
@@ -99,8 +103,15 @@ fn loaded_packs_and_refusals(
     server: &[SignedOrgIntelPack],
     watermarks: &BTreeMap<String, OrgIntelWatermark>,
 ) -> (Vec<(String, Mode, String)>, Vec<String>) {
-    let plan = build_org_intel_sync_plan(root, keys, server, watermarks, Timestamp::now())
-        .expect("plan sync");
+    let plan = build_org_intel_sync_plan(
+        root,
+        DirTrust::UserOwned,
+        keys,
+        server,
+        watermarks,
+        Timestamp::now(),
+    )
+    .expect("plan sync");
     let wire: serde_json::Value = serde_json::from_slice(&plan.payload).expect("decode payload");
     let items = wire["packs"]
         .as_array()
@@ -238,6 +249,8 @@ fn purpose_and_watermark_rollback_are_enforced() {
         OrgIntelWatermark {
             version: 5,
             signer_role: OrgIntelSignerRole::Organisation,
+            content_digest: "digest-org-p".to_owned(),
+            state: OrgIntelWatermarkState::Active,
         },
     );
     let keys = vec![deploy.public_info_for(&[KeyPurpose::OrgIntel])];
@@ -266,6 +279,8 @@ fn purpose_and_watermark_rollback_are_enforced() {
         OrgIntelWatermark {
             version: 5,
             signer_role: OrgIntelSignerRole::Deployment,
+            content_digest: "digest-org-dep".to_owned(),
+            state: OrgIntelWatermarkState::Active,
         },
     );
     let rollback = sign_pack_json(
@@ -309,9 +324,15 @@ fn byte_and_file_count_caps_refuse_whole_set_with_code() {
         &big_pack,
     );
     stage(&root_bytes, &[("big.json", &big_env)]);
-    let err =
-        build_org_intel_sync_plan(&root_bytes, &trust, &[], &BTreeMap::new(), Timestamp::now())
-            .expect_err("oversized byte set must fail");
+    let err = build_org_intel_sync_plan(
+        &root_bytes,
+        DirTrust::UserOwned,
+        &trust,
+        &[],
+        &BTreeMap::new(),
+        Timestamp::now(),
+    )
+    .expect_err("oversized byte set must fail");
     assert!(err.contains(ORG_INTEL_REFUSAL_CODE), "{err}");
     assert!(
         err.contains(&limits.org_intel_max_bytes.to_string()),
@@ -338,13 +359,120 @@ fn byte_and_file_count_caps_refuse_whole_set_with_code() {
         .map(|(n, b)| (n.as_str(), b.as_str()))
         .collect();
     stage(&root_files, &refs);
-    let err =
-        build_org_intel_sync_plan(&root_files, &trust, &[], &BTreeMap::new(), Timestamp::now())
-            .expect_err("excess file count must fail");
+    let err = build_org_intel_sync_plan(
+        &root_files,
+        DirTrust::UserOwned,
+        &trust,
+        &[],
+        &BTreeMap::new(),
+        Timestamp::now(),
+    )
+    .expect_err("excess file count must fail");
     assert!(err.contains(ORG_INTEL_REFUSAL_CODE), "{err}");
     assert!(
         err.contains(&limits.org_intel_max_files.to_string()),
         "{err}"
     );
     let _ = std::fs::remove_dir_all(&root_files);
+}
+
+#[test]
+fn watermark_blocks_same_version_equivocation_and_deleted_replay_across_removals() {
+    let root = scratch_dir("equiv-removal");
+    let key = SigningKeypair::generate().expect("key");
+    let trust = vec![key.public_info_for(&[KeyPurpose::OrgIntel])];
+    let exp = future_ts();
+
+    let first_signed = sign_org_intel_pack(
+        &key,
+        OrgIntelPackDraft {
+            id: "org.eq",
+            version: 1,
+            expires_at: exp,
+            mode: Mode::Ask,
+            signer_role: OrgIntelSignerRole::Deployment,
+            pack: "{\"guard_domains\":[\"a.example\"]}",
+        },
+    )
+    .expect("first pack");
+    let first_json = serde_json::to_string(&first_signed).expect("json");
+    stage(&root, &[("eq.json", &first_json)]);
+    let plan1 = build_org_intel_sync_plan(
+        &root,
+        DirTrust::UserOwned,
+        &trust,
+        &[],
+        &BTreeMap::new(),
+        Timestamp::now(),
+    )
+    .expect("initial sync plan");
+    assert_eq!(plan1.candidates.len(), 1);
+    let mut watermarks = BTreeMap::new();
+    for candidate in &plan1.candidates {
+        watermarks.insert(candidate.id.clone(), candidate.to_watermark());
+    }
+
+    // Remove the file from disk, then re-present identical v1 (permitted) vs different v1 (refused).
+    let _ = std::fs::remove_dir_all(root.join(INTEL_PACKS_SUBDIR));
+    let (loaded_empty, _) = loaded_packs_and_refusals(&root, &trust, &[], &watermarks);
+    assert!(loaded_empty.is_empty());
+
+    let (loaded_same, refusals_same) =
+        loaded_packs_and_refusals(&root, &trust, &[first_signed.clone()], &watermarks);
+    assert_eq!(loaded_same.len(), 1);
+    assert!(refusals_same.is_empty());
+
+    let alt_json = sign_pack_json(
+        &key,
+        "org.eq",
+        1,
+        exp,
+        Mode::Ask,
+        OrgIntelSignerRole::Deployment,
+        "{\"guard_domains\":[\"evil.example\"]}",
+    );
+    stage(&root, &[("eq.json", &alt_json)]);
+    let (loaded_eq, refusals_eq) = loaded_packs_and_refusals(&root, &trust, &[], &watermarks);
+    assert!(loaded_eq.is_empty());
+    assert_eq!(refusals_eq.len(), 1);
+    assert!(
+        refusals_eq[0].contains("conflicts with different content"),
+        "{refusals_eq:?}"
+    );
+
+    // Deleted tombstone at v1 refuses even identical v1, while v2 succeeds.
+    watermarks.insert(
+        "org.eq".to_owned(),
+        OrgIntelWatermark::deleted_from_pack(&first_signed),
+    );
+    stage(&root, &[("eq.json", &first_json)]);
+    let (loaded_del, refusals_del) = loaded_packs_and_refusals(&root, &trust, &[], &watermarks);
+    assert!(loaded_del.is_empty());
+    assert!(refusals_del[0].contains("was deleted"), "{refusals_del:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn resync_runs_when_degraded_reason_is_set_even_with_empty_packs() {
+    let root = scratch_dir("degraded-resync");
+    let state_dir = scratch_dir("degraded-state");
+    grdr_peer_os::fs_open::create_private_dir_all(&root).expect("root");
+    grdr_peer_os::fs_open::create_private_dir_all(&state_dir).expect("state");
+    let daemon_state = crate::state::DaemonState::initialize_unprivileged_for_test(
+        root.clone(),
+        state_dir.clone(),
+        grdr_model::InstallProfile::User,
+    )
+    .expect("open daemon state");
+    {
+        let mut guard = daemon_state.inner.lock().expect("lock");
+        guard.org_intel_active_on_engine = false;
+        guard.org_intel_packs.clear();
+        guard.org_intel_degraded_reason = "org-intel-refused".to_owned();
+        assert!(should_sync_org_intel(&guard));
+        guard.org_intel_degraded_reason.clear();
+        assert!(!should_sync_org_intel(&guard));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&state_dir);
 }

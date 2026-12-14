@@ -256,8 +256,13 @@ pub enum LockChange {
 #[serde(rename_all = "snake_case")]
 pub enum GitopsOperationState {
     AwaitingAttestations,
+    /// Both proofs are in and the change is being applied; it can no longer be attested.
+    Applying,
     Applied,
     Expired,
+    /// The operation was left `Applying` past its approval window: its outcome was never
+    /// recorded, so the change may or may not have taken effect.
+    OutcomeUnrecorded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

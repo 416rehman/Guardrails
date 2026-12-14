@@ -5,10 +5,10 @@
 
 pub use grdr_model::org_intel::{
     MAX_ORG_INTEL_ID_LEN, ORG_INTEL_KIND, ORG_INTEL_SIGNATURE_DOMAIN, OrgIntelPackDraft,
-    OrgIntelSignerRole, OrgIntelVerifyError, OrgIntelWatermark, SignedOrgIntelPack,
-    check_org_intel_watermark, parse_signed_org_intel_pack_json, sign_org_intel_pack,
-    validate_org_intel_id, validate_org_intel_mode_and_role, verify_org_intel_pack,
-    verify_org_intel_pack_signature,
+    OrgIntelSignerRole, OrgIntelVerifyError, OrgIntelWatermark, OrgIntelWatermarkState,
+    SignedOrgIntelPack, check_org_intel_watermark, parse_signed_org_intel_pack_json,
+    sign_org_intel_pack, validate_org_intel_id, validate_org_intel_mode_and_role,
+    verify_org_intel_pack, verify_org_intel_pack_signature,
 };
 
 use crate::IntelError;

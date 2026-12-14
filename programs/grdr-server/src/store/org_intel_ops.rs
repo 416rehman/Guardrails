@@ -10,15 +10,17 @@ use grdr_intel::{
 };
 use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
 use grdr_model::{CodedError, Finding, Mode};
+use grdr_ports::OrgId;
 use jiff::Timestamp;
 
 use super::AppState;
-use super::kv::Expect;
 use super::org_intel_store::{
-    KV_KEY_WATERMARKS, KV_NAMESPACE_ORG_INTEL, KV_PREFIX_PACK, SEAL_DOMAIN_WATERMARKS,
-    expect_from_version, invalid_input, kv_storage_err, load_sealed_watermarks, seal_json,
-    signed_pack_wire_bytes, verify_error_to_coded, verify_org_intel_kv_rows,
+    KV_NAMESPACE_ORG_INTEL, SEAL_DOMAIN_WATERMARKS, expect_from_version, invalid_input,
+    kv_storage_err, load_sealed_watermarks_for_org, org_pack_key, org_pack_prefix,
+    org_watermarks_key, register_org_intel_tenant, seal_json, signed_pack_wire_bytes,
+    verify_error_to_coded,
 };
+use super::org_intel_verify::verify_org_intel_kv_rows;
 use super::persistence::EmbeddedStorage;
 
 pub(crate) enum UpsertOrgIntelPackInput {
@@ -34,20 +36,25 @@ pub(crate) enum UpsertOrgIntelPackInput {
 
 pub(super) fn verify_org_intel_storage(
     storage: &EmbeddedStorage,
+    extra_org_ids: &[String],
     signing_key: &SigningKeypair,
     findings: &mut Vec<Finding>,
     now: Timestamp,
 ) -> Result<(), CodedError> {
-    verify_org_intel_kv_rows(storage, signing_key, findings, now)
+    verify_org_intel_kv_rows(storage, extra_org_ids, signing_key, findings, now)
 }
 
 impl AppState {
-    pub(crate) async fn list_org_intel_packs(&self) -> Result<Vec<SignedOrgIntelPack>, CodedError> {
+    pub(crate) async fn list_org_intel_packs(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<SignedOrgIntelPack>, CodedError> {
+        let org_id = OrgId::new(tenant_id)?;
         let _kv_gate = self.kv.lock().await;
-        let keys = self.all_org_intel_verification_keys()?;
-        let rows = self
-            .kv
-            .list::<SignedOrgIntelPack>(KV_NAMESPACE_ORG_INTEL, KV_PREFIX_PACK)
+        let org_kv = self.kv.for_org(&org_id).map_err(kv_storage_err)?;
+        let keys = self.all_org_intel_verification_keys_for_org(&org_kv, &org_id)?;
+        let rows = org_kv
+            .list::<SignedOrgIntelPack>(KV_NAMESPACE_ORG_INTEL, &org_pack_prefix(&org_id))
             .map_err(kv_storage_err)?;
         let mut out: Vec<SignedOrgIntelPack> = rows
             .into_iter()
@@ -63,9 +70,12 @@ impl AppState {
 
     pub(crate) async fn upsert_org_intel_pack(
         &self,
+        tenant_id: &str,
+        actor: &str,
         input: UpsertOrgIntelPackInput,
         now: Timestamp,
     ) -> Result<SignedOrgIntelPack, CodedError> {
+        let org_id = OrgId::new(tenant_id)?;
         let max_files = self.org_intel_file_cap();
         let max_bytes = self.org_intel_byte_cap();
         let signed = match input {
@@ -122,20 +132,23 @@ impl AppState {
 
         {
             let _kv_gate = self.kv.lock().await;
-            let keys = self.all_org_intel_verification_keys()?;
+            let org_kv = self.kv.for_org(&org_id).map_err(kv_storage_err)?;
+            let keys = self.all_org_intel_verification_keys_for_org(&org_kv, &org_id)?;
             verify_org_intel_pack(&signed, &keys, now).map_err(|e| verify_error_to_coded(&e))?;
-            let (wm_version, mut watermarks) = load_sealed_watermarks(&self.kv, &self.signing_key)?;
+            let (wm_version, mut watermarks) =
+                load_sealed_watermarks_for_org(&org_kv, &self.signing_key, &org_id)?;
             check_org_intel_watermark(&signed, &watermarks)
                 .map_err(|e| verify_error_to_coded(&e))?;
 
-            let rows = self
-                .kv
-                .list::<SignedOrgIntelPack>(KV_NAMESPACE_ORG_INTEL, KV_PREFIX_PACK)
+            let rows = org_kv
+                .list::<SignedOrgIntelPack>(KV_NAMESPACE_ORG_INTEL, &org_pack_prefix(&org_id))
                 .map_err(kv_storage_err)?;
+            let mut existing_pack_version: Option<u64> = None;
             let mut next_count = 1usize;
             let mut total_bytes = signed_pack_wire_bytes(&signed)?;
             for (_, ver) in &rows {
                 if ver.value.id == signed.id {
+                    existing_pack_version = Some(ver.version);
                     if ver.value.version == signed.version
                         && ver.value.content_digest() != signed.content_digest()
                     {
@@ -163,38 +176,37 @@ impl AppState {
                 ));
             }
 
-            watermarks.insert(
-                signed.id.clone(),
-                OrgIntelWatermark {
-                    version: signed.version,
-                    signer_role: signed.signer_role,
-                },
-            );
+            watermarks.insert(signed.id.clone(), OrgIntelWatermark::active(&signed));
+            let wm_key = org_watermarks_key(&org_id);
             let sealed_wm = seal_json(
                 &self.signing_key,
                 SEAL_DOMAIN_WATERMARKS,
-                KV_KEY_WATERMARKS.as_bytes(),
+                wm_key.as_bytes(),
                 &watermarks,
             )?;
-            self.kv
+            register_org_intel_tenant(&self.kv, &self.signing_key, &org_id)?;
+            // Commit watermark CAS before the pack payload so a CAS conflict leaves packs untouched.
+            org_kv
                 .put(
                     KV_NAMESPACE_ORG_INTEL,
-                    &format!("{KV_PREFIX_PACK}{}", signed.id),
-                    Expect::Any,
-                    &signed,
-                )
-                .map_err(kv_storage_err)?;
-            self.kv
-                .put(
-                    KV_NAMESPACE_ORG_INTEL,
-                    KV_KEY_WATERMARKS,
+                    &wm_key,
                     expect_from_version(wm_version),
                     &sealed_wm,
+                )
+                .map_err(kv_storage_err)?;
+            org_kv
+                .put(
+                    KV_NAMESPACE_ORG_INTEL,
+                    &org_pack_key(&org_id, &signed.id),
+                    expect_from_version(existing_pack_version),
+                    &signed,
                 )
                 .map_err(kv_storage_err)?;
         }
 
         self.record_org_intel_audit(
+            &org_id,
+            actor,
             now,
             "org_intel.pack_upserted",
             &signed.id,
@@ -207,7 +219,7 @@ impl AppState {
         )
         .await?;
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            org_id.as_str(),
             "policy:read",
             "policy.org_intel",
             format!("Updated org-intel pack `{}` v{}", signed.id, signed.version),
@@ -216,29 +228,59 @@ impl AppState {
         Ok(signed)
     }
 
-    pub(crate) async fn delete_org_intel_pack(&self, id: &str) -> Result<(), CodedError> {
+    pub(crate) async fn delete_org_intel_pack(
+        &self,
+        tenant_id: &str,
+        actor: &str,
+        id: &str,
+    ) -> Result<(), CodedError> {
+        let org_id = OrgId::new(tenant_id)?;
         validate_org_intel_id(id).map_err(|e| verify_error_to_coded(&e))?;
         let now = Timestamp::now();
         {
             let _kv_gate = self.kv.lock().await;
-            let kv_key = format!("{KV_PREFIX_PACK}{id}");
-            if self
-                .kv
+            let org_kv = self.kv.for_org(&org_id).map_err(kv_storage_err)?;
+            let kv_key = org_pack_key(&org_id, id);
+            let Some(existing_pack) = org_kv
                 .get::<SignedOrgIntelPack>(KV_NAMESPACE_ORG_INTEL, &kv_key)
                 .map_err(kv_storage_err)?
-                .is_none()
-            {
+            else {
                 return Err(CodedError::new(
                     CODE_NOT_FOUND,
                     format!("Organisation intel pack `{id}` was not found."),
                     "List existing org-intel packs and specify a valid pack id.",
                 ));
-            }
-            self.kv
+            };
+            let (wm_version, mut watermarks) =
+                load_sealed_watermarks_for_org(&org_kv, &self.signing_key, &org_id)?;
+            let tombstone = match watermarks.get(id).cloned() {
+                Some(wm) if wm.version >= existing_pack.value.version => wm.into_deleted(),
+                _ => OrgIntelWatermark::deleted_from_pack(&existing_pack.value),
+            };
+            watermarks.insert(id.to_owned(), tombstone);
+            let wm_key = org_watermarks_key(&org_id);
+            let sealed_wm = seal_json(
+                &self.signing_key,
+                SEAL_DOMAIN_WATERMARKS,
+                wm_key.as_bytes(),
+                &watermarks,
+            )?;
+            register_org_intel_tenant(&self.kv, &self.signing_key, &org_id)?;
+            org_kv
+                .put(
+                    KV_NAMESPACE_ORG_INTEL,
+                    &wm_key,
+                    expect_from_version(wm_version),
+                    &sealed_wm,
+                )
+                .map_err(kv_storage_err)?;
+            org_kv
                 .delete(KV_NAMESPACE_ORG_INTEL, &kv_key)
                 .map_err(kv_storage_err)?;
         }
         self.record_org_intel_audit(
+            &org_id,
+            actor,
             now,
             "org_intel.pack_deleted",
             id,
@@ -246,7 +288,7 @@ impl AppState {
         )
         .await?;
         self.emit_live(
-            crate::auth::DEFAULT_TENANT,
+            org_id.as_str(),
             "policy:read",
             "policy.org_intel",
             format!("Deleted org-intel pack `{id}`"),
@@ -257,22 +299,26 @@ impl AppState {
 
     pub(crate) async fn active_org_intel_packs(
         &self,
+        tenant_id: &str,
         now: Timestamp,
     ) -> Result<Vec<SignedOrgIntelPack>, CodedError> {
+        let org_id = OrgId::new(tenant_id)?;
         let max_files = self.org_intel_file_cap();
         let max_bytes = self.org_intel_byte_cap();
         let _kv_gate = self.kv.lock().await;
-        let keys = self.all_org_intel_verification_keys()?;
-        let rows = self
-            .kv
-            .list::<SignedOrgIntelPack>(KV_NAMESPACE_ORG_INTEL, KV_PREFIX_PACK)
+        let org_kv = self.kv.for_org(&org_id).map_err(kv_storage_err)?;
+        let keys = self.all_org_intel_verification_keys_for_org(&org_kv, &org_id)?;
+        let (_, watermarks) = load_sealed_watermarks_for_org(&org_kv, &self.signing_key, &org_id)?;
+        let rows = org_kv
+            .list::<SignedOrgIntelPack>(KV_NAMESPACE_ORG_INTEL, &org_pack_prefix(&org_id))
             .map_err(kv_storage_err)?;
         let mut active: Vec<SignedOrgIntelPack> = rows
             .into_iter()
             .filter_map(|(_, ver)| {
-                verify_org_intel_pack(&ver.value, &keys, now)
-                    .ok()
-                    .map(|()| ver.value)
+                let valid = verify_org_intel_pack(&ver.value, &keys, now).is_ok()
+                    && check_org_intel_watermark(&ver.value, &watermarks).is_ok()
+                    && validate_org_intel_pack_json(&ver.value.pack).is_ok();
+                valid.then_some(ver.value)
             })
             .collect();
         active.sort_by(|a, b| a.id.cmp(&b.id));
