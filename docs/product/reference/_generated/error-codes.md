@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (699 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (700 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -346,6 +346,7 @@ Generated automatically from `contracts/codes/registry.toml` (699 registered cod
 | `GRDR-HOOK-0006` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0007` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0008` | `grdr-hook` | `programs/grdr-hook/src/ipc_client.rs` |
+| `GRDR-HOOK-0009` | `grdr-hook` | `programs/grdr-hook/benches/hook_lookup.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0002` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0003` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
