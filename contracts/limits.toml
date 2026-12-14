@@ -66,6 +66,10 @@ offline_fallback_alloc_rounds = 8
 offline_bucket_pointer_max_bytes = 256
 # Maximum write attempts (initial try plus retries) when a Protected bucket vanishes mid-write.
 offline_write_max_attempts = 8
+# Per-attempt wait timeout (milliseconds) when acquiring the offline hook spool file lock.
+offline_lock_timeout_ms = 50
+# Polling interval (milliseconds) while waiting for the offline hook spool file lock.
+offline_lock_poll_ms = 5
 
 [endpoint.ipc]
 max_frame_bytes = 1048576
