@@ -505,3 +505,124 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
         ApprovalState::Approved { .. }
     ));
 }
+
+#[tokio::test]
+async fn chat_callback_uses_configured_non_default_organisation_for_secret_pack_and_decision() {
+    let state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let worker = OutboxWorker::for_app_state(&state).expect("worker");
+    let alpha = "org-alpha";
+    let org_ctx = resolve_org_id(alpha).expect("org");
+    worker
+        .set_org_secret(&org_ctx, "chat-key", SIGNING_SECRET.to_owned())
+        .expect("secret");
+    let mut alpha_spec = spec();
+    alpha_spec.organisation_id = alpha.to_owned();
+    alpha_spec.instance_id = "slack-alpha".to_owned();
+    state.chat.load(vec![alpha_spec]).expect("load");
+    {
+        let mut guard = state.inner.write().await;
+        for pack in guard.org_packs_mut(alpha) {
+            for rule in pack.rules.iter_mut().filter(|r| r.id == RULE_ID) {
+                if let Some(cedar) = rule.cedar.as_mut() {
+                    *cedar = cedar
+                        .replace("@approver(\"self\")", "@approver(\"admin\")")
+                        .replace("@min_grade(\"G1\")", "@min_grade(\"G0\")");
+                }
+                rule.min_grade = ApprovalGrade::G0;
+            }
+        }
+        guard
+            .respond
+            .register_tenant_binding(alpha, Some("sess-1"), Some("dev-alpha"))
+            .expect("bind alpha");
+        guard
+            .respond
+            .register_tenant_binding("org-beta", Some("sess-beta"), Some("dev-beta"))
+            .expect("bind beta");
+        guard.devices.push(device("dev-alpha", None));
+        guard.devices.push(device("dev-beta", None));
+        guard.device_owners.insert(
+            "dev-alpha".to_owned(),
+            DeviceOwner {
+                user_id: OWNER.to_owned(),
+                bound_at: Timestamp::from_second(Timestamp::now().as_second() - 3_600)
+                    .expect("time"),
+            },
+        );
+        guard.device_owners.insert(
+            "dev-beta".to_owned(),
+            DeviceOwner {
+                user_id: OWNER.to_owned(),
+                bound_at: Timestamp::from_second(Timestamp::now().as_second() - 3_600)
+                    .expect("time"),
+            },
+        );
+        guard
+            .approvals
+            .insert(0, approval("apr_alpha_chat", "dev-alpha"));
+        let mut beta_apr = approval("apr_beta_chat", "dev-beta");
+        beta_apr.session_id = "sess-beta".to_owned();
+        guard.approvals.insert(0, beta_apr);
+    }
+
+    let press_alpha_route = |approval_id: &str| {
+        let state = state.clone();
+        let approval_id = approval_id.to_owned();
+        async move {
+            let now = Timestamp::now().as_second();
+            let body = slack_press("U02ALICE", &approval_id);
+            routes::build_router(state, None)
+                .oneshot(
+                    Request::post("/v1/adapters/chat/slack-alpha/callback")
+                        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                        .header("x-slack-request-timestamp", now.to_string())
+                        .header("x-slack-signature", signature(now, &body))
+                        .body(Body::from(body))
+                        .expect("request"),
+                )
+                .await
+                .expect("response")
+                .status()
+        }
+    };
+
+    assert_eq!(
+        press_alpha_route("apr_beta_chat").await,
+        StatusCode::FORBIDDEN,
+        "org-alpha callback must reject approvals owned by org-beta"
+    );
+    assert!(matches!(
+        state_of(&state, "apr_beta_chat").await,
+        ApprovalState::Pending { .. }
+    ));
+
+    let mut rx = state.live_tx.subscribe();
+    assert_eq!(press_alpha_route("apr_alpha_chat").await, StatusCode::OK);
+    assert!(matches!(
+        state_of(&state, "apr_alpha_chat").await,
+        ApprovalState::Approved { .. }
+    ));
+
+    let guard = state.inner.read().await;
+    let alpha_audit = state
+        .audit_snapshot_for(&guard, alpha)
+        .expect("alpha audit");
+    let default_audit = state
+        .audit_snapshot_for(&guard, DEFAULT_TENANT)
+        .expect("default audit");
+    assert!(
+        alpha_audit
+            .iter()
+            .any(|e| e.kind == "approval.granted" && e.target == "apr_alpha_chat")
+    );
+    assert!(
+        !default_audit
+            .iter()
+            .any(|e| e.target == "apr_alpha_chat" || e.kind == "approval.granted")
+    );
+    let mut live_tenants = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        live_tenants.push(ev.tenant);
+    }
+    assert_eq!(live_tenants, vec![alpha.to_owned()]);
+}

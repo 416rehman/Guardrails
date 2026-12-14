@@ -18,16 +18,18 @@ use grdr_proto::api::surfaces::{
 };
 use grdr_proto::common::CollectionKind;
 
-use crate::rpc::{revision_for_ctx, run_rpc, run_rpc_ctx};
+use crate::rpc::{revision_for_ctx, run_rpc_ctx};
 use crate::store::AppState;
 
 pub async fn explain_receipt(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ExplainReceipt",
         state,
         request,
-        |state, req: ExplainReceiptRequest| async move {
-            let exp = state.explain_receipt(&req.reference).await?;
+        |state, auth, req: ExplainReceiptRequest| async move {
+            let exp = state
+                .explain_receipt(&auth.tenant_id, &req.reference)
+                .await?;
             Ok((
                 ExplainReceiptResponse {
                     explanation: Some(exp),
@@ -261,7 +263,7 @@ pub async fn get_provider_workspace(
             let rev =
                 revision_for_ctx(&state, &auth, CollectionKind::ProviderWorkspace, "provider");
             let mut out = state
-                .get_provider_workspace(req.org_set.as_deref(), &auth.principal_id)
+                .get_provider_workspace(req.org_set.as_deref(), &auth)
                 .await;
             out.revision = Some(rev.clone());
             Ok((out, Some(rev)))

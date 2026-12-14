@@ -1276,7 +1276,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:641a59f707fc82c896de6a1e0f61d4c2c2d637faa5621bee613a5ea26066405f -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:67e2c61affbb73663ef32b27ba17e2b124c60c2e98811c7094b682385529a3b2 -->
 ---
 id: ref-error-codes
 type: reference
@@ -1298,7 +1298,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (685 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (697 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1308,6 +1308,17 @@ Generated automatically from `contracts/codes/registry.toml` (685 registered cod
 | `GRDR-ACP-0004` | `grdr-acp` | `programs/grdr-acp/src/lib.rs` |
 | `GRDR-ACP-0005` | `grdr-acp` | `programs/grdr-acp/src/lib.rs` |
 | `GRDR-ACP-0006` | `grdr-acp` | `programs/grdr-acp/src/lib.rs` |
+| `GRDR-ACTIVITY-0001` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0002` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0003` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0004` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0005` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0006` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0007` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0008` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0009` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0010` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
+| `GRDR-ACTIVITY-0011` | `grdr-model` | `crates/grdr-model/src/activity/error.rs` |
 | `GRDR-AGENTS-0001` | `grdr-agents` | `crates/grdr-agents/src/install.rs` |
 | `GRDR-AGENTS-0002` | `grdr-agents` | `crates/grdr-agents/src/install.rs` |
 | `GRDR-AGENTS-0003` | `grdr-agents` | `crates/grdr-agents/src/json_edit.rs` |
@@ -1611,6 +1622,7 @@ Generated automatically from `contracts/codes/registry.toml` (685 registered cod
 | `GRDR-HOOK-0006` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0007` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
 | `GRDR-HOOK-0008` | `grdr-hook` | `programs/grdr-hook/src/ipc_client.rs` |
+| `GRDR-HOOK-0009` | `grdr-hook` | `programs/grdr-hook/benches/hook_lookup.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0002` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0003` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |

@@ -36,6 +36,7 @@ const TOKEN_LENGTH: usize = TOKEN_BYTES * 2;
 const LAUNCH_STYLE: &str = "pre { white-space: pre-wrap; overflow-wrap: anywhere; }";
 const LOCAL_SCOPES: &[&str] = &[
     "activity:read",
+    "activity:write",
     "audit:read",
     "compliance:read",
     "integrations:read",
