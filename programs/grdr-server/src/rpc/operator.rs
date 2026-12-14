@@ -120,14 +120,14 @@ pub async fn stage_config_revision(
         request,
         move |state, auth, req: StageConfigRevisionRequest| async move {
             let if_match = extract_if_match(&headers)?;
-            let revision = state
+            let (revision, etag) = state
                 .stage_config_revision(req, &auth, if_match.as_deref())
                 .await?;
             Ok((
                 StageConfigRevisionResponse {
                     revision: Some(revision),
                 },
-                None,
+                Some(etag),
             ))
         },
     )
@@ -145,7 +145,7 @@ pub async fn apply_config_revision(
         request,
         move |state, auth, req: ApplyConfigRevisionRequest| async move {
             let if_match = extract_if_match(&headers)?;
-            let (cfg, rev) = state
+            let (cfg, rev, etag) = state
                 .apply_config_revision(&req.revision_id, &auth, if_match.as_deref())
                 .await?;
             Ok((
@@ -153,7 +153,7 @@ pub async fn apply_config_revision(
                     runtime_config: Some(cfg),
                     applied_revision: Some(rev),
                 },
-                None,
+                Some(etag),
             ))
         },
     )
@@ -171,7 +171,7 @@ pub async fn rollback_config_revision(
         request,
         move |state, auth, req: RollbackConfigRevisionRequest| async move {
             let if_match = extract_if_match(&headers)?;
-            let (cfg, rev) = state
+            let (cfg, rev, etag) = state
                 .rollback_config_revision(
                     req.target_revision_id.as_deref(),
                     &req.reason,
@@ -184,7 +184,7 @@ pub async fn rollback_config_revision(
                     runtime_config: Some(cfg),
                     rolled_back_revision: Some(rev),
                 },
-                None,
+                Some(etag),
             ))
         },
     )
@@ -202,10 +202,10 @@ pub async fn run_upgrade_preflight(
         request,
         move |state, auth, req: RunUpgradePreflightRequest| async move {
             let if_match = extract_if_match(&headers)?;
-            let out = state
+            let (out, etag) = state
                 .run_upgrade_preflight(&req.target_version, &auth, if_match.as_deref())
                 .await?;
-            Ok((out, None))
+            Ok((out, Some(etag)))
         },
     )
     .await
@@ -222,14 +222,14 @@ pub async fn reset_target_breaker(
         request,
         move |state, auth, req: ResetTargetBreakerRequest| async move {
             let if_match = extract_if_match(&headers)?;
-            let target = state
+            let (target, etag) = state
                 .reset_target_breaker(&req.target_id, &auth, if_match.as_deref())
                 .await?;
             Ok((
                 ResetTargetBreakerResponse {
                     target: Some(target),
                 },
-                None,
+                Some(etag),
             ))
         },
     )
@@ -244,10 +244,10 @@ pub async fn run_backup_drill(State(state): State<AppState>, request: Request<Bo
         request,
         move |state, auth, req: RunBackupDrillRequest| async move {
             let if_match = extract_if_match(&headers)?;
-            let drill = state
+            let (drill, etag) = state
                 .run_backup_drill(&req.kind, req.note.as_deref(), &auth, if_match.as_deref())
                 .await?;
-            Ok((RunBackupDrillResponse { drill: Some(drill) }, None))
+            Ok((RunBackupDrillResponse { drill: Some(drill) }, Some(etag)))
         },
     )
     .await
@@ -317,14 +317,14 @@ pub async fn approve_server_certificate_switch(
         request,
         move |state, auth, req: ApproveServerCertificateSwitchRequest| async move {
             let if_match = extract_if_match(&headers)?;
-            let progress = state
+            let (progress, revision) = state
                 .approve_server_certificate_switch(&req.next_pin, &auth, if_match.as_deref())
                 .await?;
             Ok((
                 ApproveServerCertificateSwitchResponse {
                     rotation: Some(rotation_to_proto(&progress)),
                 },
-                None,
+                Some(revision),
             ))
         },
     )

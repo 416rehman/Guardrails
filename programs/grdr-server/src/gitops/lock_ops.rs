@@ -15,19 +15,18 @@ use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 use crate::step_up::{ChallengeOut, new_nonce};
 use crate::store::AppState;
-use crate::store::kv::{Expect, etag_mismatch};
+use crate::store::kv::{Expect, KvError, etag_mismatch};
 
 use super::binding::{
-    PackChange, append_operator_audit_entry, apply_packs_to_store, failed_precondition,
-    invalid_arg, require_operator_plane, validate_binding_request,
+    failed_precondition, invalid_arg, require_operator_plane, validate_binding_request,
 };
 use super::diff::compute_policy_diff;
+use super::lock_apply::ApplyFailure;
 use super::operations::agent_propose_only_err;
-use super::store::{BINDING_KEY, GitopsStore, NS_BINDING, NS_OPERATIONS};
+use super::store::{GitopsStore, NS_OPERATIONS};
 use super::types::{
-    AttestRequest, Attestation, BindingChangeRequest, DriftStatus, EditAnywayRequest,
-    GitopsBinding, GitopsOperation, GitopsOperationState, GitopsSourceKind, IssuedChallenge,
-    LockChange,
+    AttestRequest, Attestation, BindingChangeRequest, EditAnywayRequest, GitopsBinding,
+    GitopsOperation, GitopsOperationState, GitopsSourceKind, IssuedChallenge, LockChange,
 };
 
 const DIFF_HASH_DOMAIN: &str = "grdr.gitops.lock-change.v1";
@@ -44,7 +43,11 @@ fn attest_payload(op_id: &str, diff_hash: &str, nonce: &str, principal: &str) ->
     format!("{op_id}|{diff_hash}|{nonce}|{principal}").into_bytes()
 }
 
-fn lock_change_hash(change: &LockChange, before: &str, after: &str) -> Result<String, ApiError> {
+pub(super) fn lock_change_hash(
+    change: &LockChange,
+    before: &str,
+    after: &str,
+) -> Result<String, ApiError> {
     let encoded = serde_json::to_vec(&(change, before, after))
         .map_err(|e| invalid_arg("CHANGE_NOT_SERIALISABLE", &e.to_string()))?;
     Ok(domain_sha256_hex(DIFF_HASH_DOMAIN, &encoded))
@@ -135,10 +138,6 @@ impl GitopsStore {
         diff_hash: String,
         effective_hash_before: String,
     ) -> Result<GitopsOperation, ApiError> {
-        let audit_kind = match &change {
-            LockChange::EditPolicy { .. } => "policy.gitops.edit_anyway.requested",
-            LockChange::ReplaceBinding { .. } => "policy.gitops.binding_change.requested",
-        };
         let mut op = GitopsOperation {
             id: format!("gop_{}", Uuid::now_v7().simple()),
             version: 0,
@@ -152,15 +151,19 @@ impl GitopsStore {
             attestations: Vec::new(),
             created_unix: Timestamp::now().as_second(),
         };
-        let summary = auth.with_confirm_note(format!(
-            "Requested GitOps operation {} ({}): {}",
-            op.id, audit_kind, op.reason
-        ));
-        let intent = app_state
-            .record_operator_audit(&auth.principal_id, audit_kind, &summary, &op.id)
-            .await
-            .map_err(ApiError::from_coded)?;
         let _gate = self.op_kv.lock().await;
+        let summary = auth.with_confirm_note(format!(
+            "Requested a two-operator GitOps change: {}",
+            op.reason
+        ));
+        let intent = audit_operation(
+            app_state,
+            &auth.principal_id,
+            "policy.gitops.operation.requested",
+            &summary,
+            &op.id,
+        )
+        .await?;
         match self.op_kv.put(NS_OPERATIONS, &op.id, Expect::Absent, &op) {
             Ok(version) => {
                 op.version = version;
@@ -197,7 +200,9 @@ impl GitopsStore {
         let expires_unix = now.saturating_add(lifetime);
 
         let _gate = self.op_kv.lock().await;
-        let mut op = self.load_open_operation(operation_id, now)?;
+        let mut op = self
+            .load_open_operation(app_state, operation_id, now)
+            .await?;
         let version = op.version;
         op.challenges
             .retain(|c| c.principal_id != auth.principal_id);
@@ -207,16 +212,15 @@ impl GitopsStore {
             expires_unix,
         });
         let summary =
-            auth.with_confirm_note(format!("Issued GitOps attestation challenge for {}", op.id));
-        let intent = app_state
-            .record_operator_audit(
-                &auth.principal_id,
-                "policy.gitops.challenge.issued",
-                &summary,
-                &op.id,
-            )
-            .await
-            .map_err(ApiError::from_coded)?;
+            auth.with_confirm_note("Issued an approval challenge for a two-operator GitOps change");
+        let intent = audit_operation(
+            app_state,
+            &auth.principal_id,
+            "policy.gitops.operation.challenge_issued",
+            &summary,
+            operation_id,
+        )
+        .await?;
         if let Err(err) = self
             .op_kv
             .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)
@@ -252,7 +256,9 @@ impl GitopsStore {
         let now = Timestamp::now().as_second();
         let _policy = self.lock_policy_writes().await;
         let _gate = self.op_kv.lock().await;
-        let mut op = self.load_open_operation(operation_id, now)?;
+        let mut op = self
+            .load_open_operation(app_state, operation_id, now)
+            .await?;
         let version = op.version;
         if let Some(want) = expected_version
             && want != version
@@ -284,8 +290,23 @@ impl GitopsStore {
             )
             .is_ok();
         if !proven {
-            self.op_kv
-                .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)?;
+            let summary = auth
+                .with_confirm_note("Refused an approval proof for a two-operator GitOps change");
+            audit_operation(
+                app_state,
+                &auth.principal_id,
+                "policy.gitops.operation.attestation_rejected",
+                &summary,
+                operation_id,
+            )
+            .await?;
+            self.consume_rejected_challenge(
+                operation_id,
+                version,
+                &op,
+                &issued,
+                app_state.limits.server.operator.cas_attempts,
+            );
             return Err(failed_precondition(
                 "ATTESTATION_REJECTED",
                 "The proof does not match this operation, challenge and operator.",
@@ -309,64 +330,78 @@ impl GitopsStore {
             .attestations
             .iter()
             .any(|a| a.principal_id != op.requested_by);
-        if !(requester_proved && other_proved) {
-            let summary = auth.with_confirm_note(format!(
-                "Recorded GitOps attestation for {} ({}/2)",
-                op.id,
-                op.attestations.len()
-            ));
-            let intent = app_state
-                .record_operator_audit(
-                    &auth.principal_id,
-                    "policy.gitops.attestation.recorded",
-                    &summary,
-                    &op.id,
-                )
-                .await
-                .map_err(ApiError::from_coded)?;
-            match self
-                .op_kv
-                .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)
-            {
-                Ok(next_version) => {
-                    op.version = next_version;
-                    auth.mark_confirm_audit_recorded();
-                    return Ok(AttestOutcome {
-                        operation: op,
-                        binding: None,
-                    });
-                }
-                Err(err) => {
-                    app_state.record_operator_abort(&intent).await;
-                    return Err(err.into());
-                }
+        let summary = auth.with_confirm_note("Proved approval of a two-operator GitOps change");
+        let intent = audit_operation(
+            app_state,
+            &auth.principal_id,
+            "policy.gitops.operation.attested",
+            &summary,
+            operation_id,
+        )
+        .await?;
+        let complete = requester_proved && other_proved;
+        if complete {
+            op.state = GitopsOperationState::Applying;
+        }
+        match self
+            .op_kv
+            .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)
+        {
+            Ok(stored) => {
+                op.version = stored;
+                auth.mark_confirm_audit_recorded();
             }
+            Err(err) => {
+                app_state.record_operator_abort(&intent).await;
+                return Err(err.into());
+            }
+        }
+        if !complete {
+            return Ok(AttestOutcome {
+                operation: op,
+                binding: None,
+            });
         }
 
         let outcome = self.apply_operation(app_state, auth, &op).await;
-        match outcome {
-            Ok(binding) => {
-                op.state = GitopsOperationState::Applied;
-                op.version =
-                    self.op_kv
-                        .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)?;
-                auth.mark_confirm_audit_recorded();
-                Ok(AttestOutcome {
-                    operation: op,
-                    binding: Some(binding),
-                })
-            }
-            Err(err) => {
-                op.state = GitopsOperationState::Expired;
-                self.op_kv
-                    .put(NS_OPERATIONS, operation_id, Expect::Version(version), &op)?;
-                Err(err)
-            }
-        }
+        let (state, kind, summary) = match &outcome {
+            Ok(_) => (
+                GitopsOperationState::Applied,
+                "policy.gitops.operation.applied",
+                auth.with_confirm_note("Applied a two-operator GitOps change"),
+            ),
+            Err(ApplyFailure::BindingNotUpdated(_)) => (
+                GitopsOperationState::Applied,
+                "policy.gitops.operation.applied",
+                auth.with_confirm_note(
+                    "Applied a two-operator GitOps change; the GitOps binding could not record it",
+                ),
+            ),
+            Err(ApplyFailure::NotApplied(_)) => (
+                GitopsOperationState::Expired,
+                "policy.gitops.operation.expired",
+                auth.with_confirm_note(
+                    "A two-operator GitOps change could not be applied and expired",
+                ),
+            ),
+        };
+        op.state = state;
+        self.settle_operation(app_state, &auth.principal_id, &mut op, kind, &summary)
+            .await;
+        outcome
+            .map(|binding| AttestOutcome {
+                operation: op,
+                binding: Some(binding),
+            })
+            .map_err(ApplyFailure::into_error)
     }
 
-    fn load_open_operation(
+    /// Loads an operation that still takes challenges and proofs. An operation left `Applying`
+    /// past its approval window (its outcome write failed) is settled here as well as by the
+    /// background sweep (`lock_sweep.rs`), so it is never served as an apply in progress.
+    async fn load_open_operation(
         &self,
+        app_state: &AppState,
         operation_id: &str,
         now: i64,
     ) -> Result<GitopsOperation, ApiError> {
@@ -378,132 +413,102 @@ impl GitopsStore {
             })?;
         let mut op = loaded.value;
         op.version = loaded.version;
-        let ttl = self.limits.server.rest.edit_anyway_ttl_secs;
-        let age = now.saturating_sub(op.created_unix);
-        if op.state != GitopsOperationState::AwaitingAttestations
-            || u64::try_from(age).is_ok_and(|age| age >= ttl)
-        {
-            return Err(failed_precondition(
-                "GITOPS_OPERATION_NOT_PENDING",
-                "This operation was already applied or has expired.",
-            ));
+        let expired = self.window_ended(&op, now);
+        if op.state == GitopsOperationState::Applying && expired {
+            self.settle_stale(app_state, op).await?;
+        } else if op.state == GitopsOperationState::AwaitingAttestations && !expired {
+            return Ok(op);
         }
-        Ok(op)
+        Err(failed_precondition(
+            "GITOPS_OPERATION_NOT_PENDING",
+            "This operation was already applied or has expired.",
+        ))
     }
 
-    async fn apply_operation(
+    /// Consumes a rejected challenge best-effort without masking `ATTESTATION_REJECTED` on error.
+    pub(super) fn consume_rejected_challenge(
         &self,
-        app_state: &AppState,
-        auth: &AuthContext,
-        op: &GitopsOperation,
-    ) -> Result<GitopsBinding, ApiError> {
-        let approvers = vec![op.requested_by.clone(), other_approver(op)];
-        match &op.change {
-            LockChange::EditPolicy { operations } => {
-                let current_packs = app_state.inner.read().await.packs.clone();
-                let (diff, candidates, errors) = compute_policy_diff(&current_packs, operations)?;
-                let recomputed = lock_change_hash(
-                    &op.change,
-                    &diff.effective_hash_before,
-                    &diff.effective_hash_after,
-                )?;
-                if !errors.is_empty() || recomputed != op.diff_hash {
-                    return Err(etag_mismatch(
-                        "Policy packs changed since the operation was requested; request it again.",
-                    ));
-                }
-                let existing = self.load_binding()?.ok_or_else(|| {
-                    failed_precondition("GITOPS_NOT_LOCKED", "The GitOps binding no longer exists.")
-                })?;
-                let operator_summary =
-                    auth.with_confirm_note(format!("GitOps EditAnyway bypass: {}", op.reason));
-                apply_packs_to_store(
-                    app_state,
-                    candidates,
-                    Some(&op.effective_hash_before),
-                    PackChange::Operator {
-                        operators: &approvers.join(","),
-                        source: grdr_model::PolicyAuditSource::Api,
-                        source_ref: None,
-                        change_id: &op.id,
-                        operator_summary: &operator_summary,
-                        tenant_summary: "Policy packs edited outside the GitOps source with two-operator approval",
-                        bypass: true,
-                    },
-                )
-                .await?;
-                let mut binding = existing.value;
-                binding.drift_status = DriftStatus::Drifted;
-                binding.actual_effective_hash = diff.effective_hash_after;
-                binding.updated_at = Timestamp::now().to_string();
-                binding.edit_anyway_approvers = approvers;
-                match self.op_kv.put(
-                    NS_BINDING,
-                    BINDING_KEY,
-                    Expect::Version(existing.version),
-                    &binding,
-                ) {
-                    Ok(version) => {
-                        binding.version = version;
-                        Ok(binding)
-                    }
-                    Err(err) => {
-                        tracing::error!(error = ?err, "GitOps binding update failed after an EditAnyway was applied");
-                        self.mark_binding_drifted(app_state).await;
-                        Err(err.into())
-                    }
-                }
+        operation_id: &str,
+        expected_version: u64,
+        updated: &GitopsOperation,
+        issued: &IssuedChallenge,
+        cas_attempts: usize,
+    ) {
+        if let Err(err) = self.try_consume_rejected_challenge(
+            operation_id,
+            expected_version,
+            updated,
+            issued,
+            cas_attempts,
+        ) {
+            tracing::warn!(
+                operation = %operation_id,
+                principal = %issued.principal_id,
+                error = ?err,
+                "failed removing rejected GitOps approval challenge"
+            );
+        }
+    }
+
+    fn try_consume_rejected_challenge(
+        &self,
+        operation_id: &str,
+        expected_version: u64,
+        updated: &GitopsOperation,
+        issued: &IssuedChallenge,
+        cas_attempts: usize,
+    ) -> Result<(), KvError> {
+        let mut last_err = match self.op_kv.put(
+            NS_OPERATIONS,
+            operation_id,
+            Expect::Version(expected_version),
+            updated,
+        ) {
+            Ok(_) => return Ok(()),
+            Err(err @ KvError::Mismatch { .. }) => err,
+            Err(err) => return Err(err),
+        };
+        for _ in 0..cas_attempts.max(1) {
+            let Some(mut latest) = self
+                .op_kv
+                .get::<GitopsOperation>(NS_OPERATIONS, operation_id)?
+            else {
+                return Ok(());
+            };
+            let before = latest.value.challenges.len();
+            latest
+                .value
+                .challenges
+                .retain(|c| !(c.principal_id == issued.principal_id && c.nonce == issued.nonce));
+            if latest.value.challenges.len() == before {
+                return Ok(());
             }
-            LockChange::ReplaceBinding { binding: request } => {
-                let existing = self.load_binding()?.ok_or_else(|| {
-                    failed_precondition("GITOPS_NOT_LOCKED", "The GitOps binding no longer exists.")
-                })?;
-                let mut next = self
-                    .binding_from_request(
-                        app_state,
-                        request,
-                        &approvers.join(","),
-                        existing.value.bundle_version,
-                    )
-                    .await?;
-                next.edit_anyway_approvers = approvers.clone();
-                let summary = auth.with_confirm_note(format!(
-                    "GitOps binding changed to {:?}: {}",
-                    next.source, op.reason
-                ));
-                let intent = append_operator_audit_entry(
-                    app_state,
-                    &approvers.join(","),
-                    "policy.gitops.binding.changed",
-                    &summary,
-                )
-                .await?;
-                match self.op_kv.put(
-                    NS_BINDING,
-                    BINDING_KEY,
-                    Expect::Version(existing.version),
-                    &next,
-                ) {
-                    Ok(version) => {
-                        next.version = version;
-                        Ok(next)
-                    }
-                    Err(err) => {
-                        app_state.record_operator_abort(&intent).await;
-                        Err(err.into())
-                    }
-                }
+            match self.op_kv.put(
+                NS_OPERATIONS,
+                operation_id,
+                Expect::Version(latest.version),
+                &latest.value,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(err @ KvError::Mismatch { .. }) => last_err = err,
+                Err(err) => return Err(err),
             }
         }
+        Err(last_err)
     }
 }
 
-fn other_approver(op: &GitopsOperation) -> String {
-    op.attestations
-        .iter()
-        .find(|a| a.principal_id != op.requested_by)
-        .map(|a| a.principal_id.clone())
-        .unwrap_or_default()
+pub(super) async fn audit_operation(
+    app_state: &AppState,
+    actor: &str,
+    kind: &str,
+    summary: &str,
+    operation_id: &str,
+) -> Result<crate::store::OperatorAuditRecord, ApiError> {
+    app_state
+        .record_operator_audit(actor, kind, summary, operation_id)
+        .await
+        .map_err(ApiError::from_coded)
 }
 
 fn require_reason(reason: &str) -> Result<(), ApiError> {

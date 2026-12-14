@@ -683,7 +683,11 @@ async fn read_rotation(app: &Router, if_none_match: Option<&str>) -> (StatusCode
     (response.status(), etag)
 }
 
-async fn approve_if_match(app: &Router, next_pin: &str, if_match: &str) -> (StatusCode, Value) {
+async fn approve_if_match(
+    app: &Router,
+    next_pin: &str,
+    if_match: &str,
+) -> (StatusCode, Value, String) {
     let auth_header = format!("Bearer {OPERATOR_TOKEN}");
     let raw = json!({ "nextPin": next_pin }).to_string();
     let src = crate::confirm::test_support::pair_headers(&[
@@ -713,12 +717,19 @@ async fn approve_if_match(app: &Router, next_pin: &str, if_match: &str) -> (Stat
         .await
         .expect("response");
     let status = response.status();
+    let etag = response
+        .headers()
+        .get(header::ETAG)
+        .and_then(|tag| tag.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body");
     (
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        etag,
     )
 }
 
@@ -741,7 +752,7 @@ async fn an_approval_honours_if_match_and_changes_the_rotation_etag() {
     let (status, _) = read_rotation(&operator, Some(&before)).await;
     assert_eq!(status, StatusCode::NOT_MODIFIED);
 
-    let (status, body) = approve_if_match(&operator, &new_pin, "\"0000000000000000-v0\"").await;
+    let (status, body, _) = approve_if_match(&operator, &new_pin, "\"0000000000000000-v0\"").await;
     assert_eq!(
         status,
         StatusCode::CONFLICT,
@@ -755,7 +766,7 @@ async fn an_approval_honours_if_match_and_changes_the_rotation_etag() {
             .switch_approved
     );
 
-    let (status, body) = approve_if_match(&operator, &new_pin, &before).await;
+    let (status, body, approved) = approve_if_match(&operator, &new_pin, &before).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, after) = read_rotation(&operator, Some(&before)).await;
     assert_eq!(
@@ -764,7 +775,8 @@ async fn an_approval_honours_if_match_and_changes_the_rotation_etag() {
         "a cached read does not outlive the approval"
     );
     assert_ne!(after, before);
-    let (status, body) = approve_if_match(&operator, &new_pin, &before).await;
+    assert_eq!(approved, after, "the approval returns the new ETag");
+    let (status, body, _) = approve_if_match(&operator, &new_pin, &before).await;
     assert_eq!(
         status,
         StatusCode::CONFLICT,
@@ -781,8 +793,12 @@ async fn an_approval_honours_if_match_and_changes_the_rotation_etag() {
         "the decision is operator state"
     );
     assert!(
-        !stored(&server.state.kv),
-        "the decision never reaches tenant_kv"
+        server
+            .state
+            .kv
+            .get::<Value>(SERVER_TLS_ROTATION, "switch")
+            .is_err(),
+        "the tenant realm cannot reach the decision"
     );
 }
 

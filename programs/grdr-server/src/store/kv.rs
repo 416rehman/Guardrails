@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use grdr_model::CodedError;
-use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
+use grdr_model::error::{CODE_POLICY_DENIED, CODE_STORE_CORRUPT, CODE_STORE_IO};
+use grdr_ports::operator_namespaces::is_operator_only_namespace;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -26,13 +27,12 @@ enum KvRealm {
 
 #[derive(Clone)]
 enum KvBackend {
-    Relational {
-        store: Arc<EmbeddedStorage>,
-        realm: KvRealm,
-    },
+    Relational(Arc<EmbeddedStorage>),
     Process {
         map: Arc<Mutex<ProcessMap>>,
         jobs: Arc<grdr_jobs::SqliteJobJournal>,
+        #[cfg(test)]
+        clock: Arc<Mutex<Option<jiff::Timestamp>>>,
         token_uses: Arc<grdr_rel_sqlite::SqliteRelationalStore>,
     },
 }
@@ -56,6 +56,12 @@ pub enum KvError {
     Mismatch { current: Option<u64> },
 }
 
+/// A record as stored, before it is decoded.
+pub struct RawRecord {
+    pub key: String,
+    raw: String,
+}
+
 #[derive(serde::Deserialize)]
 struct VersionOnly {
     version: u64,
@@ -66,6 +72,7 @@ struct VersionOnly {
 #[derive(Clone)]
 pub struct DurableKv {
     backend: KvBackend,
+    realm: KvRealm,
     gate: Arc<tokio::sync::Mutex<()>>,
     /// Makes writes in a namespace fail, to test what callers do when the store refuses a write.
     #[cfg(test)]
@@ -88,19 +95,39 @@ impl DurableKv {
         realm: KvRealm,
     ) -> Result<Self, CodedError> {
         let backend = match storage {
-            Some(store) => KvBackend::Relational { store, realm },
+            Some(store) => KvBackend::Relational(store),
             None => KvBackend::Process {
                 map: Arc::new(Mutex::new(BTreeMap::new())),
                 jobs: Arc::new(grdr_jobs::SqliteJobJournal::open_in_memory()?),
+                #[cfg(test)]
+                clock: Arc::new(Mutex::new(None)),
                 token_uses: Arc::new(grdr_rel_sqlite::SqliteRelationalStore::open_in_memory()?),
             },
         };
         Ok(Self {
             backend,
+            realm,
             gate: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             failing: Arc::new(Mutex::new(None)),
         })
+    }
+
+    /// The tenant realm never reaches an operator-only namespace (`D-70`), whatever the caller
+    /// asks for; the operator realm keeps its own table.
+    fn admit(&self, namespace: &str) -> Result<(), KvError> {
+        if self.realm == KvRealm::Tenant && is_operator_only_namespace(namespace) {
+            tracing::error!(
+                namespace,
+                "tenant KV access to an operator-only namespace refused"
+            );
+            return Err(KvError::Storage(CodedError::new(
+                CODE_POLICY_DENIED,
+                format!("Namespace `{namespace}` belongs to the operator realm."),
+                "Read and write operator state through the operator plane.",
+            )));
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -126,23 +153,61 @@ impl DurableKv {
 
     pub(crate) fn jobs_journal(&self) -> &(dyn grdr_ports::JobPort + Send + Sync) {
         match &self.backend {
-            KvBackend::Relational { store, .. } => store.jobs(),
+            KvBackend::Relational(store) => store.jobs(),
             KvBackend::Process { jobs, .. } => jobs.as_ref(),
+        }
+    }
+
+    /// Current UTC time from a shared relational database clock, or `None` when the store is
+    /// local and shares this process's clock.
+    pub(crate) fn trusted_clock(&self) -> Result<Option<jiff::Timestamp>, KvError> {
+        match &self.backend {
+            KvBackend::Relational(store) => {
+                let Some(ms) = store.trusted_clock_ms().map_err(KvError::Storage)? else {
+                    return Ok(None);
+                };
+                jiff::Timestamp::from_millisecond(ms)
+                    .map(Some)
+                    .map_err(|err| io_err(format!("invalid relational clock timestamp: {err}")))
+            }
+            KvBackend::Process {
+                #[cfg(test)]
+                clock,
+                ..
+            } => {
+                #[cfg(test)]
+                {
+                    Ok(*clock
+                        .lock()
+                        .map_err(|_| io_err("process clock mutex poisoned".into()))?)
+                }
+                #[cfg(not(test))]
+                Ok(None)
+            }
         }
     }
 
     pub(crate) fn token_use_repo(&self) -> Arc<dyn grdr_ports::TokenUseRepo + Send + Sync> {
         match &self.backend {
-            KvBackend::Relational { store, .. } => store.token_use_repo(),
+            KvBackend::Relational(store) => store.token_use_repo(),
             KvBackend::Process { token_uses, .. } => {
                 Arc::clone(token_uses) as Arc<dyn grdr_ports::TokenUseRepo + Send + Sync>
             }
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_trusted_clock_for_test(&self, now: Option<jiff::Timestamp>) {
+        if let KvBackend::Process { clock, .. } = &self.backend
+            && let Ok(mut guard) = clock.lock()
+        {
+            *guard = now;
+        }
+    }
+
     pub(crate) fn jobs_port(&self) -> Arc<dyn grdr_ports::JobPort + Send + Sync> {
         match &self.backend {
-            KvBackend::Relational { store, .. } => store.jobs_port(),
+            KvBackend::Relational(store) => store.jobs_port(),
             KvBackend::Process { jobs, .. } => {
                 Arc::clone(jobs) as Arc<dyn grdr_ports::JobPort + Send + Sync>
             }
@@ -174,6 +239,20 @@ impl DurableKv {
             .collect()
     }
 
+    /// Every record under `key_prefix` as stored, so a caller can compare a record's fingerprint
+    /// with one it already decoded before paying for decoding it again.
+    pub fn list_records(
+        &self,
+        namespace: &str,
+        key_prefix: &str,
+    ) -> Result<Vec<RawRecord>, KvError> {
+        Ok(self
+            .list_raw(namespace, key_prefix)?
+            .into_iter()
+            .map(|(key, raw)| RawRecord { key, raw })
+            .collect())
+    }
+
     /// Like `list`, but skips records that no longer decode and returns how many it skipped.
     pub fn list_decodable<T: DeserializeOwned>(
         &self,
@@ -195,18 +274,15 @@ impl DurableKv {
         namespace: &str,
         key_prefix: &str,
     ) -> Result<Vec<(String, String)>, KvError> {
-        let rows = match &self.backend {
-            KvBackend::Relational {
-                store,
-                realm: KvRealm::Tenant,
-            } => store.kv_list(namespace).map_err(KvError::Storage)?,
-            KvBackend::Relational {
-                store,
-                realm: KvRealm::Operator,
-            } => store
+        self.admit(namespace)?;
+        let rows = match (&self.backend, self.realm) {
+            (KvBackend::Relational(store), KvRealm::Tenant) => {
+                store.kv_list(namespace).map_err(KvError::Storage)?
+            }
+            (KvBackend::Relational(store), KvRealm::Operator) => store
                 .operator_kv_list(namespace)
                 .map_err(KvError::Storage)?,
-            KvBackend::Process { map, .. } => {
+            (KvBackend::Process { map, .. }, _) => {
                 let guard = lock_process(map)?;
                 guard
                     .iter()
@@ -291,24 +367,19 @@ impl DurableKv {
         key: &str,
         value: &T,
     ) -> Result<(), KvError> {
+        self.admit(namespace)?;
         #[cfg(test)]
         self.reject_failing_write(namespace)?;
         let raw = serde_json::to_string(&Versioned { version: 1, value })
             .map_err(|e| io_err(format!("encode `{namespace}/{key}`: {e}")))?;
-        let inserted = match &self.backend {
-            KvBackend::Relational {
-                store,
-                realm: KvRealm::Tenant,
-            } => store
+        let inserted = match (&self.backend, self.realm) {
+            (KvBackend::Relational(store), KvRealm::Tenant) => store
                 .kv_insert(namespace, key, &raw)
                 .map_err(KvError::Storage)?,
-            KvBackend::Relational {
-                store,
-                realm: KvRealm::Operator,
-            } => store
+            (KvBackend::Relational(store), KvRealm::Operator) => store
                 .operator_kv_put_if_unchanged(namespace, key, None, &raw)
                 .map_err(KvError::Storage)?,
-            KvBackend::Process { map, .. } => {
+            (KvBackend::Process { map, .. }, _) => {
                 let mut guard = lock_process(map)?;
                 let slot = (namespace.to_owned(), key.to_owned());
                 match guard.entry(slot) {
@@ -328,39 +399,37 @@ impl DurableKv {
     }
 
     pub fn delete(&self, namespace: &str, key: &str) -> Result<(), KvError> {
+        self.admit(namespace)?;
         #[cfg(test)]
         self.reject_failing_write(namespace)?;
-        match &self.backend {
-            KvBackend::Relational {
-                store,
-                realm: KvRealm::Tenant,
-            } => store.kv_delete(namespace, key).map_err(KvError::Storage),
-            KvBackend::Relational {
-                store,
-                realm: KvRealm::Operator,
-            } => store
+        match (&self.backend, self.realm) {
+            (KvBackend::Relational(store), KvRealm::Tenant) => {
+                store.kv_delete(namespace, key).map_err(KvError::Storage)
+            }
+            (KvBackend::Relational(store), KvRealm::Operator) => store
                 .operator_kv_delete(namespace, key)
                 .map_err(KvError::Storage),
-            KvBackend::Process { map, .. } => {
+            (KvBackend::Process { map, .. }, _) => {
                 lock_process(map)?.remove(&(namespace.to_owned(), key.to_owned()));
                 Ok(())
             }
         }
     }
 
-    /// Deletes an operator-realm record only while its version still equals `expected_version`.
-    pub(crate) fn delete_if_version(
+    /// Deletes the entry only while it is still at `version`. Returns whether it was deleted, so
+    /// a record another writer changed since it was read is left in place.
+    pub fn delete_if_version(
         &self,
         namespace: &str,
         key: &str,
-        expected_version: u64,
+        version: u64,
     ) -> Result<bool, KvError> {
         #[cfg(test)]
         self.reject_failing_write(namespace)?;
         let Some(raw) = self.get_raw(namespace, key)? else {
             return Ok(false);
         };
-        if decode_version(namespace, key, &raw)? != expected_version {
+        if decode_version(namespace, key, &raw)? != version {
             return Ok(false);
         }
         self.delete_raw_if(namespace, key, &raw)
@@ -388,18 +457,15 @@ impl DurableKv {
     }
 
     fn get_raw(&self, namespace: &str, key: &str) -> Result<Option<String>, KvError> {
-        match &self.backend {
-            KvBackend::Relational {
-                store,
-                realm: KvRealm::Tenant,
-            } => store.kv_get(namespace, key).map_err(KvError::Storage),
-            KvBackend::Relational {
-                store,
-                realm: KvRealm::Operator,
-            } => store
+        self.admit(namespace)?;
+        match (&self.backend, self.realm) {
+            (KvBackend::Relational(store), KvRealm::Tenant) => {
+                store.kv_get(namespace, key).map_err(KvError::Storage)
+            }
+            (KvBackend::Relational(store), KvRealm::Operator) => store
                 .operator_kv_get(namespace, key)
                 .map_err(KvError::Storage),
-            KvBackend::Process { map, .. } => Ok(lock_process(map)?
+            (KvBackend::Process { map, .. }, _) => Ok(lock_process(map)?
                 .get(&(namespace.to_owned(), key.to_owned()))
                 .cloned()),
         }
@@ -412,22 +478,17 @@ impl DurableKv {
         expected: Option<&str>,
         raw: &str,
     ) -> Result<bool, KvError> {
+        self.admit(namespace)?;
         #[cfg(test)]
         self.reject_failing_write(namespace)?;
-        match &self.backend {
-            KvBackend::Relational {
-                store,
-                realm: KvRealm::Tenant,
-            } => store
+        match (&self.backend, self.realm) {
+            (KvBackend::Relational(store), KvRealm::Tenant) => store
                 .kv_put_if_unchanged(namespace, key, expected, raw)
                 .map_err(KvError::Storage),
-            KvBackend::Relational {
-                store,
-                realm: KvRealm::Operator,
-            } => store
+            (KvBackend::Relational(store), KvRealm::Operator) => store
                 .operator_kv_put_if_unchanged(namespace, key, expected, raw)
                 .map_err(KvError::Storage),
-            KvBackend::Process { map, .. } => {
+            (KvBackend::Process { map, .. }, _) => {
                 let mut guard = lock_process(map)?;
                 let slot = (namespace.to_owned(), key.to_owned());
                 if guard.get(&slot).map(String::as_str) != expected {
@@ -440,20 +501,14 @@ impl DurableKv {
     }
 
     fn delete_raw_if(&self, namespace: &str, key: &str, expected: &str) -> Result<bool, KvError> {
-        match &self.backend {
-            KvBackend::Relational {
-                store,
-                realm: KvRealm::Operator,
-            } => store
+        match (&self.backend, self.realm) {
+            (KvBackend::Relational(store), KvRealm::Operator) => store
                 .operator_kv_delete_if_unchanged(namespace, key, expected)
                 .map_err(KvError::Storage),
-            KvBackend::Relational {
-                realm: KvRealm::Tenant,
-                ..
-            } => Err(io_err(format!(
-                "delete_if_version is only supported for operator KV (`{namespace}/{key}`)"
+            (KvBackend::Relational(_), KvRealm::Tenant) => Err(io_err(format!(
+                "conditional delete of `{namespace}/{key}` is not offered in the tenant realm"
             ))),
-            KvBackend::Process { map, .. } => {
+            (KvBackend::Process { map, .. }, _) => {
                 let mut guard = lock_process(map)?;
                 let slot = (namespace.to_owned(), key.to_owned());
                 if guard.get(&slot).map(String::as_str) != Some(expected) {
@@ -463,6 +518,17 @@ impl DurableKv {
                 Ok(true)
             }
         }
+    }
+}
+
+impl RawRecord {
+    /// SHA-256 of the stored bytes, version included: any rewrite of the record changes it.
+    pub fn fingerprint(&self) -> String {
+        grdr_crypto::sha256_hex(self.raw.as_bytes())
+    }
+
+    pub fn decode<T: DeserializeOwned>(&self, namespace: &str) -> Result<Versioned<T>, KvError> {
+        decode(namespace, &self.key, &self.raw)
     }
 }
 
@@ -572,6 +638,30 @@ mod tests {
         let total: Versioned<u64> = kv.get("race", "counter").unwrap().unwrap();
         assert_eq!(total.value, WRITERS * BUMPS);
         assert_eq!(total.version, WRITERS * BUMPS);
+    }
+
+    #[test]
+    fn tenant_realm_refuses_every_operator_only_namespace() {
+        let tenant = DurableKv::new(None).unwrap();
+        let operator = DurableKv::new_operator(None).unwrap();
+        for ns in grdr_ports::operator_namespaces::OPERATOR_ONLY_NAMESPACES {
+            assert!(matches!(
+                tenant.put(ns, "k", Expect::Any, &"x"),
+                Err(KvError::Storage(ref e)) if e.code == CODE_POLICY_DENIED
+            ));
+            assert!(tenant.get::<String>(ns, "k").is_err());
+            assert!(tenant.list::<String>(ns, "").is_err());
+            assert!(tenant.delete(ns, "k").is_err());
+            assert!(matches!(
+                tenant.append(ns, "k", &"x"),
+                Err(KvError::Storage(ref e)) if e.code == CODE_POLICY_DENIED
+            ));
+            operator.put(ns, "k", Expect::Any, &"x").unwrap();
+            assert!(operator.get::<String>(ns, "k").unwrap().is_some());
+        }
+        tenant
+            .put("gitops.changes", "k", Expect::Any, &"x")
+            .unwrap();
     }
 
     #[test]
