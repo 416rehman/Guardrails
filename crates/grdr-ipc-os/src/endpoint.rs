@@ -178,16 +178,10 @@ fn require_safe_user_runtime_dir(dir: Option<&str>) -> Result<&str, IpcError> {
             "runtime directory `{raw}` contains invalid `.`, `..`, or empty segments"
         )));
     }
-    for forbidden in ["/tmp", "/var/tmp", "/private/tmp", "/dev/shm"] {
-        if trimmed == forbidden
-            || trimmed
-                .strip_prefix(forbidden)
-                .is_some_and(|rest| rest.starts_with('/'))
-        {
-            return Err(IpcError::InvalidAddress(format!(
-                "world-writable directory `{trimmed}` is forbidden for endpoint sockets"
-            )));
-        }
+    if grdr_wire::endpoint::is_under_forbidden_temp_prefix(trimmed) {
+        return Err(IpcError::InvalidAddress(format!(
+            "world-writable directory `{trimmed}` is forbidden for endpoint sockets"
+        )));
     }
     Ok(trimmed)
 }

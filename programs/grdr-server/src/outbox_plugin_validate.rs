@@ -167,10 +167,18 @@ fn validate_absolute_clean_path(
     if !path_obj.is_absolute()
         || path_obj
             .components()
-            .any(|c| matches!(c, Component::ParentDir))
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+        || trimmed
+            .split(['/', '\\'])
+            .any(|seg| seg == "." || seg == "..")
     {
         return Err(invalid(format!(
-            "Destination `{dest_id}` {field} must be an absolute path without `..` segments."
+            "Destination `{dest_id}` {field} must be an absolute path without `.` or `..` segments."
+        )));
+    }
+    if grdr_wire::endpoint::is_under_forbidden_temp_prefix(trimmed) {
+        return Err(invalid(format!(
+            "Destination `{dest_id}` {field} must not reside under a shared temporary directory."
         )));
     }
     Ok(())
@@ -202,12 +210,15 @@ fn validate_credential_flow(
         }
         Ok(())
     };
+    let integ_limits = &super::tuning::tuning()?.integrations;
+    let min_ttl = integ_limits.plugin_credential_min_ttl_secs;
+    let max_ttl = integ_limits.plugin_credential_max_ttl_secs;
     let check_ttl = |ttl: Option<i64>| -> Result<(), CodedError> {
         if let Some(secs) = ttl
-            && secs <= 0
+            && !(min_ttl..=max_ttl).contains(&secs)
         {
             return Err(invalid(format!(
-                "Destination `{dest_id}` credential_flow ttl_secs must be positive."
+                "Destination `{dest_id}` credential_flow ttl_secs {secs} must be within {min_ttl}..={max_ttl} seconds."
             )));
         }
         Ok(())
@@ -241,11 +252,7 @@ fn validate_credential_flow(
             ttl_secs,
             ..
         } => {
-            let trimmed_tenant = tenant_id.trim();
-            if trimmed_tenant.is_empty()
-                || !trimmed_tenant
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+            if !grdr_integrations::is_valid_entra_tenant_id(tenant_id)
                 || client_id.trim().is_empty()
                 || scope.trim().is_empty()
             {

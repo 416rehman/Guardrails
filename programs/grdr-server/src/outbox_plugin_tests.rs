@@ -473,7 +473,6 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
                 root_credential: None,
                 credential_ttl_secs: 300,
                 egress: EgressPolicy::for_org(&OrgEgressSettings::default()).expect("egress"),
-                extra_args: Vec::new(),
             },
             Arc::clone(&platform) as Arc<dyn PluginPlatform>,
         )
@@ -726,7 +725,6 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
                 root_credential: None,
                 credential_ttl_secs: 120,
                 egress: EgressPolicy::for_org(&OrgEgressSettings::default()).expect("egress"),
-                extra_args: Vec::new(),
             },
             Arc::clone(&plat_meta) as Arc<dyn PluginPlatform>,
         )
@@ -874,7 +872,6 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
                 root_credential: None,
                 credential_ttl_secs: 120,
                 egress: EgressPolicy::for_org(&OrgEgressSettings::default()).expect("egress"),
-                extra_args: Vec::new(),
             },
             Arc::clone(&plat_ev) as Arc<dyn PluginPlatform>,
         )
@@ -1378,5 +1375,202 @@ async fn disjoint_egress_and_secret_removal_evicts_cached_host_and_reports_degra
 
     drop(worker);
     drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plugin_spec_validation_enforces_ttl_bounds_temp_paths_and_entra_dot_segments() {
+    use super::dispatch::OutboxDestinationSpec;
+
+    let base_spec =
+        |bin_path: &str, keyring: Option<&str>, flow: Option<GrpcPluginCredentialSpec>| {
+            OutboxDestinationSpec {
+                destination_id: "plug-validate".to_owned(),
+                endpoint_url: "unix://plug-validate".to_owned(),
+                host_constraints: vec!["idp.example.test".to_owned()],
+                sink_kind: OutboxSinkKind::GrpcPlugin {
+                    plugin_id: "siem".to_owned(),
+                    binary_path: bin_path.to_owned(),
+                    binary_sha256: "aa".repeat(32),
+                    signing_identity: "ed25519:dGVzdA==".to_owned(),
+                    ipc_endpoint: if cfg!(windows) {
+                        r"\\.\pipe\grdr-plug-validate-test".to_owned()
+                    } else {
+                        "/opt/grdr/plug-validate.sock".to_owned()
+                    },
+                    pgp_keyring_path: keyring.map(str::to_owned),
+                    credential_flow: flow.map(Box::new),
+                    settings: BTreeMap::new(),
+                    capture_ceiling: "metadata".to_owned(),
+                },
+                paused: false,
+                feed: Default::default(),
+            }
+        };
+
+    let good_bin = if cfg!(windows) {
+        r"C:\opt\grdr\plug.exe"
+    } else {
+        "/opt/grdr/plug"
+    };
+    let good_oauth = |ttl: i64| GrpcPluginCredentialSpec::OAuthClientCredentials {
+        token_endpoint: "https://idp.example.test/token".to_owned(),
+        client_id: "cid".to_owned(),
+        client_secret_ref: SecretRef {
+            store: "keystore".to_owned(),
+            key: "k1".to_owned(),
+        },
+        scope: None,
+        ttl_secs: Some(ttl),
+    };
+
+    for bad_ttl in [-5, 0, 59, 901] {
+        let spec = base_spec(good_bin, None, Some(good_oauth(bad_ttl)));
+        assert!(
+            super::plugin_validate::validate_grpc_plugin_spec(&spec).is_err(),
+            "ttl_secs={bad_ttl} outside limits must be rejected"
+        );
+    }
+    for ok_ttl in [60, 900] {
+        let spec = base_spec(good_bin, None, Some(good_oauth(ok_ttl)));
+        assert!(
+            super::plugin_validate::validate_grpc_plugin_spec(&spec).is_ok(),
+            "ttl_secs={ok_ttl} at limit boundary must pass"
+        );
+    }
+
+    for bad_tenant in [".", "..", ".contoso", "contoso.", "a..b"] {
+        let flow = GrpcPluginCredentialSpec::EntraClientCredentials {
+            tenant_id: bad_tenant.to_owned(),
+            token_endpoint_override: None,
+            client_id: "cid".to_owned(),
+            client_secret_ref: SecretRef {
+                store: "keystore".to_owned(),
+                key: "k1".to_owned(),
+            },
+            scope: "https://graph.microsoft.com/.default".to_owned(),
+            ttl_secs: Some(120),
+        };
+        assert!(
+            super::plugin_validate::validate_grpc_plugin_spec(&base_spec(
+                good_bin,
+                None,
+                Some(flow)
+            ))
+            .is_err(),
+            "Entra tenant_id `{bad_tenant}` must be rejected"
+        );
+    }
+    let good_entra = GrpcPluginCredentialSpec::EntraClientCredentials {
+        tenant_id: "contoso.onmicrosoft.com".to_owned(),
+        token_endpoint_override: None,
+        client_id: "cid".to_owned(),
+        client_secret_ref: SecretRef {
+            store: "keystore".to_owned(),
+            key: "k1".to_owned(),
+        },
+        scope: "https://graph.microsoft.com/.default".to_owned(),
+        ttl_secs: Some(120),
+    };
+    assert!(
+        super::plugin_validate::validate_grpc_plugin_spec(&base_spec(
+            good_bin,
+            None,
+            Some(good_entra)
+        ))
+        .is_ok()
+    );
+
+    for bad_prefix in [
+        "/tmp/plug",
+        "/var/tmp/plug",
+        "/private/tmp/plug",
+        "/dev/shm/plug",
+    ] {
+        assert!(
+            super::plugin_validate::validate_grpc_plugin_spec(&base_spec(bad_prefix, None, None))
+                .is_err(),
+            "shared temp binary_path `{bad_prefix}` must be rejected"
+        );
+        assert!(
+            super::plugin_validate::validate_grpc_plugin_spec(&base_spec(
+                good_bin,
+                Some(bad_prefix),
+                None,
+            ))
+            .is_err(),
+            "shared temp pgp_keyring_path `{bad_prefix}` must be rejected"
+        );
+    }
+    let dot_bin = if cfg!(windows) {
+        r"C:\opt\.\plug.exe"
+    } else {
+        "/opt/./plug"
+    };
+    assert!(
+        super::plugin_validate::validate_grpc_plugin_spec(&base_spec(dot_bin, None, None)).is_err(),
+        "dot segment binary_path `{dot_bin}` must be rejected"
+    );
+}
+
+#[test]
+fn plugin_dispatch_error_mapping_and_windows_pipe_diagnostics() {
+    let transient = super::plugin_creds::map_plugin_dispatch_err(IntegrationError::Transient(
+        "token endpoint returned HTTP 503".into(),
+    ));
+    assert!(matches!(
+        transient,
+        super::deliver::DispatchError::Transient(_)
+    ));
+
+    let perm = super::plugin_creds::map_plugin_dispatch_err(
+        IntegrationError::PluginCredentialExchange("token endpoint returned HTTP 401".into()),
+    );
+    assert!(matches!(perm, super::deliver::DispatchError::Permanent(_)));
+
+    let foreign = super::plugin_ipc::format_windows_pipe_peer_error(
+        4242,
+        &grdr_peer_os::PeerError::ServerForeign,
+    );
+    assert!(matches!(foreign, IntegrationError::PluginTransport(_)));
+    let msg = foreign.to_string();
+    assert!(
+        msg.contains("O:<user_sid>") && msg.contains("BUILTIN\\Administrators"),
+        "expected actionable Windows SDDL owner hint, got: {msg}"
+    );
+    let mismatch = super::plugin_ipc::format_windows_pipe_sid_mismatch(4242, 9999);
+    assert!(mismatch.to_string().contains("O:<user_sid>"));
+}
+
+#[test]
+fn build_pinned_command_rejects_unpinned_or_swapped_binary_handle() {
+    use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
+
+    let dir = crate::boot_config::private_test_base_dir()
+        .join(format!("grdr-pin-cmd-{}", uuid::Uuid::now_v7().simple()));
+    crate::boot_config::create_private_scratch_dir(&dir);
+    let bin_a = dir.join("plug-a");
+    let bin_b = dir.join("plug-b");
+    std::fs::write(&bin_a, b"binary-a").expect("write a");
+    std::fs::write(&bin_b, b"binary-b").expect("write b");
+
+    let missing_pin = super::plugin_platform::build_pinned_command(&bin_a, None)
+        .expect_err("missing pinned handle must fail closed");
+    assert!(matches!(
+        missing_pin,
+        IntegrationError::PluginBinaryUntrusted(_)
+    ));
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let pinned_a =
+            open_nofollow_file(&bin_a, OpenNofollowAccess::ExecuteImage, 0).expect("open a");
+        let swapped = super::plugin_platform::build_pinned_command(&bin_b, Some(&pinned_a))
+            .expect_err("swapped binary identity must fail closed");
+        assert!(matches!(
+            swapped,
+            IntegrationError::PluginBinaryUntrusted(_)
+        ));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

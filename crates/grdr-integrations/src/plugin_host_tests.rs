@@ -342,7 +342,6 @@ fn base_host_config(egress: EgressPolicy) -> GrpcPluginConfig {
         root_credential: None,
         credential_ttl_secs: 120,
         egress,
-        extra_args: Vec::new(),
     }
 }
 
@@ -1193,6 +1192,7 @@ async fn ensure_client_credential_refresh_failure_records_error_in_host_health()
         .expect_err("refresh failure must propagate");
     assert!(matches!(err, IntegrationError::PluginCredentialExchange(_)));
     let snap = host.snapshot_health();
+    assert_eq!(snap.state, ConnectorHealth::Degraded);
     assert!(
         snap.error_total >= 1,
         "ensure_client refresh error must increment error_total, got {}",
@@ -1203,5 +1203,270 @@ async fn ensure_client_credential_refresh_failure_records_error_in_host_health()
         "expected credential refresh detail in snapshot: {}",
         snap.detail
     );
+    let queried = host.health().await.expect("health query");
+    assert_eq!(
+        queried.state,
+        ConnectorHealth::Degraded,
+        "host.health() must report Degraded after ensure_client credential refresh failure"
+    );
     let _ = host.stop().await;
+}
+
+#[tokio::test]
+async fn credential_exchange_maps_transient_http_statuses_for_oauth_and_sts() {
+    let status_code = Arc::new(AtomicU32::new(503));
+    let retry_after = Arc::new(AtomicU32::new(0));
+    let oauth_status = Arc::clone(&status_code);
+    let oauth_retry = Arc::clone(&retry_after);
+    let sts_status = Arc::clone(&status_code);
+    let sts_retry = Arc::clone(&retry_after);
+
+    let app = Router::new()
+        .route(
+            "/token",
+            post(move || {
+                let code = u16::try_from(oauth_status.load(Ordering::Acquire)).unwrap_or(500);
+                let retry = oauth_retry.load(Ordering::Acquire);
+                async move {
+                    let st =
+                        StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                    let mut resp = axum::response::Response::new(axum::body::Body::from("busy"));
+                    *resp.status_mut() = st;
+                    if retry > 0
+                        && let Ok(val) = axum::http::HeaderValue::from_str(&retry.to_string())
+                    {
+                        resp.headers_mut()
+                            .insert(axum::http::header::RETRY_AFTER, val);
+                    }
+                    resp
+                }
+            }),
+        )
+        .route(
+            "/sts",
+            post(move || {
+                let code = u16::try_from(sts_status.load(Ordering::Acquire)).unwrap_or(500);
+                let retry = sts_retry.load(Ordering::Acquire);
+                async move {
+                    let st =
+                        StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                    let mut resp =
+                        axum::response::Response::new(axum::body::Body::from("sts busy"));
+                    *resp.status_mut() = st;
+                    if retry > 0
+                        && let Ok(val) = axum::http::HeaderValue::from_str(&retry.to_string())
+                    {
+                        resp.headers_mut()
+                            .insert(axum::http::header::RETRY_AFTER, val);
+                    }
+                    resp
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let egress = EgressPolicy::for_org(&OrgEgressSettings {
+        allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
+        ..OrgEgressSettings::default()
+    })
+    .expect("egress");
+    let reg = PluginRegistration {
+        plugin_id: "siem-plug".to_owned(),
+        unix_socket_path: "/opt/grdr/plug.sock".to_owned(),
+        binary_sha256: "aa".repeat(32),
+        signing_identity: "ed25519:test".to_owned(),
+        credential_kind: PluginCredentialKind::OAuthAccessToken,
+        allowed_egress_hosts: vec!["127.0.0.1".to_owned()],
+    };
+    let oauth_root = PluginRootCredential::OAuthClientCredentials {
+        token_endpoint: format!("http://{addr}/token"),
+        client_id: "cid".to_owned(),
+        client_secret: Zeroizing::new("secret".to_owned()),
+        scope: None,
+    };
+    let sts_root = PluginRootCredential::AwsStsAssumeRole {
+        sts_endpoint: format!("http://{addr}/sts"),
+        region: "us-east-1".to_owned(),
+        role_arn: "arn:aws:iam::123456789012:role/Grdr".to_owned(),
+        role_session_name: "grdr-sess".to_owned(),
+        external_id: None,
+        access_key_id: Zeroizing::new("AKIAIOSFODNN7EXAMPLE".to_owned()),
+        secret_access_key: Zeroizing::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_owned()),
+    };
+
+    let cases_roots = [
+        (PluginCredentialKind::OAuthAccessToken, &oauth_root),
+        (PluginCredentialKind::AwsStsSession, &sts_root),
+    ];
+    for (code, retry, expect_transient) in [
+        (408_u32, 0_u32, true),
+        (429, 12, true),
+        (500, 0, true),
+        (503, 0, true),
+        (400, 0, false),
+        (401, 0, false),
+    ] {
+        status_code.store(code, Ordering::Release);
+        retry_after.store(retry, Ordering::Release);
+        for (cred_kind, root) in &cases_roots {
+            let mut case_reg = reg.clone();
+            case_reg.credential_kind = *cred_kind;
+            let err = exchange_short_lived_plugin_credential(
+                &case_reg,
+                root,
+                120,
+                &egress,
+                Timestamp::now(),
+            )
+            .await
+            .expect_err("non-2xx token call must error");
+            if expect_transient {
+                assert!(
+                    matches!(err, IntegrationError::Transient(_)),
+                    "HTTP {code} must map to IntegrationError::Transient, got {err:?}"
+                );
+                if retry > 0 {
+                    assert!(
+                        err.to_string().contains("retry_after_secs=12"),
+                        "expected Retry-After note in error: {err}"
+                    );
+                }
+            } else {
+                assert!(
+                    matches!(err, IntegrationError::PluginCredentialExchange(_)),
+                    "HTTP {code} must map to PluginCredentialExchange, got {err:?}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn ensure_client_transient_refresh_failure_degrades_host_health_and_returns_transient() {
+    use axum::response::IntoResponse as _;
+
+    let calls = Arc::new(AtomicU32::new(0));
+    let calls_ref = Arc::clone(&calls);
+    let app = Router::new().route(
+        "/token",
+        post(move || {
+            let n = calls_ref.fetch_add(1, Ordering::AcqRel);
+            async move {
+                if n == 0 {
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "access_token": "tok-initial",
+                            "token_type": "Bearer",
+                            "expires_in": 1
+                        })),
+                    )
+                        .into_response()
+                } else {
+                    (StatusCode::SERVICE_UNAVAILABLE, "idp overloaded").into_response()
+                }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let plat = MockPlatform::new("siem-plug", MockBehavior::default());
+    let mut cfg = base_host_config(loopback_policy());
+    cfg.registration.allowed_egress_hosts = vec!["127.0.0.1".to_owned()];
+    cfg.credential_ttl_secs = 60;
+    cfg.root_credential = Some(PluginRootCredential::OAuthClientCredentials {
+        token_endpoint: format!("http://{addr}/token"),
+        client_id: "cid".to_owned(),
+        client_secret: Zeroizing::new("secret".to_owned()),
+        scope: None,
+    });
+    let host = host_with_fast_limits(cfg, Arc::clone(&plat), 3);
+    host.start_or_recover().await.expect("initial startup");
+
+    let err = host
+        .deliver(&AdapterDeliverRequest {
+            instance_id: "inst-1".to_owned(),
+            organisation_id: "org-1".to_owned(),
+            items: vec![AdapterDeliveryItem {
+                dedup_key: "k-1".to_owned(),
+                stream: "audit".to_owned(),
+                record_id: "r-1".to_owned(),
+                revision: 1,
+                emitted_at: Timestamp::now(),
+                payload_json: br#"{}"#.to_vec(),
+                export_record: None,
+            }],
+        })
+        .await
+        .expect_err("503 refresh failure must propagate as Transient");
+    assert!(matches!(err, IntegrationError::Transient(_)));
+    assert_eq!(host.snapshot_health().state, ConnectorHealth::Degraded);
+    assert_eq!(
+        host.health().await.expect("health").state,
+        ConnectorHealth::Degraded
+    );
+    let _ = host.stop().await;
+}
+
+#[test]
+fn build_entra_endpoint_rejects_dot_and_traversal_tenant_ids() {
+    for bad in [".", "..", ".contoso", "contoso.", "a..b", "", "a/b"] {
+        let err = build_entra_endpoint(bad).expect_err("must reject unsafe Entra tenant_id");
+        assert!(matches!(err, IntegrationError::PluginCredentialExchange(_)));
+    }
+    let ok = build_entra_endpoint("contoso.onmicrosoft.com").expect("valid Entra domain");
+    assert!(ok.ends_with("/contoso.onmicrosoft.com/oauth2/v2.0/token"));
+}
+
+#[tokio::test]
+async fn grpc_client_fails_closed_when_grpc_status_missing_or_malformed() {
+    use crate::plugin_grpc::{GrpcPluginClient, encode_grpc_frame};
+
+    for bad_header in [None, Some("not-an-integer")] {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let frame = encode_grpc_frame(&HealthResponse::default(), 1024).expect("frame");
+        let hdr_owned = bad_header.map(str::to_owned);
+        let done = Arc::new(Notify::new());
+        let done_srv = Arc::clone(&done);
+        tokio::spawn(async move {
+            if let Ok(mut conn) = h2::server::handshake(server_io).await
+                && let Some(Ok((_req, mut respond))) = conn.accept().await
+            {
+                let mut builder = axum::http::Response::builder().status(StatusCode::OK);
+                if let Some(ref val) = hdr_owned {
+                    builder = builder.header("grpc-status", val.as_str());
+                }
+                let resp = builder.body(()).expect("resp");
+                let stream = respond.send_response(resp, false).ok().map(|mut stream| {
+                    let _ = stream.send_data(frame, true);
+                    stream
+                });
+                tokio::select! {
+                    _ = async move { while conn.accept().await.is_some() {} } => {}
+                    _ = done_srv.notified() => {}
+                }
+                drop(stream);
+            }
+        });
+        let client = GrpcPluginClient::connect(client_io, 1024, Duration::from_secs(1))
+            .await
+            .expect("connect");
+        let err = client
+            .health(HealthRequest::default())
+            .await
+            .expect_err("missing or malformed grpc-status must fail closed");
+        done.notify_waiters();
+        assert!(
+            matches!(err, IntegrationError::PluginRpc(_)),
+            "expected PluginRpc, got {err:?}"
+        );
+    }
 }

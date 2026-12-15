@@ -3604,6 +3604,7 @@ dependencies = [
  "grdr-messages",
  "grdr-model",
  "grdr-os-clock",
+ "grdr-os-service",
  "grdr-peer-os",
  "grdr-ports",
  "grdr-ports-testkit",

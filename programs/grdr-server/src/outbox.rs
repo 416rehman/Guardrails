@@ -49,7 +49,7 @@ pub(crate) mod plugin;
 #[path = "outbox_plugin_creds.rs"]
 mod plugin_creds;
 #[path = "outbox_plugin_ipc.rs"]
-mod plugin_ipc;
+pub(crate) mod plugin_ipc;
 #[path = "outbox_plugin_payload.rs"]
 pub(crate) mod plugin_payload;
 #[path = "outbox_plugin_platform.rs"]

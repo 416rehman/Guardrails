@@ -36,7 +36,7 @@ pub(super) struct ManagedPluginEntry {
 }
 
 #[derive(Default)]
-pub(crate) struct GrpcPluginManager {
+pub struct GrpcPluginManager {
     declared: Mutex<BTreeMap<(OrgId, String), DeclaredPluginEntry>>,
     pub(super) entries: Mutex<BTreeMap<(OrgId, String), ManagedPluginEntry>>,
 }
@@ -60,7 +60,7 @@ impl Drop for GrpcPluginManager {
 }
 
 impl GrpcPluginManager {
-    pub(crate) fn sync_destination(&self, org_id: &OrgId, spec: &OutboxDestinationSpec) {
+    pub fn sync_destination(&self, org_id: &OrgId, spec: &OutboxDestinationSpec) {
         let key = (org_id.clone(), spec.destination_id.clone());
         let mut to_stop = Vec::new();
         match &spec.sink_kind {
@@ -155,7 +155,7 @@ impl GrpcPluginManager {
         }
     }
 
-    pub(crate) fn evict_org_hosts(&self, org_id: &OrgId) {
+    pub fn evict_org_hosts(&self, org_id: &OrgId) {
         let mut to_stop = Vec::new();
         if let Ok(mut entries) = self.entries.lock() {
             let existing = std::mem::take(&mut *entries);
@@ -370,7 +370,6 @@ impl GrpcPluginManager {
             root_credential,
             credential_ttl_secs: ttl_secs,
             egress: egress.clone(),
-            extra_args: Vec::new(),
         };
         let platform: Arc<dyn PluginPlatform> = Arc::new(ServerOsPluginPlatform {
             plugin_id: plugin_id.clone(),
@@ -482,7 +481,7 @@ impl GrpcPluginManager {
     }
 }
 
-pub(crate) async fn dispatch_grpc_plugin(
+pub async fn dispatch_grpc_plugin(
     hosts: &GrpcPluginManager,
     org_id: &OrgId,
     dest: &OutboxDestinationSpec,

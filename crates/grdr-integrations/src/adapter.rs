@@ -252,7 +252,7 @@ impl IntegrationAdapter for ManifestSinkAdapter {
                     })
                 }
                 Ok(resp) => {
-                    let retryable = resp.http_status == 429 || resp.http_status >= 500;
+                    let retryable = crate::is_retryable_http_status(resp.http_status);
                     let msg = format!("manifest sink returned HTTP {}", resp.http_status);
                     self.record_failure(retryable, msg.clone()).await;
                     Ok(AdapterDeliverResponse {
@@ -309,9 +309,13 @@ impl IntegrationAdapter for ManifestSinkAdapter {
             };
             if !(200..300).contains(&resp.http_status) {
                 let msg = format!("manifest poll HTTP {}", resp.http_status);
-                let retryable = resp.http_status == 429 || resp.http_status >= 500;
+                let retryable = crate::is_retryable_http_status(resp.http_status);
                 self.record_failure(retryable, msg.clone()).await;
-                return Err(IntegrationError::Transient(msg));
+                return Err(if retryable {
+                    IntegrationError::Transient(msg)
+                } else {
+                    IntegrationError::MalformedPayload(msg)
+                });
             }
             let body: Value = match serde_json::from_slice(&resp.body) {
                 Ok(body) => body,

@@ -75,13 +75,22 @@ pub(crate) fn mint_credential_id(prefix: &str, now: Timestamp) -> Result<String,
     Ok(mint_prefixed_id(prefix, now, tail))
 }
 
-pub(crate) fn build_entra_endpoint(tenant_id: &str) -> Result<String, IntegrationError> {
+#[must_use]
+pub fn is_valid_entra_tenant_id(tenant_id: &str) -> bool {
     let trimmed = tenant_id.trim();
-    if trimmed.is_empty()
-        || !trimmed
+    !trimmed.is_empty()
+        && !matches!(trimmed, "." | "..")
+        && !trimmed.starts_with('.')
+        && !trimmed.ends_with('.')
+        && !trimmed.contains("..")
+        && trimmed
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
-    {
+}
+
+pub(crate) fn build_entra_endpoint(tenant_id: &str) -> Result<String, IntegrationError> {
+    let trimmed = tenant_id.trim();
+    if !is_valid_entra_tenant_id(trimmed) {
         return Err(IntegrationError::PluginCredentialExchange(
             "invalid Entra tenant_id format".into(),
         ));
@@ -145,10 +154,7 @@ pub(crate) async fn exchange_oauth2_token(
     };
     let resp = send(&req, &bounded_egress).await?;
     if !(200..300).contains(&resp.http_status) {
-        return Err(IntegrationError::PluginCredentialExchange(format!(
-            "token endpoint returned HTTP {}",
-            resp.http_status
-        )));
+        return Err(crate::classify_token_http_error("token endpoint", &resp));
     }
     let parsed = parse_json_bytes(&resp.body, token_bounds)
         .map_err(|e| IntegrationError::PluginCredentialExchange(format!("token JSON: {e}")))?;

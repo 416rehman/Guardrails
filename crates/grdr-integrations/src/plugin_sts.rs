@@ -111,10 +111,7 @@ pub(crate) async fn exchange_aws_sts_session(
         )));
     }
     if !(200..300).contains(&resp.http_status) {
-        return Err(IntegrationError::PluginCredentialExchange(format!(
-            "AWS STS endpoint returned HTTP {}",
-            resp.http_status
-        )));
+        return Err(crate::classify_token_http_error("AWS STS endpoint", &resp));
     }
     let xml = Zeroizing::new(
         String::from_utf8(resp.body)

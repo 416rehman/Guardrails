@@ -73,7 +73,6 @@ pub struct GrpcPluginConfig {
     pub root_credential: Option<PluginRootCredential>,
     pub credential_ttl_secs: i64,
     pub egress: EgressPolicy,
-    pub extra_args: Vec<String>,
 }
 
 pub struct GrpcPluginHost {
@@ -462,7 +461,7 @@ impl GrpcPluginHost {
             let minted = match self.mint_and_push_credential(&client).await {
                 Ok(minted) => minted,
                 Err(err) => {
-                    self.handle_call_error(&err).await;
+                    let _ = self.handle_health_error(&err).await;
                     return Err(err);
                 }
             };

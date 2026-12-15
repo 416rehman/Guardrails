@@ -77,10 +77,15 @@ zeroize = { workspace = true }
 [dev-dependencies]
 grdr-crypto = { workspace = true, features = ["test-keys"] }
 grdr-model = { workspace = true, features = ["testkit"] }
+grdr-os-service = { workspace = true }
 grdr-ports-testkit = { workspace = true }
 grdr-uplink = { path = "../grdr-uplink" }
 rcgen = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+
+[[test]]
+name = "outbox_plugin_os_e2e"
+harness = false
 
 [lints]
 workspace = true

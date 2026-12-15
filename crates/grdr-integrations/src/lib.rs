@@ -111,6 +111,7 @@ pub use plugin_host::{
     PluginBinaryPolicy, PluginLifecycleState, PluginPlatform, PluginProcessHandle,
     SpawnedPluginProcess, verify_plugin_binary_file,
 };
+pub use plugin_oauth::is_valid_entra_tenant_id;
 pub use pollers::{
     CompliancePage, CompliancePollRequest, McpRegistryEntry, McpRegistryPage, TimeWindowSlice,
     parse_defender_agents_info, parse_falcon_guardian_entities, parse_mcp_registry_page,
@@ -217,5 +218,26 @@ impl From<grdr_egress::EgressError> for IntegrationError {
                 Self::InvalidManifest(err.to_string())
             }
         }
+    }
+}
+
+pub(crate) const fn is_retryable_http_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500..=599)
+}
+
+pub(crate) fn classify_token_http_error(
+    label: &str,
+    resp: &grdr_egress::HttpResponse,
+) -> IntegrationError {
+    let retry_hint = resp
+        .retry_after_secs
+        .filter(|&secs| secs > 0)
+        .map(|secs| format!("; retry_after_secs={secs}"))
+        .unwrap_or_default();
+    let msg = format!("{label} returned HTTP {}{retry_hint}", resp.http_status);
+    if is_retryable_http_status(resp.http_status) {
+        IntegrationError::Transient(msg)
+    } else {
+        IntegrationError::PluginCredentialExchange(msg)
     }
 }

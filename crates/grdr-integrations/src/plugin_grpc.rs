@@ -173,20 +173,14 @@ impl GrpcPluginClient {
                 IntegrationError::PluginTransport(format!("HTTP/2 response failed: {e}"))
             })?;
             let status = response.status();
-            let header_status = parse_grpc_status(response.headers());
             if status != StatusCode::OK {
                 return Err(IntegrationError::PluginRpc(format!(
                     "plugin returned HTTP status {status} on {method}"
                 )));
             }
-            if let Some((code, msg)) = header_status
-                && code != 0
-            {
-                return Err(map_grpc_status_error(
-                    method,
-                    code,
-                    &sanitize_plugin_text(&msg, self.error_max_chars),
-                ));
+            let header_status = parse_grpc_status_checked(response.headers())?;
+            if let Some((code, ref msg)) = header_status {
+                check_grpc_status(method, code, msg, self.error_max_chars)?;
             }
             let mut body = response.into_body();
             let cap = GRPC_HEADER_LEN.saturating_add(self.max_message_bytes);
@@ -208,15 +202,17 @@ impl GrpcPluginClient {
                 .trailers()
                 .await
                 .map_err(|e| IntegrationError::PluginTransport(format!("gRPC trailers: {e}")))?;
-            if let Some((code, msg)) = trailers.as_ref().and_then(parse_grpc_status)
-                && code != 0
-            {
-                return Err(map_grpc_status_error(
-                    method,
-                    code,
-                    &sanitize_plugin_text(&msg, self.error_max_chars),
-                ));
-            }
+            let trailer_status = trailers
+                .as_ref()
+                .map(parse_grpc_status_checked)
+                .transpose()?
+                .flatten();
+            let (code, msg) = trailer_status.or(header_status).ok_or_else(|| {
+                IntegrationError::PluginRpc(format!(
+                    "missing mandatory grpc-status metadata from {method}"
+                ))
+            })?;
+            check_grpc_status(method, code, &msg, self.error_max_chars)?;
             if buf.is_empty() {
                 return Err(IntegrationError::PluginRpc(format!(
                     "empty gRPC payload returned from {method}"
@@ -498,15 +494,41 @@ pub fn decode_grpc_frame<M: Message + Default>(
     M::decode(body).map_err(|e| IntegrationError::PluginRpc(format!("protobuf decode: {e}")))
 }
 
-fn parse_grpc_status(headers: &HeaderMap) -> Option<(i32, String)> {
-    let raw_code = headers.get("grpc-status")?.to_str().ok()?.trim();
-    let code = raw_code.parse::<i32>().ok()?;
+fn parse_grpc_status_checked(
+    headers: &HeaderMap,
+) -> Result<Option<(i32, String)>, IntegrationError> {
+    let Some(raw) = headers.get("grpc-status") else {
+        return Ok(None);
+    };
+    let raw_code = raw
+        .to_str()
+        .map_err(|_| IntegrationError::PluginRpc("non-UTF-8 grpc-status metadata".into()))?
+        .trim();
+    let code = raw_code
+        .parse::<i32>()
+        .map_err(|_| IntegrationError::PluginRpc(format!("invalid grpc-status `{raw_code}`")))?;
     let msg = headers
         .get("grpc-message")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    Some((code, msg))
+    Ok(Some((code, msg)))
+}
+
+fn check_grpc_status(
+    method: &str,
+    code: i32,
+    msg: &str,
+    error_max_chars: usize,
+) -> Result<(), IntegrationError> {
+    if code == 0 {
+        return Ok(());
+    }
+    Err(map_grpc_status_error(
+        method,
+        code,
+        &sanitize_plugin_text(msg, error_max_chars),
+    ))
 }
 
 fn map_grpc_status_error(method: &str, code: i32, msg: &str) -> IntegrationError {

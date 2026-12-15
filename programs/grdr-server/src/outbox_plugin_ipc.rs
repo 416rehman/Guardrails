@@ -132,6 +132,48 @@ pub(super) fn cleanup_trusted_unix_socket(endpoint: &str) -> Result<(), Integrat
     Ok(())
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn format_windows_pipe_peer_error(
+    expected_pid: u32,
+    err: &grdr_peer_os::PeerError,
+) -> IntegrationError {
+    if matches!(err, grdr_peer_os::PeerError::ServerForeign) {
+        return IntegrationError::PluginTransport(format!(
+            "named pipe owner SID does not match process user SID for plugin pid {expected_pid}: \
+             explicitly pin SDDL owner `O:<user_sid>` when creating the pipe \
+             (elevated Windows tokens otherwise default pipe owner to BUILTIN\\Administrators): {err}"
+        ));
+    }
+    IntegrationError::PluginTransport(err.to_string())
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn format_windows_pipe_sid_mismatch(
+    expected_pid: u32,
+    server_pid: u32,
+) -> IntegrationError {
+    IntegrationError::PluginTransport(format!(
+        "named pipe peer mismatch: pid={server_pid} expected={expected_pid} \
+         (plugin pipe must belong to the same user SID with `O:<user_sid>`)"
+    ))
+}
+
+pub fn validate_and_build_endpoint(
+    endpoint: &str,
+) -> Result<LocalEndpointAddress, IntegrationError> {
+    build_and_validate_endpoint(endpoint)
+}
+
+pub async fn connect_peer_verified_plugin_ipc(
+    child: &mut Child,
+    expected_pid: u32,
+    addr: &LocalEndpointAddress,
+    startup_timeout: Duration,
+    limits: &ServerIntegrationsLimits,
+) -> Result<Box<dyn AsyncReadWrite>, IntegrationError> {
+    connect_peer_verified_ipc(child, expected_pid, addr, startup_timeout, limits).await
+}
+
 pub(super) async fn connect_peer_verified_ipc(
     child: &mut Child,
     expected_pid: u32,
@@ -214,12 +256,12 @@ pub(super) async fn connect_peer_verified_ipc(
                         &[],
                         &[],
                     )
-                    .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
+                    .map_err(|e| format_windows_pipe_peer_error(expected_pid, &e))?;
                     if server_claims.pid != expected_pid || server_claims.peer_sid != my_sid {
-                        return Err(IntegrationError::PluginTransport(format!(
-                            "named pipe peer mismatch: pid={} expected={expected_pid}",
-                            server_claims.pid
-                        )));
+                        return Err(format_windows_pipe_sid_mismatch(
+                            expected_pid,
+                            server_claims.pid,
+                        ));
                     }
                     return Ok(bridge_windows_pipe_async(link, limits));
                 }
@@ -253,6 +295,14 @@ fn unix_connect_stamp() -> Result<grdr_peer_os::unix_peer::UnixConnectStamp, Int
         boot_uptime_ms,
         wall_unix_us,
     })
+}
+
+#[cfg(windows)]
+pub fn bridge_windows_pipe_link_async(
+    link: grdr_ipc_os::windows_pipe::WindowsNamedPipeLink,
+    limits: &ServerIntegrationsLimits,
+) -> Box<dyn AsyncReadWrite> {
+    bridge_windows_pipe_async(link, limits)
 }
 
 #[cfg(windows)]

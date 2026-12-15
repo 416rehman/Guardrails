@@ -55,11 +55,13 @@ use grdr_peer_os::binary_sig::{
 };
 #[cfg(not(any(windows, target_os = "macos")))]
 use grdr_peer_os::binary_sig::{
-    MAX_OPENPGP_KEYRING_BYTES, resolve_trusted_openpgp_keyring, resolve_trusted_openpgp_sig,
+    MAX_OPENPGP_KEYRING_BYTES, read_trusted_openpgp_sig, resolve_trusted_openpgp_keyring,
+    verify_linux_openpgp_binary_pinned,
 };
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir,
-    open_nofollow_file, verify_open_dir_trust, verify_open_file_trust,
+    open_nofollow_file, open_trusted_nofollow_file, verify_open_dir_trust,
+    verify_same_open_file_identity,
 };
 use grdr_peer_os::unix_parent_death::{ChildProcessLimits, install_child_containment};
 use grdr_ports::Clock;
@@ -264,32 +266,31 @@ impl PluginPlatform for TestOsPlatform {
         expected_sha256: &str,
         expected_signing_identity: &str,
     ) -> Result<PinnedPluginBinary, IntegrationError> {
-        check_no_ancestor_symlinks(path)
-            .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
-        let mut file = open_nofollow_file(path, OpenNofollowAccess::ExecuteImage, 0)
-            .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
-        verify_open_file_trust(&file, false)
+        let mut file = open_trusted_nofollow_file(path, OpenNofollowAccess::ExecuteImage, 0, false)
             .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
         let policy = parse_binary_policy(expected_signing_identity)?;
         let observed_signer = match &policy {
             PluginBinaryPolicy::PlatformAttested(att_pin) => {
-                let (detached_sig, keyring): (Option<PathBuf>, Option<Vec<u8>>) = match att_pin {
+                let outcome = match att_pin {
                     PlatformAttestationPin::LinuxOpenPgp { .. } => {
                         #[cfg(not(any(windows, target_os = "macos")))]
                         {
-                            (
-                                resolve_trusted_openpgp_sig(path).map_err(|e| {
-                                    IntegrationError::PluginBinaryUntrusted(e.to_string())
-                                })?,
-                                resolve_trusted_openpgp_keyring(
-                                    path,
-                                    self.pgp_keyring_path.as_deref(),
-                                    MAX_OPENPGP_KEYRING_BYTES,
-                                )
-                                .map_err(|e| {
-                                    IntegrationError::PluginBinaryUntrusted(e.to_string())
-                                })?,
+                            let sig_bytes = read_trusted_openpgp_sig(path).map_err(|e| {
+                                IntegrationError::PluginBinaryUntrusted(e.to_string())
+                            })?;
+                            let keyring = resolve_trusted_openpgp_keyring(
+                                path,
+                                self.pgp_keyring_path.as_deref(),
+                                MAX_OPENPGP_KEYRING_BYTES,
                             )
+                            .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
+                            verify_linux_openpgp_binary_pinned(
+                                &mut file,
+                                path,
+                                sig_bytes.as_deref(),
+                                keyring.as_deref(),
+                            )
+                            .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
                         }
                         #[cfg(any(windows, target_os = "macos"))]
                         {
@@ -298,42 +299,38 @@ impl PluginPlatform for TestOsPlatform {
                             ));
                         }
                     }
-                    PlatformAttestationPin::WindowsAuthenticode { .. }
-                    | PlatformAttestationPin::MacOsCodeSign { .. } => (None, None),
-                };
-                let (win_thumbs, win_subjects, mac_team, mac_prefix) = match att_pin {
                     PlatformAttestationPin::WindowsAuthenticode {
                         sha256_thumbprint,
                         subject,
-                    } => (
-                        vec![sha256_thumbprint.as_str()],
-                        subject.as_deref().map_or_else(Vec::new, |s| vec![s]),
-                        None,
-                        None,
-                    ),
+                    } => {
+                        let thumbs = [sha256_thumbprint.as_str()];
+                        let subjects = subject.as_deref().map_or_else(Vec::new, |s| vec![s]);
+                        let sig_pin = BinarySignaturePin {
+                            windows_sha256_thumbprints: &thumbs,
+                            windows_subjects: &subjects,
+                            macos_team_id: None,
+                            macos_signing_id_prefix: None,
+                            linux_pgp_keyring: None,
+                        };
+                        verify_platform_binary_signature(path, None, &sig_pin)
+                            .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
+                    }
                     PlatformAttestationPin::MacOsCodeSign {
                         team_id,
                         signing_id_prefix,
-                    } => (
-                        Vec::new(),
-                        Vec::new(),
-                        Some(team_id.as_str()),
-                        signing_id_prefix.as_deref(),
-                    ),
-                    PlatformAttestationPin::LinuxOpenPgp { .. } => {
-                        (Vec::new(), Vec::new(), None, None)
+                    } => {
+                        let sig_pin = BinarySignaturePin {
+                            windows_sha256_thumbprints: &[],
+                            windows_subjects: &[],
+                            macos_team_id: Some(team_id.as_str()),
+                            macos_signing_id_prefix: signing_id_prefix.as_deref(),
+                            linux_pgp_keyring: None,
+                        };
+                        verify_platform_binary_signature(path, None, &sig_pin)
+                            .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
                     }
                 };
-                let sig_pin = BinarySignaturePin {
-                    windows_sha256_thumbprints: &win_thumbs,
-                    windows_subjects: &win_subjects,
-                    macos_team_id: mac_team,
-                    macos_signing_id_prefix: mac_prefix,
-                    linux_pgp_keyring: keyring.as_deref(),
-                };
-                match verify_platform_binary_signature(path, detached_sig.as_deref(), &sig_pin)
-                    .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
-                {
+                match outcome {
                     BinarySignatureOutcome::Verified { signer, .. } => Some(signer),
                     BinarySignatureOutcome::MissingSignature(why)
                     | BinarySignatureOutcome::UntrustedChain(why)
@@ -346,12 +343,9 @@ impl PluginPlatform for TestOsPlatform {
         };
         let mut sig_file = if matches!(policy, PluginBinaryPolicy::DetachedEd25519 { .. }) {
             let sig_path = detached_sig_path(path);
-            check_no_ancestor_symlinks(&sig_path)
-                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
-            let opened = open_nofollow_file(&sig_path, OpenNofollowAccess::ReadOnly, 0)
-                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
-            verify_open_file_trust(&opened, false)
-                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
+            let opened =
+                open_trusted_nofollow_file(&sig_path, OpenNofollowAccess::ReadOnly, 0, false)
+                    .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
             Some(opened)
         } else {
             None
@@ -392,7 +386,7 @@ impl PluginPlatform for TestOsPlatform {
             #[cfg(unix)]
             cleanup_trusted_unix_socket(&endpoint)?;
 
-            let mut cmd = build_pinned_command(&bin_path, pinned_file.as_deref());
+            let mut cmd = build_pinned_command(&bin_path, pinned_file.as_deref())?;
             cmd.arg("--serve-plugin")
                 .arg("--endpoint")
                 .arg(&endpoint)
@@ -477,21 +471,38 @@ fn collect_minimal_plugin_env() -> Vec<(String, OsString)> {
     vars
 }
 
-fn build_pinned_command(bin_path: &Path, pinned_file: Option<&File>) -> Command {
+fn build_pinned_command(
+    bin_path: &Path,
+    pinned_file: Option<&File>,
+) -> Result<Command, IntegrationError> {
+    let pinned = pinned_file.ok_or_else(|| {
+        IntegrationError::PluginBinaryUntrusted(
+            "plugin binary must be verified and pinned before spawn".into(),
+        )
+    })?;
     #[cfg(target_os = "linux")]
-    if let Some(file) = pinned_file {
+    {
         use std::os::fd::AsRawFd as _;
         use std::os::unix::process::CommandExt as _;
-        let fd_path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
-        if fd_path.exists() {
-            let mut cmd = Command::new(&fd_path);
-            cmd.arg0(bin_path);
-            return cmd;
+        let fd_path = PathBuf::from(format!("/proc/self/fd/{}", pinned.as_raw_fd()));
+        if !fd_path.exists() {
+            return Err(IntegrationError::PluginBinaryUntrusted(
+                "pinned /proc/self/fd binary descriptor unavailable for execve".into(),
+            ));
         }
+        let mut cmd = Command::new(&fd_path);
+        cmd.arg0(bin_path);
+        Ok(cmd)
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = pinned_file;
-    Command::new(bin_path)
+    {
+        let reopened =
+            open_trusted_nofollow_file(bin_path, OpenNofollowAccess::ExecuteImage, 0, false)
+                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
+        verify_same_open_file_identity(pinned, &reopened)
+            .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
+        Ok(Command::new(bin_path))
+    }
 }
 
 fn build_and_validate_endpoint(endpoint: &str) -> Result<LocalEndpointAddress, IntegrationError> {
@@ -621,10 +632,20 @@ async fn connect_peer_verified_ipc(
                         &[],
                         &[],
                     )
-                    .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
+                    .map_err(|e| {
+                        if matches!(e, grdr_peer_os::PeerError::ServerForeign) {
+                            IntegrationError::PluginTransport(format!(
+                                "named pipe owner SID does not match process user SID for plugin pid {expected_pid}: \
+                                 explicitly pin SDDL owner `O:<user_sid>` when creating the pipe \
+                                 (elevated Windows tokens otherwise default pipe owner to BUILTIN\\Administrators): {e}"
+                            ))
+                        } else {
+                            IntegrationError::PluginTransport(e.to_string())
+                        }
+                    })?;
                     if server_claims.pid != expected_pid || server_claims.peer_sid != my_sid {
                         return Err(IntegrationError::PluginTransport(format!(
-                            "named pipe peer mismatch: pid={} expected={expected_pid}",
+                            "named pipe peer mismatch: pid={} expected={expected_pid} (plugin pipe must pin `O:<user_sid>`)",
                             server_claims.pid
                         )));
                     }
@@ -736,7 +757,6 @@ async fn prelaunch_refuses_mismatched_digest_and_signing_identity_with_coded_err
             root_credential: None,
             credential_ttl_secs: 120,
             egress: loopback_policy()?,
-            extra_args: vec![],
         },
         Arc::clone(&platform) as Arc<dyn PluginPlatform>,
     )?;
@@ -777,7 +797,6 @@ async fn prelaunch_refuses_mismatched_digest_and_signing_identity_with_coded_err
             root_credential: None,
             credential_ttl_secs: 120,
             egress: loopback_policy()?,
-            extra_args: vec![],
         },
         platform,
     )?;
@@ -1051,7 +1070,6 @@ async fn reference_plugin_e2e_all_rpcs_root_secret_isolation_and_crash_recovery(
             }),
             credential_ttl_secs: 300,
             egress: loopback_policy()?,
-            extra_args: vec![],
         },
         Arc::clone(&platform) as Arc<dyn PluginPlatform>,
     )?);
