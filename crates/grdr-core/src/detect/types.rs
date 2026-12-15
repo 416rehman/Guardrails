@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use grdr_discover::yaml::YamlError;
 use grdr_model::{ActionClass, CodedError, Finding, FindingClass, FindingSeverity, Mode};
 
 pub const CODE_DETECT_INVALID_RULE: &str = "GRDR-DETECT-0001";
@@ -318,6 +319,12 @@ pub trait DetectionEngine {
     fn snapshot(&self) -> DetectState;
 
     fn restore(&mut self, s: &DetectState) -> Result<(), DetectError>;
+}
+
+impl From<YamlError> for DetectError {
+    fn from(err: YamlError) -> Self {
+        Self::InvalidRule(err.0)
+    }
 }
 
 impl From<DetectError> for CodedError {
