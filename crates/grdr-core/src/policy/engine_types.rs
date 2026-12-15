@@ -418,6 +418,12 @@ fn append_options_key(buf: &mut String, o: &RequestBuildOptions) {
         buf.push_str(&format!("{f:?},"));
     }
     push_len(buf, o.state_scope_prefix.as_deref().unwrap_or(""));
+    push_opt(buf, o.root_session_id.as_deref());
+    push_opt(buf, o.parent_session_id.as_deref());
+    buf.push_str(&format!("AN{};", o.ancestor_session_ids.len()));
+    for anc in &o.ancestor_session_ids {
+        push_len(buf, anc);
+    }
     push_opt(buf, o.content_sha256.as_deref());
     match &o.egress_payload {
         Some(bytes) => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useState } from "react";
-import type { LegalHoldEntry, SubjectRequestEntry } from "@grdr/api";
+import { canUseBrowserPasskey, type LegalHoldEntry, type SubjectRequestEntry } from "@grdr/api";
 import { capitalizeLabel } from "@grdr/i18n";
 import { Quoted } from "@grdr/kit";
 import {
@@ -19,12 +19,19 @@ import {
   UiSdkSegmentedControl,
   VStack,
 } from "@grdr/ui";
+import { StepUpConfirmDialog, type StepUpConfirmPhase } from "./StepUpConfirmDialog";
 
 type DsarKind = "access" | "erasure" | "restriction" | "objection";
 
 type DsarSubmissionState =
   | { kind: "idle" }
   | { kind: "submitted"; requestKind: DsarKind; subjectRef: string; heldByHoldIds: string[] };
+
+type HoldDialogState =
+  | { kind: "closed" }
+  | { kind: "confirming"; hold: LegalHoldEntry; step: Exclude<StepUpConfirmPhase, { kind: "closed" }> };
+
+export type CosignHoldResult = void | { ok: true } | { ok: false; error?: string };
 
 interface ComplianceGovernanceSectionProps {
   matterRef: string;
@@ -38,7 +45,7 @@ interface ComplianceGovernanceSectionProps {
   legalHolds: LegalHoldEntry[];
   subjectRequests: SubjectRequestEntry[];
   onSubmitHold: () => void;
-  onCosignHold: (holdId: string) => void;
+  onCosignHold: (holdId: string) => CosignHoldResult | Promise<CosignHoldResult>;
 }
 
 function shellQuote(raw: string): string {
@@ -62,6 +69,35 @@ export function ComplianceGovernanceSection({
   const [dsarKind, setDsarKind] = useState<DsarKind>("erasure");
   const [customSubject, setCustomSubject] = useState<string | null>(null);
   const [dsarState, setDsarState] = useState<DsarSubmissionState>({ kind: "idle" });
+  const [holdDialog, setHoldDialog] = useState<HoldDialogState>({ kind: "closed" });
+  const usesPasskey = canUseBrowserPasskey();
+
+  async function confirmCosignHold() {
+    if (holdDialog.kind !== "confirming" || holdDialog.step.kind === "submitting") return;
+    const targetHold = holdDialog.hold;
+    setHoldDialog({ kind: "confirming", hold: targetHold, step: { kind: "submitting" } });
+    try {
+      const result = await onCosignHold(targetHold.hold_id);
+      if (result && typeof result === "object" && "ok" in result && !result.ok) {
+        setHoldDialog({
+          kind: "confirming",
+          hold: targetHold,
+          step: { kind: "error", message: result.error ?? "Failed co-signing legal hold." },
+        });
+        return;
+      }
+      setHoldDialog({ kind: "closed" });
+    } catch (err) {
+      setHoldDialog({
+        kind: "confirming",
+        hold: targetHold,
+        step: {
+          kind: "error",
+          message: err instanceof Error ? err.message : "Failed co-signing legal hold.",
+        },
+      });
+    }
+  }
 
   const dsarSubject =
     customSubject ??
@@ -89,6 +125,7 @@ export function ComplianceGovernanceSection({
   }
 
   return (
+    <>
     <div className="grid-2">
       <Card padding={3}>
         <VStack gap={3}>
@@ -149,7 +186,9 @@ export function ComplianceGovernanceSection({
                         size="sm"
                         label="Co-sign hold (quorum)"
                         isDisabled={busy}
-                        onClick={() => onCosignHold(h.hold_id)}
+                        onClick={() =>
+                          setHoldDialog({ kind: "confirming", hold: h, step: { kind: "ready" } })
+                        }
                       />
                     )}
                   </HStack>
@@ -268,5 +307,25 @@ export function ComplianceGovernanceSection({
         </VStack>
       </Card>
     </div>
+
+    <StepUpConfirmDialog
+      phase={holdDialog.kind === "confirming" ? holdDialog.step : { kind: "closed" }}
+      ariaLabel="Confirm legal hold co-sign"
+      title="Confirm legal hold co-sign"
+      description={
+        holdDialog.kind === "confirming"
+          ? `Co-sign legal hold "${holdDialog.hold.matter_ref}" for ${holdDialog.hold.scope_summary} (${holdDialog.hold.approvers.length}/2 approvals recorded).`
+          : ""
+      }
+      targetRef={holdDialog.kind === "confirming" ? holdDialog.hold.hold_id : undefined}
+      usesPasskey={usesPasskey}
+      passkeyPrompt="Verify this quorum co-sign with your browser passkey."
+      cliFallbackDescription="Use a browser session with a registered passkey or co-sign this legal hold via grdrctl --step-up with an Ed25519 approval key."
+      confirmPasskeyLabel="Verify with passkey and co-sign"
+      confirmFallbackLabel="Confirm and co-sign"
+      onClose={() => setHoldDialog({ kind: "closed" })}
+      onConfirm={() => void confirmCosignHold()}
+    />
+    </>
   );
 }

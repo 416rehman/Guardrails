@@ -27,7 +27,9 @@ use crate::mcp_relay_controls::{
     body_targets_production, build_mcp_relay_attempt, enforce_mcp_runtime_controls, extract_bearer,
     parse_mcp_post_req, parse_mcp_sigv4, read_bounded_bytes,
 };
-use crate::mcp_relay_sse::{handle_relay_401, stream_filtered_relay_sse};
+use crate::mcp_relay_sse::{
+    handle_relay_401, mediate_proxy_mcp_server_payload, stream_filtered_relay_sse,
+};
 use crate::mcp_relay_state::validate_mcp_relay_headers;
 use crate::mitm_policy::verify_sigv4_immutability;
 use crate::router::{MAX_PROXY_BODY_BYTES, MAX_UPSTREAM_RESPONSE_BYTES, ProxyGatewayState};
@@ -434,19 +436,23 @@ async fn execute_mcp_relay_upstream<C: ProxyDecisionClient + 'static>(
                 "McpRelay JSON response must be valid UTF-8".into(),
             ));
         };
-        let filtered = state
-            .mcp_relay
-            .lock()
-            .await
-            .filter_tools_list_json(&req.route.route_id, text);
-        match filtered {
-            Ok(out_str) => {
+        match mediate_proxy_mcp_server_payload(
+            &state,
+            &req.reg.session_id,
+            &req.reg.agent_name,
+            &req.route.route_id,
+            text,
+        )
+        .await
+        {
+            Ok(Some(out_str)) => {
                 let mut resp = (status, out_str.into_bytes()).into_response();
                 if let Ok(hv) = HeaderValue::from_str(&ctype) {
                     resp.headers_mut().insert("content-type", hv);
                 }
                 return resp;
             }
+            Ok(None) => {}
             Err(err) => return denial_403(&err),
         }
     }

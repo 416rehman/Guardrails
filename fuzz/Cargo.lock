@@ -941,6 +941,7 @@ version = "0.1.0"
 dependencies = [
  "grdr-core",
  "grdr-crypto",
+ "grdr-discover",
  "grdr-model",
  "grdr-peer-os",
  "grdr-ports",
@@ -956,6 +957,7 @@ name = "grdr-broker"
 version = "0.1.0"
 dependencies = [
  "grdr-core",
+ "grdr-discover",
  "grdr-llm-proto",
  "grdr-mcp-proto",
  "grdr-messages",
@@ -982,8 +984,8 @@ dependencies = [
 name = "grdr-comply"
 version = "0.1.0"
 dependencies = [
- "grdr-core",
  "grdr-crypto",
+ "grdr-discover",
  "grdr-model",
  "grdr-schema",
  "jiff 1.1.1",
@@ -1002,6 +1004,7 @@ dependencies = [
  "grdr-comply",
  "grdr-core",
  "grdr-crypto",
+ "grdr-discover",
  "grdr-export",
  "grdr-identity",
  "grdr-llm-proto",
@@ -1027,6 +1030,7 @@ dependencies = [
  "base64",
  "cedar-policy",
  "grdr-crypto",
+ "grdr-discover",
  "grdr-fastpath",
  "grdr-model",
  "grdr-schema",
@@ -1057,6 +1061,15 @@ dependencies = [
  "thiserror",
  "windows-sys 0.101.0",
  "zeroize",
+]
+
+[[package]]
+name = "grdr-discover"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-model",
+ "serde",
 ]
 
 [[package]]
