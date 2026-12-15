@@ -15,9 +15,8 @@ use zeroize::Zeroizing;
 use grdr_crypto::{domain_hmac_sha256, encode_lower_hex, fill_random};
 use grdr_mcp_proto::{
     McpMethod, McpRequest, PinVerification, ToolDescriptor, ToolPin, canonical_tool_digest,
-    detect_tool_poisoning, parse_strict_mcp_json, parse_wire_tools_strict, verify_tool_pin,
+    detect_tool_poisoning, parse_wire_tools_strict, verify_tool_pin,
 };
-use grdr_schema::limits::{EndpointMcpLimits, load_embedded_limits};
 
 use crate::ProxyError;
 
@@ -34,7 +33,6 @@ pub struct McpRelayState {
     canonical_owners: BTreeMap<String, (String, String)>,
     descriptors: BTreeMap<(String, String), ToolDescriptor>,
     oauth_resource_pins: BTreeMap<String, String>,
-    mcp_limits: Result<EndpointMcpLimits, String>,
 }
 
 impl Default for McpRelayState {
@@ -46,18 +44,6 @@ impl Default for McpRelayState {
 impl McpRelayState {
     #[must_use]
     pub fn new() -> Self {
-        let mcp_limits = load_embedded_limits()
-            .map(|cfg| cfg.endpoint.mcp)
-            .map_err(|e| e.to_string());
-        Self::build(mcp_limits)
-    }
-
-    #[must_use]
-    pub fn with_limits(limits: EndpointMcpLimits) -> Self {
-        Self::build(Ok(limits))
-    }
-
-    fn build(mcp_limits: Result<EndpointMcpLimits, String>) -> Self {
         let mut key = Zeroizing::new([0_u8; 32]);
         let token_key = match fill_random(key.as_mut()) {
             Ok(()) => Ok(key),
@@ -72,7 +58,6 @@ impl McpRelayState {
             canonical_owners: BTreeMap::new(),
             descriptors: BTreeMap::new(),
             oauth_resource_pins: BTreeMap::new(),
-            mcp_limits,
         }
     }
 
@@ -186,50 +171,6 @@ impl McpRelayState {
         self.oauth_resource_pins
             .insert(route_id.to_owned(), normalized);
         Ok(())
-    }
-
-    pub fn filter_tools_list_json(
-        &mut self,
-        route_id: &str,
-        raw: &str,
-    ) -> Result<String, ProxyError> {
-        let limits = self
-            .mcp_limits
-            .as_ref()
-            .map_err(|e| ProxyError::Transport(format!("MCP limits unavailable: {e}")))?;
-        let mut val = parse_strict_mcp_json(raw, limits.max_frame_bytes, limits.json_max_depth)
-            .map_err(|e| ProxyError::Transport(format!("invalid upstream MCP JSON: {e}")))?;
-        if !self.filter_tools_list_value(route_id, &mut val)? {
-            return Ok(raw.to_owned());
-        }
-        serde_json::to_string(&val).map_err(|e| ProxyError::Transport(e.to_string()))
-    }
-
-    pub(crate) fn filter_tools_list_value(
-        &mut self,
-        route_id: &str,
-        val: &mut Value,
-    ) -> Result<bool, ProxyError> {
-        match val {
-            Value::Object(_) => self.filter_single_object(route_id, val),
-            Value::Array(items) => {
-                let mut any = false;
-                for item in items {
-                    if !item.is_object() {
-                        return Err(ProxyError::Transport(
-                            "MCP batch item must be object".into(),
-                        ));
-                    }
-                    if self.filter_single_object(route_id, item)? {
-                        any = true;
-                    }
-                }
-                Ok(any)
-            }
-            _ => Err(ProxyError::Transport(
-                "MCP response must be object/array".into(),
-            )),
-        }
     }
 
     pub(crate) fn filter_single_object(

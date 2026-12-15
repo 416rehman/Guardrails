@@ -464,7 +464,8 @@ pub fn try_dispatch_service_with_args(
     Ok(ScmDispatchOutcome::NotStartedByScm)
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
+#[cfg(not(windows))]
 mod non_windows_tests {
     use super::*;
 

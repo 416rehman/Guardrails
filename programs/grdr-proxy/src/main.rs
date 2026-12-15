@@ -24,7 +24,7 @@ use grdr_proxy::egress::EgressGuardConfig;
 use grdr_proxy::local_control::poll_daemon_local_once;
 use grdr_proxy::otlp::{OtlpCollectorConfig, OtlpUpstreamShipper};
 use grdr_proxy::router::{ProxyGatewayState, build_proxy_router};
-use grdr_proxy::scm_supervision::start_pipe_supervision;
+use grdr_proxy::scm_supervision::connect_pipe_supervision;
 use grdr_proxy::tls_ca::TlsInterceptionMode;
 use grdr_proxy::tunnel::{UpstreamProxyConfig, run_tunnel_listener};
 use grdr_proxy::web_bot_auth::WebBotAuthSigner;
@@ -202,6 +202,14 @@ async fn run_proxy(cli: Cli, is_scm_service: bool) -> Result<(), Box<dyn std::er
     } else {
         Profile::User
     };
+    let pending_pipe = match cli.ipc_pipe {
+        Some(pipe_name) => Some(connect_pipe_supervision(
+            pipe_name,
+            profile,
+            is_scm_service,
+        )?),
+        None => None,
+    };
     let http = bind_loopback_listeners("HTTP", cli.http_port, cli.loopback_mode, TcpListener::bind)
         .await?;
     let tunnel = bind_loopback_listeners(
@@ -270,15 +278,23 @@ async fn run_proxy(cli: Cli, is_scm_service: bool) -> Result<(), Box<dyn std::er
     }
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    if let Some(pipe_name) = cli.ipc_pipe {
-        start_pipe_supervision(pipe_name, profile, is_scm_service, shutdown_tx.clone())?;
-    } else if cli.exit_with_parent {
-        spawn_stdin_eof_watcher(shutdown_tx.clone())?;
-    }
     let limits = grdr_wire::limits::embedded_limits()?;
     let poll_ms = limits.scm_shutdown_poll_ms;
     let ctrl_timeout_ms = limits.connect_timeout_ms;
     let poll_cap_ms = limits.scm_max_wait_ms;
+
+    let bound_control = cli
+        .control_endpoint
+        .as_deref()
+        .map(|ctrl_ep| bind_local_control_endpoint(profile, Some(ctrl_ep)))
+        .transpose()?;
+    let router = build_proxy_router(Arc::clone(&state));
+
+    if let Some(pipe) = pending_pipe {
+        pipe.finish_handshake(shutdown_tx.clone())?;
+    } else if cli.exit_with_parent {
+        spawn_stdin_eof_watcher(shutdown_tx.clone())?;
+    }
 
     if is_scm_service {
         let scm_shutdown_tx = shutdown_tx;
@@ -294,8 +310,7 @@ async fn run_proxy(cli: Cli, is_scm_service: bool) -> Result<(), Box<dyn std::er
         });
     }
 
-    if let Some(ctrl_ep) = cli.control_endpoint {
-        let bound = bind_local_control_endpoint(profile, Some(&ctrl_ep))?;
+    if let Some(bound) = bound_control {
         let ctrl_state = Arc::clone(&state);
         let mut ctrl_shutdown = shutdown_rx.clone();
         tokio::spawn(async move {
@@ -335,7 +350,6 @@ async fn run_proxy(cli: Cli, is_scm_service: bool) -> Result<(), Box<dyn std::er
         }
     });
 
-    let router = build_proxy_router(Arc::clone(&state));
     let mut listener_tasks = JoinSet::new();
     for socket in http.sockets {
         let router = router.clone();

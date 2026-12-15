@@ -8,6 +8,7 @@
 //! and returns unsigned `EngineResultFrame` verdicts and authored records.
 
 mod codec;
+mod control;
 mod detections;
 mod engine_logging;
 mod infer_client;
@@ -19,7 +20,6 @@ mod types;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use clap::Parser;
 use grdr_ipc_os::inherited_stdio_pipe;
@@ -31,22 +31,20 @@ use grdr_wire::frame::{
     IPC_FRAME_HEADER_LEN, IpcFrameError, WireFrame, WirePayload, embedded_max_frame_bytes,
 };
 use grdr_wire::messages::{
-    EndpointServiceKind, EngineForwardFrame, HandoverStage, HeartbeatFrame, LocalRequestFrame,
-    LocalResponseFrame, WireActionClass, WireControlPoint,
+    EndpointServiceKind, EngineForwardFrame, HandoverStage, HeartbeatFrame, LocalResponseFrame,
+    WireActionClass, WireControlPoint,
 };
 use grdr_wire::peer_auth::{
     Evidence, OsPeerClaims, Profile, Refusal, ServerIdentityPolicy, accept,
 };
 
+use crate::control::handle_control_request;
 use crate::pipeline::StatelessEngine;
 use crate::reply_fit::fit_engine_result;
 use crate::types::{
-    Args, BindWorkspaceBaselineEnvelope, CREDIT_REPLENISH_BATCH, ERROR_CODE_INVALID_BUNDLE,
-    EngineError, IntelPacksSyncEnvelope, LOCAL_CMD_BIND_BASELINE, LOCAL_CMD_INTEL_PACKS_SYNC,
-    LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT, LOCAL_CMD_SNAPSHOT_EXPORT, LOCAL_CMD_SNAPSHOT_SYNC,
-    LOCAL_CMD_SPAWN_QUARANTINED_CHILD, LOCAL_CMD_TRUST_KEYS_SYNC, RECORD_TYPE_COMPILED_DOWN,
-    SnapshotRestoreEnvelope, SpawnQuarantinedChildEnvelope, TrustKeysSyncEnvelope,
-    parse_install_profile, resolve_default_detect_mode,
+    Args, CREDIT_REPLENISH_BATCH, ERROR_CODE_INVALID_BUNDLE, EngineError,
+    LOCAL_CMD_INTEL_PACKS_SYNC, RECORD_TYPE_COMPILED_DOWN, parse_install_profile,
+    resolve_default_detect_mode,
 };
 
 fn main() -> ExitCode {
@@ -223,11 +221,8 @@ fn run_inherited_loop(
     let pipe = inherited_stdio_pipe().map_err(|err| EngineError::IpcFrame(err.to_string()))?;
     let limits = grdr_wire::limits::embedded_limits()
         .map_err(|err| EngineError::IpcFrame(err.to_string()))?;
-    let read_timeout = Duration::from_millis(limits.read_timeout_ms.clamp(
-        limits.scm_min_wait_ms,
-        limits.daemon_heartbeat_watchdog_ms(),
-    ));
-    let stream = ProtoIpcStream::with_timeouts(pipe, read_timeout, read_timeout);
+    let (handshake_timeout, read_timeout) = pipe_client::pipe_timeouts(&limits);
+    let stream = ProtoIpcStream::with_timeouts(pipe, handshake_timeout, handshake_timeout);
 
     let policy = ServerIdentityPolicy {
         profile: Profile::Inherited,
@@ -252,7 +247,7 @@ fn run_inherited_loop(
         || {
             // Send ReadyFrame only after engine initialization completes so the daemon's
             // post-handshake request budget never expires while rules compile on loaded hosts.
-            let (chan, _hello) = pending
+            let (mut chan, _hello) = pending
                 .first_frame(
                     EndpointServiceKind::ProviderEngine,
                     "",
@@ -261,6 +256,9 @@ fn run_inherited_loop(
                     max_frame_bytes,
                 )
                 .map_err(|err| EngineError::PeerRejected(err.to_string()))?;
+            chan.stream_mut()
+                .set_timeouts(read_timeout, read_timeout)
+                .map_err(|err| EngineError::IpcFrame(err.to_string()))?;
             Ok(chan)
         },
     )
@@ -276,6 +274,29 @@ pub(crate) fn run_authenticated_engine_loop<S: grdr_wire::peer_auth::FrameStream
     finish_handshake: impl FnOnce()
         -> Result<grdr_wire::peer_auth::AuthenticatedChannel<S>, EngineError>,
 ) -> Result<(), EngineError> {
+    run_authenticated_engine_loop_with_init(
+        |initial_mono, initial_wall| {
+            StatelessEngine::new(
+                device_id.to_owned(),
+                max_sessions,
+                initial_mono,
+                initial_wall,
+                profile,
+                detect_mode,
+                infer_bin,
+            )
+        },
+        finish_handshake,
+        max_frame_bytes,
+    )
+}
+
+pub(crate) fn run_authenticated_engine_loop_with_init<S: grdr_wire::peer_auth::FrameStream>(
+    init_engine: impl FnOnce(u64, jiff::Timestamp) -> Result<StatelessEngine, EngineError>,
+    finish_handshake: impl FnOnce()
+        -> Result<grdr_wire::peer_auth::AuthenticatedChannel<S>, EngineError>,
+    max_frame_bytes: usize,
+) -> Result<(), EngineError> {
     let limits = grdr_wire::limits::embedded_limits()
         .map_err(|err| EngineError::IpcFrame(err.to_string()))?;
     let watchdog_ms = limits.daemon_heartbeat_watchdog_ms();
@@ -284,15 +305,7 @@ pub(crate) fn run_authenticated_engine_loop<S: grdr_wire::peer_auth::FrameStream
     let initial_wall = clock
         .now_wall()
         .map_err(|e| EngineError::ProtocolError(format!("wall clock failed: {e}")))?;
-    let mut engine = StatelessEngine::new(
-        device_id.to_owned(),
-        max_sessions,
-        initial_mono,
-        initial_wall,
-        profile,
-        detect_mode,
-        infer_bin,
-    )?;
+    let mut engine = init_engine(initial_mono, initial_wall)?;
 
     let mut chan = finish_handshake()?;
     engine.last_daemon_hb_mono_ms = mono_ms_checked(&clock)?;
@@ -407,95 +420,6 @@ pub(crate) fn run_authenticated_engine_loop<S: grdr_wire::peer_auth::FrameStream
             }
         }
     }
-}
-
-fn handle_control_request(
-    engine: &mut StatelessEngine,
-    req: &LocalRequestFrame,
-    now_wall: jiff::Timestamp,
-) -> Result<(String, Vec<u8>), EngineError> {
-    match req.argument.as_str() {
-        LOCAL_CMD_SNAPSHOT_SYNC => {
-            let env: SnapshotRestoreEnvelope =
-                serde_json::from_slice(&req.payload).map_err(|e| {
-                    EngineError::InvalidBundle(format!("decode control snapshot_sync: {e}"))
-                })?;
-            Ok((engine.sync_snapshot(env, now_wall)?.to_owned(), Vec::new()))
-        }
-        LOCAL_CMD_SNAPSHOT_EXPORT => {
-            let bytes = engine.export_persisted_snapshot_json()?;
-            Ok(("exported".to_owned(), bytes))
-        }
-        LOCAL_CMD_TRUST_KEYS_SYNC => {
-            let env: TrustKeysSyncEnvelope = serde_json::from_slice(&req.payload).map_err(|e| {
-                EngineError::InvalidBundle(format!("decode control trust_keys_sync: {e}"))
-            })?;
-            Ok((engine.sync_trust_keys(env), Vec::new()))
-        }
-        LOCAL_CMD_INTEL_PACKS_SYNC => sync_intel_packs(engine, &req.payload),
-        LOCAL_CMD_SPAWN_QUARANTINED_CHILD => {
-            let env: SpawnQuarantinedChildEnvelope =
-                serde_json::from_slice(&req.payload).map_err(|e| {
-                    EngineError::InvalidBundle(format!(
-                        "decode control spawn_quarantined_child: {e}"
-                    ))
-                })?;
-            let child = engine.spawn_quarantined_child(env, now_wall)?;
-            let encoded = serde_json::to_vec(&child).map_err(|e| {
-                EngineError::ProtocolError(format!("encode quarantined child: {e}"))
-            })?;
-            Ok((
-                format!(
-                    "Spawned quarantined child session `{}`.",
-                    child.child_session_id
-                ),
-                encoded,
-            ))
-        }
-        LOCAL_CMD_BIND_BASELINE => {
-            let env: BindWorkspaceBaselineEnvelope =
-                serde_json::from_slice(&req.payload).map_err(|e| {
-                    EngineError::InvalidBundle(format!(
-                        "decode control bind_workspace_baseline: {e}"
-                    ))
-                })?;
-            Ok((engine.bind_workspace_baseline(env, now_wall)?, Vec::new()))
-        }
-        LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT => {
-            let grant: grdr_core::session::taint::DigestDeclassificationGrant =
-                serde_json::from_slice(&req.payload).map_err(|e| {
-                    EngineError::InvalidBundle(format!(
-                        "decode control issue_declassification_grant: {e}"
-                    ))
-                })?;
-            Ok((
-                engine.issue_declassification_grant(grant, now_wall)?,
-                Vec::new(),
-            ))
-        }
-        other => Err(EngineError::ProtocolError(format!(
-            "unsupported engine control request `{other}`"
-        ))),
-    }
-}
-
-fn sync_intel_packs(
-    engine: &mut StatelessEngine,
-    payload: &[u8],
-) -> Result<(String, Vec<u8>), EngineError> {
-    let env: IntelPacksSyncEnvelope = serde_json::from_slice(payload).map_err(|_| {
-        EngineError::InvalidBundle("intel_packs_sync payload is malformed".to_owned())
-    })?;
-    let report = engine.sync_org_intel(&env.packs);
-    let encoded = serde_json::to_vec(&report).map_err(|_| {
-        EngineError::InvalidBundle("intel_packs_sync report could not be encoded".to_owned())
-    })?;
-    let message = format!(
-        "Loaded {} organisation intel pack(s), refused {}.",
-        report.loaded,
-        report.refused.len()
-    );
-    Ok((message, encoded))
 }
 
 fn send_with_credit_grant<S: grdr_wire::peer_auth::FrameStream>(

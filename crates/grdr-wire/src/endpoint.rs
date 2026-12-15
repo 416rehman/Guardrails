@@ -14,6 +14,14 @@ const LINUX_SUN_PATH_LIMIT: usize = 108;
 const MACOS_SUN_PATH_LIMIT: usize = 104;
 const WINDOWS_PIPE_PREFIX: &str = r"\\.\pipe\";
 const MAX_PIPE_LEAF_LEN: usize = 128;
+const NAMED_ENDPOINT_SERVICES: [EndpointServiceKind; 6] = [
+    EndpointServiceKind::Decide,
+    EndpointServiceKind::Local,
+    EndpointServiceKind::ProviderEngine,
+    EndpointServiceKind::ProviderUplink,
+    EndpointServiceKind::ProviderUpdater,
+    EndpointServiceKind::SensorIngest,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlatformKind {
@@ -217,15 +225,6 @@ const fn service_endpoint_slug(service: EndpointServiceKind) -> &'static str {
         EndpointServiceKind::Unspecified => "grdr",
     }
 }
-
-const NAMED_ENDPOINT_SERVICES: [EndpointServiceKind; 6] = [
-    EndpointServiceKind::Decide,
-    EndpointServiceKind::Local,
-    EndpointServiceKind::ProviderEngine,
-    EndpointServiceKind::ProviderUplink,
-    EndpointServiceKind::ProviderUpdater,
-    EndpointServiceKind::SensorIngest,
-];
 
 /// The service whose socket file name is `<slug>.sock`; `None` for an unknown slug.
 pub fn endpoint_service_from_slug(slug: &str) -> Option<EndpointServiceKind> {

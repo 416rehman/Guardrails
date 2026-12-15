@@ -66,6 +66,7 @@ enum UplinkCommand {
     DaemonWorker(Box<DaemonWorkerArgs>),
 }
 
+// grdr:allow-s4 independent CLI boolean flags parsed by clap
 #[derive(Debug, Args)]
 struct DaemonWorkerArgs {
     #[arg(long)]

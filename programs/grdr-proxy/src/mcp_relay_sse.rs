@@ -20,8 +20,9 @@ use uuid::Uuid;
 
 use grdr_llm_proto::stream::{SseFrame, SseLineDecoder};
 use grdr_mcp_proto::{
-    McpAttemptContext, McpMethod, McpRequest, build_oauth_step_up_response, mcp_call_to_attempt,
-    parse_mcp_request_value, parse_strict_mcp_json,
+    McpAttemptContext, McpMethod, McpRequest, McpServerPayloadHandler, MediationFuture,
+    ServerMethodDecision, ServerPayloadError, ServerPayloadErrorKind, ServerPayloadOutcome,
+    build_oauth_step_up_response, mcp_call_to_attempt, mediate_server_json_payload,
 };
 use grdr_model::{ProvenanceSource, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
@@ -57,6 +58,131 @@ struct RelaySseState<C> {
     pending_out: VecDeque<Bytes>,
     total: usize,
     stage: RelayPumpStage,
+}
+
+struct ProxyMcpPayloadHandler<'a, C> {
+    state: &'a ProxyGatewayState<C>,
+    session_id: &'a str,
+    agent_name: &'a str,
+    route_id: &'a str,
+}
+
+impl<C: ProxyDecisionClient> McpServerPayloadHandler for ProxyMcpPayloadHandler<'_, C> {
+    fn reject_non_url_elicitation(&mut self, _req: &McpRequest) -> ServerMethodDecision {
+        ServerMethodDecision::Reject {
+            reason: "non-URL MCP elicitation/create rejected in McpRelay".into(),
+            reply: None,
+        }
+    }
+
+    fn mediate_server_request<'a>(
+        &'a mut self,
+        req: &'a McpRequest,
+    ) -> MediationFuture<'a, Result<ServerMethodDecision, ServerPayloadError>> {
+        Box::pin(async move {
+            if req.method == McpMethod::ToolsCall
+                && let Some(tool) = req.tool_name.as_deref()
+                && let Err(err) = self
+                    .state
+                    .mcp_relay
+                    .lock()
+                    .await
+                    .verify_tool_call(self.route_id, tool)
+            {
+                return Ok(ServerMethodDecision::Reject {
+                    reason: err.to_string(),
+                    reply: None,
+                });
+            }
+            let now = SystemClock::new()
+                .now_wall()
+                .map_err(|e| ServerPayloadError::policy(format!("clock unavailable: {e}")))?;
+            let ctx = McpAttemptContext {
+                attempt_id: format!("att_{}", Uuid::now_v7().simple()),
+                session_id: self.session_id.to_owned(),
+                device_id: "dev-local".into(),
+                device_name: "local-host".into(),
+                agent_name: self.agent_name.to_owned(),
+                server_name: self.route_id.to_owned(),
+                timestamp: now,
+            };
+            let mut attempt = mcp_call_to_attempt(req, &ctx)
+                .map_err(|e| ServerPayloadError::malformed(e.to_string()))?;
+            attempt.provenance = ProvenanceSource::Mediated;
+            attempt.summary = sanitize_untrusted_text(&attempt.summary);
+            let receipt = self.state.decide_action(&attempt).await.map_err(|e| {
+                ServerPayloadError::policy(format!(
+                    "McpRelay server request policy failed closed: {e}"
+                ))
+            })?;
+            if receipt.verdict != Verdict::Allow {
+                return Ok(ServerMethodDecision::Reject {
+                    reason: format!(
+                        "server-initiated McpRelay {:?} denied ({:?})",
+                        req.method, receipt.verdict
+                    ),
+                    reply: None,
+                });
+            }
+            Ok(ServerMethodDecision::Forward)
+        })
+    }
+
+    fn filter_tools_list<'a>(
+        &'a mut self,
+        rpc_obj: &'a mut Value,
+    ) -> MediationFuture<'a, Result<bool, ServerPayloadError>> {
+        Box::pin(async move {
+            self.state
+                .mcp_relay
+                .lock()
+                .await
+                .filter_single_object(self.route_id, rpc_obj)
+                .map_err(map_filter_proxy_error)
+        })
+    }
+}
+
+pub(crate) async fn mediate_proxy_mcp_server_payload<C: ProxyDecisionClient>(
+    state: &ProxyGatewayState<C>,
+    session_id: &str,
+    agent_name: &str,
+    route_id: &str,
+    raw_frame: &str,
+) -> Result<Option<String>, ProxyError> {
+    let mut handler = ProxyMcpPayloadHandler {
+        state,
+        session_id,
+        agent_name,
+        route_id,
+    };
+    match mediate_server_json_payload(
+        &mut handler,
+        raw_frame,
+        state.mcp_limits.max_frame_bytes,
+        state.mcp_limits.json_max_depth,
+    )
+    .await
+    {
+        Ok(ServerPayloadOutcome::Forward) => Ok(None),
+        Ok(ServerPayloadOutcome::Replace(replaced)) => Ok(Some(replaced)),
+        Ok(ServerPayloadOutcome::RejectSingle { reason, .. }) => {
+            Err(ProxyError::PolicyDenied(reason))
+        }
+        Err(err) => Err(match err.kind {
+            ServerPayloadErrorKind::PolicyRejected => ProxyError::PolicyDenied(err.message),
+            ServerPayloadErrorKind::MalformedPayload => {
+                ProxyError::UpstreamPayloadRejected(err.message)
+            }
+        }),
+    }
+}
+
+fn map_filter_proxy_error(err: ProxyError) -> ServerPayloadError {
+    match err {
+        ProxyError::PolicyDenied(msg) => ServerPayloadError::policy(msg),
+        other => ServerPayloadError::malformed(other.to_string()),
+    }
 }
 
 pub(crate) async fn handle_relay_401<C: ProxyDecisionClient>(
@@ -265,44 +391,24 @@ async fn push_mediated_relay_frame<C: ProxyDecisionClient + 'static>(
     frame: SseFrame,
 ) -> Result<(), io::Error> {
     let filtered_data = if !frame.data.trim().is_empty() && !frame.is_done {
-        let limits = &st.state.mcp_limits;
-        let mut val =
-            parse_strict_mcp_json(&frame.data, limits.max_frame_bytes, limits.json_max_depth)
-                .map_err(|e| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("GRDR-PROXY-0006: strict McpRelay SSE JSON rejected: {e}"),
-                    )
-                })?;
-        let modified = match &mut val {
-            Value::Object(_) => mediate_single_relay_rpc(st, &mut val).await?,
-            Value::Array(items) => {
-                let mut any = false;
-                for item in items {
-                    if !item.is_object() {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "GRDR-PROXY-0006: McpRelay SSE batch item must be object",
-                        ));
-                    }
-                    if mediate_single_relay_rpc(st, item).await? {
-                        any = true;
-                    }
-                }
-                any
-            }
-            _ => {
+        match mediate_proxy_mcp_server_payload(
+            &st.state,
+            &st.session_id,
+            &st.agent_name,
+            &st.route_id,
+            &frame.data,
+        )
+        .await
+        {
+            Ok(Some(replaced)) => replaced,
+            Ok(None) => frame.data,
+            Err(err @ ProxyError::PolicyDenied(_)) => {
                 return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "GRDR-PROXY-0006: McpRelay SSE JSON payload must be object or array",
+                    io::ErrorKind::PermissionDenied,
+                    err.to_string(),
                 ));
             }
-        };
-        if modified {
-            serde_json::to_string(&val)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?
-        } else {
-            frame.data
+            Err(err) => return Err(io::Error::new(io::ErrorKind::InvalidData, err.to_string())),
         }
     } else {
         frame.data
@@ -334,85 +440,6 @@ async fn push_mediated_relay_frame<C: ProxyDecisionClient + 'static>(
     out.push('\n');
     st.pending_out.push_back(Bytes::from(out));
     Ok(())
-}
-
-async fn mediate_single_relay_rpc<C: ProxyDecisionClient + 'static>(
-    st: &RelaySseState<C>,
-    item: &mut Value,
-) -> Result<bool, io::Error> {
-    let has_method = item.get("method").and_then(Value::as_str).is_some();
-    if has_method {
-        let req = parse_mcp_request_value(item).map_err(|e| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("GRDR-PROXY-0006: invalid McpRelay SSE JSON-RPC request: {e}"),
-            )
-        })?;
-        if req.method == McpMethod::ElicitationCreate
-            && req
-                .arguments
-                .get("mode")
-                .and_then(Value::as_str)
-                .unwrap_or("form")
-                != "url"
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "GRDR-PROXY-0003: non-URL MCP elicitation/create rejected in McpRelay SSE",
-            ));
-        }
-        let has_id = item.get("id").is_some_and(|v| !v.is_null());
-        if has_id
-            && matches!(
-                req.method,
-                McpMethod::RootsList
-                    | McpMethod::SamplingCreateMessage
-                    | McpMethod::ElicitationCreate
-                    | McpMethod::ResourcesRead
-                    | McpMethod::PromptsGet
-                    | McpMethod::ToolsCall
-            )
-        {
-            let now = SystemClock::new().now_wall().map_err(|e| {
-                io::Error::other(format!("GRDR-PROXY-0002: clock unavailable: {e}"))
-            })?;
-            let ctx = McpAttemptContext {
-                attempt_id: format!("att_{}", Uuid::now_v7().simple()),
-                session_id: st.session_id.clone(),
-                device_id: "dev-local".into(),
-                device_name: "local-host".into(),
-                agent_name: st.agent_name.clone(),
-                server_name: st.route_id.clone(),
-                timestamp: now,
-            };
-            let mut attempt = mcp_call_to_attempt(&req, &ctx)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-            attempt.provenance = ProvenanceSource::Mediated;
-            attempt.summary = sanitize_untrusted_text(&attempt.summary);
-            let receipt = st.state.decide_action(&attempt).await.map_err(|e| {
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("GRDR-PROXY-0003: McpRelay SSE request policy failed closed: {e}"),
-                )
-            })?;
-            if receipt.verdict != Verdict::Allow {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!(
-                        "GRDR-PROXY-0003: server-initiated McpRelay SSE {:?} denied ({:?})",
-                        req.method, receipt.verdict
-                    ),
-                ));
-            }
-        }
-        return Ok(false);
-    }
-    st.state
-        .mcp_relay
-        .lock()
-        .await
-        .filter_single_object(&st.route_id, item)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
 }
 
 async fn check_relay_egress_alive<C: ProxyDecisionClient>(

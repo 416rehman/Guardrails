@@ -11,6 +11,7 @@ use crate::auth::{AuthPlane, ServerSecurityConfig};
 use crate::routes::{self, CONSOLE_OVERVIEW_PATH};
 use crate::store::{AppState, StorageBackend};
 
+const LAUNCH_PATH: &str = "/_grdr/console/launch";
 const HOST: &str = "127.0.0.1:18920";
 const ORIGIN: &str = "http://127.0.0.1:18920";
 const PRIVACY: &str = "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig";

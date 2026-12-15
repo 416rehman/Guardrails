@@ -41,6 +41,7 @@ mod feed;
 mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
+mod http_routes;
 mod listeners;
 #[cfg(test)]
 mod operator_ha_pg_tests;
@@ -77,11 +78,11 @@ use std::sync::Arc;
 use clap::Parser;
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_ports::ProfileKind;
-use grdr_server_config::{BootReferences, CODE_BOOT_CONFIG_INVALID};
+use grdr_server_config::BootReferences;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
-use crate::auth::{AuthPlane, SecretToken, ServerSecurityConfig};
+use crate::auth::{AuthPlane, SecretToken};
 use crate::boot_config::BootFlags;
 use crate::store::{AppState, BackendTrust, SeedMode, StorageBackend};
 use crate::tls_listener::Transport;
@@ -175,6 +176,9 @@ async fn main() -> ExitCode {
     let Some((fips_report, tls_policy)) = startup::verify_startup_crypto() else {
         return ExitCode::FAILURE;
     };
+    if let Err(code) = startup::preflight_contracts() {
+        return code;
+    }
     let env = |name: &str| std::env::var(name).ok();
     let mut settings = match args.boot.load(&env) {
         Ok(settings) => settings,
@@ -310,65 +314,20 @@ async fn main() -> ExitCode {
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return startup::provision_outbox_secret_from_stdin(&state, target).await;
     }
-    if let Err(message) = access::preflight() {
-        error!(message = %message, "The permission catalogue did not load");
-        return ExitCode::FAILURE;
-    }
-    let principals = match principals::load_principals(&boot) {
-        Ok(loaded) => loaded,
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Failed loading the principals file");
-            return ExitCode::FAILURE;
-        }
+    let mut security = match startup::build_security_config(
+        &state,
+        &boot,
+        tokens,
+        startup::SecurityOptions {
+            cors_origins: args.cors_origins,
+            operator_cors_origins: args.operator_cors_origins,
+            trusted_proxies: args.trusted_proxies,
+            max_body_bytes: args.max_body_bytes,
+        },
+    ) {
+        Ok(security) => security,
+        Err(code) => return code,
     };
-
-    if let Err(reason) = device_auth::parse_trusted_proxies(&args.trusted_proxies) {
-        error!(code = CODE_STARTUP_AUTH, reason = %reason, "Invalid --trusted-proxies entry");
-        return ExitCode::FAILURE;
-    }
-
-    if let Err(conflict) = state
-        .role_bindings
-        .bind_principals(principals.by_token_sha256.values())
-    {
-        error!(code = access::CODE_ROLE_BINDING_CONFLICT, %conflict, "Conflicting role bindings");
-        return ExitCode::FAILURE;
-    }
-
-    let rest_limits = &state.limits.server.rest;
-    let max_body_bytes = args.max_body_bytes.unwrap_or(rest_limits.max_body_bytes);
-    if max_body_bytes < rest_limits.min_body_bytes {
-        error!(
-            code = CODE_BOOT_CONFIG_INVALID,
-            max_body_bytes,
-            min_body_bytes = rest_limits.min_body_bytes,
-            "--max-body-bytes is below server.rest.min_body_bytes"
-        );
-        return ExitCode::FAILURE;
-    }
-
-    let mut security = ServerSecurityConfig {
-        api_token: tokens.api.map(SecretToken::from_zeroizing),
-        operator_token: tokens.operator.map(SecretToken::from_zeroizing),
-        bff: None,
-        console_launch: None,
-        enroll_token: tokens.enrolment.map(SecretToken::from_zeroizing),
-        cors_origins: args.cors_origins,
-        operator_cors_origins: args.operator_cors_origins,
-        trusted_proxies: args.trusted_proxies,
-        max_body_bytes,
-        principal_tokens: std::collections::BTreeMap::new(),
-        principal_token_hashes: principals.by_token_sha256,
-        step_up_public_keys: principals.step_up_public_keys,
-    };
-
-    if startup::token_overlaps_principal(&security) {
-        error!(
-            code = CODE_STARTUP_AUTH,
-            "Console, Operator and enrollment credentials must be distinct from each other and from configured principal credentials"
-        );
-        return ExitCode::FAILURE;
-    }
 
     let storage_mode = match state.storage_mode().await {
         Ok(mode) => mode,
@@ -540,21 +499,11 @@ async fn main() -> ExitCode {
         bff.start_expiry_worker();
     }
     federation.start_prune_worker();
-    let console_router = routes::build_console_router_with_federation(
-        state.clone(),
-        boot.api.web_dir.clone(),
-        ServerSecurityConfig {
-            bff: browser.console,
-            ..security.clone()
-        },
-        federation,
-    );
-    security.bff = browser.operator;
-    let operator_router = routes::build_operator_router_with_security(
-        state.clone(),
-        boot.operator.web_dir.clone(),
-        security,
-    );
+    let (console_router, operator_router) =
+        match startup::build_server_routers(&state, &boot, browser, security, federation) {
+            Ok(routers) => routers,
+            Err(code) => return code,
+        };
     state.monitor_storage_schema();
 
     info!(

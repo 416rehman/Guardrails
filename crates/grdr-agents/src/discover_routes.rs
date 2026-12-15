@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use grdr_core::discover::{IdentityHints, ProgramIdentity};
+use grdr_discover::discover::{IdentityHints, ProgramIdentity};
 use grdr_model::{
     AssuranceRecord, ControlStrength, DiscoveryReport, InstallProfile, McpServerEntry, OnFailure,
     TamperGrade, Visibility,

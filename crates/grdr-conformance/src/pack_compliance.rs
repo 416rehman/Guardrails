@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use grdr_comply::default_registry;
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 use crate::ConformanceError;
 use crate::pack_manifest::{check_no_em_dash_or_vocab, conf_err, read_regular_text};
