@@ -15,6 +15,7 @@ use grdr_wire::messages::{
 };
 use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 use prost::Message;
+use zeroize::Zeroize as _;
 
 use crate::approval_ops::{
     handle_issue_grant, handle_kill_switch, handle_prepare_approval, handle_revoke_grant,
@@ -119,9 +120,11 @@ pub fn handle_authenticated_client<S: FrameStream>(
                     break;
                 }
             }
-            Some(WirePayload::LocalRequest(req)) if service == EndpointServiceKind::Local => {
+            Some(WirePayload::LocalRequest(mut req)) if service == EndpointServiceKind::Local => {
                 let resp =
                     dispatch_with_access(&req, state, client.local_access, &client.principal);
+                // A join request carries the enrolment key: wipe every request body once handled.
+                req.payload.zeroize();
                 if chan
                     .send_frame(WireFrame::with_payload(
                         stream_id,
@@ -274,6 +277,8 @@ pub(crate) fn dispatch_with_access(
             | LocalCommandKind::RevokeGrant
             | LocalCommandKind::Reload
             | LocalCommandKind::SetRuleMode
+            | LocalCommandKind::Join
+            | LocalCommandKind::Leave
     );
     if mutates_trust_or_policy && let Some((code, reason)) = recovery {
         return local_err(req, code, &scrub_p8_text(&reason));
@@ -302,6 +307,8 @@ pub(crate) fn dispatch_with_access(
         LocalCommandKind::SetRuleMode => {
             crate::rule_ops::handle_set_rule_mode(req, state, privileged_caller, caller)
         }
+        LocalCommandKind::Join => crate::enrol_join::handle_join(req, state),
+        LocalCommandKind::Leave => crate::enrol_join::handle_leave(req, state),
         LocalCommandKind::UpdateStatus
         | LocalCommandKind::UpdateCheck
         | LocalCommandKind::UpdateApply

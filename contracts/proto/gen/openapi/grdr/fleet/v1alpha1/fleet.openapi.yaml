@@ -661,6 +661,8 @@ components:
 security: []
 tags:
   - name: grdr.fleet.v1alpha1.EnrolService
-    description: Device enrolment endpoint.
+    description: |-
+      Device enrolment endpoint. Not served: a device enrols through
+       EnrolDevice, the check-in that carries the enrolment key (ADR-0059).
   - name: grdr.fleet.v1alpha1.FleetService
     description: Fleet control-plane synchronization, command retrieval, and long-poll notifications.

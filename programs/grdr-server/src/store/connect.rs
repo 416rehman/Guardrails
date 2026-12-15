@@ -11,20 +11,43 @@ use grdr_model::{
     CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, DeploymentKey, DeploymentKeyStatus,
     IntegrationEntry, IntegrationHealthState, MdmRenderRequest, MdmRenderResponse,
 };
+use grdr_model::{KeyPurpose, SigningKeypairExt as _};
+use grdr_wire::enrolment_file::{ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIdentity};
 
 use crate::auth::AuthContext;
 
 use super::AppState;
-use super::connect_mdm::{
-    CODE_CONNECT_INVALID, DEMO_ORIGIN, default_installers, render_mdm_artifact,
-};
+use super::connect_mdm::{CODE_CONNECT_INVALID, default_installers, render_mdm_artifact};
+use super::connect_mdm_scripts::ScriptMaterial;
 
 pub(crate) const CODE_CONNECT_NOT_FOUND: &str = "GRDR-CONNECT-0002";
 const SECONDS_PER_DAY: i64 = 86_400;
 
+/// The readers a key names, trimmed and deduplicated, within the bounds an enrolment record
+/// accepts, so every machine that joins with the key can record them.
+fn normalized_readers(readers: &[String]) -> Result<Vec<String>, CodedError> {
+    let mut out: Vec<String> = readers
+        .iter()
+        .map(|reader| reader.trim().to_owned())
+        .filter(|reader| !reader.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    grdr_model::enrolment::validate_server_fields(crate::auth::DEFAULT_TENANT, &out, &[]).map_err(
+        |_| {
+            CodedError::new(
+                CODE_CONNECT_INVALID,
+                "Deployment key readers must be short names without control characters.",
+                "Name each reader in plain text, at most 256 readers of 256 characters.",
+            )
+        },
+    )?;
+    Ok(out)
+}
+
 impl AppState {
     pub async fn connect_config(&self, org_id: &str) -> Result<ConnectConfigResponse, CodedError> {
-        let deployment_keys = self.deployment_keys()?;
+        let deployment_keys = self.deployment_keys(org_id)?;
         let guard = self.inner.read().await;
         let integrations = guard
             .integrations_for(org_id)
@@ -36,9 +59,10 @@ impl AppState {
             })
             .collect();
 
+        let origin = self.device_endpoint.origin.clone().unwrap_or_default();
         Ok(ConnectConfigResponse {
-            server_origin: DEMO_ORIGIN.into(),
-            installers: default_installers(DEMO_ORIGIN),
+            installers: default_installers(&origin),
+            server_origin: origin,
             deployment_keys,
             otlp: {
                 let mut otlp = guard.otlp_config.clone();
@@ -62,9 +86,11 @@ impl AppState {
     #[cfg(test)]
     pub async fn create_deployment_key(
         &self,
+        org_id: &str,
         req: CreateDeploymentKeyRequest,
     ) -> Result<CreateDeploymentKeyResponse, CodedError> {
-        self.create_deployment_key_with_auth(None, req).await
+        self.create_deployment_key_with_auth(org_id, None, req)
+            .await
     }
 
     pub(crate) async fn create_deployment_key_as(
@@ -72,16 +98,19 @@ impl AppState {
         auth: &AuthContext,
         req: CreateDeploymentKeyRequest,
     ) -> Result<CreateDeploymentKeyResponse, CodedError> {
-        self.create_deployment_key_with_auth(Some(auth), req).await
+        self.create_deployment_key_with_auth(&auth.tenant_id, Some(auth), req)
+            .await
     }
 
     async fn create_deployment_key_with_auth(
         &self,
+        org_id: &str,
         auth: Option<&AuthContext>,
         req: CreateDeploymentKeyRequest,
     ) -> Result<CreateDeploymentKeyResponse, CodedError> {
         let key_defaults = &self.defaults.config.deployment_key;
         let label = req.label.trim();
+        let readers = normalized_readers(&req.readers)?;
         if label.is_empty() {
             return Err(CodedError::new(
                 CODE_CONNECT_INVALID,
@@ -126,9 +155,9 @@ impl AppState {
                 "Retry key creation.",
             )
         })?;
-        let suffix = URL_SAFE_NO_PAD.encode(secret.as_ref());
+        let suffix = Zeroizing::new(URL_SAFE_NO_PAD.encode(secret.as_ref()));
         let preview_part: String = suffix.chars().take(8).collect();
-        let plaintext_token = format!("grdr_wk_{suffix}");
+        let mut plaintext_token = Zeroizing::new(format!("grdr_wk_{}", suffix.as_str()));
         let key_id = format!("key-{}", Uuid::now_v7().simple());
 
         let actor = auth
@@ -154,6 +183,8 @@ impl AppState {
             created_at: now.to_string(),
             expires_at,
             created_by: actor.clone(),
+            requires_approval: req.requires_approval,
+            readers,
         };
 
         let base_summary = format!(
@@ -165,7 +196,7 @@ impl AppState {
             None => base_summary,
         };
         let mut guard = self.inner.write().await;
-        self.issue_deployment_credential(&key, &plaintext_token)?;
+        self.issue_deployment_credential(org_id, &key, &plaintext_token)?;
         let entry = AuditEntry {
             id: format!("aud-{}", Uuid::now_v7().simple()),
             kind: "connect.key.created".into(),
@@ -173,7 +204,7 @@ impl AppState {
             summary,
             target: key.id.clone(),
             timestamp: now,
-            org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
+            org_id: Some(org_id.to_owned()),
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
@@ -186,8 +217,17 @@ impl AppState {
 
         Ok(CreateDeploymentKeyResponse {
             key,
-            plaintext_token,
+            plaintext_token: std::mem::take(&mut *plaintext_token),
         })
+    }
+
+    #[cfg(test)]
+    pub async fn revoke_deployment_key(
+        &self,
+        org_id: &str,
+        id: &str,
+    ) -> Result<DeploymentKey, CodedError> {
+        self.revoke_deployment_key_with_auth(org_id, None, id).await
     }
 
     pub(crate) async fn revoke_deployment_key_as(
@@ -195,49 +235,153 @@ impl AppState {
         auth: &AuthContext,
         id: &str,
     ) -> Result<DeploymentKey, CodedError> {
+        self.revoke_deployment_key_with_auth(&auth.tenant_id, Some(auth), id)
+            .await
+    }
+
+    async fn revoke_deployment_key_with_auth(
+        &self,
+        org_id: &str,
+        auth: Option<&AuthContext>,
+        id: &str,
+    ) -> Result<DeploymentKey, CodedError> {
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
-        let (updated, previous_status) = self.revoke_deployment_credential(id)?;
+        let (updated, previous_status) = self.revoke_deployment_credential(org_id, id)?;
 
+        let actor = auth
+            .map(|ctx| ctx.principal_id.clone())
+            .unwrap_or_else(|| "console-operator".into());
+        let base_summary = format!("Revoked deployment key `{}`", updated.label);
+        let summary = match auth {
+            Some(ctx) => ctx.with_confirm_note(base_summary),
+            None => base_summary,
+        };
         let entry = AuditEntry {
             id: format!("aud-{}", Uuid::now_v7().simple()),
             kind: "connect.key.revoked".into(),
-            actor: auth.principal_id.clone(),
-            summary: auth.with_confirm_note(format!("Revoked deployment key `{}`", updated.label)),
+            actor,
+            summary,
             target: updated.id.clone(),
             timestamp: now,
-            org_id: Some(crate::auth::DEFAULT_TENANT.to_owned()),
+            org_id: Some(org_id.to_owned()),
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
             let _ = self.restore_deployment_status(&updated.id, previous_status);
             return Err(err);
         }
-        auth.mark_confirm_audit_recorded();
+        if let Some(ctx) = auth {
+            ctx.mark_confirm_audit_recorded();
+        }
         Ok(updated)
     }
 
     pub async fn render_mdm_config(
         &self,
+        org_id: &str,
         req: MdmRenderRequest,
     ) -> Result<MdmRenderResponse, CodedError> {
-        let deployment_keys = self.deployment_keys()?;
-        let selected_key = match req.deployment_key_id.as_deref() {
-            Some(kid) if !kid.trim().is_empty() => Some(
-                deployment_keys
-                    .iter()
-                    .find(|k| k.id == kid)
-                    .ok_or_else(|| {
-                        CodedError::new(
-                            CODE_CONNECT_NOT_FOUND,
-                            format!("Deployment key `{kid}` was not found."),
-                            "Select an active wave deployment key.",
-                        )
-                    })?,
-            ),
-            _ => None,
+        let origin = self.device_endpoint.origin.clone().ok_or_else(|| {
+            CodedError::new(
+                CODE_CONNECT_INVALID,
+                "The server has no public URL for machines to join.",
+                "Set server.public_url in the server configuration.",
+            )
+        })?;
+        let keys = self.deployment_keys(org_id)?;
+        let key_id = req
+            .deployment_key_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        if let Some(id) = key_id
+            && !keys.iter().any(|key| key.id == id)
+        {
+            return Err(CodedError::new(
+                CODE_CONNECT_NOT_FOUND,
+                format!("Deployment key `{id}` was not found."),
+                "Select an active wave deployment key.",
+            ));
+        }
+        let token = match (req.enrolment_key.as_deref(), key_id) {
+            (None, _) => Zeroizing::new(String::new()),
+            (Some(token), Some(id)) => {
+                self.require_enrolment_key_of(org_id, id, token)?;
+                Zeroizing::new(token.to_owned())
+            }
+            (Some(_), None) => {
+                return Err(CodedError::new(
+                    CODE_CONNECT_INVALID,
+                    "An enrolment key needs the deployment key it belongs to.",
+                    "Select the deployment key that issued the enrolment key.",
+                ));
+            }
         };
-        render_mdm_artifact(&req, DEMO_ORIGIN, selected_key)
+        let enrol_file = self.render_enrolment_file(&origin, &token)?;
+        render_mdm_artifact(
+            &req,
+            &ScriptMaterial {
+                origin: &origin,
+                enrol_file: &enrol_file,
+                key_in_file: !token.is_empty(),
+            },
+        )
+    }
+
+    /// Refuses an enrolment key that is not the active key `id` issued in `org_id`.
+    fn require_enrolment_key_of(
+        &self,
+        org_id: &str,
+        id: &str,
+        token: &str,
+    ) -> Result<(), CodedError> {
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let entry = self.active_deployment_key(token, Timestamp::now())?;
+        if entry.key.id != id || entry.org_id != org_id {
+            return Err(CodedError::new(
+                CODE_CONNECT_INVALID,
+                "The enrolment key does not belong to the selected deployment key.",
+                "Paste the enrolment key shown when the selected deployment key was created.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// `enrol.toml` for this server: its origin, roots and fleet key, signed by the fleet key,
+    /// with `token` as the enrolment key (empty when the deployment tool supplies it).
+    pub(crate) fn render_enrolment_file(
+        &self,
+        origin: &str,
+        token: &str,
+    ) -> Result<Zeroizing<String>, CodedError> {
+        let failed = || {
+            CodedError::new(
+                CODE_CONNECT_INVALID,
+                "The enrolment file could not be rendered.",
+                "Check the server signing key and public URL.",
+            )
+        };
+        let server = ServerIdentity {
+            server_origin: origin.to_owned(),
+            deployment_id: self.fleet_replies.deployment_id().to_owned(),
+            fleet_key: self
+                .signing_key
+                .public_info_for(&KeyPurpose::fleet_delegable()),
+            server_tls_anchors: self.device_endpoint.tls_anchors.clone(),
+            server_spki_pins: Vec::new(),
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: None,
+        };
+        let file = EnrolmentFile {
+            version: ENROLMENT_FILE_VERSION,
+            token: token.to_owned(),
+            signature: server.sign(&self.signing_key).map_err(|_| failed())?,
+            server,
+        };
+        toml::to_string(&file)
+            .map(Zeroizing::new)
+            .map_err(|_| failed())
     }
 
     pub async fn list_integrations(&self, org_id: &str) -> Vec<IntegrationEntry> {

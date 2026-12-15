@@ -57,9 +57,11 @@ struct FakeEngine {
     bundle_epochs: Receiver<u64>,
     /// How many grants each bundle carried, in the order the bundles arrived.
     bundle_grants: Receiver<usize>,
+    bundle_frames: Receiver<BundleLoadFrame>,
     refuse_commands: Arc<AtomicBool>,
     events: Receiver<String>,
     checkin_reply: FakeCheckinSlot,
+    uplink_commands: Receiver<(String, Vec<u8>)>,
 }
 
 fn budget(frame_io: Duration) -> LinkBudget {
@@ -84,9 +86,11 @@ struct FakeEngineChannels {
     release: Receiver<()>,
     bundles: mpsc::Sender<u64>,
     grants: mpsc::Sender<usize>,
+    bundle_frames: mpsc::Sender<BundleLoadFrame>,
     events: mpsc::Sender<String>,
     refuse_commands: Arc<AtomicBool>,
     checkin_reply: FakeCheckinSlot,
+    uplink_commands: mpsc::Sender<(String, Vec<u8>)>,
 }
 
 /// Opens a daemon channel to an in-process child of `role` that follows `behaviour`.
@@ -100,16 +104,20 @@ fn connect_fake(
     let (release, release_rx) = sync_channel::<()>(1);
     let (bundle_tx, bundle_epochs) = mpsc::channel::<u64>();
     let (grants_tx, bundle_grants) = mpsc::channel::<usize>();
+    let (bundle_frames_tx, bundle_frames) = mpsc::channel::<BundleLoadFrame>();
     let (events_tx, events) = mpsc::channel::<String>();
+    let (uplink_tx, uplink_commands) = mpsc::channel::<(String, Vec<u8>)>();
     let refuse_commands = Arc::new(AtomicBool::new(false));
     let checkin_reply = Arc::new(Mutex::new(None));
     let hooks = FakeEngineChannels {
         release: release_rx,
         bundles: bundle_tx,
         grants: grants_tx,
+        bundle_frames: bundle_frames_tx,
         events: events_tx,
         refuse_commands: Arc::clone(&refuse_commands),
         checkin_reply: Arc::clone(&checkin_reply),
+        uplink_commands: uplink_tx,
     };
     let thread = std::thread::spawn(move || {
         run_fake_engine(
@@ -128,9 +136,11 @@ fn connect_fake(
             release,
             bundle_epochs,
             bundle_grants,
+            bundle_frames,
             refuse_commands,
             events,
             checkin_reply,
+            uplink_commands,
         },
     )
 }
@@ -214,6 +224,7 @@ fn run_fake_engine(
                 let _ = hooks.bundles.send(bundle.epoch);
                 let _ = hooks.grants.send(bundle.grant_blobs.len());
                 let _ = hooks.events.send(format!("bundle:{}", bundle.epoch));
+                let _ = hooks.bundle_frames.send(bundle);
                 continue;
             }
             Some(WirePayload::EngineForward(fwd)) => {
@@ -244,6 +255,9 @@ fn run_fake_engine(
                     return;
                 }
                 let _ = hooks.events.send(format!("uplink:{}", cmd.action));
+                let _ = hooks
+                    .uplink_commands
+                    .send((cmd.action.clone(), cmd.payload.clone()));
                 if cmd.action == "check_in"
                     && let Some((mut ev, flip_refuse)) =
                         hooks.checkin_reply.lock().expect("checkin").clone()
@@ -254,8 +268,14 @@ fn run_fake_engine(
                     ev.command_id = cmd.command_id;
                     WirePayload::UplinkEvent(ev)
                 } else {
+                    let ack_lane = match cmd.action.as_str() {
+                        "configure_auth" => "auth-configured".to_owned(),
+                        "configure_transport" => "transport-configured".to_owned(),
+                        _ => String::new(),
+                    };
                     WirePayload::UplinkEvent(UplinkEventFrame {
                         command_id: cmd.command_id,
+                        ack_lane,
                         ..UplinkEventFrame::default()
                     })
                 }
@@ -2110,6 +2130,7 @@ fn signed_checkin_fixture(
             server_time: now,
             trusted_keys: vec![fleet.public_info()],
             tls_pins: Vec::new(),
+            enrolment: None,
         };
         let bytes = serde_json::to_vec(&grdr_wire::checkin_reply::checkin_reply_to_proto(&reply))
             .expect("json");
@@ -2459,6 +2480,7 @@ fn reconcile_trusted_keys_distinguishes_engine_pending_from_local_store_failure(
             )],
             ..Default::default()
         },
+        joined_at: None,
     };
 
     let err = crate::fleet_trust::reconcile_trusted_keys(&state, Some(&enrolled), &[])
@@ -2499,9 +2521,13 @@ fn runtime_follow_record_local_store_failure_degrades_uplink_without_launching()
     .expect("launcher");
     uplink.start(&state, &[]).expect("start unenrolled");
 
-    let (data_dir, state_dir) = {
+    let (data_dir, state_dir, signing_key) = {
         let guard = state.inner.lock().expect("state");
-        (guard.data_dir.clone(), guard.state_dir.clone())
+        (
+            guard.data_dir.clone(),
+            guard.state_dir.clone(),
+            guard.signing_key.clone(),
+        )
     };
     std::fs::write(data_dir.join("applied-fleet.json"), "{corrupt").expect("corrupt marker");
     let trust = FleetTrust {
@@ -2516,7 +2542,7 @@ fn runtime_follow_record_local_store_failure_degrades_uplink_without_launching()
     };
     grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir(
         &state_dir.join(ENROLMENT_RECORD_FILE),
-        record_json(&enrolled(SERVER, trust)).as_bytes(),
+        record_json(&enrolled(SERVER, trust), &signing_key).as_bytes(),
     )
     .expect("write record");
 
@@ -2579,10 +2605,13 @@ fn runtime_trust_key_sync_failure_launches_uplink_sets_applied_and_recovers_with
         )],
         ..FleetTrust::default()
     };
-    let state_dir = state.inner.lock().expect("state").state_dir.clone();
+    let (state_dir, signing_key) = {
+        let guard = state.inner.lock().expect("state");
+        (guard.state_dir.clone(), guard.signing_key.clone())
+    };
     grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir(
         &state_dir.join(ENROLMENT_RECORD_FILE),
-        record_json(&enrolled(SERVER, trust)).as_bytes(),
+        record_json(&enrolled(SERVER, trust), &signing_key).as_bytes(),
     )
     .expect("write record");
 
@@ -2646,7 +2675,7 @@ fn runtime_trust_key_sync_failure_launches_uplink_sets_applied_and_recovers_with
     };
     grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir(
         &state_dir.join(ENROLMENT_RECORD_FILE),
-        record_json(&enrolled(SERVER, trust2)).as_bytes(),
+        record_json(&enrolled(SERVER, trust2), &signing_key).as_bytes(),
     )
     .expect("write updated record");
 
@@ -2698,9 +2727,13 @@ fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
         crate::enrolment_record::UplinkOverrides::default(),
     )
     .expect("launcher");
-    let (device_id, state_dir) = {
+    let (device_id, state_dir, signing_key) = {
         let guard = state.inner.lock().expect("state");
-        (guard.device_id.clone(), guard.state_dir.clone())
+        (
+            guard.device_id.clone(),
+            guard.state_dir.clone(),
+            guard.signing_key.clone(),
+        )
     };
     let trust = FleetTrust {
         deployment_id: Some("dep-nb".to_owned()),
@@ -2714,7 +2747,7 @@ fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
     };
     grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir(
         &state_dir.join(ENROLMENT_RECORD_FILE),
-        record_json(&enrolled(SERVER, trust)).as_bytes(),
+        record_json(&enrolled(SERVER, trust), &signing_key).as_bytes(),
     )
     .expect("write record");
 
@@ -2805,6 +2838,644 @@ fn supervision_never_blocks_on_followup_or_scheduled_checkin() {
     state.uplink_child.lock().expect("slot").child = None;
     scheduler.finish();
     uplink_proc.thread.join().expect("uplink thread");
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn enrol_settle_clears_running_uplink_token_and_invalidates_lease_before_retire() {
+    use grdr_model::enrolment::{DeviceAdmission, FleetTrust};
+    use grdr_model::enrolment_join::JoinRequest;
+    use grdr_model::{DeviceEnrolment, KeyPurpose, SigningKeypairExt as _, TrustedKeyInfo};
+    use grdr_wire::messages::{
+        CheckinIntent, LocalCommandKind, LocalRequestFrame, UplinkCheckinCommand,
+    };
+
+    let (base, state) = test_state("settle-clear-auth");
+    let fleet = grdr_crypto::SigningKeypair::generate().expect("fleet");
+    let response = grdr_crypto::SigningKeypair::generate().expect("response");
+    let now = jiff::Timestamp::now();
+    let cert = grdr_wire::fleet_response::ResponseKeyCertificate::issue(
+        &fleet,
+        "dep-settle",
+        "dep-settle",
+        &response,
+        now.as_second().saturating_sub(3_600),
+        now.as_second().saturating_add(3_600),
+    )
+    .expect("cert")
+    .to_header_b64()
+    .expect("cert b64");
+    {
+        let mut guard = state.inner.lock().expect("state");
+        guard.trusted_keys = vec![fleet.public_info()];
+        crate::pinned_keys::apply_pins(&mut guard, Vec::new());
+    }
+    let reply_bytes = {
+        let guard = state.inner.lock().expect("state");
+        let reply = grdr_model::DeviceCheckinResponse {
+            device: grdr_model::Device {
+                id: guard.device_id.clone(),
+                hostname: guard.hostname.clone(),
+                os: "linux".to_owned(),
+                arch: "x86_64".to_owned(),
+                install_profile: grdr_model::InstallProfile::User,
+                daemon_version: "0.1.0".to_owned(),
+                online: true,
+                hook_effective: true,
+                agents: Vec::new(),
+                mcp_servers: Vec::new(),
+                artifacts: Vec::new(),
+                user_id: None,
+                user_display: None,
+                last_seen: now,
+                public_key: None,
+                last_refusal: None,
+            },
+            packs: Vec::new(),
+            grants: Vec::new(),
+            kill_switch: grdr_model::KillSwitchState::Inactive,
+            server_time: now,
+            trusted_keys: vec![fleet.public_info()],
+            tls_pins: Vec::new(),
+            enrolment: Some(DeviceEnrolment {
+                org_id: "org-settled".to_owned(),
+                admission: DeviceAdmission::Admitted,
+                readers: Vec::new(),
+                locked_rules: Vec::new(),
+            }),
+        };
+        serde_json::to_vec(&grdr_wire::checkin_reply::checkin_reply_to_proto(&reply)).expect("json")
+    };
+    let reply_sig = grdr_wire::checkin_reply::sign_checkin_reply(&response, &reply_bytes);
+
+    let server_url = "https://fleet.example.test";
+    let join_payload = serde_json::to_vec(&JoinRequest {
+        server_url: server_url.to_owned(),
+        enrol_token: "grdr_wk_test-enrolment-key".to_owned(),
+        backfill_audit: false,
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: None,
+        fleet_trust: FleetTrust {
+            deployment_id: Some("dep-settle".to_owned()),
+            pinned_keys: vec![TrustedKeyInfo::new(
+                fleet.key_id(),
+                fleet.public_key_b64(),
+                &[KeyPurpose::CheckinReply],
+            )],
+            spki_pins: vec!["ab".repeat(32)],
+            ..FleetTrust::default()
+        },
+    })
+    .expect("join payload");
+    let join_resp = crate::local_dispatch::dispatch_with_access(
+        &LocalRequestFrame {
+            request_id: "join-req".into(),
+            kind: LocalCommandKind::Join as i32,
+            argument: String::new(),
+            payload: join_payload.clone(),
+            limit: 0,
+        },
+        &state,
+        crate::types::LocalAccess::Privileged,
+        &crate::dir_guard::default_principal(),
+    );
+    assert!(join_resp.ok, "{join_resp:?}");
+
+    let (uplink_chan, uplink_proc) = connect_fake(
+        ChildRole::Uplink,
+        EngineBehaviour::Respond {
+            delay: Duration::ZERO,
+        },
+        Duration::from_secs(5),
+    );
+    *uplink_proc.checkin_reply.lock().expect("checkin") = Some((
+        UplinkEventFrame {
+            ack_lane: server_url.to_owned(),
+            checkin_blob: reply_bytes,
+            checkin_signature_b64: reply_sig,
+            checkin_response_cert_b64: cert,
+            ..UplinkEventFrame::default()
+        },
+        None,
+    ));
+    let spec = RestartSpec {
+        uplink_origin: Some(UplinkOrigin {
+            server_url: server_url.to_owned(),
+            deployment_id: "dep-settle".to_owned(),
+        }),
+        ..child_spec(ChildRole::Uplink, &base)
+    };
+    let uplink_child = SupervisedChild::from_channel(
+        &spec,
+        idle_child_process(),
+        uplink_chan,
+        budget(Duration::from_secs(5)),
+        jiff::Timestamp::now(),
+    )
+    .expect("supervised uplink");
+    state.uplink_child.lock().expect("slot").child = Some(uplink_child);
+
+    crate::enrol_settle::drive(&state);
+
+    let parse_auth = |payload: &[u8]| -> Option<String> {
+        let v: serde_json::Value = serde_json::from_slice(payload).expect("auth json");
+        v.get("enroll_token")
+            .and_then(|val| val.as_str())
+            .map(ToOwned::to_owned)
+    };
+    let parse_intent = |payload: &[u8]| -> CheckinIntent {
+        serde_json::from_slice::<UplinkCheckinCommand>(payload)
+            .expect("checkin cmd json")
+            .intent
+    };
+
+    let mut settled_cmds = Vec::new();
+    for _ in 0..4 {
+        settled_cmds.push(
+            uplink_proc
+                .uplink_commands
+                .recv_timeout(Duration::from_secs(5))
+                .expect("uplink command"),
+        );
+    }
+    assert_eq!(settled_cmds[0].0, "configure_auth");
+    assert_eq!(
+        parse_auth(&settled_cmds[0].1).as_deref(),
+        Some("grdr_wk_test-enrolment-key")
+    );
+    assert_eq!(settled_cmds[1].0, "configure_transport");
+    assert_eq!(settled_cmds[2].0, "check_in");
+    assert_eq!(parse_intent(&settled_cmds[2].1), CheckinIntent::Join);
+    assert_eq!(settled_cmds[3].0, "configure_auth");
+    assert_eq!(
+        parse_auth(&settled_cmds[3].1),
+        None,
+        "settling enrolment must clear the running uplink's enroll_token synchronously"
+    );
+    assert!(
+        !base
+            .join("data")
+            .join(crate::uplink_transport::UPLINK_CONFIG_FILE)
+            .exists()
+    );
+
+    // Routine check-in against the same un-retired uplink must re-sync auth as None and use Routine intent.
+    crate::runtime_loops::check_in_now(
+        "routine-after-settle".into(),
+        &state,
+        CheckinIntent::Routine,
+    )
+    .expect("routine check-in after settle");
+    let mut routine_cmds = Vec::new();
+    for _ in 0..3 {
+        routine_cmds.push(
+            uplink_proc
+                .uplink_commands
+                .recv_timeout(Duration::from_secs(5))
+                .expect("routine uplink command"),
+        );
+    }
+    assert_eq!(routine_cmds[0].0, "configure_auth");
+    assert_eq!(parse_auth(&routine_cmds[0].1), None);
+    assert_eq!(routine_cmds[1].0, "configure_transport");
+    assert_eq!(routine_cmds[2].0, "check_in");
+    assert_eq!(parse_intent(&routine_cmds[2].1), CheckinIntent::Routine);
+
+    // Cancelling an active join via Leave also clears the running uplink's enroll_token synchronously.
+    let join2_resp = crate::local_dispatch::dispatch_with_access(
+        &LocalRequestFrame {
+            request_id: "join-req-2".into(),
+            kind: LocalCommandKind::Join as i32,
+            argument: String::new(),
+            payload: join_payload,
+            limit: 0,
+        },
+        &state,
+        crate::types::LocalAccess::Privileged,
+        &crate::dir_guard::default_principal(),
+    );
+    assert!(join2_resp.ok, "{join2_resp:?}");
+    let _link = UplinkSession::from_slot(&state.uplink_child)
+        .expect("session")
+        .ready_link(&state)
+        .expect("provision join2 auth");
+    let auth2 = uplink_proc
+        .uplink_commands
+        .recv_timeout(Duration::from_secs(5))
+        .expect("join2 configure_auth");
+    let _tr2 = uplink_proc
+        .uplink_commands
+        .recv_timeout(Duration::from_secs(5))
+        .expect("join2 configure_transport");
+    assert_eq!(
+        parse_auth(&auth2.1).as_deref(),
+        Some("grdr_wk_test-enrolment-key")
+    );
+
+    let leave_resp = crate::local_dispatch::dispatch_with_access(
+        &LocalRequestFrame {
+            request_id: "leave-cancel".into(),
+            kind: LocalCommandKind::Leave as i32,
+            argument: String::new(),
+            payload: Vec::new(),
+            limit: 0,
+        },
+        &state,
+        crate::types::LocalAccess::Privileged,
+        &crate::dir_guard::default_principal(),
+    );
+    assert!(leave_resp.ok, "{leave_resp:?}");
+    let cleared = uplink_proc
+        .uplink_commands
+        .recv_timeout(Duration::from_secs(5))
+        .expect("cancel configure_auth");
+    assert_eq!(cleared.0, "configure_auth");
+    assert_eq!(parse_auth(&cleared.1), None);
+
+    if let Some(mut child) = state.uplink_child.lock().expect("slot").child.take() {
+        child.kill_and_wait();
+    }
+    uplink_proc.thread.join().expect("uplink thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn standalone_cleanup_pushes_bundle_without_org_packs_grants_or_kill_switch_to_engine() {
+    use grdr_model::enrolment::{
+        CaptureLevel, DeviceAdmission, DeviceLifecycleState, FleetTrust, LOCAL_ORG_ID,
+    };
+    use grdr_model::{
+        ActionClass, ApprovalGrade, DeviceEnrolment, Grant, GrantScope, KillScope, KillSwitchState,
+        Mode, PolicyPack, PolicyRule, RuleMatch, SigningKeypairExt as _,
+    };
+
+    let (base, state) = test_state("standalone-engine-push");
+    let (engine, _link, _pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::AtEpoch {
+            initial: 1,
+            applies_bundles: true,
+            hold_first: false,
+        },
+        budget(Duration::from_secs(5)),
+    );
+    let fleet = grdr_crypto::SigningKeypair::generate().expect("fleet key");
+    let now = jiff::Timestamp::now();
+    let exp = now
+        .checked_add(jiff::SignedDuration::from_secs(300))
+        .expect("expiry");
+
+    let mut local_pack = PolicyPack {
+        id: "pack-local-only".into(),
+        name: "Local".into(),
+        description: String::new(),
+        version: "1".into(),
+        channel: "local".into(),
+        rules: vec![PolicyRule {
+            id: "local.ask".into(),
+            title: "Local".into(),
+            description: String::new(),
+            mode: Mode::Ask,
+            min_grade: ApprovalGrade::G0,
+            enabled: true,
+            locked: false,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::FileRead],
+                target_prefixes: Vec::new(),
+                target_contains: vec!["local-secret".into()],
+                agents: Vec::new(),
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "local".into(),
+            cedar: None,
+        }],
+        key_id: None,
+        signature: None,
+    };
+    let mut org_pack = local_pack.clone();
+    org_pack.id = "pack-org-only".into();
+    fleet.sign_pack(&mut org_pack).expect("sign org pack");
+
+    let enrolled = DeviceLifecycleState::Enrolled {
+        server_url: "https://fleet.example.test".into(),
+        profile: grdr_model::InstallProfile::User,
+        capture_level: CaptureLevel::Metadata,
+        local_org_alias: LOCAL_ORG_ID.into(),
+        server_org_id: "org-a".into(),
+        readers: Vec::new(),
+        locked_rules: Vec::new(),
+        admission: DeviceAdmission::Admitted,
+        backfill_audit: false,
+        history_preserved_entries: 0,
+        joined_at: now,
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: None,
+        fleet_trust: Box::new(FleetTrust::default()),
+    };
+    crate::enrol_files::write_record(&state, &enrolled).expect("seed enrolled");
+
+    let expected_local_grant_id = format!("{}engine-1", Grant::LOCAL_APPROVAL_PREFIX);
+    {
+        let mut guard = state.inner.lock().expect("state");
+        guard
+            .signing_key
+            .sign_pack(&mut local_pack)
+            .expect("sign local pack");
+        guard.grant_signer = crate::grant_signer::LocalGrantSigner::open().expect("grant signer");
+        let device_id = guard.device_id.clone();
+
+        let mut org_grant = Grant {
+            grant_id: "gr-org-engine".into(),
+            rule_id: "essentials.credential-stores".into(),
+            session_id: "sess-org".into(),
+            device_id: device_id.clone(),
+            action_class: ActionClass::FileRead,
+            target_pattern: "/tmp/org".into(),
+            scope: GrantScope::OneHour,
+            grade: ApprovalGrade::G1,
+            granted_at: now,
+            expires_at: Some(exp),
+            remaining_uses: None,
+            note: "org".into(),
+            key_id: None,
+            signature: None,
+        };
+        fleet.sign_grant(&mut org_grant).expect("sign org grant");
+
+        let mut local_grant = Grant {
+            grant_id: expected_local_grant_id.clone(),
+            rule_id: "local.ask".into(),
+            session_id: "sess-local".into(),
+            device_id,
+            action_class: ActionClass::FileRead,
+            target_pattern: "/tmp/local".into(),
+            scope: GrantScope::Once,
+            grade: ApprovalGrade::G0,
+            granted_at: now,
+            expires_at: Some(exp),
+            remaining_uses: Some(1),
+            note: "local".into(),
+            key_id: None,
+            signature: None,
+        };
+        guard
+            .grant_signer
+            .sign(&mut local_grant)
+            .expect("sign local grant");
+
+        guard.trusted_keys =
+            vec![fleet.public_info_for(&grdr_model::KeyPurpose::fleet_delegable())];
+        guard.packs = vec![local_pack, org_pack];
+        guard.grants = vec![org_grant, local_grant];
+        guard.kill_switch = KillSwitchState::Frozen {
+            scope: KillScope::Organisation,
+            target_id: "*".into(),
+            reason: "org freeze".into(),
+            issued_at: now,
+            expires_at: exp,
+        };
+        guard.fleet = crate::state::FleetEnrollment::Enrolled;
+        guard.server_enrolment.observe(DeviceEnrolment {
+            org_id: "org-a".into(),
+            admission: DeviceAdmission::Released,
+            readers: Vec::new(),
+            locked_rules: Vec::new(),
+        });
+    }
+
+    crate::enrol_settle::drive(&state);
+
+    let pushed = engine
+        .bundle_frames
+        .recv_timeout(Duration::from_secs(5))
+        .expect("engine bundle pushed on release");
+    assert!(!pushed.kill_switch_active);
+    assert!(pushed.kill_switch_reason.is_empty());
+    let pushed_packs: Vec<String> = pushed
+        .pack_blobs
+        .iter()
+        .map(|blob| serde_json::from_slice::<PolicyPack>(blob).expect("pack").id)
+        .collect();
+    assert_eq!(pushed_packs, ["pack-local-only"]);
+    let pushed_grants: Vec<String> = pushed
+        .grant_blobs
+        .iter()
+        .map(|blob| {
+            serde_json::from_slice::<Grant>(blob)
+                .expect("grant")
+                .grant_id
+        })
+        .collect();
+    assert_eq!(pushed_grants, [expected_local_grant_id]);
+
+    state.engine.lock().expect("slot").child = None;
+    engine.thread.join().expect("engine thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn uplink_launch_retires_joining_uplink_even_when_trust_sync_is_deferred() {
+    use grdr_model::enrolment::{DeviceAdmission, DeviceLifecycleState, FleetTrust};
+    use grdr_model::enrolment_join::JoinRequest;
+    use grdr_model::{DeviceEnrolment, KeyPurpose, TrustedKeyInfo};
+    use grdr_wire::messages::{LocalCommandKind, LocalRequestFrame};
+
+    let (base, state) = test_state("deferred-retire");
+    let fleet = grdr_crypto::SigningKeypair::generate().expect("fleet");
+    let server_url = "https://fleet.example.test";
+    let join_payload = serde_json::to_vec(&JoinRequest {
+        server_url: server_url.to_owned(),
+        enrol_token: "grdr_wk_test-enrolment-key".to_owned(),
+        backfill_audit: false,
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: None,
+        fleet_trust: FleetTrust {
+            deployment_id: Some("dep-def".to_owned()),
+            pinned_keys: vec![TrustedKeyInfo::new(
+                fleet.key_id(),
+                fleet.public_key_b64(),
+                &[KeyPurpose::CheckinReply],
+            )],
+            spki_pins: vec!["ab".repeat(32)],
+            ..FleetTrust::default()
+        },
+    })
+    .expect("join payload");
+    let join_resp = crate::local_dispatch::dispatch_with_access(
+        &LocalRequestFrame {
+            request_id: "join-def".into(),
+            kind: LocalCommandKind::Join as i32,
+            argument: String::new(),
+            payload: join_payload,
+            limit: 0,
+        },
+        &state,
+        crate::types::LocalAccess::Privileged,
+        &crate::dir_guard::default_principal(),
+    );
+    assert!(join_resp.ok, "{join_resp:?}");
+
+    let mut launcher = crate::uplink_launch::UplinkLauncher::new(
+        Some(std::path::PathBuf::from("grdr-uplink-missing")),
+        grdr_wire::peer_auth::Profile::User,
+        false,
+        crate::enrolment_record::UplinkOverrides::default(),
+    )
+    .expect("launcher");
+    launcher.follow_record(&state);
+
+    let (uplink_chan, uplink_proc) = connect_fake(
+        ChildRole::Uplink,
+        EngineBehaviour::Respond {
+            delay: Duration::ZERO,
+        },
+        Duration::from_secs(5),
+    );
+    let uplink_child = SupervisedChild::from_channel(
+        &child_spec(ChildRole::Uplink, &base),
+        idle_child_process(),
+        uplink_chan,
+        budget(Duration::from_secs(5)),
+        jiff::Timestamp::now(),
+    )
+    .expect("supervised uplink");
+    state.uplink_child.lock().expect("slot").child = Some(uplink_child);
+
+    state
+        .inner
+        .lock()
+        .expect("state")
+        .server_enrolment
+        .observe(DeviceEnrolment {
+            org_id: "org-def".to_owned(),
+            admission: DeviceAdmission::Admitted,
+            readers: Vec::new(),
+            locked_rules: Vec::new(),
+        });
+    crate::enrol_settle::drive(&state);
+    assert!(matches!(
+        crate::enrol_files::current_record(&state),
+        Ok(Some(DeviceLifecycleState::Enrolled { .. }))
+    ));
+
+    let held_order = state.bundle_order();
+    launcher.follow_record(&state);
+    assert!(
+        state.uplink_child.lock().expect("slot").child.is_none(),
+        "joining uplink must be retired on settle even when trust-key sync is deferred"
+    );
+    drop(held_order);
+
+    uplink_proc.thread.join().expect("uplink thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn forced_leave_retry_when_standalone_pushes_unconfirmed_standalone_bundle_to_engine() {
+    use grdr_model::enrolment::{
+        CaptureLevel, DeviceAdmission, DeviceLifecycleState, FleetTrust, LOCAL_ORG_ID,
+    };
+    use grdr_model::enrolment_join::LeaveRequest;
+    use grdr_model::{KillScope, KillSwitchState};
+    use grdr_wire::messages::{LocalCommandKind, LocalRequestFrame};
+
+    let (base, state) = test_state("forced-leave-retry-engine");
+    let older = state.inner.lock().expect("state").epoch;
+    let engine_budget = LinkBudget {
+        pending_max: 1,
+        required_max: 1,
+        ..budget(Duration::from_secs(5))
+    };
+    let (engine, link, _pid) = install_engine_at_epoch(
+        &state,
+        &base,
+        EngineBehaviour::AtEpoch {
+            initial: older,
+            applies_bundles: true,
+            hold_first: true,
+        },
+        engine_budget,
+    );
+
+    let now = jiff::Timestamp::now();
+    let enrolled = DeviceLifecycleState::Enrolled {
+        server_url: "https://fleet.example.test".into(),
+        profile: grdr_model::InstallProfile::User,
+        capture_level: CaptureLevel::Metadata,
+        local_org_alias: LOCAL_ORG_ID.into(),
+        server_org_id: "org-a".into(),
+        readers: Vec::new(),
+        locked_rules: Vec::new(),
+        admission: DeviceAdmission::Admitted,
+        backfill_audit: false,
+        history_preserved_entries: 0,
+        joined_at: now,
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: None,
+        fleet_trust: Box::new(FleetTrust::default()),
+    };
+    crate::enrol_files::write_record(&state, &enrolled).expect("seed enrolled");
+    {
+        let mut guard = state.inner.lock().expect("state");
+        guard.kill_switch = KillSwitchState::Killed {
+            scope: KillScope::Organisation,
+            target_id: "*".into(),
+            reason: "org kill".into(),
+            issued_at: now,
+        };
+        guard.fleet = crate::state::FleetEnrollment::Enrolled;
+    }
+
+    let held = hold_a_decision(&link, older);
+    let command = {
+        let link = link.clone();
+        std::thread::spawn(move || link.send_control_request("snapshot_export", Vec::new()))
+    };
+    wait_for_pending(&link, 2);
+
+    let leave_payload = serde_json::to_vec(&LeaveRequest { force: true }).expect("leave payload");
+    let send_leave = || {
+        crate::local_dispatch::dispatch_with_access(
+            &LocalRequestFrame {
+                request_id: "leave-retry-engine".into(),
+                kind: LocalCommandKind::Leave as i32,
+                argument: String::new(),
+                payload: leave_payload.clone(),
+                limit: 0,
+            },
+            &state,
+            crate::types::LocalAccess::Privileged,
+            &crate::dir_guard::default_principal(),
+        )
+    };
+
+    let first = send_leave();
+    assert!(!first.ok);
+    assert_eq!(first.error_code, ENGINE_UPDATE_PENDING);
+    assert!(matches!(
+        crate::enrol_files::current_record(&state),
+        Ok(Some(DeviceLifecycleState::Standalone { .. }))
+    ));
+    assert!(engine_owes_bundle(&state));
+
+    let _ = engine.release.try_send(());
+    held.join().expect("held");
+    command.join().expect("command").expect("answered");
+
+    let second = send_leave();
+    assert!(second.ok, "{second:?}");
+    let pushed = engine
+        .bundle_frames
+        .recv_timeout(Duration::from_secs(5))
+        .expect("standalone bundle delivered on forced-leave retry");
+    assert!(!pushed.kill_switch_active);
+    assert!(!engine_owes_bundle(&state));
+
+    state.engine.lock().expect("slot").child = None;
     engine.thread.join().expect("engine thread");
     let _ = std::fs::remove_dir_all(&base);
 }

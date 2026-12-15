@@ -16,7 +16,9 @@ use grdr_model::{ActionClass, ControlPoint};
 
 pub use crate::approval_frames::{AnswerApprovalFrame, ApprovalAnswer, GetApprovalFrame};
 pub use crate::decision_target::{decision_target, resolved_decision_target};
-pub use crate::uplink_frames::{UplinkCommandFrame, UplinkEventFrame};
+pub use crate::uplink_frames::{
+    CheckinIntent, UplinkCheckinCommand, UplinkCommandFrame, UplinkEventFrame,
+};
 pub use crate::worker_frames::{
     BundleLoadFrame, EngineAuthoredRecord, EngineForwardFrame, EngineResultFrame,
     UpdaterCommandFrame, UpdaterEventFrame, WireProvenanceSource,
@@ -138,6 +140,8 @@ pub enum LocalCommandKind {
     UpdatePause = 23,
     UpdateResume = 24,
     UpdatePin = 25,
+    Join = 26,
+    Leave = 27,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -306,6 +310,7 @@ pub struct LocalRequestFrame {
 
 /// Payload of `LocalCommandKind::SetRuleMode`: the rule and the mode (`off`, `watch`, `ask` or
 /// `block`) a caller asks for.
+// grdr:allow-s4 prost wire frame carries raw mode string decoded into Mode by daemon
 #[derive(Clone, PartialEq, Eq, prost::Message)]
 pub struct SetRuleModeFrame {
     #[prost(string, tag = "1")]

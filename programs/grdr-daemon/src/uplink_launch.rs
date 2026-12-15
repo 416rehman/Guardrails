@@ -11,6 +11,7 @@ use grdr_wire::peer_auth::Profile;
 use crate::child_loop::{UplinkArgSpec, build_uplink_args};
 use crate::dir_guard::{DirTrust, ensure_existing_dir_trusted_or_private};
 use crate::engine_bundle::ENGINE_UPDATE_PENDING;
+use crate::enrol_files::current_record;
 use crate::enrolment_record::{
     CODE_ENROLMENT, EnrolledLink, FleetLink, UplinkOverrides, check_overrides_allowed,
     resolve_fleet_link,
@@ -91,7 +92,7 @@ impl UplinkLauncher {
         let paths = launch_paths(state).ok_or("daemon state lock poisoned")?;
         let (link, pins) = with_published_pins(
             &paths.state_dir,
-            resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides)?,
+            resolve_fleet_link(self.profile, current_record(state), &self.overrides)?,
             &self.overrides.spki_pins,
         );
         record_server_pins(state, pins.clone());
@@ -135,7 +136,7 @@ impl UplinkLauncher {
         let Some(paths) = launch_paths(state) else {
             return;
         };
-        match resolve_fleet_link(self.profile, &paths.state_dir, &self.overrides) {
+        match resolve_fleet_link(self.profile, current_record(state), &self.overrides) {
             Ok(link) => {
                 self.last_degraded_reason = None;
                 let (link, pins) =
@@ -180,6 +181,7 @@ impl UplinkLauncher {
                         try_reconcile_trusted_keys_queued(state, None, &[]),
                         Ok(TrustReconcileOutcome::Deferred)
                     ) {
+                        retire_if_leaving_or_settled(state, self.applied.as_ref(), &link);
                         return;
                     }
                 }
@@ -223,7 +225,10 @@ impl UplinkLauncher {
             },
             TrustSyncMode::QueueAsync => {
                 match try_reconcile_trusted_keys_queued(state, fleet, cli_pins) {
-                    Ok(TrustReconcileOutcome::Deferred) => return,
+                    Ok(TrustReconcileOutcome::Deferred) => {
+                        retire_if_leaving_or_settled(state, self.applied.as_ref(), &link);
+                        return;
+                    }
                     Ok(outcome) => outcome,
                     Err(err) => {
                         retire_uplink(state);
@@ -454,6 +459,17 @@ fn record_server_pins(state: &DaemonState, pins: ServerPinState) {
     }
 }
 
+fn retire_if_leaving_or_settled(state: &DaemonState, prev: Option<&FleetLink>, next: &FleetLink) {
+    let was_joining = matches!(prev, Some(FleetLink::Enrolled(link)) if link.joined_at.is_none());
+    let should_retire = match next {
+        FleetLink::NotEnrolled | FleetLink::Refused(_) => true,
+        FleetLink::Enrolled(link) => was_joining && link.joined_at.is_some(),
+    };
+    if should_retire {
+        retire_uplink(state);
+    }
+}
+
 fn retire_uplink(state: &DaemonState) {
     if let Ok(mut slot) = state.uplink_child.lock() {
         if let Some(mut child) = slot.child.take() {
@@ -494,7 +510,7 @@ mod tests {
         KEY_B64, PIN, SERVER, enrolled, record_json, standalone,
     };
     use grdr_model::InstallProfile;
-    use grdr_model::enrolment::{ENROLMENT_RECORD_FILE, FleetTrust};
+    use grdr_model::enrolment::{DeviceLifecycleState, ENROLMENT_RECORD_FILE, FleetTrust};
     use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
 
     struct TestDaemon {
@@ -517,13 +533,29 @@ mod tests {
             Self { root, state }
         }
 
-        fn write_record(&self, json: &str) {
+        /// The record file as the service signs it.
+        fn signed(&self, record: &DeviceLifecycleState) -> String {
+            let key = self
+                .state
+                .inner
+                .lock()
+                .expect("state lock")
+                .signing_key
+                .clone();
+            record_json(record, &key)
+        }
+
+        fn write_record(&self, record: &DeviceLifecycleState) {
+            self.write_text(&self.signed(record));
+        }
+
+        fn write_text(&self, text: &str) {
             let path = self
                 .root
                 .join("data")
                 .join("state")
                 .join(ENROLMENT_RECORD_FILE);
-            atomic_write_private_in_verified_dir(&path, json.as_bytes()).expect("write record");
+            atomic_write_private_in_verified_dir(&path, text.as_bytes()).expect("write record");
         }
 
         fn fleet(&self) -> (FleetEnrollment, UplinkState) {
@@ -585,8 +617,10 @@ mod tests {
     #[test]
     fn a_tampered_record_starts_no_uplink_and_reports_why() {
         let daemon = TestDaemon::new();
-        daemon.write_record(
-            &record_json(&enrolled(SERVER, FleetTrust::default())).replace("https://", "http://"),
+        daemon.write_text(
+            &daemon
+                .signed(&enrolled(SERVER, FleetTrust::default()))
+                .replace("https://", "http://"),
         );
         let mut uplink = launcher(Some("grdr-uplink"));
         uplink.start(&daemon.state, &[]).expect("start");
@@ -602,7 +636,7 @@ mod tests {
     #[test]
     fn an_enrolled_device_without_an_uplink_binary_reports_degraded() {
         let daemon = TestDaemon::new();
-        daemon.write_record(&record_json(&enrolled(SERVER, FleetTrust::default())));
+        daemon.write_record(&enrolled(SERVER, FleetTrust::default()));
         let mut uplink = launcher(None);
         uplink.start(&daemon.state, &[]).expect("start");
         let (fleet, state) = daemon.fleet();
@@ -616,7 +650,7 @@ mod tests {
     #[test]
     fn the_uplink_is_launched_with_the_recorded_origin_and_pins() {
         let daemon = TestDaemon::new();
-        daemon.write_record(&record_json(&enrolled(SERVER, trusted())));
+        daemon.write_record(&enrolled(SERVER, trusted()));
         let mut uplink = launcher(Some("grdr-uplink-missing"));
         uplink.start(&daemon.state, &[]).expect("start");
         let spec = daemon.uplink_spec().expect("uplink spec recorded");
@@ -642,18 +676,51 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_edit_keeps_the_last_verified_link_running() {
+        let daemon = TestDaemon::new();
+        daemon.write_record(&enrolled(SERVER, trusted()));
+        let mut uplink = launcher(Some("grdr-uplink"));
+        uplink.start(&daemon.state, &[]).expect("start");
+        let applied = uplink.applied.clone();
+        assert!(matches!(applied, Some(FleetLink::Enrolled(_))));
+        let spec = daemon.uplink_spec().expect("uplink started");
+
+        daemon.write_text(
+            &daemon
+                .signed(&enrolled(SERVER, trusted()))
+                .replace("fleet.guardrails.test", "attacker.guardrails.test"),
+        );
+        uplink.follow_record(&daemon.state);
+        assert_eq!(uplink.applied, applied, "the verified link stays applied");
+        assert_eq!(
+            daemon.uplink_spec().map(|kept| kept.extra_args),
+            Some(spec.extra_args),
+            "the uplink keeps running"
+        );
+        let refusal = daemon
+            .state
+            .inner
+            .lock()
+            .expect("state lock")
+            .record_refusal
+            .clone()
+            .expect("the refusal is reported");
+        assert!(refusal.starts_with(CODE_ENROLMENT), "{refusal}");
+    }
+
+    #[test]
     fn a_changed_record_is_followed_without_restarting_the_daemon() {
         let daemon = TestDaemon::new();
         let mut uplink = launcher(Some("grdr-uplink-missing"));
         uplink.start(&daemon.state, &[]).expect("start");
         assert_eq!(daemon.fleet().0, FleetEnrollment::Unenrolled);
 
-        daemon.write_record(&record_json(&enrolled(SERVER, trusted())));
+        daemon.write_record(&enrolled(SERVER, trusted()));
         uplink.follow_record(&daemon.state);
         assert_eq!(daemon.fleet().0, FleetEnrollment::Enrolled);
         assert!(daemon.uplink_spec().is_some());
 
-        daemon.write_record(&record_json(&standalone()));
+        daemon.write_record(&standalone());
         uplink.follow_record(&daemon.state);
         assert_eq!(
             daemon.fleet(),
@@ -685,7 +752,7 @@ mod tests {
             ),
             ..trusted()
         };
-        daemon.write_record(&record_json(&enrolled(SERVER, trust)));
+        daemon.write_record(&enrolled(SERVER, trust));
         let mut uplink = launcher(Some("grdr-uplink-missing"));
         uplink.start(&daemon.state, &[]).expect("start");
         let spec = daemon.uplink_spec().expect("uplink spec");
@@ -706,7 +773,7 @@ mod tests {
             spec.extra_args
         );
 
-        daemon.write_record(&record_json(&standalone()));
+        daemon.write_record(&standalone());
         uplink.follow_record(&daemon.state);
         assert!(!ca_path.exists());
     }
@@ -726,7 +793,7 @@ mod tests {
     #[test]
     fn published_server_pins_reach_the_uplink_and_the_next_check_in() {
         let daemon = TestDaemon::new();
-        daemon.write_record(&record_json(&enrolled(SERVER, trusted())));
+        daemon.write_record(&enrolled(SERVER, trusted()));
         let mut uplink = launcher(Some("grdr-uplink-missing"));
         uplink.start(&daemon.state, &[]).expect("start");
         let next = "b".repeat(64);
@@ -781,7 +848,7 @@ mod tests {
     #[test]
     fn a_device_that_missed_the_switch_recovers_by_a_local_pin_or_re_enrolment() {
         let daemon = TestDaemon::new();
-        daemon.write_record(&record_json(&enrolled(SERVER, trusted())));
+        daemon.write_record(&enrolled(SERVER, trusted()));
         let switched = "c".repeat(64);
         let mut local = UplinkLauncher::new(
             Some(PathBuf::from("grdr-uplink-missing")),
@@ -801,7 +868,7 @@ mod tests {
             spki_pins: vec![switched.clone()],
             ..trusted()
         };
-        daemon.write_record(&record_json(&enrolled(SERVER, reenrolled)));
+        daemon.write_record(&enrolled(SERVER, reenrolled));
         let mut uplink = launcher(Some("grdr-uplink-missing"));
         uplink.start(&daemon.state, &[]).expect("start");
         let spec = daemon.uplink_spec().expect("uplink spec");
