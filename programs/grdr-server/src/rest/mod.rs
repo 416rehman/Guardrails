@@ -64,7 +64,7 @@ pub use webhooks::WebhookStore;
 /// validator (`server_pre_941_compat`), supporting canonical and `(wire_name)` enums while
 /// rejecting unknown fields. Invoked after authorization and lock checks.
 #[allow(clippy::result_large_err)]
-pub fn decode_rest_proto_json<M>(bytes: &[u8]) -> Result<M, Response>
+pub fn decode_rest_proto_json<M>(bytes: &[u8], max_json_depth: usize) -> Result<M, Response>
 where
     M: grdr_proto::buffa::Message
         + grdr_proto::buffa::MessageName
@@ -73,7 +73,8 @@ where
 {
     grdr_proto::proto3_json::decode_proto3_json_slice::<M>(
         bytes,
-        grdr_proto::proto3_json::ProtoJsonOptions::server_pre_941_compat(),
+        grdr_proto::proto3_json::ProtoJsonOptions::server_pre_941_compat()
+            .with_max_depth(max_json_depth),
     )
     .map_err(|err| {
         super::gitops::api_error_json_response(&crate::connect_error::ApiError::invalid_argument(

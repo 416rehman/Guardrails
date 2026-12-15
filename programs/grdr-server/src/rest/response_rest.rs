@@ -113,10 +113,11 @@ pub async fn update_finding(
     if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::None)) {
         return api_error_json_response(&err);
     }
-    let req: UpdateFindingRequest = match super::decode_rest_proto_json(&body) {
-        Ok(req) => req,
-        Err(resp) => return resp,
-    };
+    let req: UpdateFindingRequest =
+        match super::decode_rest_proto_json(&body, state.limits.server.rest.json_max_depth) {
+            Ok(req) => req,
+            Err(resp) => return resp,
+        };
     let Some(lifecycle) = proto_to_finding_lifecycle(req.lifecycle) else {
         return bad_arg("Invalid finding lifecycle");
     };
@@ -157,10 +158,11 @@ pub async fn decide_approval(
     if let Err(err) = state.require_approval_decider(&auth, id).await {
         return api_error_json_response(&err);
     }
-    let req: DecideApprovalRequest = match super::decode_rest_proto_json(&body) {
-        Ok(req) => req,
-        Err(resp) => return resp,
-    };
+    let req: DecideApprovalRequest =
+        match super::decode_rest_proto_json(&body, state.limits.server.rest.json_max_depth) {
+            Ok(req) => req,
+            Err(resp) => return resp,
+        };
     let actor = auth.principal_id.clone();
     match state
         .decide_approval_as(
@@ -248,10 +250,11 @@ pub async fn create_deployment_key(
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
-    let req: CreateDeploymentKeyRequest = match super::decode_rest_proto_json(&body) {
-        Ok(req) => req,
-        Err(resp) => return resp,
-    };
+    let req: CreateDeploymentKeyRequest =
+        match super::decode_rest_proto_json(&body, state.limits.server.rest.json_max_depth) {
+            Ok(req) => req,
+            Err(resp) => return resp,
+        };
     match state
         .create_deployment_key_as(
             &auth,

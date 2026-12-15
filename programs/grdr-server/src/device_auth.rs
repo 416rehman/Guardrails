@@ -391,7 +391,14 @@ async fn verify_request(
         let desc = find_method(ENROL_DEVICE_PATH).ok_or_else(|| auth_err(invalid_proof()))?;
         let (_, req) = crate::connect_codec::decode_connect_request::<
             grdr_proto::api::inventory::EnrolDeviceRequest,
-        >(desc, &parts.method, &parts.headers, uri, &body)
+        >(
+            desc,
+            &parts.method,
+            &parts.headers,
+            uri,
+            &body,
+            state.app.limits.server.rest.json_max_depth,
+        )
         .map_err(ProofFailure::Request)?;
         let body_key = req
             .device_public_key

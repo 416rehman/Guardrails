@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use grdr_proto::common::{ErrorClass, IdempotencyLevel, MethodDescriptor};
-use grdr_proto::proto3_json::{ProtoJsonOptions, decode_proto3_json_slice};
+use grdr_proto::proto3_json::{ProtoJsonOptions, decode_proto3_json_slice, validate_json_bytes};
 
 use crate::aip::revision::etag_matches;
 use crate::connect_error::{
@@ -23,6 +23,8 @@ use crate::connect_error::{
     ConnectCode, REQUEST_ID_HEADER, WireEncoding, apply_common_headers, encode_connect_error,
     wrap_connect_frame,
 };
+
+type ExtractedPayload<'a> = (WireEncoding, Option<Cow<'a, [u8]>>);
 
 pub fn extract_request_id(headers: &HeaderMap) -> String {
     if let Some(raw) = headers.get(REQUEST_ID_HEADER).and_then(|v| v.to_str().ok()) {
@@ -97,6 +99,7 @@ pub fn decode_connect_request<M>(
     headers: &HeaderMap,
     uri: &Uri,
     body: &Bytes,
+    max_json_depth: usize,
 ) -> Result<(WireEncoding, M), ApiError>
 where
     M: Message + MessageName + DeserializeOwned + Default,
@@ -105,7 +108,7 @@ where
         extract_connect_request_payload(desc, http_method, headers, uri, body)?;
     let parsed = match payload {
         None => M::default(),
-        Some(bytes) => decode_payload::<M>(encoding, bytes.as_ref())?,
+        Some(bytes) => decode_payload::<M>(encoding, bytes.as_ref(), max_json_depth)?,
     };
     Ok((encoding, parsed))
 }
@@ -118,6 +121,7 @@ pub(crate) fn decode_connect_prost_request<M>(
     headers: &HeaderMap,
     uri: &Uri,
     body: &Bytes,
+    max_json_depth: usize,
 ) -> Result<(WireEncoding, M), ApiError>
 where
     M: prost::Message + DeserializeOwned + Default,
@@ -126,12 +130,10 @@ where
         extract_connect_request_payload(desc, http_method, headers, uri, body)?;
     let parsed = match payload {
         None => M::default(),
-        Some(bytes) => decode_prost_payload::<M>(encoding, bytes.as_ref())?,
+        Some(bytes) => decode_prost_payload::<M>(encoding, bytes.as_ref(), max_json_depth)?,
     };
     Ok((encoding, parsed))
 }
-
-type ExtractedPayload<'a> = (WireEncoding, Option<Cow<'a, [u8]>>);
 
 fn extract_connect_request_payload<'a>(
     desc: &MethodDescriptor,
@@ -292,9 +294,18 @@ fn finish_connect_response(
 fn decode_prost_payload<M: prost::Message + DeserializeOwned + Default>(
     encoding: WireEncoding,
     payload: &[u8],
+    max_json_depth: usize,
 ) -> Result<M, ApiError> {
     match encoding {
         WireEncoding::Json | WireEncoding::ConnectJson => {
+            validate_json_bytes(payload, max_json_depth).map_err(|e| {
+                ApiError::invalid_argument(
+                    CODE_API_BAD_REQUEST,
+                    "INVALID_JSON_PAYLOAD",
+                    format!("Invalid Connect JSON request payload: {e}"),
+                    "Verify request JSON fields against the service schema.",
+                )
+            })?;
             serde_json::from_slice(payload).map_err(|e| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -318,8 +329,13 @@ fn decode_prost_payload<M: prost::Message + DeserializeOwned + Default>(
 fn decode_payload<M: Message + MessageName + DeserializeOwned + Default>(
     encoding: WireEncoding,
     payload: &[u8],
+    max_json_depth: usize,
 ) -> Result<M, ApiError> {
-    decode_payload_with_options(encoding, payload, ProtoJsonOptions::server_pre_941_compat())
+    decode_payload_with_options(
+        encoding,
+        payload,
+        ProtoJsonOptions::server_pre_941_compat().with_max_depth(max_json_depth),
+    )
 }
 
 pub(crate) fn decode_payload_with_options<M: Message + MessageName + DeserializeOwned + Default>(

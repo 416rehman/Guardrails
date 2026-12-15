@@ -38,7 +38,7 @@ use crate::canonical::{
         AgentBom, AgentDeclaration, BomComponent, BomEdge, DeclaredSourceRow, DeclaredToolSpec,
         DiscoveryEvidence, InventoryChange,
     },
-    local, operator, provider,
+    local, provider,
 };
 use crate::descriptor_wire::skip_other_field;
 
@@ -222,21 +222,6 @@ impl_known_field_tags!(
     embed::StepResponse => [1],
     embed::GetEngineHealthRequest => [],
     embed::GetEngineHealthResponse => [1, 2],
-    operator::RuntimeSettingEntry => [1, 2, 3, 4],
-    operator::RuntimeConfigRevision => [1, 2, 3, 4, 5, 6],
-    operator::OperatorTargetHealth => [1, 2, 3, 4],
-    operator::OrganisationSummary => [1, 2, 3],
-    operator::OperatorAuditEntry => [1, 2, 3, 4, 5, 6],
-    operator::ListRuntimeRevisionsRequest => [1, 2],
-    operator::ListRuntimeRevisionsResponse => [1, 2],
-    operator::StageRuntimeRevisionRequest => [1, 2],
-    operator::StageRuntimeRevisionResponse => [1],
-    operator::ApplyRuntimeRevisionRequest => [1, 2],
-    operator::ApplyRuntimeRevisionResponse => [1],
-    operator::ListTargetHealthRequest => [],
-    operator::ListTargetHealthResponse => [1],
-    operator::ListOperatorAuditRequest => [1, 2],
-    operator::ListOperatorAuditResponse => [1, 2],
 );
 
 impl UnknownFields {

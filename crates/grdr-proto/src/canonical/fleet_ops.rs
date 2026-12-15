@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! Canonical wire codecs for `local`, `identity`, `ingest`, `fleet`, `bootstrap`, `embed`, and `operator`.
+//! Canonical wire codecs for `local`, `identity`, `ingest`, `fleet`, `bootstrap`, and `embed`.
 
 pub mod local {
     use serde::{Deserialize, Serialize};
@@ -408,70 +408,6 @@ pub mod embed {
     }
 
     pub use crate::canonical::embed_local::embed_defs::*;
-}
-
-pub mod operator {
-    use serde::{Deserialize, Serialize};
-
-    use crate::canonical::common_types::ProtoTimestamp;
-    use crate::proto_enum_codec;
-
-    pub use crate::canonical::fleet_extra::operator_defs::*;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
-    #[repr(i32)]
-    pub enum RuntimeConfigState {
-        Unspecified = 0,
-        Draft = 1,
-        Validated = 2,
-        Applying = 3,
-        Applied = 4,
-        RolledBack = 5,
-        Superseded = 6,
-        Discarded = 7,
-    }
-    proto_enum_codec!(RuntimeConfigState, runtime_config_state_serde, [
-        RuntimeConfigState::Unspecified => "RUNTIME_CONFIG_STATE_UNSPECIFIED",
-        RuntimeConfigState::Draft => "RUNTIME_CONFIG_STATE_DRAFT" | "draft",
-        RuntimeConfigState::Validated => "RUNTIME_CONFIG_STATE_VALIDATED" | "validated",
-        RuntimeConfigState::Applying => "RUNTIME_CONFIG_STATE_APPLYING" | "applying",
-        RuntimeConfigState::Applied => "RUNTIME_CONFIG_STATE_APPLIED" | "applied",
-        RuntimeConfigState::RolledBack => "RUNTIME_CONFIG_STATE_ROLLED_BACK" | "rolled_back",
-        RuntimeConfigState::Superseded => "RUNTIME_CONFIG_STATE_SUPERSEDED" | "superseded",
-        RuntimeConfigState::Discarded => "RUNTIME_CONFIG_STATE_DISCARDED" | "discarded",
-    ]);
-
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct RuntimeSettingEntry {
-        #[prost(string, tag = "1")]
-        pub key: String,
-        #[prost(string, tag = "2")]
-        pub value: String,
-        #[prost(bool, tag = "3")]
-        pub source_locked: bool,
-        #[prost(bool, tag = "4")]
-        pub security_sensitive: bool,
-    }
-
-    // grdr:allow-s4 prost enum wire tags require i32 fields for RuntimeConfigState
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct RuntimeConfigRevision {
-        #[prost(string, tag = "1")]
-        pub revision_id: String,
-        #[prost(uint64, tag = "2")]
-        pub version: u64,
-        #[prost(enumeration = "RuntimeConfigState", tag = "3")]
-        #[serde(with = "runtime_config_state_serde")]
-        pub state: i32,
-        #[prost(message, repeated, tag = "4")]
-        pub settings: Vec<RuntimeSettingEntry>,
-        #[prost(string, tag = "5")]
-        pub author: String,
-        #[prost(message, optional, tag = "6")]
-        pub created_at: Option<ProtoTimestamp>,
-    }
 }
 
 #[cfg(test)]

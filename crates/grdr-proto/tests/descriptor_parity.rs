@@ -3,7 +3,9 @@
 //! Machine-checked parity tests linking `descriptors/proto.binpb` to Rust codecs and method tables.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
+use grdr_proto::buffa::type_registry::TypeRegistry;
 use grdr_proto::buffa::{Enumeration as _, Message as _, MessageName as _};
 use grdr_proto::canonical::{
     bootstrap,
@@ -13,16 +15,18 @@ use grdr_proto::canonical::{
     },
     decide, decision, embed, entity, event, export, feed, finding, fleet,
     governance::assurance,
-    identity, ingest, inventory, local, operator, provider,
+    identity, ingest, inventory, local, provider,
 };
 use grdr_proto::common::{
     AuditClass, ConfirmClass, IdempotencyLevel, Mode, RateClass, Verdict, served_methods,
 };
 use grdr_proto::descriptor::{
-    DescriptorSet, MessageDescriptor, load_embedded_descriptor_set, read_string_option,
-    read_varint_option,
+    DescriptorSet, EnumDescriptor, MessageDescriptor, load_embedded_descriptor_set,
+    read_string_option, read_varint_option,
 };
-use grdr_proto::proto3_json::{ProtoJsonError, ProtoJsonOptions, decode_proto3_json_slice};
+use grdr_proto::proto3_json::{
+    ProtoJsonError, ProtoJsonOptions, decode_proto3_json_slice, validate_json_bytes,
+};
 use grdr_proto::unknown_fields::KnownFieldTags;
 use grdr_proto::wire_lookup::{
     enum_from_json_wire_or_proto, enum_from_wire_exact, enum_from_wire_or_proto, enum_to_wire_name,
@@ -252,6 +256,255 @@ fn collect_messages<'a>(
         collect_messages(pkg, &full, &msg.nested_messages, out);
         out.insert(full, msg);
     }
+}
+
+fn is_buffa_covered_package(pkg: &str) -> bool {
+    pkg == "grdr.common.v1alpha1" || pkg == "grdr.operator.v1alpha1" || pkg.starts_with("grdr.api.")
+}
+
+fn collect_enums<'a>(
+    pkg: &str,
+    prefix: &str,
+    file_enums: &'a [EnumDescriptor],
+    msgs: &'a [MessageDescriptor],
+    out: &mut BTreeMap<String, &'a EnumDescriptor>,
+) {
+    for enm in file_enums {
+        let full = if prefix.is_empty() {
+            format!("{pkg}.{}", enm.name)
+        } else {
+            format!("{prefix}.{}", enm.name)
+        };
+        out.insert(full, enm);
+    }
+    for msg in msgs {
+        if msg.is_map_entry {
+            continue;
+        }
+        let full = if prefix.is_empty() {
+            format!("{pkg}.{}", msg.name)
+        } else {
+            format!("{prefix}.{}", msg.name)
+        };
+        collect_enums(pkg, &full, &msg.nested_enums, &msg.nested_messages, out);
+    }
+}
+
+fn register_api_types(reg: &mut TypeRegistry) {
+    use grdr_proto::generated::grdr::api;
+    api::activity::v1alpha1::register_types(reg);
+    api::inventory::v1alpha1::register_types(reg);
+    api::operations::v1alpha1::register_types(reg);
+    api::overview::v1alpha1::register_types(reg);
+    api::policy::v1alpha1::register_types(reg);
+    api::response::v1alpha1::register_types(reg);
+    api::surfaces::v1alpha1::register_types(reg);
+    api::tenancy::v1alpha1::register_types(reg);
+    api::verdict::v1alpha1::register_types(reg);
+}
+
+fn register_realm_types() -> (TypeRegistry, TypeRegistry, TypeRegistry) {
+    let mut common_reg = TypeRegistry::new();
+    grdr_proto::generated::grdr::common::v1alpha1::register_types(&mut common_reg);
+
+    let mut api_reg = TypeRegistry::new();
+    register_api_types(&mut api_reg);
+
+    let mut operator_reg = TypeRegistry::new();
+    grdr_proto::generated::grdr::operator::v1alpha1::register_types(&mut operator_reg);
+
+    (common_reg, api_reg, operator_reg)
+}
+
+fn find_enum_impl_block<'a>(src: &'a str, enum_name: &str) -> Result<&'a str, String> {
+    let marker = format!("impl ::buffa::Enumeration for {enum_name} {{");
+    let (_, rest) = src
+        .split_once(&marker)
+        .ok_or_else(|| format!("missing `{marker}` in generated Buffa file"))?;
+    let mut depth = 1usize;
+    for (idx, ch) in rest.char_indices() {
+        match ch {
+            '{' => depth = depth.saturating_add(1),
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return rest
+                        .get(..idx)
+                        .ok_or_else(|| format!("invalid brace boundary for `{marker}`"));
+                }
+            }
+            _ => {}
+        }
+    }
+    Err(format!("unterminated `{marker}` block"))
+}
+
+fn proto_binpb_canonical_file_map(set: &DescriptorSet) -> Result<BTreeMap<String, String>, String> {
+    let gen_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/gen");
+    let gen_mod_src = std::fs::read_to_string(gen_dir.join("mod.rs"))
+        .map_err(|e| format!("failed reading src/gen/mod.rs: {e}"))?;
+    let lib_src =
+        std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"))
+            .map_err(|e| format!("failed reading src/lib.rs: {e}"))?;
+
+    let mut out = BTreeMap::new();
+    let mut checked_pkgs = BTreeSet::new();
+    for file in &set.files {
+        if !is_buffa_covered_package(&file.package) {
+            continue;
+        }
+        if checked_pkgs.insert(file.package.clone()) {
+            let pkg_mod_file = format!("{}.mod.rs", file.package);
+            ensure(
+                gen_mod_src.contains(&format!("include!(\"{pkg_mod_file}\");")),
+                format!("src/gen/mod.rs missing generated package `{pkg_mod_file}`"),
+            )?;
+            if let Some(area) = file
+                .package
+                .strip_prefix("grdr.api.")
+                .and_then(|rest| rest.strip_suffix(".v1alpha1"))
+            {
+                let api_export =
+                    format!("pub use crate::generated::grdr::api::{area}::v1alpha1 as {area};");
+                ensure(
+                    lib_src.contains(&api_export),
+                    format!(
+                        "src/lib.rs missing `grdr_proto::api` re-export for `{}`",
+                        file.package
+                    ),
+                )?;
+            }
+        }
+        let stem = file
+            .name
+            .strip_suffix(".proto")
+            .ok_or_else(|| format!("unexpected proto file name `{}`", file.name))?
+            .replace('/', ".");
+        let rs_name = format!("{stem}.rs");
+        let rs_path = gen_dir.join(&rs_name);
+        let rs_src = std::fs::read_to_string(&rs_path)
+            .map_err(|e| format!("missing generated Buffa file `{}`: {e}", rs_path.display()))?;
+        ensure(
+            rs_src.starts_with("// @generated by buffa-codegen. DO NOT EDIT."),
+            format!("generated file `{rs_name}` missing @generated header"),
+        )?;
+        let pkg_mod_src = std::fs::read_to_string(gen_dir.join(format!("{}.mod.rs", file.package)))
+            .map_err(|e| format!("missing package mod.rs for `{}`: {e}", file.package))?;
+        ensure(
+            pkg_mod_src.contains(&format!("include!(\"{rs_name}\");")),
+            format!("{}.mod.rs missing include for `{rs_name}`", file.package),
+        )?;
+        out.insert(file.name.clone(), rs_src);
+    }
+    Ok(out)
+}
+
+#[test]
+fn proto_binpb_generated_messages_and_enums_have_buffa_codegen() -> Result<(), String> {
+    let set = load_embedded_descriptor_set().map_err(|e| e.to_string())?;
+    let file_sources = proto_binpb_canonical_file_map(&set)?;
+    let (common_reg, api_reg, operator_reg) = register_realm_types();
+
+    let mut message_count = 0usize;
+    let mut enum_count = 0usize;
+    let mut covered_packages = BTreeSet::new();
+
+    for file in &set.files {
+        if !is_buffa_covered_package(&file.package) {
+            continue;
+        }
+        covered_packages.insert(file.package.clone());
+        let rs_src = file_sources
+            .get(&file.name)
+            .ok_or_else(|| format!("missing generated file map entry for `{}`", file.name))?;
+
+        let reg = if file.package == "grdr.common.v1alpha1" {
+            &common_reg
+        } else if file.package == "grdr.operator.v1alpha1" {
+            &operator_reg
+        } else {
+            &api_reg
+        };
+
+        let mut msgs = BTreeMap::new();
+        collect_messages(&file.package, "", &file.messages, &mut msgs);
+        for full_name in msgs.keys() {
+            let type_url = format!("type.googleapis.com/{full_name}");
+            let entry = reg.json_any_by_url(&type_url).ok_or_else(|| {
+                format!("generated Buffa TypeRegistry missing message `{full_name}`")
+            })?;
+            ensure(
+                rs_src.contains(&format!(
+                    "pub const TYPE_URL: &'static str = \"{type_url}\";"
+                )),
+                format!(
+                    "generated Rust code in `{}` missing `{type_url}`",
+                    file.name
+                ),
+            )?;
+            (entry.to_json)(&[]).map_err(|e| {
+                format!("Buffa binary-to-JSON smoke check failed for `{full_name}`: {e}")
+            })?;
+            (entry.from_json)(serde_json::json!({})).map_err(|e| {
+                format!("Buffa JSON-to-binary smoke check failed for `{full_name}`: {e}")
+            })?;
+            message_count = message_count.saturating_add(1);
+        }
+
+        let mut enums = BTreeMap::new();
+        collect_enums(&file.package, "", &file.enums, &file.messages, &mut enums);
+        for (enum_fqn, enm) in enums {
+            ensure(
+                rs_src.contains(&format!("pub enum {} {{", enm.name)),
+                format!(
+                    "generated Rust code in `{}` missing `pub enum {}`",
+                    file.name, enm.name
+                ),
+            )?;
+            let impl_block = find_enum_impl_block(rs_src, &enm.name)?;
+            for val in &enm.values {
+                ensure(
+                    impl_block.contains(&format!("\"{}\"", val.name)),
+                    format!(
+                        "generated enum `{enum_fqn}` missing value name `{}`",
+                        val.name
+                    ),
+                )?;
+                ensure(
+                    impl_block.contains(&format!(" {}i32 =>", val.number)),
+                    format!(
+                        "generated enum `{enum_fqn}` missing value number `{}`",
+                        val.number
+                    ),
+                )?;
+                ensure_eq(
+                    &grdr_proto::wire_lookup::enum_to_proto_name(&enum_fqn, val.number),
+                    &Some(val.name.as_str()),
+                    &format!(
+                        "descriptor wire_lookup mismatch on `{enum_fqn}.{}`",
+                        val.name
+                    ),
+                )?;
+            }
+            enum_count = enum_count.saturating_add(1);
+        }
+    }
+
+    ensure(
+        covered_packages.contains("grdr.common.v1alpha1")
+            && covered_packages.contains("grdr.operator.v1alpha1")
+            && covered_packages.iter().any(|p| p.starts_with("grdr.api.")),
+        format!("missing expected covered package groups: {covered_packages:?}"),
+    )?;
+    ensure(
+        message_count > 100,
+        format!("unexpectedly low covered message count: {message_count}"),
+    )?;
+    ensure(
+        enum_count > 30,
+        format!("unexpectedly low covered enum count: {enum_count}"),
+    )?;
+    Ok(())
 }
 
 #[test]
@@ -767,66 +1020,6 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             "grdr.embed.v1alpha1.GetEngineHealthResponse",
             embed::GetEngineHealthResponse::KNOWN_TAGS,
         ),
-        (
-            "grdr.operator.v1alpha1.RuntimeSettingEntry",
-            operator::RuntimeSettingEntry::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.RuntimeConfigRevision",
-            operator::RuntimeConfigRevision::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.OperatorTargetHealth",
-            operator::OperatorTargetHealth::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.OrganisationSummary",
-            operator::OrganisationSummary::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.OperatorAuditEntry",
-            operator::OperatorAuditEntry::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ListRuntimeRevisionsRequest",
-            operator::ListRuntimeRevisionsRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ListRuntimeRevisionsResponse",
-            operator::ListRuntimeRevisionsResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.StageRuntimeRevisionRequest",
-            operator::StageRuntimeRevisionRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.StageRuntimeRevisionResponse",
-            operator::StageRuntimeRevisionResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ApplyRuntimeRevisionRequest",
-            operator::ApplyRuntimeRevisionRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ApplyRuntimeRevisionResponse",
-            operator::ApplyRuntimeRevisionResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ListTargetHealthRequest",
-            operator::ListTargetHealthRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ListTargetHealthResponse",
-            operator::ListTargetHealthResponse::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ListOperatorAuditRequest",
-            operator::ListOperatorAuditRequest::KNOWN_TAGS,
-        ),
-        (
-            "grdr.operator.v1alpha1.ListOperatorAuditResponse",
-            operator::ListOperatorAuditResponse::KNOWN_TAGS,
-        ),
     ];
 
     let mut checked = BTreeSet::new();
@@ -849,17 +1042,16 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
     }
 
     for full_name in proto_msgs.keys() {
-        if full_name.starts_with("grdr.api.") {
+        // Covered by Buffa codegen and `proto_binpb_generated_messages_and_enums_have_buffa_codegen`.
+        if (full_name.starts_with("grdr.api.")
+            || full_name.starts_with("grdr.operator.v1alpha1.")
+            || full_name.starts_with("grdr.common.v1alpha1."))
+            && !checked.contains(full_name.as_str())
+        {
             continue;
         }
         // Telemetry kit codecs live in `grdr-kit-schema` so the kit does not link engine/verdict types.
         if full_name.starts_with("grdr.kit.") {
-            continue;
-        }
-        if (full_name.starts_with("grdr.common.v1alpha1.")
-            || full_name.starts_with("grdr.operator.v1alpha1."))
-            && !checked.contains(full_name.as_str())
-        {
             continue;
         }
         ensure(
@@ -1119,6 +1311,95 @@ fn proto3_json_accepts_both_snake_case_and_lower_camel_case_identically() {
 }
 
 #[test]
+fn proto3_json_rejects_empty_duplicate_keys_and_excess_depth() {
+    for empty in [b"".as_slice(), b"   \n\t ".as_slice()] {
+        for opts in [
+            ProtoJsonOptions::strict(),
+            ProtoJsonOptions::server_pre_941_compat(),
+            ProtoJsonOptions::lenient_for_test(),
+        ] {
+            let err = decode_proto3_json_slice::<grdr_proto::api::activity::GetSessionRequest>(
+                empty, opts,
+            );
+            assert!(
+                matches!(err, Err(ProtoJsonError::MalformedJson(_))),
+                "empty JSON must fail under {opts:?}: got {err:?}"
+            );
+        }
+        assert!(matches!(
+            validate_json_bytes(empty, 16),
+            Err(ProtoJsonError::MalformedJson(_))
+        ));
+    }
+
+    let top_dup = br#"{"id":"a","id":"b"}"#;
+    assert_eq!(
+        decode_proto3_json_slice::<grdr_proto::api::activity::GetSessionRequest>(
+            top_dup,
+            ProtoJsonOptions::strict(),
+        ),
+        Err(ProtoJsonError::DuplicateKey { key: "id".into() })
+    );
+    let legacy_dup = br#"{"title":"a","title":"b","mode":"block"}"#;
+    assert_eq!(
+        decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+            legacy_dup,
+            ProtoJsonOptions::server_pre_941_compat(),
+        ),
+        Err(ProtoJsonError::DuplicateKey {
+            key: "title".into()
+        })
+    );
+    let nested_dup = br#"{"matcher":{"toolNames":["bash"],"toolNames":["read"]}}"#;
+    assert_eq!(
+        decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+            nested_dup,
+            ProtoJsonOptions::server_pre_941_compat(),
+        ),
+        Err(ProtoJsonError::DuplicateKey {
+            key: "toolNames".into()
+        })
+    );
+
+    assert_eq!(
+        decode_proto3_json_slice::<grdr_proto::api::activity::GetSessionRequest>(
+            br#"{}"#,
+            ProtoJsonOptions::strict().with_max_depth(0),
+        ),
+        Err(ProtoJsonError::DepthExceeded(0))
+    );
+    assert!(
+        decode_proto3_json_slice::<grdr_proto::api::activity::GetSessionRequest>(
+            br#"{"id":"sess-1"}"#,
+            ProtoJsonOptions::strict().with_max_depth(1),
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        decode_proto3_json_slice::<grdr_proto::api::activity::ListSessionsRequest>(
+            br#"{"lens":{"filter":"verdict = deny"}}"#,
+            ProtoJsonOptions::strict().with_max_depth(1),
+        ),
+        Err(ProtoJsonError::DepthExceeded(1))
+    );
+    assert_eq!(
+        decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+            br#"{"matcher":{"toolNames":["bash"]}}"#,
+            ProtoJsonOptions::strict().with_max_depth(2),
+        ),
+        Err(ProtoJsonError::DepthExceeded(2))
+    );
+
+    let depth16 = format!("{{\"a\":{}{} }}", "[".repeat(15), "]".repeat(15));
+    assert!(validate_json_bytes(depth16.as_bytes(), 16).is_ok());
+    let depth17 = format!("{{\"a\":{}{} }}", "[".repeat(16), "]".repeat(16));
+    assert_eq!(
+        validate_json_bytes(depth17.as_bytes(), 16),
+        Err(ProtoJsonError::DepthExceeded(16))
+    );
+}
+
+#[test]
 fn generated_api_and_operator_messages_preserve_unknown_binary_wire_fields() {
     let api_orig = grdr_proto::api::policy::UpdateRuleRequest {
         id: "rule-7".into(),
@@ -1161,38 +1442,80 @@ fn generated_api_and_operator_messages_preserve_unknown_binary_wire_fields() {
 #[test]
 fn operator_and_api_realms_stay_disjoint_across_descriptors_and_json() {
     let set = load_embedded_descriptor_set().expect("embedded descriptor set");
-    let mut binpb_messages = BTreeSet::new();
+    let (common_reg, api_reg, operator_reg) = register_realm_types();
+    let mut api_messages = 0usize;
+    let mut operator_messages = 0usize;
+    let mut api_enums = 0usize;
+    let mut operator_enums = 0usize;
+
     for file in &set.files {
         let mut msgs = BTreeMap::new();
         collect_messages(&file.package, "", &file.messages, &mut msgs);
-        binpb_messages.extend(msgs.into_keys());
-    }
+        let mut enums = BTreeMap::new();
+        collect_enums(&file.package, "", &file.enums, &file.messages, &mut enums);
 
-    let generated_full_names = [
-        grdr_proto::common::ErrorInfo::FULL_NAME,
-        grdr_proto::common::PageInfo::FULL_NAME,
-        grdr_proto::common::RevisionMeta::FULL_NAME,
-        grdr_proto::api::activity::GetSessionRequest::FULL_NAME,
-        grdr_proto::api::inventory::ListDevicesRequest::FULL_NAME,
-        grdr_proto::api::operations::GetOperationRequest::FULL_NAME,
-        grdr_proto::api::overview::GetHealthRequest::FULL_NAME,
-        grdr_proto::api::policy::CreateRuleRequest::FULL_NAME,
-        grdr_proto::api::response::DecideApprovalRequest::FULL_NAME,
-        grdr_proto::api::surfaces::ExplainReceiptRequest::FULL_NAME,
-        grdr_proto::api::tenancy::ListUsersRequest::FULL_NAME,
-        grdr_proto::api::verdict::IngestBatchRequest::FULL_NAME,
-        grdr_proto::operator::GetOperatorStateRequest::FULL_NAME,
-        grdr_proto::operator::StageConfigRevisionRequest::FULL_NAME,
-        grdr_proto::operator::ListOperatorAuditRequest::FULL_NAME,
-        grdr_proto::operator::RequestSupportAccessRequest::FULL_NAME,
-    ];
-    for full in generated_full_names {
-        let trimmed = full.trim_start_matches('.');
-        assert!(
-            binpb_messages.contains(trimmed),
-            "generated Buffa message `{trimmed}` missing from embedded proto.binpb"
-        );
+        if file.package.starts_with("grdr.api.") {
+            for full_name in msgs.keys() {
+                let url = format!("type.googleapis.com/{full_name}");
+                assert!(
+                    api_reg.json_any_by_url(&url).is_some(),
+                    "api TypeRegistry missing `{full_name}`"
+                );
+                assert!(
+                    operator_reg.json_any_by_url(&url).is_none(),
+                    "operator TypeRegistry must not contain api message `{full_name}`"
+                );
+                assert!(
+                    common_reg.json_any_by_url(&url).is_none(),
+                    "common TypeRegistry must not contain api message `{full_name}`"
+                );
+                api_messages = api_messages.saturating_add(1);
+            }
+            api_enums = api_enums.saturating_add(enums.len());
+        } else if file.package == "grdr.operator.v1alpha1" {
+            for full_name in msgs.keys() {
+                let url = format!("type.googleapis.com/{full_name}");
+                assert!(
+                    operator_reg.json_any_by_url(&url).is_some(),
+                    "operator TypeRegistry missing `{full_name}`"
+                );
+                assert!(
+                    api_reg.json_any_by_url(&url).is_none(),
+                    "api TypeRegistry must not contain operator message `{full_name}`"
+                );
+                assert!(
+                    common_reg.json_any_by_url(&url).is_none(),
+                    "common TypeRegistry must not contain operator message `{full_name}`"
+                );
+                operator_messages = operator_messages.saturating_add(1);
+            }
+            operator_enums = operator_enums.saturating_add(enums.len());
+        }
     }
+    assert!(api_messages > 50 && operator_messages > 20);
+    assert!(api_enums > 0 && operator_enums > 0);
+
+    let lib_src =
+        std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"))
+            .expect("read src/lib.rs");
+    let api_mod_section = lib_src
+        .split("pub mod api {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("pub mod api block in src/lib.rs");
+    assert!(
+        !api_mod_section.contains("operator"),
+        "grdr_proto::api must never re-export operator realm"
+    );
+    let op_mod_section = lib_src
+        .split("pub mod operator {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("pub mod operator block in src/lib.rs");
+    assert!(
+        !op_mod_section.contains("api"),
+        "grdr_proto::operator must never re-export api realm"
+    );
 
     assert!(
         grdr_proto::operator::GetOperatorStateRequest::FULL_NAME

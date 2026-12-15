@@ -13,6 +13,7 @@ use crate::descriptor_schema::{
     DescriptorSchema, FieldSchema, embedded_schema, is_well_known_freeform_object,
     is_well_known_non_object, strip_leading_dot,
 };
+use crate::proto3_json_scan::scan_json_bytes;
 
 pub const DEFAULT_MAX_JSON_DEPTH: usize = 64;
 
@@ -22,6 +23,31 @@ pub struct ProtoJsonOptions {
     pub reject_unknown_fields: bool,
     pub reject_legacy_wire_enums: bool,
     pub max_depth: usize,
+}
+
+/// Error returned when a JSON payload violates proto3 JSON mapping rules.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProtoJsonError {
+    #[error("unknown JSON field `{field}` in `{message}`")]
+    UnknownField { message: String, field: String },
+    #[error("duplicate JSON key `{key}`")]
+    DuplicateKey { key: String },
+    #[error(
+        "non-canonical enum value `{value}` for `{enum_type}` on field `{field}`; use canonical protobuf enum names"
+    )]
+    NonCanonicalEnum {
+        enum_type: String,
+        field: String,
+        value: String,
+    },
+    #[error("invalid JSON shape for `{context}`: {detail}")]
+    InvalidShape { context: String, detail: String },
+    #[error("JSON nesting depth exceeded {0}")]
+    DepthExceeded(usize),
+    #[error("malformed JSON payload: {0}")]
+    MalformedJson(String),
+    #[error("embedded descriptor schema unavailable: {0}")]
+    SchemaUnavailable(#[from] ProtoError),
 }
 
 impl ProtoJsonOptions {
@@ -53,6 +79,12 @@ impl ProtoJsonOptions {
             max_depth: DEFAULT_MAX_JSON_DEPTH,
         }
     }
+
+    /// Overrides the JSON container nesting depth limit.
+    pub const fn with_max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
 }
 
 impl Default for ProtoJsonOptions {
@@ -61,27 +93,9 @@ impl Default for ProtoJsonOptions {
     }
 }
 
-/// Error returned when a JSON payload violates proto3 JSON mapping rules.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ProtoJsonError {
-    #[error("unknown JSON field `{field}` in `{message}`")]
-    UnknownField { message: String, field: String },
-    #[error(
-        "non-canonical enum value `{value}` for `{enum_type}` on field `{field}`; use canonical protobuf enum names"
-    )]
-    NonCanonicalEnum {
-        enum_type: String,
-        field: String,
-        value: String,
-    },
-    #[error("invalid JSON shape for `{context}`: {detail}")]
-    InvalidShape { context: String, detail: String },
-    #[error("JSON nesting depth exceeded {0}")]
-    DepthExceeded(usize),
-    #[error("malformed JSON payload: {0}")]
-    MalformedJson(String),
-    #[error("embedded descriptor schema unavailable: {0}")]
-    SchemaUnavailable(#[from] ProtoError),
+/// Validates JSON syntax, rejects empty payloads and duplicate keys, and enforces `max_depth`.
+pub fn validate_json_bytes(bytes: &[u8], max_depth: usize) -> Result<(), ProtoJsonError> {
+    scan_json_bytes(bytes, max_depth)
 }
 
 /// Validates and decodes a generated `buffa` message from canonical proto3 JSON bytes.
@@ -92,21 +106,16 @@ pub fn decode_proto3_json_slice<M>(
 where
     M: Message + MessageName + DeserializeOwned,
 {
-    if bytes.is_empty() {
-        return Ok(M::default());
-    }
+    scan_json_bytes(bytes, opts.max_depth)?;
     let schema = embedded_schema()?;
     let mut val: Value =
         serde_json::from_slice(bytes).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))?;
 
     let msg_fqn = strip_leading_dot(M::FULL_NAME);
-    let mutated = validate_message_value(schema, msg_fqn, &mut val, opts, 0)?;
+    let mutated = validate_message_value(schema, msg_fqn, &mut val, opts, 1)?;
 
     if mutated {
-        let normalized =
-            serde_json::to_vec(&val).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))?;
-        serde_json::from_slice(&normalized)
-            .map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))
+        serde_json::from_value(val).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))
     } else {
         serde_json::from_slice(bytes).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))
     }
@@ -116,6 +125,38 @@ where
 /// canonical enum names).
 pub fn encode_proto3_json_vec<M: Serialize>(msg: &M) -> Result<Vec<u8>, ProtoJsonError> {
     serde_json::to_vec(msg).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))
+}
+
+fn validate_freeform_depth(
+    root: &Value,
+    max_depth: usize,
+    start_depth: usize,
+) -> Result<(), ProtoJsonError> {
+    let mut stack = vec![(start_depth, root)];
+    while let Some((depth, val)) = stack.pop() {
+        match val {
+            Value::Object(map) => {
+                if depth > max_depth {
+                    return Err(ProtoJsonError::DepthExceeded(max_depth));
+                }
+                let next_depth = depth.saturating_add(1);
+                for child in map.values() {
+                    stack.push((next_depth, child));
+                }
+            }
+            Value::Array(items) => {
+                if depth > max_depth {
+                    return Err(ProtoJsonError::DepthExceeded(max_depth));
+                }
+                let next_depth = depth.saturating_add(1);
+                for child in items {
+                    stack.push((next_depth, child));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn validate_message_value(
@@ -132,6 +173,7 @@ fn validate_message_value(
         return Ok(false);
     }
     if is_well_known_freeform_object(msg_fqn) || is_well_known_non_object(msg_fqn) {
+        validate_freeform_depth(val, opts.max_depth, depth)?;
         return Ok(false);
     }
 
@@ -178,14 +220,14 @@ fn validate_field_value(
     opts: ProtoJsonOptions,
     depth: usize,
 ) -> Result<bool, ProtoJsonError> {
-    if depth > opts.max_depth {
-        return Err(ProtoJsonError::DepthExceeded(opts.max_depth));
-    }
     if val.is_null() {
         return Ok(false);
     }
 
     if field.is_map {
+        if depth > opts.max_depth {
+            return Err(ProtoJsonError::DepthExceeded(opts.max_depth));
+        }
         let map_obj = val
             .as_object_mut()
             .ok_or_else(|| ProtoJsonError::InvalidShape {
@@ -212,6 +254,9 @@ fn validate_field_value(
     }
 
     if field.is_repeated {
+        if depth > opts.max_depth {
+            return Err(ProtoJsonError::DepthExceeded(opts.max_depth));
+        }
         let arr = val
             .as_array_mut()
             .ok_or_else(|| ProtoJsonError::InvalidShape {

@@ -38,6 +38,7 @@ pub(super) trait WireRequest: ConfirmRequestTarget + Sized + Send + 'static {
         headers: &HeaderMap,
         uri: &Uri,
         body: &axum::body::Bytes,
+        max_json_depth: usize,
     ) -> Result<(WireEncoding, Self), ApiError>;
 
     fn encode_proto(&self) -> Vec<u8>;
@@ -61,6 +62,30 @@ pub(super) trait WireResponse: Sized + Send + 'static {
 pub(super) struct BuffaMsg<T>(pub(super) T);
 
 pub(super) struct ProstMsg<T>(pub(super) T);
+
+/// One call past authorisation and its quota.
+pub(super) struct Call {
+    pub(super) desc: &'static MethodDescriptor,
+    pub(super) auth: AuthContext,
+    pub(super) rpc_contract: RpcContract,
+    pub(super) request_id: String,
+    pub(super) encoding: WireEncoding,
+}
+
+/// A decoded call past its replay lookup.
+struct Execution {
+    call: Call,
+    state: AppState,
+    parts: Parts,
+    enc: WireEncoding,
+    replay: Replay,
+    canonical_bytes: Vec<u8>,
+}
+
+enum ExecuteFailure {
+    PreExecution(ApiError),
+    Handler(ApiError),
+}
 
 impl<T: ConfirmRequestTarget> ConfirmRequestTarget for BuffaMsg<T> {
     fn preview_summary(&self, desc: &MethodDescriptor) -> String {
@@ -99,8 +124,9 @@ where
         headers: &HeaderMap,
         uri: &Uri,
         body: &axum::body::Bytes,
+        max_json_depth: usize,
     ) -> Result<(WireEncoding, Self), ApiError> {
-        decode_connect_request::<T>(desc, http_method, headers, uri, body)
+        decode_connect_request::<T>(desc, http_method, headers, uri, body, max_json_depth)
             .map(|(enc, msg)| (enc, Self(msg)))
     }
 
@@ -149,8 +175,9 @@ where
         headers: &HeaderMap,
         uri: &Uri,
         body: &axum::body::Bytes,
+        max_json_depth: usize,
     ) -> Result<(WireEncoding, Self), ApiError> {
-        decode_connect_prost_request::<T>(desc, http_method, headers, uri, body)
+        decode_connect_prost_request::<T>(desc, http_method, headers, uri, body, max_json_depth)
             .map(|(enc, msg)| (enc, Self(msg)))
     }
 
@@ -181,30 +208,6 @@ where
     fn audit_json(&self) -> serde_json::Value {
         serde_json::to_value(&self.0).unwrap_or(serde_json::Value::Null)
     }
-}
-
-/// One call past authorisation and its quota.
-pub(super) struct Call {
-    pub(super) desc: &'static MethodDescriptor,
-    pub(super) auth: AuthContext,
-    pub(super) rpc_contract: RpcContract,
-    pub(super) request_id: String,
-    pub(super) encoding: WireEncoding,
-}
-
-/// A decoded call past its replay lookup.
-struct Execution {
-    call: Call,
-    state: AppState,
-    parts: Parts,
-    enc: WireEncoding,
-    replay: Replay,
-    canonical_bytes: Vec<u8>,
-}
-
-enum ExecuteFailure {
-    PreExecution(ApiError),
-    Handler(ApiError),
 }
 
 impl ExecuteFailure {
@@ -250,12 +253,17 @@ impl Call {
             }
         };
 
-        let (enc, req_msg) =
-            match Req::decode_connect(self.desc, &parts.method, &parts.headers, &parts.uri, &bytes)
-            {
-                Ok(pair) => pair,
-                Err(err) => return fail(&err),
-            };
+        let (enc, req_msg) = match Req::decode_connect(
+            self.desc,
+            &parts.method,
+            &parts.headers,
+            &parts.uri,
+            &bytes,
+            state.limits.server.rest.json_max_depth,
+        ) {
+            Ok(pair) => pair,
+            Err(err) => return fail(&err),
+        };
 
         let canonical_bytes = req_msg.encode_proto();
         if let Some(preview_res) = try_preview_rpc(

@@ -671,10 +671,22 @@ async fn public_storage_health_does_not_share_console_and_operator_access() {
     let operator_health = "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth";
     for (app, uri, token, status) in [
         (
-            console,
+            console.clone(),
             inventory,
             "operator-health-test-token",
             StatusCode::UNAUTHORIZED,
+        ),
+        (
+            console.clone(),
+            operator_state,
+            "console-health-test-token",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            console,
+            operator_health,
+            "console-health-test-token",
+            StatusCode::NOT_FOUND,
         ),
         (
             operator.clone(),
@@ -1573,6 +1585,7 @@ async fn connect_json_rejects_unknown_fields_with_invalid_argument_and_accepts_s
     use crate::connect_error::WireEncoding;
 
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let max_depth = state.limits.server.rest.json_max_depth;
     let app = routes::build_router(state, None);
 
     let bad_raw = r#"{"id":"sess-1","bogusUnknownKey":123}"#;
@@ -1598,6 +1611,51 @@ async fn connect_json_rejects_unknown_fields_with_invalid_argument_and_accepts_s
         err_json["details"][0]["debug"]["reason"],
         "INVALID_JSON_PAYLOAD"
     );
+
+    let over_depth = format!(
+        "{{\"lens\":{}\"filter\":\"x\"{} }}",
+        "{".repeat(max_depth),
+        "}".repeat(max_depth)
+    );
+    for (path, payload, label) in [
+        (
+            "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+            String::new(),
+            "empty POST body",
+        ),
+        (
+            "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+            r#"{"id":"a","id":"b"}"#.to_owned(),
+            "duplicate JSON keys",
+        ),
+        (
+            "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+            over_depth,
+            "excess JSON nesting depth",
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post(path)
+                    .header(header::AUTHORIZATION, "Bearer test-console-token")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("connect-protocol-version", "1")
+                    .body(Body::from(payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{label}");
+        let body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let err: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(
+            err["details"][0]["debug"]["reason"], "INVALID_JSON_PAYLOAD",
+            "{label}"
+        );
+    }
     assert!(
         err_json["message"]
             .as_str()

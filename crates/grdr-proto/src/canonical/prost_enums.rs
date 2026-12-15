@@ -1,28 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! Temporary prost enum codecs and `PageInfo` twin used solely by `src/canonical/` until #938.
-
-use serde::{Deserialize, Serialize};
+//! Temporary prost enum codecs used solely by `src/canonical/` until #938.
 
 use crate::proto_enum_codec;
 use crate::proto_enum_codec_from_table;
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ProstPageInfo {
-    #[prost(string, tag = "1")]
-    #[serde(alias = "next_page_token")]
-    pub next_page_token: String,
-    #[prost(string, tag = "2")]
-    #[serde(alias = "prev_page_token")]
-    pub prev_page_token: String,
-    #[prost(uint64, tag = "3")]
-    #[serde(alias = "total_size_estimate")]
-    pub total_size_estimate: u64,
-    #[prost(bool, tag = "4")]
-    #[serde(alias = "has_more")]
-    pub has_more: bool,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]

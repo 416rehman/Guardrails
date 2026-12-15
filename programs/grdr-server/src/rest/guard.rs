@@ -115,7 +115,10 @@ pub async fn post_ingest(
     body: axum::body::Bytes,
 ) -> Response {
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
-    let reply = match super::decode_rest_proto_json::<IngestBatchRequest>(&body) {
+    let reply = match super::decode_rest_proto_json::<IngestBatchRequest>(
+        &body,
+        state.limits.server.rest.json_max_depth,
+    ) {
         Ok(req) => ingest(&state, &endpoint, req).await,
         Err(resp) => resp,
     };
@@ -199,6 +202,10 @@ async fn run_guard(state: &AppState, input: DecideInput) -> Response {
     match state.evaluate_and_record(input).await {
         Ok(receipt) => {
             let verdict_proto = verdict_to_proto(receipt.verdict);
+            let verdict_proto_name = verdict_proto.as_known().map_or_else(
+                || verdict_proto.to_i32().to_string(),
+                |v| v.proto_name().to_owned(),
+            );
             let verdict_str = match receipt.verdict {
                 grdr_model::Verdict::Allow => "allow",
                 grdr_model::Verdict::Modify => "modify",
@@ -215,7 +222,7 @@ async fn run_guard(state: &AppState, input: DecideInput) -> Response {
                         "sessionId": receipt.session_id,
                         "agentName": receipt.agent_name,
                         "verdict": verdict_str,
-                        "verdictProto": format!("{verdict_proto:?}"),
+                        "verdictProto": verdict_proto_name,
                         "ruleId": receipt.rule_id,
                         "reason": receipt.reason,
                         "timestamp": receipt.decided_at.to_string(),

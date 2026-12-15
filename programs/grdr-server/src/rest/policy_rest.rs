@@ -148,10 +148,11 @@ pub async fn create_rule(
         Ok(guard) => guard,
         Err(err) => return api_error_json_response(&err),
     };
-    let req: CreateRuleRequest = match super::decode_rest_proto_json(&body) {
-        Ok(req) => req,
-        Err(resp) => return resp,
-    };
+    let req: CreateRuleRequest =
+        match super::decode_rest_proto_json(&body, state.limits.server.rest.json_max_depth) {
+            Ok(req) => req,
+            Err(resp) => return resp,
+        };
     let writer = match PolicyWriter::new(&auth, PolicyAuditSource::Api) {
         Ok(writer) => writer,
         Err(err) => return api_error_json_response(&err.into()),
@@ -199,10 +200,11 @@ pub async fn update_rule(
         Ok(guard) => guard,
         Err(err) => return api_error_json_response(&err),
     };
-    let req: UpdateRuleRequest = match super::decode_rest_proto_json(&body) {
-        Ok(req) => req,
-        Err(resp) => return resp,
-    };
+    let req: UpdateRuleRequest =
+        match super::decode_rest_proto_json(&body, state.limits.server.rest.json_max_depth) {
+            Ok(req) => req,
+            Err(resp) => return resp,
+        };
     let writer = match PolicyWriter::new(&auth, PolicyAuditSource::Api) {
         Ok(writer) => writer,
         Err(err) => return api_error_json_response(&err.into()),

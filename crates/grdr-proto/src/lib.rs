@@ -47,6 +47,7 @@ pub mod operator {
     pub use crate::generated::grdr::operator::v1alpha1::*;
 }
 pub mod proto3_json;
+mod proto3_json_scan;
 mod serde_proto;
 pub mod unknown_fields;
 mod unknown_fields_nested;
