@@ -23,7 +23,7 @@ use crate::detect::types::{
     ResponseBinding, ResponseExecutionMode, RuleOrigin, SelectionBlock, SigmaModifier, SigmaRule,
     SigmaStatus,
 };
-use crate::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 const MAX_REGEX_COMPILED_BYTES: usize = 256 * 1024;
 const CONTENT_FIELDS: &[&str] = &[

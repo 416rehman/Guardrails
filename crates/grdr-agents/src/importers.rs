@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
