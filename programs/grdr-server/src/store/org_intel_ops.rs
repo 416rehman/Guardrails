@@ -222,7 +222,7 @@ impl AppState {
         .await?;
         self.emit_live(
             org_id.as_str(),
-            "policy:read",
+            crate::access::perm::POLICY_READ,
             "policy.org_intel",
             format!("Updated org-intel pack `{}` v{}", signed.id, signed.version),
             None,
@@ -291,7 +291,7 @@ impl AppState {
         .await?;
         self.emit_live(
             org_id.as_str(),
-            "policy:read",
+            crate::access::perm::POLICY_READ,
             "policy.org_intel",
             format!("Deleted org-intel pack `{id}`"),
             None,

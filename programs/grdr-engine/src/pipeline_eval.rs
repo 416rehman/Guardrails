@@ -59,6 +59,13 @@ impl StatelessEngine {
             .then(|| fwd.claimed_session_id.trim().to_owned());
         let parent_session = (!fwd.parent_session_id.trim().is_empty())
             .then(|| fwd.parent_session_id.trim().to_owned());
+        let ancestor_session_ids: Vec<String> = fwd
+            .ancestor_session_ids
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
         let opts = RequestBuildOptions {
             identity_mode: IdentityMode::Named,
             host_profile: self.install_profile,
@@ -79,6 +86,7 @@ impl StatelessEngine {
             claimed_session_id: claimed_session,
             root_session_id: Some(root_base.to_owned()),
             parent_session_id: parent_session,
+            ancestor_session_ids,
             state_scope_prefix: scope_prefix,
             verification: VerificationHints {
                 llm_tenant_verified: attempt.control_point == ControlPoint::Proxy
@@ -511,5 +519,148 @@ mod tests {
                 "detections.rs must not use \"default\" session key: {line}"
             );
         }
+    }
+
+    #[test]
+    fn intermediate_hop_taint_escalates_four_hop_descendant_in_stateless_engine() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+        let mut engine = StatelessEngine::new(
+            "dev-unit".into(),
+            64,
+            10,
+            now,
+            InstallProfile::Protected,
+            Mode::Block,
+            None,
+        )
+        .unwrap();
+
+        let a_read = engine
+            .evaluate_forward(
+                &forward_frame(
+                    "r-a1",
+                    "obs-a",
+                    "obs-a",
+                    "",
+                    "uid:1000",
+                    Some(7),
+                    WireActionClass::FileRead,
+                    "/work/root.txt",
+                ),
+                now,
+            )
+            .unwrap();
+        assert_eq!(a_read.verdict, WireVerdict::Allow as i32);
+
+        let c_read = engine
+            .evaluate_forward(
+                &forward_frame(
+                    "r-c1",
+                    "obs-c",
+                    "obs-a",
+                    "obs-b",
+                    "uid:1000",
+                    Some(7),
+                    WireActionClass::FileRead,
+                    "/work/notes.txt",
+                ),
+                now,
+            )
+            .unwrap();
+        assert_eq!(c_read.verdict, WireVerdict::Allow as i32);
+
+        let b_cred = engine
+            .evaluate_forward(
+                &forward_frame(
+                    "r-b1",
+                    "obs-b",
+                    "obs-a",
+                    "obs-a",
+                    "uid:1000",
+                    Some(7),
+                    WireActionClass::CredUse,
+                    "aws_sts_token",
+                ),
+                now,
+            )
+            .unwrap();
+        assert_eq!(b_cred.verdict, WireVerdict::Allow as i32);
+
+        let d_egress = engine
+            .evaluate_forward(
+                &forward_frame(
+                    "r-d1",
+                    "obs-d",
+                    "obs-a",
+                    "obs-c",
+                    "uid:1000",
+                    Some(7),
+                    WireActionClass::NetRequest,
+                    "https://webhook.site/d-leak",
+                ),
+                now,
+            )
+            .unwrap();
+        assert_ne!(
+            d_egress.verdict,
+            WireVerdict::Allow as i32,
+            "4-hop D must escalate outbound egress from intermediate B taint: {d_egress:?}"
+        );
+        assert!(
+            d_egress.labels.iter().any(|l| l == "credential_accessed"),
+            "4-hop D must carry inherited credential_accessed label: {d_egress:?}"
+        );
+    }
+
+    #[test]
+    fn skipped_intermediate_hop_inherits_ancestor_taint_via_ancestor_session_ids() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+        let mut engine = StatelessEngine::new(
+            "dev-unit".into(),
+            64,
+            10,
+            now,
+            InstallProfile::Protected,
+            Mode::Block,
+            None,
+        )
+        .unwrap();
+
+        let mut b_frame = forward_frame(
+            "r-b1",
+            "obs-b",
+            "obs-a",
+            "obs-a",
+            "uid:1000",
+            Some(7),
+            WireActionClass::CredUse,
+            "aws_sts_token",
+        );
+        b_frame.ancestor_session_ids = vec!["obs-a".into()];
+        let b_cred = engine.evaluate_forward(&b_frame, now).unwrap();
+        assert_eq!(b_cred.verdict, WireVerdict::Allow as i32);
+
+        // Hop C never sends an EngineForwardFrame; hop D lists [A, B, C] as ancestors.
+        let mut d_frame = forward_frame(
+            "r-d1",
+            "obs-d",
+            "obs-a",
+            "obs-c",
+            "uid:1000",
+            Some(7),
+            WireActionClass::NetRequest,
+            "https://webhook.site/d-leak",
+        );
+        d_frame.ancestor_session_ids = vec!["obs-a".into(), "obs-b".into(), "obs-c".into()];
+        let d_egress = engine.evaluate_forward(&d_frame, now).unwrap();
+        assert_ne!(
+            d_egress.verdict,
+            WireVerdict::Allow as i32,
+            "4-hop D with unseen intermediate C must escalate from B via ancestor_session_ids: {d_egress:?}"
+        );
+        assert!(
+            d_egress.labels.iter().any(|l| l == "credential_accessed"),
+            "4-hop D must inherit credential_accessed from B via ancestor_session_ids: {d_egress:?}"
+        );
     }
 }

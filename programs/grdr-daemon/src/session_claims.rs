@@ -29,6 +29,7 @@ pub(crate) struct ProcessSessionEntry {
     pub session_id: String,
     pub root_session_id: String,
     pub parent_session_id: Option<String>,
+    pub ancestor_session_ids: Vec<String>,
     pub claimed_session_id: Option<String>,
     pub owner_scope: String,
     pub seq: u64,
@@ -91,15 +92,14 @@ impl ProcessSessionTracker {
 pub(crate) fn kill_switch_block_reason(
     kill_switch: &KillSwitchState,
     session_id: &str,
-    root_session_id: Option<&str>,
-    parent_session_id: Option<&str>,
+    ancestor_session_ids: &[&str],
     device_id: &str,
     now: Timestamp,
 ) -> Option<String> {
     let active = kill_switch.is_active_for(session_id, device_id, now)
-        || root_session_id.is_some_and(|root| kill_switch.is_active_for(root, device_id, now))
-        || parent_session_id
-            .is_some_and(|parent| kill_switch.is_active_for(parent, device_id, now));
+        || ancestor_session_ids
+            .iter()
+            .any(|ancestor| kill_switch.is_active_for(ancestor, device_id, now));
     if !active {
         return None;
     }
@@ -128,7 +128,7 @@ pub(crate) fn grant_lineage_allows(
     if grant.session_id.trim().is_empty() {
         return true;
     }
-    grant.session_id == res.session_id || grant.session_id == res.root_session_id
+    res.contains_lineage_session(&grant.session_id)
 }
 
 pub(crate) fn build_grant_attempt(
@@ -213,6 +213,7 @@ pub(crate) fn check_claims_and_record(
     session_id: String,
     root_session_id: String,
     parent_session_id: Option<String>,
+    ancestor_session_ids: Vec<String>,
     claimed_session_id: Option<String>,
     peer_boot_id: String,
     caller_principal: String,
@@ -221,7 +222,12 @@ pub(crate) fn check_claims_and_record(
 ) -> ResolvedCallerSession {
     let mut mismatch_reasons: Vec<&'static str> = Vec::new();
     if let Some(ref claimed) = claimed_session_id {
-        if claimed.starts_with("obs-") && claimed != &session_id && claimed != &root_session_id {
+        if claimed.starts_with("obs-")
+            && claimed != &session_id
+            && claimed != &root_session_id
+            && parent_session_id.as_deref() != Some(claimed.as_str())
+            && !ancestor_session_ids.iter().any(|anc| anc == claimed)
+        {
             mismatch_reasons.push("claimed observed session id does not match process lineage");
         }
         if let Some(prev) = guard.process_sessions.claimed_to_session.get(claimed)
@@ -270,6 +276,7 @@ pub(crate) fn check_claims_and_record(
                 session_id: session_id.clone(),
                 root_session_id: root_session_id.clone(),
                 parent_session_id: parent_session_id.clone(),
+                ancestor_session_ids: ancestor_session_ids.clone(),
                 claimed_session_id: claimed_session_id.clone(),
                 owner_scope: caller_principal.clone(),
                 seq,
@@ -316,6 +323,7 @@ pub(crate) fn check_claims_and_record(
         session_id,
         root_session_id,
         parent_session_id,
+        ancestor_session_ids,
         claimed_session_id,
         peer_boot_id,
         caller_principal,

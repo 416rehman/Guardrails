@@ -2016,8 +2016,31 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
         );
     }
     let mut live_tenants = Vec::new();
+    let reader_auth = crate::auth::AuthContext {
+        principal_id: "acc_reader".into(),
+        tenant_id: org_b.to_owned(),
+        plane: crate::auth::AuthPlane::Console,
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["auditor".into()],
+        token_scopes: None,
+        sponsor: None,
+        confirmation: crate::auth::ConfirmAssertion::None,
+    };
+    let denied_auth = crate::auth::AuthContext {
+        principal_id: "svc_gateway".into(),
+        tenant_id: org_b.to_owned(),
+        plane: crate::auth::AuthPlane::Console,
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: vec!["gateway".into()],
+        token_scopes: None,
+        sponsor: None,
+        confirmation: crate::auth::ConfirmAssertion::None,
+    };
     while let Ok(ev) = live_rx.try_recv() {
         if ev.event.topic == "policy.org_intel" {
+            assert_eq!(ev.permission, crate::access::perm::POLICY_READ);
+            assert!(crate::access::permits(&state, &reader_auth, ev.permission));
+            assert!(!crate::access::permits(&state, &denied_auth, ev.permission));
             live_tenants.push(ev.tenant);
         }
     }
@@ -2360,4 +2383,449 @@ async fn org_intel_watermark_blocks_equivocation_deleted_replay_and_cas_conflict
     let active = state.list_org_intel_packs(tenant).await.unwrap();
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].version, 2);
+}
+
+#[tokio::test]
+async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_callers() {
+    use futures_util::StreamExt as _;
+    use grdr_proto::api::overview::{IssueLiveTicketRequest, IssueLiveTicketResponse};
+
+    async fn read_sse_until_marker(resp: axum::response::Response, marker: &str) -> Vec<String> {
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut stream = resp.into_body().into_data_stream();
+        let mut buf = String::new();
+        let mut frames = Vec::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let next = tokio::time::timeout(remaining, stream.next())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "timed out waiting for SSE marker `{marker}`; got {frames:?} (buf={buf:?})"
+                    )
+                });
+            let chunk = next
+                .expect("SSE stream ended before marker")
+                .expect("SSE chunk read");
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            buf = buf.replace("\r\n", "\n");
+            while let Some((frame, rest)) = buf.split_once("\n\n") {
+                let frame = frame.to_owned();
+                let done = frame.contains(marker);
+                frames.push(frame);
+                buf = rest.to_owned();
+                if done {
+                    return frames;
+                }
+            }
+        }
+    }
+
+    fn console_auth(
+        principal_id: &str,
+        tenant_id: &str,
+        kind: crate::auth::PrincipalKind,
+        role: &str,
+    ) -> crate::auth::AuthContext {
+        crate::auth::AuthContext {
+            principal_id: principal_id.into(),
+            tenant_id: tenant_id.into(),
+            plane: crate::auth::AuthPlane::Console,
+            kind,
+            roles: vec![role.into()],
+            token_scopes: None,
+            sponsor: None,
+            confirmation: crate::auth::ConfirmAssertion::None,
+        }
+    }
+
+    fn console_identity(
+        principal_id: &str,
+        tenant_id: &str,
+        kind: crate::auth::PrincipalKind,
+        role: &str,
+        assurance: crate::auth::ConfirmAssertion,
+    ) -> crate::auth::PrincipalIdentity {
+        crate::auth::PrincipalIdentity {
+            principal_id: principal_id.into(),
+            tenant_id: tenant_id.into(),
+            plane: crate::auth::AuthPlane::Console,
+            kind,
+            roles: vec![role.into()],
+            assurance,
+        }
+    }
+
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let owner = crate::auth::AuthContext {
+        confirmation: crate::auth::ConfirmAssertion::StepUpVerified,
+        ..console_auth(
+            "acc_owner",
+            crate::auth::DEFAULT_TENANT,
+            crate::auth::PrincipalKind::Person,
+            "owner",
+        )
+    };
+    crate::access::custom_roles::create(
+        &state,
+        &owner,
+        10,
+        crate::access::custom_roles::RoleDraft {
+            id: "overview-only".into(),
+            name: "Overview only".into(),
+            summary: "Reads overview without policy.read".into(),
+            permissions: vec![crate::access::perm::OVERVIEW_READ.into()],
+        },
+    )
+    .await
+    .unwrap();
+
+    let org_b = "org-live-other";
+    let tok_author = "tok-live-author";
+    let tok_reader = "tok-live-reader";
+    let tok_no_policy = "tok-live-overview-only";
+    let tok_gateway = "tok-live-gateway";
+    let tok_other_org = "tok-live-org-b";
+    let security = ServerSecurityConfig {
+        principal_tokens: std::collections::BTreeMap::from([
+            (
+                tok_author.to_owned(),
+                console_identity(
+                    "acc_author",
+                    crate::auth::DEFAULT_TENANT,
+                    crate::auth::PrincipalKind::Person,
+                    "policy-author",
+                    crate::auth::ConfirmAssertion::ConfirmedIntent,
+                ),
+            ),
+            (
+                tok_reader.to_owned(),
+                console_identity(
+                    "acc_reader",
+                    crate::auth::DEFAULT_TENANT,
+                    crate::auth::PrincipalKind::Person,
+                    "auditor",
+                    crate::auth::ConfirmAssertion::None,
+                ),
+            ),
+            (
+                tok_no_policy.to_owned(),
+                console_identity(
+                    "acc_overview_only",
+                    crate::auth::DEFAULT_TENANT,
+                    crate::auth::PrincipalKind::Person,
+                    "overview-only",
+                    crate::auth::ConfirmAssertion::None,
+                ),
+            ),
+            (
+                tok_gateway.to_owned(),
+                console_identity(
+                    "svc_gateway",
+                    crate::auth::DEFAULT_TENANT,
+                    crate::auth::PrincipalKind::ServiceAccount,
+                    "gateway",
+                    crate::auth::ConfirmAssertion::None,
+                ),
+            ),
+            (
+                tok_other_org.to_owned(),
+                console_identity(
+                    "acc_org_b",
+                    org_b,
+                    crate::auth::PrincipalKind::Person,
+                    "policy-author",
+                    crate::auth::ConfirmAssertion::None,
+                ),
+            ),
+        ]),
+        ..Default::default()
+    };
+    let app = routes::build_router_with_security(state.clone(), None, security);
+
+    let issue_ticket = |token: &'static str| {
+        let app = app.clone();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::post("/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket")
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header("connect-protocol-version", "1")
+                        .body(Body::from(
+                            serde_json::to_vec(&IssueLiveTicketRequest {}).unwrap(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, bytes)
+        }
+    };
+
+    let (st_gw_ticket, _) = issue_ticket(tok_gateway).await;
+    assert_eq!(st_gw_ticket, StatusCode::FORBIDDEN);
+
+    let mut tickets = Vec::new();
+    for tok in [tok_reader, tok_no_policy, tok_other_org] {
+        let (st, bytes) = issue_ticket(tok).await;
+        assert_eq!(st, StatusCode::OK, "ticket failed for {tok}");
+        let issued: IssueLiveTicketResponse = serde_json::from_slice(&bytes).unwrap();
+        tickets.push(issued.ticket);
+    }
+
+    let reader_sse = app
+        .clone()
+        .oneshot(
+            Request::get(format!(
+                "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents?ticket={}",
+                tickets[0]
+            ))
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let overview_only_sse = app
+        .clone()
+        .oneshot(
+            Request::get(format!(
+                "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents?ticket={}",
+                tickets[1]
+            ))
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let other_org_sse = app
+        .clone()
+        .oneshot(
+            Request::get(format!(
+                "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents?ticket={}",
+                tickets[2]
+            ))
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let gateway_sse = app
+        .clone()
+        .oneshot(
+            Request::get("/grdr.api.overview.v1alpha1.OverviewService/LiveEvents")
+                .header(header::AUTHORIZATION, format!("Bearer {tok_gateway}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let mut live_rx = state.live_tx.subscribe();
+
+    let post_author = |path: &'static str, body: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let body_bytes = serde_json::to_vec(&body).unwrap();
+            let auth_header = format!("Bearer {tok_author}");
+            let src = crate::confirm::test_support::pair_headers(&[
+                ("authorization", &auth_header),
+                ("content-type", "application/json"),
+                ("connect-protocol-version", "1"),
+            ]);
+            let confirm = crate::confirm::test_support::preview_confirm_headers(
+                &app,
+                axum::http::Method::POST,
+                path,
+                &src,
+                &body_bytes,
+            )
+            .await;
+            let mut builder = Request::post(path)
+                .header(header::AUTHORIZATION, auth_header)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("connect-protocol-version", "1");
+            for (k, v) in confirm {
+                builder = builder.header(k, v);
+            }
+            let resp = app
+                .oneshot(builder.body(Body::from(body_bytes)).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "path {path}");
+        }
+    };
+
+    let sample = include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+    let exp = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(3600))
+        .unwrap();
+    let org_key = grdr_crypto::SigningKeypair::generate().unwrap();
+    post_author(
+        "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
+        serde_json::to_value(RegisterOrgIntelKeyRequest {
+            key: Some(key_to_proto(
+                &org_key.public_info_for(&[KeyPurpose::OrgIntelOrganisation]),
+            )),
+        })
+        .unwrap(),
+    )
+    .await;
+    let signed_pack = grdr_intel::sign_org_intel_pack(
+        &org_key,
+        grdr_intel::OrgIntelPackDraft {
+            id: "org.live.auth",
+            version: 1,
+            expires_at: exp,
+            mode: Mode::Block,
+            signer_role: grdr_intel::OrgIntelSignerRole::Organisation,
+            pack: sample,
+        },
+    )
+    .unwrap();
+    post_author(
+        "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
+        serde_json::to_value(UpsertOrgIntelPackRequest {
+            signed_pack: Some(signed_org_intel_pack_to_proto(&signed_pack)),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .await;
+    post_author(
+        "/grdr.api.policy.v1alpha1.PolicyService/DeleteOrgIntelPack",
+        serde_json::to_value(DeleteOrgIntelPackRequest {
+            id: "org.live.auth".into(),
+        })
+        .unwrap(),
+    )
+    .await;
+
+    state.emit_live(
+        crate::auth::DEFAULT_TENANT,
+        crate::access::perm::OVERVIEW_READ,
+        "overview.marker",
+        "overview-marker".into(),
+        None,
+    );
+    state.emit_live(
+        crate::auth::DEFAULT_TENANT,
+        crate::access::perm::ACCESS_EVALUATE_ANY,
+        "access.marker",
+        "gateway-marker".into(),
+        None,
+    );
+    state.emit_live(
+        org_b,
+        crate::access::perm::OVERVIEW_READ,
+        "overview.marker",
+        "org-b-marker".into(),
+        None,
+    );
+
+    let reader_auth = console_auth(
+        "acc_reader",
+        crate::auth::DEFAULT_TENANT,
+        crate::auth::PrincipalKind::Person,
+        "auditor",
+    );
+    let overview_only_auth = console_auth(
+        "acc_overview_only",
+        crate::auth::DEFAULT_TENANT,
+        crate::auth::PrincipalKind::Person,
+        "overview-only",
+    );
+    let gateway_auth = console_auth(
+        "svc_gateway",
+        crate::auth::DEFAULT_TENANT,
+        crate::auth::PrincipalKind::ServiceAccount,
+        "gateway",
+    );
+    let operator_auth = crate::auth::AuthContext {
+        principal_id: "opr_admin".into(),
+        tenant_id: crate::bff::OPERATOR_TENANT.into(),
+        plane: crate::auth::AuthPlane::Operator,
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: vec!["platform-operator".into()],
+        token_scopes: None,
+        sponsor: None,
+        confirmation: crate::auth::ConfirmAssertion::None,
+    };
+
+    let mut org_intel_events = 0usize;
+    while let Ok(ev) = live_rx.try_recv() {
+        if ev.event.topic == "policy.org_intel" {
+            org_intel_events += 1;
+            assert_eq!(ev.permission, crate::access::perm::POLICY_READ);
+            assert!(crate::access::permits(&state, &reader_auth, ev.permission));
+            assert!(!crate::access::permits(
+                &state,
+                &overview_only_auth,
+                ev.permission
+            ));
+            assert!(!crate::access::permits(
+                &state,
+                &gateway_auth,
+                ev.permission
+            ));
+            assert!(!crate::access::permits(
+                &state,
+                &operator_auth,
+                ev.permission
+            ));
+        }
+    }
+    assert_eq!(org_intel_events, 3);
+
+    let (reader_frames, overview_frames, gateway_frames, other_org_frames) = tokio::join!(
+        read_sse_until_marker(reader_sse, "overview-marker"),
+        read_sse_until_marker(overview_only_sse, "overview-marker"),
+        read_sse_until_marker(gateway_sse, "gateway-marker"),
+        read_sse_until_marker(other_org_sse, "org-b-marker"),
+    );
+
+    let reader_org_intel: Vec<&String> = reader_frames
+        .iter()
+        .filter(|f| f.contains("event: policy.org_intel"))
+        .collect();
+    assert_eq!(reader_org_intel.len(), 3, "{reader_frames:?}");
+    assert!(
+        reader_org_intel
+            .iter()
+            .any(|f| f.contains("Registered org-intel key"))
+    );
+    assert!(
+        reader_org_intel
+            .iter()
+            .any(|f| f.contains("Updated org-intel pack"))
+    );
+    assert!(
+        reader_org_intel
+            .iter()
+            .any(|f| f.contains("Deleted org-intel pack"))
+    );
+
+    assert!(
+        overview_frames
+            .iter()
+            .all(|f| !f.contains("policy.org_intel") && !f.contains("org-intel")),
+        "overview-only role must not receive policy.org_intel events: {overview_frames:?}"
+    );
+    assert!(
+        gateway_frames
+            .iter()
+            .all(|f| !f.contains("policy.org_intel") && !f.contains("org-intel")),
+        "gateway role must not receive policy.org_intel events: {gateway_frames:?}"
+    );
+    assert!(
+        other_org_frames
+            .iter()
+            .all(|f| !f.contains("policy.org_intel") && !f.contains("org-intel")),
+        "other tenant must not receive DEFAULT_TENANT policy.org_intel events: {other_org_frames:?}"
+    );
 }

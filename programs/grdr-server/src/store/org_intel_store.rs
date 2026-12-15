@@ -391,7 +391,7 @@ impl AppState {
         .await?;
         self.emit_live(
             org_id.as_str(),
-            "policy:read",
+            crate::access::perm::POLICY_READ,
             "policy.org_intel",
             format!("Registered org-intel key `{}`", key.key_id),
             None,

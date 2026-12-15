@@ -45,19 +45,19 @@ pub(crate) enum SnapshotOpenError {
     SavedState(StoreError),
 }
 
+pub(crate) struct RecoveryDetails {
+    pub(crate) code: &'static str,
+    pub(crate) snapshot_code: &'static str,
+    pub(crate) detail: String,
+    pub(crate) summary: String,
+}
+
 impl std::fmt::Display for SnapshotOpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::FirstStart(err) | Self::SavedState(err) => err.fmt(f),
         }
     }
-}
-
-pub(crate) struct RecoveryDetails {
-    pub(crate) code: &'static str,
-    pub(crate) snapshot_code: &'static str,
-    pub(crate) detail: String,
-    pub(crate) summary: String,
 }
 
 /// Opens the sealed daemon state. A first start seals an empty snapshot before it returns, so

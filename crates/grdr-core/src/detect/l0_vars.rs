@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::analyze::pack_io::{detections_max_bytes, ensure_real_dir, read_pack_child_text};
 use crate::detect::types::DetectError;
-use crate::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 const EMBEDDED_L0_VARS_YAML: &str = include_str!("../../../../packs/lists/l0-agent-images.yaml");
 const L0_VARS_FORMAT: &str = "grdr.l0-vars.v1";

@@ -81,6 +81,8 @@ pub struct EngineForwardFrame {
     pub peer_boot_id: String,
     #[prost(bool, tag = "26")]
     pub session_claim_mismatch: bool,
+    #[prost(string, repeated, tag = "27")]
+    pub ancestor_session_ids: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
