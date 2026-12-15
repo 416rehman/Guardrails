@@ -608,10 +608,14 @@ mod tests {
             let repo = temp_repo("drop-cleanup")?;
             let path = repo.path().to_path_buf();
             fs::write(path.join("marker.txt"), "ok")?;
-            assert!(path.is_dir());
+            if !path.is_dir() {
+                return Err("expected TempRepo directory to exist before drop".into());
+            }
             path
         };
-        assert!(!path.exists());
+        if path.exists() {
+            return Err("expected TempRepo directory to be removed on drop".into());
+        }
         Ok(())
     }
 }
