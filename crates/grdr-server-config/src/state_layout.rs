@@ -16,6 +16,8 @@ pub const BLOBS_DIR: &str = "blobs";
 pub const SIGNING_KEY_FILE: &str = "signing.key";
 pub const LAKE_KEK_FILE: &str = "lake.kek";
 pub const DEPLOYMENT_ID_FILE: &str = "deployment.id";
+/// The secret enrolment keys are stored as keyed digests under, apart from the fleet key.
+pub const ENROLMENT_DIGEST_KEY_FILE: &str = "enrolment-digest.key";
 /// The online deployment keys, sealed under a KEK the Keys back end wraps.
 pub const DEPLOYMENT_KEYS_FILE: &str = "deployment-keys.json";
 /// Locked while placing or rewrapping [`DEPLOYMENT_KEYS_FILE`].
@@ -101,7 +103,6 @@ pub struct ClusterDirs {
     pub object_store_dir: PathBuf,
     pub state_dir: PathBuf,
 }
-
 /// Everything an embedded server keeps in `server.data_dir`.
 pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
     entry(RELATIONAL_FILE, EntryKind::Sqlite, Migration::Rows),
@@ -115,6 +116,11 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
     entry(LAKE_KEK_FILE, EntryKind::File, state(ClusterHome::StateDir)),
     entry(
         DEPLOYMENT_ID_FILE,
+        EntryKind::File,
+        state(ClusterHome::StateDir),
+    ),
+    entry(
+        ENROLMENT_DIGEST_KEY_FILE,
         EntryKind::File,
         state(ClusterHome::StateDir),
     ),

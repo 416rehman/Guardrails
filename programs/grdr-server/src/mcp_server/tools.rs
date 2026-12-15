@@ -235,8 +235,8 @@ pub async fn execute_tool(
             )
             .await?
         }
-        "search_inventory" => search_inventory_filtered(state, auth).await,
-        "get_coverage" => coverage_filtered(state, auth).await,
+        "search_inventory" => search_inventory_filtered(state, auth).await?,
+        "get_coverage" => coverage_filtered(state, auth).await?,
         "run_saved_hunt" => {
             let hunt = str_arg(&args, "hunt_id")?;
             let findings: Vec<Value> = state
