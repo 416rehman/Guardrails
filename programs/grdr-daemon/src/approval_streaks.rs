@@ -123,6 +123,7 @@ pub(crate) fn entry_frozen(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn frozen(
     data: &DaemonData,
     caller: &CallerPrincipal,
@@ -130,6 +131,18 @@ pub(crate) fn frozen(
     now: Timestamp,
 ) -> bool {
     session_frozen(&data.approval_streaks, &caller.to_stored(), session_id, now)
+}
+
+pub(crate) fn any_frozen(
+    data: &DaemonData,
+    caller: &CallerPrincipal,
+    session_ids: &[&str],
+    now: Timestamp,
+) -> bool {
+    let stored_caller = caller.to_stored();
+    session_ids
+        .iter()
+        .any(|session_id| session_frozen(&data.approval_streaks, &stored_caller, session_id, now))
 }
 
 pub(crate) fn reserve_session(

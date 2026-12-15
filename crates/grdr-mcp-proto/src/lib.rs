@@ -7,10 +7,12 @@
 
 pub mod pinning;
 pub mod progressive;
+pub mod server_mediation;
 pub mod strict_json;
 
 pub use pinning::*;
 pub use progressive::*;
+pub use server_mediation::*;
 pub use strict_json::parse_strict_mcp_json;
 
 use jiff::Timestamp;
