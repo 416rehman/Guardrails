@@ -641,6 +641,13 @@ admin_sids_retry_s = 30
 # "allow_signature_only" trusts the signature alone and reports each downgrade in health.
 tcb_revocation_offline = "deny"
 
+[endpoint.session_join]
+# Tracked session capacity, child depth bounds, and bounded lineage walks (grdr-session-join).
+max_tracked_sessions = 4096
+default_child_max_depth = 4
+lineage_walk_max_hops = 32
+max_graph_edges = 8192
+
 [endpoint.sandbox]
 floor_pubkey_max_bytes = 512
 seccomp_denied_rules_max = 64

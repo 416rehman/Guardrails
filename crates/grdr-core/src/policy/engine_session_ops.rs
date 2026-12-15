@@ -12,7 +12,7 @@ use jiff::Timestamp;
 
 use super::PolicyError;
 use super::caps::{Obligation, control_point_caps_without_hold};
-use super::engine::{CachedVerdictEntry, Engine, MAX_TRACKED_SESSIONS};
+use super::engine::{CachedVerdictEntry, Engine};
 use super::engine_snapshot::build_receipt;
 use super::engine_types::EngineOutput;
 use super::matrix::degrade_verdict;
@@ -37,7 +37,9 @@ impl Engine {
     }
 
     pub(crate) fn allocate_session_slot(&mut self, session_id: &str, now: Timestamp) -> bool {
-        if !self.sessions.contains_key(session_id) && self.sessions.len() >= MAX_TRACKED_SESSIONS {
+        if !self.sessions.contains_key(session_id)
+            && self.sessions.len() >= self.max_tracked_sessions
+        {
             let evict_id = self
                 .session_lru_seq
                 .iter()
@@ -89,7 +91,7 @@ impl Engine {
         }
         let parent_exists = self.sessions.contains_key(&parent_session_id);
         let child_new = !self.sessions.contains_key(&child_session_id);
-        if parent_exists && child_new && self.sessions.len() >= MAX_TRACKED_SESSIONS {
+        if parent_exists && child_new && self.sessions.len() >= self.max_tracked_sessions {
             let _ = self.allocate_session_slot(&child_session_id, now);
         }
         let sub = {

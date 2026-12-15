@@ -35,7 +35,6 @@ pub mod query_ir;
 pub mod redaction;
 pub mod secret_markers;
 mod secret_spans;
-pub mod session_join;
 pub mod signing;
 mod trace;
 pub mod update;

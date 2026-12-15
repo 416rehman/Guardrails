@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Causal session graph, constraint carry-over, lineage breaks, and outward P8 identity (`docs/design/06`).
+//! Causal session graph, depth narrowing, lineage breaks, and outward P8 identity (`docs/design/06`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use grdr_crypto::{domain_hmac_sha256, encode_lower_hex};
-use grdr_model::{
-    ActionClass, ApprovalGrade, CodedError, IdentityMode, Mode, sanitize_log_fragment,
-};
+use grdr_model::{ApprovalGrade, CodedError, IdentityMode, sanitize_log_fragment};
+use grdr_schema::limits::{EndpointSessionJoinLimits, load_embedded_limits};
 use serde::{Deserialize, Serialize};
 
-use super::lifecycle::SessionConstraints;
+use super::lifecycle::LineageDepthConstraints;
+use super::outward::MIN_OUTWARD_HMAC_KEY_LEN;
 
-const MAX_GRAPH_EDGES: usize = 8_192;
 const OUTWARD_PSEUDONYM_DOMAIN: &str = "grdr.session.outward.v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -62,15 +61,13 @@ pub struct LineageEdge {
     pub kind: EdgeKind,
     pub grade: ApprovalGrade,
     pub observed_at_ms: u64,
-    pub labels_carried: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChildSessionSpawnPlan {
     pub parent_session_id: String,
     pub child_session_id: String,
-    pub constraints: SessionConstraints,
-    pub inherited_labels: BTreeSet<String>,
+    pub depth: LineageDepthConstraints,
     pub edge: LineageEdge,
 }
 
@@ -78,24 +75,41 @@ pub struct ChildSessionSpawnPlan {
 pub struct ChildSpawnRequest<'a> {
     pub parent_id: &'a str,
     pub child_id: &'a str,
-    pub parent_constraints: &'a SessionConstraints,
-    pub parent_labels: &'a BTreeSet<String>,
+    pub parent_depth: &'a LineageDepthConstraints,
     pub requested_max_depth: u8,
-    pub requested_ceiling: Mode,
-    pub extra_disallowed: &'a [ActionClass],
     pub grade: ApprovalGrade,
     pub observed_at_ms: u64,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LineageGraph {
+    limits: EndpointSessionJoinLimits,
     edges: Vec<LineageEdge>,
 }
 
 impl LineageGraph {
+    pub fn new() -> Result<Self, CodedError> {
+        let cfg = load_embedded_limits().map_err(|err| {
+            CodedError::new(
+                "GRDR-SESS-0001",
+                format!("failed to load embedded [endpoint.session_join] limits: {err}"),
+                "Verify contracts/limits.toml passes grdr-schema validation.",
+            )
+        })?;
+        Ok(Self::with_limits(cfg.endpoint.session_join))
+    }
+
     #[must_use]
-    pub fn new() -> Self {
-        Self { edges: Vec::new() }
+    pub const fn with_limits(limits: EndpointSessionJoinLimits) -> Self {
+        Self {
+            limits,
+            edges: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub const fn limits(&self) -> &EndpointSessionJoinLimits {
+        &self.limits
     }
 
     #[must_use]
@@ -118,7 +132,7 @@ impl LineageGraph {
                 "Ensure from_id/from_kind differs from to_id/to_kind.",
             ));
         }
-        if self.edges.len() >= MAX_GRAPH_EDGES {
+        if self.edges.len() >= self.limits.max_graph_edges {
             return Err(CodedError::new(
                 "GRDR-SESS-0002",
                 "session lineage graph edge capacity limit reached",
@@ -143,18 +157,14 @@ impl LineageGraph {
                 "Provide valid parent_id and child_id.",
             ));
         }
-        if req.parent_constraints.max_depth == 0 {
+        if req.parent_depth.max_depth == 0 {
             return Err(CodedError::new(
                 "GRDR-SESS-0003",
                 "child session spawn exceeds parent max_depth constraint",
                 "Deny nested subagent spawn or increase top-level max_depth.",
             ));
         }
-        let child_constraints = req.parent_constraints.narrow_for_child(
-            req.requested_max_depth,
-            req.requested_ceiling,
-            req.extra_disallowed,
-        );
+        let child_depth = req.parent_depth.narrow_for_child(req.requested_max_depth);
         let edge = LineageEdge {
             from_id: req.parent_id.to_owned(),
             from_kind: GraphNodeKind::Session,
@@ -163,16 +173,24 @@ impl LineageGraph {
             kind: EdgeKind::ChildSession,
             grade: req.grade,
             observed_at_ms: req.observed_at_ms,
-            labels_carried: req.parent_labels.clone(),
         };
         self.add_edge(edge.clone())?;
         Ok(ChildSessionSpawnPlan {
             parent_session_id: req.parent_id.to_owned(),
             child_session_id: req.child_id.to_owned(),
-            constraints: child_constraints,
-            inherited_labels: req.parent_labels.clone(),
+            depth: child_depth,
             edge,
         })
+    }
+
+    #[must_use]
+    pub fn ancestors(&self, start_id: &str) -> Vec<String> {
+        self.ancestors_bounded(start_id, self.limits.lineage_walk_max_hops)
+    }
+
+    #[must_use]
+    pub fn descendants(&self, start_id: &str) -> Vec<String> {
+        self.descendants_bounded(start_id, self.limits.lineage_walk_max_hops)
     }
 
     #[must_use]
@@ -233,6 +251,7 @@ impl LineageGraph {
     }
 
     fn walk_bounded(&self, start_id: &str, max_hops: usize, forward: bool) -> Vec<String> {
+        let bounded_hops = max_hops.min(self.limits.lineage_walk_max_hops);
         let mut visited = BTreeSet::new();
         let mut out = Vec::new();
         let mut queue = VecDeque::new();
@@ -240,7 +259,7 @@ impl LineageGraph {
         queue.push_back((start_id.to_owned(), 0usize));
 
         while let Some((cur, depth)) = queue.pop_front() {
-            if depth >= max_hops {
+            if depth >= bounded_hops {
                 continue;
             }
             for edge in &self.edges {
@@ -271,7 +290,7 @@ pub fn try_format_outward_identity(
     match mode {
         IdentityMode::Named => Ok(sanitize_log_fragment(raw_session_id, raw_session_id.len())),
         IdentityMode::Pseudonymous => {
-            if hmac_key.len() < 32 {
+            if hmac_key.len() < MIN_OUTWARD_HMAC_KEY_LEN {
                 return Err(CodedError::new(
                     "GRDR-SESS-0003",
                     "outward identity HMAC key must be at least 32 bytes",

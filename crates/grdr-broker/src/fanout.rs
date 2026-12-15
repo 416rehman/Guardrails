@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use grdr_core::session::format_session_pseudonym_sp;
 use grdr_model::eval::SigningKeypair;
 use grdr_model::{ActionAttempt, CodedError, Verdict};
 use grdr_ports::DecisionEnginePort;
+use grdr_session_join::format_session_pseudonym_sp;
 use grdr_strings::sanitize_untrusted_text;
 
 use crate::brand::BrokerBrand;

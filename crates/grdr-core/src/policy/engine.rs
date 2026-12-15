@@ -24,7 +24,6 @@ use crate::session::baseline::WorkspaceBaselineTracker;
 use crate::session::file_labels::WrittenFileLabels;
 
 pub(crate) const MAX_ACTIVE_GRANTS: usize = 1024;
-pub(crate) const MAX_TRACKED_SESSIONS: usize = 4096;
 pub(crate) const MAX_SPENT_TOMBSTONES: usize = 4096;
 
 #[derive(Debug, Clone)]
@@ -65,6 +64,7 @@ pub struct Engine {
     pub(crate) shared_written_files: WrittenFileLabels,
     pub(crate) session_state_seq: u64,
     pub(crate) verdict_cache: BTreeMap<String, CachedVerdictEntry>,
+    pub(crate) max_tracked_sessions: usize,
 }
 
 impl Engine {
@@ -79,6 +79,11 @@ impl Engine {
                 detail: "snapshot_key must not be all zeros".into(),
             });
         }
+        let max_tracked_sessions = grdr_schema::limits::load_embedded_limits()
+            .map_err(|source| PolicyError::LimitsUnavailable { source })?
+            .endpoint
+            .session_join
+            .max_tracked_sessions;
         let (effective_packs, compiled, interest, layer_overrides) =
             compile_verified_bundle(&bundle, now)?;
         Ok(Self {
@@ -103,6 +108,7 @@ impl Engine {
             shared_written_files: WrittenFileLabels::default(),
             session_state_seq: 0,
             verdict_cache: BTreeMap::new(),
+            max_tracked_sessions,
         })
     }
 
@@ -298,12 +304,17 @@ impl Engine {
         snapshot_key: &[u8; 32],
         now: Timestamp,
     ) -> Result<Self, PolicyError> {
+        let max_tracked_sessions = grdr_schema::limits::load_embedded_limits()
+            .map_err(|source| PolicyError::LimitsUnavailable { source })?
+            .endpoint
+            .session_join
+            .max_tracked_sessions;
         validate_snapshot_envelope(
             &bundle,
             &snapshot,
             snapshot_key,
             MAX_ACTIVE_GRANTS,
-            MAX_TRACKED_SESSIONS,
+            max_tracked_sessions,
             MAX_SPENT_TOMBSTONES,
         )?;
         let mut engine = Self::load(bundle, *snapshot_key, now)?;

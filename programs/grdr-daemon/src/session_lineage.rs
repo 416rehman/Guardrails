@@ -9,13 +9,13 @@ use std::sync::OnceLock;
 
 use grdr_crypto::sha256_hex;
 use grdr_model::InstallProfile;
-use grdr_model::session_join::{
-    CorrelationKeyKind, HostSharingMode, JoinCandidate, JoinConsumptionState, JoinContext,
-    JoinResult, K4MatchStrength, ProcessRoleHint, ProvenanceKind, resolve_correlation_join,
-};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_peer_os::decision::ProcessKey;
 use grdr_peer_os::lineage_probe::cmdline_reader;
+use grdr_session_join::join::{
+    CorrelationKeyKind, HostSharingMode, JoinCandidate, JoinConsumptionState, JoinContext,
+    JoinResult, K4MatchStrength, ProcessRoleHint, ProvenanceKind, resolve_correlation_join,
+};
 use grdr_wire::messages::{DecideRequestFrame, WireControlPoint};
 use jiff::Timestamp;
 
