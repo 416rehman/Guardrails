@@ -140,6 +140,10 @@ export function setApiToken(token: string): void {
   apiToken = token.trim();
 }
 
+export function canUseBrowserPasskey(): boolean {
+  return !getApiToken() && typeof PublicKeyCredential !== "undefined";
+}
+
 export type ConfirmAssertion = "confirmed" | "quorum";
 
 export interface StepUpProofHeaders {

@@ -28,7 +28,7 @@ import {
   type KillSwitchSelection,
 } from "../consoleState";
 import type { ConsoleSearchParams } from "../searchSchema";
-import { KillSwitchSection, type KillSwitchFlow } from "./KillSwitchControls";
+import { KillSwitchSection, type KillSwitchFlow, type KillSwitchTriggerResult } from "./KillSwitchControls";
 import { FindingsSection } from "./FindingsSection";
 import {
   CorrelatedIncidentsSection,
@@ -248,11 +248,15 @@ export function RespondPage({
     action: "freeze" | "kill" | "release",
     selection?: KillSwitchSelection,
     typedText?: string,
-  ): Promise<boolean> {
+  ): Promise<KillSwitchTriggerResult> {
     setFeedback({ kind: "idle" });
+    const handledByModal = action === "release" || selection !== undefined;
     if (action !== "release" && !selection && scope !== "organisation" && !targetId.trim()) {
-      setFeedback({ kind: "error", message: "Choose a session or device to target first." });
-      return false;
+      const message = "Choose a session or device to target first.";
+      if (!handledByModal) {
+        setFeedback({ kind: "error", message });
+      }
+      return { ok: false, error: message };
     }
     try {
       const payload = buildKillSwitchPayload(
@@ -271,10 +275,13 @@ export function RespondPage({
       }
       setKillFlow({ kind: "closed", inlineArmed: false });
       bumpRefresh();
-      return true;
+      return { ok: true };
     } catch (err) {
-      setFeedback({ kind: "error", message: (err as Error).message });
-      return false;
+      const message = err instanceof Error ? err.message : "Kill switch update failed.";
+      if (!handledByModal) {
+        setFeedback({ kind: "error", message });
+      }
+      return { ok: false, error: message };
     }
   }
 
@@ -382,7 +389,6 @@ export function RespondPage({
         devices={devices}
         sessions={sessions}
         savedSelection={savedSelection}
-        errorMessage={feedback.kind === "error" ? feedback.message : undefined}
         scope={scope}
         targetId={targetId}
         killReason={killReason}

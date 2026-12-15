@@ -379,12 +379,23 @@ impl Engine {
         now: Timestamp,
     ) -> EngineOutput {
         let state_key = options.scoped_session_key(&attempt.session_id).into_owned();
+        let lineage = self.resolve_lineage_ids(&state_key, &attempt, options);
+        self.sync_lineage_from_parent(&state_key, &lineage, now);
         let label_epoch = self
             .session_label_epochs
             .get(&state_key)
             .copied()
             .unwrap_or(0);
-        self.record_session_outcome(&state_key, &attempt, None, Verdict::Deny, label_epoch, now);
+        self.record_session_outcome(
+            &state_key,
+            lineage.immediate_parent_scoped.as_deref(),
+            lineage.root_scoped.as_deref(),
+            &attempt,
+            options.content_sha256.as_deref(),
+            Verdict::Deny,
+            label_epoch,
+            now,
+        );
         let caps = control_point_caps_without_hold(attempt.control_point);
         let executed_verb =
             degrade_verdict(Verdict::Deny, &caps, false, TimelockAllowance::Unavailable);
