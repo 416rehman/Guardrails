@@ -2,13 +2,16 @@ format: grdr.session-label-scopes.v1
 labels:
   credential-accessed: lineage
   untrusted-web-fetched: lineage
+  untrusted-web: lineage
   repeated-denials: session
   tainted-exfil-risk: lineage
   secret-read: lineage
+  sensitive: lineage
   sensitive-confidential: lineage
   sensitive-secret: lineage
   sensitive-regulated: lineage
   honeytoken-touched: lineage
+  untrusted: lineage
   untrusted-input: lineage
   untrusted-mcp: lineage
   untrusted-repo: lineage

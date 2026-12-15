@@ -35,6 +35,7 @@ pub(crate) struct ResolvedCallerSession {
     pub session_id: String,
     pub root_session_id: String,
     pub parent_session_id: Option<String>,
+    pub ancestor_session_ids: Vec<String>,
     pub claimed_session_id: Option<String>,
     pub peer_boot_id: String,
     pub caller_principal: String,
@@ -51,6 +52,32 @@ struct ObservedAgentAnchor {
 
 trait CmdlineExt {
     fn to_lowercase_opt(self) -> Option<String>;
+}
+
+impl ResolvedCallerSession {
+    pub(crate) fn ancestor_lineage_ids(&self) -> Vec<&str> {
+        let mut ids: Vec<&str> = Vec::new();
+        for candidate in std::iter::once(self.root_session_id.as_str())
+            .chain(self.ancestor_session_ids.iter().map(String::as_str))
+            .chain(self.parent_session_id.as_deref())
+        {
+            if !candidate.is_empty() && candidate != self.session_id && !ids.contains(&candidate) {
+                ids.push(candidate);
+            }
+        }
+        ids
+    }
+
+    pub(crate) fn lineage_session_ids(&self) -> Vec<&str> {
+        let mut ids = Vec::with_capacity(self.ancestor_session_ids.len().saturating_add(2));
+        ids.push(self.session_id.as_str());
+        ids.extend(self.ancestor_lineage_ids());
+        ids
+    }
+
+    pub(crate) fn contains_lineage_session(&self, session_id: &str) -> bool {
+        !session_id.is_empty() && self.lineage_session_ids().contains(&session_id)
+    }
 }
 
 impl CmdlineExt for grdr_peer_os::lineage::CmdlineRead {
@@ -214,6 +241,7 @@ pub(crate) fn resolve_caller_session(
             session_id: session_id.clone(),
             root_session_id: session_id,
             parent_session_id: None,
+            ancestor_session_ids: Vec::new(),
             claimed_session_id,
             peer_boot_id,
             caller_principal,
@@ -227,7 +255,7 @@ pub(crate) fn resolve_caller_session(
         .as_ref()
         .map(|h| h.process_key())
         .or(caller.process_key);
-    let (anchor_key, root_anchor, leaf_anchor) = match verified_key {
+    let (anchor_key, agents) = match verified_key {
         Some(key) => inspect_process_tree(guard, key),
         None => {
             let sid = if let Some(ref claimed) = claimed_session_id {
@@ -248,6 +276,7 @@ pub(crate) fn resolve_caller_session(
                 sid,
                 root_id,
                 None,
+                Vec::new(),
                 claimed_session_id,
                 peer_boot_id,
                 caller_principal,
@@ -257,73 +286,88 @@ pub(crate) fn resolve_caller_session(
         }
     };
 
-    let ((derived_root_id, derived_leaf_id, parent_session_id, anchor_lookup_key), observed_spec) =
-        match (root_anchor, leaf_anchor) {
-            (Some(root_ag), Some(leaf_ag)) => {
-                let root_sid = synthetic_obs_id(
-                    &peer_boot_id,
-                    root_ag.pid,
-                    root_ag.started_at_ticks,
-                    &root_ag.agent_id,
-                );
-                let leaf_sid = if root_ag.pid == leaf_ag.pid
-                    && root_ag.started_at_ticks == leaf_ag.started_at_ticks
-                {
-                    root_sid.clone()
-                } else {
-                    synthetic_obs_id(
-                        &peer_boot_id,
-                        leaf_ag.pid,
-                        leaf_ag.started_at_ticks,
-                        &leaf_ag.agent_id,
-                    )
-                };
-                let parent_sid = (leaf_sid != root_sid).then(|| root_sid.clone());
-                let spec_ref = leaf_ag.spec;
-                (
-                    (
-                        root_sid,
-                        leaf_sid,
-                        parent_sid,
-                        (leaf_ag.pid, leaf_ag.started_at_ticks, peer_boot_id.clone()),
-                    ),
-                    Some(spec_ref),
-                )
+    let (
+        (
+            derived_root_id,
+            derived_leaf_id,
+            parent_session_id,
+            ancestor_session_ids,
+            anchor_lookup_key,
+        ),
+        observed_spec,
+    ) = if let Some(leaf_ag) = agents.last() {
+        let hop_sid = |ag: &ObservedAgentAnchor| {
+            let lk = (ag.pid, ag.started_at_ticks, peer_boot_id.clone());
+            guard
+                .process_sessions
+                .by_process
+                .get(&lk)
+                .map(|e| e.session_id.clone())
+                .unwrap_or_else(|| {
+                    synthetic_obs_id(&peer_boot_id, ag.pid, ag.started_at_ticks, &ag.agent_id)
+                })
+        };
+        let mut ordered_ancestors: Vec<String> = Vec::new();
+        for ag in agents.iter().take(agents.len().saturating_sub(1)) {
+            let sid = hop_sid(ag);
+            if !ordered_ancestors.contains(&sid) {
+                ordered_ancestors.push(sid);
             }
-            _ => {
-                let sid = synthetic_obs_id(
-                    &peer_boot_id,
+        }
+        let leaf_sid = hop_sid(leaf_ag);
+        ordered_ancestors.retain(|id| id != &leaf_sid);
+        let root_sid = ordered_ancestors
+            .first()
+            .cloned()
+            .unwrap_or_else(|| leaf_sid.clone());
+        let parent_sid = ordered_ancestors.last().cloned();
+        let spec_ref = leaf_ag.spec;
+        (
+            (
+                root_sid,
+                leaf_sid,
+                parent_sid,
+                ordered_ancestors,
+                (leaf_ag.pid, leaf_ag.started_at_ticks, peer_boot_id.clone()),
+            ),
+            Some(spec_ref),
+        )
+    } else {
+        let sid = synthetic_obs_id(
+            &peer_boot_id,
+            anchor_key.pid,
+            anchor_key.started_at_ticks,
+            &caller_principal,
+        );
+        (
+            (
+                sid.clone(),
+                sid,
+                None,
+                Vec::new(),
+                (
                     anchor_key.pid,
                     anchor_key.started_at_ticks,
-                    &caller_principal,
-                );
-                (
-                    (
-                        sid.clone(),
-                        sid,
-                        None,
-                        (
-                            anchor_key.pid,
-                            anchor_key.started_at_ticks,
-                            peer_boot_id.clone(),
-                        ),
-                    ),
-                    None,
-                )
-            }
-        };
+                    peer_boot_id.clone(),
+                ),
+            ),
+            None,
+        )
+    };
 
-    let (resolved_session, resolved_root, resolved_parent) = join_with_correlation(
-        &guard.process_sessions,
-        &anchor_lookup_key,
-        &derived_leaf_id,
-        &derived_root_id,
-        parent_session_id,
-        claimed_session_id.as_deref(),
-        &peer_boot_id,
-        &caller_principal,
-        anchor_key,
-    );
+    let (resolved_session, resolved_root, resolved_parent, resolved_ancestors) =
+        join_with_correlation(
+            &guard.process_sessions,
+            &anchor_lookup_key,
+            &derived_leaf_id,
+            &derived_root_id,
+            parent_session_id,
+            ancestor_session_ids,
+            claimed_session_id.as_deref(),
+            &peer_boot_id,
+            &caller_principal,
+            anchor_key,
+        );
 
     check_claims_and_record(
         guard,
@@ -333,6 +377,7 @@ pub(crate) fn resolve_caller_session(
         resolved_session,
         resolved_root,
         resolved_parent,
+        resolved_ancestors,
         claimed_session_id,
         peer_boot_id,
         caller_principal,
@@ -344,19 +389,15 @@ pub(crate) fn resolve_caller_session(
 fn inspect_process_tree(
     guard: &DaemonData,
     key: ProcessKey,
-) -> (
-    ProcessKey,
-    Option<ObservedAgentAnchor>,
-    Option<ObservedAgentAnchor>,
-) {
+) -> (ProcessKey, Vec<ObservedAgentAnchor>) {
     let Ok(chain) = guard
         .peer_reader
         .read_parent_chain(key.pid, MAX_PARENT_CHAIN_DEPTH)
     else {
-        return (key, None, None);
+        return (key, Vec::new());
     };
     if chain.nodes.is_empty() {
-        return (key, None, None);
+        return (key, Vec::new());
     }
 
     let limit_keys: Vec<ProcessKey> = chain
@@ -419,9 +460,7 @@ fn inspect_process_tree(
         key
     };
 
-    let root = agents.first().cloned();
-    let leaf = agents.last().cloned();
-    (fallback_anchor, root, leaf)
+    (fallback_anchor, agents)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -431,11 +470,12 @@ fn join_with_correlation(
     derived_leaf: &str,
     derived_root: &str,
     derived_parent: Option<String>,
+    derived_ancestors: Vec<String>,
     claimed: Option<&str>,
     boot_id: &str,
     owner_scope: &str,
     anchor_key: ProcessKey,
-) -> (String, String, Option<String>) {
+) -> (String, String, Option<String>, Vec<String>) {
     let tracked = tracker.by_process.get(lookup_key);
     let k4_sid = tracked.map_or(derived_leaf, |e| e.session_id.as_str());
     let k4_strength = if anchor_key.started_at_ticks > 0 {
@@ -488,7 +528,11 @@ fn join_with_correlation(
     let parent_sid = tracked
         .and_then(|e| e.parent_session_id.clone())
         .or(derived_parent);
-    (matched_sid, root_sid, parent_sid)
+    let mut ancestors = tracked
+        .filter(|e| !e.ancestor_session_ids.is_empty())
+        .map_or(derived_ancestors, |e| e.ancestor_session_ids.clone());
+    ancestors.retain(|id| !id.is_empty() && id != &matched_sid);
+    (matched_sid, root_sid, parent_sid, ancestors)
 }
 
 fn synthetic_obs_id(boot_id: &str, pid: u32, started_at_ticks: u64, qualifier: &str) -> String {
@@ -1087,5 +1131,313 @@ mod tests {
         let later_boot = boot_id_from_epoch_ms(base_boot_ms.saturating_add(120_000));
         assert_eq!(same_boot_early, same_boot_skewed);
         assert_ne!(same_boot_early, later_boot);
+    }
+
+    #[test]
+    fn multihop_process_tree_preserves_intermediate_parent_kill_switch_grants_and_streak_freeze() {
+        let base = crate::dir_guard::private_ephemeral_base_dir()
+            .join(format!("grdr-multihop-{}", uuid::Uuid::now_v7().simple()));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            base.join("data"),
+            base.join("state"),
+            InstallProfile::User,
+        )
+        .unwrap();
+
+        let mut chains = BTreeMap::new();
+        // A (claude 100) -> bash 150 -> B (codex 200) -> bash 250 -> C (gemini 300) -> bash 350 -> D (opencode 400)
+        chains.insert(
+            101,
+            ParentChain {
+                nodes: vec![
+                    node(101, 100, "/usr/local/bin/grdr-hook", 11),
+                    node(100, 1, "/usr/local/bin/claude", 10),
+                ],
+                end: ChainEnd::Root,
+            },
+        );
+        chains.insert(
+            201,
+            ParentChain {
+                nodes: vec![
+                    node(201, 200, "/usr/local/bin/grdr-hook", 21),
+                    node(200, 150, "/usr/local/bin/codex", 20),
+                    node(150, 100, "/bin/bash", 15),
+                    node(100, 1, "/usr/local/bin/claude", 10),
+                ],
+                end: ChainEnd::Root,
+            },
+        );
+        chains.insert(
+            301,
+            ParentChain {
+                nodes: vec![
+                    node(301, 300, "/usr/local/bin/grdr-hook", 31),
+                    node(300, 250, "/usr/local/bin/gemini", 30),
+                    node(250, 200, "/bin/bash", 25),
+                    node(200, 150, "/usr/local/bin/codex", 20),
+                    node(150, 100, "/bin/bash", 15),
+                    node(100, 1, "/usr/local/bin/claude", 10),
+                ],
+                end: ChainEnd::Root,
+            },
+        );
+        chains.insert(
+            401,
+            ParentChain {
+                nodes: vec![
+                    node(401, 400, "/usr/local/bin/grdr-hook", 41),
+                    node(400, 350, "/usr/local/bin/opencode", 40),
+                    node(350, 300, "/bin/bash", 35),
+                    node(300, 250, "/usr/local/bin/gemini", 30),
+                    node(250, 200, "/bin/bash", 25),
+                    node(200, 150, "/usr/local/bin/codex", 20),
+                    node(150, 100, "/bin/bash", 15),
+                    node(100, 1, "/usr/local/bin/claude", 10),
+                ],
+                end: ChainEnd::Root,
+            },
+        );
+        chains.insert(
+            901,
+            ParentChain {
+                nodes: vec![
+                    node(901, 900, "/usr/local/bin/grdr-hook", 91),
+                    node(900, 1, "/usr/local/bin/claude", 90),
+                ],
+                end: ChainEnd::Root,
+            },
+        );
+        {
+            let mut guard = state.inner.lock().unwrap();
+            guard.peer_reader = Arc::new(FakeTreeReader {
+                chains,
+                exes: BTreeMap::new(),
+            });
+        }
+
+        let make_caller = |pid, ticks| CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: Containment::Standard,
+            process_key: None,
+            logon_session: Some(7),
+            peer_hold: Some(Arc::new(PeerProcessHold::from_key(ProcessKey {
+                pid,
+                started_at_ticks: ticks,
+            }))),
+        };
+        let caller_a = make_caller(101, 11);
+        let caller_b = make_caller(201, 21);
+        let caller_c = make_caller(301, 31);
+        let caller_d = make_caller(401, 41);
+        let caller_e = make_caller(901, 91);
+
+        let make_req = |id: &str, agent: &str, claim: &str, target: &str| DecideRequestFrame {
+            request_id: id.to_owned(),
+            agent: agent.to_owned(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: WireActionClass::FileRead as i32,
+            session_id: claim.to_owned(),
+            target: target.to_owned(),
+            ..Default::default()
+        };
+        let req_a = make_req("mh-a", "claude-code", "claim-a", "/work/a.txt");
+        let req_b = make_req("mh-b", "codex", "claim-b", "/work/b.txt");
+        let req_c = make_req("mh-c", "gemini-cli", "claim-c", "/work/c.txt");
+        let req_d = make_req("mh-d", "opencode", "claim-d", "/work/d.txt");
+        let req_e = make_req("mh-e", "claude-code", "claim-e", "/work/e.txt");
+
+        let now = Timestamp::now();
+        let (res_a, res_b, res_c, res_d, res_e) = {
+            let mut guard = state.inner.lock().unwrap();
+            let a = resolve_caller_session(
+                &mut guard,
+                &req_a,
+                &caller_a,
+                DecisionOrigin::Interactive,
+                now,
+            );
+            let b = resolve_caller_session(
+                &mut guard,
+                &req_b,
+                &caller_b,
+                DecisionOrigin::Interactive,
+                now,
+            );
+            let c = resolve_caller_session(
+                &mut guard,
+                &req_c,
+                &caller_c,
+                DecisionOrigin::Interactive,
+                now,
+            );
+            let d = resolve_caller_session(
+                &mut guard,
+                &req_d,
+                &caller_d,
+                DecisionOrigin::Interactive,
+                now,
+            );
+            let e = resolve_caller_session(
+                &mut guard,
+                &req_e,
+                &caller_e,
+                DecisionOrigin::Interactive,
+                now,
+            );
+            (a, b, c, d, e)
+        };
+
+        assert_eq!(res_a.root_session_id, res_a.session_id);
+        assert_eq!(res_a.parent_session_id, None);
+        assert_eq!(res_b.root_session_id, res_a.session_id);
+        assert_eq!(
+            res_b.parent_session_id.as_deref(),
+            Some(res_a.session_id.as_str())
+        );
+        assert_eq!(res_c.root_session_id, res_a.session_id);
+        assert_eq!(
+            res_c.parent_session_id.as_deref(),
+            Some(res_b.session_id.as_str()),
+            "3-hop C must bind parent_session_id to immediate parent B, not root A"
+        );
+        assert_eq!(res_d.root_session_id, res_a.session_id);
+        assert_eq!(
+            res_d.parent_session_id.as_deref(),
+            Some(res_c.session_id.as_str()),
+            "4-hop D must bind parent_session_id to immediate parent C, not root A"
+        );
+
+        let b_grant = Grant {
+            grant_id: "gr-mid-b".into(),
+            rule_id: "r1".into(),
+            session_id: res_b.session_id.clone(),
+            device_id: "dev-1".into(),
+            action_class: ActionClass::FileRead,
+            target_pattern: "/work/*".into(),
+            scope: GrantScope::Session,
+            grade: ApprovalGrade::G1,
+            granted_at: now,
+            expires_at: None,
+            remaining_uses: None,
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        };
+        assert!(grant_lineage_allows(&b_grant, Some(&res_c)));
+        assert!(grant_lineage_allows(&b_grant, Some(&res_d)));
+        assert!(!grant_lineage_allows(&b_grant, Some(&res_e)));
+
+        // Kill-switch on intermediate agent B blocks C and D, leaving unrelated E allowed.
+        {
+            let mut guard = state.inner.lock().unwrap();
+            guard.kill_switch = KillSwitchState::Frozen {
+                scope: KillScope::Session,
+                target_id: res_b.session_id.clone(),
+                reason: "intermediate B frozen".into(),
+                issued_at: now,
+                expires_at: now
+                    .checked_add(jiff::SignedDuration::from_secs(3600))
+                    .unwrap(),
+            };
+        }
+        let c_ks = state.decide_request(&req_c, Some(&caller_c)).unwrap();
+        assert_eq!(c_ks.verdict, WireVerdict::Block as i32);
+        assert_eq!(c_ks.rule_id, "system.kill-switch");
+        assert!(
+            c_ks.reason.contains("intermediate B frozen"),
+            "{}",
+            c_ks.reason
+        );
+
+        let d_ks = state.decide_request(&req_d, Some(&caller_d)).unwrap();
+        assert_eq!(d_ks.verdict, WireVerdict::Block as i32);
+        assert_eq!(d_ks.rule_id, "system.kill-switch");
+        assert!(
+            d_ks.reason.contains("intermediate B frozen"),
+            "{}",
+            d_ks.reason
+        );
+
+        let e_ks = state.decide_request(&req_e, Some(&caller_e)).unwrap();
+        assert_eq!(e_ks.verdict, WireVerdict::Allow as i32);
+
+        {
+            let mut guard = state.inner.lock().unwrap();
+            guard.kill_switch = KillSwitchState::Inactive;
+        }
+
+        // Interactive approval-streak freeze on intermediate B blocks C and D, leaving E allowed.
+        let mut approval_ids = Vec::new();
+        {
+            let mut guard = state.inner.lock().unwrap();
+            for idx in 0..grdr_model::APPROVAL_STREAK_LIMIT {
+                let mut b_apr_req = make_req(
+                    &format!("mh-b-apr-{idx}"),
+                    "codex",
+                    &res_b.session_id,
+                    &format!("/work/freeze-{idx}.txt"),
+                );
+                b_apr_req.session_id = res_b.session_id.clone();
+                let frame = DecideVerdictFrame {
+                    rule_id: "local.review".into(),
+                    receipt_id: format!("rcp-mh-b-{idx}"),
+                    ..Default::default()
+                };
+                let apr = crate::approvals::tests::queue(
+                    &mut guard,
+                    &b_apr_req,
+                    &frame,
+                    &caller_b,
+                    crate::decision::ApprovalRequirement {
+                        min_grade: Some(ApprovalGrade::G0),
+                        policy_context: Some("b".repeat(64)),
+                        ..Default::default()
+                    },
+                    now,
+                )
+                .unwrap();
+                approval_ids.push(apr.request.id);
+            }
+        }
+        for id in approval_ids {
+            let resp = dispatch_local_command(
+                &LocalRequestFrame {
+                    kind: LocalCommandKind::AnswerApproval as i32,
+                    payload: grdr_wire::messages::AnswerApprovalFrame::request_payload(
+                        id,
+                        grdr_wire::messages::ApprovalAnswer::Deny,
+                    ),
+                    ..Default::default()
+                },
+                &state,
+                true,
+                &caller_b,
+            );
+            assert!(resp.ok, "{resp:?}");
+        }
+        {
+            let guard = state.inner.lock().unwrap();
+            assert!(crate::approval_streaks::frozen(
+                &guard,
+                &caller_b,
+                &res_b.session_id,
+                now
+            ));
+        }
+
+        let c_frozen = state.decide_request(&req_c, Some(&caller_c)).unwrap();
+        assert_eq!(c_frozen.verdict, WireVerdict::Block as i32);
+        assert_eq!(c_frozen.rule_id, "grdr.approval-streak");
+
+        let d_frozen = state.decide_request(&req_d, Some(&caller_d)).unwrap();
+        assert_eq!(d_frozen.verdict, WireVerdict::Block as i32);
+        assert_eq!(d_frozen.rule_id, "grdr.approval-streak");
+
+        let e_ok = state.decide_request(&req_e, Some(&caller_e)).unwrap();
+        assert_eq!(e_ok.verdict, WireVerdict::Allow as i32);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
