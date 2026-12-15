@@ -9,7 +9,7 @@ use crate::detect::types::{
     CorrelationKind, CorrelationSpec, DeploymentScope, DetectError, FindingCeiling, RuleOrigin,
     SigmaModifier, SigmaStatus,
 };
-use crate::detect::yaml::YamlValue;
+use grdr_discover::yaml::YamlValue;
 
 const MAX_RULE_TIMESPAN_SECS: u64 = 7 * 86_400;
 
