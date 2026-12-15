@@ -6,6 +6,7 @@ use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_connector_wasm::{CONNECTOR_WASM_KEYS, CONNECTOR_WASM_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_filter::{FILTER_KEYS, FILTER_SECTION};
+use crate::limits_kit::{KIT_KEYS, KIT_SECTION};
 use crate::limits_mcp::{MCP_KEYS, MCP_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
@@ -185,6 +186,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         crate::limits_docs::DOCS_SECTION,
         crate::limits_docs::DOCS_KEYS,
     ),
+    (KIT_SECTION, KIT_KEYS),
 ];
 
 pub(crate) fn allowed_keys_for_section(section: &str) -> Option<&'static [&'static str]> {

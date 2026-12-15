@@ -802,3 +802,18 @@ attempt_workload_field_bytes = 512
 # Documentation site build limits (docs/design/34-documentation-support-and-lifecycle.md).
 [docs]
 max_site_versions = 6
+
+# Telemetry kit runtime bounds (docs/design/26-embedding-oem-and-white-label.md).
+[kit]
+queue_capacity = 1024
+max_subscribers = 16
+discovery_interval_ms = 5000
+discovery_min_interval_ms = 10
+gap_report_cadence_ms = 1000
+max_config_bytes = 65536
+max_declaration_bytes = 65536
+max_sources = 16
+min_key_bytes = 32
+kit_hook_send_timeout_ms = 50
+mcp_dedupe_window_ms = 5000
+discovery_max_config_bytes = 1048576

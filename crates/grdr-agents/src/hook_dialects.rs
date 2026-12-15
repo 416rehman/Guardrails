@@ -17,10 +17,9 @@ use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 
 use crate::catalogue::{AgentCatalogue, AgentManifest};
+pub use grdr_discover::catalogue::{AUTO_DETECT_NAME, HookResponseFormat};
 
 pub const HOOK_CLASSIFICATION_SCHEMA: &str = "grdr.hook-classification/v1alpha1";
-/// The `grdr-hook --agent` value that asks the shim to detect the format from the payload.
-pub const AUTO_DETECT_NAME: &str = "auto";
 
 pub const CLASSIFICATION_KEYS: [&str; 16] = [
     "mcp_prefixes",
@@ -65,15 +64,6 @@ pub(crate) const EMBEDDED_CLASSIFICATION_YAML: &str =
 
 static EMBEDDED_TABLE: OnceLock<Result<HookDialectTable, CodedError>> = OnceLock::new();
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HookResponseFormat {
-    HookSpecificOutput,
-    ContinuePermission,
-    DecisionReason,
-    PermissionDecision,
-}
-
 /// One agent's hook format, keyed by its catalogue id and answering to its catalogue aliases.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookDialectSpec {
@@ -115,19 +105,6 @@ pub enum HookFormatState {
 struct ClassificationDoc {
     classification: BTreeMap<&'static str, Vec<String>>,
     fields: BTreeMap<&'static str, HookFieldKeys>,
-}
-
-impl HookResponseFormat {
-    #[must_use]
-    pub fn from_id(raw: &str) -> Option<Self> {
-        match raw {
-            "hook-specific-output" => Some(Self::HookSpecificOutput),
-            "continue-permission" => Some(Self::ContinuePermission),
-            "decision-reason" => Some(Self::DecisionReason),
-            "permission-decision" => Some(Self::PermissionDecision),
-            _ => None,
-        }
-    }
 }
 
 impl HookDialectSpec {

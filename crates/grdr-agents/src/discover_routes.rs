@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use grdr_discover::discover::{IdentityHints, ProgramIdentity};
 use grdr_model::{
     AssuranceRecord, ControlStrength, DiscoveryReport, InstallProfile, McpServerEntry, OnFailure,
     TamperGrade, Visibility,
@@ -127,26 +126,7 @@ pub(crate) fn scan_manifest_filesystem_routes(
     }
 }
 
-pub(crate) fn build_program_identity(manifest: &AgentManifest, exe_path: &str) -> ProgramIdentity {
-    let pkg_name = manifest
-        .routes
-        .npm
-        .first()
-        .or_else(|| manifest.routes.pypi.first());
-    let ecosystem = if !manifest.routes.npm.is_empty() {
-        Some("npm".to_owned())
-    } else if !manifest.routes.pypi.is_empty() {
-        Some("pypi".to_owned())
-    } else {
-        None
-    };
-    ProgramIdentity::from_hints(&IdentityHints {
-        ecosystem,
-        package_name: pkg_name.cloned(),
-        executable_path: exe_path.to_owned(),
-        ..IdentityHints::default()
-    })
-}
+pub(crate) use grdr_discover::catalogue::build_program_identity;
 
 fn resolve_template_path(
     home: Option<&Path>,
