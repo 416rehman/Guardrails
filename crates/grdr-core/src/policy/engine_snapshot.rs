@@ -405,9 +405,15 @@ impl Engine {
         })
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "records outcome alongside optional lineage parent/root and content digest"
+    )]
     pub(crate) fn record_session_outcome(
         &mut self,
         state_key: &str,
+        parent_session_id: Option<&str>,
+        root_session_id: Option<&str>,
         attempt: &ActionAttempt,
         content_sha256: Option<&str>,
         verdict: Verdict,
@@ -424,6 +430,19 @@ impl Engine {
                 .sessions
                 .entry(state_key.to_owned())
                 .or_insert_with(|| SessionRuleState::new(state_key.to_owned()));
+            if session_entry.parent_session_id.is_none()
+                && let Some(parent) = parent_session_id
+                && !parent.is_empty()
+                && parent != state_key
+            {
+                session_entry.parent_session_id = Some(parent.to_owned());
+            }
+            if session_entry.root_session_id.is_none()
+                && let Some(root) = root_session_id
+                && !root.is_empty()
+            {
+                session_entry.root_session_id = Some(root.to_owned());
+            }
             let labels_before = session_entry.effective_labels();
             let extra_before = session_entry.effective_extra_labels();
             let taint_epoch_before = session_entry.taint.taint_epoch;

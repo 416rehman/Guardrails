@@ -9,7 +9,7 @@ use std::path::Path;
 
 use crate::analyze::pack_io::{pack_list_max_bytes, read_pack_child_text};
 use crate::analyze::path_rules::ProtectedPathClass;
-use crate::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 const POLICY_LISTS_FORMAT: &str = "grdr.policy-lists.v1";
 const MAX_PATTERNS_PER_LIST: usize = 2_048;
