@@ -14,15 +14,19 @@ const ROOT = resolve(import.meta.dirname, "..");
 const TEST_DIGEST = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
 const ZERO_DIGEST = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
+const PLAN_PATHS = {
+  buildOrder: "contracts/plan/build-order.toml",
+  spikes: "contracts/plan/spikes.toml",
+  preconditions: "contracts/plan/preconditions.toml",
+  risks: "contracts/plan/risks.toml",
+};
+
 const REQUIRED_TOMLS = [
   "contracts/interface/brand/brand.toml",
   "contracts/limits.toml",
   "deploy/release/dist.toml",
   "contracts/support.toml",
-  "docs/plan/build-order.toml",
-  "docs/plan/spikes.toml",
-  "docs/plan/preconditions.toml",
-  "docs/plan/risks.toml",
+  ...Object.values(PLAN_PATHS),
 ];
 
 const REQUIRED_FILES = [
@@ -224,11 +228,12 @@ for trust_key in ("initial_root_path", "trusted_root_path"):
 support = tomls["contracts/support.toml"]
 assert support["platform"]["databases"]["postgresql_major"] == 18
 
-slices = {s["id"] for s in tomls["docs/plan/build-order.toml"]["slice"]}
+plan_paths = json.loads(sys.argv[2])
+slices = {s["id"] for s in tomls[plan_paths["buildOrder"]]["slice"]}
 assert len(slices) == 11, f"expected 11 slices, got {len(slices)}"
-spikes = {s["id"] for s in tomls["docs/plan/spikes.toml"]["spike"]}
+spikes = {s["id"] for s in tomls[plan_paths["spikes"]]["spike"]}
 assert len(spikes) == 31, f"expected 31 spikes, got {len(spikes)}"
-risks = {r["id"] for r in tomls["docs/plan/risks.toml"]["risk"]}
+risks = {r["id"] for r in tomls[plan_paths["risks"]]["risk"]}
 assert len(risks) == 30, f"expected 30 risks, got {len(risks)}"
 
 schema = json.loads(Path("deploy/release/release-manifest.schema.json").read_text("utf-8"))
@@ -278,7 +283,7 @@ for xml_path in ["deploy/packaging/windows/guardrails.admx", "deploy/packaging/w
 json.loads(Path("deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
 `;
   try {
-    execFileSync(pythonBin, ["-c", pyCheck, JSON.stringify(REQUIRED_TOMLS)], {
+    execFileSync(pythonBin, ["-c", pyCheck, JSON.stringify(REQUIRED_TOMLS), JSON.stringify(PLAN_PATHS)], {
       cwd: ROOT,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],

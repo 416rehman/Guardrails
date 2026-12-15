@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  DATA_PATHS,
   checkLegalGovernanceAndOps,
   checkMarkdownLinks,
   checkPlansAndLifecycle,
@@ -81,15 +82,15 @@ test('checkProductAndRunbooks detects missing front matter and incomplete runboo
 test('checkPlansAndLifecycle detects dangling build-order dependency and support drift', () => {
   const dir = makeTempRoot();
   try {
-    fs.mkdirSync(path.join(dir, 'docs/plan'), { recursive: true });
+    fs.mkdirSync(path.join(dir, path.dirname(DATA_PATHS.buildOrder)), { recursive: true });
     fs.mkdirSync(path.join(dir, 'contracts'), { recursive: true });
     fs.writeFileSync(
-      path.join(dir, 'docs/plan/build-order.toml'),
+      path.join(dir, DATA_PATHS.buildOrder),
       '[[slice]]\nid = "slice-0"\nrequires = ["slice-999"]\naccept = "ok"\n',
       'utf8',
     );
-    fs.writeFileSync(path.join(dir, 'docs/plan/risks.toml'), '', 'utf8');
-    fs.writeFileSync(path.join(dir, 'docs/plan/preconditions.toml'), '', 'utf8');
+    fs.writeFileSync(path.join(dir, DATA_PATHS.risks), '', 'utf8');
+    fs.writeFileSync(path.join(dir, DATA_PATHS.preconditions), '', 'utf8');
     fs.writeFileSync(
       path.join(dir, 'lifecycle.toml'),
       'support_contract = "contracts/support.toml"\nmax_upgrade_minor_hop = 2\nrollback_window_minors = 1\n',
@@ -122,11 +123,10 @@ test('checkPlansAndLifecycle detects dangling build-order dependency and support
 test('checkLegalGovernanceAndOps catches stale model terms review date and margin underflow', () => {
   const dir = makeTempRoot();
   try {
-    fs.mkdirSync(path.join(dir, 'docs/legal'), { recursive: true });
-    fs.mkdirSync(path.join(dir, 'contracts'), { recursive: true });
-    fs.mkdirSync(path.join(dir, 'docs/ops/cost-model'), { recursive: true });
+    fs.mkdirSync(path.join(dir, path.dirname(DATA_PATHS.modelTerms)), { recursive: true });
+    fs.mkdirSync(path.join(dir, path.dirname(DATA_PATHS.costModel)), { recursive: true });
     fs.writeFileSync(
-      path.join(dir, 'docs/legal/model-terms.yaml'),
+      path.join(dir, DATA_PATHS.modelTerms),
       'review_max_age_days: 180\nentries:\n  - last_reviewed: "2020-01-01"\n',
       'utf8',
     );
@@ -136,7 +136,7 @@ test('checkLegalGovernanceAndOps catches stale model terms review date and margi
       'utf8',
     );
     fs.writeFileSync(
-      path.join(dir, 'docs/ops/cost-model/model.json'),
+      path.join(dir, DATA_PATHS.costModel),
       JSON.stringify({
         assumptions: { A16_target_min_gross_margin_bps: 7000 },
         scenarios: [

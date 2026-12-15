@@ -18,6 +18,7 @@ Operators who install the server or the endpoint software, and release engineers
 | [`release`](release/) | Release automation settings, the distribution registry (where releases and update metadata live) and the release manifest schema |
 | [`qa`](qa/) | Scripts that exercise the installers and the server in a lab: containers, virtual machines and an air-gap check |
 | [`ci`](ci/) | Settings for the dynamic web security scan in CI |
+| [`observability`](observability/) | Prometheus service-level objective recording and alert rules |
 | [`smoke.toml`](smoke.toml) | The install smoke-test matrix: Linux, macOS and Windows runners with build, install, choose and uninstall steps |
 
 ## Use it

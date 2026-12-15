@@ -11,7 +11,7 @@ Contributors and CI.
 | Script | What it checks | Run |
 | --- | --- | --- |
 | `check-docs.mjs` | Links, front matter and wording in the documentation, and that generated reference pages are current | `node scripts/check-docs.mjs` |
-| `check-readmes.mjs` | Required module READMEs and their relative links, using [`docs/readme-folders.toml`](../docs/readme-folders.toml) | `node scripts/check-readmes.mjs` |
+| `check-readmes.mjs` | Required module READMEs and their relative links, using [`scripts/readme-folders.toml`](readme-folders.toml) | `node scripts/check-readmes.mjs` |
 | `check-docs-gen.mjs` | Regenerates the reference pages under `docs/product/reference/_generated/`. With no flag it only checks they are current | `node scripts/check-docs-gen.mjs --write` |
 | `check-architecture.mjs` | Crate layers and allowed dependencies, the error-code register, the `unsafe` register and the plans file. Needs `cargo` | `node scripts/check-architecture.mjs` (add `--write-unsafe-ranges` to refresh line ranges) |
 | `licence-lint.mjs` | Licence and copyright headers on files, against `security/supply-chain/` | `node scripts/licence-lint.mjs` |

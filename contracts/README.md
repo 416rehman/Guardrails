@@ -15,7 +15,13 @@ Contributors changing behaviour, integrators reading the API, and operators who 
 | [`cedar/`](cedar/) | The Cedar schemas that policies are written against |
 | [`interface/`](interface/) | Words, icons, colours, routes, shortcuts and brand for every screen |
 | [`codes/`](codes/) | The register of every `GRDR-<AREA>-<NNNN>` error code |
+| [`ops/`](ops/) | Hosted status feed JSON schema |
+| [`lifecycle/`](lifecycle/) | Deprecation schedules and known-issues registers |
+| [`plan/`](plan/) | Build-order, precondition, risk, and spike manifests |
+| [`legal/`](legal/) | Subprocessor, model-terms, counsel-register, and trademark-clearance records |
 | `limits.toml` | Time-outs, size limits, memory budgets and retry policies, with sections for the endpoint, the server, the uplink, the broker and packs |
+| `ops-bounds.toml` | Safety bounds for hosted maintenance rollouts, regional concurrency, cell headroom, and usage-ledger retention |
+| `cost-model.json` | Unit economics reference scenarios and margin targets for hosted tiers |
 | `defaults.toml` | Starting defaults for install profile, capture level, retention periods, privacy profile, network mode, baseline rules and deployment keys, plus option catalogues and override layer precedence |
 | `server-boot.toml` | Default server boot configuration keys and their environment variable overrides, shared by `grdr-server`, `grdr server preflight`, and every install shape |
 | `architecture.toml` | Which crate sits in which layer, and which layer may depend on which |
