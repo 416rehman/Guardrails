@@ -326,7 +326,7 @@ async function startEphemeralServer(
               id: "e2e-agent-requester",
               tenant: orgId,
               plane: "console",
-              scopes: ["verdict:evaluate", "sessions:read", "response:read"],
+              roles: ["gateway"],
               token_sha256: tokenSha256,
             },
           ],

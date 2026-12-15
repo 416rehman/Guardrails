@@ -36,6 +36,7 @@ pub(crate) struct OpenOrganisationArgs<'a> {
     pub(crate) trust: BackendTrust<'a>,
     pub(crate) lease_start: LeaseStart,
     pub(crate) reused_dir_lock: Option<Arc<grdr_server_config::dir_lock::DirLock>>,
+    pub(crate) role_bindings: Option<Arc<crate::access::RoleBindings>>,
 }
 
 impl AppState {
@@ -179,6 +180,7 @@ impl AppState {
             trust,
             lease_start: LeaseStart::AwaitExpiry,
             reused_dir_lock: None,
+            role_bindings: None,
         })?;
         operator_plane.attach_tenant_port(Arc::new(TenantMaintenance::from_app(&app)));
         Ok(app)
@@ -234,6 +236,7 @@ impl AppState {
             trust,
             lease_start: LeaseStart::AwaitExpiry,
             reused_dir_lock: None,
+            role_bindings: None,
         })?;
         operator_plane.attach_tenant_port(Arc::new(TenantMaintenance::from_app(&app)));
         Ok(app)
@@ -251,6 +254,7 @@ impl AppState {
             trust,
             lease_start,
             reused_dir_lock,
+            role_bindings,
         } = args;
         let org = &organisation.id;
         let now = Timestamp::now();
@@ -428,7 +432,7 @@ impl AppState {
             limits,
             defaults,
             kv,
-            role_bindings: Arc::default(),
+            role_bindings: role_bindings.unwrap_or_default(),
             role_cache,
             policy_gate,
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),

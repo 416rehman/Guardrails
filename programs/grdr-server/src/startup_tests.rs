@@ -986,3 +986,200 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
     drop(state);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[tokio::test]
+async fn principals_bind_by_realm_and_detect_operator_oidc_conflict_without_console_leak() {
+    use axum::http::{Method, StatusCode};
+    use grdr_crypto::{encode_lower_hex, sha256_digest};
+    use serde_json::json;
+
+    use crate::bff::browser_support_tests::{browser, send};
+    use crate::bff::{Account, OPERATOR_TENANT};
+
+    let dir = crate::boot_config::private_test_base_dir().join(format!(
+        "grdr-startup-principals-realm-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    crate::boot_config::create_private_scratch_dir(&dir);
+
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let console_tok = "startup-console-gw-token";
+    let operator_tok = "startup-operator-observer-token";
+    let principals_raw = json!({
+        "schema": "grdr.principals.v1alpha1",
+        "principals": [
+            {
+                "id": "svc_console_gw",
+                "tenant": state.org_id().as_str(),
+                "plane": "console",
+                "roles": ["gateway"],
+                "token_sha256": encode_lower_hex(&sha256_digest(console_tok.as_bytes())),
+            },
+            {
+                "id": "opr_alice",
+                "tenant": OPERATOR_TENANT,
+                "plane": "operator",
+                "roles": ["platform-observer"],
+                "token_sha256": encode_lower_hex(&sha256_digest(operator_tok.as_bytes())),
+            },
+        ],
+    })
+    .to_string();
+    let loaded = crate::principals::parse_principals(&principals_raw).unwrap();
+    assert!(super::bind_principals(&state, &loaded).is_ok());
+
+    assert_eq!(
+        state
+            .role_bindings
+            .roles(state.org_id().as_str(), "svc_console_gw"),
+        vec!["gateway".to_owned()]
+    );
+    assert!(
+        state
+            .role_bindings
+            .get(OPERATOR_TENANT, "opr_alice")
+            .is_none(),
+        "Operator principal must not leak into Console RoleBindings"
+    );
+    assert!(
+        state
+            .operator_plane
+            .role_bindings
+            .get(state.org_id().as_str(), "svc_console_gw")
+            .is_none(),
+        "Console principal must not leak into Operator RoleBindings"
+    );
+    assert_eq!(
+        state
+            .operator_plane
+            .role_bindings
+            .roles(OPERATOR_TENANT, "opr_alice"),
+        vec!["platform-observer".to_owned()]
+    );
+
+    let write_browser_auth = |name: &str, accounts: serde_json::Value| {
+        let path = dir.join(name);
+        let body = json!({
+            "operator": {
+                "origin": "https://operator.example.test",
+                "oidc": {
+                    "issuer": "https://idp.example.test",
+                    "authorization_endpoint": "https://idp.example.test/authorize",
+                    "token_endpoint": "https://idp.example.test/token",
+                    "jwks_uri": "https://idp.example.test/keys",
+                    "client_id": "operator-client",
+                    "accounts": accounts,
+                }
+            }
+        });
+        std::fs::write(&path, body.to_string()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        path
+    };
+
+    let console_addr: SocketAddr = LOOPBACK.parse().unwrap();
+    let operator_addr: SocketAddr = "127.0.0.1:9443".parse().unwrap();
+
+    // Operator OIDC account colliding with principals.json `opr_alice` must fail with conflict.
+    let conflict_path = write_browser_auth(
+        "conflict.json",
+        json!({
+            "sub-alice": {
+                "id": "opr_alice",
+                "tenant": OPERATOR_TENANT,
+                "roles": ["platform-operator"]
+            }
+        }),
+    );
+    let conflict_cfg = crate::bff::config::read(Some(&conflict_path)).unwrap();
+    assert!(
+        matches!(
+            conflict_cfg.build(
+                &state,
+                grdr_ports::ProfileKind::Embedded,
+                console_addr,
+                operator_addr,
+            ),
+            Err(crate::bff::Error::Invalid)
+        ),
+        "Operator OIDC binding conflicting with principals.json must be refused"
+    );
+    assert_eq!(
+        state
+            .operator_plane
+            .role_bindings
+            .roles(OPERATOR_TENANT, "opr_alice"),
+        vec!["platform-observer".to_owned()]
+    );
+
+    // Distinct Operator OIDC account binds into operator_plane.role_bindings and authenticates BFF.
+    let valid_path = write_browser_auth(
+        "valid.json",
+        json!({
+            "sub-bob": {
+                "id": "opr_bob",
+                "tenant": OPERATOR_TENANT,
+                "roles": ["platform-operator"]
+            }
+        }),
+    );
+    let listeners = crate::bff::config::read(Some(&valid_path))
+        .unwrap()
+        .build(
+            &state,
+            grdr_ports::ProfileKind::Embedded,
+            console_addr,
+            operator_addr,
+        )
+        .unwrap();
+    assert!(
+        state
+            .role_bindings
+            .get(OPERATOR_TENANT, "opr_bob")
+            .is_none(),
+        "Operator OIDC account must stay out of Console RoleBindings"
+    );
+    assert_eq!(
+        state
+            .operator_plane
+            .role_bindings
+            .roles(OPERATOR_TENANT, "opr_bob"),
+        vec!["platform-operator".to_owned()]
+    );
+
+    let operator_bff = listeners.operator.expect("operator BFF");
+    let cookie = operator_bff
+        .issue(Account {
+            id: "opr_bob".into(),
+            tenant: OPERATOR_TENANT.into(),
+            roles: vec!["platform-operator".into()],
+        })
+        .unwrap();
+    let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
+    let operator_router = crate::routes::build_operator_router_with_security(
+        state.clone(),
+        None,
+        ServerSecurityConfig {
+            bff: Some(operator_bff),
+            ..Default::default()
+        },
+    );
+    let (status, body, _) = send(
+        &operator_router,
+        browser(
+            "operator.example.test",
+            Method::GET,
+            "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth",
+            cookie,
+        ),
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -329,12 +329,8 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    if let Err(conflict) = state
-        .role_bindings
-        .bind_principals(principals.by_token_sha256.values())
-    {
-        error!(code = access::CODE_ROLE_BINDING_CONFLICT, %conflict, "Conflicting role bindings");
-        return ExitCode::FAILURE;
+    if let Err(code) = startup::bind_principals(&state, &principals) {
+        return code;
     }
 
     let rest_limits = &state.limits.server.rest;

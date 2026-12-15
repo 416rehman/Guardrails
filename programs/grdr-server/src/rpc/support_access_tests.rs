@@ -1544,6 +1544,7 @@ async fn multi_org_support_access_routes_isolated_notices_audits_and_reads_to_ta
         trust: BackendTrust::default(),
         lease_start: LeaseStart::Standby,
         reused_dir_lock: None,
+        role_bindings: None,
     })
     .unwrap();
     let secondary_console_bff = Arc::new(

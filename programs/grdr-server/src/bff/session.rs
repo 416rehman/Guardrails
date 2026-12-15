@@ -289,7 +289,7 @@ pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Resul
     }
     let rx = app.live_tx.subscribe();
     let mut lifecycle_rx = app.operator_plane.org_lifecycle_tx.subscribe();
-    let roles = app
+    let roles = bff
         .role_bindings
         .roles(&session.account.tenant, &session.account.id);
     let auth = AuthContext {

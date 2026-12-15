@@ -1497,3 +1497,436 @@ async fn embedded_disk_replacement_updates_operator_routes_background_tasks_and_
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn replacement_disk_primary_preserves_role_bindings_across_bff_mcp_authzen_and_roles() {
+    use std::sync::Arc;
+
+    use futures_util::StreamExt as _;
+
+    use crate::access::{Binding, BindingSource};
+    use crate::auth::PrincipalKind;
+    use crate::bff::browser_support_tests::{browser, send};
+    use crate::bff::{Account, Bff, OPERATOR_TENANT, SignIn};
+    use grdr_proto::api::operator_organisation::CREATE;
+
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-emb-replace-bindings-{}",
+        uuid::Uuid::now_v7()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let initial_org = Organisation::new(
+        "Retiring Bindings Co",
+        OwnerOfRecord::Customer,
+        "operator-admin".into(),
+    )
+    .unwrap();
+    OrganisationDirectory::open_embedded(Some(&dir))
+        .unwrap()
+        .insert_initial(&initial_org)
+        .unwrap();
+    let app = open_disk(&dir);
+    let old_org_id = app.org_id().clone();
+
+    app.role_bindings
+        .bind(
+            BindingSource::PrincipalsFile,
+            old_org_id.as_str(),
+            "acc_old_owner",
+            Binding {
+                kind: PrincipalKind::Person,
+                roles: vec!["owner".to_owned()],
+            },
+        )
+        .unwrap();
+    app.operator_plane
+        .role_bindings
+        .bind(
+            BindingSource::PrincipalsFile,
+            OPERATOR_TENANT,
+            "opr_disk_test",
+            Binding {
+                kind: PrincipalKind::Person,
+                roles: vec!["platform-operator".to_owned()],
+            },
+        )
+        .unwrap();
+    assert!(
+        app.role_bindings
+            .get(OPERATOR_TENANT, "opr_disk_test")
+            .is_none()
+    );
+
+    let console_host = "console.example.test";
+    let console_origin = format!("https://{console_host}");
+    let startup_bff = Arc::new(
+        Bff::new(
+            app.clone(),
+            AuthPlane::Console,
+            console_origin.parse().unwrap(),
+        )
+        .unwrap(),
+    );
+    let old_cookie_hdr = startup_bff
+        .issue(Account {
+            id: "acc_old_owner".into(),
+            tenant: old_org_id.as_str().to_owned(),
+            roles: vec!["owner".into()],
+        })
+        .unwrap();
+    let old_cookie = old_cookie_hdr
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    let operator_security = with_second_operator(ServerSecurityConfig {
+        api_token: Some("console".into()),
+        operator_token: Some("operator".into()),
+        ..Default::default()
+    });
+    let operator =
+        crate::routes::build_operator_router_with_security(app.clone(), None, operator_security);
+
+    let delete_req = json!({
+        "organisationId": old_org_id.as_str(),
+        "confirmation": old_org_id.as_str()
+    });
+    assert_eq!(
+        call(&operator, DELETE, "operator", delete_req.clone())
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&operator, DELETE, "operator-2", delete_req).await.0,
+        StatusCode::OK
+    );
+    let future = Timestamp::now()
+        .checked_add(SignedDuration::from_secs(
+            (i64::from(app.limits.server.tenancy.deletion_cancel_window_days) + 1) * 86_400,
+        ))
+        .unwrap();
+    assert_eq!(
+        app.operator_plane.sweep_deletions(future).await.unwrap(),
+        vec![old_org_id.clone()]
+    );
+    let (st_create, created) = call(
+        &operator,
+        CREATE,
+        "operator",
+        json!({"name": "Replacement Bindings Co", "requestId": "req-live-replace-bindings"}),
+    )
+    .await;
+    assert_eq!(st_create, StatusCode::OK, "{created}");
+    let new_org_id = OrgId::new(
+        created["organisation"]["organisationId"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    )
+    .unwrap();
+
+    for (id, kind, roles) in [
+        (
+            "acc_new_owner",
+            PrincipalKind::Person,
+            vec!["owner".to_owned()],
+        ),
+        (
+            "svc_new_gw",
+            PrincipalKind::ServiceAccount,
+            vec!["gateway".to_owned()],
+        ),
+        (
+            "acc_new_sponsor",
+            PrincipalKind::Person,
+            vec!["auditor".to_owned(), "policy-contributor".to_owned()],
+        ),
+    ] {
+        app.role_bindings
+            .bind(
+                BindingSource::PrincipalsFile,
+                new_org_id.as_str(),
+                id,
+                Binding { kind, roles },
+            )
+            .unwrap();
+    }
+
+    let mut console_security = ServerSecurityConfig {
+        api_token: Some("console".into()),
+        bff: Some(startup_bff),
+        cors_origins: vec![console_origin.clone()],
+        ..Default::default()
+    };
+    console_security.principal_tokens.insert(
+        "tok-new-gw".into(),
+        PrincipalIdentity {
+            principal_id: "svc_new_gw".into(),
+            tenant_id: new_org_id.as_str().to_owned(),
+            plane: AuthPlane::Console,
+            kind: PrincipalKind::ServiceAccount,
+            roles: vec!["gateway".to_owned()],
+            assurance: ConfirmAssertion::None,
+        },
+    );
+    let startup_fed = crate::federation::FederationState::from_app(app.clone());
+    let (listener, console) = crate::routes::build_tenant_listener_for_test(
+        app.clone(),
+        None,
+        console_security,
+        startup_fed.clone(),
+    );
+
+    // First Console request triggers TenantListener sync_disk_primary onto replacement_org.
+    let (st_boot, _) = call(&console, PEOPLE, "console", json!({})).await;
+    assert_eq!(st_boot, StatusCode::OK);
+
+    let (active_app, active_bff, active_fed) = listener.active_runtime_for_test().await;
+    assert_eq!(active_app.org_id(), &new_org_id);
+    assert!(Arc::ptr_eq(&active_app.role_bindings, &app.role_bindings));
+    let active_bff = active_bff.expect("replacement Console BFF");
+
+    let new_cookie_hdr = active_bff
+        .issue(Account {
+            id: "acc_new_owner".into(),
+            tenant: new_org_id.as_str().to_owned(),
+            roles: vec!["owner".into()],
+        })
+        .unwrap();
+    let new_cookie = new_cookie_hdr.to_str().unwrap().split(';').next().unwrap();
+    let (_, sess_json, _) = send(
+        &console,
+        browser(
+            console_host,
+            axum::http::Method::GET,
+            "/bff/session",
+            new_cookie,
+        ),
+        String::new(),
+    )
+    .await;
+    let csrf = sess_json["csrf_token"].as_str().unwrap().to_owned();
+
+    let (st_roles, roles_body, _) = send(
+        &console,
+        browser(
+            console_host,
+            axum::http::Method::POST,
+            "/grdr.api.tenancy.v1alpha1.RoleService/ListRoles",
+            new_cookie,
+        )
+        .header("x-grdr-csrf", &csrf),
+        "{}".into(),
+    )
+    .await;
+    assert_eq!(st_roles, StatusCode::OK, "{roles_body}");
+    let roles_arr = roles_body["roles"].as_array().unwrap();
+    let bound_for = |role_id: &str| -> Vec<String> {
+        roles_arr
+            .iter()
+            .find(|r| r["id"] == role_id)
+            .and_then(|r| r["boundPrincipals"].as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(bound_for("owner"), vec!["acc_new_owner".to_owned()]);
+    assert_eq!(bound_for("gateway"), vec!["svc_new_gw".to_owned()]);
+    assert_eq!(bound_for("auditor"), vec!["acc_new_sponsor".to_owned()]);
+    assert!(!roles_body.to_string().contains("acc_old_owner"));
+    assert!(!roles_body.to_string().contains("opr_disk_test"));
+
+    // Retired org's Console BFF cookie is refused on replacement primary.
+    let (st_old_cookie, _, _) = send(
+        &console,
+        browser(
+            console_host,
+            axum::http::Method::GET,
+            "/bff/session",
+            &old_cookie,
+        ),
+        String::new(),
+    )
+    .await;
+    assert_eq!(st_old_cookie, StatusCode::FORBIDDEN);
+
+    // /bff/live SSE stream resolves roles from replacement Console BFF.
+    let live_resp = console
+        .clone()
+        .oneshot(
+            browser(
+                console_host,
+                axum::http::Method::GET,
+                "/bff/live",
+                new_cookie,
+            )
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(live_resp.status(), StatusCode::OK);
+    active_app.emit_live(
+        new_org_id.as_str(),
+        crate::access::perm::FINDING_READ,
+        "finding.updated",
+        "SSE delivered after disk replacement".into(),
+        None,
+    );
+    let mut live_stream = live_resp.into_body().into_data_stream();
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(2), live_stream.next())
+        .await
+        .expect("SSE yields event on replacement primary")
+        .unwrap()
+        .unwrap();
+    let frame_text = String::from_utf8_lossy(&frame);
+    assert!(frame_text.contains("SSE delivered"), "{frame_text}");
+
+    // /mcp OAuth resolves sponsor roles on replacement Disk primary.
+    let mcp_aud = format!("{console_origin}/mcp");
+    let sponsor_tok = active_fed
+        .mint_test_token_for_sponsor(
+            new_org_id.as_str(),
+            "agent_new",
+            "acc_new_sponsor",
+            "mcp:read mcp:propose mcp:api-read overview.read",
+            &mcp_aud,
+            300,
+        )
+        .await;
+    let mcp_call = |token: &str, method: &str, params: Value| {
+        let console = console.clone();
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params,
+        })
+        .to_string();
+        let auth_val = format!("Bearer {token}");
+        async move {
+            let resp = console
+                .oneshot(
+                    Request::post("/mcp")
+                        .header("authorization", auth_val)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let raw = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+            (status, val)
+        }
+    };
+    let (st_list, listed) = mcp_call(&sponsor_tok, "tools/list", json!({})).await;
+    assert_eq!(st_list, StatusCode::OK, "{listed}");
+    assert!(listed.to_string().contains("search_findings"), "{listed}");
+    let (st_ov, ov_res) = mcp_call(
+        &sponsor_tok,
+        "tools/call",
+        json!({
+            "name": "call_read_method",
+            "arguments": { "method": "/grdr.api.overview.v1alpha1.OverviewService/GetOverview" }
+        }),
+    )
+    .await;
+    assert_eq!(st_ov, StatusCode::OK, "{ov_res}");
+    assert!(
+        ov_res["result"]["structuredContent"]["totalDevices"].is_number(),
+        "{ov_res}"
+    );
+    let old_sponsor_tok = active_fed
+        .mint_test_token_for_sponsor(
+            new_org_id.as_str(),
+            "agent_old",
+            "acc_old_owner",
+            "mcp:read mcp:propose mcp:api-read overview.read",
+            &mcp_aud,
+            300,
+        )
+        .await;
+    let (_, old_listed) = mcp_call(&old_sponsor_tok, "tools/list", json!({})).await;
+    assert!(!old_listed.to_string().contains("search_findings"));
+
+    // AuthZEN evaluates replacement org subjects and rejects retired org / Operator realm.
+    let eval = |payload: Value| {
+        let console = console.clone();
+        async move {
+            let resp = console
+                .oneshot(
+                    Request::post("/access/v1/evaluation")
+                        .header("authorization", "Bearer tok-new-gw")
+                        .header("content-type", "application/json")
+                        .body(Body::from(payload.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let raw = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice::<Value>(&raw).unwrap()
+        }
+    };
+    let ok_account = eval(json!({
+        "subject": {"type": "user", "id": "acc_new_owner"},
+        "action": {"name": "account.read"},
+        "resource": {"type": "Account", "id": "acc_new_owner"}
+    }))
+    .await;
+    assert_eq!(ok_account["decision"], true, "{ok_account}");
+    let ok_svc = eval(json!({
+        "subject": {"type": "user", "id": "svc_new_gw"},
+        "action": {"name": "verdict.evaluate"},
+        "resource": {"type": "Organisation", "id": new_org_id.as_str()}
+    }))
+    .await;
+    assert_eq!(ok_svc["decision"], true, "{ok_svc}");
+    let old_acc = eval(json!({
+        "subject": {"type": "user", "id": "acc_old_owner"},
+        "action": {"name": "account.read"},
+        "resource": {"type": "Account", "id": "acc_old_owner"}
+    }))
+    .await;
+    assert_eq!(old_acc["decision"], false, "{old_acc}");
+    let op_acc = eval(json!({
+        "subject": {"type": "user", "id": "opr_disk_test"},
+        "action": {"name": "account.read"},
+        "resource": {"type": "Account", "id": "opr_disk_test"}
+    }))
+    .await;
+    assert_eq!(op_acc["decision"], false, "{op_acc}");
+
+    // RoleBindings::bind conflict checks remain enforced on the replacement Disk BFF.
+    assert!(matches!(
+        active_bff.bind_sign_in(
+            &Account {
+                id: "svc_new_gw".into(),
+                tenant: new_org_id.as_str().to_owned(),
+                roles: vec!["owner".into()],
+            },
+            &SignIn::Oidc("sub-conflict".into()),
+        ),
+        Err(crate::bff::Error::Forbidden)
+    ));
+
+    drop(live_stream);
+    drop(console);
+    drop(operator);
+    drop(listener);
+    drop(startup_fed);
+    drop(active_fed);
+    drop(active_bff);
+    drop(active_app);
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}

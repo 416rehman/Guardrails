@@ -205,7 +205,7 @@ impl Bff {
         Ok(Self {
             key: base.key.clone(),
             kv: app.kv.clone(),
-            role_bindings: Arc::clone(&app.role_bindings),
+            role_bindings: Arc::clone(&base.role_bindings),
             rate_limit: TenantRateLimiter::new(RateLimitConfig::from_limits(&app.limits)),
             limits: app.limits.clone(),
             console: Some(app),
@@ -230,6 +230,11 @@ impl Bff {
             return false;
         };
         self.read_session(&key).is_ok()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shares_role_bindings(&self, expected: &Arc<crate::access::RoleBindings>) -> bool {
+        Arc::ptr_eq(&self.role_bindings, expected)
     }
 
     pub(crate) fn router(self: Arc<Self>, plane: AuthPlane) -> Router {

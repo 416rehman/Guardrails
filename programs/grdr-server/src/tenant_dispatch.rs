@@ -109,6 +109,17 @@ impl TenantListenerHandle {
             .is_prune_worker_active()
     }
 
+    pub(crate) async fn active_runtime_for_test(
+        &self,
+    ) -> (AppState, Option<Arc<Bff>>, FederationState) {
+        let active = self.0.active_primary.read().await;
+        (
+            active.app.clone(),
+            active.bff.clone(),
+            active.federation.clone(),
+        )
+    }
+
     pub(crate) async fn insert_secondary_for_test(
         &self,
         id: OrgId,

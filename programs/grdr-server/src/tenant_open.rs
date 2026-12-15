@@ -284,6 +284,7 @@ impl TenantListener {
     ) -> Result<(AppState, Option<Arc<Bff>>, FederationState, Router), ApiError> {
         let directory = self.primary.organisation_directory.clone();
         let operator = self.primary.operator_plane.clone();
+        let role_bindings = self.primary.role_bindings.clone();
         let ca_pem = self.primary.boot_ca_pem.clone();
         let bus_credentials = self.primary.boot_bus_credentials.clone();
         let object_store_endpoint = self.primary.boot_object_store_endpoint.clone();
@@ -301,6 +302,7 @@ impl TenantListener {
                 },
                 lease_start,
                 reused_dir_lock,
+                role_bindings: Some(role_bindings),
             })
         })
         .await
@@ -945,6 +947,7 @@ mod tests {
             trust: crate::store::BackendTrust::default(),
             lease_start: LeaseStart::AwaitExpiry,
             reused_dir_lock: None,
+            role_bindings: None,
         })
         .unwrap();
         let mut custom_limits = (*primary.limits).clone();
@@ -969,6 +972,7 @@ mod tests {
             trust: crate::store::BackendTrust::default(),
             lease_start: LeaseStart::AwaitExpiry,
             reused_dir_lock: None,
+            role_bindings: None,
         })
         .unwrap();
         let org_c_app = AppState::open_organisation_with_operator(OpenOrganisationArgs {
@@ -980,6 +984,7 @@ mod tests {
             trust: crate::store::BackendTrust::default(),
             lease_start: LeaseStart::AwaitExpiry,
             reused_dir_lock: None,
+            role_bindings: None,
         })
         .unwrap();
         let mut security = ServerSecurityConfig {
@@ -1277,5 +1282,429 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn secondary_and_reopened_orgs_preserve_role_bindings_across_bff_mcp_authzen_roles_and_conflicts()
+     {
+        use crate::access::{Binding, BindingSource};
+        use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind};
+        use crate::bff::browser_support_tests::{browser, send};
+        use crate::bff::{Account, Bff, OPERATOR_TENANT, SignIn};
+        use crate::store::organisation::{Organisation, OwnerOfRecord};
+        use axum::http::{Method, StatusCode};
+        use futures_util::StreamExt as _;
+        use serde_json::{Value, json};
+        use tower::ServiceExt as _;
+
+        let primary = tenant("Primary Multi", "acc_primary_seed");
+        primary.organisation_directory.enable_multi_org_for_test();
+        let mut org_b =
+            Organisation::new("Secondary B", OwnerOfRecord::Customer, "opr_admin".into()).unwrap();
+        org_b.id = OrgId::new("org_sec_bindings").unwrap();
+        primary
+            .organisation_directory
+            .insert_test_organisation(&org_b)
+            .unwrap();
+
+        let primary_org_str = primary.org_id().as_str().to_owned();
+        let org_b_str = org_b.id.as_str().to_owned();
+        for (tenant_id, id, kind, roles) in [
+            (
+                primary_org_str.as_str(),
+                "acc_primary_only",
+                PrincipalKind::Person,
+                vec!["owner".to_owned()],
+            ),
+            (
+                org_b_str.as_str(),
+                "acc_b_owner",
+                PrincipalKind::Person,
+                vec!["owner".to_owned()],
+            ),
+            (
+                org_b_str.as_str(),
+                "svc_b_gw",
+                PrincipalKind::ServiceAccount,
+                vec!["gateway".to_owned()],
+            ),
+            (
+                org_b_str.as_str(),
+                "acc_b_sponsor",
+                PrincipalKind::Person,
+                vec!["auditor".to_owned(), "policy-contributor".to_owned()],
+            ),
+        ] {
+            primary
+                .role_bindings
+                .bind(
+                    BindingSource::PrincipalsFile,
+                    tenant_id,
+                    id,
+                    Binding { kind, roles },
+                )
+                .unwrap();
+        }
+        primary
+            .operator_plane
+            .role_bindings
+            .bind(
+                BindingSource::PrincipalsFile,
+                OPERATOR_TENANT,
+                "opr_sec_test",
+                Binding {
+                    kind: PrincipalKind::Person,
+                    roles: vec!["platform-operator".to_owned()],
+                },
+            )
+            .unwrap();
+        assert!(
+            primary
+                .role_bindings
+                .get(OPERATOR_TENANT, "opr_sec_test")
+                .is_none()
+        );
+
+        let console_host = "console.example.test";
+        let console_origin = format!("https://{console_host}");
+        let primary_bff = Arc::new(
+            Bff::new(
+                primary.clone(),
+                AuthPlane::Console,
+                console_origin.parse().unwrap(),
+            )
+            .unwrap(),
+        );
+
+        // Bff::for_organisation must inherit base.role_bindings even if `app` starts empty.
+        let standalone_app = AppState::open_organisation_with_operator(OpenOrganisationArgs {
+            backend: StorageBackend::Memory,
+            organisation: org_b.clone(),
+            organisation_directory: primary.organisation_directory.clone(),
+            operator_plane: primary.operator_plane.clone(),
+            seed: crate::store::SeedMode::Empty,
+            trust: crate::store::BackendTrust::default(),
+            lease_start: LeaseStart::Standby,
+            reused_dir_lock: None,
+            role_bindings: None,
+        })
+        .unwrap();
+        let standalone_bff =
+            Arc::new(Bff::for_organisation(&primary_bff, standalone_app.clone()).unwrap());
+        assert!(standalone_bff.shares_role_bindings(&primary.role_bindings));
+        assert!(!standalone_bff.shares_role_bindings(&standalone_app.role_bindings));
+        let standalone_cookie = standalone_bff
+            .issue(Account {
+                id: "acc_b_owner".into(),
+                tenant: org_b_str.clone(),
+                roles: vec!["owner".into()],
+            })
+            .unwrap();
+        assert!(
+            standalone_app
+                .role_bindings
+                .get(&org_b_str, "acc_b_owner")
+                .is_none(),
+            "standalone_app has empty RoleBindings; Bff::for_organisation must use base.role_bindings"
+        );
+        let standalone_cookie = standalone_cookie
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let mut live_req = browser(console_host, Method::GET, "/bff/live", standalone_cookie)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let live_ctx = standalone_bff
+            .auth(&mut live_req, AuthPlane::Console)
+            .await
+            .unwrap()
+            .expect("standalone BFF session authenticates");
+        assert_eq!(live_ctx.roles, vec!["owner".to_owned()]);
+
+        let live_resp = standalone_bff
+            .clone()
+            .router(AuthPlane::Console)
+            .oneshot(
+                browser(console_host, Method::GET, "/bff/live", standalone_cookie)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(live_resp.status(), StatusCode::OK);
+        standalone_app.emit_live(
+            &org_b_str,
+            crate::access::perm::FINDING_READ,
+            "finding.updated",
+            "SSE delivered for bound secondary role".into(),
+            None,
+        );
+        let mut live_stream = live_resp.into_body().into_data_stream();
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), live_stream.next())
+            .await
+            .expect("SSE stream yields event for bound role")
+            .unwrap()
+            .unwrap();
+        let frame_text = String::from_utf8_lossy(&frame);
+        assert!(frame_text.contains("SSE delivered"), "{frame_text}");
+
+        let mut security = ServerSecurityConfig {
+            api_token: Some("primary-console".into()),
+            bff: Some(primary_bff.clone()),
+            cors_origins: vec![console_origin.clone()],
+            ..Default::default()
+        };
+        security.principal_tokens.insert(
+            "tok-b-gw".into(),
+            PrincipalIdentity {
+                principal_id: "svc_b_gw".into(),
+                tenant_id: org_b_str.clone(),
+                plane: AuthPlane::Console,
+                kind: PrincipalKind::ServiceAccount,
+                roles: vec!["gateway".into()],
+                assurance: ConfirmAssertion::None,
+            },
+        );
+        let (listener, _) = super::super::tenant_dispatch::build_tenant_listener_with_state(
+            primary.clone(),
+            None,
+            security.clone(),
+            FederationState::from_app(primary.clone()),
+        );
+
+        let verify_secondary_router = |label: &str| {
+            let label = label.to_owned();
+            let listener = Arc::clone(&listener);
+            let org_b = org_b.clone();
+            let primary = primary.clone();
+            let primary_bff = Arc::clone(&primary_bff);
+            let mut sec = security.clone();
+            sec.api_token = None;
+            sec.principal_tokens
+                .retain(|_, p| p.plane == AuthPlane::Console && p.tenant_id == org_b.id.as_str());
+            let org_b_str = org_b_str.clone();
+            let console_origin = console_origin.clone();
+            async move {
+                let (app, org_bff, fed, org_router) = listener
+                    .build_org_router(
+                        org_b,
+                        StorageBackend::Memory,
+                        LeaseStart::Standby,
+                        None,
+                        sec,
+                    )
+                    .await
+                    .unwrap();
+                assert!(Arc::ptr_eq(&app.role_bindings, &primary.role_bindings));
+                let org_bff = org_bff.expect("secondary org BFF");
+
+                // Simulate a Console BFF cookie minted by another replica sharing the store & key.
+                let replica_bff = Bff::for_organisation(&primary_bff, app.clone()).unwrap();
+                let cookie_hdr = replica_bff
+                    .issue(Account {
+                        id: "acc_b_owner".into(),
+                        tenant: org_b_str.clone(),
+                        roles: vec!["owner".into()],
+                    })
+                    .unwrap();
+                let cookie = cookie_hdr.to_str().unwrap().split(';').next().unwrap();
+                let (_, sess_json, _) = send(
+                    &org_router,
+                    browser(console_host, Method::GET, "/bff/session", cookie),
+                    String::new(),
+                )
+                .await;
+                let csrf = sess_json["csrf_token"].as_str().unwrap().to_owned();
+
+                let (st_roles, roles_body, _) = send(
+                    &org_router,
+                    browser(
+                        console_host,
+                        Method::POST,
+                        "/grdr.api.tenancy.v1alpha1.RoleService/ListRoles",
+                        cookie,
+                    )
+                    .header("x-grdr-csrf", &csrf),
+                    "{}".into(),
+                )
+                .await;
+                assert_eq!(st_roles, StatusCode::OK, "{label}: {roles_body}");
+                let roles_arr = roles_body["roles"].as_array().unwrap();
+                let bound_for = |role_id: &str| -> Vec<String> {
+                    roles_arr
+                        .iter()
+                        .find(|r| r["id"] == role_id)
+                        .and_then(|r| r["boundPrincipals"].as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                assert_eq!(bound_for("owner"), vec!["acc_b_owner".to_owned()]);
+                assert_eq!(bound_for("gateway"), vec!["svc_b_gw".to_owned()]);
+                assert_eq!(bound_for("auditor"), vec!["acc_b_sponsor".to_owned()]);
+                assert!(!roles_body.to_string().contains("acc_primary_only"));
+                assert!(!roles_body.to_string().contains("opr_sec_test"));
+
+                // /mcp OAuth resolves sponsor roles on the secondary/reopened org.
+                let mcp_aud = format!("{console_origin}/mcp");
+                let sponsor_tok = fed
+                    .mint_test_token_for_sponsor(
+                        &org_b_str,
+                        "agent_b",
+                        "acc_b_sponsor",
+                        "mcp:read mcp:propose mcp:api-read overview.read",
+                        &mcp_aud,
+                        300,
+                    )
+                    .await;
+                let mcp_call = |token: &str, method: &str, params: Value| {
+                    let org_router = org_router.clone();
+                    let body = json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": method,
+                        "params": params,
+                    })
+                    .to_string();
+                    let auth_val = format!("Bearer {token}");
+                    async move {
+                        let resp = org_router
+                            .oneshot(
+                                axum::extract::Request::post("/mcp")
+                                    .header(axum::http::header::AUTHORIZATION, auth_val)
+                                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                                    .body(axum::body::Body::from(body))
+                                    .unwrap(),
+                            )
+                            .await
+                            .unwrap();
+                        let status = resp.status();
+                        let raw = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                            .await
+                            .unwrap();
+                        let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+                        (status, val)
+                    }
+                };
+                let (st_list, listed) = mcp_call(&sponsor_tok, "tools/list", json!({})).await;
+                assert_eq!(st_list, StatusCode::OK, "{label}: {listed}");
+                assert!(listed.to_string().contains("search_findings"), "{listed}");
+                let (st_ov, ov_res) = mcp_call(
+                    &sponsor_tok,
+                    "tools/call",
+                    json!({
+                        "name": "call_read_method",
+                        "arguments": { "method": "/grdr.api.overview.v1alpha1.OverviewService/GetOverview" }
+                    }),
+                )
+                .await;
+                assert_eq!(st_ov, StatusCode::OK, "{label}: {ov_res}");
+                assert!(
+                    ov_res["result"]["structuredContent"]["totalDevices"].is_number(),
+                    "{label}: {ov_res}"
+                );
+
+                // Negative tenant check: sponsor bound only in primary org resolves [] roles in org_b.
+                let wrong_sponsor_tok = fed
+                    .mint_test_token_for_sponsor(
+                        &org_b_str,
+                        "agent_wrong",
+                        "acc_primary_only",
+                        "mcp:read mcp:propose mcp:api-read overview.read",
+                        &mcp_aud,
+                        300,
+                    )
+                    .await;
+                let (_, wrong_listed) = mcp_call(&wrong_sponsor_tok, "tools/list", json!({})).await;
+                assert!(!wrong_listed.to_string().contains("search_findings"));
+
+                // AuthZEN evaluates bound org_b Account/ServiceAccount and rejects other org/realm.
+                let eval = |payload: Value| {
+                    let org_router = org_router.clone();
+                    async move {
+                        let resp = org_router
+                            .oneshot(
+                                axum::extract::Request::post("/access/v1/evaluation")
+                                    .header(axum::http::header::AUTHORIZATION, "Bearer tok-b-gw")
+                                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                                    .body(axum::body::Body::from(payload.to_string()))
+                                    .unwrap(),
+                            )
+                            .await
+                            .unwrap();
+                        assert_eq!(resp.status(), StatusCode::OK);
+                        let raw = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                            .await
+                            .unwrap();
+                        serde_json::from_slice::<Value>(&raw).unwrap()
+                    }
+                };
+                let ok_account = eval(json!({
+                    "subject": {"type": "user", "id": "acc_b_owner"},
+                    "action": {"name": "account.read"},
+                    "resource": {"type": "Account", "id": "acc_b_owner"}
+                }))
+                .await;
+                assert_eq!(ok_account["decision"], true, "{label}: {ok_account}");
+                let ok_svc = eval(json!({
+                    "subject": {"type": "user", "id": "svc_b_gw"},
+                    "action": {"name": "verdict.evaluate"},
+                    "resource": {"type": "Organisation", "id": org_b_str}
+                }))
+                .await;
+                assert_eq!(ok_svc["decision"], true, "{label}: {ok_svc}");
+                let cross_org = eval(json!({
+                    "subject": {"type": "user", "id": "acc_primary_only"},
+                    "action": {"name": "account.read"},
+                    "resource": {"type": "Account", "id": "acc_primary_only"}
+                }))
+                .await;
+                assert_eq!(cross_org["decision"], false, "{label}: {cross_org}");
+                let cross_realm = eval(json!({
+                    "subject": {"type": "user", "id": "opr_sec_test"},
+                    "action": {"name": "account.read"},
+                    "resource": {"type": "Account", "id": "opr_sec_test"}
+                }))
+                .await;
+                assert_eq!(cross_realm["decision"], false, "{label}: {cross_realm}");
+
+                // Conflict check against principals.toml must remain enforced on secondary/reopened org.
+                assert!(matches!(
+                    org_bff.bind_sign_in(
+                        &Account {
+                            id: "svc_b_gw".into(),
+                            tenant: org_b_str.clone(),
+                            roles: vec!["owner".into()],
+                        },
+                        &SignIn::Oidc("sub-conflict".into()),
+                    ),
+                    Err(crate::bff::Error::Forbidden)
+                ));
+
+                (app, org_bff, org_router)
+            }
+        };
+
+        let (app_1, bff_1, router_1) = verify_secondary_router("initial-secondary").await;
+        if let Ok(mut apps) = listener.other_apps.lock() {
+            apps.insert(org_b.id.clone(), app_1);
+        }
+        listener
+            .other_bffs
+            .lock()
+            .await
+            .insert(org_b.id.clone(), bff_1);
+        listener
+            .others
+            .lock()
+            .await
+            .insert(org_b.id.clone(), router_1);
+        listener.close(&org_b.id).await;
+        let _ = verify_secondary_router("reopened-after-lru-eviction").await;
     }
 }

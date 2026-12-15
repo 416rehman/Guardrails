@@ -118,6 +118,27 @@ fn split_tls_files(cfg: &ServerTlsConfig) -> (Option<PathBuf>, Option<PathBuf>) 
     }
 }
 
+pub(crate) fn bind_principals(
+    state: &AppState,
+    principals: &crate::principals::LoadedPrincipals,
+) -> Result<(), ExitCode> {
+    for (plane, bindings) in [
+        (AuthPlane::Console, &state.role_bindings),
+        (AuthPlane::Operator, &state.operator_plane.role_bindings),
+    ] {
+        if let Err(conflict) = bindings.bind_principals(plane, principals.by_token_sha256.values())
+        {
+            error!(
+                code = crate::access::CODE_ROLE_BINDING_CONFLICT,
+                %conflict,
+                "Conflicting role bindings"
+            );
+            return Err(ExitCode::FAILURE);
+        }
+    }
+    Ok(())
+}
+
 /// Whether `plane` has a bearer token or a principal configured.
 pub(crate) fn has_credential(security: &ServerSecurityConfig, plane: AuthPlane) -> bool {
     let token = match plane {

@@ -171,6 +171,7 @@ impl LiveAppState {
         let backend = current.operator_plane.backend.clone();
         let directory = Arc::clone(&current.organisation_directory);
         let operator = Arc::clone(&current.operator_plane);
+        let role_bindings = Arc::clone(&current.role_bindings);
         let ca_pem = current.boot_ca_pem.clone();
         let bus_credentials = current.boot_bus_credentials.clone();
         let object_store_endpoint = current.boot_object_store_endpoint.clone();
@@ -196,6 +197,7 @@ impl LiveAppState {
                 },
                 lease_start,
                 reused_dir_lock: dir_lock,
+                role_bindings: Some(role_bindings),
             })
         })
         .await
