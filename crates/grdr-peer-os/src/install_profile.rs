@@ -70,9 +70,7 @@ pub fn detect_wire_profile() -> grdr_wire::peer_auth::Profile {
 
 #[cfg(unix)]
 fn unix_socket_is_trusted_and_live(socket_path: &Path) -> bool {
-    use std::io::ErrorKind;
     use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-    use std::os::unix::net::UnixStream;
 
     if crate::fs_open::check_no_ancestor_symlinks(socket_path).is_err() {
         return false;
@@ -97,6 +95,9 @@ fn unix_socket_is_trusted_and_live(socket_path: &Path) -> bool {
 
 #[cfg(unix)]
 fn unix_stream_connect_is_live(socket_path: &Path) -> bool {
+    use std::io::ErrorKind;
+    use std::os::unix::net::UnixStream;
+
     match UnixStream::connect(socket_path) {
         Ok(_) => true,
         Err(err) => err.kind() == ErrorKind::WouldBlock,
