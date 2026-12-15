@@ -94,6 +94,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
                 en,
                 "state_reset_request_max_future_s",
             )?,
+            install_mode_max_bytes: req_u64(sections, en, "install_mode_max_bytes")?,
         },
         prompts: EndpointPromptLimits {
             median_per_dev_day: req_u32(sections, p, "median_per_dev_day")?,

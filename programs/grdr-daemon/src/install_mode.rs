@@ -135,7 +135,8 @@ mod tests {
         let dir = scratch_dir("write");
         let path = write_install_mode_record(&dir, InstallProfile::Protected, "dev_123", false)
             .expect("write install-mode.json");
-        let bytes = read_trusted_file_bounded(&path, false, 16_384).expect("read trusted file");
+        let max_bytes = grdr_wire::data_dirs::install_mode_max_bytes().expect("limits");
+        let bytes = read_trusted_file_bounded(&path, false, max_bytes).expect("read trusted file");
         let parsed = parse_install_mode_record(&bytes).expect("parse record");
         assert_eq!(parsed.schema_version, INSTALL_MODE_SCHEMA_VERSION);
         assert_eq!(parsed.install_profile, InstallProfile::Protected);

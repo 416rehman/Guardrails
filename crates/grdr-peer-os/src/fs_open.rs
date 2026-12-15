@@ -12,6 +12,7 @@ pub use crate::fs_open_trust::{
     open_private_key_file, verify_open_boot_file_trust, verify_open_dir_trust,
     verify_open_file_trust, verify_open_private_file, verify_open_private_file_for_profile,
 };
+pub use crate::install_profile::protected_endpoint_or_service_present;
 
 #[cfg(windows)]
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -273,8 +274,6 @@ pub fn read_trusted_file_bounded(
     Ok(out)
 }
 
-pub use crate::install_profile::protected_endpoint_or_service_present;
-
 pub fn create_private_dir_all(dir: &Path) -> Result<File, PeerError> {
     check_no_ancestor_symlinks(dir)?;
     create_dir_all_with_mode(dir)?;
@@ -534,19 +533,15 @@ pub fn resolve_pinned_posix_binary(candidates: &[&str]) -> Option<std::path::Pat
     })
 }
 
-#[cfg(all(test, unix))]
-mod pinned_tests {
+#[cfg(test)]
+mod dir_trust_tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn a_missing_binary_is_not_resolved() {
         assert!(resolve_pinned_posix_binary(&["/nonexistent/grdr-helper"]).is_none());
     }
-}
-
-#[cfg(test)]
-mod dir_trust_tests {
-    use super::*;
 
     fn private_base_dir() -> std::path::PathBuf {
         #[cfg(unix)]

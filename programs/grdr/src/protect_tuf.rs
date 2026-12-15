@@ -15,9 +15,11 @@ use grdr_update::tuf_client::sync_tuf_metadata;
 use grdr_update::{RootMetadata, SignedMetadata, TimestampMetadata, UpdateTrust, canonical_sha256};
 use jiff::Timestamp;
 
+use grdr_wire::install_settings::UpdateSourcesPresence;
+
 use self::origin::{
-    LocalTufOrigin, ProtectTufOrigin, RemoteTufOrigin, build_target_candidates,
-    pick_tuf_package_descriptor,
+    LocalTufOrigin, ProtectTufOrigin, RemoteTufOrigin, SnapshotLayoutPolicy,
+    build_target_candidates, pick_tuf_package_descriptor,
 };
 use crate::airgap::airgap_bundle_tuf::root_fingerprint;
 use crate::airgap::verify_artefact_tuf::{
@@ -120,7 +122,12 @@ where
     {
         return Err(no_package_source_error());
     }
-    let sources = if !cfg.update_sources.is_empty() {
+    let sources = if cfg.update_sources_presence == UpdateSourcesPresence::Explicit {
+        if cfg.update_sources.is_empty() {
+            return Err(no_package_source_error());
+        }
+        cfg.update_sources.clone()
+    } else if !cfg.update_sources.is_empty() {
         cfg.update_sources.clone()
     } else if cfg.updates_enabled == Some(true) {
         embedded_tuf_origins_from_dist()?
@@ -306,8 +313,24 @@ fn verify_tuf_origin_package(
         now,
     )?;
 
+    let snapshot_policy = match (
+        initial_root.metadata.signed.consistent_snapshot,
+        cfg.consistent_snapshots,
+    ) {
+        (Some(root_val), Some(cfg_val)) if root_val != cfg_val => {
+            return Err(verify_err(format!(
+                "install.toml consistent_snapshots ({cfg_val}) conflicts with TUF root consistent_snapshot ({root_val})"
+            )));
+        }
+        (_, Some(true)) | (Some(true), None) => SnapshotLayoutPolicy::StrictConsistent,
+        (_, Some(false)) | (Some(false), None) => SnapshotLayoutPolicy::Unprefixed,
+        (None, None) => SnapshotLayoutPolicy::AutoDetect,
+    };
+    origin.set_snapshot_policy(snapshot_policy);
+    let sync_consistent = !matches!(snapshot_policy, SnapshotLayoutPolicy::Unprefixed);
+
     let mut trust = UpdateTrust::new(initial_root.metadata.clone(), now).map_err(verify_err)?;
-    let synced = sync_tuf_metadata(&mut trust, origin, now, true)
+    let synced = sync_tuf_metadata(&mut trust, origin, now, sync_consistent)
         .map_err(|err| origin.take_last_error().unwrap_or_else(|| verify_err(err)))?;
 
     let final_pinned = if synced.rotated_roots > 0 {
@@ -359,7 +382,7 @@ fn verify_tuf_origin_package(
     )?;
     validate_archive_rel_path(&target_rel).map_err(verify_err)?;
     let target_candidates =
-        build_target_candidates(&target_rel, &desc.sha256).map_err(verify_err)?;
+        build_target_candidates(&target_rel, &desc.sha256, snapshot_policy).map_err(verify_err)?;
     let pkg_bytes = origin.read_target_candidates(
         &target_candidates,
         &desc.sha256,
@@ -380,6 +403,7 @@ fn verify_tuf_origin_package(
         ts_meta,
         synced.snapshot,
         synced.targets,
+        synced.binaries,
     );
     let mut pkg = stage_verified_package(
         &pkg_dest,
@@ -482,7 +506,7 @@ fn parse_optional_root(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
 
     use super::origin::{capture_origin_err, record_captured_metadata};
@@ -498,6 +522,7 @@ mod tests {
 
     struct MemTufRepo {
         files: BTreeMap<String, Vec<u8>>,
+        snapshot_policy: Cell<SnapshotLayoutPolicy>,
         captured_ts: RefCell<Option<Vec<u8>>>,
         captured_root: RefCell<Option<Vec<u8>>>,
         last_error: RefCell<Option<EnrolCliError>>,
@@ -514,6 +539,7 @@ mod tests {
                 &self.last_error,
                 self::origin::read_metadata_with_fallbacks(
                     rel_path,
+                    self.snapshot_policy.get(),
                     |probe| Ok(self.files.get(probe).cloned()),
                     || self.read_root_json_opt(max_bytes),
                 ),
@@ -529,7 +555,8 @@ mod tests {
             expected_len: u64,
         ) -> Result<Vec<u8>, UpdateError> {
             *self.last_error.borrow_mut() = None;
-            let cands = build_target_candidates(rel_path, expected_sha256)?;
+            let cands =
+                build_target_candidates(rel_path, expected_sha256, self.snapshot_policy.get())?;
             capture_origin_err(
                 &self.last_error,
                 self.read_target_candidates(&cands, expected_sha256, expected_len, expected_len),
@@ -538,6 +565,10 @@ mod tests {
     }
 
     impl ProtectTufOrigin for MemTufRepo {
+        fn set_snapshot_policy(&self, policy: SnapshotLayoutPolicy) {
+            self.snapshot_policy.set(policy);
+        }
+
         fn origin_label(&self) -> &'static str {
             "TUF origin"
         }
@@ -701,6 +732,7 @@ mod tests {
         (
             MemTufRepo {
                 files,
+                snapshot_policy: Cell::new(SnapshotLayoutPolicy::AutoDetect),
                 captured_ts: RefCell::new(None),
                 captured_root: RefCell::new(None),
                 last_error: RefCell::new(None),
@@ -761,6 +793,7 @@ mod tests {
                 .filter(|(k, _)| k.as_str() != "tuf/root.json")
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
+            snapshot_policy: Cell::new(SnapshotLayoutPolicy::AutoDetect),
             captured_ts: RefCell::new(None),
             captured_root: RefCell::new(None),
             last_error: RefCell::new(None),
@@ -1080,6 +1113,243 @@ mod tests {
         })
         .expect("relative dir:./mirror must resolve relative to update_sources_config_path");
         assert_eq!(verified.package_sha256, pkg_sha);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_empty_update_sources_disables_dist_fallback_and_persists_binaries_and_consistent_policy()
+     {
+        let dir = crate::fs_safe::private_test_base_dir().join(format!(
+            "grdr-protect-bin-wm-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        ensure_safe_dir_all(&dir, false).unwrap();
+
+        let empty_cfg = LocalInstallConfig {
+            updates_enabled: Some(true),
+            update_sources_presence: UpdateSourcesPresence::Explicit,
+            update_sources: vec![],
+            ..LocalInstallConfig::default()
+        };
+        let empty_err = resolve_from_configured_update_source_with(
+            &ProtectOptions::default(),
+            &empty_cfg,
+            |_, _, _| panic!("dist fallback must not run when updates.sources = []"),
+        )
+        .expect_err("explicit empty updates.sources = [] must fail without dist fallback");
+        assert!(matches!(
+            empty_err,
+            EnrolCliError::ProtectSourceUnavailable(_)
+        ));
+
+        // Unprefixed repo cannot satisfy strict consistent_snapshots = Some(true).
+        let ext = crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
+        let pkg_name = format!("grdr-bin{ext}");
+        let (unprefixed_repo, unprefixed_fp, _) =
+            build_mem_repo(&pkg_name, b"unprefixed-payload", false);
+        let strict_cfg = LocalInstallConfig {
+            consistent_snapshots: Some(true),
+            ..LocalInstallConfig::default()
+        };
+        let strict_err = verify_tuf_origin_package(
+            &unprefixed_repo,
+            &ProtectOptions {
+                expected_fingerprint: Some(unprefixed_fp),
+                state_dir: Some(dir.join("strict-state")),
+                ..ProtectOptions::default()
+            },
+            &strict_cfg,
+        )
+        .expect_err("strict consistent_snapshots=true must refuse unprefixed fallback");
+        assert!(matches!(
+            strict_err,
+            EnrolCliError::ProtectVerificationFailed(_)
+        ));
+
+        // Build consistent-snapshot repo with binaries.json v2 and verify PendingProtectCommit
+        // persists TufRole::Binaries watermarks to block subsequent downgrade to v1.
+        let k = SigningKeypair::generate().unwrap();
+        let exp =
+            Timestamp::from_second(Timestamp::now().as_second().saturating_add(86_400)).unwrap();
+        let mut root_inner =
+            crate::airgap::airgap_s31_extended::mk_s31_root(TufRootKind::Project, &k, exp)
+                .unwrap()
+                .signed;
+        root_inner.consistent_snapshot = Some(true);
+        let root_meta = sign_metadata(root_inner, &[&k]).unwrap();
+        let root_fp = root_fingerprint(&root_meta.signed).unwrap();
+
+        let make_consistent_repo = |bin_ver: u64, payload: &[u8]| -> MemTufRepo {
+            let mut files = BTreeMap::new();
+            files.insert(
+                "tuf/root.json".to_owned(),
+                serde_json::to_vec(&root_meta).unwrap(),
+            );
+            let sha = canonical_sha256(payload);
+            let rel = format!("binaries/{pkg_name}");
+            let consistent_tgt = consistent_target_path(&rel, &sha).unwrap();
+            files.insert(format!("targets/{consistent_tgt}"), payload.to_vec());
+
+            let targets = sign_metadata(
+                TargetsMetadata {
+                    role: TufRole::Targets,
+                    version: 1,
+                    expires: exp,
+                    targets: BTreeMap::new(),
+                },
+                &[&k],
+            )
+            .unwrap();
+            let binaries = sign_metadata(
+                TargetsMetadata {
+                    role: TufRole::Binaries,
+                    version: bin_ver,
+                    expires: exp,
+                    targets: BTreeMap::from([(
+                        rel,
+                        TargetDescriptor {
+                            role: TufRole::Binaries,
+                            pack_kind: grdr_update::PackKind::SchemaPolicy,
+                            signer_class: grdr_update::SignerClass::ProjectContent,
+                            version: format!("0.{bin_ver}.0"),
+                            generation: bin_ver,
+                            sha256: sha,
+                            length: u64::try_from(payload.len()).unwrap(),
+                        },
+                    )]),
+                },
+                &[&k],
+            )
+            .unwrap();
+            let targets_raw = serde_json::to_vec(&targets.signed).unwrap();
+            let binaries_raw = serde_json::to_vec(&binaries.signed).unwrap();
+            let targets_sha = canonical_sha256(&targets_raw);
+            let binaries_sha = canonical_sha256(&binaries_raw);
+            let snap = sign_metadata(
+                SnapshotMetadata {
+                    version: bin_ver,
+                    expires: exp,
+                    meta: BTreeMap::from([
+                        (
+                            TufRole::Targets,
+                            SnapshotTargetRef {
+                                version: 1,
+                                sha256: targets_sha.clone(),
+                                length: u64::try_from(targets_raw.len()).unwrap(),
+                            },
+                        ),
+                        (
+                            TufRole::Binaries,
+                            SnapshotTargetRef {
+                                version: bin_ver,
+                                sha256: binaries_sha.clone(),
+                                length: u64::try_from(binaries_raw.len()).unwrap(),
+                            },
+                        ),
+                    ]),
+                    published_unix_s: None,
+                },
+                &[&k],
+            )
+            .unwrap();
+            let snap_raw = serde_json::to_vec(&snap.signed).unwrap();
+            let snap_sha = canonical_sha256(&snap_raw);
+            let ts = sign_metadata(
+                TimestampMetadata {
+                    version: bin_ver,
+                    expires: exp,
+                    snapshot: SnapshotTargetRef {
+                        version: bin_ver,
+                        sha256: snap_sha.clone(),
+                        length: u64::try_from(snap_raw.len()).unwrap(),
+                    },
+                },
+                &[&k],
+            )
+            .unwrap();
+            files.insert(
+                format!("tuf/{targets_sha}.targets.json"),
+                serde_json::to_vec(&targets).unwrap(),
+            );
+            files.insert(
+                format!("tuf/{binaries_sha}.binaries.json"),
+                serde_json::to_vec(&binaries).unwrap(),
+            );
+            files.insert(
+                format!("tuf/{snap_sha}.snapshot.json"),
+                serde_json::to_vec(&snap).unwrap(),
+            );
+            files.insert(
+                "tuf/timestamp.json".to_owned(),
+                serde_json::to_vec(&ts).unwrap(),
+            );
+            MemTufRepo {
+                files,
+                snapshot_policy: Cell::new(SnapshotLayoutPolicy::AutoDetect),
+                captured_ts: RefCell::new(None),
+                captured_root: RefCell::new(None),
+                last_error: RefCell::new(None),
+            }
+        };
+
+        let state_dir = dir.join("bin-wm-state");
+        let v2_repo = make_consistent_repo(2, b"binary-v2-payload");
+        let verified_v2 = verify_tuf_origin_package(
+            &v2_repo,
+            &ProtectOptions {
+                expected_fingerprint: Some(root_fp.clone()),
+                state_dir: Some(state_dir.clone()),
+                ..ProtectOptions::default()
+            },
+            &strict_cfg,
+        )
+        .expect("strict consistent v2 repo with binaries.json must verify");
+        verified_v2
+            .pending_commit
+            .expect("pending watermarks")
+            .commit()
+            .expect("commit watermarks");
+
+        let wm = load_watermarks(&state_dir).expect("reload watermarks");
+        assert_eq!(wm.role_versions.get(&TufRole::Targets), Some(&1));
+        assert_eq!(wm.role_versions.get(&TufRole::Binaries), Some(&2));
+
+        let v1_downgrade = make_consistent_repo(1, b"binary-v1-payload");
+        let rollback_err = verify_tuf_origin_package(
+            &v1_downgrade,
+            &ProtectOptions {
+                expected_fingerprint: Some(root_fp.clone()),
+                state_dir: Some(state_dir.clone()),
+                ..ProtectOptions::default()
+            },
+            &strict_cfg,
+        )
+        .expect_err("binaries.json downgrade from v2 to v1 must fail with rollback");
+        assert!(matches!(
+            rollback_err,
+            EnrolCliError::ProtectVerificationFailed(_)
+        ));
+
+        let conflict_cfg = LocalInstallConfig {
+            consistent_snapshots: Some(false),
+            ..LocalInstallConfig::default()
+        };
+        let conflict_err = verify_tuf_origin_package(
+            &v2_repo,
+            &ProtectOptions {
+                expected_fingerprint: Some(root_fp),
+                state_dir: Some(state_dir),
+                ..ProtectOptions::default()
+            },
+            &conflict_cfg,
+        )
+        .expect_err("conflicting install.toml consistent_snapshots must fail");
+        assert!(matches!(
+            conflict_err,
+            EnrolCliError::ProtectVerificationFailed(_)
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -23,7 +23,6 @@ use crate::enrol::{EnrolCliError, ProtectOptions};
 use crate::protect_source::verify_err;
 use crate::version::LocalInstallConfig;
 
-const HTTP_FETCH_TIMEOUT_SECS: u64 = 30;
 const CODE_ENROL_PROTECT_NO_SOURCE: &str = "GRDR-ENROL-0006";
 const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0007";
 
@@ -76,11 +75,13 @@ impl PinnedRemoteOrigin {
             allowed_host: host.to_owned(),
             pinned_addrs: vec![addr],
         });
+        let limits = crate::airgap_limits::airgap_limits()
+            .map_err(|e| verify_err(format!("load airgap limits: {e}")))?;
         let client = Client::builder()
             .no_proxy()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(HTTP_FETCH_TIMEOUT_SECS))
+            .timeout(Duration::from_secs(limits.mirror_http_timeout_s))
             .tls_certs_only([cert])
             .dns_resolver(pinned_resolver)
             .resolve_to_addrs(host, &[addr])
@@ -264,6 +265,8 @@ where
     };
     validate_egress_request(&wire_mode, &dial_req, &resolved_ips).map_err(map_dialer_error)?;
 
+    let limits = crate::airgap_limits::airgap_limits()
+        .map_err(|e| verify_err(format!("load airgap limits: {e}")))?;
     let pinned_resolver = Arc::new(PinnedDnsResolver {
         allowed_host: host.clone(),
         pinned_addrs: pinned_addrs.clone(),
@@ -272,7 +275,7 @@ where
         .no_proxy()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(HTTP_FETCH_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(limits.mirror_http_timeout_s))
         .dns_resolver(pinned_resolver)
         .resolve_to_addrs(&host, &pinned_addrs)
         .build()

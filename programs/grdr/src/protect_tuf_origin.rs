@@ -3,7 +3,7 @@
 
 //! Unified `TufOriginReader` adapters for local TUF mirror directories and pinned remote origins.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,16 @@ use crate::protect_http::PinnedRemoteOrigin;
 use crate::protect_source::{HostPackagePlatform, expected_extensions_label, verify_err};
 use crate::tar_archive::validate_archive_rel_path;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SnapshotLayoutPolicy {
+    #[default]
+    AutoDetect,
+    StrictConsistent,
+    Unprefixed,
+}
+
 pub(crate) trait ProtectTufOrigin: TufOriginReader {
+    fn set_snapshot_policy(&self, policy: SnapshotLayoutPolicy);
     fn origin_label(&self) -> &'static str;
     fn origin_display(&self) -> &str;
     fn read_root_json_opt(&self, max_bytes: usize) -> Result<Option<Vec<u8>>, EnrolCliError>;
@@ -39,6 +48,7 @@ pub(crate) trait ProtectTufOrigin: TufOriginReader {
 pub(crate) struct LocalTufOrigin {
     root_dir: PathBuf,
     display: String,
+    snapshot_policy: Cell<SnapshotLayoutPolicy>,
     captured_timestamp: RefCell<Option<Vec<u8>>>,
     captured_root: RefCell<Option<Vec<u8>>>,
     last_error: RefCell<Option<EnrolCliError>>,
@@ -47,6 +57,7 @@ pub(crate) struct LocalTufOrigin {
 pub(crate) struct RemoteTufOrigin {
     remote: PinnedRemoteOrigin,
     display: String,
+    snapshot_policy: Cell<SnapshotLayoutPolicy>,
     captured_timestamp: RefCell<Option<Vec<u8>>>,
     captured_root: RefCell<Option<Vec<u8>>>,
     last_error: RefCell<Option<EnrolCliError>>,
@@ -57,6 +68,7 @@ impl LocalTufOrigin {
         Self {
             root_dir: root_dir.to_path_buf(),
             display: root_dir.display().to_string(),
+            snapshot_policy: Cell::new(SnapshotLayoutPolicy::AutoDetect),
             captured_timestamp: RefCell::new(None),
             captured_root: RefCell::new(None),
             last_error: RefCell::new(None),
@@ -100,6 +112,7 @@ impl TufOriginReader for LocalTufOrigin {
             &self.last_error,
             read_metadata_with_fallbacks(
                 rel_path,
+                self.snapshot_policy.get(),
                 |probe| self.read_rel_opt(probe, max_u64),
                 || self.read_root_json_opt(max_bytes),
             ),
@@ -123,7 +136,8 @@ impl TufOriginReader for LocalTufOrigin {
         let max_u64 = airgap_limits()
             .map(|l| l.max_artefact_bytes)
             .unwrap_or(expected_len);
-        let candidates = build_target_candidates(rel_path, expected_sha256)?;
+        let candidates =
+            build_target_candidates(rel_path, expected_sha256, self.snapshot_policy.get())?;
         capture_origin_err(
             &self.last_error,
             self.read_target_candidates(&candidates, expected_sha256, expected_len, max_u64),
@@ -132,6 +146,10 @@ impl TufOriginReader for LocalTufOrigin {
 }
 
 impl ProtectTufOrigin for LocalTufOrigin {
+    fn set_snapshot_policy(&self, policy: SnapshotLayoutPolicy) {
+        self.snapshot_policy.set(policy);
+    }
+
     fn origin_label(&self) -> &'static str {
         "TUF mirror"
     }
@@ -193,6 +211,7 @@ impl RemoteTufOrigin {
         Self {
             remote,
             display: origin_url.to_owned(),
+            snapshot_policy: Cell::new(SnapshotLayoutPolicy::AutoDetect),
             captured_timestamp: RefCell::new(None),
             captured_root: RefCell::new(None),
             last_error: RefCell::new(None),
@@ -212,6 +231,7 @@ impl TufOriginReader for RemoteTufOrigin {
             &self.last_error,
             read_metadata_with_fallbacks(
                 rel_path,
+                self.snapshot_policy.get(),
                 |probe| {
                     let candidate = probe.trim_start_matches('/');
                     self.remote.fetch_optional_bounded(candidate, max_u64)
@@ -238,7 +258,8 @@ impl TufOriginReader for RemoteTufOrigin {
         let max_u64 = airgap_limits()
             .map(|l| l.max_artefact_bytes)
             .unwrap_or(expected_len);
-        let candidates = build_target_candidates(rel_path, expected_sha256)?;
+        let candidates =
+            build_target_candidates(rel_path, expected_sha256, self.snapshot_policy.get())?;
         capture_origin_err(
             &self.last_error,
             self.read_target_candidates(&candidates, expected_sha256, expected_len, max_u64),
@@ -247,6 +268,10 @@ impl TufOriginReader for RemoteTufOrigin {
 }
 
 impl ProtectTufOrigin for RemoteTufOrigin {
+    fn set_snapshot_policy(&self, policy: SnapshotLayoutPolicy) {
+        self.snapshot_policy.set(policy);
+    }
+
     fn origin_label(&self) -> &'static str {
         "TUF origin"
     }
@@ -317,6 +342,7 @@ pub(crate) fn record_captured_metadata(
 
 pub(crate) fn read_metadata_with_fallbacks<F, R>(
     rel_path: &str,
+    policy: SnapshotLayoutPolicy,
     probe: F,
     read_root_json: R,
 ) -> Result<Option<Vec<u8>>, EnrolCliError>
@@ -325,7 +351,7 @@ where
     R: Fn() -> Result<Option<Vec<u8>>, EnrolCliError>,
 {
     let clean = rel_path.trim_start_matches('/');
-    for candidate in metadata_probe_paths(clean) {
+    for candidate in metadata_probe_paths(clean, policy) {
         if let Some(bytes) = probe(&candidate)? {
             return Ok(Some(bytes));
         }
@@ -344,14 +370,27 @@ pub(crate) fn is_timestamp_rel(rel: &str) -> bool {
     rel.trim_start_matches('/') == "timestamp.json"
 }
 
-pub(crate) fn build_target_candidates(rel: &str, sha256: &str) -> Result<Vec<String>, UpdateError> {
-    let consistent = consistent_target_path(rel, sha256)?;
-    Ok(vec![
-        format!("targets/{consistent}"),
-        consistent,
-        format!("targets/{rel}"),
-        rel.to_owned(),
-    ])
+pub(crate) fn build_target_candidates(
+    rel: &str,
+    sha256: &str,
+    policy: SnapshotLayoutPolicy,
+) -> Result<Vec<String>, UpdateError> {
+    match policy {
+        SnapshotLayoutPolicy::StrictConsistent => {
+            let consistent = consistent_target_path(rel, sha256)?;
+            Ok(vec![format!("targets/{consistent}"), consistent])
+        }
+        SnapshotLayoutPolicy::Unprefixed => Ok(vec![format!("targets/{rel}"), rel.to_owned()]),
+        SnapshotLayoutPolicy::AutoDetect => {
+            let consistent = consistent_target_path(rel, sha256)?;
+            Ok(vec![
+                format!("targets/{consistent}"),
+                consistent,
+                format!("targets/{rel}"),
+                rel.to_owned(),
+            ])
+        }
+    }
 }
 
 pub(crate) fn pick_tuf_package_descriptor(
@@ -396,9 +435,11 @@ pub(crate) fn verify_descriptor_digest_len(
     Ok(())
 }
 
-fn metadata_probe_paths(rel: &str) -> Vec<String> {
+fn metadata_probe_paths(rel: &str, policy: SnapshotLayoutPolicy) -> Vec<String> {
     let mut out = vec![format!("tuf/{rel}"), rel.to_owned()];
-    if let Some(unprefixed) = strip_consistent_sha256_prefix(rel) {
+    if policy == SnapshotLayoutPolicy::AutoDetect
+        && let Some(unprefixed) = strip_consistent_sha256_prefix(rel)
+    {
         out.push(format!("tuf/{unprefixed}"));
         out.push(unprefixed.to_owned());
     }

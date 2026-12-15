@@ -26,8 +26,6 @@ const WINDOWS_PROTECTED_ROOT: &str = r"C:\ProgramData";
 const WINDOWS_USER_LEAF: &str = "data";
 const UNIX_USER_ROOT: [&str; 2] = [".local", "state"];
 const UNIX_USER_LEAF: &str = "data";
-#[cfg(feature = "json-envelope")]
-pub const INSTALL_MODE_MAX_BYTES: u64 = 16_384;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DirEnv {
@@ -169,6 +167,11 @@ pub fn resolve_data_dirs(
         data_dir,
         state_dir,
     }
+}
+
+/// Returns the configured maximum size for `install-mode.json` markers from `limits.toml`.
+pub fn install_mode_max_bytes() -> Result<u64, crate::frame::IpcFrameError> {
+    Ok(crate::limits::embedded_limits()?.install_mode_max_bytes)
 }
 
 pub(crate) fn protected_data_dir_for(platform: PlatformKind, names: &BrandDataDirs) -> PathBuf {

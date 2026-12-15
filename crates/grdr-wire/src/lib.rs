@@ -21,6 +21,7 @@ pub mod enrolment_file;
 pub mod hook_spool;
 pub mod install_layout;
 pub mod install_settings;
+mod install_settings_env;
 mod install_settings_toml;
 pub mod socket_units;
 pub mod tar_archive;

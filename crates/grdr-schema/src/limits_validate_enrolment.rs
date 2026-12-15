@@ -41,6 +41,12 @@ pub(crate) fn validate_enrolment(e: &EndpointEnrolmentLimits) -> Result<(), Limi
             0,
             3_600,
         ),
+        (
+            "endpoint.enrolment.install_mode_max_bytes",
+            e.install_mode_max_bytes,
+            1_024,
+            1_048_576,
+        ),
     ] {
         if !(min..=max).contains(&value) {
             return Err(LimitsError::InvalidBound {

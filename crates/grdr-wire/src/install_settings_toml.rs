@@ -9,7 +9,9 @@ use std::path::{Component, Path, PathBuf};
 
 use grdr_model::{InstallProfile, UpdateAuthority};
 
-use crate::install_settings::{InstallNetworkMode, InstallSettings, NetworkAllowPresence};
+use crate::install_settings::{
+    InstallNetworkMode, InstallSettings, NetworkAllowPresence, UpdateSourcesPresence,
+};
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -104,6 +106,7 @@ pub fn parse_install_toml(raw: &str) -> InstallSettings {
 pub(crate) fn is_safe_path_str(raw: &str) -> bool {
     !raw.is_empty()
         && !raw.chars().any(char::is_control)
+        && !raw.split(['/', '\\']).any(|seg| seg == "..")
         && !Path::new(raw)
             .components()
             .any(|c| matches!(c, Component::ParentDir))
@@ -217,9 +220,10 @@ fn apply_install_kv(cfg: &mut InstallSettings, section: &str, key: &str, val: &s
             }
         }
         ("updates", "sources") | ("" | "install", "updates.sources") => {
-            let items = parse_toml_string_array(val);
-            if !items.is_empty() {
-                cfg.update_sources = items;
+            let trimmed = val.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                cfg.update_sources = parse_toml_string_array(trimmed);
+                cfg.update_sources_presence = UpdateSourcesPresence::Explicit;
             }
         }
         ("updates", "root_fingerprint") | ("" | "install", "updates.root_fingerprint") => {
@@ -234,10 +238,11 @@ fn apply_install_kv(cfg: &mut InstallSettings, section: &str, key: &str, val: &s
         | ("updates", "project_root_path")
         | ("" | "install", "updates.project_root")
         | ("" | "install", "updates.project_root_path") => {
-            if let Some(s) = unquote_toml(val)
-                && !s.trim().is_empty()
-            {
-                cfg.project_root_path = Some(PathBuf::from(s.trim()));
+            if let Some(s) = unquote_toml(val) {
+                let trimmed = s.trim();
+                if is_safe_path_str(trimmed) {
+                    cfg.project_root_path = Some(PathBuf::from(trimmed));
+                }
             }
         }
         ("updates", "pgp_keyring")

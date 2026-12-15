@@ -245,69 +245,68 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
         )?;
     }
 
-    if service_profile == "user" {
-        let default_state = dir.join("default-state");
-        fs::create_dir_all(&default_state)?;
-        let enrolled = grdr_model::enrolment::DeviceLifecycleState::Enrolled {
-            server_url: "https://console.example.test".to_owned(),
-            capture_level: grdr_model::enrolment::CaptureLevel::Metadata,
-            local_org_alias: "org-1".to_owned(),
-            server_org_id: "org_1".to_owned(),
-            readers: vec![],
-            locked_rules: vec![],
-            backfill_audit: false,
-            enrolled_user: None,
-            history_preserved_entries: 0,
-            joined_at: jiff::Timestamp::now(),
-            project_root_fingerprint: Some("a".repeat(64)),
-            deployment_root_fingerprint: None,
-            fleet_trust: Box::new(grdr_model::enrolment::FleetTrust::default()),
-        };
-        fs::write(
-            default_state.join(grdr_model::enrolment::ENROLMENT_RECORD_FILE),
-            serde_json::to_vec(&enrolled)?,
-        )?;
-        let dummy_mirror = dir.join("dummy-mirror");
-        fs::create_dir_all(dummy_mirror.join("tuf"))?;
-        fs::write(dummy_mirror.join("tuf/timestamp.json"), b"{}")?;
-        let conflict_out = Command::new(grdr_bin())
-            .args([
-                "protect",
-                "--from",
-                dummy_mirror.to_str().ok_or("utf8")?,
-                "--expected-fingerprint",
-                &"b".repeat(64),
-                "--json",
-            ])
-            .env("GRDR_STATE_DIR", &default_state)
-            .env("GRDR_TEST_CALLER", "person")
-            .env("HOME", &dir)
-            .env("USERPROFILE", &dir)
-            .env("LOCALAPPDATA", &dir)
-            .env("XDG_STATE_HOME", &dir)
-            .env("XDG_DATA_HOME", &dir)
-            .output()?;
-        expect_eq(
-            conflict_out.status.code(),
-            Some(1),
-            "pin conflict exit code",
-        )?;
-        let conflict_doc: serde_json::Value = serde_json::from_slice(&conflict_out.stdout)?;
-        expect_eq(
-            conflict_doc["error"]["code"].as_str(),
-            Some("GRDR-ENROL-0007"),
-            "pin conflict error code",
-        )?;
-        expect_cond(
-            conflict_doc["error"]["message"]
-                .as_str()
-                .is_some_and(|m| m.contains("conflict")),
-            &format!(
-                "default state_dir without --state-dir must enforce enrolled pin conflict: {}",
-                String::from_utf8_lossy(&conflict_out.stdout)
-            ),
-        )?;
-    }
+    let conflict_state = dir.join("conflict-state");
+    fs::create_dir_all(&conflict_state)?;
+    let enrolled = grdr_model::enrolment::DeviceLifecycleState::Enrolled {
+        server_url: "https://console.example.test".to_owned(),
+        capture_level: grdr_model::enrolment::CaptureLevel::Metadata,
+        local_org_alias: "org-1".to_owned(),
+        server_org_id: "org_1".to_owned(),
+        readers: vec![],
+        locked_rules: vec![],
+        backfill_audit: false,
+        enrolled_user: None,
+        history_preserved_entries: 0,
+        joined_at: jiff::Timestamp::now(),
+        project_root_fingerprint: Some("a".repeat(64)),
+        deployment_root_fingerprint: None,
+        fleet_trust: Box::new(grdr_model::enrolment::FleetTrust::default()),
+    };
+    fs::write(
+        conflict_state.join(grdr_model::enrolment::ENROLMENT_RECORD_FILE),
+        serde_json::to_vec(&enrolled)?,
+    )?;
+    let dummy_mirror = dir.join("dummy-mirror");
+    fs::create_dir_all(dummy_mirror.join("tuf"))?;
+    fs::write(dummy_mirror.join("tuf/timestamp.json"), b"{}")?;
+    let conflict_out = Command::new(grdr_bin())
+        .args([
+            "protect",
+            "--from",
+            dummy_mirror.to_str().ok_or("utf8")?,
+            "--state-dir",
+            conflict_state.to_str().ok_or("utf8")?,
+            "--expected-fingerprint",
+            &"b".repeat(64),
+            "--json",
+        ])
+        .env("GRDR_TEST_CALLER", "person")
+        .env("HOME", &dir)
+        .env("USERPROFILE", &dir)
+        .env("LOCALAPPDATA", &dir)
+        .env("XDG_STATE_HOME", &dir)
+        .env("XDG_DATA_HOME", &dir)
+        .output()?;
+    expect_eq(
+        conflict_out.status.code(),
+        Some(1),
+        "pin conflict exit code",
+    )?;
+    let conflict_doc: serde_json::Value = serde_json::from_slice(&conflict_out.stdout)?;
+    expect_eq(
+        conflict_doc["error"]["code"].as_str(),
+        Some("GRDR-ENROL-0007"),
+        "pin conflict error code",
+    )?;
+    expect_cond(
+        conflict_doc["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("conflict")),
+        &format!(
+            "enrolled pin conflict must fail cleanly across all hosts: {}",
+            String::from_utf8_lossy(&conflict_out.stdout)
+        ),
+    )?;
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())

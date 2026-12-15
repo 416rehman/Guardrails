@@ -48,6 +48,10 @@ pub struct LimitsConfig {
 pub struct CliLimits {
     /// How long the helper that reads ancestor command lines may run, in milliseconds.
     pub lineage_query_timeout_ms: u64,
+    /// Maximum status polls while waiting for the Protected service to report ready.
+    pub service_confirm_attempts: usize,
+    /// Delay in milliseconds between Protected service confirmation polls.
+    pub service_confirm_poll_delay_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +242,7 @@ pub struct EndpointEnrolmentLimits {
     pub verify_timeout_ms: u64,
     pub state_reset_request_ttl_s: u64,
     pub state_reset_request_max_future_s: u64,
+    pub install_mode_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -21,7 +21,7 @@ pub(crate) struct ArtefactTufWatermarks {
     pub(super) timestamp_version: u64,
     pub(super) snapshot_version: u64,
     #[serde(default)]
-    pub(super) role_versions: BTreeMap<TufRole, u64>,
+    pub(crate) role_versions: BTreeMap<TufRole, u64>,
 }
 
 pub fn trusted_root_is_pinned_by_targets(
@@ -131,12 +131,24 @@ pub(crate) fn check_watermarks(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn persist_watermarks(
     state_dir: &Path,
     root: &PinnedTufRoot,
     ts: &SignedMetadata<TimestampMetadata>,
     snap: &SignedMetadata<SnapshotMetadata>,
     targets: &SignedMetadata<TargetsMetadata>,
+) -> Result<(), AirgapCliError> {
+    persist_watermarks_with_binaries(state_dir, root, ts, snap, targets, None)
+}
+
+pub(super) fn persist_watermarks_with_binaries(
+    state_dir: &Path,
+    root: &PinnedTufRoot,
+    ts: &SignedMetadata<TimestampMetadata>,
+    snap: &SignedMetadata<SnapshotMetadata>,
+    targets: &SignedMetadata<TargetsMetadata>,
+    binaries: Option<&SignedMetadata<TargetsMetadata>>,
 ) -> Result<(), AirgapCliError> {
     ensure_safe_dir_all(state_dir, true).map_err(|e| AirgapCliError::Io {
         path: state_dir.display().to_string(),
@@ -148,6 +160,9 @@ pub(super) fn persist_watermarks(
     })?;
     let mut wm = load_watermarks(state_dir)?;
     check_watermarks(&wm, root, ts, snap, targets)?;
+    if let Some(bin) = binaries {
+        check_watermarks(&wm, root, ts, snap, bin)?;
+    }
     if root.metadata.signed.version > wm.root_version {
         let reset = roles_to_reset(&wm.roles, &root.metadata.signed.roles);
         for role in reset {
@@ -161,6 +176,9 @@ pub(super) fn persist_watermarks(
     wm.snapshot_version = snap.signed.version;
     wm.role_versions
         .insert(targets.signed.role, targets.signed.version);
+    if let Some(bin) = binaries {
+        wm.role_versions.insert(bin.signed.role, bin.signed.version);
+    }
     let bytes =
         serde_json::to_vec_pretty(&wm).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
     atomic_write_bytes(&state_dir.join(WATERMARK_FILE), &bytes, true).map_err(|e| {

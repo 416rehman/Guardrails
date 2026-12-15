@@ -13,7 +13,7 @@ use std::time::Duration;
 use grdr_model::InstallProfile;
 use grdr_model::enrolment::InstallModeRecord;
 use grdr_wire::data_dirs::{
-    INSTALL_MODE_MAX_BYTES, install_mode_record_path, install_profile_from_status_payload,
+    install_mode_max_bytes, install_mode_record_path, install_profile_from_status_payload,
     parse_install_mode_record,
 };
 use grdr_wire::messages::LocalCommandKind;
@@ -22,8 +22,6 @@ use grdr_wire::peer_auth::Profile;
 use crate::enrol::EnrolCliError;
 use crate::protect_source::{HostPackagePlatform, VerifiedProtectPackage};
 
-const SERVICE_CONFIRM_ATTEMPTS: usize = 30;
-const SERVICE_CONFIRM_POLL_DELAY: Duration = Duration::from_millis(250);
 const CODE_ENROL_PROTECT_ACTIVATE: &str = "GRDR-ENROL-0008";
 
 enum ProbeProtectedError {
@@ -34,6 +32,14 @@ enum ProbeProtectedError {
 #[cfg(any(all(unix, not(target_os = "macos")), all(unix, test)))]
 struct AptHandoffGuard {
     dir: PathBuf,
+}
+
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinuxElevationMethod {
+    DirectRoot,
+    Pkexec,
+    Sudo,
 }
 
 /// Boundary for executing the verified OS installer and confirming service Protected mode.
@@ -51,7 +57,12 @@ impl ProtectHost for OsProtectHost {
     }
 
     fn confirm_service_protected(&self) -> Result<InstallModeRecord, EnrolCliError> {
-        poll_service_protected(SERVICE_CONFIRM_ATTEMPTS, SERVICE_CONFIRM_POLL_DELAY)
+        let limits = crate::brand::cli_limits()
+            .map_err(|e| activation_err(format!("load embedded limits: {e}")))?;
+        poll_service_protected(
+            limits.service_confirm_attempts,
+            Duration::from_millis(limits.service_confirm_poll_delay_ms),
+        )
     }
 }
 
@@ -59,6 +70,75 @@ impl ProtectHost for OsProtectHost {
 impl Drop for AptHandoffGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn format_exit_status_detail(code: Option<i32>) -> String {
+    code.map_or_else(
+        || "terminated by signal".to_owned(),
+        |c| format!("exit code {c}"),
+    )
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn classify_windows_installer_failure(code: Option<i32>) -> EnrolCliError {
+    let detail = format_exit_status_detail(code);
+    match code {
+        Some(1602 | 1223) => refused_activate_err(format!(
+            "Windows Installer cancelled by the user ({detail})"
+        )),
+        Some(5 | 740 | 1625) => refused_activate_err(format!(
+            "Windows Installer refused due to insufficient privileges or policy ({detail})"
+        )),
+        _ => activation_err(format!("Windows Installer did not complete ({detail})")),
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn classify_macos_installer_failure(code: Option<i32>, is_root: bool) -> EnrolCliError {
+    let detail = format_exit_status_detail(code);
+    match code {
+        Some(126 | 77) => refused_activate_err(
+            "macOS installer authorization was cancelled or refused; re-run with administrator privileges"
+                .to_owned(),
+        ),
+        _ if is_root => activation_err(format!(
+            "macOS installer failed while running as root ({detail})"
+        )),
+        _ => activation_err(format!("macOS installer did not complete ({detail})")),
+    }
+}
+
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn classify_linux_installer_failure(
+    tool_label: &str,
+    method: LinuxElevationMethod,
+    code: Option<i32>,
+) -> EnrolCliError {
+    let detail = format_exit_status_detail(code);
+    match method {
+        LinuxElevationMethod::Pkexec => match code {
+            Some(126) => refused_activate_err(format!(
+                "`pkexec` authorization was dismissed or refused for {tool_label} ({detail}); re-run with administrator privileges"
+            )),
+            Some(127) => refused_activate_err(format!(
+                "`pkexec` could not authorize {tool_label} ({detail}); re-run with `sudo` or as root"
+            )),
+            _ => activation_err(format!(
+                "{tool_label} failed after `pkexec` elevation ({detail}); inspect package manager output"
+            )),
+        },
+        LinuxElevationMethod::Sudo => match code {
+            Some(126) => refused_activate_err(format!(
+                "`sudo` refused permission to execute {tool_label} ({detail}); re-run with administrator privileges"
+            )),
+            _ => activation_err(format!(
+                "{tool_label} failed after `sudo` elevation ({detail}); check sudo authorization and package manager output"
+            )),
+        },
+        LinuxElevationMethod::DirectRoot => activation_err(format!(
+            "{tool_label} failed while running as root ({detail}); inspect package manager output"
+        )),
     }
 }
 
@@ -125,13 +205,7 @@ fn run_os_package_installer(
         .map_err(|e| map_installer_spawn_err("Windows Installer (`msiexec.exe`)", &e))?;
     drop(exe_handle);
     if !status.success() {
-        let detail = status.code().map_or_else(
-            || "terminated by signal".to_owned(),
-            |c| format!("exit code {c}"),
-        );
-        return Err(activation_err(format!(
-            "Windows Installer did not complete ({detail})"
-        )));
+        return Err(classify_windows_installer_failure(status.code()));
     }
     Ok(())
 }
@@ -167,7 +241,17 @@ fn run_os_package_installer(
                 "-e",
                 "on run argv",
                 "-e",
+                "try",
+                "-e",
                 "do shell script \"/usr/sbin/installer -pkg \" & quoted form of item 1 of argv & \" -target /\" with administrator privileges",
+                "-e",
+                "on error errMsg number errNum",
+                "-e",
+                "if errNum is -128 or errNum is -60005 or errNum is -60006 then do shell script \"exit 126\"",
+                "-e",
+                "error errMsg number errNum",
+                "-e",
+                "end try",
                 "-e",
                 "end run",
                 path_str,
@@ -177,13 +261,7 @@ fn run_os_package_installer(
     .map_err(|e| map_installer_spawn_err("macOS installer", &e))?;
 
     if !status.success() {
-        let detail = status.code().map_or_else(
-            || "terminated by signal".to_owned(),
-            |c| format!("exit code {c}"),
-        );
-        return Err(activation_err(format!(
-            "macOS installer did not complete ({detail})"
-        )));
+        return Err(classify_macos_installer_failure(status.code(), is_root));
     }
     Ok(())
 }
@@ -202,7 +280,7 @@ fn run_os_package_installer(
     let path_str = path
         .to_str()
         .ok_or_else(|| activation_err("installer path must be valid UTF-8"))?;
-    let (tool_candidates, mut args): (&[&str], Vec<&str>) = match platform {
+    let (tool_candidates, args): (&[&str], Vec<&str>) = match platform {
         HostPackagePlatform::LinuxDeb => (&["/usr/bin/dpkg"], vec!["-i", path_str]),
         HostPackagePlatform::LinuxRpm => {
             if let Some(dnf) = grdr_peer_os::fs_open::resolve_pinned_posix_binary(&["/usr/bin/dnf"])
@@ -224,16 +302,14 @@ fn run_os_package_installer(
         grdr_peer_os::fs_open::resolve_pinned_posix_binary(tool_candidates).ok_or_else(|| {
             activation_err("system package manager (`apt-get`/`dpkg`/`dnf`/`rpm`) is unavailable")
         })?;
-    let status = run_elevated_linux_tool(&tool, &args, "Linux package installer")?;
+    let (status, method) = run_elevated_linux_tool(&tool, &args, "Linux package installer")?;
 
     if !status.success() {
-        let detail = status.code().map_or_else(
-            || "terminated by signal".to_owned(),
-            |c| format!("exit code {c}"),
-        );
-        return Err(activation_err(format!(
-            "Linux package install did not complete ({detail})"
-        )));
+        return Err(classify_linux_installer_failure(
+            "Linux package installer",
+            method,
+            status.code(),
+        ));
     }
     Ok(())
 }
@@ -258,32 +334,42 @@ fn run_elevated_linux_tool(
     tool: &Path,
     args: &[&str],
     label: &str,
-) -> Result<std::process::ExitStatus, EnrolCliError> {
+) -> Result<(std::process::ExitStatus, LinuxElevationMethod), EnrolCliError> {
     let tool_str = tool
         .to_str()
         .ok_or_else(|| activation_err("system package manager path must be valid UTF-8"))?;
-    let status = if is_effective_root() {
-        Command::new(tool).args(args).status()
+    let (status, method) = if is_effective_root() {
+        (
+            Command::new(tool).args(args).status(),
+            LinuxElevationMethod::DirectRoot,
+        )
     } else if let Some(pkexec) =
         grdr_peer_os::fs_open::resolve_pinned_posix_binary(&["/usr/bin/pkexec"])
     {
         let mut full_args = Vec::with_capacity(args.len().saturating_add(1));
         full_args.push(tool_str);
         full_args.extend_from_slice(args);
-        Command::new(pkexec).args(&full_args).status()
+        (
+            Command::new(pkexec).args(&full_args).status(),
+            LinuxElevationMethod::Pkexec,
+        )
     } else if let Some(sudo) =
         grdr_peer_os::fs_open::resolve_pinned_posix_binary(&["/usr/bin/sudo"])
     {
         let mut full_args = Vec::with_capacity(args.len().saturating_add(1));
         full_args.push(tool_str);
         full_args.extend_from_slice(args);
-        Command::new(sudo).args(&full_args).status()
+        (
+            Command::new(sudo).args(&full_args).status(),
+            LinuxElevationMethod::Sudo,
+        )
     } else {
         return Err(refused_activate_err(
             "elevated privileges are required to install the system package; re-run with `sudo`",
         ));
     };
-    status.map_err(|e| map_installer_spawn_err(label, &e))
+    let exit_status = status.map_err(|e| map_installer_spawn_err(label, &e))?;
+    Ok((exit_status, method))
 }
 
 #[cfg(any(all(unix, not(target_os = "macos")), all(unix, test)))]
@@ -339,11 +425,14 @@ fn run_apt_deb_with_verified_handoff(verified_deb: &Path) -> Result<(), EnrolCli
         .ok_or_else(|| {
             activation_err("system package manager `/usr/bin/apt-get` is unavailable")
         })?;
-    let status = run_elevated_linux_tool(&apt, &["install", "-y", deb_str], "`/usr/bin/apt-get`")?;
+    let (status, method) =
+        run_elevated_linux_tool(&apt, &["install", "-y", deb_str], "`/usr/bin/apt-get`")?;
     if !status.success() {
-        return Err(activation_err(format!(
-            "`apt-get` failed with status {status}; re-run with administrator privileges"
-        )));
+        return Err(classify_linux_installer_failure(
+            "`apt-get`",
+            method,
+            status.code(),
+        ));
     }
     Ok(())
 }
@@ -429,16 +518,16 @@ pub(crate) fn extract_install_mode_from_record_path(
     if install_profile_from_status_payload(payload) != Some(InstallProfile::Protected) {
         return Err("service status response did not report Protected mode".to_owned());
     }
+    let max_bytes = install_mode_max_bytes().map_err(|e| format!("load embedded limits: {e}"))?;
     let bytes = if require_trusted_owner {
-        grdr_peer_os::fs_open::read_trusted_file_bounded(path, true, INSTALL_MODE_MAX_BYTES)
-            .map_err(|e| {
-                format!(
-                    "read protected install mode record `{}`: {e}",
-                    path.display()
-                )
-            })?
+        grdr_peer_os::fs_open::read_trusted_file_bounded(path, true, max_bytes).map_err(|e| {
+            format!(
+                "read protected install mode record `{}`: {e}",
+                path.display()
+            )
+        })?
     } else {
-        crate::fs_safe::read_bounded_regular(path, INSTALL_MODE_MAX_BYTES).map_err(|e| {
+        crate::fs_safe::read_bounded_regular(path, max_bytes).map_err(|e| {
             format!(
                 "read protected install mode record `{}`: {e}",
                 path.display()
@@ -553,6 +642,65 @@ mod tests {
                 }
             ));
         }
+
+        for code in [1602, 1223, 5, 740, 1625] {
+            assert!(matches!(
+                classify_windows_installer_failure(Some(code)),
+                EnrolCliError::ProtectRefused {
+                    code: CODE_ENROL_PROTECT_ACTIVATE,
+                    ..
+                }
+            ));
+        }
+        assert!(matches!(
+            classify_windows_installer_failure(Some(1603)),
+            EnrolCliError::ProtectActivationFailed(_)
+        ));
+
+        assert!(matches!(
+            classify_macos_installer_failure(Some(126), false),
+            EnrolCliError::ProtectRefused {
+                code: CODE_ENROL_PROTECT_ACTIVATE,
+                ..
+            }
+        ));
+        assert!(matches!(
+            classify_macos_installer_failure(Some(1), true),
+            EnrolCliError::ProtectActivationFailed(ref msg) if msg.contains("while running as root")
+        ));
+
+        for pk_code in [126, 127] {
+            assert!(matches!(
+                classify_linux_installer_failure(
+                    "`apt-get`",
+                    LinuxElevationMethod::Pkexec,
+                    Some(pk_code)
+                ),
+                EnrolCliError::ProtectRefused {
+                    code: CODE_ENROL_PROTECT_ACTIVATE,
+                    ..
+                }
+            ));
+        }
+        assert!(matches!(
+            classify_linux_installer_failure("`apt-get`", LinuxElevationMethod::Pkexec, Some(100)),
+            EnrolCliError::ProtectActivationFailed(ref msg) if msg.contains("after `pkexec` elevation") && !msg.contains("re-run with administrator privileges")
+        ));
+        assert!(matches!(
+            classify_linux_installer_failure("`apt-get`", LinuxElevationMethod::DirectRoot, Some(100)),
+            EnrolCliError::ProtectActivationFailed(ref msg) if msg.contains("while running as root") && !msg.contains("administrator privileges")
+        ));
+        assert!(matches!(
+            classify_linux_installer_failure("`apt-get`", LinuxElevationMethod::Sudo, Some(126)),
+            EnrolCliError::ProtectRefused {
+                code: CODE_ENROL_PROTECT_ACTIVATE,
+                ..
+            }
+        ));
+        assert!(matches!(
+            classify_linux_installer_failure("`apt-get`", LinuxElevationMethod::Sudo, Some(1)),
+            EnrolCliError::ProtectActivationFailed(ref msg) if msg.contains("after `sudo` elevation")
+        ));
     }
 
     #[cfg(unix)]

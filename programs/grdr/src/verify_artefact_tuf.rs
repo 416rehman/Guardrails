@@ -28,6 +28,14 @@ use crate::fs_safe::{
     read_bounded_regular,
 };
 
+#[path = "verify_artefact_watermarks.rs"]
+mod watermarks;
+#[cfg(test)]
+use watermarks::persist_watermarks;
+use watermarks::persist_watermarks_with_binaries;
+pub use watermarks::trusted_root_is_pinned_by_targets;
+pub(crate) use watermarks::{check_watermarks, load_watermarks};
+
 #[derive(Debug, Clone, Default)]
 pub struct VerifyArtefactTufInputs<'a> {
     pub tuf_root: Option<&'a Path>,
@@ -57,6 +65,7 @@ pub struct PendingTufWatermarks {
     timestamp: SignedMetadata<TimestampMetadata>,
     snapshot: SignedMetadata<SnapshotMetadata>,
     targets: SignedMetadata<TargetsMetadata>,
+    binaries: Option<SignedMetadata<TargetsMetadata>>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +92,7 @@ impl PendingTufWatermarks {
         timestamp: SignedMetadata<TimestampMetadata>,
         snapshot: SignedMetadata<SnapshotMetadata>,
         targets: SignedMetadata<TargetsMetadata>,
+        binaries: Option<SignedMetadata<TargetsMetadata>>,
     ) -> Self {
         Self {
             state_dir,
@@ -90,16 +100,18 @@ impl PendingTufWatermarks {
             timestamp,
             snapshot,
             targets,
+            binaries,
         }
     }
 
     pub fn commit(self) -> Result<(), AirgapCliError> {
-        persist_watermarks(
+        persist_watermarks_with_binaries(
             &self.state_dir,
             &self.root,
             &self.timestamp,
             &self.snapshot,
             &self.targets,
+            self.binaries.as_ref(),
         )
     }
 }
@@ -250,6 +262,7 @@ pub fn verify_tuf_targets_chain(
         timestamp: ts_meta,
         snapshot: snap_meta,
         targets: targets_meta.clone(),
+        binaries: None,
     });
     Ok(VerifiedTufChain {
         targets: targets_meta,
@@ -492,12 +505,6 @@ pub fn read_json_meta<T: for<'de> Deserialize<'de>>(
     serde_json::from_slice(&raw)
         .map_err(|e| UpdateError::MalformedMetadata(format!("invalid {label}: {e}")).into())
 }
-
-#[path = "verify_artefact_watermarks.rs"]
-mod watermarks;
-use watermarks::persist_watermarks;
-pub use watermarks::trusted_root_is_pinned_by_targets;
-pub(crate) use watermarks::{check_watermarks, load_watermarks};
 
 #[cfg(test)]
 #[path = "verify_artefact_tuf_tests.rs"]

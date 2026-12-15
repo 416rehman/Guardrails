@@ -69,8 +69,8 @@ pub fn load_local_install_config(
     profile: InstallProfile,
     state_dir: Option<&Path>,
 ) -> LocalInstallConfig {
-    let candidates = install_config_candidates(profile, state_dir);
-    let settings = grdr_wire::install_settings::load_install_settings_from_paths(&candidates);
+    let layers = install_config_layers(profile, state_dir);
+    let settings = grdr_wire::install_settings::load_install_settings_with_trust(&layers, profile);
     from_wire_install_settings(settings)
 }
 
@@ -161,7 +161,9 @@ fn from_wire_install_settings(
         network_mode,
         network_allow: settings.network_allow,
         updates_enabled: settings.updates_enabled,
+        consistent_snapshots: settings.consistent_snapshots,
         update_sources: settings.update_sources,
+        update_sources_presence: settings.update_sources_presence,
         update_sources_config_path: settings
             .update_sources_config_path
             .map(|p| p.display().to_string()),
@@ -193,44 +195,69 @@ fn slot_doc_to_summary(doc: SlotJournalDoc) -> SlotJournalSummary {
     }
 }
 
-fn install_config_candidates(profile: InstallProfile, state_dir: Option<&Path>) -> Vec<PathBuf> {
+fn install_config_layers(
+    profile: InstallProfile,
+    state_dir: Option<&Path>,
+) -> Vec<(
+    PathBuf,
+    grdr_wire::install_settings::InstallConfigLayerTrust,
+)> {
+    use grdr_wire::install_settings::InstallConfigLayerTrust;
+
     let wire_profile = match profile {
         InstallProfile::Protected => grdr_wire::peer_auth::Profile::Protected,
         InstallProfile::User => grdr_wire::peer_auth::Profile::User,
     };
-    let data_dir = grdr_wire::data_dirs::data_dirs(wire_profile)
-        .map(|d| d.data_dir)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let mut out = grdr_wire::install_settings::install_config_candidates(
-        profile,
-        grdr_wire::data_dirs::current_platform(),
-        &data_dir,
-        state_dir,
-    );
+    let mut out = Vec::new();
+    let push_unique_layer = |dst: &mut Vec<(PathBuf, InstallConfigLayerTrust)>,
+                             path: PathBuf,
+                             trust: InstallConfigLayerTrust| {
+        if !dst.iter().any(|(existing, _)| existing == &path) {
+            dst.push((path, trust));
+        }
+    };
+    if let Some(dirs) = grdr_wire::data_dirs::data_dirs(wire_profile) {
+        for layer in grdr_wire::install_settings::install_config_layers(
+            profile,
+            grdr_wire::data_dirs::current_platform(),
+            &dirs.data_dir,
+            state_dir,
+        ) {
+            push_unique_layer(&mut out, layer.0, layer.1);
+        }
+    }
     if profile == InstallProfile::Protected {
         for dir in candidate_state_dirs(profile, None) {
-            let cfg = dir.join("install.toml");
-            if !out.contains(&cfg) {
-                out.push(cfg);
-            }
+            push_unique_layer(
+                &mut out,
+                dir.join("install.toml"),
+                InstallConfigLayerTrust::OsProtected,
+            );
         }
         return out;
     }
     for dir in candidate_state_dirs(profile, state_dir) {
-        let cfg = dir.join("install.toml");
-        if !out.contains(&cfg) {
-            out.push(cfg);
-        }
+        push_unique_layer(
+            &mut out,
+            dir.join("install.toml"),
+            InstallConfigLayerTrust::UserLayer,
+        );
     }
     let ns = brand_paths().map_or("grdr", |p| p.namespace);
     if let Ok(exe) = std::env::current_exe() {
         for cfg in grdr_wire::install_layout::prefix_install_config_paths(&exe, ns) {
-            if !out.contains(&cfg) {
-                out.push(cfg);
-            }
+            push_unique_layer(&mut out, cfg, InstallConfigLayerTrust::UserLayer);
         }
     }
     out
+}
+
+#[cfg(test)]
+fn install_config_candidates(profile: InstallProfile, state_dir: Option<&Path>) -> Vec<PathBuf> {
+    install_config_layers(profile, state_dir)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect()
 }
 
 fn candidate_state_dirs(profile: InstallProfile, state_dir: Option<&Path>) -> Vec<PathBuf> {

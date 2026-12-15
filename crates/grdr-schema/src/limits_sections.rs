@@ -56,6 +56,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "verify_timeout_ms",
             "state_reset_request_ttl_s",
             "state_reset_request_max_future_s",
+            "install_mode_max_bytes",
         ],
     ),
     (
@@ -165,7 +166,14 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("retry.ingest_flush", RETRY_KEYS),
     ("retry.kms_unwrap", RETRY_KEYS),
     ("retry.webhook_deliver", RETRY_KEYS),
-    ("cli", &["lineage_query_timeout_ms"]),
+    (
+        "cli",
+        &[
+            "lineage_query_timeout_ms",
+            "service_confirm_attempts",
+            "service_confirm_poll_delay_ms",
+        ],
+    ),
     (ACTIVITY_SECTION, ACTIVITY_KEYS),
     (FILTER_SECTION, FILTER_KEYS),
     ("broker", &["max_worker_threads"]),

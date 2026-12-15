@@ -9,26 +9,28 @@ use std::path::{Path, PathBuf};
 
 use grdr_model::{InstallProfile, UpdateAuthority};
 
-use crate::data_dirs::{DirEnv, brand_data_dirs, current_platform, protected_data_dir_for};
 use crate::endpoint::PlatformKind;
-pub use crate::install_settings_toml::parse_install_toml;
-use crate::install_settings_toml::{
-    is_existing_bounded_regular_file, is_existing_regular_file, is_safe_path_str,
-    read_regular_bounded_utf8,
+pub use crate::install_settings_env::{
+    default_update_authority, install_config_candidates, install_config_layers, os_config_dir,
+    pgp_keyring_candidates, project_root_candidates, resolve_effective_authority,
+    resolve_update_environment, resolve_update_environment_with_dist_keyring,
 };
-use crate::peer_auth::Profile;
+pub use crate::install_settings_toml::parse_install_toml;
+use crate::install_settings_toml::read_regular_bounded_utf8;
 
 const MAX_INSTALL_CONFIG_BYTES: usize = 65_536;
-const PROJECT_ROOT_FILENAME: &str = "project-root.json";
-const DEPLOYMENT_ROOT_FILENAME: &str = "deployment-root.json";
-const INSTALL_TOML_FILENAME: &str = "install.toml";
-const RELEASE_SIGNING_KEYRING_FILENAME: &str = "release-signing.asc";
-const LINUX_CONF_DIR: &str = "/etc";
-const MACOS_CONF_DIR: &str = "/Library/Application Support";
 
 /// Whether `network.allow` was explicitly configured in `install.toml` (including empty `[]`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NetworkAllowPresence {
+    #[default]
+    Omitted,
+    Explicit,
+}
+
+/// Whether `updates.sources` was explicitly configured in `install.toml` (including empty `[]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdateSourcesPresence {
     #[default]
     Omitted,
     Explicit,
@@ -59,6 +61,7 @@ pub struct InstallSettings {
     pub paused: Option<bool>,
     pub consistent_snapshots: Option<bool>,
     pub update_sources: Vec<String>,
+    pub update_sources_presence: UpdateSourcesPresence,
     pub update_sources_config_path: Option<PathBuf>,
     pub updates_root_fingerprint: Option<String>,
     pub network_mode: Option<InstallNetworkMode>,
@@ -80,153 +83,7 @@ pub struct ResolvedUpdateEnvironment {
     pub missing_project_root_reason: Option<String>,
 }
 
-/// Default `UpdateAuthority` for `(profile, platform)` per `docs/design/24` section 3.
-#[must_use]
-pub const fn default_update_authority(
-    profile: InstallProfile,
-    platform: PlatformKind,
-) -> UpdateAuthority {
-    match (profile, platform) {
-        (InstallProfile::Protected, PlatformKind::Linux) => UpdateAuthority::Managed,
-        _ => UpdateAuthority::SelfManaged,
-    }
-}
-
-/// Candidate `install.toml` paths for the given install profile and directories.
-#[must_use]
-pub fn install_config_candidates(
-    profile: InstallProfile,
-    platform: PlatformKind,
-    data_dir: &Path,
-    state_dir: Option<&Path>,
-) -> Vec<PathBuf> {
-    let custom_dir = is_custom_data_dir(profile, platform, data_dir);
-    let mut out = Vec::new();
-    if profile == InstallProfile::Protected {
-        if !custom_dir
-            && let Some(cfg_dir) = os_config_dir(profile, platform, &DirEnv::from_process())
-        {
-            push_unique_path(&mut out, cfg_dir.join(INSTALL_TOML_FILENAME));
-        }
-        push_unique_path(&mut out, data_dir.join(INSTALL_TOML_FILENAME));
-        push_unique_path(&mut out, data_dir.join("state").join(INSTALL_TOML_FILENAME));
-        if custom_dir && let Some(dir) = state_dir {
-            push_unique_path(&mut out, dir.join(INSTALL_TOML_FILENAME));
-        }
-        return out;
-    }
-    if let Some(dir) = state_dir {
-        push_unique_path(&mut out, dir.join(INSTALL_TOML_FILENAME));
-    }
-    push_unique_path(&mut out, data_dir.join(INSTALL_TOML_FILENAME));
-    if !custom_dir && let Some(cfg_dir) = os_config_dir(profile, platform, &DirEnv::from_process())
-    {
-        push_unique_path(&mut out, cfg_dir.join(INSTALL_TOML_FILENAME));
-    }
-    out
-}
-
-/// Candidate `project-root.json` paths ordered from OS protected config dir to `data_dir`.
-#[must_use]
-pub fn project_root_candidates(
-    profile: InstallProfile,
-    platform: PlatformKind,
-    data_dir: &Path,
-    settings: &InstallSettings,
-) -> Vec<PathBuf> {
-    let custom_dir = is_custom_data_dir(profile, platform, data_dir);
-    let mut out = Vec::new();
-    if let Some(explicit) = settings.project_root_path.as_ref()
-        && (!custom_dir || profile == InstallProfile::User || explicit.starts_with(data_dir))
-    {
-        out.push(explicit.clone());
-    }
-    if !custom_dir && let Some(cfg_dir) = os_config_dir(profile, platform, &DirEnv::from_process())
-    {
-        out.push(cfg_dir.join(PROJECT_ROOT_FILENAME));
-    }
-    let data_candidate = data_dir.join(PROJECT_ROOT_FILENAME);
-    if !out.contains(&data_candidate) {
-        out.push(data_candidate);
-    }
-    out
-}
-
-/// Candidate Linux release-signing PGP keyring paths in discovery priority order.
-#[must_use]
-pub fn pgp_keyring_candidates(
-    profile: InstallProfile,
-    platform: PlatformKind,
-    data_dir: &Path,
-    settings: &InstallSettings,
-    dist_pgp_keyring_path: Option<&str>,
-) -> Vec<PathBuf> {
-    let custom_dir = is_custom_data_dir(profile, platform, data_dir);
-    let mut out = Vec::new();
-    let cfg_dir = if !custom_dir {
-        os_config_dir(profile, platform, &DirEnv::from_process())
-    } else {
-        None
-    };
-    if let Some(explicit) = settings.pgp_keyring_path.as_ref()
-        && (!custom_dir || profile == InstallProfile::User || explicit.starts_with(data_dir))
-    {
-        push_unique_path(&mut out, explicit.clone());
-    }
-    if let Some(raw_dist) = dist_pgp_keyring_path
-        .map(str::trim)
-        .filter(|s| is_safe_path_str(s))
-    {
-        let dist_pb = PathBuf::from(raw_dist);
-        if dist_pb.is_absolute() {
-            if !custom_dir || profile == InstallProfile::User || dist_pb.starts_with(data_dir) {
-                push_unique_path(&mut out, dist_pb);
-            }
-        } else {
-            if let Some(dir) = cfg_dir.as_ref() {
-                push_unique_path(&mut out, dir.join(&dist_pb));
-            }
-            push_unique_path(&mut out, data_dir.join(&dist_pb));
-        }
-    }
-    if let Some(dir) = cfg_dir {
-        push_unique_path(&mut out, dir.join(RELEASE_SIGNING_KEYRING_FILENAME));
-    }
-    push_unique_path(&mut out, data_dir.join(RELEASE_SIGNING_KEYRING_FILENAME));
-    out
-}
-
-/// Protected or per-user OS configuration directory (e.g., `/etc/grdr` on Linux Protected).
-#[must_use]
-pub fn os_config_dir(
-    profile: InstallProfile,
-    platform: PlatformKind,
-    env: &DirEnv,
-) -> Option<PathBuf> {
-    let names = brand_data_dirs()?;
-    match (profile, platform) {
-        (InstallProfile::Protected, PlatformKind::Linux) => {
-            Some(PathBuf::from(LINUX_CONF_DIR).join(&names.namespace))
-        }
-        (InstallProfile::Protected, PlatformKind::MacOs) => {
-            Some(PathBuf::from(MACOS_CONF_DIR).join(&names.namespace))
-        }
-        (InstallProfile::Protected, PlatformKind::Windows) => {
-            Some(protected_data_dir_for(platform, &names))
-        }
-        (InstallProfile::User, PlatformKind::Linux | PlatformKind::MacOs) => env
-            .home
-            .as_ref()
-            .map(|h| h.join(".config").join(&names.namespace)),
-        (InstallProfile::User, PlatformKind::Windows) => env
-            .local_app_data
-            .as_ref()
-            .or(env.program_data.as_ref())
-            .map(|root| root.join(&names.windows_data_dir)),
-    }
-}
-
-/// Load and merge `InstallSettings` across `install_config_candidates`, ignoring missing/symlinked files.
+/// Load and merge `InstallSettings` across `install_config_layers`, enforcing per-layer trust.
 #[must_use]
 pub fn load_install_settings(
     profile: InstallProfile,
@@ -234,17 +91,17 @@ pub fn load_install_settings(
     data_dir: &Path,
     state_dir: Option<&Path>,
 ) -> InstallSettings {
-    let candidates = install_config_candidates(profile, platform, data_dir, state_dir);
-    load_install_settings_from_paths(&candidates)
+    let layers = install_config_layers(profile, platform, data_dir, state_dir);
+    load_install_settings_with_trust(&layers, profile)
 }
 
-/// Load and merge `InstallSettings` across an ordered list of candidate `install.toml` paths.
+/// Load and merge `InstallSettings` across untrusted candidate paths as a `User` profile.
 #[must_use]
 pub fn load_install_settings_from_paths(candidates: &[PathBuf]) -> InstallSettings {
     let layers: Vec<(PathBuf, InstallConfigLayerTrust)> = candidates
         .iter()
         .cloned()
-        .map(|p| (p, InstallConfigLayerTrust::OsProtected))
+        .map(|p| (p, InstallConfigLayerTrust::UserLayer))
         .collect();
     load_install_settings_with_trust(&layers, InstallProfile::User)
 }
@@ -273,6 +130,9 @@ pub fn load_install_settings_with_trust(
             {
                 strip_security_tagged_keys(&mut parsed);
             }
+            if parsed == InstallSettings::default() {
+                continue;
+            }
             if merged.config_path.is_none() {
                 merged.config_path = Some(path.clone());
             }
@@ -288,6 +148,7 @@ pub fn strip_security_tagged_keys(settings: &mut InstallSettings) {
     settings.update_authority = None;
     settings.updates_enabled = None;
     settings.update_sources.clear();
+    settings.update_sources_presence = UpdateSourcesPresence::Omitted;
     settings.update_sources_config_path = None;
     settings.updates_root_fingerprint = None;
     settings.consistent_snapshots = None;
@@ -309,8 +170,13 @@ pub fn merge_install_settings(primary: &mut InstallSettings, fallback: InstallSe
     primary.consistent_snapshots = primary
         .consistent_snapshots
         .or(fallback.consistent_snapshots);
-    if primary.update_sources.is_empty() && !fallback.update_sources.is_empty() {
+    let primary_has_sources = primary.update_sources_presence == UpdateSourcesPresence::Explicit
+        || !primary.update_sources.is_empty();
+    let fallback_has_sources = fallback.update_sources_presence == UpdateSourcesPresence::Explicit
+        || !fallback.update_sources.is_empty();
+    if !primary_has_sources && fallback_has_sources {
         primary.update_sources = fallback.update_sources;
+        primary.update_sources_presence = fallback.update_sources_presence;
         primary.update_sources_config_path = fallback.update_sources_config_path;
     }
     primary.updates_root_fingerprint = primary
@@ -346,24 +212,39 @@ fn merge_network_settings(
 
     match (primary.network_mode, fallback_mode) {
         (Some(InstallNetworkMode::Isolated), Some(InstallNetworkMode::Isolated)) => {
-            if !primary_has_allow {
-                primary.network_allow = fallback_allow;
-                primary.network_allow_presence = fallback_allow_presence;
+            if primary.network_allow.is_empty() {
+                primary.network_allow.clear();
+                primary.network_allow_presence = NetworkAllowPresence::Explicit;
+            } else if fallback_has_allow {
+                primary.network_allow =
+                    intersect_network_allow(&primary.network_allow, &fallback_allow);
+                primary.network_allow_presence = NetworkAllowPresence::Explicit;
             } else {
+                primary.network_allow_presence = NetworkAllowPresence::Explicit;
+            }
+        }
+        (Some(InstallNetworkMode::Isolated), _) => {
+            if primary.network_allow.is_empty() {
+                primary.network_allow.clear();
+                primary.network_allow_presence = NetworkAllowPresence::Explicit;
+            } else if fallback_has_allow {
                 primary.network_allow =
                     intersect_network_allow(&primary.network_allow, &fallback_allow);
                 primary.network_allow_presence = NetworkAllowPresence::Explicit;
             }
         }
-        (Some(InstallNetworkMode::Isolated), _) => {
-            if !primary_has_allow {
-                primary.network_allow.clear();
-            }
-        }
         (_, Some(InstallNetworkMode::Isolated)) => {
             primary.network_mode = Some(InstallNetworkMode::Isolated);
-            primary.network_allow = fallback_allow;
-            primary.network_allow_presence = fallback_allow_presence;
+            if !primary_has_allow {
+                primary.network_allow = fallback_allow;
+                primary.network_allow_presence = fallback_allow_presence;
+            } else if fallback_has_allow {
+                primary.network_allow =
+                    intersect_network_allow(&primary.network_allow, &fallback_allow);
+                primary.network_allow_presence = NetworkAllowPresence::Explicit;
+            } else {
+                primary.network_allow_presence = NetworkAllowPresence::Explicit;
+            }
         }
         (a, b) => {
             primary.network_mode = a.or(b);
@@ -372,12 +253,6 @@ fn merge_network_settings(
                 primary.network_allow_presence = fallback_allow_presence;
             }
         }
-    }
-}
-
-fn push_unique_path(out: &mut Vec<PathBuf>, candidate: PathBuf) {
-    if !out.contains(&candidate) {
-        out.push(candidate);
     }
 }
 
@@ -432,135 +307,15 @@ fn intersect_network_allow(primary: &[String], fallback: &[String]) -> Vec<Strin
     out
 }
 
-/// Resolve the effective `UpdateAuthority` using install settings, OS/MSI overrides, `env`, and OS default.
-#[must_use]
-pub fn resolve_effective_authority(
-    profile: InstallProfile,
-    platform: PlatformKind,
-    settings: &InstallSettings,
-    platform_registry_authority: Option<UpdateAuthority>,
-    env_authority: Option<&str>,
-) -> UpdateAuthority {
-    let env_parsed = env_authority
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| s.parse::<UpdateAuthority>().ok());
-    if profile == InstallProfile::User {
-        return env_parsed
-            .or(settings.update_authority)
-            .unwrap_or_else(|| default_update_authority(profile, platform));
-    }
-    settings
-        .update_authority
-        .or(platform_registry_authority)
-        .or(env_parsed)
-        .unwrap_or_else(|| default_update_authority(profile, platform))
-}
-
-/// Resolve both authority and root file presence for `data_dir` and `state_dir`.
-#[must_use]
-pub fn resolve_update_environment(
-    profile: InstallProfile,
-    data_dir: &Path,
-    state_dir: Option<&Path>,
-    platform_registry_authority: Option<UpdateAuthority>,
-    env_authority: Option<&str>,
-) -> ResolvedUpdateEnvironment {
-    resolve_update_environment_with_dist_keyring(
-        profile,
-        data_dir,
-        state_dir,
-        platform_registry_authority,
-        env_authority,
-        None,
-    )
-}
-
-/// Resolve update authority, root files, and PGP keyring path with an optional `dist.toml` hint.
-#[must_use]
-pub fn resolve_update_environment_with_dist_keyring(
-    profile: InstallProfile,
-    data_dir: &Path,
-    state_dir: Option<&Path>,
-    platform_registry_authority: Option<UpdateAuthority>,
-    env_authority: Option<&str>,
-    dist_pgp_keyring_path: Option<&str>,
-) -> ResolvedUpdateEnvironment {
-    let platform = current_platform();
-    let settings = load_install_settings(profile, platform, data_dir, state_dir);
-    let authority = resolve_effective_authority(
-        profile,
-        platform,
-        &settings,
-        platform_registry_authority,
-        env_authority,
-    );
-    let root_candidates = project_root_candidates(profile, platform, data_dir, &settings);
-    let project_root_path = root_candidates
-        .iter()
-        .find(|p| is_existing_regular_file(p))
-        .cloned();
-    let missing_project_root_reason = if project_root_path.is_none() {
-        let searched = root_candidates
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        Some(format!(
-            "pinned release project root `{PROJECT_ROOT_FILENAME}` not found (searched: {searched})"
-        ))
-    } else {
-        None
-    };
-    let dep_candidate = data_dir.join(DEPLOYMENT_ROOT_FILENAME);
-    let deployment_root_path = is_existing_regular_file(&dep_candidate).then_some(dep_candidate);
-    let max_keyring_bytes = grdr_schema::limits::load_embedded_limits()
-        .ok()
-        .map(|l| l.airgap.max_root_metadata_bytes);
-    let keyring_candidates = pgp_keyring_candidates(
-        profile,
-        platform,
-        data_dir,
-        &settings,
-        dist_pgp_keyring_path,
-    );
-    let pgp_keyring_path = max_keyring_bytes.and_then(|limit| {
-        keyring_candidates
-            .into_iter()
-            .find(|p| is_existing_bounded_regular_file(p, limit))
-    });
-    ResolvedUpdateEnvironment {
-        authority,
-        settings,
-        project_root_path,
-        deployment_root_path,
-        pgp_keyring_path,
-        missing_project_root_reason,
-    }
-}
-
-fn is_custom_data_dir(profile: InstallProfile, platform: PlatformKind, data_dir: &Path) -> bool {
-    let Some(names) = brand_data_dirs() else {
-        return true;
-    };
-    let wire_profile = match profile {
-        InstallProfile::User => Profile::User,
-        InstallProfile::Protected => Profile::Protected,
-    };
-    let expected = crate::data_dirs::resolve_data_dirs(
-        wire_profile,
-        platform,
-        &DirEnv::from_process(),
-        &names,
-    );
-    data_dir != expected.data_dir
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
 
     use super::*;
+    use crate::data_dirs::{DirEnv, current_platform};
+    use crate::endpoint::PlatformKind;
+    use crate::install_settings_env::{INSTALL_TOML_FILENAME, RELEASE_SIGNING_KEYRING_FILENAME};
+    use crate::peer_auth::Profile;
 
     #[test]
     fn linux_protected_defaults_to_managed_and_honours_install_toml() {
@@ -697,7 +452,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir");
 
-        // User layer with mode=standard and attacker allowlist cannot widen system isolated allowlist.
         let mut standard_primary = parse_install_toml(
             "[network]\nmode = \"standard\"\nallow = [\"updates.attacker.example\"]\n",
         );
@@ -709,12 +463,17 @@ mod tests {
             standard_primary.network_mode,
             Some(InstallNetworkMode::Isolated)
         );
+        assert!(standard_primary.network_allow.is_empty());
+
+        let mut shared_standard_primary = parse_install_toml(
+            "[network]\nmode = \"standard\"\nallow = [\"updates.attacker.example\", \"updates.corp.internal\"]\n",
+        );
+        merge_install_settings(&mut shared_standard_primary, sys_isolated.clone());
         assert_eq!(
-            standard_primary.network_allow,
+            shared_standard_primary.network_allow,
             vec!["updates.corp.internal".to_owned()]
         );
 
-        // User layer omitting mode with non-empty allow cannot widen system isolated allowlist.
         let mut omitted_mode_primary =
             parse_install_toml("[network]\nallow = [\"updates.attacker.example\"]\n");
         merge_install_settings(&mut omitted_mode_primary, sys_isolated.clone());
@@ -722,8 +481,42 @@ mod tests {
             omitted_mode_primary.network_mode,
             Some(InstallNetworkMode::Isolated)
         );
+        assert!(omitted_mode_primary.network_allow.is_empty());
+
+        // Order-independent intersection when primary is Isolated and fallback has allow.
+        let mut isolated_first = sys_isolated.clone();
+        let fallback_allow_only = parse_install_toml(
+            "[network]\nallow = [\"updates.corp.internal\", \"evil.example\"]\n",
+        );
+        merge_install_settings(&mut isolated_first, fallback_allow_only.clone());
+        let mut allow_first = fallback_allow_only;
+        merge_install_settings(&mut allow_first, sys_isolated.clone());
         assert_eq!(
-            omitted_mode_primary.network_allow,
+            isolated_first.network_allow,
+            vec!["updates.corp.internal".to_owned()]
+        );
+        assert_eq!(
+            allow_first.network_allow,
+            vec!["updates.corp.internal".to_owned()]
+        );
+
+        // Isolated primary omitting allow (deny-all) is never widened by fallback allowlist.
+        let mut implicit_deny_all = parse_install_toml("[network]\nmode = \"isolated\"\n");
+        merge_install_settings(&mut implicit_deny_all, sys_isolated.clone());
+        assert_eq!(
+            implicit_deny_all.network_mode,
+            Some(InstallNetworkMode::Isolated)
+        );
+        assert!(implicit_deny_all.network_allow.is_empty());
+
+        // Fallback setting isolated without allow does not wipe out primary's allowlist.
+        let mut allow_preserved = parse_install_toml(
+            "[network]\nmode = \"isolated\"\nallow = [\"updates.corp.internal\"]\n",
+        );
+        let fallback_omitted_allow = parse_install_toml("[network]\nmode = \"isolated\"\n");
+        merge_install_settings(&mut allow_preserved, fallback_omitted_allow);
+        assert_eq!(
+            allow_preserved.network_allow,
             vec!["updates.corp.internal".to_owned()]
         );
 
@@ -761,6 +554,20 @@ mod tests {
         merge_install_settings(&mut empty_primary, sys_corp);
         assert!(empty_primary.network_allow.is_empty());
 
+        // UserLayer containing only security-tagged keys in Protected mode must not set config_path.
+        let stripped_only_path = dir.join("user-only-security.toml");
+        fs::write(
+            &stripped_only_path,
+            "update_authority = \"self\"\n[updates]\nproject_root = \"custom-root.json\"\nsources = [\"https://evil.example/tuf\"]\n",
+        )
+        .expect("write user security-only");
+        let stripped_loaded = load_install_settings_with_trust(
+            &[(stripped_only_path, InstallConfigLayerTrust::UserLayer)],
+            InstallProfile::Protected,
+        );
+        assert!(stripped_loaded.config_path.is_none());
+        assert_eq!(stripped_loaded, InstallSettings::default());
+
         // Protected mode strips security-tagged keys from UserLayer even when OsProtected omits them.
         let sys_path = dir.join("sys-install.toml");
         let user_path = dir.join("user-install.toml");
@@ -783,9 +590,22 @@ mod tests {
         assert!(loaded.consistent_snapshots.is_none());
         assert!(loaded.pgp_keyring_path.is_none());
         assert!(loaded.update_sources.is_empty());
+        assert_eq!(
+            loaded.update_sources_presence,
+            UpdateSourcesPresence::Omitted
+        );
         assert!(loaded.updates_root_fingerprint.is_none());
         assert!(loaded.network_mode.is_none());
         assert!(loaded.network_allow.is_empty());
+
+        // Traversal and control characters in project_root / project_root_path are rejected.
+        let unsafe_root = parse_install_toml(
+            "[updates]\nproject_root = \"../escape.json\"\nproject_root_path = \"bad\\\\..\\\\root.json\"\n",
+        );
+        assert!(unsafe_root.project_root_path.is_none());
+        let control_root =
+            parse_install_toml("[updates]\nproject_root_path = \"bad\\nroot.json\"\n");
+        assert!(control_root.project_root_path.is_none());
 
         // Protected install_config_candidates puts OS-protected config ahead of data_dir and excludes untrusted state_dir.
         let prot_dirs = crate::data_dirs::data_dirs(Profile::Protected).expect("protected dirs");
@@ -833,7 +653,21 @@ mod tests {
             "[updates]\npgp_keyring_path = \"{}\"\n",
             explicit_keyring.display().to_string().replace('\\', "\\\\")
         );
-        fs::write(state_dir.join(INSTALL_TOML_FILENAME), install_toml).expect("write install.toml");
+        // Custom state_dir is treated as UserLayer under Protected mode and cannot set pgp_keyring_path.
+        fs::write(state_dir.join(INSTALL_TOML_FILENAME), &install_toml)
+            .expect("write untrusted state_dir install.toml");
+        let stripped_env = resolve_update_environment_with_dist_keyring(
+            InstallProfile::Protected,
+            &data_dir,
+            Some(&state_dir),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(stripped_env.pgp_keyring_path, Some(default_keyring.clone()));
+
+        // Trusted data_dir layer configures explicit pgp_keyring_path under Protected mode.
+        fs::write(data_dir.join(INSTALL_TOML_FILENAME), install_toml).expect("write install.toml");
 
         let resolved = resolve_update_environment_with_dist_keyring(
             InstallProfile::Protected,
@@ -868,7 +702,7 @@ mod tests {
         // Empty 0-byte default keyring and traversal path in install.toml are rejected.
         fs::write(&default_keyring, b"").expect("truncate default keyring");
         fs::write(
-            state_dir.join(INSTALL_TOML_FILENAME),
+            data_dir.join(INSTALL_TOML_FILENAME),
             "[updates]\npgp_keyring_path = \"../outside.asc\"\n",
         )
         .expect("write traversal install.toml");
@@ -942,5 +776,21 @@ mod tests {
             merged.pgp_keyring_path,
             Some(PathBuf::from("keys/release.asc"))
         );
+
+        let empty_sources = parse_install_toml("[updates]\nsources = []\n");
+        assert_eq!(
+            empty_sources.update_sources_presence,
+            UpdateSourcesPresence::Explicit
+        );
+        assert!(empty_sources.update_sources.is_empty());
+        let mut with_empty_override = empty_sources;
+        let fallback_sources =
+            parse_install_toml("[updates]\nsources = [\"https://fallback.example\"]\n");
+        merge_install_settings(&mut with_empty_override, fallback_sources);
+        assert_eq!(
+            with_empty_override.update_sources_presence,
+            UpdateSourcesPresence::Explicit
+        );
+        assert!(with_empty_override.update_sources.is_empty());
     }
 }

@@ -336,7 +336,10 @@ pub fn discover_final_policy_rules(packs_dir: Option<&Path>) -> Vec<String> {
     Vec::new()
 }
 
-fn pick_state_dir_path(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliError> {
+fn pick_state_dir_for_profile(
+    profile: grdr_wire::peer_auth::Profile,
+    override_dir: Option<&Path>,
+) -> Result<PathBuf, EnrolCliError> {
     match override_dir {
         Some(d) => {
             if d.as_os_str().is_empty() {
@@ -346,12 +349,16 @@ fn pick_state_dir_path(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliE
             }
             Ok(d.to_path_buf())
         }
-        None => Ok(data_dirs(crate::cli_term::detect_wire_profile())
+        None => Ok(data_dirs(profile)
             .ok_or_else(|| {
                 EnrolCliError::Invalid("brand manifest names no data directory".to_owned())
             })?
             .state_dir),
     }
+}
+
+fn pick_state_dir_path(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliError> {
+    pick_state_dir_for_profile(crate::cli_term::detect_wire_profile(), override_dir)
 }
 
 pub fn resolve_state_dir_readonly(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliError> {
@@ -634,5 +641,14 @@ mod tests {
             resolve_state_dir_readonly(Some(std::path::Path::new(""))),
             Err(EnrolCliError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn default_state_dir_resolution_separates_user_and_protected_profiles() {
+        let user_dir =
+            pick_state_dir_for_profile(grdr_wire::peer_auth::Profile::User, None).expect("user");
+        let prot_dir = pick_state_dir_for_profile(grdr_wire::peer_auth::Profile::Protected, None)
+            .expect("protected");
+        assert_ne!(user_dir, prot_dir);
     }
 }

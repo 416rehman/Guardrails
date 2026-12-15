@@ -3,12 +3,20 @@
 
 //! System package resolution and offline verification for `grdr protect`.
 
+#[path = "protect_source_stage.rs"]
+mod stage;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use grdr_update::canonical_sha256;
 use jiff::Timestamp;
 
+pub use self::stage::{HostPackagePlatform, VerifiedProtectPackage};
+pub(crate) use self::stage::{
+    PendingProtectCommit, TempStagingGuard, expected_extensions_label, map_airgap_err,
+    no_package_source_error, stage_verified_package, verify_err,
+};
 use crate::airgap::airgap_update_import::{ImportSource, classify_source};
 use crate::airgap::verify_artefact::{
     VerifyArtefactRequest, embedded_release_identity, verify_artefact_offline_deferred,
@@ -19,7 +27,7 @@ use crate::airgap::verify_artefact_tuf::{
 use crate::airgap_limits::airgap_limits;
 use crate::enrol::{EnrolCliError, ProtectOptions, verify_protect_bundle_extracted};
 use crate::fs_safe::{
-    atomic_write_bytes, ensure_safe_dir_all, is_regular_file_nofollow, read_bounded_regular,
+    atomic_write_bytes, is_regular_file_nofollow, read_bounded_regular,
     reject_symlinks_on_existing_prefixes,
 };
 use crate::protect_tuf::{
@@ -30,192 +38,6 @@ use crate::protect_tuf::{
 const DEPLOY_SIGSTORE_TRUSTED_ROOT: &str =
     include_str!("../../../deploy/release/sigstore/trusted_root.json");
 const SIGSTORE_BUNDLE_SUFFIX: &str = ".sigstore.json";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostPackagePlatform {
-    Windows,
-    MacOs,
-    LinuxDeb,
-    LinuxRpm,
-}
-
-#[derive(Debug)]
-pub(crate) struct TempStagingGuard {
-    pub dir: PathBuf,
-}
-
-#[derive(Debug)]
-pub enum PendingProtectCommit {
-    TufWatermarks(crate::airgap::verify_artefact_tuf::PendingTufWatermarks),
-    AirgapState(crate::airgap::airgap_verify_flow::PendingAirgapState),
-}
-
-#[derive(Debug)]
-pub struct VerifiedProtectPackage {
-    pub installer_path: PathBuf,
-    pub platform: HostPackagePlatform,
-    pub package_sha256: String,
-    pub source_label: &'static str,
-    pub source_display: String,
-    pub verification_detail: String,
-    pub pending_commit: Option<PendingProtectCommit>,
-    _staging: Option<TempStagingGuard>,
-}
-
-impl PendingProtectCommit {
-    pub fn commit(self) -> Result<(), EnrolCliError> {
-        let res = match self {
-            Self::TufWatermarks(pending) => pending.commit(),
-            Self::AirgapState(pending) => pending.commit(),
-        };
-        res.map_err(map_airgap_err)
-    }
-}
-
-impl HostPackagePlatform {
-    #[must_use]
-    pub fn current_candidates() -> &'static [Self] {
-        #[cfg(windows)]
-        {
-            &[Self::Windows]
-        }
-        #[cfg(target_os = "macos")]
-        {
-            &[Self::MacOs]
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            if is_rpm_first_distro() {
-                &[Self::LinuxRpm, Self::LinuxDeb]
-            } else {
-                &[Self::LinuxDeb, Self::LinuxRpm]
-            }
-        }
-        #[cfg(not(any(windows, unix)))]
-        {
-            &[]
-        }
-    }
-
-    #[must_use]
-    pub const fn extension(self) -> &'static str {
-        match self {
-            Self::Windows => ".msi",
-            Self::MacOs => ".pkg",
-            Self::LinuxDeb => ".deb",
-            Self::LinuxRpm => ".rpm",
-        }
-    }
-
-    #[must_use]
-    pub fn from_filename(name: &str) -> Option<Self> {
-        let lower = name.to_ascii_lowercase();
-        [Self::Windows, Self::MacOs, Self::LinuxDeb, Self::LinuxRpm]
-            .into_iter()
-            .find(|plat| lower.ends_with(plat.extension()))
-    }
-}
-
-impl TempStagingGuard {
-    pub(crate) fn create(label: &str) -> Result<Self, EnrolCliError> {
-        let base = private_staging_base_dir();
-        let dir = base.join(format!(
-            "grdr-protect-{label}-{}",
-            uuid::Uuid::now_v7().simple()
-        ));
-        reject_symlinks_on_existing_prefixes(&dir).map_err(verify_err)?;
-        ensure_safe_dir_all(&dir, true)
-            .map_err(|e| verify_err(format!("create private staging dir: {e}")))?;
-        Ok(Self { dir })
-    }
-}
-
-fn private_staging_base_dir() -> PathBuf {
-    #[cfg(unix)]
-    let keys = ["XDG_RUNTIME_DIR", "HOME"];
-    #[cfg(windows)]
-    let keys = ["LOCALAPPDATA", "USERPROFILE"];
-    #[cfg(any(unix, windows))]
-    for key in keys {
-        if let Some(val) = std::env::var_os(key) {
-            let candidate = PathBuf::from(val);
-            if candidate.is_absolute()
-                && reject_symlinks_on_existing_prefixes(&candidate).is_ok()
-                && grdr_peer_os::fs_open::open_nofollow_dir(&candidate)
-                    .and_then(|dir| {
-                        grdr_peer_os::fs_open::verify_open_dir_trust(&dir, &candidate, false)
-                    })
-                    .is_ok()
-            {
-                return candidate;
-            }
-        }
-    }
-    std::env::temp_dir()
-}
-
-impl Drop for TempStagingGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn is_rpm_first_distro() -> bool {
-    let has_dpkg = Path::new("/usr/bin/dpkg").exists() || Path::new("/usr/bin/apt-get").exists();
-    let has_rpm = Path::new("/usr/bin/rpm").exists() || Path::new("/usr/bin/dnf").exists();
-    has_rpm && !has_dpkg
-}
-
-pub(crate) fn no_package_source_error() -> EnrolCliError {
-    EnrolCliError::ProtectSourceUnavailable(
-        "no system package source is available; provide one using: \
-         (1) `--package <file>`, \
-         (2) `--from <bundle directory>`, or \
-         (3) configure an update source under `[updates]` in `install.toml`"
-            .to_owned(),
-    )
-}
-
-pub(crate) fn verify_err(err: impl ToString) -> EnrolCliError {
-    EnrolCliError::ProtectVerificationFailed(err.to_string())
-}
-
-pub(crate) fn map_airgap_err(err: crate::airgap::AirgapCliError) -> EnrolCliError {
-    if matches!(
-        &err,
-        crate::airgap::AirgapCliError::Io { detail, .. }
-            if crate::enrol_state::is_permission_denied_detail(detail)
-    ) {
-        return EnrolCliError::ProtectRefused {
-            code: "GRDR-ENROL-0007",
-            detail: err.to_string(),
-        };
-    }
-    verify_err(err)
-}
-
-pub(crate) fn stage_verified_package(
-    pkg_path: &Path,
-    package_sha256: String,
-    source_label: &'static str,
-    source_display: String,
-    verification_detail: String,
-    staging: Option<TempStagingGuard>,
-) -> Result<VerifiedProtectPackage, EnrolCliError> {
-    let platform = matching_platform_for_file(pkg_path)?;
-    let canonical = fs::canonicalize(pkg_path).map_err(verify_err)?;
-    Ok(VerifiedProtectPackage {
-        installer_path: canonical,
-        platform,
-        package_sha256,
-        source_label,
-        source_display,
-        verification_detail,
-        pending_commit: None,
-        _staging: staging,
-    })
-}
 
 pub(crate) fn resolve_verified_protect_package(
     opts: &ProtectOptions,
@@ -247,40 +69,6 @@ pub(crate) fn check_regular_non_symlink(path: &Path, label: &str) -> Result<(), 
     Ok(())
 }
 
-pub(crate) fn matching_platform_for_file(
-    path: &Path,
-) -> Result<HostPackagePlatform, EnrolCliError> {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| verify_err("installer filename must be valid UTF-8"))?;
-    let candidates = HostPackagePlatform::current_candidates();
-    let Some(platform) = HostPackagePlatform::from_filename(name) else {
-        return Err(verify_err(format!(
-            "unsupported package `{name}`: expected {}",
-            expected_extensions_label(candidates)
-        )));
-    };
-    if !candidates.contains(&platform) {
-        return Err(verify_err(format!(
-            "package `{name}` does not match this operating system (expected {})",
-            expected_extensions_label(candidates)
-        )));
-    }
-    Ok(platform)
-}
-
-pub(crate) fn expected_extensions_label(candidates: &[HostPackagePlatform]) -> String {
-    if candidates.is_empty() {
-        return "a native package".to_owned();
-    }
-    candidates
-        .iter()
-        .map(|p| format!("`*{}`", p.extension()))
-        .collect::<Vec<_>>()
-        .join(" or ")
-}
-
 fn sibling_sigstore_bundle(package: &Path) -> Option<PathBuf> {
     let mut os = package.as_os_str().to_os_string();
     os.push(SIGSTORE_BUNDLE_SUFFIX);
@@ -297,11 +85,19 @@ fn verify_explicit_package(
     opts: &ProtectOptions,
 ) -> Result<VerifiedProtectPackage, EnrolCliError> {
     check_regular_non_symlink(package, "--package")?;
-    let _ = matching_platform_for_file(package)?;
+    let _ = self::stage::matching_platform_for_file(package)?;
+    let file_name = package
+        .file_name()
+        .ok_or_else(|| verify_err("installer path missing filename"))?;
     let limits = airgap_limits().map_err(verify_err)?;
     let artefact_bytes =
         read_bounded_regular(package, limits.max_artefact_bytes).map_err(verify_err)?;
-    let package_sha256 = canonical_sha256(&artefact_bytes);
+    let staging = TempStagingGuard::create("pkg")?;
+    let staged_package = staging.dir.join(file_name);
+    atomic_write_bytes(&staged_package, &artefact_bytes, false).map_err(verify_err)?;
+    let staged_bytes =
+        read_bounded_regular(&staged_package, limits.max_artefact_bytes).map_err(verify_err)?;
+    let package_sha256 = canonical_sha256(&staged_bytes);
 
     let sigstore_bundle = opts
         .bundle
@@ -339,7 +135,7 @@ fn verify_explicit_package(
             }
         };
         let (report, pending_wm) = verify_artefact_offline_deferred(&VerifyArtefactRequest {
-            artefact: package,
+            artefact: &staged_package,
             bundle: bundle_path,
             trusted_root: &trusted_root_path,
             trusted_root_sha256: trusted_root_sha.as_deref(),
@@ -352,12 +148,12 @@ fn verify_explicit_package(
         .map_err(map_airgap_err)?;
 
         let mut pkg = stage_verified_package(
-            package,
+            &staged_package,
             report.artefact_sha256,
             "package file",
             package.display().to_string(),
             format!("sigstore ({})", bundle_path.display()),
-            None,
+            Some(staging),
         )?;
         pkg.pending_commit = pending_wm.map(PendingProtectCommit::TufWatermarks);
         return Ok(pkg);
@@ -371,18 +167,18 @@ fn verify_explicit_package(
             targets_path,
             &pinned,
             &tuf,
-            &artefact_bytes,
+            &staged_bytes,
             &package_sha256,
             now,
         )
         .map_err(map_airgap_err)?;
         let mut pkg = stage_verified_package(
-            package,
+            &staged_package,
             package_sha256,
             "package file",
             package.display().to_string(),
             "tuf target digest".to_owned(),
-            None,
+            Some(staging),
         )?;
         pkg.pending_commit = chain
             .pending_watermarks
@@ -537,6 +333,7 @@ fn pick_host_package_from_relative_paths<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fs_safe::ensure_safe_dir_all;
 
     #[test]
     fn temp_staging_guard_creates_private_directory_inside_trusted_base() {
@@ -555,5 +352,134 @@ mod tests {
         let handle = grdr_peer_os::fs_open::open_nofollow_dir(&staging.dir).expect("open nofollow");
         grdr_peer_os::fs_open::verify_open_dir_trust(&handle, &staging.dir, false)
             .expect("staging dir must satisfy directory trust check");
+    }
+
+    #[test]
+    fn explicit_package_and_flat_dir_stage_into_private_dir_isolated_from_post_verify_writes() {
+        use std::collections::BTreeMap;
+
+        use grdr_crypto::SigningKeypair;
+        use grdr_update::{
+            PackKind, SignerClass, SnapshotMetadata, SnapshotTargetRef, TargetDescriptor,
+            TargetsMetadata, TimestampMetadata, TufRole, TufRootKind, sign_metadata,
+        };
+
+        let dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-toctou-{}", uuid::Uuid::now_v7().simple()));
+        let _ = fs::remove_dir_all(&dir);
+        ensure_safe_dir_all(&dir, false).unwrap();
+
+        let ext = HostPackagePlatform::current_candidates()[0].extension();
+        let pkg_name = format!("grdr-agent{ext}");
+        let verified_bytes = b"verified-installer-payload".to_vec();
+        let pkg_sha = canonical_sha256(&verified_bytes);
+        let pkg_path = dir.join(&pkg_name);
+        fs::write(&pkg_path, &verified_bytes).unwrap();
+
+        let key = SigningKeypair::generate().unwrap();
+        let exp =
+            Timestamp::from_second(Timestamp::now().as_second().saturating_add(86_400)).unwrap();
+        let root = crate::airgap::airgap_s31_extended::mk_s31_root(TufRootKind::Project, &key, exp)
+            .unwrap();
+        let targets = sign_metadata(
+            TargetsMetadata {
+                role: TufRole::Targets,
+                version: 1,
+                expires: exp,
+                targets: BTreeMap::from([(
+                    format!("packages/{pkg_name}"),
+                    TargetDescriptor {
+                        role: TufRole::Targets,
+                        pack_kind: PackKind::SchemaPolicy,
+                        signer_class: SignerClass::ProjectContent,
+                        version: "0.1.0".to_owned(),
+                        generation: 1,
+                        sha256: pkg_sha.clone(),
+                        length: u64::try_from(verified_bytes.len()).unwrap(),
+                    },
+                )]),
+            },
+            &[&key],
+        )
+        .unwrap();
+        let targets_raw = serde_json::to_vec(&targets.signed).unwrap();
+        let snap = sign_metadata(
+            SnapshotMetadata {
+                version: 1,
+                expires: exp,
+                meta: BTreeMap::from([(
+                    TufRole::Targets,
+                    SnapshotTargetRef {
+                        version: 1,
+                        sha256: canonical_sha256(&targets_raw),
+                        length: u64::try_from(targets_raw.len()).unwrap(),
+                    },
+                )]),
+                published_unix_s: None,
+            },
+            &[&key],
+        )
+        .unwrap();
+        let snap_raw = serde_json::to_vec(&snap.signed).unwrap();
+        let ts = sign_metadata(
+            TimestampMetadata {
+                version: 1,
+                expires: exp,
+                snapshot: SnapshotTargetRef {
+                    version: 1,
+                    sha256: canonical_sha256(&snap_raw),
+                    length: u64::try_from(snap_raw.len()).unwrap(),
+                },
+            },
+            &[&key],
+        )
+        .unwrap();
+        let root_path = dir.join("root.json");
+        let ts_path = dir.join("timestamp.json");
+        let snap_path = dir.join("snapshot.json");
+        let targets_path = dir.join("targets.json");
+        fs::write(&root_path, serde_json::to_vec(&root).unwrap()).unwrap();
+        fs::write(&ts_path, serde_json::to_vec(&ts).unwrap()).unwrap();
+        fs::write(&snap_path, serde_json::to_vec(&snap).unwrap()).unwrap();
+        fs::write(&targets_path, serde_json::to_vec(&targets).unwrap()).unwrap();
+
+        let state_dir = dir.join("state");
+        let fp = crate::airgap::airgap_bundle_tuf::root_fingerprint(&root.signed).unwrap();
+        let opts = ProtectOptions {
+            root: Some(root_path),
+            expected_fingerprint: Some(fp),
+            tuf_timestamp: Some(ts_path),
+            tuf_snapshot: Some(snap_path),
+            tuf_targets: Some(targets_path),
+            state_dir: Some(state_dir),
+            ..ProtectOptions::default()
+        };
+        let verified = verify_explicit_package(&pkg_path, &opts)
+            .expect("explicit package must verify via private staging copy");
+        assert_ne!(
+            verified.installer_path,
+            fs::canonicalize(&pkg_path).unwrap(),
+            "installer_path must be privately staged, not original caller path"
+        );
+        assert_eq!(verified.package_sha256, pkg_sha);
+        fs::write(&pkg_path, b"mutated-after-verification").unwrap();
+        assert_eq!(
+            fs::read(&verified.installer_path).unwrap(),
+            verified_bytes,
+            "post-verification mutation of original file must not alter staged installer bytes"
+        );
+
+        fs::write(&pkg_path, &verified_bytes).unwrap();
+        let flat = verify_package_in_flat_directory(&dir, &opts)
+            .expect("flat directory verify must also stage into private directory");
+        assert_ne!(flat.installer_path, fs::canonicalize(&pkg_path).unwrap());
+        fs::write(&pkg_path, b"mutated-after-flat-verify").unwrap();
+        assert_eq!(
+            fs::read(&flat.installer_path).unwrap(),
+            verified_bytes,
+            "post-verification mutation must not alter flat-directory staged installer bytes"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

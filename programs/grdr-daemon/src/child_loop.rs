@@ -825,7 +825,23 @@ mod tests {
                 .to_string()
                 .replace('\\', "\\\\")
         );
-        std::fs::write(state_dir.join("install.toml"), install_toml).unwrap();
+        std::fs::write(state_dir.join("install.toml"), &install_toml).unwrap();
+        let stripped_args = build_updater_args(
+            &state_dir,
+            &data_dir,
+            None,
+            InstallProfile::Protected,
+            UpdateAuthorityKind::SelfManaged,
+        )
+        .unwrap();
+        assert!(
+            stripped_args
+                .windows(2)
+                .any(|w| { w == ["--pgp-keyring", &default_keyring.display().to_string()] }),
+            "untrusted custom state_dir install.toml must not override Protected pgp_keyring_path"
+        );
+
+        std::fs::write(data_dir.join("install.toml"), install_toml).unwrap();
         let configured_args = build_updater_args(
             &state_dir,
             &data_dir,

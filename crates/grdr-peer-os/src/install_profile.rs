@@ -51,12 +51,8 @@ pub fn detect_install_profile() -> grdr_model::InstallProfile {
     grdr_wire::data_dirs::resolve_service_install_profile(
         platform,
         |path| {
-            crate::fs_open::read_trusted_file_bounded(
-                path,
-                true,
-                grdr_wire::data_dirs::INSTALL_MODE_MAX_BYTES,
-            )
-            .ok()
+            let max_bytes = grdr_wire::data_dirs::install_mode_max_bytes().ok()?;
+            crate::fs_open::read_trusted_file_bounded(path, true, max_bytes).ok()
         },
         protected_endpoint_or_service_present,
     )
@@ -96,10 +92,15 @@ fn unix_socket_is_trusted_and_live(socket_path: &Path) -> bool {
     {
         return false;
     }
-    matches!(
-        UnixStream::connect(socket_path),
-        Ok(_) | Err(err) if err.kind() == ErrorKind::WouldBlock
-    )
+    unix_stream_connect_is_live(socket_path)
+}
+
+#[cfg(unix)]
+fn unix_stream_connect_is_live(socket_path: &Path) -> bool {
+    match UnixStream::connect(socket_path) {
+        Ok(_) => true,
+        Err(err) => err.kind() == ErrorKind::WouldBlock,
+    }
 }
 
 #[cfg(test)]
@@ -129,8 +130,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unix_socket_liveness_requires_active_listener() {
-        use std::io::ErrorKind;
-        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::os::unix::net::UnixListener;
 
         let base = std::env::var_os("XDG_RUNTIME_DIR")
             .map(std::path::PathBuf::from)
@@ -141,17 +141,11 @@ mod tests {
         let _ = std::fs::remove_file(&sock_path);
 
         let listener = UnixListener::bind(&sock_path).expect("bind live socket");
-        let live_ok = matches!(
-            UnixStream::connect(&sock_path),
-            Ok(_) | Err(err) if err.kind() == ErrorKind::WouldBlock
-        );
+        let live_ok = super::unix_stream_connect_is_live(&sock_path);
         assert!(live_ok);
 
         drop(listener);
-        let stale_ok = matches!(
-            UnixStream::connect(&sock_path),
-            Ok(_) | Err(err) if err.kind() == ErrorKind::WouldBlock
-        );
+        let stale_ok = super::unix_stream_connect_is_live(&sock_path);
         assert!(
             !stale_ok,
             "stale socket without live listener must not probe live"
