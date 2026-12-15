@@ -297,9 +297,12 @@ pub fn resolve_correlation_join(candidates: &[JoinCandidate], ctx: &JoinContext)
     }
 
     let grade = grade_for_evidence(ctx.provenance, best.key_kind, best.k4_strength, true);
-    let actor_kind = match best.key_kind {
-        CorrelationKeyKind::K6HeuristicFallback => SessionActorKind::Undetermined,
-        _ => SessionActorKind::Agent,
+    let actor_kind = if grade < min_agent_grade_for_host(ctx.host_sharing)
+        || best.key_kind == CorrelationKeyKind::K6HeuristicFallback
+    {
+        SessionActorKind::Undetermined
+    } else {
+        SessionActorKind::Agent
     };
     JoinResult::Matched {
         session_id: best.session_id.clone(),
@@ -360,6 +363,13 @@ fn compare_candidates(a: &JoinCandidate, b: &JoinCandidate) -> std::cmp::Orderin
 
 fn same_rank(a: &JoinCandidate, b: &JoinCandidate) -> bool {
     compare_candidates(a, b) == std::cmp::Ordering::Equal
+}
+
+const fn min_agent_grade_for_host(host_sharing: HostSharingMode) -> EvidenceGrade {
+    match host_sharing {
+        HostSharingMode::IsolatedAgentTree => EvidenceGrade::Grade1,
+        HostSharingMode::SharedHostProcess => EvidenceGrade::Grade2,
+    }
 }
 
 const fn consumption_rank(c: JoinConsumptionState) -> u8 {
@@ -441,6 +451,96 @@ mod tests {
             JoinResult::Matched {
                 actor_kind: SessionActorKind::Agent,
                 grade: EvidenceGrade::Grade4,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn grade0_and_uncorroborated_shared_host_below_grade2_return_undetermined() {
+        for key_kind in [
+            CorrelationKeyKind::K1WrapperEnv,
+            CorrelationKeyKind::K2SocketToken,
+            CorrelationKeyKind::K5CgroupKey,
+            CorrelationKeyKind::K4ProcessLineage,
+        ] {
+            let candidates = [candidate("sess-shared", key_kind)];
+            let reported_ctx = JoinContext {
+                provenance: ProvenanceKind::Reported,
+                ..shared_host_ctx()
+            };
+            assert!(matches!(
+                resolve_correlation_join(&candidates, &reported_ctx),
+                JoinResult::Matched {
+                    grade: EvidenceGrade::Grade0,
+                    actor_kind: SessionActorKind::Undetermined,
+                    ..
+                }
+            ));
+
+            let claimed_ctx = JoinContext {
+                provenance: ProvenanceKind::Claimed,
+                ..shared_host_ctx()
+            };
+            assert!(matches!(
+                resolve_correlation_join(&candidates, &claimed_ctx),
+                JoinResult::Matched {
+                    grade: EvidenceGrade::Grade1,
+                    actor_kind: SessionActorKind::Undetermined,
+                    ..
+                }
+            ));
+        }
+
+        let isolated_reported = JoinContext {
+            host_sharing: HostSharingMode::IsolatedAgentTree,
+            provenance: ProvenanceKind::Reported,
+            ..shared_host_ctx()
+        };
+        assert!(matches!(
+            resolve_correlation_join(
+                &[candidate("sess-iso", CorrelationKeyKind::K1WrapperEnv)],
+                &isolated_reported
+            ),
+            JoinResult::Matched {
+                grade: EvidenceGrade::Grade0,
+                actor_kind: SessionActorKind::Undetermined,
+                ..
+            }
+        ));
+
+        let isolated_claimed = JoinContext {
+            host_sharing: HostSharingMode::IsolatedAgentTree,
+            provenance: ProvenanceKind::Claimed,
+            ..shared_host_ctx()
+        };
+        assert!(matches!(
+            resolve_correlation_join(
+                &[candidate("sess-iso", CorrelationKeyKind::K1WrapperEnv)],
+                &isolated_claimed
+            ),
+            JoinResult::Matched {
+                grade: EvidenceGrade::Grade1,
+                actor_kind: SessionActorKind::Agent,
+                ..
+            }
+        ));
+
+        let shared_observed_user = JoinContext {
+            provenance: ProvenanceKind::ObservedUser,
+            ..shared_host_ctx()
+        };
+        assert!(matches!(
+            resolve_correlation_join(
+                &[candidate(
+                    "sess-shared-u",
+                    CorrelationKeyKind::K4ProcessLineage
+                )],
+                &shared_observed_user
+            ),
+            JoinResult::Matched {
+                grade: EvidenceGrade::Grade2,
+                actor_kind: SessionActorKind::Agent,
                 ..
             }
         ));

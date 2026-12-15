@@ -357,7 +357,7 @@ impl Engine {
             .unwrap_or(0)
             .saturating_add(1);
         if !self.approval_streaks.contains_key(&session_id)
-            && self.approval_streaks.len() >= self.max_tracked_sessions
+            && self.approval_streaks.len() >= self.session_join_limits.max_tracked_sessions
             && let Some(evict) = self
                 .approval_streaks
                 .keys()
@@ -372,7 +372,7 @@ impl Engine {
         self.session_state_seq = self.session_state_seq.saturating_add(1);
         if next_streak >= APPROVAL_STREAK_LIMIT {
             if !self.frozen_sessions.contains(&session_id)
-                && self.frozen_sessions.len() >= self.max_tracked_sessions
+                && self.frozen_sessions.len() >= self.session_join_limits.max_tracked_sessions
             {
                 return Err(PolicyError::ValidationFailed {
                     rule_id: "grdr.approval-streak".into(),

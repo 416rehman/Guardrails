@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use grdr_model::{ApprovalGrade, IdentityMode};
-use grdr_schema::limits::{EndpointSessionJoinLimits, load_embedded_limits};
+use grdr_schema::limits::{EMBEDDED_LIMITS_TOML, load_embedded_limits, parse_limits_toml};
 use grdr_session_join::{
     AttributionRecord, ChildSpawnRequest, CorrelationKeyKind, DivergenceKind, EdgeKind,
     EvidenceGrade, GitNotesPushAssessment, GraphNodeKind, HookObservation, HostSharingMode,
@@ -480,12 +480,23 @@ fn doc06_endpoint_session_join_limits_drive_caps_depth_and_walk_bounds() {
         embedded.default_child_max_depth
     );
 
-    let custom = EndpointSessionJoinLimits {
-        max_tracked_sessions: 2,
-        default_child_max_depth: 6,
-        lineage_walk_max_hops: 1,
-        max_graph_edges: 2,
-    };
+    let modified_toml = EMBEDDED_LIMITS_TOML
+        .replacen("max_tracked_sessions = 4096", "max_tracked_sessions = 2", 1)
+        .replacen(
+            "default_child_max_depth = 4",
+            "default_child_max_depth = 6",
+            1,
+        )
+        .replacen("lineage_walk_max_hops = 32", "lineage_walk_max_hops = 1", 1)
+        .replacen("max_graph_edges = 8192", "max_graph_edges = 2", 1);
+    let custom = parse_limits_toml(&modified_toml)
+        .expect("modified [endpoint.session_join] limits parse")
+        .endpoint
+        .session_join;
+    assert_eq!(custom.max_tracked_sessions, 2);
+    assert_eq!(custom.default_child_max_depth, 6);
+    assert_eq!(custom.lineage_walk_max_hops, 1);
+    assert_eq!(custom.max_graph_edges, 2);
 
     let mut reg = SessionRegistry::with_limits("boot-cap", custom.clone());
     let first = reg

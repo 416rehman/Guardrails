@@ -135,6 +135,12 @@ fn doc06_enforcement_overlay_carries_taint_denials_and_stricter_ceiling() {
     let child = overlay
         .spawn_child_session("s-2", "s-child", Mode::Watch, &[ActionClass::NetConnect])
         .unwrap();
+    assert_eq!(
+        child.grant_inheritance,
+        GrantInheritancePolicy::NeverInherited
+    );
+    assert_eq!(child.prior_denials, 1);
+    assert!(child.taint_labels.contains("secret-read"));
     assert_eq!(child.constraints.ceiling_mode, Mode::Ask);
     assert!(
         child
@@ -149,4 +155,84 @@ fn doc06_enforcement_overlay_carries_taint_denials_and_stricter_ceiling() {
             .contains(&ActionClass::NetConnect)
     );
     assert_eq!(stricter_mode(Mode::Watch, Mode::Block), Mode::Block);
+}
+
+#[test]
+fn doc06_enforcement_overlay_rejects_capacity_exhaustion_and_invalid_session_ids() {
+    let mut overlay = SessionEnforcementOverlay::with_max_tracked_sessions(2);
+
+    assert_eq!(
+        overlay
+            .add_taint("unknown", "secret-read")
+            .unwrap_err()
+            .code,
+        "GRDR-SESS-0001"
+    );
+    assert_eq!(
+        overlay.record_denial("unknown").unwrap_err().code,
+        "GRDR-SESS-0001"
+    );
+    assert_eq!(
+        overlay.resume_session("unknown", "s2").unwrap_err().code,
+        "GRDR-SESS-0001"
+    );
+    assert_eq!(
+        overlay
+            .spawn_child_session("unknown", "s-child", Mode::Watch, &[])
+            .unwrap_err()
+            .code,
+        "GRDR-SESS-0001"
+    );
+
+    assert_eq!(
+        overlay
+            .register_session("", SessionEnforcementConstraints::default())
+            .unwrap_err()
+            .code,
+        "GRDR-SESS-0001"
+    );
+
+    overlay
+        .register_session("s-1", SessionEnforcementConstraints::default())
+        .unwrap();
+    assert_eq!(
+        overlay
+            .register_session("s-1", SessionEnforcementConstraints::default())
+            .unwrap_err()
+            .code,
+        "GRDR-SESS-0001"
+    );
+    assert_eq!(
+        overlay.resume_session("s-1", "s-1").unwrap_err().code,
+        "GRDR-SESS-0001"
+    );
+    assert_eq!(
+        overlay
+            .spawn_child_session("s-1", "  ", Mode::Watch, &[])
+            .unwrap_err()
+            .code,
+        "GRDR-SESS-0001"
+    );
+
+    overlay
+        .spawn_child_session("s-1", "s-child", Mode::Ask, &[])
+        .unwrap();
+    assert_eq!(
+        overlay
+            .register_session("s-3", SessionEnforcementConstraints::default())
+            .unwrap_err()
+            .code,
+        "GRDR-SESS-0002"
+    );
+    assert_eq!(
+        overlay.resume_session("s-1", "s-4").unwrap_err().code,
+        "GRDR-SESS-0002"
+    );
+    assert_eq!(
+        overlay
+            .spawn_child_session("s-1", "s-5", Mode::Block, &[])
+            .unwrap_err()
+            .code,
+        "GRDR-SESS-0002"
+    );
 }

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_model::eval::CacheScope;
 use grdr_model::{ExecutedVerb, Grant, GrantScope, KillSwitchState, Mode, PolicyPack, Verdict};
+use grdr_schema::limits::EndpointSessionJoinLimits;
 use jiff::Timestamp;
 
 use super::PolicyError;
@@ -64,7 +65,7 @@ pub struct Engine {
     pub(crate) shared_written_files: WrittenFileLabels,
     pub(crate) session_state_seq: u64,
     pub(crate) verdict_cache: BTreeMap<String, CachedVerdictEntry>,
-    pub(crate) max_tracked_sessions: usize,
+    pub(crate) session_join_limits: EndpointSessionJoinLimits,
 }
 
 impl Engine {
@@ -73,17 +74,22 @@ impl Engine {
         snapshot_key: [u8; 32],
         now: Timestamp,
     ) -> Result<Self, PolicyError> {
+        let session_join_limits = load_session_join_limits()?;
+        Self::load_with_session_join_limits(bundle, snapshot_key, session_join_limits, now)
+    }
+
+    pub(crate) fn load_with_session_join_limits(
+        bundle: VerifiedBundle,
+        snapshot_key: [u8; 32],
+        session_join_limits: EndpointSessionJoinLimits,
+        now: Timestamp,
+    ) -> Result<Self, PolicyError> {
         if snapshot_key == [0u8; 32] {
             return Err(PolicyError::ValidationFailed {
                 rule_id: bundle.bundle_id.clone(),
                 detail: "snapshot_key must not be all zeros".into(),
             });
         }
-        let max_tracked_sessions = grdr_schema::limits::load_embedded_limits()
-            .map_err(|source| PolicyError::LimitsUnavailable { source })?
-            .endpoint
-            .session_join
-            .max_tracked_sessions;
         let (effective_packs, compiled, interest, layer_overrides) =
             compile_verified_bundle(&bundle, now)?;
         Ok(Self {
@@ -108,7 +114,7 @@ impl Engine {
             shared_written_files: WrittenFileLabels::default(),
             session_state_seq: 0,
             verdict_cache: BTreeMap::new(),
-            max_tracked_sessions,
+            session_join_limits,
         })
     }
 
@@ -304,20 +310,17 @@ impl Engine {
         snapshot_key: &[u8; 32],
         now: Timestamp,
     ) -> Result<Self, PolicyError> {
-        let max_tracked_sessions = grdr_schema::limits::load_embedded_limits()
-            .map_err(|source| PolicyError::LimitsUnavailable { source })?
-            .endpoint
-            .session_join
-            .max_tracked_sessions;
+        let session_join_limits = load_session_join_limits()?;
         validate_snapshot_envelope(
             &bundle,
             &snapshot,
             snapshot_key,
             MAX_ACTIVE_GRANTS,
-            max_tracked_sessions,
+            session_join_limits.max_tracked_sessions,
             MAX_SPENT_TOMBSTONES,
         )?;
-        let mut engine = Self::load(bundle, *snapshot_key, now)?;
+        let mut engine =
+            Self::load_with_session_join_limits(bundle, *snapshot_key, session_join_limits, now)?;
         if engine.compiled.effective_hash != snapshot.effective_hash {
             return Err(PolicyError::SnapshotCorrupt {
                 detail: format!(
@@ -493,4 +496,10 @@ impl Engine {
             session_state_seq: self.session_state_seq,
         })
     }
+}
+
+fn load_session_join_limits() -> Result<EndpointSessionJoinLimits, PolicyError> {
+    grdr_schema::limits::load_embedded_limits()
+        .map(|cfg| cfg.endpoint.session_join)
+        .map_err(|source| PolicyError::LimitsUnavailable { source })
 }

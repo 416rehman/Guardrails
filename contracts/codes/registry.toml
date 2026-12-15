@@ -609,7 +609,7 @@ GRDR-SENSOR-0004 = { owner = "grdr-sensor-linux", file = "crates/grdr-sensor-lin
 GRDR-SENSOR-0005 = { owner = "grdr-sensor-linux", file = "crates/grdr-sensor-linux/src/lib.rs" }
 GRDR-SENSOR-0006 = { owner = "grdr-sensor-linux", file = "crates/grdr-sensor-linux/src/lib.rs" }
 GRDR-SESS-0001 = { owner = "grdr-session-join", file = "crates/grdr-session-join/src/lifecycle.rs", shared_with = ["grdr-core"] }
-GRDR-SESS-0002 = { owner = "grdr-session-join", file = "crates/grdr-session-join/src/lifecycle.rs" }
+GRDR-SESS-0002 = { owner = "grdr-session-join", file = "crates/grdr-session-join/src/lifecycle.rs", shared_with = ["grdr-core"] }
 GRDR-SESS-0003 = { owner = "grdr-session-join", file = "crates/grdr-session-join/src/graph.rs", shared_with = ["grdr-discover"] }
 GRDR-SESS-0004 = { owner = "grdr-session-join", file = "crates/grdr-session-join/src/reconcile.rs" }
 GRDR-STORE-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }

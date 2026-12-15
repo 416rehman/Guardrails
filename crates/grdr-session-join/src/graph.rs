@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use grdr_crypto::{domain_hmac_sha256, encode_lower_hex};
 use grdr_model::{ApprovalGrade, CodedError, IdentityMode, sanitize_log_fragment};
-use grdr_schema::limits::{EndpointSessionJoinLimits, load_embedded_limits};
+use grdr_schema::limits::EndpointSessionJoinLimits;
 use serde::{Deserialize, Serialize};
 
-use super::lifecycle::LineageDepthConstraints;
+use super::lifecycle::{LineageDepthConstraints, load_session_join_limits};
 use super::outward::MIN_OUTWARD_HMAC_KEY_LEN;
 
 const OUTWARD_PSEUDONYM_DOMAIN: &str = "grdr.session.outward.v1";
@@ -89,14 +89,7 @@ pub struct LineageGraph {
 
 impl LineageGraph {
     pub fn new() -> Result<Self, CodedError> {
-        let cfg = load_embedded_limits().map_err(|err| {
-            CodedError::new(
-                "GRDR-SESS-0001",
-                format!("failed to load embedded [endpoint.session_join] limits: {err}"),
-                "Verify contracts/limits.toml passes grdr-schema validation.",
-            )
-        })?;
-        Ok(Self::with_limits(cfg.endpoint.session_join))
+        Ok(Self::with_limits(load_session_join_limits()?))
     }
 
     #[must_use]

@@ -38,7 +38,7 @@ impl Engine {
 
     pub(crate) fn allocate_session_slot(&mut self, session_id: &str, now: Timestamp) -> bool {
         if !self.sessions.contains_key(session_id)
-            && self.sessions.len() >= self.max_tracked_sessions
+            && self.sessions.len() >= self.session_join_limits.max_tracked_sessions
         {
             let evict_id = self
                 .session_lru_seq
@@ -91,7 +91,10 @@ impl Engine {
         }
         let parent_exists = self.sessions.contains_key(&parent_session_id);
         let child_new = !self.sessions.contains_key(&child_session_id);
-        if parent_exists && child_new && self.sessions.len() >= self.max_tracked_sessions {
+        if parent_exists
+            && child_new
+            && self.sessions.len() >= self.session_join_limits.max_tracked_sessions
+        {
             let _ = self.allocate_session_slot(&child_session_id, now);
         }
         let sub = {
