@@ -72,6 +72,8 @@ pub(crate) struct CheckInDirective {
     pub(crate) checkin_signature_b64: String,
     #[serde(default)]
     pub(crate) spki_pins: Vec<String>,
+    #[serde(default)]
+    pub(crate) allow_enrol: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -429,6 +431,8 @@ pub(crate) fn degraded_event(
         checkin_blob: Vec::new(),
         staged_manifest_path: String::new(),
         degraded_reason: err.to_string(),
+        error_code: err.code().to_owned(),
+        refusal_final: err.is_final(),
         ..UplinkEventFrame::default()
     }
 }

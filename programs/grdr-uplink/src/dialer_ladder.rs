@@ -110,7 +110,7 @@ pub struct ResolvedProxyEndpoint {
 pub struct ValidatedDialPlan {
     pub host: String,
     pub port: u16,
-    pub selected_ip: IpAddr,
+    pub selected_ip: Option<IpAddr>,
     pub selected_proxy_ip: Option<IpAddr>,
     pub proxy: ProxySelection,
     pub rung: TransportRung,

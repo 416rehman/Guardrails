@@ -14,7 +14,7 @@ use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::rpc::activity_reads::{record_sensitive_read_with_access_audit, tenant_ctx};
 use crate::store::access_audit::AccessChannel;
-use crate::store::{AppState, OutboxMode, org_owns_device, org_owns_record};
+use crate::store::{AppState, OutboxMode, org_owns_record};
 
 use super::secrecy::{
     filter_device_for_mcp, is_self_lineage, method_forbidden, sanitize_finding_for_mcp,
@@ -96,6 +96,9 @@ async fn read_method(
             Ok(json!({ "status": "SERVER_HEALTH_HEALTHY" }))
         }
         "/grdr.api.overview.v1alpha1.OverviewService/GetOverview" => {
+            let devices = state.devices_in(&auth.tenant_id).await?;
+            let total_devices = devices.len();
+            let online_devices = devices.iter().filter(|d| d.online).count();
             let ov = state.overview(&auth.tenant_id).await;
             let local = state.outbox_mode() != OutboxMode::Shared;
             let guard = state.inner.read().await;
@@ -108,61 +111,48 @@ async fn read_method(
                 })
                 .count();
             Ok(json!({
-                "totalDevices": ov.total_devices,
-                "onlineDevices": ov.online_devices,
+                "totalDevices": total_devices,
+                "onlineDevices": online_devices,
                 "openFindings": ov.open_findings.saturating_sub(hidden_findings),
             }))
         }
         "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices" => {
-            Ok(filtered_devices_json(state, auth).await)
+            filtered_devices_json(state, auth).await
         }
         "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents" => {
-            let local = state.outbox_mode() != OutboxMode::Shared;
-            let guard = state.inner.read().await;
-            let mut items = Vec::new();
-            for dev in guard
-                .devices
-                .iter()
-                .filter(|d| org_owns_device(&guard, &auth.tenant_id, &d.id, local))
-            {
-                for agent in &dev.agents {
-                    if is_self_lineage(auth, None, Some(&agent.id))
-                        || is_self_lineage(auth, None, Some(&agent.name))
-                    {
-                        continue;
-                    }
-                    items.push(json!({
-                        "deviceId": dev.id,
-                        "deviceName": dev.hostname,
-                        "agent": agent_to_proto(agent),
-                    }));
-                }
-            }
+            let rows = state.agent_rows_in(&auth.tenant_id).await?;
+            let items: Vec<_> = rows
+                .into_iter()
+                .filter(|row| {
+                    !is_self_lineage(auth, None, Some(&row.agent.id))
+                        && !is_self_lineage(auth, None, Some(&row.agent.name))
+                })
+                .map(|row| {
+                    json!({
+                        "deviceId": row.device_id,
+                        "deviceName": row.device_name,
+                        "agent": agent_to_proto(&row.agent),
+                    })
+                })
+                .collect();
             Ok(sanitize_json_tree_untrusted(
                 json!({ "agents": items }),
                 "inventory.agents",
             ))
         }
         "/grdr.api.inventory.v1alpha1.InventoryService/ListMcpServers" => {
-            let local = state.outbox_mode() != OutboxMode::Shared;
-            let guard = state.inner.read().await;
-            let mut items = Vec::new();
-            for dev in guard
-                .devices
-                .iter()
-                .filter(|d| org_owns_device(&guard, &auth.tenant_id, &d.id, local))
-            {
-                for server in &dev.mcp_servers {
-                    if is_self_lineage(auth, None, Some(&server.source_agent)) {
-                        continue;
-                    }
-                    items.push(json!({
-                        "deviceId": dev.id,
-                        "deviceName": dev.hostname,
-                        "server": mcp_to_proto(server),
-                    }));
-                }
-            }
+            let rows = state.mcp_rows_in(&auth.tenant_id).await?;
+            let items: Vec<_> = rows
+                .into_iter()
+                .filter(|row| !is_self_lineage(auth, None, Some(&row.server.source_agent)))
+                .map(|row| {
+                    json!({
+                        "deviceId": row.device_id,
+                        "deviceName": row.device_name,
+                        "server": mcp_to_proto(&row.server),
+                    })
+                })
+                .collect();
             Ok(sanitize_json_tree_untrusted(
                 json!({ "mcpServers": items }),
                 "inventory.mcp_servers",
@@ -170,8 +160,8 @@ async fn read_method(
         }
         "/grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts" => {
             let artifacts: Vec<_> = state
-                .artifacts_for(&auth.tenant_id)
-                .await
+                .artifacts_in(&auth.tenant_id)
+                .await?
                 .iter()
                 .filter(|a| !is_self_lineage(auth, None, Some(&a.source_agent)))
                 .map(artifact_to_proto)
@@ -237,71 +227,76 @@ async fn read_method(
     }
 }
 
-pub async fn filtered_devices_json(state: &AppState, auth: &AuthContext) -> Value {
+pub async fn filtered_devices_json(
+    state: &AppState,
+    auth: &AuthContext,
+) -> Result<Value, ApiError> {
     let devices: Vec<_> = state
-        .devices_for(&auth.tenant_id)
-        .await
+        .devices_in(&auth.tenant_id)
+        .await?
         .iter()
         .map(|d| device_to_proto(&filter_device_for_mcp(d, auth)))
         .collect();
-    sanitize_json_tree_untrusted(json!({ "devices": devices }), "inventory.devices")
+    Ok(sanitize_json_tree_untrusted(
+        json!({ "devices": devices }),
+        "inventory.devices",
+    ))
 }
 
-pub async fn search_inventory_filtered(state: &AppState, auth: &AuthContext) -> Value {
+pub async fn search_inventory_filtered(
+    state: &AppState,
+    auth: &AuthContext,
+) -> Result<Value, ApiError> {
     let devices: Vec<_> = state
-        .devices_for(&auth.tenant_id)
-        .await
+        .devices_in(&auth.tenant_id)
+        .await?
         .iter()
         .map(|d| device_to_proto(&filter_device_for_mcp(d, auth)))
         .collect();
     let artifact_count = state
-        .artifacts_for(&auth.tenant_id)
-        .await
+        .artifacts_in(&auth.tenant_id)
+        .await?
         .into_iter()
         .filter(|a| !is_self_lineage(auth, None, Some(&a.source_agent)))
         .count();
-    sanitize_json_tree_untrusted(
+    Ok(sanitize_json_tree_untrusted(
         json!({
             "devices": devices,
             "artifactCount": artifact_count,
         }),
         "inventory.devices",
-    )
+    ))
 }
 
-pub async fn coverage_filtered(state: &AppState, auth: &AuthContext) -> Value {
-    let ov = state.overview(&auth.tenant_id).await;
-    let local = state.outbox_mode() != OutboxMode::Shared;
-    let guard = state.inner.read().await;
-    let mut hidden_agents = 0usize;
-    let mut hidden_mcp = 0usize;
-    for dev in guard
-        .devices
-        .iter()
-        .filter(|d| org_owns_device(&guard, &auth.tenant_id, &d.id, local))
-    {
-        hidden_agents = hidden_agents.saturating_add(
+pub async fn coverage_filtered(state: &AppState, auth: &AuthContext) -> Result<Value, ApiError> {
+    let devices = state.devices_in(&auth.tenant_id).await?;
+    let total_devices = devices.len();
+    let online_devices = devices.iter().filter(|d| d.online).count();
+    let mut total_agents = 0usize;
+    let mut total_mcp_servers = 0usize;
+    for dev in &devices {
+        total_agents = total_agents.saturating_add(
             dev.agents
                 .iter()
                 .filter(|a| {
-                    is_self_lineage(auth, None, Some(&a.id))
-                        || is_self_lineage(auth, None, Some(&a.name))
+                    !is_self_lineage(auth, None, Some(&a.id))
+                        && !is_self_lineage(auth, None, Some(&a.name))
                 })
                 .count(),
         );
-        hidden_mcp = hidden_mcp.saturating_add(
+        total_mcp_servers = total_mcp_servers.saturating_add(
             dev.mcp_servers
                 .iter()
-                .filter(|s| is_self_lineage(auth, None, Some(&s.source_agent)))
+                .filter(|s| !is_self_lineage(auth, None, Some(&s.source_agent)))
                 .count(),
         );
     }
-    json!({
-        "totalDevices": ov.total_devices,
-        "onlineDevices": ov.online_devices,
-        "totalAgents": ov.total_agents.saturating_sub(hidden_agents),
-        "totalMcpServers": ov.total_mcp_servers.saturating_sub(hidden_mcp),
-    })
+    Ok(json!({
+        "totalDevices": total_devices,
+        "onlineDevices": online_devices,
+        "totalAgents": total_agents,
+        "totalMcpServers": total_mcp_servers,
+    }))
 }
 
 pub(super) async fn dispatch_list_sessions(

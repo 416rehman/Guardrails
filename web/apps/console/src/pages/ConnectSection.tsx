@@ -26,7 +26,13 @@ import {
   VStack,
 } from "@grdr/ui";
 import { ConnectMdmAndIntegrations } from "./ConnectMdmAndIntegrations";
-import { ConnectWaveKeysSection, type RevokeKeyResult } from "./ConnectWaveKeysSection";
+import { ConnectAdmissionsSection } from "./ConnectAdmissionsSection";
+import {
+  ConnectWaveKeysSection,
+  DEFAULT_WAVE_KEY_FORM,
+  type RevokeKeyResult,
+  type WaveKeyForm,
+} from "./ConnectWaveKeysSection";
 
 type ConnectLoadState =
   | { kind: "loading" }
@@ -60,15 +66,12 @@ export function ConnectSection() {
   const [platform, setPlatform] = useState<string>("macos");
   const [copyState, setCopyState] = useState<CopyState>({ kind: "idle" });
 
-  const [keyLabel, setKeyLabel] = useState("Finance Pilot");
-  const [keyWave, setKeyWave] = useState("");
-  const [keyProfile, setKeyProfile] = useState("");
-  const [keyMaxUses, setKeyMaxUses] = useState("");
-  const [keyTtlDays, setKeyTtlDays] = useState("");
+  const [keyForm, setKeyForm] = useState<WaveKeyForm>(DEFAULT_WAVE_KEY_FORM);
   const [issueState, setIssueState] = useState<IssueKeyState>({ kind: "idle" });
 
   const [mdmFormat, setMdmFormat] = useState<MdmFormat>("intune_win32");
   const [selectedKeyId, setSelectedKeyId] = useState<string>("");
+  const [mdmKey, setMdmKey] = useState("");
   const [includeBrowser, setIncludeBrowser] = useState<"enabled" | "disabled">("enabled");
   const [updateAuthority, setUpdateAuthority] = useState<"managed" | "self">("managed");
   const [mdmState, setMdmState] = useState<MdmRenderState>({ kind: "idle" });
@@ -81,21 +84,30 @@ export function ConnectSection() {
     try {
       const next = await api.getConnectConfig();
       setLoadState({ kind: "ready", config: next });
-      const defaultWave = next.default_key_wave ?? "";
-      setKeyWave((prev) => {
-        if (prev) return prev;
-        if (next.deployment_keys.length > 0 && defaultWave.startsWith("wave-")) {
-          return `wave-${next.deployment_keys.length + 1}`;
-        }
-        return defaultWave;
+      setKeyForm((prev) => {
+        const defaultWave = next.default_key_wave ?? "";
+        const wave =
+          prev.wave ||
+          (next.deployment_keys.length > 0 && defaultWave.startsWith("wave-")
+            ? `wave-${next.deployment_keys.length + 1}`
+            : defaultWave);
+        const profile =
+          prev.profile ||
+          next.default_key_profile ||
+          next.deployment_key_profile_options?.[0]?.value ||
+          "";
+        const maxUses =
+          prev.maxUses ||
+          (next.default_key_max_uses && next.default_key_max_uses > 0
+            ? String(next.default_key_max_uses)
+            : "");
+        const ttlDays =
+          prev.ttlDays ||
+          (next.default_key_ttl_days && next.default_key_ttl_days > 0
+            ? String(next.default_key_ttl_days)
+            : "");
+        return { ...prev, wave, profile, maxUses, ttlDays };
       });
-      setKeyProfile((prev) => prev || next.default_key_profile || next.deployment_key_profile_options?.[0]?.value || "");
-      setKeyMaxUses((prev) =>
-        prev || (next.default_key_max_uses && next.default_key_max_uses > 0 ? String(next.default_key_max_uses) : ""),
-      );
-      setKeyTtlDays((prev) =>
-        prev || (next.default_key_ttl_days && next.default_key_ttl_days > 0 ? String(next.default_key_ttl_days) : ""),
-      );
       setSelectedKeyId((prev) => {
         if (prev && next.deployment_keys.some((k) => k.id === prev)) return prev;
         return next.deployment_keys.find((k) => k.status === "active")?.id ?? "";
@@ -127,6 +139,7 @@ export function ConnectSection() {
         deployment_key_id: selectedKeyId || null,
         include_browser_extension: includeBrowser === "enabled",
         update_authority: updateAuthority,
+        enrolment_key: mdmKey,
       })
       .then((res) => {
         if (active) setMdmState({ kind: "ready", payload: res });
@@ -144,7 +157,7 @@ export function ConnectSection() {
     return () => {
       active = false;
     };
-  }, [loadedConfig, mdmFormat, selectedKeyId, includeBrowser, updateAuthority]);
+  }, [loadedConfig, mdmFormat, selectedKeyId, mdmKey, includeBrowser, updateAuthority]);
 
   async function writeClipboardSnippet(id: string, value: string) {
     if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
@@ -175,17 +188,26 @@ export function ConnectSection() {
   async function handleIssueKey() {
     setIssueState({ kind: "issuing" });
     try {
-      const maxUses = Math.max(1, Number.parseInt(keyMaxUses, 10) || 50);
-      const ttlDays = Math.max(1, Number.parseInt(keyTtlDays, 10) || 30);
+      const fallbackMaxUses =
+        loadedConfig?.default_key_max_uses && loadedConfig.default_key_max_uses > 0
+          ? loadedConfig.default_key_max_uses
+          : 1;
+      const fallbackTtlDays =
+        loadedConfig?.default_key_ttl_days && loadedConfig.default_key_ttl_days > 0
+          ? loadedConfig.default_key_ttl_days
+          : 1;
       const res = await api.createDeploymentKey({
-        label: keyLabel,
-        wave: keyWave,
-        install_profile: keyProfile,
-        max_uses: maxUses,
-        ttl_days: ttlDays,
+        label: keyForm.label,
+        wave: keyForm.wave,
+        install_profile: keyForm.profile,
+        max_uses: Math.max(1, Number.parseInt(keyForm.maxUses, 10) || fallbackMaxUses),
+        ttl_days: Math.max(1, Number.parseInt(keyForm.ttlDays, 10) || fallbackTtlDays),
+        requires_approval: keyForm.requiresApproval,
+        readers: keyForm.readers.split(",").map((r) => r.trim()).filter(Boolean),
       });
       setIssueState({ kind: "issued", created: res });
       setSelectedKeyId(res.key.id);
+      setMdmKey(res.plaintext_token);
       await loadConfig();
     } catch (err) {
       setIssueState({
@@ -468,27 +490,26 @@ export function ConnectSection() {
       <ConnectWaveKeysSection
         keys={config.deployment_keys}
         profileOptions={config.deployment_key_profile_options ?? []}
-        keyLabel={keyLabel}
-        onChangeKeyLabel={setKeyLabel}
-        keyWave={keyWave}
-        onChangeKeyWave={setKeyWave}
-        keyProfile={keyProfile}
-        onChangeKeyProfile={setKeyProfile}
-        keyMaxUses={keyMaxUses}
-        onChangeKeyMaxUses={setKeyMaxUses}
-        keyTtlDays={keyTtlDays}
-        onChangeKeyTtlDays={setKeyTtlDays}
+        form={keyForm}
+        onChangeForm={(patch) => setKeyForm((prev) => ({ ...prev, ...patch }))}
         issuingKey={issuingKey}
         onIssueKey={() => void handleIssueKey()}
         onRevokeKey={handleRevokeKey}
       />
+
+      <ConnectAdmissionsSection />
 
       <ConnectMdmAndIntegrations
         config={config}
         mdmFormat={mdmFormat}
         onChangeMdmFormat={setMdmFormat}
         selectedKeyId={selectedKeyId}
-        onChangeSelectedKeyId={setSelectedKeyId}
+        onChangeSelectedKeyId={(id) => {
+          setSelectedKeyId(id);
+          setMdmKey(createdKey?.key.id === id ? createdKey.plaintext_token : "");
+        }}
+        enrolmentKey={mdmKey}
+        onChangeEnrolmentKey={setMdmKey}
         includeBrowser={includeBrowser}
         onChangeIncludeBrowser={setIncludeBrowser}
         updateAuthority={updateAuthority}

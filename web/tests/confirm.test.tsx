@@ -16,7 +16,11 @@ import {
 import { App } from "@grdr/console";
 import { CONSOLE_ROUTES } from "@grdr/i18n";
 import { ComplianceGovernanceSection } from "../apps/console/src/pages/ComplianceGovernanceSection";
-import { ConnectWaveKeysSection, type RevokeKeyResult } from "../apps/console/src/pages/ConnectWaveKeysSection";
+import {
+  ConnectWaveKeysSection,
+  DEFAULT_WAVE_KEY_FORM,
+  type RevokeKeyResult,
+} from "../apps/console/src/pages/ConnectWaveKeysSection";
 import { KillSwitchSection } from "../apps/console/src/pages/KillSwitchControls";
 import { ProtectDeleteDialog } from "../apps/console/src/pages/ProtectDeleteDialog";
 import { ProtectPage } from "../apps/console/src/pages/ProtectPage";
@@ -282,19 +286,19 @@ describe("Server-checked confirmations web client and UI", () => {
             created_at: "2026-11-24T10:00:00Z",
             expires_at: "2026-12-24T10:00:00Z",
             created_by: "alice",
+            requires_approval: false,
+            readers: [],
           },
         ]}
         profileOptions={[{ value: "standard", label: "Standard" }]}
-        keyLabel=""
-        onChangeKeyLabel={() => {}}
-        keyWave=""
-        onChangeKeyWave={() => {}}
-        keyProfile="standard"
-        onChangeKeyProfile={() => {}}
-        keyMaxUses="10"
-        onChangeKeyMaxUses={() => {}}
-        keyTtlDays="30"
-        onChangeKeyTtlDays={() => {}}
+        form={{
+          ...DEFAULT_WAVE_KEY_FORM,
+          label: "",
+          profile: "standard",
+          maxUses: "10",
+          ttlDays: "30",
+        }}
+        onChangeForm={() => {}}
         issuingKey={false}
         onIssueKey={() => {}}
         onRevokeKey={onRevokeKey}

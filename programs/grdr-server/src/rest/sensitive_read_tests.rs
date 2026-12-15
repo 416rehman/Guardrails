@@ -925,6 +925,21 @@ async fn seed_rest_inventory_isolation(state: &AppState) {
         .respond
         .device_orgs
         .insert("dev-rest-foreign".into(), ALPHA_TENANT.into());
+    drop(guard);
+    for (dev_id, org_id) in [
+        ("dev-rest-default", crate::auth::DEFAULT_TENANT),
+        ("dev-rest-second", crate::auth::DEFAULT_TENANT),
+        ("dev-rest-foreign", ALPHA_TENANT),
+    ] {
+        let kp = grdr_crypto::SigningKeypair::generate().unwrap();
+        state
+            .seed_test_admitted_device(
+                dev_id,
+                org_id,
+                grdr_model::TrustedKeyInfo::device_key(kp.key_id().to_owned(), kp.public_key_b64()),
+            )
+            .unwrap();
+    }
 }
 
 #[tokio::test]
