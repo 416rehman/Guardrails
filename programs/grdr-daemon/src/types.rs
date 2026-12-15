@@ -210,15 +210,6 @@ pub(crate) enum ServerEnrolment {
     Applied(grdr_model::DeviceEnrolment),
 }
 
-impl ServerEnrolment {
-    /// Takes the terms of a verified reply; terms the record already holds stay applied.
-    pub(crate) fn observe(&mut self, terms: grdr_model::DeviceEnrolment) {
-        if !matches!(self, Self::Applied(held) if *held == terms) {
-            *self = Self::Unapplied(terms);
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct FastFloorMeta {
     inner: std::sync::Arc<std::sync::RwLock<(String, u64)>>,
@@ -243,6 +234,15 @@ pub(crate) struct RuleStateBackup {
     epoch: u64,
     prior_floor_rules: Vec<FloorRuleRecord>,
     floor: CompiledFloorCache,
+}
+
+impl ServerEnrolment {
+    /// Takes the terms of a verified reply; terms the record already holds stay applied.
+    pub(crate) fn observe(&mut self, terms: grdr_model::DeviceEnrolment) {
+        if !matches!(self, Self::Applied(held) if *held == terms) {
+            *self = Self::Unapplied(terms);
+        }
+    }
 }
 
 impl DaemonLifecycle {
