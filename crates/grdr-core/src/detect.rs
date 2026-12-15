@@ -25,7 +25,6 @@ pub mod response;
 pub mod sigma;
 mod sigma_fields;
 pub mod types;
-pub mod yaml;
 
 use std::collections::BTreeMap;
 

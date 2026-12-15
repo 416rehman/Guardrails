@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
-use grdr_core::detect::yaml::YamlValue;
+use grdr_discover::yaml::YamlValue;
 use grdr_model::CodedError;
 
 use crate::providers::{

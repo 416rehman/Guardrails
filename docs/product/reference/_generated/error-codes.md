@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (741 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (742 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -85,6 +85,7 @@ Generated automatically from `contracts/codes/registry.toml` (741 registered cod
 | `GRDR-API-0020` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0021` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0022` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
+| `GRDR-API-0023` | `grdr-server` | `programs/grdr-server/src/http_routes.rs` |
 | `GRDR-API-0099` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0401` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-API-0404` | `grdr-model` | `crates/grdr-model/src/error.rs` |
@@ -233,8 +234,8 @@ Generated automatically from `contracts/codes/registry.toml` (741 registered cod
 | `GRDR-DETECT-0005` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DETECT-0006` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DETECT-0007` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
-| `GRDR-DISC-0001` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
-| `GRDR-DISC-0002` | `grdr-core` | `crates/grdr-core/src/discover.rs` |
+| `GRDR-DISC-0001` | `grdr-discover` | `crates/grdr-discover/src/discover/behavior.rs` |
+| `GRDR-DISC-0002` | `grdr-discover` | `crates/grdr-discover/src/discover/behavior.rs` |
 | `GRDR-DISC-0100` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/main.rs` |
 | `GRDR-DISC-0101` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/cells.rs` |
 | `GRDR-DISC-0102` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/replay.rs` |

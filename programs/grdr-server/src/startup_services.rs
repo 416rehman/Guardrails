@@ -6,9 +6,11 @@ use std::sync::Arc;
 
 use grdr_model::CodedError;
 use grdr_rel_postgres::PostgresRelationalStore;
+use grdr_server_config::{BootConfig, BootTokens, CODE_BOOT_CONFIG_INVALID};
 use tracing::{error, info};
 
 use crate::CODE_STARTUP_AUTH;
+use crate::auth::{SecretToken, ServerSecurityConfig};
 use crate::bff::{Bff, Notice};
 use crate::chat::{ChatCallbackSpec, declared_callbacks};
 use crate::pollers::{Poller, PollerSourceSpec};
@@ -42,6 +44,14 @@ pub(super) struct IntegrationDeclarations {
     pub(super) chat_callbacks: Vec<ChatCallbackSpec>,
 }
 
+/// CLI network and request-body limits bound into `ServerSecurityConfig` at startup.
+pub(crate) struct SecurityOptions {
+    pub cors_origins: Vec<String>,
+    pub operator_cors_origins: Vec<String>,
+    pub trusted_proxies: Vec<String>,
+    pub max_body_bytes: Option<usize>,
+}
+
 impl RuntimeServices {
     /// Starts outbox delivery, the server certificate pin gate, the operator ceiling sync,
     /// the stuck GitOps operation sweep, support retention and the pollers, and hands back where
@@ -71,6 +81,69 @@ fn failed(step: &'static str) -> impl FnOnce(CodedError) -> ExitCode {
         error!(code = %err.code, message = %err.message, "{step}");
         ExitCode::FAILURE
     }
+}
+
+pub(crate) fn build_security_config(
+    state: &AppState,
+    boot: &BootConfig,
+    tokens: BootTokens,
+    opts: SecurityOptions,
+) -> Result<ServerSecurityConfig, ExitCode> {
+    let principals = match crate::principals::load_principals(boot) {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Failed loading the principals file");
+            return Err(ExitCode::FAILURE);
+        }
+    };
+    if let Err(reason) = crate::device_auth::parse_trusted_proxies(&opts.trusted_proxies) {
+        error!(code = CODE_STARTUP_AUTH, reason = %reason, "Invalid --trusted-proxies entry");
+        return Err(ExitCode::FAILURE);
+    }
+    if let Err(conflict) = state
+        .role_bindings
+        .bind_principals(principals.by_token_sha256.values())
+    {
+        error!(
+            code = crate::access::CODE_ROLE_BINDING_CONFLICT,
+            %conflict,
+            "Conflicting role bindings"
+        );
+        return Err(ExitCode::FAILURE);
+    }
+    let rest_limits = &state.limits.server.rest;
+    let max_body_bytes = opts.max_body_bytes.unwrap_or(rest_limits.max_body_bytes);
+    if max_body_bytes < rest_limits.min_body_bytes {
+        error!(
+            code = CODE_BOOT_CONFIG_INVALID,
+            max_body_bytes,
+            min_body_bytes = rest_limits.min_body_bytes,
+            "--max-body-bytes is below server.rest.min_body_bytes"
+        );
+        return Err(ExitCode::FAILURE);
+    }
+    let security = ServerSecurityConfig {
+        api_token: tokens.api.map(SecretToken::from_zeroizing),
+        operator_token: tokens.operator.map(SecretToken::from_zeroizing),
+        bff: None,
+        console_launch: None,
+        enroll_token: tokens.enrolment.map(SecretToken::from_zeroizing),
+        cors_origins: opts.cors_origins,
+        operator_cors_origins: opts.operator_cors_origins,
+        trusted_proxies: opts.trusted_proxies,
+        max_body_bytes,
+        principal_tokens: std::collections::BTreeMap::new(),
+        principal_token_hashes: principals.by_token_sha256,
+        step_up_public_keys: principals.step_up_public_keys,
+    };
+    if super::token_overlaps_principal(&security) {
+        error!(
+            code = CODE_STARTUP_AUTH,
+            "Console, Operator and enrollment credentials must be distinct from each other and from configured principal credentials"
+        );
+        return Err(ExitCode::FAILURE);
+    }
+    Ok(security)
 }
 
 pub(crate) fn prepare_integrations(

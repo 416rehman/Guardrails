@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use grdr_core::discover::{ProgramIdentity, canonical_sha256_hex};
+use grdr_discover::discover::{ProgramIdentity, canonical_sha256_hex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
