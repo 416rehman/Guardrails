@@ -20,7 +20,7 @@ Contributors and CI.
 | `postgres-live.mjs` | The outbox import, its delivery signing key, a cluster server reading imported rows, and `grdr server migrate` moving an outbox, against a throwaway PostgreSQL 18 container with TLS. Needs Docker, OpenSSL and cargo | `node scripts/postgres-live.mjs` |
 | `gen-desktop-icons.mjs` | Regenerates the desktop app's icon file from the Lucide icons in `node_modules` (or `GRDR_LUCIDE_ICONS_DIR`), and fails if an OS glyph in `icons.toml` is missing | `node scripts/gen-desktop-icons.mjs` |
 
-Helpers used by the scripts above: `rust-scan.mjs`, `unsafe-register.mjs`, `glob-match.mjs`, `markdown-blocks.mjs`, `markdown-destinations.mjs`, `markdown-html.mjs`, `markdown-links.mjs` and `toml-parse.mjs`. The `*.test.mjs` files are their tests:
+Helpers used by the scripts above: `docs-rules.mjs`, `rust-scan.mjs`, `unsafe-register.mjs`, `glob-match.mjs`, `markdown-blocks.mjs`, `markdown-destinations.mjs`, `markdown-html.mjs`, `markdown-links.mjs`, `toml-parse.mjs`, `verify-deploy-containers.mjs`, `verify-deploy-helm.mjs` and `verify-deploy-packaging.mjs`. The `*.test.mjs` files are their tests:
 
 ```sh
 node --test scripts/check-architecture.test.mjs scripts/check-docs.test.mjs scripts/check-readmes.test.mjs scripts/postgres-live.test.mjs

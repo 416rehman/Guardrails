@@ -8,6 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   DATA_PATHS,
+  RELOCATED_DOCS_PATHS,
   checkLegalGovernanceAndOps,
   checkMarkdownLinks,
   checkPlansAndLifecycle,
@@ -18,6 +19,7 @@ import {
   stripMarkdownCodeAndComments,
 } from './check-docs.mjs';
 import { buildGeneratedArtifacts, REPO_ROOT, syncGeneratedDocs } from './check-docs-gen.mjs';
+import { countNonTestCodeLines } from '../.claude/hooks/structure-scan.mjs';
 
 function makeTempRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'grdr-check-docs-'));
@@ -208,12 +210,19 @@ test('stripMarkdownCodeAndComments and URL hostname check ignore code/comments a
   }
 });
 
-test('checkRelocatedDataCitations catches stale docs/ and unqualified bounds/counsel citations', () => {
+test('checkRelocatedDataCitations catches stale docs/ and unqualified citations including docs/*.md', () => {
   const dir = makeTempRoot();
   try {
     fs.mkdirSync(path.join(dir, 'docs/runbooks'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'docs/legal'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'docs/lifecycle'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'docs/plan'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'security/advisories'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'docs/README.md'),
+      'See `deprecations.toml` and `docs/ops/cost-model/model.json`.\n',
+      'utf8',
+    );
     fs.writeFileSync(
       path.join(dir, 'docs/runbooks/RB-05-test.md'),
       'Use `bounds.toml` and `docs/ops/slo-rules.yaml`.\n',
@@ -225,8 +234,18 @@ test('checkRelocatedDataCitations catches stale docs/ and unqualified bounds/cou
       'utf8',
     );
     fs.writeFileSync(
+      path.join(dir, 'docs/lifecycle/README.md'),
+      'Moved `deprecations.toml` and `known-issues.toml` to [`contracts/lifecycle/`](../../contracts/lifecycle/README.md).\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'docs/plan/README.md'),
+      'Moved `build-order.toml`, `preconditions.toml`, `risks.toml`, and `spikes.toml` to [`contracts/plan/`](../../contracts/plan/README.md).\n',
+      'utf8',
+    );
+    fs.writeFileSync(
       path.join(dir, 'docs/legal/export.md'),
-      'See `counsel-register.yaml`.\n',
+      'See `counsel-register.yaml` and `slo-rules.yaml`.\n',
       'utf8',
     );
     fs.writeFileSync(
@@ -236,21 +255,38 @@ test('checkRelocatedDataCitations catches stale docs/ and unqualified bounds/cou
     );
 
     const errs = checkRelocatedDataCitations(dir);
+    assert.ok(errs.some((e) => e.includes('docs/README.md') && e.includes('`deprecations.toml`')));
+    assert.ok(errs.some((e) => e.includes('docs/README.md') && e.includes('docs/ops/cost-model/model.json')));
     assert.ok(errs.some((e) => e.includes('RB-05-test.md') && e.includes('`bounds.toml`')));
     assert.ok(errs.some((e) => e.includes('RB-05-test.md') && e.includes('docs/ops/slo-rules.yaml')));
     assert.ok(errs.some((e) => e.includes('docs/legal/export.md') && e.includes('`counsel-register.yaml`')));
+    assert.ok(errs.some((e) => e.includes('docs/legal/export.md') && e.includes('`slo-rules.yaml`')));
     assert.ok(errs.some((e) => e.includes('external-audits.toml') && e.includes('docs/plan/preconditions.toml')));
     assert.ok(!errs.some((e) => e.includes('docs/legal/README.md')));
+    assert.ok(!errs.some((e) => e.includes('docs/lifecycle/README.md')));
+    assert.ok(!errs.some((e) => e.includes('docs/plan/README.md')));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('check-docs imports precede DATA_PATHS and contracts/README keeps merged entries', () => {
+test('check-docs imports precede DATA_PATHS, scripts stay under 500 lines, and contracts/README keeps merged entries', () => {
   const src = fs.readFileSync(path.join(REPO_ROOT, 'scripts/check-docs.mjs'), 'utf8');
   const lastImportIdx = src.lastIndexOf('\nimport ');
   const dataPathsIdx = src.indexOf('export const DATA_PATHS');
   assert.ok(lastImportIdx !== -1 && dataPathsIdx > lastImportIdx);
+  assert.equal(RELOCATED_DOCS_PATHS.length, 15);
+  for (const scriptRel of [
+    'scripts/check-docs.mjs',
+    'scripts/docs-rules.mjs',
+    'scripts/verify-deploy-artifacts.mjs',
+    'scripts/verify-deploy-containers.mjs',
+    'scripts/verify-deploy-helm.mjs',
+    'scripts/verify-deploy-packaging.mjs',
+  ]) {
+    const codeLines = countNonTestCodeLines(fs.readFileSync(path.join(REPO_ROOT, scriptRel), 'utf8'), 'js');
+    assert.ok(codeLines <= 500, `${scriptRel} has ${codeLines} non-test code lines (> 500)`);
+  }
   for (const rel of Object.values(DATA_PATHS)) {
     assert.ok(fs.existsSync(path.join(REPO_ROOT, rel)), `missing DATA_PATHS target: ${rel}`);
   }

@@ -7,9 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { REPO_ROOT, syncGeneratedDocs } from './check-docs-gen.mjs';
 
 import {
+  RELOCATED_DOCS_PATHS,
+  checkRelocatedDataCitations,
   findBannedCdnHost,
   findHygieneViolations,
   findInternalIdentifier,
+  listFilesWithExtensions,
   loadDocsRulesContract,
   matchPlanningAnchor,
 } from './docs-rules.mjs';
@@ -23,38 +26,7 @@ export const DATA_PATHS = {
   brandClearance: 'contracts/legal/brand-clearance-2026-11-27.json',
 };
 
-export const RELOCATED_DOCS_PATHS = [
-  'docs/ops/bounds.toml',
-  'docs/ops/slo-rules.yaml',
-  'docs/ops/cost-model/model.json',
-  'docs/ops/status/status-feed.schema.json',
-  'docs/lifecycle/deprecations.toml',
-  'docs/lifecycle/known-issues.toml',
-  'docs/legal/counsel-register.yaml',
-  'docs/legal/model-terms.yaml',
-  'docs/legal/subprocessors.yaml',
-  'docs/legal/brand-clearance-2026-11-27.json',
-  'docs/plan/build-order.toml',
-  'docs/plan/preconditions.toml',
-  'docs/plan/risks.toml',
-  'docs/plan/spikes.toml',
-  'docs/readme-folders.toml',
-];
-
-function listFilesWithExtensions(dir, extensions, { excludeGenerated = false } = {}, out = []) {
-  if (!fs.existsSync(dir)) return out;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (entry.name === 'node_modules' || entry.name === 'build' || entry.name === '.docusaurus') continue;
-      if (excludeGenerated && entry.name === '_generated') continue;
-      listFilesWithExtensions(full, extensions, { excludeGenerated }, out);
-    } else if (entry.isFile() && extensions.some((ext) => entry.name.endsWith(ext))) {
-      out.push(full);
-    }
-  }
-  return out;
-}
+export { RELOCATED_DOCS_PATHS, checkRelocatedDataCitations };
 
 function listMarkdownRecursive(dir, opts = {}, out = []) {
   return listFilesWithExtensions(dir, ['.md'], opts, out);
@@ -463,47 +435,6 @@ export function checkLegalGovernanceAndOps(root, referenceDate = new Date()) {
   ]) {
     if (!fs.existsSync(path.join(root, reqFile))) {
       errors.push(`30-05: missing governed artifact ${reqFile}`);
-    }
-  }
-  return errors;
-}
-
-export function checkRelocatedDataCitations(root) {
-  const errors = [];
-  const docFiles = [
-    ...['README.md', 'GOVERNANCE.md', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md']
-      .map((rel) => path.join(root, rel))
-      .filter((full) => fs.existsSync(full)),
-    ...listFilesWithExtensions(path.join(root, 'security/advisories'), ['.toml', '.md']),
-    ...[
-      'docs/product',
-      'docs/runbooks',
-      'docs/extending',
-      'docs/training',
-      'docs/crates',
-      'docs/community',
-      'docs/ops',
-      'docs/compliance',
-      'docs/governance',
-      'docs/legal',
-      'docs/lifecycle',
-      'docs/plan',
-    ].flatMap((rel) => listFilesWithExtensions(path.join(root, rel), ['.md'])),
-  ];
-
-  for (const file of docFiles) {
-    const rel = path.relative(root, file).replace(/\\/g, '/');
-    const text = fs.readFileSync(file, 'utf8');
-    for (const oldPath of RELOCATED_DOCS_PATHS) {
-      if (text.includes(oldPath)) {
-        errors.push(`${rel}: stale citation to moved path '${oldPath}'`);
-      }
-    }
-    if (text.includes('`bounds.toml`')) {
-      errors.push(`${rel}: unqualified citation '\`bounds.toml\`' (use 'contracts/ops-bounds.toml')`);
-    }
-    if (rel !== 'docs/legal/README.md' && text.includes('`counsel-register.yaml`')) {
-      errors.push(`${rel}: unqualified citation '\`counsel-register.yaml\`' (use 'contracts/legal/counsel-register.yaml')`);
     }
   }
   return errors;
