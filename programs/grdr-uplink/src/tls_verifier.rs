@@ -9,12 +9,14 @@ use std::sync::Arc;
 
 use grdr_crypto::{
     FipsStartupMode, FipsTlsPolicy, TlsCipherSuite, TlsKeyExchangeGroup,
-    run_startup_crypto_self_test, sha256_hex, startup_fips_mode_from_env,
+    run_startup_crypto_self_test, startup_fips_mode_from_env,
 };
-use grdr_wire::x509_ca::parse_x509_ca_constraints_der;
+use grdr_wire::x509_ca::{parse_x509_ca_constraints_der, x509_spki_sha256_hex};
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::CryptoProvider;
+use rustls::crypto::{
+    CryptoProvider, WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature,
+};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, ServerName, UnixTime};
 use rustls::{
@@ -27,16 +29,11 @@ use crate::tls_pin::{
     verify_peer_spki_pin,
 };
 
-pub(crate) struct DerTlv<'a> {
-    pub(crate) tag: u8,
-    pub(crate) full: &'a [u8],
-    pub(crate) value: &'a [u8],
-    pub(crate) rest: &'a [u8],
-}
-
 #[derive(Debug)]
 struct SpkiPinVerifier {
-    chain: Arc<WebPkiServerVerifier>,
+    /// `None` when no root certificate is available; only a server pinned by key is reachable then.
+    chain: Option<Arc<WebPkiServerVerifier>>,
+    signatures: WebPkiSupportedAlgorithms,
     policy: TlsPinPolicy,
     proxy_host: Option<String>,
 }
@@ -62,14 +59,14 @@ impl ServerCertVerifier for SpkiPinVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, TlsError> {
-        self.chain.verify_server_cert(
-            end_entity,
-            intermediates,
-            server_name,
-            ocsp_response,
-            now,
-        )?;
-        if self.pin_applies_to(server_name) {
+        let pinned = self.pin_applies_to(server_name);
+        if !(pinned && self.policy.pins_key_only()) {
+            let chain = self.chain.as_ref().ok_or_else(|| {
+                TlsError::General("no trusted root certificate is available".to_owned())
+            })?;
+            chain.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
+        }
+        if pinned {
             verify_peer_spki_pin(&self.policy, Some(end_entity.as_ref()))
                 .map_err(|err| TlsError::General(err.to_string()))?;
         }
@@ -82,7 +79,7 @@ impl ServerCertVerifier for SpkiPinVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, TlsError> {
-        self.chain.verify_tls12_signature(message, cert, dss)
+        verify_tls12_signature(message, cert, dss, &self.signatures)
     }
 
     fn verify_tls13_signature(
@@ -91,11 +88,11 @@ impl ServerCertVerifier for SpkiPinVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, TlsError> {
-        self.chain.verify_tls13_signature(message, cert, dss)
+        verify_tls13_signature(message, cert, dss, &self.signatures)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.chain.supported_verify_schemes()
+        self.signatures.supported_schemes()
     }
 }
 
@@ -172,22 +169,29 @@ pub(crate) fn build_tls_client_config(
     policy.validate()?;
     options.validate()?;
     let provider = build_tls_crypto_provider(options.fips_mode)?;
-    let roots = Arc::new(trust_roots(policy)?);
+    let roots = trust_roots(policy)?;
     let crls = parse_offline_crls(&options.offline_crls_der)?;
-    let mut chain_builder =
-        WebPkiServerVerifier::builder_with_provider(roots, Arc::clone(&provider));
-    if !crls.is_empty() {
-        chain_builder = chain_builder
-            .with_crls(crls)
-            .allow_unknown_revocation_status();
-    }
-    let chain = chain_builder
-        .build()
-        .map_err(|e| UplinkError::CertificateInvalid {
-            reason: format!("cannot build TLS certificate verifier: {e}"),
-        })?;
+    let chain = if roots.is_empty() {
+        None
+    } else {
+        let mut chain_builder =
+            WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider));
+        if !crls.is_empty() {
+            chain_builder = chain_builder
+                .with_crls(crls)
+                .allow_unknown_revocation_status();
+        }
+        Some(
+            chain_builder
+                .build()
+                .map_err(|e| UplinkError::CertificateInvalid {
+                    reason: format!("cannot build TLS certificate verifier: {e}"),
+                })?,
+        )
+    };
     let verifier = Arc::new(SpkiPinVerifier {
         chain,
+        signatures: provider.signature_verification_algorithms,
         policy: policy.clone(),
         proxy_host: proxy_host.map(str::to_owned),
     });
@@ -281,7 +285,7 @@ fn trust_roots(policy: &TlsPinPolicy) -> Result<RootCertStore, UplinkError> {
             })?;
         }
     }
-    if roots.is_empty() {
+    if roots.is_empty() && !policy.pins_key_only() {
         return Err(UplinkError::CertificateInvalid {
             reason: "no trusted root certificates available for TLS pin verification".to_string(),
         });
@@ -368,105 +372,14 @@ fn validate_der_crl_structure(der: &[u8]) -> Result<(), UplinkError> {
 }
 
 pub(crate) fn extract_spki_sha256_hex_from_der(cert_der: &[u8]) -> Result<String, UplinkError> {
-    let cert = read_der_tlv(cert_der)?;
-    if cert.tag != 0x30 || !cert.rest.is_empty() {
-        return Err(UplinkError::CertificateInvalid {
-            reason: "X.509 certificate outer element is not a single DER SEQUENCE".to_string(),
-        });
-    }
-    let tbs = read_der_tlv(cert.value)?;
-    if tbs.tag != 0x30 {
-        return Err(UplinkError::CertificateInvalid {
-            reason: "X.509 tbsCertificate is not a DER SEQUENCE".to_string(),
-        });
-    }
-    let first = read_der_tlv(tbs.value)?;
-    let mut cursor = if first.tag == 0xA0 {
-        first.rest
-    } else {
-        tbs.value
-    };
-    for expected_tag in [0x02u8, 0x30, 0x30, 0x30, 0x30] {
-        let field = read_der_tlv(cursor)?;
-        if field.tag != expected_tag {
-            return Err(UplinkError::CertificateInvalid {
-                reason: format!(
-                    "unexpected X.509 tbsCertificate field tag 0x{:02x} (expected 0x{expected_tag:02x})",
-                    field.tag
-                ),
-            });
-        }
-        cursor = field.rest;
-    }
-    let spki = read_der_tlv(cursor)?;
-    if spki.tag != 0x30 {
-        return Err(UplinkError::CertificateInvalid {
-            reason: "X.509 SubjectPublicKeyInfo is not a DER SEQUENCE".to_string(),
-        });
-    }
-    Ok(sha256_hex(spki.full))
+    x509_spki_sha256_hex(cert_der).map_err(|reason| UplinkError::CertificateInvalid {
+        reason: reason.to_owned(),
+    })
 }
 
-pub(crate) fn read_der_tlv(input: &[u8]) -> Result<DerTlv<'_>, UplinkError> {
-    let Some(&tag) = input.first() else {
-        return Err(UplinkError::CertificateInvalid {
-            reason: "truncated X.509 DER element".to_string(),
-        });
-    };
-    let Some(&len_byte) = input.get(1) else {
-        return Err(UplinkError::CertificateInvalid {
-            reason: "truncated X.509 DER length".to_string(),
-        });
-    };
-    let (header_len, value_len) = if len_byte < 0x80 {
-        (2usize, usize::from(len_byte))
-    } else {
-        let num_octets = usize::from(len_byte & 0x7f);
-        if num_octets == 0 || num_octets > 4 {
-            return Err(UplinkError::CertificateInvalid {
-                reason: "unsupported X.509 DER length encoding".to_string(),
-            });
-        }
-        let len_end = 2usize.saturating_add(num_octets);
-        let len_slice = input
-            .get(2..len_end)
-            .ok_or_else(|| UplinkError::CertificateInvalid {
-                reason: "truncated multi-byte X.509 DER length".to_string(),
-            })?;
-        let mut acc: usize = 0;
-        for &b in len_slice {
-            acc = acc
-                .checked_shl(8)
-                .and_then(|v| v.checked_add(usize::from(b)))
-                .ok_or_else(|| UplinkError::CertificateInvalid {
-                    reason: "X.509 DER length integer overflow".to_string(),
-                })?;
-        }
-        (len_end, acc)
-    };
-    let total_len =
-        header_len
-            .checked_add(value_len)
-            .ok_or_else(|| UplinkError::CertificateInvalid {
-                reason: "X.509 DER element total length overflow".to_string(),
-            })?;
-    let full_tlv = input
-        .get(..total_len)
-        .ok_or_else(|| UplinkError::CertificateInvalid {
-            reason: "truncated X.509 DER element".to_string(),
-        })?;
-    let value =
-        input
-            .get(header_len..total_len)
-            .ok_or_else(|| UplinkError::CertificateInvalid {
-                reason: "truncated X.509 DER value".to_string(),
-            })?;
-    let rest = input.get(total_len..).unwrap_or(&[]);
-    Ok(DerTlv {
-        tag,
-        full: full_tlv,
-        value,
-        rest,
+pub(crate) fn read_der_tlv(input: &[u8]) -> Result<grdr_wire::x509_ca::DerTlv<'_>, UplinkError> {
+    grdr_wire::x509_ca::parse_der_tlv(input).map_err(|reason| UplinkError::CertificateInvalid {
+        reason: reason.to_string(),
     })
 }
 
@@ -631,6 +544,49 @@ mod tests {
         assert!(server.join().expect("server thread") > 0);
     }
 
+    /// No CA certificate is handed over, so the test root is unknown to the client and only the
+    /// pinned key can vouch for the server.
+    fn post_key_pinned(url: &str, pin: String) -> Result<reqwest::StatusCode, reqwest::Error> {
+        let policy = TlsPinPolicy {
+            pinned_spki_sha256: vec![pin],
+            pinned_certs_der: Vec::new(),
+        };
+        let client =
+            apply_tls_pins_to_builder(reqwest::Client::builder().no_proxy(), &policy, None)
+                .expect("key-pinned builder")
+                .build()
+                .expect("client");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            client
+                .post(url)
+                .body(SECRET_REQUEST)
+                .send()
+                .await
+                .map(|r| r.status())
+        })
+    }
+
+    #[test]
+    fn a_key_pin_alone_trusts_a_server_whose_root_the_client_does_not_know() {
+        let (port, server) = spawn_tls_server();
+        let status = post_key_pinned(&format!("https://127.0.0.1:{port}/rpc"), leaf_pin())
+            .expect("the pinned key is the trust anchor");
+        assert!(status.is_success());
+        assert!(server.join().expect("server thread") > 0);
+    }
+
+    #[test]
+    fn a_key_pin_alone_refuses_any_other_key_before_a_request_byte_is_sent() {
+        let (port, server) = spawn_tls_server();
+        let result = post_key_pinned(&format!("https://127.0.0.1:{port}/rpc"), "0".repeat(64));
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(server.join().expect("server thread"), 0);
+    }
+
     #[test]
     fn host_comparison_is_by_ip_value_so_spelling_never_skips_a_pin() {
         assert!(same_host("::1", "[0:0:0:0:0:0:0:1]"));
@@ -744,5 +700,52 @@ mod tests {
             "TLS 1.2 must be rejected even without SPKI pins"
         );
         assert_eq!(server.join().expect("thread"), 0);
+    }
+
+    #[test]
+    fn key_pin_verifier_rejects_trailing_der_bytes_in_end_entity_cert() {
+        let mut with_trailing = LEAF_DER.to_vec();
+        with_trailing.push(0x00);
+        assert!(matches!(
+            extract_x509_spki_sha256_hex(&with_trailing),
+            Err(UplinkError::CertificateInvalid { .. })
+        ));
+
+        let provider = build_tls_crypto_provider(FipsTlsMode::Standard).expect("provider");
+        let verifier = SpkiPinVerifier {
+            chain: None,
+            signatures: provider.signature_verification_algorithms,
+            policy: TlsPinPolicy {
+                pinned_spki_sha256: vec![extract_x509_spki_sha256_hex(LEAF_DER).expect("leaf pin")],
+                pinned_certs_der: Vec::new(),
+            },
+            proxy_host: None,
+        };
+        let end_entity = CertificateDer::from(with_trailing);
+        let server_name = ServerName::try_from("localhost").expect("server name");
+        let res = verifier.verify_server_cert(&end_entity, &[], &server_name, &[], UnixTime::now());
+        assert!(res.is_err(), "trailing DER bytes must fail pin check");
+    }
+
+    #[test]
+    fn parse_offline_crls_rejects_non_minimal_der_lengths() {
+        let non_minimal_short = [0x30, 0x81, 0x02, 0x05, 0x00];
+        let leading_zero = [0x30, 0x82, 0x00, 0x02, 0x05, 0x00];
+        assert!(matches!(
+            read_der_tlv(&non_minimal_short),
+            Err(UplinkError::CertificateInvalid { .. })
+        ));
+        assert!(matches!(
+            parse_offline_crls(&[non_minimal_short.to_vec()]),
+            Err(UplinkError::CertificateInvalid { .. })
+        ));
+        assert!(matches!(
+            parse_offline_crls(&[leading_zero.to_vec()]),
+            Err(UplinkError::CertificateInvalid { .. })
+        ));
+        let minimal = [0x30, 0x02, 0x05, 0x00];
+        let parsed = read_der_tlv(&minimal).expect("minimal DER TLV parses");
+        assert_eq!(parsed.tag, 0x30);
+        assert_eq!(parsed.value, &[0x05, 0x00]);
     }
 }

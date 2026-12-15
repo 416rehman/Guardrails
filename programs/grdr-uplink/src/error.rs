@@ -88,9 +88,50 @@ pub enum UplinkError {
 
     #[error("[GRDR-UPLINK-0015] --pinned-key refused: {detail}")]
     PinnedKeyRefused { detail: String },
+
+    /// The organisation refused this device (HTTP 403 or 410): the key or device is revoked,
+    /// exhausted or not allowed. Retrying the same request will not help.
+    #[error("[GRDR-UPLINK-0016] fleet endpoint refused the request with HTTP {status}")]
+    Refused { status: u16 },
+
+    /// The server could not authenticate the request (HTTP 401). A fresh signature usually
+    /// passes; a device clock far from the server's does not.
+    #[error(
+        "[GRDR-UPLINK-0017] fleet endpoint could not authenticate the request (HTTP 401); check the device clock if this repeats"
+    )]
+    Unauthenticated,
 }
 
 impl UplinkError {
+    /// The error for a fleet reply with a non-success `status`. Only a policy refusal (403, 410)
+    /// is final; an authentication failure (401) may pass with a fresh proof, and every other
+    /// status, including a 404 for a device the server does not know yet, may pass on retry.
+    #[must_use]
+    pub fn from_status(status: reqwest::StatusCode) -> Self {
+        match status {
+            reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::GONE => Self::Refused {
+                status: status.as_u16(),
+            },
+            reqwest::StatusCode::UNAUTHORIZED => Self::Unauthenticated,
+            _ => Self::Transport {
+                detail: format!("fleet endpoint returned HTTP {}", status.as_u16()),
+            },
+        }
+    }
+
+    /// Whether retrying the same request cannot succeed: the organisation refused it, or the
+    /// reply failed the pinned fleet trust.
+    #[must_use]
+    pub const fn is_final(&self) -> bool {
+        matches!(
+            self,
+            Self::Refused { .. }
+                | Self::AckUnverified { .. }
+                | Self::CertificateInvalid { .. }
+                | Self::PinnedKeyRefused { .. }
+        )
+    }
+
     /// Return the stable `GRDR-<AREA>-<NNNN>` error code.
     #[must_use]
     pub const fn code(&self) -> &'static str {
@@ -111,6 +152,8 @@ impl UplinkError {
             Self::Transport { .. } => "GRDR-UPLINK-0013",
             Self::HerdSimAssertion { .. } => "GRDR-UPLINK-0014",
             Self::PinnedKeyRefused { .. } => "GRDR-UPLINK-0015",
+            Self::Refused { .. } => "GRDR-UPLINK-0016",
+            Self::Unauthenticated => "GRDR-UPLINK-0017",
         }
     }
 
@@ -138,7 +181,39 @@ impl UplinkError {
             | Self::Io { .. }
             | Self::Transport { .. }
             | Self::HerdSimAssertion { .. }
-            | Self::PinnedKeyRefused { .. } => None,
+            | Self::PinnedKeyRefused { .. }
+            | Self::Refused { .. }
+            | Self::Unauthenticated => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UplinkError;
+    use reqwest::StatusCode;
+
+    #[test]
+    fn only_policy_refusals_are_final() {
+        for status in [StatusCode::FORBIDDEN, StatusCode::GONE] {
+            let err = UplinkError::from_status(status);
+            assert_eq!(err.code(), "GRDR-UPLINK-0016");
+            assert!(err.is_final());
+        }
+        let unauthenticated = UplinkError::from_status(StatusCode::UNAUTHORIZED);
+        assert_eq!(unauthenticated.code(), "GRDR-UPLINK-0017");
+        assert!(!unauthenticated.is_final());
+        assert!(unauthenticated.to_string().contains("clock"));
+        for status in [
+            StatusCode::NOT_FOUND,
+            StatusCode::BAD_REQUEST,
+            StatusCode::REQUEST_TIMEOUT,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::BAD_GATEWAY,
+        ] {
+            let err = UplinkError::from_status(status);
+            assert_eq!(err.code(), "GRDR-UPLINK-0013", "{status}");
+            assert!(!err.is_final(), "{status}");
         }
     }
 }

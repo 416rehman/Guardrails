@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
+import { useState } from "react";
 import type {
   ConnectConfigResponse,
   IntegrationEntry,
@@ -26,6 +27,7 @@ import {
   HStack,
   StatusInline,
   Text,
+  TextInput,
   UiSdkSegmentedControl,
   VStack,
 } from "@grdr/ui";
@@ -92,12 +94,47 @@ function downloadPayload(filename: string, contentType: string, payload: string)
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** The key secret for the rendered payload. Typing stays local until applied, so a partial
+ * key never reaches the server. */
+function EnrolmentKeyField({
+  applied,
+  onApply,
+}: {
+  applied: string;
+  onApply: (key: string) => void;
+}) {
+  const [draft, setDraft] = useState(applied);
+  return (
+    <HStack gap={2} align="center" data-agent-secret="true">
+      <TextInput
+        label="Enrolment key"
+        isLabelHidden
+        type="password"
+        size="sm"
+        placeholder="Paste the key shown when it was issued"
+        value={draft}
+        onChange={setDraft}
+      />
+      <Button
+        size="sm"
+        variant="secondary"
+        label={applied && applied === draft ? "Key included" : "Include key"}
+        isDisabled={draft.trim().length === 0 || applied === draft}
+        onClick={() => onApply(draft.trim())}
+      />
+    </HStack>
+  );
+}
+
 interface ConnectMdmAndIntegrationsProps {
   config: ConnectConfigResponse;
   mdmFormat: MdmFormat;
   onChangeMdmFormat: (fmt: MdmFormat) => void;
   selectedKeyId: string;
   onChangeSelectedKeyId: (id: string) => void;
+  /** The selected key's secret, filled in when the key was issued in this session. */
+  enrolmentKey: string;
+  onChangeEnrolmentKey: (key: string) => void;
   includeBrowser: "enabled" | "disabled";
   onChangeIncludeBrowser: (v: "enabled" | "disabled") => void;
   updateAuthority: "managed" | "self";
@@ -115,6 +152,8 @@ export function ConnectMdmAndIntegrations({
   onChangeMdmFormat,
   selectedKeyId,
   onChangeSelectedKeyId,
+  enrolmentKey,
+  onChangeEnrolmentKey,
   includeBrowser,
   onChangeIncludeBrowser,
   updateAuthority,
@@ -195,6 +234,13 @@ export function ConnectMdmAndIntegrations({
                 ]}
                 onChange={onChangeSelectedKeyId}
               />
+              {selectedKeyId && (
+                <EnrolmentKeyField
+                  key={selectedKeyId}
+                  applied={enrolmentKey}
+                  onApply={onChangeEnrolmentKey}
+                />
+              )}
             </HStack>
 
             <HStack gap={2} align="center" style={{ flexWrap: "wrap" }}>

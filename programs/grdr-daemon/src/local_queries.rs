@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Read-only local IPC command handlers (status, receipts, history, spool).
+//! Read-only local status, receipt, history, and spool queries over IPC.
 
 use grdr_store_local::daemon_codecs::{encode_history_entries_json, encode_receipt_list_json};
 use grdr_wire::messages::{LocalRequestFrame, LocalResponseFrame};
@@ -97,6 +97,8 @@ pub(crate) fn handle_local_status(
                 "hostname": g.hostname,
                 "install_profile": g.install_profile,
                 "uplink": uplink,
+                "join": g.join.as_ref().filter(|_| privileged_caller).map(|j| &j.progress),
+                "enrolment_record_refused": g.record_refusal.as_ref().filter(|_| privileged_caller),
                 "kill_switch": g.kill_switch,
                 "packs_count": g.packs.len(),
                 "grants_count": g.grants.len(),
