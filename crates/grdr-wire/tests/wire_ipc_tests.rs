@@ -1643,3 +1643,57 @@ fn approval_metadata_round_trips_on_decide() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+#[test]
+fn forbidden_temp_prefix_normalizes_repeated_slashes_and_ascii_case() {
+    use std::path::Path;
+
+    use grdr_wire::endpoint::{
+        PlatformKind, is_under_forbidden_temp_prefix, validate_unix_endpoint_path,
+    };
+
+    for bad in [
+        "/tmp",
+        "/tmp/",
+        "//tmp/plugin",
+        "///tmp///plugin",
+        "/tmp//plugin",
+        "/TMP/plugin",
+        "//TMP//plugin",
+        "/var/tmp/plugin",
+        "/Var//Tmp/plugin",
+        "/PRIVATE/TMP/plugin",
+        "/DEV/SHM/plugin",
+    ] {
+        assert!(
+            is_under_forbidden_temp_prefix(bad),
+            "expected `{bad}` to match forbidden temp prefix"
+        );
+    }
+
+    for allowed in [
+        "/",
+        "tmp/plugin",
+        "/tmpfs/plugin",
+        "/var/tmpfs/plugin",
+        "/var/lib/grdr",
+        "/opt/tmp/plugin",
+        r"C:\opt\grdr\plug.exe",
+    ] {
+        assert!(
+            !is_under_forbidden_temp_prefix(allowed),
+            "expected `{allowed}` not to match forbidden temp prefix"
+        );
+    }
+
+    for platform in [PlatformKind::Linux, PlatformKind::MacOs] {
+        assert!(
+            validate_unix_endpoint_path(Path::new("/TMP/plug.sock"), platform).is_err(),
+            "uppercase temp path must be rejected on {platform:?}"
+        );
+        assert!(
+            validate_unix_endpoint_path(Path::new("//tmp/plug.sock"), platform).is_err(),
+            "double-slash temp path must be rejected on {platform:?}"
+        );
+    }
+}

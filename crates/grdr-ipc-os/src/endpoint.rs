@@ -307,9 +307,14 @@ mod tests {
 
         for forbidden_dir in [
             "/tmp/grdr",
+            "//tmp/grdr",
+            "/TMP/grdr",
             "/var/tmp/sub",
+            "/Var//Tmp/sub",
             "/private/tmp/sub",
+            "/Private/Tmp/sub",
             "/dev/shm/grdr",
+            "/DEV/SHM/grdr",
             "relative/dir",
         ] {
             assert!(matches!(

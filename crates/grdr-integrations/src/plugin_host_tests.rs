@@ -1470,3 +1470,51 @@ async fn grpc_client_fails_closed_when_grpc_status_missing_or_malformed() {
         );
     }
 }
+
+#[test]
+fn plugin_grpc_codec_rejects_malformed_frames_and_maps_transient_statuses() {
+    use crate::plugin_grpc::{decode_grpc_frame, encode_grpc_frame};
+    use crate::plugin_grpc_codec::{check_grpc_status, parse_grpc_status_checked};
+
+    let encoded = encode_grpc_frame(&HealthResponse::default(), 1024).expect("encode");
+    let decoded: HealthResponse = decode_grpc_frame(&encoded, 1024).expect("decode");
+    assert_eq!(decoded, HealthResponse::default());
+
+    let mut compressed = encoded.to_vec();
+    compressed[0] = 1;
+    assert!(matches!(
+        decode_grpc_frame::<HealthResponse>(&compressed, 1024),
+        Err(IntegrationError::PluginRpc(_))
+    ));
+    assert!(matches!(
+        decode_grpc_frame::<HealthResponse>(&[0, 0, 0], 1024),
+        Err(IntegrationError::PluginRpc(_))
+    ));
+    assert!(matches!(
+        decode_grpc_frame::<HealthResponse>(&[0, 0, 0, 0, 10], 4),
+        Err(IntegrationError::PluginRpc(_))
+    ));
+
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("grpc-status", axum::http::HeaderValue::from_static("14"));
+    headers.insert(
+        "grpc-message",
+        axum::http::HeaderValue::from_static("upstream unavailable"),
+    );
+    let (code, msg) = parse_grpc_status_checked(&headers)
+        .expect("parse status")
+        .expect("present");
+    assert_eq!(code, 14);
+    assert!(matches!(
+        check_grpc_status("Health", code, &msg, 64),
+        Err(IntegrationError::Transient(_))
+    ));
+    assert!(matches!(
+        check_grpc_status("Health", 4, "deadline", 64),
+        Err(IntegrationError::Transient(_))
+    ));
+    assert!(matches!(
+        check_grpc_status("Health", 7, "denied", 64),
+        Err(IntegrationError::PluginRpc(_))
+    ));
+}

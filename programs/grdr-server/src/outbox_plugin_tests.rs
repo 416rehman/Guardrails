@@ -1483,9 +1483,15 @@ fn plugin_spec_validation_enforces_ttl_bounds_temp_paths_and_entra_dot_segments(
 
     for bad_prefix in [
         "/tmp/plug",
+        "//tmp/plug",
+        "///tmp///plug",
+        "/TMP/plug",
         "/var/tmp/plug",
+        "/Var//Tmp/plug",
         "/private/tmp/plug",
+        "/Private/Tmp/plug",
         "/dev/shm/plug",
+        "/DEV/SHM/plug",
     ] {
         assert!(
             super::plugin_validate::validate_grpc_plugin_spec(&base_spec(bad_prefix, None, None))
@@ -1502,6 +1508,53 @@ fn plugin_spec_validation_enforces_ttl_bounds_temp_paths_and_entra_dot_segments(
             "shared temp pgp_keyring_path `{bad_prefix}` must be rejected"
         );
     }
+
+    let empty_seg_paths: &[&str] = if cfg!(windows) {
+        &[
+            r"C:\",
+            r"C:\\opt\plug.exe",
+            r"C:\opt\\plug.exe",
+            r"C:\opt\plug.exe\",
+            r"\\server\share\plug.exe",
+            "//opt/plug.exe",
+        ]
+    } else {
+        &["/", "//opt/plug", "/opt//plug", "/opt/plug/", r"/opt/\plug"]
+    };
+    for bad_clean in empty_seg_paths {
+        assert!(
+            super::plugin_validate::validate_grpc_plugin_spec(&base_spec(bad_clean, None, None))
+                .is_err(),
+            "empty segment or UNC binary_path `{bad_clean}` must be rejected"
+        );
+        assert!(
+            super::plugin_validate::validate_grpc_plugin_spec(&base_spec(
+                good_bin,
+                Some(bad_clean),
+                None,
+            ))
+            .is_err(),
+            "empty segment or UNC pgp_keyring_path `{bad_clean}` must be rejected"
+        );
+    }
+
+    let clean_valid_paths: &[&str] = if cfg!(windows) {
+        &[r"C:\opt\grdr\plug.exe", "C:/opt/grdr/plug.exe"]
+    } else {
+        &["/opt/grdr/plug", "/opt/tmp/plug", "/tmpfs/plug"]
+    };
+    for valid_path in clean_valid_paths {
+        assert!(
+            super::plugin_validate::validate_grpc_plugin_spec(&base_spec(
+                valid_path,
+                Some(valid_path),
+                None,
+            ))
+            .is_ok(),
+            "clean absolute path `{valid_path}` must remain accepted"
+        );
+    }
+
     let dot_bin = if cfg!(windows) {
         r"C:\opt\.\plug.exe"
     } else {

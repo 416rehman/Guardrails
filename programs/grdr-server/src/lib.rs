@@ -43,6 +43,7 @@ mod feed;
 mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
+mod http_routes;
 mod listeners;
 #[cfg(test)]
 mod operator_ha_pg_tests;

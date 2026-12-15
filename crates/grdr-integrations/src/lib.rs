@@ -20,6 +20,8 @@ pub mod outbox;
 pub mod plugin_binary;
 pub mod plugin_creds;
 pub mod plugin_grpc;
+mod plugin_grpc_codec;
+mod plugin_grpc_server;
 pub mod plugin_host;
 mod plugin_host_adapter;
 mod plugin_host_launch;

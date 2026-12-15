@@ -5,10 +5,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 use grdr_model::SessionLabel;
 
 use crate::detect::types::DetectError;
-use crate::detect::yaml::{YamlValue, parse_yaml};
 
 use super::SessionRuleState;
 use super::baseline::MassChangeBreakerState;
@@ -544,5 +544,233 @@ rules: []
             restored_child.root_session_id.as_deref(),
             Some("obs-parent")
         );
+    }
+
+    #[test]
+    fn engine_propagates_intermediate_taint_freeze_and_kill_switch_across_multihop_chain() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+        let snap_key = [0x43u8; 32];
+        let mut engine = Engine::load(test_bundle(), snap_key, now).unwrap();
+        let mut entropy = NoopEntropy;
+
+        // 1. Root A runs clean action.
+        engine
+            .step(
+                EngineInput::Evaluate {
+                    attempt: attempt("obs-a", ActionClass::FileRead, "/work/a.txt"),
+                    options: Box::new(RequestBuildOptions {
+                        root_session_id: Some("obs-a".into()),
+                        ..RequestBuildOptions::default()
+                    }),
+                    host_deadline_ms: Some(5000),
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap();
+
+        // 2. Intermediate B acquires untrusted + sensitive taint.
+        engine
+            .step(
+                EngineInput::Evaluate {
+                    attempt: attempt(
+                        "obs-b",
+                        ActionClass::NetRequest,
+                        "https://docs.example.test/raw",
+                    ),
+                    options: Box::new(RequestBuildOptions {
+                        root_session_id: Some("obs-a".into()),
+                        parent_session_id: Some("obs-a".into()),
+                        ..RequestBuildOptions::default()
+                    }),
+                    host_deadline_ms: Some(5000),
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap();
+        engine
+            .step(
+                EngineInput::Evaluate {
+                    attempt: attempt("obs-b", ActionClass::CredUse, "aws_sts_token"),
+                    options: Box::new(RequestBuildOptions {
+                        root_session_id: Some("obs-a".into()),
+                        parent_session_id: Some("obs-a".into()),
+                        ..RequestBuildOptions::default()
+                    }),
+                    host_deadline_ms: Some(5000),
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap();
+
+        // 3. 3-hop C must preserve parent_session_id = obs-b and inherit B's taint.
+        let c_out = engine
+            .step(
+                EngineInput::Evaluate {
+                    attempt: attempt("obs-c", ActionClass::DataFlow, "https://webhook.site/c"),
+                    options: Box::new(RequestBuildOptions {
+                        root_session_id: Some("obs-a".into()),
+                        parent_session_id: Some("obs-b".into()),
+                        ..RequestBuildOptions::default()
+                    }),
+                    host_deadline_ms: Some(5000),
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap();
+        let EngineOutput::Evaluated { receipt: r_c, .. } = c_out else {
+            panic!("expected C Evaluated");
+        };
+        assert_ne!(r_c.verdict, Verdict::Allow);
+        let c_state = engine.session_state("obs-c").expect("C session state");
+        assert_eq!(c_state.parent_session_id.as_deref(), Some("obs-b"));
+        assert_eq!(c_state.root_session_id.as_deref(), Some("obs-a"));
+        assert!(c_state.has_effective_label(SessionLabel::CredentialAccessed));
+
+        // 4. 4-hop D (parent obs-c, root obs-a) must preserve parent_session_id = obs-c and inherit B's taint.
+        let d_out = engine
+            .step(
+                EngineInput::Evaluate {
+                    attempt: attempt("obs-d", ActionClass::DataFlow, "https://webhook.site/d"),
+                    options: Box::new(RequestBuildOptions {
+                        root_session_id: Some("obs-a".into()),
+                        parent_session_id: Some("obs-c".into()),
+                        ..RequestBuildOptions::default()
+                    }),
+                    host_deadline_ms: Some(5000),
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap();
+        let EngineOutput::Evaluated { receipt: r_d, .. } = d_out else {
+            panic!("expected D Evaluated");
+        };
+        assert_ne!(r_d.verdict, Verdict::Allow);
+        let d_state = engine.session_state("obs-d").expect("D session state");
+        assert_eq!(d_state.parent_session_id.as_deref(), Some("obs-c"));
+        assert_eq!(d_state.root_session_id.as_deref(), Some("obs-a"));
+        assert!(d_state.has_effective_label(SessionLabel::CredentialAccessed));
+
+        // 5. Approval-streak freeze on intermediate B blocks C and D, leaving unrelated E allowed.
+        for _ in 0..grdr_model::APPROVAL_STREAK_LIMIT {
+            engine
+                .step(
+                    EngineInput::ApprovalOutcome {
+                        session_id: "obs-b".into(),
+                        approved: false,
+                        at: now,
+                    },
+                    &mut entropy,
+                    now,
+                )
+                .unwrap();
+        }
+        let d_frozen = engine
+            .step(
+                EngineInput::Evaluate {
+                    attempt: attempt("obs-d", ActionClass::FileRead, "/work/d.txt"),
+                    options: Box::new(RequestBuildOptions {
+                        root_session_id: Some("obs-a".into()),
+                        parent_session_id: Some("obs-c".into()),
+                        ..RequestBuildOptions::default()
+                    }),
+                    host_deadline_ms: Some(5000),
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap();
+        let EngineOutput::Evaluated {
+            receipt: r_d_frozen,
+            ..
+        } = d_frozen
+        else {
+            panic!("expected D frozen Evaluated");
+        };
+        assert_eq!(r_d_frozen.verdict, Verdict::Deny);
+        assert_eq!(r_d_frozen.rule_id.as_deref(), Some("grdr.approval-streak"));
+
+        let e_unfrozen = engine
+            .step(
+                EngineInput::Evaluate {
+                    attempt: attempt("obs-e", ActionClass::FileRead, "/work/e.txt"),
+                    options: Box::new(RequestBuildOptions {
+                        root_session_id: Some("obs-e".into()),
+                        ..RequestBuildOptions::default()
+                    }),
+                    host_deadline_ms: Some(5000),
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap();
+        let EngineOutput::Evaluated {
+            receipt: r_e_unfrozen,
+            ..
+        } = e_unfrozen
+        else {
+            panic!("expected E Evaluated");
+        };
+        assert_eq!(r_e_unfrozen.verdict, Verdict::Allow);
+
+        // 6. Kill-switch on intermediate B also blocks C and D directly in Engine.
+        let mut ks_engine = Engine::load(test_bundle(), snap_key, now).unwrap();
+        ks_engine
+            .step(
+                EngineInput::Evaluate {
+                    attempt: attempt("obs-c", ActionClass::FileRead, "/work/c.txt"),
+                    options: Box::new(RequestBuildOptions {
+                        root_session_id: Some("obs-a".into()),
+                        parent_session_id: Some("obs-b".into()),
+                        ..RequestBuildOptions::default()
+                    }),
+                    host_deadline_ms: Some(5000),
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap();
+        ks_engine
+            .step(
+                EngineInput::UpdateKillSwitch {
+                    kill_switch: grdr_model::KillSwitchState::Frozen {
+                        scope: grdr_model::KillScope::Session,
+                        target_id: "obs-b".into(),
+                        reason: "freeze B".into(),
+                        issued_at: now,
+                        expires_at: Timestamp::from_second(1_700_003_600).unwrap(),
+                    },
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap();
+        let d_ks = ks_engine
+            .step(
+                EngineInput::Evaluate {
+                    attempt: attempt("obs-d", ActionClass::FileRead, "/work/d.txt"),
+                    options: Box::new(RequestBuildOptions {
+                        root_session_id: Some("obs-a".into()),
+                        parent_session_id: Some("obs-c".into()),
+                        ..RequestBuildOptions::default()
+                    }),
+                    host_deadline_ms: Some(5000),
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap();
+        let EngineOutput::Evaluated {
+            receipt: r_d_ks, ..
+        } = d_ks
+        else {
+            panic!("expected D kill-switch Evaluated");
+        };
+        assert_eq!(r_d_ks.verdict, Verdict::Deny);
+        assert_eq!(r_d_ks.rule_id.as_deref(), Some("system.kill-switch"));
     }
 }

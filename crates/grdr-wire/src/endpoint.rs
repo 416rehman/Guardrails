@@ -294,12 +294,24 @@ pub fn validate_windows_pipe_name(pipe_name: &str) -> Result<(), Refusal> {
 
 #[must_use]
 pub fn is_under_forbidden_temp_prefix(raw: &str) -> bool {
-    let normalized = raw.trim_end_matches('/');
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('/') {
+        return false;
+    }
+    let segments = trimmed.split('/').filter(|s| !s.is_empty());
     FORBIDDEN_TEMP_PREFIXES.iter().any(|&prefix| {
-        normalized == prefix
-            || normalized
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('/'))
+        let mut actual = segments.clone();
+        let mut matched_any = false;
+        for expected in prefix.split('/').filter(|s| !s.is_empty()) {
+            let Some(seg) = actual.next() else {
+                return false;
+            };
+            if !seg.eq_ignore_ascii_case(expected) {
+                return false;
+            }
+            matched_any = true;
+        }
+        matched_any
     })
 }
 

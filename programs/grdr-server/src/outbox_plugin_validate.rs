@@ -168,12 +168,10 @@ fn validate_absolute_clean_path(
         || path_obj
             .components()
             .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
-        || trimmed
-            .split(['/', '\\'])
-            .any(|seg| seg == "." || seg == "..")
+        || !has_clean_absolute_segments(trimmed)
     {
         return Err(invalid(format!(
-            "Destination `{dest_id}` {field} must be an absolute path without `.` or `..` segments."
+            "Destination `{dest_id}` {field} must be an absolute path without empty, `.`, or `..` segments."
         )));
     }
     if grdr_wire::endpoint::is_under_forbidden_temp_prefix(trimmed) {
@@ -182,6 +180,29 @@ fn validate_absolute_clean_path(
         )));
     }
     Ok(())
+}
+
+fn has_clean_absolute_segments(trimmed: &str) -> bool {
+    let tail = if let Some(rest) = trimmed.strip_prefix('/') {
+        if rest.starts_with('/') {
+            return false;
+        }
+        rest
+    } else {
+        let bytes = trimmed.as_bytes();
+        let has_drive_root = bytes.len() >= 3
+            && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(1) == Some(&b':')
+            && matches!(bytes.get(2), Some(b'\\') | Some(b'/'));
+        if !has_drive_root {
+            return false;
+        }
+        trimmed.get(3..).unwrap_or("")
+    };
+    !tail.is_empty()
+        && tail
+            .split(['/', '\\'])
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
 fn validate_credential_flow(
