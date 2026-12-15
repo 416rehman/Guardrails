@@ -264,6 +264,7 @@ fn resolve_artifact_path(
 ) -> Result<PathBuf, ConformanceError> {
     let rel = Path::new(artifact);
     if artifact.is_empty()
+        || artifact.contains('\\')
         || rel.is_absolute()
         || rel.components().any(|c| !matches!(c, Component::Normal(_)))
     {
@@ -283,7 +284,11 @@ fn check_markdown_workspace_refs(
 ) -> Result<usize, ConformanceError> {
     let mut checked = 0_usize;
     for token in raw.split('`').skip(1).step_by(2) {
-        if !token.starts_with("grdr-") || token.contains(' ') || token.contains('/') {
+        if !token.starts_with("grdr-")
+            || token.chars().any(char::is_whitespace)
+            || token.contains('/')
+            || token.contains('\\')
+        {
             continue;
         }
         if matches!(
@@ -444,15 +449,32 @@ mod tests {
 
     static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(1);
 
-    fn temp_repo(tag: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    struct TempRepo {
+        path: PathBuf,
+    }
+
+    impl TempRepo {
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn temp_repo(tag: &str) -> Result<TempRepo, Box<dyn std::error::Error>> {
         let seq = NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
+        let path = std::env::temp_dir().join(format!(
             "grdr-pack-fixtures-{tag}-{}-{seq}",
             std::process::id()
         ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir)?;
-        Ok(dir)
+        let repo = TempRepo { path };
+        let _ = fs::remove_dir_all(&repo.path);
+        fs::create_dir_all(&repo.path)?;
+        Ok(repo)
     }
 
     fn write_regulatory_pack(
@@ -463,50 +485,22 @@ mod tests {
         if let Some(parent) = pack_path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let escaped_artifact = artifact.replace('\\', "\\\\");
         let yaml = format!(
-            "format: grdr.compliance-regulatory.v1\npack_id: grdr.compliance\nversion: \"1.0.0\"\noscal_version: \"1.2.3\"\ncra_annex_i:\n  - id: \"CRA-II-1\"\n    part: \"Part II\"\n    obligation: \"Maintain SBOM\"\n    capabilities: [\"cap.supplychain.provenance\"]\n    artifact: \"{artifact}\"\n"
+            "format: grdr.compliance-regulatory.v1\npack_id: grdr.compliance\nversion: \"1.0.0\"\noscal_version: \"1.2.3\"\ncra_annex_i:\n  - id: \"CRA-II-1\"\n    part: \"Part II\"\n    obligation: \"Maintain SBOM\"\n    capabilities: [\"cap.supplychain.provenance\"]\n    artifact: \"{escaped_artifact}\"\n"
         );
         fs::write(pack_path, yaml)?;
         Ok(())
     }
 
-    #[test]
-    fn validate_cra_workspace_refs_fails_with_cra_doc_when_artifact_is_missing()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let repo = temp_repo("missing-artifact")?;
-        write_regulatory_pack(&repo, "compliance/missing-technical-file.md")?;
-
-        let err = validate_cra_workspace_refs(&repo)
-            .err()
-            .ok_or("expected missing CRA artifact to fail")?;
-        let _ = fs::remove_dir_all(&repo);
-
-        match err {
-            ConformanceError::ScenarioFailed {
-                scenario_id,
-                detail,
-            } => {
-                if scenario_id != "cra-doc" {
-                    return Err(format!("expected cra-doc scenario, got {scenario_id}").into());
-                }
-                if !detail.contains("compliance/missing-technical-file.md") {
-                    return Err(format!("unexpected detail: {detail}").into());
-                }
-            }
-            other => return Err(format!("unexpected error variant: {other:?}").into()),
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn validate_cra_workspace_refs_validates_yaml_pointed_markdown_and_rejects_bad_ref()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let repo = temp_repo("valid-and-bad-ref")?;
+    fn seed_cra_workspace(
+        repo: &Path,
+        artifact: &str,
+    ) -> Result<(PathBuf, String), Box<dyn std::error::Error>> {
         for idx in 0..10 {
             fs::create_dir_all(repo.join("crates").join(format!("grdr-mod-{idx}")))?;
         }
-        let artifact = "compliance/technical-file.md";
-        write_regulatory_pack(&repo, artifact)?;
+        write_regulatory_pack(repo, artifact)?;
         let doc_path = repo.join(artifact);
         if let Some(parent) = doc_path.parent() {
             fs::create_dir_all(parent)?;
@@ -515,16 +509,13 @@ mod tests {
             .map(|idx| format!("`grdr-mod-{idx}`"))
             .collect::<Vec<_>>()
             .join(" ");
-        fs::write(&doc_path, format!("# CRA\n\n{valid_refs}\n"))?;
+        Ok((doc_path, valid_refs))
+    }
 
-        validate_cra_workspace_refs(&repo)?;
-
-        fs::write(&doc_path, format!("# CRA\n\n{valid_refs} `grdr-ghost`\n"))?;
-        let err = validate_cra_workspace_refs(&repo)
-            .err()
-            .ok_or("expected non-existent crate citation to fail")?;
-        let _ = fs::remove_dir_all(&repo);
-
+    fn assert_cra_doc_error(
+        err: ConformanceError,
+        expected_detail: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         match err {
             ConformanceError::ScenarioFailed {
                 scenario_id,
@@ -533,12 +524,94 @@ mod tests {
                 if scenario_id != "cra-doc" {
                     return Err(format!("expected cra-doc scenario, got {scenario_id}").into());
                 }
-                if !detail.contains("grdr-ghost") {
+                if !detail.contains(expected_detail) {
                     return Err(format!("unexpected detail: {detail}").into());
                 }
             }
             other => return Err(format!("unexpected error variant: {other:?}").into()),
         }
+        Ok(())
+    }
+
+    #[test]
+    fn validate_cra_workspace_refs_fails_with_cra_doc_when_artifact_is_missing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let repo = temp_repo("missing-artifact")?;
+        write_regulatory_pack(repo.path(), "compliance/missing-technical-file.md")?;
+
+        let err = validate_cra_workspace_refs(repo.path())
+            .err()
+            .ok_or("expected missing CRA artifact to fail")?;
+        assert_cra_doc_error(err, "compliance/missing-technical-file.md")
+    }
+
+    #[test]
+    fn validate_cra_workspace_refs_validates_yaml_pointed_markdown_and_rejects_bad_ref()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let repo = temp_repo("valid-and-bad-ref")?;
+        let (doc_path, valid_refs) =
+            seed_cra_workspace(repo.path(), "compliance/technical-file.md")?;
+        fs::write(&doc_path, format!("# CRA\n\n{valid_refs}\n"))?;
+
+        validate_cra_workspace_refs(repo.path())?;
+
+        fs::write(&doc_path, format!("# CRA\n\n{valid_refs} `grdr-ghost`\n"))?;
+        let err = validate_cra_workspace_refs(repo.path())
+            .err()
+            .ok_or("expected non-existent crate citation to fail")?;
+        assert_cra_doc_error(err, "grdr-ghost")
+    }
+
+    #[test]
+    fn validate_cra_workspace_refs_rejects_backslash_and_non_normal_artifact_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let repo = temp_repo("backslash-artifact")?;
+        let doc_path = repo.path().join("compliance").join("technical-file.md");
+        if let Some(parent) = doc_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&doc_path, "# CRA\n")?;
+
+        for bad_artifact in [
+            r"compliance\technical-file.md",
+            "../outside.md",
+            "/abs/technical-file.md",
+        ] {
+            write_regulatory_pack(repo.path(), bad_artifact)?;
+            let err = validate_cra_workspace_refs(repo.path())
+                .err()
+                .ok_or_else(|| format!("expected invalid artifact `{bad_artifact}` to fail"))?;
+            assert_cra_doc_error(err, "clean relative path")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn validate_cra_workspace_refs_skips_whitespace_and_path_spans()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let repo = temp_repo("whitespace-spans")?;
+        let (doc_path, valid_refs) =
+            seed_cra_workspace(repo.path(), "compliance/technical-file.md")?;
+        let skipped_spans = "`grdr-ghost --flag` `grdr-ghost\t--flag` `grdr-ghost\n--flag` `grdr-ghost/src/lib.rs` `grdr-ghost\\src\\lib.rs`";
+        fs::write(
+            &doc_path,
+            format!("# CRA\n\n{valid_refs}\n\n{skipped_spans}\n"),
+        )?;
+
+        validate_cra_workspace_refs(repo.path())?;
+        Ok(())
+    }
+
+    #[test]
+    fn temp_repo_cleans_up_directory_on_drop() -> Result<(), Box<dyn std::error::Error>> {
+        let path = {
+            let repo = temp_repo("drop-cleanup")?;
+            let path = repo.path().to_path_buf();
+            fs::write(path.join("marker.txt"), "ok")?;
+            assert!(path.is_dir());
+            path
+        };
+        assert!(!path.exists());
         Ok(())
     }
 }

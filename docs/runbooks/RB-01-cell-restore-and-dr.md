@@ -9,7 +9,7 @@ rpo: 5m
 
 ## Diagnosis
 
-1. Confirm cell outage or unrecoverable storage corruption via health metrics and SLO burn alerts (`docs/ops/slo-rules.yaml`).
+1. Confirm cell outage or unrecoverable storage corruption via health metrics and SLO burn alerts (`deploy/observability/slo-rules.yaml`).
 2. Verify latest continuous backup snapshot timestamp in the regional object store (`aws-s3`, `gcs`, `azure-blob`, `seaweedfs-4.53`, or `ceph-rgw`) meets `RPO <= 5m`.
 3. Confirm standby compute capacity exists in the tenant's pinned region (`required_region`) to preserve data locality.
 

@@ -12,6 +12,7 @@ import {
   checkMarkdownLinks,
   checkPlansAndLifecycle,
   checkProductAndRunbooks,
+  checkRelocatedDataCitations,
   checkVocabularyAndHygiene,
   runAllDocsChecks,
   stripMarkdownCodeAndComments,
@@ -204,5 +205,67 @@ test('stripMarkdownCodeAndComments and URL hostname check ignore code/comments a
     assert.ok(errs.some((e) => e.includes('Third-party CDN/analytics URLs are forbidden')));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('checkRelocatedDataCitations catches stale docs/ and unqualified bounds/counsel citations', () => {
+  const dir = makeTempRoot();
+  try {
+    fs.mkdirSync(path.join(dir, 'docs/runbooks'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'docs/legal'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'security/advisories'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'docs/runbooks/RB-05-test.md'),
+      'Use `bounds.toml` and `docs/ops/slo-rules.yaml`.\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'docs/legal/README.md'),
+      'Moved `counsel-register.yaml` to [`contracts/legal/`](../../contracts/legal/README.md).\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'docs/legal/export.md'),
+      'See `counsel-register.yaml`.\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dir, 'security/advisories/external-audits.toml'),
+      '# `docs/plan/preconditions.toml`\n',
+      'utf8',
+    );
+
+    const errs = checkRelocatedDataCitations(dir);
+    assert.ok(errs.some((e) => e.includes('RB-05-test.md') && e.includes('`bounds.toml`')));
+    assert.ok(errs.some((e) => e.includes('RB-05-test.md') && e.includes('docs/ops/slo-rules.yaml')));
+    assert.ok(errs.some((e) => e.includes('docs/legal/export.md') && e.includes('`counsel-register.yaml`')));
+    assert.ok(errs.some((e) => e.includes('external-audits.toml') && e.includes('docs/plan/preconditions.toml')));
+    assert.ok(!errs.some((e) => e.includes('docs/legal/README.md')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('check-docs imports precede DATA_PATHS and contracts/README keeps merged entries', () => {
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'scripts/check-docs.mjs'), 'utf8');
+  const lastImportIdx = src.lastIndexOf('\nimport ');
+  const dataPathsIdx = src.indexOf('export const DATA_PATHS');
+  assert.ok(lastImportIdx !== -1 && dataPathsIdx > lastImportIdx);
+  for (const rel of Object.values(DATA_PATHS)) {
+    assert.ok(fs.existsSync(path.join(REPO_ROOT, rel)), `missing DATA_PATHS target: ${rel}`);
+  }
+
+  const contractsReadme = fs.readFileSync(path.join(REPO_ROOT, 'contracts/README.md'), 'utf8');
+  for (const entry of [
+    '`http-routes.toml`',
+    '[`openapi/`](openapi/)',
+    '[`ops/`](ops/)',
+    '[`lifecycle/`](lifecycle/)',
+    '[`plan/`](plan/)',
+    '[`legal/`](legal/)',
+    '`ops-bounds.toml`',
+    '`cost-model.json`',
+  ]) {
+    assert.ok(contractsReadme.includes(entry), `contracts/README.md missing ${entry}`);
   }
 });

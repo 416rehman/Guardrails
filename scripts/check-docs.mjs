@@ -6,6 +6,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT, syncGeneratedDocs } from './check-docs-gen.mjs';
 
+import {
+  findBannedCdnHost,
+  findHygieneViolations,
+  findInternalIdentifier,
+  loadDocsRulesContract,
+  matchPlanningAnchor,
+} from './docs-rules.mjs';
+
 export const DATA_PATHS = {
   buildOrder: 'contracts/plan/build-order.toml',
   risks: 'contracts/plan/risks.toml',
@@ -14,13 +22,24 @@ export const DATA_PATHS = {
   costModel: 'contracts/cost-model.json',
   brandClearance: 'contracts/legal/brand-clearance-2026-11-27.json',
 };
-import {
-  findBannedCdnHost,
-  findHygieneViolations,
-  findInternalIdentifier,
-  loadDocsRulesContract,
-  matchPlanningAnchor,
-} from './docs-rules.mjs';
+
+export const RELOCATED_DOCS_PATHS = [
+  'docs/ops/bounds.toml',
+  'docs/ops/slo-rules.yaml',
+  'docs/ops/cost-model/model.json',
+  'docs/ops/status/status-feed.schema.json',
+  'docs/lifecycle/deprecations.toml',
+  'docs/lifecycle/known-issues.toml',
+  'docs/legal/counsel-register.yaml',
+  'docs/legal/model-terms.yaml',
+  'docs/legal/subprocessors.yaml',
+  'docs/legal/brand-clearance-2026-11-27.json',
+  'docs/plan/build-order.toml',
+  'docs/plan/preconditions.toml',
+  'docs/plan/risks.toml',
+  'docs/plan/spikes.toml',
+  'docs/readme-folders.toml',
+];
 
 function listFilesWithExtensions(dir, extensions, { excludeGenerated = false } = {}, out = []) {
   if (!fs.existsSync(dir)) return out;
@@ -449,6 +468,47 @@ export function checkLegalGovernanceAndOps(root, referenceDate = new Date()) {
   return errors;
 }
 
+export function checkRelocatedDataCitations(root) {
+  const errors = [];
+  const docFiles = [
+    ...['README.md', 'GOVERNANCE.md', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md']
+      .map((rel) => path.join(root, rel))
+      .filter((full) => fs.existsSync(full)),
+    ...listFilesWithExtensions(path.join(root, 'security/advisories'), ['.toml', '.md']),
+    ...[
+      'docs/product',
+      'docs/runbooks',
+      'docs/extending',
+      'docs/training',
+      'docs/crates',
+      'docs/community',
+      'docs/ops',
+      'docs/compliance',
+      'docs/governance',
+      'docs/legal',
+      'docs/lifecycle',
+      'docs/plan',
+    ].flatMap((rel) => listFilesWithExtensions(path.join(root, rel), ['.md'])),
+  ];
+
+  for (const file of docFiles) {
+    const rel = path.relative(root, file).replace(/\\/g, '/');
+    const text = fs.readFileSync(file, 'utf8');
+    for (const oldPath of RELOCATED_DOCS_PATHS) {
+      if (text.includes(oldPath)) {
+        errors.push(`${rel}: stale citation to moved path '${oldPath}'`);
+      }
+    }
+    if (text.includes('`bounds.toml`')) {
+      errors.push(`${rel}: unqualified citation '\`bounds.toml\`' (use 'contracts/ops-bounds.toml')`);
+    }
+    if (rel !== 'docs/legal/README.md' && text.includes('`counsel-register.yaml`')) {
+      errors.push(`${rel}: unqualified citation '\`counsel-register.yaml\`' (use 'contracts/legal/counsel-register.yaml')`);
+    }
+  }
+  return errors;
+}
+
 export function runAllDocsChecks(root = REPO_ROOT) {
   const errors = [];
   const gen = syncGeneratedDocs({ root, write: false });
@@ -460,6 +520,7 @@ export function runAllDocsChecks(root = REPO_ROOT) {
   errors.push(...checkProductAndRunbooks(root));
   errors.push(...checkPlansAndLifecycle(root));
   errors.push(...checkLegalGovernanceAndOps(root));
+  errors.push(...checkRelocatedDataCitations(root));
   return errors;
 }
 
