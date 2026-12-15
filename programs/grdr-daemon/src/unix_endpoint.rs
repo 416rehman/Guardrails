@@ -79,9 +79,16 @@ pub fn bind_platform_endpoint(
             match verify_adopted_listener_path(&adopted.listener, &sock_path, allow_unnamed) {
                 Ok(()) => (Some(adopted.listener), None),
                 Err(gap) => {
+                    let detail = match &gap.coverage {
+                        SensorCoverage::Reduced(reason) | SensorCoverage::Unavailable(reason) => {
+                            reason.detail.as_str()
+                        }
+                        SensorCoverage::Full => "",
+                    };
                     tracing::error!(
                         service = ?service,
                         origin = ?adopted.origin,
+                        detail = %detail,
                         "refused inherited listener: its path differs from the resolved endpoint"
                     );
                     (None, Some(gap))
@@ -161,10 +168,10 @@ pub(crate) fn verify_adopted_listener_path(
     expected: &std::path::Path,
     allow_unnamed: bool,
 ) -> Result<(), SensorReport> {
-    let found = listener
-        .local_addr()
-        .ok()
-        .and_then(|addr| addr.as_pathname().map(std::path::Path::to_path_buf));
+    let (found, local_addr_err) = match grdr_peer_os::unix_listener_local_pathname(listener) {
+        Ok(path) => (path, None),
+        Err(err) => (None, Some(err.to_string())),
+    };
     match found.as_deref() {
         Some(path) if path == expected || same_existing_socket_inode(path, expected) => {
             return Ok(());
@@ -174,12 +181,13 @@ pub(crate) fn verify_adopted_listener_path(
         }
         _ => {}
     }
+    let found_desc = match (found.as_deref(), local_addr_err.as_deref()) {
+        (Some(path), _) => path.display().to_string(),
+        (None, Some(err)) => format!("an unnamed address ({err})"),
+        (None, None) => "an unnamed address".to_owned(),
+    };
     let detail = format!(
-        "GRDR-DAEMON-0002: inherited listener at {} but clients resolve {}",
-        found.as_deref().map_or_else(
-            || "an unnamed address".to_owned(),
-            |p| p.display().to_string()
-        ),
+        "GRDR-DAEMON-0002: inherited listener at {found_desc} but clients resolve {}",
         expected.display()
     );
     Err(SensorReport::new(
@@ -211,6 +219,7 @@ fn same_existing_socket_inode(found: &std::path::Path, expected: &std::path::Pat
 
 fn active_unix_socket_present(expected: &std::path::Path) -> bool {
     use std::os::unix::fs::FileTypeExt as _;
+    use std::time::{Duration, Instant};
 
     if grdr_peer_os::fs_open::check_no_ancestor_symlinks(expected).is_err() {
         return false;
@@ -221,7 +230,21 @@ fn active_unix_socket_present(expected: &std::path::Path) -> bool {
     if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
         return false;
     }
-    std::os::unix::net::UnixStream::connect(expected).is_ok()
+    let start = Instant::now();
+    loop {
+        match std::os::unix::net::UnixStream::connect(expected) {
+            Ok(_) => return true,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                ) && start.elapsed() < Duration::from_millis(150) =>
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(_) => return false,
+        }
+    }
 }
 
 fn prepare_unix_socket_parent(
@@ -368,6 +391,7 @@ mod tests {
 
         let listener = std::os::unix::net::UnixListener::bind(&real_sock).expect("bind real");
         assert!(verify_adopted_listener_path(&listener, &alias_sock, false).is_ok());
+        assert!(verify_adopted_listener_path(&listener, &alias_sock, true).is_ok());
 
         assert!(!active_unix_socket_present(&real_dir.join("missing.sock")));
         assert!(!active_unix_socket_present(&plain_file));
@@ -446,5 +470,36 @@ mod tests {
             unix_socket_mode(EndpointServiceKind::Local, Profile::User, true),
             0o600
         );
+    }
+
+    #[test]
+    fn launchd_plist_sockets_match_protected_macos_endpoints() {
+        let plist = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist"),
+        )
+        .expect("read launchd plist");
+        for (service, key) in [
+            (EndpointServiceKind::Decide, "decide"),
+            (EndpointServiceKind::Local, "local"),
+        ] {
+            let resolved = grdr_wire::endpoint::resolve_endpoint(
+                service,
+                Profile::Protected,
+                &grdr_wire::endpoint::EndpointOverrides::default(),
+                grdr_wire::endpoint::PlatformKind::MacOs,
+            )
+            .expect("resolve protected macOS endpoint");
+            let expected = resolved.unix_path.expect("unix path");
+            let needle = format!(
+                "<key>{key}</key>\n    <dict>\n      <key>SockPathName</key>\n      <string>{}</string>",
+                expected.display()
+            );
+            assert!(
+                plist.replace("\r\n", "\n").contains(&needle),
+                "launchd plist must declare {key} socket at {}",
+                expected.display()
+            );
+        }
     }
 }

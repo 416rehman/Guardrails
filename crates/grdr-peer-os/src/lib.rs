@@ -99,7 +99,10 @@ pub use path_check::{
     verify_unix_path_nodes,
 };
 #[cfg(unix)]
-pub use unix_adopt::{adopt_unix_listener_fd, prepare_fd_for_exec, prepare_listeners_for_exec};
+pub use unix_adopt::{
+    adopt_unix_listener_fd, prepare_fd_for_exec, prepare_listeners_for_exec,
+    unix_listener_local_pathname,
+};
 pub mod win_registry;
 #[cfg(windows)]
 pub use win_peer::windows_handle_is_elevated_admin;

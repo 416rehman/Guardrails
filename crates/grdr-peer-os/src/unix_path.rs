@@ -311,13 +311,75 @@ pub const fn lookup_unix_group_gid(_name: &std::ffi::CStr) -> Option<u32> {
     None
 }
 
+/// Extracts the pathname slice from a `sockaddr_un` `sun_path` buffer returned by `getsockname`.
+/// Handles BSD/macOS `SUN_LEN` lengths that omit the trailing NUL as well as fixed-size
+/// NUL-padded `sockaddr_un` buffers, returning `None` for unnamed or abstract addresses.
+#[cfg(any(unix, test))]
+#[must_use]
+pub fn decode_sockaddr_un_raw_bytes(
+    sun_path: &[u8],
+    addr_len: usize,
+    sun_path_offset: usize,
+) -> Option<&[u8]> {
+    let raw_len = addr_len.checked_sub(sun_path_offset).filter(|&n| n > 0)?;
+    let raw = sun_path.get(..raw_len.min(sun_path.len()))?;
+    if raw.first().copied() == Some(0) {
+        return None;
+    }
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    raw.get(..end).filter(|slice| !slice.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::lookup_unix_group_gid;
+    use super::{decode_sockaddr_un_raw_bytes, lookup_unix_group_gid};
 
     #[test]
     fn nonexistent_group_lookup_returns_none() {
         assert_eq!(lookup_unix_group_gid(c"grdr-nonexistent-group-926"), None);
+    }
+
+    #[test]
+    fn sockaddr_un_decoder_handles_macos_sun_len_and_padded_buffers() {
+        const OFFSET: usize = 2;
+        const PATH: &[u8] = b"/Library/Application Support/grdr/run/decide.sock";
+
+        // macOS/BSD `SUN_LEN(&un)` omits the trailing NUL byte in `addr_len`.
+        assert_eq!(
+            decode_sockaddr_un_raw_bytes(PATH, OFFSET + PATH.len(), OFFSET),
+            Some(PATH)
+        );
+
+        // Standard `+ 1` NUL-terminated length.
+        let mut with_nul = [0u8; 104];
+        with_nul[..PATH.len()].copy_from_slice(PATH);
+        assert_eq!(
+            decode_sockaddr_un_raw_bytes(&with_nul, OFFSET + PATH.len() + 1, OFFSET),
+            Some(PATH)
+        );
+
+        // Fixed `sizeof(sockaddr_un)` buffer with trailing NUL padding.
+        assert_eq!(
+            decode_sockaddr_un_raw_bytes(&with_nul, OFFSET + with_nul.len(), OFFSET),
+            Some(PATH)
+        );
+
+        // Full 104-byte `sun_path` without NUL terminator.
+        let full_sun_path = [b'a'; 104];
+        assert_eq!(
+            decode_sockaddr_un_raw_bytes(&full_sun_path, OFFSET + full_sun_path.len(), OFFSET),
+            Some(full_sun_path.as_slice())
+        );
+
+        // Unnamed (`len == 0`, `len == offset`, zeroed `sun_path[0] == 0`) or Linux abstract (`\0foo`).
+        let zeros = [0u8; 104];
+        assert_eq!(decode_sockaddr_un_raw_bytes(&zeros, 0, OFFSET), None);
+        assert_eq!(decode_sockaddr_un_raw_bytes(&zeros, OFFSET, OFFSET), None);
+        assert_eq!(decode_sockaddr_un_raw_bytes(&zeros, 16, OFFSET), None);
+        assert_eq!(
+            decode_sockaddr_un_raw_bytes(b"\0grdr-abstract", OFFSET + 14, OFFSET),
+            None
+        );
     }
 
     #[cfg(target_os = "macos")]

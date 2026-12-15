@@ -77,6 +77,37 @@ fn generated_units_are_current_and_match_the_resolver() -> Result<(), Box<dyn Er
 }
 
 #[test]
+fn launchd_plist_declares_decide_and_local_matching_resolved_endpoints()
+-> Result<(), Box<dyn Error>> {
+    let plist = repo_file("deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist")?;
+    for (service, key) in [
+        (EndpointServiceKind::Decide, "decide"),
+        (EndpointServiceKind::Local, "local"),
+    ] {
+        let resolved = resolve_endpoint(
+            service,
+            Profile::Protected,
+            &EndpointOverrides::default(),
+            PlatformKind::MacOs,
+        )
+        .map_err(|err| format!("{err:?}"))?;
+        let expected = resolved
+            .unix_path
+            .ok_or("missing macOS Protected unix socket path")?
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let block = format!(
+            "<key>{key}</key>\n    <dict>\n      <key>SockPathName</key>\n      <string>{expected}</string>"
+        );
+        assert!(
+            plist.contains(&block),
+            "launchd plist missing expected <key>{key}</key> SockPathName {expected}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn only_unix_platforms_have_socket_units_and_every_profile_resolves() -> Result<(), Box<dyn Error>>
 {
     for platform in [

@@ -3218,6 +3218,15 @@ verification = ["cargo test -p grdr-peer-os"]
 
 [[entry]]
 crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/unix_adopt.rs"
+symbol = "unix_listener_local_pathname"
+lines = "294-339"
+invariant = "Queries AF_UNIX local address of a live UnixListener fd via getsockname into zeroed stack sockaddr_un storage before safe slice decoding."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_registry.rs"
 symbol = "RegKeyGuard::drop"
 lines = "14-22"
