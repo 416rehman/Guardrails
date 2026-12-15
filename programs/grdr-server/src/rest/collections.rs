@@ -121,7 +121,7 @@ pub async fn list_devices(
     }
     let filter_text = q.filter.as_deref().unwrap_or("");
     let (items, identity_mode) = match state
-        .devices_for_filtered(&auth.tenant_id, filter_text)
+        .devices_in_filtered(&auth.tenant_id, filter_text)
         .await
     {
         Ok(res) => res,
@@ -174,7 +174,10 @@ pub async fn list_agents(
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let rows = state.agents_for(&auth.tenant_id).await;
+    let rows = match state.agent_rows_in(&auth.tenant_id).await {
+        Ok(rows) => rows,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     match page_collection_ctx(
         &state,
         &auth,
@@ -220,7 +223,10 @@ pub async fn list_mcp_servers(
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let rows = state.mcp_servers_for(&auth.tenant_id).await;
+    let rows = match state.mcp_rows_in(&auth.tenant_id).await {
+        Ok(rows) => rows,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     match page_collection_ctx(
         &state,
         &auth,
@@ -268,7 +274,7 @@ pub async fn list_artifacts(
     }
     let filter_text = q.filter.as_deref().unwrap_or("");
     let (rows, identity_mode) = match state
-        .artifacts_for_filtered(&auth.tenant_id, filter_text)
+        .artifacts_in_filtered(&auth.tenant_id, filter_text)
         .await
     {
         Ok(res) => res,

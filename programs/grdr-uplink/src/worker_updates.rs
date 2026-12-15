@@ -10,9 +10,8 @@ use grdr_wire::messages::{UplinkCommandFrame, UplinkEventFrame};
 use crate::error::UplinkError;
 use crate::update_lane::{PollUpdateDirective, poll_and_stage_update};
 use crate::worker::{UplinkWorkerState, read_clocks};
-use crate::worker_http::{
-    execute_live_fetch_commands, execute_live_report_update, process_checkin_command,
-};
+use crate::worker_checkin::process_checkin_command;
+use crate::worker_http::{execute_live_fetch_commands, execute_live_report_update};
 use crate::worker_verify::degraded_event;
 
 impl UplinkWorkerState {
@@ -33,14 +32,18 @@ impl UplinkWorkerState {
             }
         };
 
-        let outcome = match process_checkin_command(
+        let step = process_checkin_command(
             &mut self.http_pool,
             cmd,
             self.server_url.as_deref(),
             self.policy.live_env(now_wall_s, now_mono),
             self.verifier.as_mut(),
             &mut self.seen_request_digests,
-        ) {
+        );
+        if step.clear_enroll_token {
+            self.policy.outbound_auth.clear_enroll_token();
+        }
+        let outcome = match step.result {
             Ok(out) => out,
             Err(err) => {
                 return degraded_event(

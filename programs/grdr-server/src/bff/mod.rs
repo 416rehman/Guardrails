@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-mod bootstrap;
+pub(crate) mod bootstrap;
 mod bootstrap_delivery;
 #[cfg(test)]
 mod break_glass_tests;
 #[cfg(test)]
 pub(crate) mod browser_support_tests;
 pub(crate) mod config;
-mod oidc;
+pub(crate) mod oidc;
 pub(crate) mod operator_policy;
 mod passkey_proof;
-mod passkeys;
+pub(crate) mod passkeys;
 mod pending;
-mod saml;
+pub(crate) mod saml;
 mod session;
 #[cfg(test)]
 pub(crate) mod soft_passkey_tests;
@@ -25,7 +25,6 @@ use std::sync::Arc;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
 use axum::{Json, Router};
 pub(crate) use bootstrap::{BOOTSTRAP_PRINCIPAL_ID, first_operator_enrolled};
 pub(crate) use bootstrap_delivery::Notice;
@@ -37,6 +36,10 @@ use crate::auth::{
     AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind, single_header,
 };
 use crate::auth_principals::parse_confirm_assertion;
+use crate::http_routes::{
+    ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable, RoutePlane,
+    RouteTableError, binding_from_table, ids_from_table, mount_owner_routes,
+};
 use crate::routes::rest::rate_limit::{RateLimitConfig, TenantRateLimiter};
 use crate::store::AppState;
 use crate::store::kv::DurableKv;
@@ -48,6 +51,12 @@ const OPERATOR_REALM: &str = grdr_ports::operator_namespaces::BFF_OPERATOR_REALM
 const CONSOLE_COOKIE: &str = "__Host-grdr_console_session";
 const OPERATOR_COOKIE: &str = "__Host-grdr_operator_session";
 pub(crate) const OPERATOR_TENANT: &str = "operator-realm";
+const HANDLERS: RouteHandlerTable<Arc<Bff>> = &[
+    ("auth_methods", || RouteBinding::get(auth_methods)),
+    ("session_info", || RouteBinding::get(session_info)),
+    ("logout", || RouteBinding::post(logout)),
+    ("live", || RouteBinding::get(session::live)),
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -195,35 +204,104 @@ impl Bff {
         })
     }
 
-    pub(crate) fn router(self: Arc<Self>, plane: AuthPlane) -> Router {
+    pub(crate) fn try_router(self: Arc<Self>, plane: AuthPlane) -> Result<Router, RouteTableError> {
         if self.plane.as_auth_plane() != plane {
-            return Router::new();
+            return Ok(Router::new());
         }
-        let mut routes = Router::new()
-            .route("/bff/auth-methods", get(auth_methods))
-            .route("/bff/session", get(session_info))
-            .route("/auth/logout", post(logout));
-        if self.plane == BrowserPlane::Console {
-            routes = routes.route("/bff/live", get(session::live));
-        }
-        let mut router = routes.with_state(self.clone());
+        let route_plane = match plane {
+            AuthPlane::Console => RoutePlane::Console,
+            AuthPlane::Operator => RoutePlane::Operator,
+            AuthPlane::Device => return Ok(Router::new()),
+        };
+        let mut router = mount_owner_routes(
+            OwnerModule::Bff,
+            ListenerKind::Api,
+            route_plane,
+            |spec| matches!(spec.condition, None | Some(RouteCondition::Bff)),
+            binding_for,
+        )?
+        .with_state(self.clone());
         if self.origin.domain().is_some() {
-            router = router.merge(passkeys::router(self.clone()));
+            router = router.merge(passkeys::try_router(self.clone(), route_plane)?);
         }
         if let Some(rp) = &self.oidc {
-            router = router.merge(oidc::router(self.clone(), rp.clone()));
+            router = router.merge(oidc::try_router(self.clone(), rp.clone(), route_plane)?);
         }
         if let Some(sp) = &self.saml {
-            router = router.merge(saml::router(self.clone(), sp.clone()));
+            router = router.merge(saml::try_router(self.clone(), sp.clone(), route_plane)?);
         }
-        router.route_layer(axum::middleware::from_fn_with_state(
+        Ok(router.route_layer(axum::middleware::from_fn_with_state(
             self,
             pending::limit_ceremony_requests,
-        ))
+        )))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn router(self: Arc<Self>, plane: AuthPlane) -> Router {
+        self.try_router(plane)
+            .unwrap_or_else(crate::http_routes::fail_closed_router)
     }
 
     pub(crate) fn has_sign_in(&self) -> bool {
         self.oidc.is_some() || self.saml.is_some() || self.bootstrap.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_test_conditions(
+        &mut self,
+        idp_metadata_file: std::path::PathBuf,
+        bootstrap_dir: Option<std::path::PathBuf>,
+    ) {
+        let test_account = match self.plane {
+            BrowserPlane::Console => Account {
+                id: "acc_test_routes".into(),
+                tenant: DEFAULT_TENANT.into(),
+                roles: vec!["auditor".into()],
+            },
+            BrowserPlane::Operator => Account {
+                id: "opr_test_routes".into(),
+                tenant: OPERATOR_TENANT.into(),
+                roles: vec!["platform-observer".into()],
+            },
+        };
+        let mut accounts = std::collections::BTreeMap::new();
+        accounts.insert("sub_test_routes".into(), test_account);
+        let rp = oidc::Rp::new(
+            self,
+            oidc::Config {
+                issuer: "https://idp.example.test".into(),
+                authorization_endpoint: "https://idp.example.test/authorize"
+                    .parse()
+                    .expect("valid authz endpoint"),
+                token_endpoint: "https://idp.example.test/token"
+                    .parse()
+                    .expect("valid token endpoint"),
+                jwks_uri: "https://idp.example.test/jwks"
+                    .parse()
+                    .expect("valid jwks endpoint"),
+                client_id: "test-routes-client".into(),
+                client_secret_env: None,
+                client_secret_method: oidc::ClientSecretMethod::default(),
+                accounts: accounts.clone(),
+            },
+        )
+        .expect("test OIDC RP");
+        self.oidc = Some(Arc::new(rp));
+        let sp = saml::Service::new(
+            self,
+            saml::Config {
+                idp_entity_id: "https://idp.example.test/metadata".into(),
+                idp_metadata_file,
+                accounts,
+            },
+        )
+        .expect("test SAML SP");
+        self.saml = Some(Arc::new(sp));
+        if let Some(dir) = bootstrap_dir {
+            self.bootstrap = Some(bootstrap::Delivery::LocalFile(
+                dir.join(bootstrap_delivery::TOKEN_FILE),
+            ));
+        }
     }
 
     pub(crate) fn bootstrap_notice(&self) -> Result<Option<bootstrap::Notice>, Error> {
@@ -441,6 +519,14 @@ impl IntoResponse for Error {
             Json(serde_json::json!({ "code": code, "message": message })),
         ))
     }
+}
+
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
+}
+
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<Arc<Bff>>> {
+    binding_from_table(HANDLERS, id)
 }
 
 async fn auth_methods(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {

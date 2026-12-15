@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::sync::OnceLock;
+
 use crate::limits_airgap::parse_airgap;
 pub use crate::limits_connector_wasm::WasmComponentLimits;
 pub use crate::limits_docs::DocsLimits;
@@ -23,9 +25,18 @@ use crate::limits_updater::parse_updater;
 pub use crate::limits_validate::validate_limits;
 
 pub const EMBEDDED_LIMITS_TOML: &str = include_str!("../../../contracts/limits.toml");
+static CACHED_LIMITS: OnceLock<Result<LimitsConfig, LimitsError>> = OnceLock::new();
 
 pub fn load_embedded_limits() -> Result<LimitsConfig, LimitsError> {
     parse_limits_toml(EMBEDDED_LIMITS_TOML)
+}
+
+/// Cached view of the validated embedded limits loaded from `contracts/limits.toml`.
+pub fn embedded_limits() -> Result<&'static LimitsConfig, LimitsError> {
+    CACHED_LIMITS
+        .get_or_init(load_embedded_limits)
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
@@ -54,10 +65,9 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
 }
 
 fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsError> {
-    let (m, d, en, p, ms, sb) = (
+    let (m, d, p, ms, sb) = (
         "endpoint.memory_mb",
         "endpoint.disk_mb",
-        "endpoint.enrolment",
         "endpoint.prompts",
         "endpoint.macos_sensor",
         "endpoint.sandbox",
@@ -85,18 +95,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
         },
         latency_ms: crate::limits_latency::parse_latency_ms(sections)?,
         ipc: crate::limits_ipc::parse_ipc(sections)?,
-        enrolment: EndpointEnrolmentLimits {
-            record_max_bytes: req_u64(sections, en, "record_max_bytes")?,
-            credential_file_max_bytes: req_u64(sections, en, "credential_file_max_bytes")?,
-            audit_scan_max_bytes: req_u64(sections, en, "audit_scan_max_bytes")?,
-            verify_timeout_ms: req_u64(sections, en, "verify_timeout_ms")?,
-            state_reset_request_ttl_s: req_u64(sections, en, "state_reset_request_ttl_s")?,
-            state_reset_request_max_future_s: req_u64(
-                sections,
-                en,
-                "state_reset_request_max_future_s",
-            )?,
-        },
+        enrolment: crate::limits_validate_enrolment::parse_endpoint_enrolment(sections)?,
         prompts: EndpointPromptLimits {
             median_per_dev_day: req_u32(sections, p, "median_per_dev_day")?,
             p95_per_dev_day: req_u32(sections, p, "p95_per_dev_day")?,
@@ -250,6 +249,9 @@ mod tests {
         assert_eq!(cfg.endpoint.enrolment.record_max_bytes, 65_536);
         assert_eq!(cfg.endpoint.enrolment.credential_file_max_bytes, 65_536);
         assert_eq!(cfg.endpoint.enrolment.audit_scan_max_bytes, 16_777_216);
+        assert_eq!(cfg.endpoint.enrolment.server_list_max_items, 256);
+        assert_eq!(cfg.endpoint.enrolment.server_text_max_chars, 256);
+        assert_eq!(cfg.server.enrolment.deployment_id_max_chars, 128);
         assert_eq!(cfg.packs.max_pack_bundle_mb, 32);
         assert_eq!(cfg.uplink.schedule.max_batch_bytes, 262_144);
         assert_eq!(cfg.retry.uplink_reconnect.max_attempts, 16);
