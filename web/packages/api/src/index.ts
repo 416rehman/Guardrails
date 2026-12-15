@@ -9,4 +9,15 @@ export * from "./types-surfaces";
 export * from "./connect";
 export * from "./bff";
 export * from "./client";
+export {
+  buildCreateRoleRequest,
+  buildUpdateRoleRequest,
+  type CataloguePermission,
+  type CreateRolePayload,
+  type PermissionKind,
+  type RoleCatalogue,
+  type RoleEntry,
+  type RoleMutationOptions,
+  type UpdateRolePayload,
+} from "./client-roles";
 export type * from "./client-support";

@@ -152,10 +152,20 @@ fn recv_non_credit<S: FrameStream>(
     budget: LinkBudget,
     channel: &mut AuthenticatedChannel<S>,
 ) -> Option<WireFrame> {
-    for _ in 0..budget.credit_skip_max {
-        let frame = channel.recv_frame().ok()?;
-        if !matches!(frame.payload, Some(WirePayload::CreditGrant(_))) {
-            return Some(frame);
+    let started = Instant::now();
+    let mut skipped: u32 = 0;
+    while skipped < budget.credit_skip_max {
+        match channel.recv_frame() {
+            Ok(frame) => {
+                if !matches!(frame.payload, Some(WirePayload::CreditGrant(_))) {
+                    return Some(frame);
+                }
+                skipped = skipped.saturating_add(1);
+            }
+            // Retry read timeouts up to `hang_after` (`child_hang_factor` * `frame_io`),
+            // while failing immediately on EOF or framing errors.
+            Err(err) if err.is_frame_timeout() && started.elapsed() < budget.hang_after => {}
+            Err(_) => return None,
         }
     }
     None

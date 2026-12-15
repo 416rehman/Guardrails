@@ -5,11 +5,11 @@
 // The organisation owner, signed in as a person, approves support access and allows operator
 // break-glass. Service accounts and agent sessions never do (invariant 7).
 permit(
-  principal is Grdr::Console::User,
+  principal is Grdr::Console::Account,
   action == Grdr::Console::Action::"support.approve",
   resource is Grdr::Console::Organisation
 )
-when { context.roles.contains("owner") };
+when { principal in Grdr::Console::Role::"owner" };
 
 // Only with a passkey proved in the last five minutes.
 forbid(

@@ -300,7 +300,7 @@ service PolicyService {
   // Lists all policy packs and rules. Never exposed to governed agent MCP callers.
   rpc ListPacks(ListPacksRequest) returns (ListPacksResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "policy:read";
+    option (grdr.common.v1alpha1.permission) = "policy.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -309,7 +309,7 @@ service PolicyService {
 
   // Creates a custom policy rule in a signed pack.
   rpc CreateRule(CreateRuleRequest) returns (CreateRuleResponse) {
-    option (grdr.common.v1alpha1.scope) = "policy:write";
+    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -318,7 +318,7 @@ service PolicyService {
 
   // Updates an existing policy rule definition.
   rpc UpdateRule(UpdateRuleRequest) returns (UpdateRuleResponse) {
-    option (grdr.common.v1alpha1.scope) = "policy:write";
+    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -327,7 +327,7 @@ service PolicyService {
 
   // Deletes a custom policy rule.
   rpc DeleteRule(DeleteRuleRequest) returns (DeleteRuleResponse) {
-    option (grdr.common.v1alpha1.scope) = "policy:write";
+    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
@@ -336,7 +336,7 @@ service PolicyService {
 
   // Transitions a rule enforcement mode after replay verification.
   rpc UpdateRuleMode(UpdateRuleModeRequest) returns (UpdateRuleModeResponse) {
-    option (grdr.common.v1alpha1.scope) = "policy:write";
+    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -346,7 +346,7 @@ service PolicyService {
   // Runs a counterfactual replay simulation for a candidate rule mode.
   rpc ReplayRule(ReplayRuleRequest) returns (ReplayRuleResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "policy:read";
+    option (grdr.common.v1alpha1.permission) = "policy.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_BULK;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -356,7 +356,7 @@ service PolicyService {
   // Lists browser AI application DLP policies.
   rpc ListBrowserPolicies(ListBrowserPoliciesRequest) returns (ListBrowserPoliciesResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "policy:read";
+    option (grdr.common.v1alpha1.permission) = "policy.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -365,7 +365,7 @@ service PolicyService {
 
   // Updates browser AI application DLP guard settings.
   rpc UpdateBrowserPolicy(UpdateBrowserPolicyRequest) returns (UpdateBrowserPolicyResponse) {
-    option (grdr.common.v1alpha1.scope) = "policy:write";
+    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -375,7 +375,7 @@ service PolicyService {
   // Lists active signed organisation threat-intelligence packs.
   rpc ListOrgIntelPacks(ListOrgIntelPacksRequest) returns (ListOrgIntelPacksResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.scope) = "policy:read";
+    option (grdr.common.v1alpha1.permission) = "policy.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
@@ -384,7 +384,7 @@ service PolicyService {
 
   // Stores or updates a signed organisation threat-intelligence pack.
   rpc UpsertOrgIntelPack(UpsertOrgIntelPackRequest) returns (UpsertOrgIntelPackResponse) {
-    option (grdr.common.v1alpha1.scope) = "policy:write";
+    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
@@ -393,7 +393,7 @@ service PolicyService {
 
   // Removes an organisation threat-intelligence pack.
   rpc DeleteOrgIntelPack(DeleteOrgIntelPackRequest) returns (DeleteOrgIntelPackResponse) {
-    option (grdr.common.v1alpha1.scope) = "policy:write";
+    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
@@ -402,7 +402,7 @@ service PolicyService {
 
   // Registers a trusted public key for verifying pre-signed organisation intel packs.
   rpc RegisterOrgIntelKey(RegisterOrgIntelKeyRequest) returns (RegisterOrgIntelKeyResponse) {
-    option (grdr.common.v1alpha1.scope) = "policy:write";
+    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;

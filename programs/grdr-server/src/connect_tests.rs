@@ -1699,6 +1699,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
     let tok_a = "tok-org-a";
     let tok_b = "tok-org-b";
     let tok_agent = "tok-org-agent";
+    let tok_gitops_op = "tok-org-intel-gitops-op";
     let security = ServerSecurityConfig {
         api_token: Some("console-fallback".into()),
         operator_token: Some("test-operator-token".into()),
@@ -1709,11 +1710,8 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
                     principal_id: "acc_alice".into(),
                     tenant_id: crate::auth::DEFAULT_TENANT.into(),
                     plane: crate::auth::AuthPlane::Console,
-                    scopes: vec![
-                        "policy:read".into(),
-                        "policy:write".into(),
-                        "overview:read".into(),
-                    ],
+                    kind: crate::auth::PrincipalKind::Person,
+                    roles: vec!["policy-author".into()],
                     assurance: crate::auth::ConfirmAssertion::ConfirmedIntent,
                 },
             ),
@@ -1723,11 +1721,8 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
                     principal_id: "acc_bob".into(),
                     tenant_id: org_b.into(),
                     plane: crate::auth::AuthPlane::Console,
-                    scopes: vec![
-                        "policy:read".into(),
-                        "policy:write".into(),
-                        "overview:read".into(),
-                    ],
+                    kind: crate::auth::PrincipalKind::Person,
+                    roles: vec!["policy-author".into()],
                     assurance: crate::auth::ConfirmAssertion::ConfirmedIntent,
                 },
             ),
@@ -1737,7 +1732,19 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
                     principal_id: "agent:auto".into(),
                     tenant_id: org_b.into(),
                     plane: crate::auth::AuthPlane::Console,
-                    scopes: vec!["policy:read".into(), "policy:write".into()],
+                    kind: crate::auth::PrincipalKind::AgentSession,
+                    roles: vec!["policy-author".into()],
+                    assurance: crate::auth::ConfirmAssertion::ConfirmedIntent,
+                },
+            ),
+            (
+                tok_gitops_op.to_owned(),
+                crate::auth::PrincipalIdentity {
+                    principal_id: "op_gitops".into(),
+                    tenant_id: crate::bff::OPERATOR_TENANT.into(),
+                    plane: crate::auth::AuthPlane::Operator,
+                    kind: crate::auth::PrincipalKind::ServiceAccount,
+                    roles: vec!["gitops-operator".into()],
                     assurance: crate::auth::ConfirmAssertion::ConfirmedIntent,
                 },
             ),
@@ -2025,9 +2032,12 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
         .with_state(state.clone());
     let op_ctx = crate::auth::AuthContext {
         principal_id: "opr_admin".into(),
-        tenant_id: "operator-realm".into(),
+        tenant_id: crate::bff::OPERATOR_TENANT.into(),
         plane: crate::auth::AuthPlane::Operator,
-        scopes: vec!["*".into()],
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: vec!["platform-operator".into()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: crate::auth::ConfirmAssertion::ConfirmedIntent,
     };
     for (path, payload) in [
@@ -2155,8 +2165,9 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
         "signers": [key_a.public_info()],
     }))
     .unwrap();
+    let auth_gitops_op = format!("Bearer {tok_gitops_op}");
     let op_src = crate::confirm::test_support::pair_headers(&[
-        ("authorization", "Bearer test-operator-token"),
+        ("authorization", &auth_gitops_op),
         ("content-type", "application/json"),
     ]);
     let op_confirm = crate::confirm::test_support::preview_confirm_headers(
@@ -2168,7 +2179,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
     )
     .await;
     let mut bind_req = Request::put("/v1/gitops-binding")
-        .header(header::AUTHORIZATION, "Bearer test-operator-token")
+        .header(header::AUTHORIZATION, &auth_gitops_op)
         .header("idempotency-key", "idem-org-intel-gitops-lock")
         .header(header::CONTENT_TYPE, "application/json");
     for (k, v) in op_confirm {

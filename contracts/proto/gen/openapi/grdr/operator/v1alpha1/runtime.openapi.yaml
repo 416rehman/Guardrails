@@ -789,7 +789,7 @@ paths:
       tags:
         - grdr.operator.v1alpha1.OperatorService
       summary: ListSupportGrants
-      description: Lists support grants and the operator log of support access; also allows operator:break_glass.
+      description: Lists support grants and the operator log of support access.
       operationId: grdr.operator.v1alpha1.OperatorService.ListSupportGrants.get
       parameters:
         - name: Connect-Protocol-Version
@@ -854,7 +854,7 @@ paths:
       tags:
         - grdr.operator.v1alpha1.OperatorService
       summary: ListSupportGrants
-      description: Lists support grants and the operator log of support access; also allows operator:break_glass.
+      description: Lists support grants and the operator log of support access.
       operationId: grdr.operator.v1alpha1.OperatorService.ListSupportGrants
       parameters:
         - name: Connect-Protocol-Version
