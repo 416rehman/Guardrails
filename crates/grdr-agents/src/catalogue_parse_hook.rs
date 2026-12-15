@@ -14,7 +14,7 @@ use crate::catalogue::{HookFormat, ObserveResponse};
 use crate::catalogue_parse::{cat_err, clean_str_list, opt_clean_str};
 use crate::hook_dialects::HookResponseFormat;
 
-const FORBIDDEN_OBSERVE_TOKENS: [&str; 7] = [
+pub const FORBIDDEN_OBSERVE_TOKENS: [&str; 7] = [
     "allow",
     "deny",
     "block",
@@ -103,17 +103,8 @@ fn parse_observe_response(
             format!("agent `{id}` hook.observe_response.stdout contains control character"),
         ));
     }
-    let lower_stdout = stdout.to_ascii_lowercase();
-    if let Some(forbidden) = FORBIDDEN_OBSERVE_TOKENS
-        .iter()
-        .find(|token| lower_stdout.contains(*token))
-    {
-        return Err(cat_err(
-            "GRDR-AGENTS-0004",
-            format!(
-                "agent `{id}` hook.observe_response.stdout contains verdict token `{forbidden}`"
-            ),
-        ));
+    if let Some(forbidden) = find_forbidden_observe_token(stdout) {
+        return Err(verdict_token_err(id, forbidden));
     }
     if response_format.expects_json_stdout() && !stdout.is_empty() {
         let parsed = serde_json::from_str::<Value>(stdout).map_err(|err| {
@@ -127,6 +118,9 @@ fn parse_observe_response(
                 "GRDR-AGENTS-0004",
                 format!("agent `{id}` hook.observe_response.stdout must be a JSON object"),
             ));
+        }
+        if let Some(forbidden) = find_forbidden_in_json(&parsed) {
+            return Err(verdict_token_err(id, forbidden));
         }
     }
     let exit_raw = map
@@ -148,4 +142,30 @@ fn parse_observe_response(
         stdout: stdout.to_owned(),
         exit_code: 0,
     })
+}
+
+fn verdict_token_err(id: &str, forbidden: &str) -> CodedError {
+    cat_err(
+        "GRDR-AGENTS-0004",
+        format!("agent `{id}` hook.observe_response.stdout contains verdict token `{forbidden}`"),
+    )
+}
+
+fn find_forbidden_observe_token(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    FORBIDDEN_OBSERVE_TOKENS
+        .iter()
+        .copied()
+        .find(|token| lower.contains(*token))
+}
+
+fn find_forbidden_in_json(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::String(text) => find_forbidden_observe_token(text),
+        Value::Array(items) => items.iter().find_map(find_forbidden_in_json),
+        Value::Object(map) => map.iter().find_map(|(key, val)| {
+            find_forbidden_observe_token(key).or_else(|| find_forbidden_in_json(val))
+        }),
+        Value::Null | Value::Bool(_) | Value::Number(_) => None,
+    }
 }

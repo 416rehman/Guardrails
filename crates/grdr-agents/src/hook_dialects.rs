@@ -561,14 +561,7 @@ mod tests {
         assert!(AgentCatalogue::from_agent_yamls([bad_exit.as_str()]).is_err());
         let nonzero_exit = ACME.replace("    exit_code: 0\n", "    exit_code: 1\n");
         assert!(AgentCatalogue::from_agent_yamls([nonzero_exit.as_str()]).is_err());
-        for bad_stdout in [
-            "\"{\\\"decision\\\":\\\"allow\\\"}\"",
-            "\"{\\\"continue\\\":true}\"",
-            "\"allow\"",
-            "\"{not-json\"",
-            "\"[]\"",
-            "\"   \"",
-        ] {
+        for bad_stdout in ["\"{not-json\"", "\"[]\"", "\"   \""] {
             let bad_obs =
                 ACME.replace("    stdout: \"\"\n", &format!("    stdout: {bad_stdout}\n"));
             assert!(
@@ -576,11 +569,39 @@ mod tests {
                 "expected invalid observe_response stdout rejection for {bad_stdout}"
             );
         }
-        let ok_json = ACME.replace(
-            "    stdout: \"\"\n",
-            "    stdout: \"{\\\"suppressOutput\\\":true}\"\n",
-        );
-        assert!(AgentCatalogue::from_agent_yamls([ok_json.as_str()]).is_ok());
+        for verdict_stdout in [
+            "\"{\\\"decision\\\":\\\"allow\\\"}\"",
+            "\"{\\\"continue\\\":true}\"",
+            "\"allow\"",
+            "\"{\\\"\\\\u0064ecision\\\":\\\"\\\\u0061llow\\\"}\"",
+            r#"'{"\u0064ecision":"\u0061llow"}'"#,
+            r#"'{"permission\u0044ecision":"\u0064eny"}'"#,
+            r#"'{"nested":{"\u0062lock":true}}'"#,
+            r#"'{"items":["\u0061sk"]}'"#,
+            r#"'{"\u0063ontinue":true}'"#,
+        ] {
+            let bad_obs = ACME.replace(
+                "    stdout: \"\"\n",
+                &format!("    stdout: {verdict_stdout}\n"),
+            );
+            let err = AgentCatalogue::from_agent_yamls([bad_obs.as_str()]).unwrap_err();
+            assert_eq!(err.code, "GRDR-AGENTS-0004");
+            assert!(
+                err.message.contains("contains verdict token"),
+                "expected verdict token rejection for {verdict_stdout}, got: {}",
+                err.message
+            );
+        }
+        for ok_stdout in [
+            "\"{\\\"suppressOutput\\\":true}\"",
+            r#"'{"\u0073uppressOutput":true}'"#,
+        ] {
+            let ok_json = ACME.replace("    stdout: \"\"\n", &format!("    stdout: {ok_stdout}\n"));
+            assert!(
+                AgentCatalogue::from_agent_yamls([ok_json.as_str()]).is_ok(),
+                "expected valid observe_response stdout for {ok_stdout}"
+            );
+        }
         let stray = ACME.replace("  response_format: decision-reason\n", "");
         assert!(AgentCatalogue::from_agent_yamls([stray.as_str()]).is_err());
         let unsupported = ACME.replace("supported: true", "supported: false");

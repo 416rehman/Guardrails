@@ -12,7 +12,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use grdr_agents::{
-    AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, HookDialectTable, HookResponseFormat,
+    AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, FORBIDDEN_OBSERVE_TOKENS, HookDialectTable,
+    HookResponseFormat,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -28,6 +29,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 fn render(table: &HookDialectTable) -> Result<String, std::fmt::Error> {
     let mut code = String::new();
     writeln!(code, "pub const AUTO_AGENT: &str = {AUTO_DETECT_NAME:?};")?;
+    writeln!(
+        code,
+        "pub const FORBIDDEN_OBSERVE_TOKENS: &[&str] = {};",
+        str_slice(&FORBIDDEN_OBSERVE_TOKENS)
+    )?;
     writeln!(
         code,
         "pub(crate) static CLASSIFICATION: ActionClassificationSpec = ActionClassificationSpec {{"
@@ -109,7 +115,7 @@ fn envelope_variant(format: HookResponseFormat) -> &'static str {
     }
 }
 
-fn str_slice(items: &[String]) -> String {
-    let quoted: Vec<String> = items.iter().map(|s| format!("{s:?}")).collect();
+fn str_slice<S: AsRef<str>>(items: &[S]) -> String {
+    let quoted: Vec<String> = items.iter().map(|s| format!("{:?}", s.as_ref())).collect();
     format!("&[{}]", quoted.join(", "))
 }

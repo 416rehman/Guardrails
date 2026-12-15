@@ -67,6 +67,7 @@ pub use catalogue::{
     EcosystemPackages, HookEntryStyle, HookFormat, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
     ObserveResponse, SandboxDelegation, TimeoutUnit,
 };
+pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
 pub use discover::{
     FourPassDiscoveryInput, FourPassDiscoveryReport, Pass1CandidateSummary, detect_home_dir,
     detect_hostname, discover_four_pass, discover_from_roots, discover_from_roots_with_workspace,

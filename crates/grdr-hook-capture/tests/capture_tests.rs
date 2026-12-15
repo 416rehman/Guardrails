@@ -5,11 +5,142 @@
 //! hook dialect (`#975`).
 
 use grdr_crypto::sha256_hex;
+use grdr_hook_capture::dialect_pack::FORBIDDEN_OBSERVE_TOKENS;
+use grdr_hook_capture::json_lexer::JsonScanner;
 use grdr_hook_capture::{
     AgentSelection, DialectRegistry, HookCodecError, HookDialect, HookObservation,
     MAX_RAW_PAYLOAD_STORE_BYTES, ToolPhase, capture_hook, max_hook_stdin_bytes, observe_response,
 };
 use grdr_model::ActionClass;
+
+const MAX_OBSERVE_JSON_DEPTH: usize = 64;
+
+fn find_forbidden_observe_token(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    FORBIDDEN_OBSERVE_TOKENS
+        .iter()
+        .copied()
+        .find(|token| lower.contains(*token))
+}
+
+fn scan_json_object(
+    scanner: &mut JsonScanner<'_>,
+    depth: usize,
+) -> Result<Option<&'static str>, HookCodecError> {
+    let _ = scanner.next_byte();
+    scanner.skip_ws();
+    if scanner.peek() == Some(b'}') {
+        scanner.advance(1);
+        return Ok(None);
+    }
+    loop {
+        scanner.skip_ws();
+        let key = scanner.read_string()?;
+        if let Some(hit) = find_forbidden_observe_token(&key) {
+            return Ok(Some(hit));
+        }
+        scanner.skip_ws();
+        if scanner.next_byte() != Some(b':') {
+            return Err(HookCodecError::MalformedJson {
+                detail: "expected ':' after JSON object key".to_owned(),
+            });
+        }
+        if let Some(hit) = scan_json_for_forbidden_tokens(scanner, depth.saturating_add(1))? {
+            return Ok(Some(hit));
+        }
+        scanner.skip_ws();
+        match scanner.next_byte() {
+            Some(b',') => continue,
+            Some(b'}') => return Ok(None),
+            _ => {
+                return Err(HookCodecError::MalformedJson {
+                    detail: "expected ',' or '}' in JSON object".to_owned(),
+                });
+            }
+        }
+    }
+}
+
+fn scan_json_array(
+    scanner: &mut JsonScanner<'_>,
+    depth: usize,
+) -> Result<Option<&'static str>, HookCodecError> {
+    let _ = scanner.next_byte();
+    scanner.skip_ws();
+    if scanner.peek() == Some(b']') {
+        scanner.advance(1);
+        return Ok(None);
+    }
+    loop {
+        if let Some(hit) = scan_json_for_forbidden_tokens(scanner, depth.saturating_add(1))? {
+            return Ok(Some(hit));
+        }
+        scanner.skip_ws();
+        match scanner.next_byte() {
+            Some(b',') => continue,
+            Some(b']') => return Ok(None),
+            _ => {
+                return Err(HookCodecError::MalformedJson {
+                    detail: "expected ',' or ']' in JSON array".to_owned(),
+                });
+            }
+        }
+    }
+}
+
+fn scan_json_for_forbidden_tokens(
+    scanner: &mut JsonScanner<'_>,
+    depth: usize,
+) -> Result<Option<&'static str>, HookCodecError> {
+    if depth > MAX_OBSERVE_JSON_DEPTH {
+        return Err(HookCodecError::MalformedJson {
+            detail: format!("observe_response JSON nesting deeper than {MAX_OBSERVE_JSON_DEPTH}"),
+        });
+    }
+    scanner.skip_ws();
+    match scanner.peek() {
+        Some(b'"') => Ok(find_forbidden_observe_token(&scanner.read_string()?)),
+        Some(b'{') => scan_json_object(scanner, depth),
+        Some(b'[') => scan_json_array(scanner, depth),
+        Some(b't' | b'f' | b'n') => {
+            scanner.skip_keyword()?;
+            Ok(None)
+        }
+        Some(b'-' | b'0'..=b'9') => {
+            scanner.skip_number()?;
+            Ok(None)
+        }
+        _ => Err(HookCodecError::MalformedJson {
+            detail: "unexpected JSON token".to_owned(),
+        }),
+    }
+}
+
+fn check_observe_response_stdout(stdout: &str) -> Result<(), String> {
+    if let Some(forbidden) = find_forbidden_observe_token(stdout) {
+        return Err(format!("raw stdout contains verdict token `{forbidden}`"));
+    }
+    if stdout.is_empty() {
+        return Ok(());
+    }
+    let mut scanner = JsonScanner::new(stdout.as_bytes());
+    scanner.skip_ws();
+    if scanner.peek() != Some(b'{') {
+        return Err("non-empty observe_response stdout must be a JSON object".to_owned());
+    }
+    if let Some(forbidden) =
+        scan_json_for_forbidden_tokens(&mut scanner, 1).map_err(|err| err.to_string())?
+    {
+        return Err(format!(
+            "decoded JSON stdout contains verdict token `{forbidden}`"
+        ));
+    }
+    scanner.skip_ws();
+    if scanner.pos() != stdout.len() {
+        return Err("trailing data after observe_response JSON object".to_owned());
+    }
+    Ok(())
+}
 
 #[test]
 fn captures_every_observation_variant_for_every_catalogued_dialect() {
@@ -50,21 +181,10 @@ fn captures_every_observation_variant_for_every_catalogued_dialect() {
 
         let resp = observe_response(dialect);
         assert_eq!(resp.exit_code, 0, "dialect {}: exit_code", spec.id);
-        let lower_stdout = resp.stdout.to_ascii_lowercase();
-        for forbidden in [
-            "allow",
-            "deny",
-            "block",
-            "ask",
-            "permissiondecision",
-            "continue",
-            "decision",
-        ] {
-            assert!(
-                !lower_stdout.contains(forbidden),
-                "dialect {} observe_response leaks verdict token `{forbidden}`: {}",
-                spec.id,
-                resp.stdout
+        if let Err(err) = check_observe_response_stdout(resp.stdout) {
+            panic!(
+                "dialect {} observe_response invalid ({err}): {}",
+                spec.id, resp.stdout
             );
         }
 
@@ -459,6 +579,29 @@ fn auto_infers_copilot_prompt_cline_task_start_cursor_stop_and_mcp_prompt_confli
             ),
             "conflicting non-MCP tool_input must fail closed: {}",
             String::from_utf8_lossy(conflicting)
+        );
+    }
+}
+
+#[test]
+fn observe_response_guard_rejects_unicode_escaped_verdict_tokens() {
+    for ok in ["", "{}", r#"{"\u0073uppressOutput":true}"#] {
+        assert!(
+            check_observe_response_stdout(ok).is_ok(),
+            "expected valid observe_response for {ok}"
+        );
+    }
+    for bad in [
+        r#"{"\u0064ecision":"\u0061llow"}"#,
+        r#"{"permission\u0044ecision":"\u0064eny"}"#,
+        r#"{"nested":[{"\u0062lock":true}]}"#,
+        r#"{"items":["\u0061sk"]}"#,
+        r#"{"\u0063ontinue":true}"#,
+    ] {
+        let err = check_observe_response_stdout(bad).unwrap_err();
+        assert!(
+            err.contains("verdict token"),
+            "expected verdict token rejection for {bad}, got {err}"
         );
     }
 }
