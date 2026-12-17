@@ -93,10 +93,12 @@ pub use registry::{
     eo14434_display_label, load_registry_from_dir, try_default_registry,
 };
 pub use regulatory::{
-    CraAnnexIMatrixReport, CraAnnexIRow, CryptoAllowlistReport, Soc2ControlOwnershipRow,
-    Soc2ReadinessPack, Vpat25Report, VpatConformanceLevel, VpatCriterionRow, VpatSurface,
-    extract_workspace_crypto_crates, generate_cra_annex_i_matrix, generate_soc2_readiness_pack,
-    generate_vpat_report, render_vpat_markdown, verify_cargo_lock_crypto, verify_crypto_allowlist,
+    CraAnnexIEntry, CraAnnexIMatrixReport, CraAnnexIRow, CryptoAllowlistReport,
+    REGULATORY_PACK_REL_PATH, Soc2ControlOwnershipRow, Soc2ReadinessPack, Vpat25Report,
+    VpatConformanceLevel, VpatCriterionRow, VpatSurface, extract_workspace_crypto_crates,
+    generate_cra_annex_i_matrix, generate_soc2_readiness_pack, generate_vpat_report,
+    parse_cra_annex_i_yaml, render_vpat_markdown, verify_cargo_lock_crypto,
+    verify_crypto_allowlist,
 };
 pub use retention::{
     CeilingSpec, DEPLOYMENT_RETENTION_SCOPE, PresetSpec, PrivacyCeilingProfile, RetentionCatalogue,

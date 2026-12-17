@@ -1,7 +1,7 @@
 # Guardrails ADR Cryptography & Export Controls Statement
 
 Status: Public technical disclosure (`docs/design/36-legal-brand-and-commercial.md` section 10,
-pending counsel confirmation under `counsel-register.yaml` items `L-16` and `L-18`).
+pending counsel confirmation under `contracts/legal/counsel-register.yaml` items `L-16` and `L-18`).
 
 ## Publicly Available Open-Source Software
 

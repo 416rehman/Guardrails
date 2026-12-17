@@ -24,7 +24,7 @@ Multi-tenant hosted operations are implemented in `crates/grdr-saas`.
 
 - Devices hash via SHA-256 into deterministic shard buckets across `[0, 4096)`.
 - Each cell owns a contiguous bucket range and capacity vector tracking CPU, active sessions, storage, and write IOPS utilization.
-- New tenant placements enforce regional residency pinning (`GRDR-SAAS-0003`) and trigger splits at the 70% utilization soft cap (`docs/ops/bounds.toml` and `contracts/limits.toml`) leaving 20% emergency headroom.
+- New tenant placements enforce regional residency pinning (`GRDR-SAAS-0003`) and trigger splits at the 70% utilization soft cap (`contracts/ops-bounds.toml` and `contracts/limits.toml`) leaving 20% emergency headroom.
 - Splitting a hot cell halves `[start, end)` at the midpoint (`[0, 2048)` and `[2048, 4096)`) and reassigns matching organisations cleanly without gaps or overlapping ownership.
 
 ## Lossless Organisation Portability
