@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 use grdr_model::CodedError;
 use grdr_ports::{LocalFsPort, RegularEntryKind};
 

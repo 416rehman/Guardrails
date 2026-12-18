@@ -44,6 +44,7 @@ pub struct ServerEnrolmentLimits {
     pub token_ttl_hours: u32,
     pub verify_rate_per_min_per_ip: u32,
     pub device_request_nonces: u32,
+    pub deployment_id_max_chars: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +136,11 @@ pub struct ServerTenancyLimits {
     pub payment_retry_days: u32,
     pub suspended_grace_days: u32,
     pub free_inactive_days: u32,
+    pub custom_roles_max: u32,
+    pub custom_role_name_max_chars: u32,
+    pub custom_role_summary_max_chars: u32,
+    pub custom_role_cache_secs: u32,
+    pub custom_role_cache_entries: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

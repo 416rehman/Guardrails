@@ -9,7 +9,6 @@ use std::sync::Arc;
 use axum::extract::{Request, State};
 use axum::http::header;
 use axum::response::Response;
-use axum::routing::post;
 use axum::{Json, Router};
 use grdr_crypto::sha256_hex;
 use jiff::Timestamp;
@@ -18,6 +17,10 @@ use webauthn_rs::prelude::*;
 use zeroize::Zeroizing;
 
 use crate::auth::constant_time_eq;
+use crate::http_routes::{
+    ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable, RoutePlane,
+    RouteTableError, binding_from_table, ids_from_table, mount_owner_routes,
+};
 use crate::store::kv::{Expect, KvError, Versioned};
 
 pub(super) use super::bootstrap_delivery::{Delivery, Notice};
@@ -33,6 +36,12 @@ const SIGNED_IN_SLOT: &str = "operator_signed_in";
 pub(crate) const BOOTSTRAP_PRINCIPAL_ID: &str = "opr_bootstrap_owner";
 const ENROLLMENT_FLOW: &str = "bootstrap";
 pub(super) const CODE_BOOTSTRAP_TOKEN: &str = "GRDR-AUTH-0004";
+const HANDLERS: RouteHandlerTable<Arc<Bff>> = &[
+    ("enroll_start", || RouteBinding::post(enroll_start)),
+    ("enroll_finish", || RouteBinding::post(enroll_finish)),
+    ("login_start", || RouteBinding::post(login_start)),
+    ("login_finish", || RouteBinding::post(login_finish)),
+];
 
 #[derive(Deserialize, Serialize)]
 enum Bootstrap {
@@ -71,12 +80,27 @@ struct Registration {
     state: PasskeyRegistration,
 }
 
-pub(super) fn router() -> Router<Arc<Bff>> {
-    Router::new()
-        .route("/auth/operator/bootstrap/start", post(enroll_start))
-        .route("/auth/operator/bootstrap/finish", post(enroll_finish))
-        .route("/auth/webauthn/login/start", post(login_start))
-        .route("/auth/webauthn/login/finish", post(login_finish))
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
+}
+
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<Arc<Bff>>> {
+    binding_from_table(HANDLERS, id)
+}
+
+pub(super) fn try_router() -> Result<Router<Arc<Bff>>, RouteTableError> {
+    mount_owner_routes(
+        OwnerModule::Bootstrap,
+        ListenerKind::Operator,
+        RoutePlane::Operator,
+        |spec| {
+            matches!(
+                spec.condition,
+                None | Some(RouteCondition::OperatorBootstrap)
+            )
+        },
+        binding_for,
+    )
 }
 
 pub(crate) fn initialize(bff: &Bff) -> Result<Option<Notice>, Error> {
@@ -347,11 +371,11 @@ pub(super) fn update_passkey(
     Ok(())
 }
 
-fn account() -> Account {
+pub(super) fn account() -> Account {
     Account {
         id: BOOTSTRAP_PRINCIPAL_ID.into(),
         tenant: OPERATOR_TENANT.into(),
-        scopes: vec!["operator:*".into()],
+        roles: vec![crate::access::PLATFORM_OPERATOR_ROLE.into()],
     }
 }
 

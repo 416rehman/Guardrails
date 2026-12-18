@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use grdr_proto::common::{AuditClass, all_methods};
+use grdr_proto::common::{AuditClass, served_methods};
 use tower::ServiceExt as _;
 
 use super::endpoints::{EndpointMethod, EndpointPlane, find_endpoint, rest_endpoints};
@@ -131,7 +131,7 @@ fn snake_case_name(pascal: &str) -> String {
 #[test]
 fn sensitive_read_rest_routes_match_proto_descriptors() {
     let endpoints = rest_endpoints().unwrap();
-    for desc in all_methods().filter(|m| m.audit == AuditClass::SensitiveRead) {
+    for desc in served_methods().filter(|m| m.audit == AuditClass::SensitiveRead) {
         let snake = snake_case_name(desc.method);
         if let Some(ep) = endpoints.iter().find(|e| e.operation_id == snake) {
             assert_eq!(

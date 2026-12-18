@@ -13,7 +13,7 @@ use grdr_core::detect::types::{
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_STORE_IO, CODE_UNAUTHORIZED};
 use grdr_model::{ActionClass, LayerKind, LayerLock, LayerModeSetting, Mode};
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
 use crate::store::detection_packs::types::DetectionRuleModeChange;
 use crate::store::{AppState, StorageBackend};
 
@@ -28,11 +28,10 @@ fn approver_ctx(org_id: &str) -> AuthContext {
         principal_id: "approver@acme.example".to_owned(),
         tenant_id: org_id.to_owned(),
         plane: AuthPlane::Console,
-        scopes: vec![
-            "policy:read".to_owned(),
-            "policy:write".to_owned(),
-            "policy:approve".to_owned(),
-        ],
+        kind: PrincipalKind::Person,
+        roles: vec!["policy-author".to_owned(), "policy-approver".to_owned()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     }
 }
@@ -42,7 +41,10 @@ fn writer_without_approver_ctx(org_id: &str) -> AuthContext {
         principal_id: "writer@acme.example".to_owned(),
         tenant_id: org_id.to_owned(),
         plane: AuthPlane::Console,
-        scopes: vec!["policy:read".to_owned(), "policy:write".to_owned()],
+        kind: PrincipalKind::Person,
+        roles: vec!["policy-author".to_owned()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::ConfirmedIntent,
     }
 }
@@ -98,7 +100,7 @@ async fn new_pack_ships_in_watch_tracks_7d_counts_and_gates_promotion_on_approve
     // Even if caller supplies Block in VerifiedDetectionContent, newly installed pack defaults to Watch.
     let installed = state
         .install_detection_pack(
-            &approver,
+            &non_approver,
             org,
             &VerifiedDetectionContent {
                 pack_id: "org.det.suite".to_owned(),
@@ -187,7 +189,7 @@ async fn new_pack_ships_in_watch_tracks_7d_counts_and_gates_promotion_on_approve
     // Operator plane and wrong org are also refused.
     let op_ctx = AuthContext {
         plane: AuthPlane::Operator,
-        scopes: vec!["operator:*".to_owned(), "policy:approve".to_owned()],
+        roles: vec!["platform-operator".to_owned()],
         ..approver.clone()
     };
     let op_err = state
@@ -318,7 +320,7 @@ async fn new_pack_ships_in_watch_tracks_7d_counts_and_gates_promotion_on_approve
     }
     let core_summary = reopened
         .install_detection_pack(
-            &approver,
+            &non_approver,
             org,
             &VerifiedDetectionContent {
                 pack_id: "grdr.det.core".to_owned(),
@@ -367,6 +369,32 @@ async fn new_pack_ships_in_watch_tracks_7d_counts_and_gates_promotion_on_approve
         .expect_err("non-approver cannot promote pack out of Watch");
     assert_eq!(pack_err.code, CODE_UNAUTHORIZED);
 
+    let self_err = reopened
+        .set_detection_pack_mode(
+            &AuthContext {
+                roles: vec!["policy-author".to_owned(), "policy-approver".to_owned()],
+                ..non_approver.clone()
+            },
+            org,
+            "grdr.det.core",
+            LayerKind::Org,
+            LayerModeSetting {
+                mode: Mode::Block,
+                lock: LayerLock::Default,
+            },
+            t0,
+        )
+        .await
+        .expect_err("installer cannot self-approve promoting own pack");
+    assert_eq!(self_err.code, CODE_UNAUTHORIZED);
+    assert!(
+        self_err
+            .message
+            .contains("PROPOSER_SELF_APPROVAL_FORBIDDEN"),
+        "expected self-approval forbid reason, got: {}",
+        self_err.message
+    );
+
     let pack_ok = reopened
         .set_detection_pack_mode(
             &approver,
@@ -402,12 +430,14 @@ async fn experimental_and_deprecated_rules_refuse_block_promotion_and_unknown_pa
     let approver = approver_ctx(org);
     let t0 = Timestamp::from_second(1_700_000_000).expect("t0");
 
+    let writer = writer_without_approver_ctx(org);
+
     let exp_yaml = "title: \"Exp\"\nid: 44444444-4444-4444-8444-444444444444\nstatus: experimental\nauthor: \"Sec\"\nlogsource:\n  product: grdr\n  category: any\n  service: any\ndetection:\n  sel:\n    action_class: \"exec\"\n  condition: sel\nx_grdr:\n  row: 103\n  rule_id: mem.exp\n  version: \"1.0.0\"\n  finding_class: threat\n  ceiling: record\n".to_owned();
     let dep_yaml = "title: \"Dep\"\nid: 55555555-5555-4555-8555-555555555555\nstatus: deprecated\nauthor: \"Sec\"\nlogsource:\n  product: grdr\n  category: any\n  service: any\ndetection:\n  sel:\n    action_class: \"exec\"\n  condition: sel\nx_grdr:\n  row: 104\n  rule_id: mem.dep\n  version: \"1.0.0\"\n  finding_class: threat\n  ceiling: record\n".to_owned();
 
     state
         .install_detection_pack(
-            &approver,
+            &writer,
             org,
             &VerifiedDetectionContent {
                 pack_id: "mem.pack".to_owned(),
@@ -488,14 +518,20 @@ async fn pack_and_rule_mode_changes_require_policy_write_scope() {
         principal_id: "reader@acme.example".to_owned(),
         tenant_id: org.to_owned(),
         plane: AuthPlane::Console,
-        scopes: vec!["policy:read".to_owned()],
+        kind: PrincipalKind::Person,
+        roles: vec!["auditor".to_owned()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     };
     let approver_without_write = AuthContext {
         principal_id: "approver-no-write@acme.example".to_owned(),
         tenant_id: org.to_owned(),
         plane: AuthPlane::Console,
-        scopes: vec!["policy:read".to_owned(), "policy:approve".to_owned()],
+        kind: PrincipalKind::Person,
+        roles: vec!["policy-approver".to_owned()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     };
 
@@ -517,9 +553,9 @@ async fn pack_and_rule_mode_changes_require_policy_write_scope() {
                 t0,
             )
             .await
-            .expect_err("missing policy:write on set_detection_pack_mode must fail");
+            .expect_err("missing policy.draft.write on set_detection_pack_mode must fail");
         assert_eq!(pack_err.code, CODE_UNAUTHORIZED);
-        assert!(pack_err.message.contains("policy:write"));
+        assert!(pack_err.message.contains("policy.draft.write"));
 
         let rule_err = state
             .set_detection_rule_mode(
@@ -537,9 +573,9 @@ async fn pack_and_rule_mode_changes_require_policy_write_scope() {
                 t0,
             )
             .await
-            .expect_err("missing policy:write on set_detection_rule_mode must fail");
+            .expect_err("missing policy.draft.write on set_detection_rule_mode must fail");
         assert_eq!(rule_err.code, CODE_UNAUTHORIZED);
-        assert!(rule_err.message.contains("policy:write"));
+        assert!(rule_err.message.contains("policy.draft.write"));
     }
 }
 
@@ -561,7 +597,7 @@ async fn weakening_pack_or_rule_mode_requires_approver_and_step_up_and_allows_un
 
     state
         .install_detection_pack(
-            &approver,
+            &writer_without_approver_ctx(org),
             org,
             &VerifiedDetectionContent {
                 pack_id: "org.det.weaken".to_owned(),
@@ -802,7 +838,7 @@ async fn multi_layer_weakening_and_overall_drop_enforce_approver_and_step_up() {
 
     state
         .install_detection_pack(
-            &approver,
+            &writer_without_approver_ctx(org),
             org,
             &VerifiedDetectionContent {
                 pack_id: "org.det.layers".to_owned(),
@@ -1026,7 +1062,7 @@ async fn multi_layer_weakening_and_overall_drop_enforce_approver_and_step_up() {
     // Overall resolved outcome drop: Org pack=Watch, Group pack=Block -> pinning Org rule to Watch drops overall Block -> Watch.
     state
         .install_detection_pack(
-            &approver,
+            &writer_without_approver_ctx(org),
             org,
             &VerifiedDetectionContent {
                 pack_id: "org.det.overall".to_owned(),
@@ -1129,7 +1165,7 @@ async fn same_layer_lock_transitions_enforce_step_up_and_locked_floor() {
 
     state
         .install_detection_pack(
-            &approver,
+            &writer_only,
             org,
             &VerifiedDetectionContent {
                 pack_id: "org.det.lockpack".to_owned(),
@@ -1275,7 +1311,7 @@ async fn same_layer_lock_transitions_enforce_step_up_and_locked_floor() {
     // Rule-level same-layer lock transitions on an unlocked pack.
     state
         .install_detection_pack(
-            &approver,
+            &writer_only,
             org,
             &VerifiedDetectionContent {
                 pack_id: "org.det.lockrule".to_owned(),
@@ -1490,11 +1526,23 @@ async fn console_tenant_and_realm_isolation_across_all_pack_handlers() {
         pack_mode: Mode::Watch,
     };
     state
-        .install_detection_pack(&approver_a, org_a, &pack_a, None, t0)
+        .install_detection_pack(
+            &writer_without_approver_ctx(org_a),
+            org_a,
+            &pack_a,
+            None,
+            t0,
+        )
         .await
         .expect("install org_a");
     state
-        .install_detection_pack(&approver_b, org_b, &pack_b, None, t0)
+        .install_detection_pack(
+            &writer_without_approver_ctx(org_b),
+            org_b,
+            &pack_b,
+            None,
+            t0,
+        )
         .await
         .expect("install org_b");
 
@@ -1504,22 +1552,12 @@ async fn console_tenant_and_realm_isolation_across_all_pack_handlers() {
     };
     let operator_ctx = AuthContext {
         plane: AuthPlane::Operator,
-        scopes: vec![
-            "*".to_owned(),
-            "policy:read".to_owned(),
-            "policy:write".to_owned(),
-            "policy:approve".to_owned(),
-        ],
+        roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Operator),
         ..approver_a.clone()
     };
     let device_ctx = AuthContext {
         plane: AuthPlane::Device,
-        scopes: vec![
-            "*".to_owned(),
-            "policy:read".to_owned(),
-            "policy:write".to_owned(),
-            "policy:approve".to_owned(),
-        ],
+        roles: Vec::new(),
         ..approver_a.clone()
     };
     let empty_tenant_ctx = AuthContext {
@@ -1593,21 +1631,21 @@ async fn console_tenant_and_realm_isolation_across_all_pack_handlers() {
         );
     }
 
-    // list_detection_rules enforces policy:read scope.
+    // list_detection_rules enforces policy.read.
     let no_read_ctx = AuthContext {
-        scopes: vec!["policy:write".to_owned()],
+        roles: vec!["gateway".to_owned()],
         ..approver_a.clone()
     };
     assert_eq!(
         state
             .list_detection_rules(&no_read_ctx, org_a, "shared.pack", t0)
             .await
-            .expect_err("list_detection_rules requires policy:read")
+            .expect_err("list_detection_rules requires policy.read")
             .code,
         CODE_UNAUTHORIZED
     );
     let read_only_ctx = AuthContext {
-        scopes: vec!["policy:read".to_owned()],
+        roles: vec!["auditor".to_owned()],
         confirmation: ConfirmAssertion::None,
         ..approver_a.clone()
     };
@@ -1728,7 +1766,7 @@ async fn audit_event_kinds_distinguish_promotions_from_weakening_and_watch_trans
 
     state
         .install_detection_pack(
-            &step_up,
+            &writer_without_approver_ctx(org),
             org,
             &VerifiedDetectionContent {
                 pack_id: "org.det.audit".to_owned(),
@@ -1827,7 +1865,7 @@ async fn evaluate_rejects_mismatched_orgs_and_persistence_errors_roll_back_clean
 
     state
         .install_detection_pack(
-            &approver,
+            &writer_without_approver_ctx(org),
             org,
             &VerifiedDetectionContent {
                 pack_id: "org.det.eval".to_owned(),

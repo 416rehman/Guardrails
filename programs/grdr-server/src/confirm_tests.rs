@@ -28,7 +28,7 @@ use grdr_proto::api::surfaces::{
     RequestReidentificationRequest, UpdateCompliancePolicyRequest,
 };
 use grdr_proto::api::tenancy::UpdatePrivacyConfigRequest;
-use grdr_proto::common::{ConfirmClass, IdentityMode, KillAction, KillScope, all_methods};
+use grdr_proto::common::{ConfirmClass, IdentityMode, KillAction, KillScope, served_methods};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -67,7 +67,10 @@ const ADMIN_TOK: &str = "confirm-admin-token";
 const OTHER_USER_TOK: &str = "confirm-other-token";
 const STEPUP_B_TOK: &str = "confirm-stepup-b-token";
 const STEPUP_C_TOK: &str = "confirm-stepup-c-token";
+const RESPONDER_TOK: &str = "confirm-responder-token";
 const OP_TOK: &str = "confirm-operator-token";
+const OP_SUPPORT_TOK: &str = "confirm-op-support-token";
+const OP_ONCALL_TOK: &str = "confirm-op-oncall-token";
 
 fn signing_key(label: &str) -> SigningKeypair {
     SigningKeypair::from_seed(sha256_digest(label.as_bytes()))
@@ -107,11 +110,45 @@ fn confirm_security() -> ServerSecurityConfig {
                 principal_id: id.to_owned(),
                 tenant_id: tenant.to_owned(),
                 plane: AuthPlane::Console,
-                scopes: vec!["*".into()],
+                kind: crate::auth::PrincipalKind::ServiceAccount,
+                roles: crate::access::builtin_roles_without_response(),
                 assurance,
             },
         );
     }
+    principal_tokens.insert(
+        RESPONDER_TOK.to_owned(),
+        PrincipalIdentity {
+            principal_id: "responder@acme.example".to_owned(),
+            tenant_id: "org-default".to_owned(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["responder".into()],
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
+    principal_tokens.insert(
+        OP_SUPPORT_TOK.to_owned(),
+        PrincipalIdentity {
+            principal_id: "op-support@acme.example".to_owned(),
+            tenant_id: crate::bff::OPERATOR_TENANT.to_owned(),
+            plane: AuthPlane::Operator,
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["support-staff".into()],
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
+    principal_tokens.insert(
+        OP_ONCALL_TOK.to_owned(),
+        PrincipalIdentity {
+            principal_id: "op-oncall@acme.example".to_owned(),
+            tenant_id: crate::bff::OPERATOR_TENANT.to_owned(),
+            plane: AuthPlane::Operator,
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["security-oncall".into()],
+            assurance: ConfirmAssertion::ConfirmedIntent,
+        },
+    );
     let step_up_public_keys = BTreeMap::from([
         (
             "bob@acme.example".to_owned(),
@@ -240,7 +277,7 @@ async fn bff_session_cookie_and_csrf(
         .issue(Account {
             id: id.to_owned(),
             tenant: tenant.to_owned(),
-            scopes: vec!["*".into()],
+            roles: crate::access::builtin_roles_without_response(),
         })
         .unwrap()
         .to_str()
@@ -378,6 +415,8 @@ async fn bare_confirm_header_is_refused_for_every_non_none_class_with_specific_g
                 install_profile: "standard".into(),
                 max_uses: 5,
                 ttl_days: 7,
+                requires_approval: false,
+                readers: Vec::new(),
             })
             .unwrap(),
             CODE_CONFIRM_CONSEQUENCE_REQUIRED,
@@ -461,6 +500,8 @@ async fn consequence_and_propose_nonces_enforce_single_use_digest_principal_and_
         install_profile: "standard".into(),
         max_uses: 5,
         ttl_days: 7,
+        requires_approval: false,
+        readers: Vec::new(),
     };
     let key_bytes = serde_json::to_vec(&key_req).unwrap();
     let preview = rpc_preview(&console, ADMIN_TOK, CREATE_KEY, &key_bytes).await;
@@ -573,7 +614,10 @@ async fn consequence_and_propose_nonces_enforce_single_use_digest_principal_and_
         principal_id: "alice@acme.example".into(),
         tenant_id: "org-default".into(),
         plane: AuthPlane::Console,
-        scopes: vec!["*".into()],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: crate::access::builtin_roles_without_response(),
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::NonceSubmitted {
             nonce: reid_nonce.clone(),
             typed_name: None,
@@ -649,18 +693,25 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
     let rule_id = created_rule["rule"]["id"].as_str().unwrap().to_owned();
 
     let key = state
-        .create_deployment_key(grdr_model::CreateDeploymentKeyRequest {
-            label: "Typed key".into(),
-            wave: String::new(),
-            install_profile: "standard".into(),
-            max_uses: 1,
-            ttl_days: 1,
-        })
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            grdr_model::CreateDeploymentKeyRequest {
+                label: "Typed key".into(),
+                wave: String::new(),
+                install_profile: "standard".into(),
+                max_uses: 1,
+                ttl_days: 1,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
         .await
         .unwrap()
-        .key;
+        .key
+        .clone();
 
     // 1. SetKillSwitch Kill -> server expects "fleet-kill"; wrong phrase refused without mutating.
+    let responder_auth = format!("Bearer {RESPONDER_TOK}");
     let kill_bytes = serde_json::to_vec(&SetKillSwitchRequest {
         action: KillAction::Kill as i32,
         scope: KillScope::Organisation as i32,
@@ -669,7 +720,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
         duration_minutes: Some(15),
     })
     .unwrap();
-    let preview = rpc_preview(&console, ADMIN_TOK, SET_KILL_SWITCH, &kill_bytes).await;
+    let preview = rpc_preview(&console, RESPONDER_TOK, SET_KILL_SWITCH, &kill_bytes).await;
     assert_eq!(preview.expected_typed_name.as_deref(), Some("fleet-kill"));
     let nonce = preview.nonce.as_deref().unwrap();
 
@@ -678,7 +729,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
         Method::POST,
         SET_KILL_SWITCH,
         &[
-            ("authorization", &alice_auth),
+            ("authorization", &responder_auth),
             ("content-type", "application/json"),
             ("connect-protocol-version", "1"),
             (NONCE_HEADER, nonce),
@@ -695,7 +746,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
         Method::POST,
         SET_KILL_SWITCH,
         &[
-            ("authorization", &alice_auth),
+            ("authorization", &responder_auth),
             ("content-type", "application/json"),
             ("connect-protocol-version", "1"),
             (NONCE_HEADER, nonce),
@@ -708,7 +759,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
     {
         let g = state.inner.read().await;
         let audit = g.audit.first().expect("kill switch audit");
-        assert_eq!(audit.actor, "alice@acme.example");
+        assert_eq!(audit.actor, "responder@acme.example");
         assert!(
             audit.summary.contains("typed=fleet-kill"),
             "{}",
@@ -729,7 +780,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
         Method::POST,
         "/v1/kill-switch",
         &[
-            ("authorization", &alice_auth),
+            ("authorization", &responder_auth),
             ("content-type", "application/json"),
             (PREVIEW_HEADER, "true"),
         ],
@@ -742,7 +793,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
         Method::PUT,
         "/v1/kill-switch",
         &[
-            ("authorization", &alice_auth),
+            ("authorization", &responder_auth),
             ("content-type", "application/json"),
             (PREVIEW_HEADER, "true"),
         ],
@@ -758,7 +809,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
         Method::PUT,
         "/v1/kill-switch",
         &[
-            ("authorization", &alice_auth),
+            ("authorization", &responder_auth),
             ("content-type", "application/json"),
             ("idempotency-key", "rest-release-1"),
             (NONCE_HEADER, rel_nonce),
@@ -1235,7 +1286,7 @@ async fn loopback_server_without_step_up_secret_uses_per_principal_passkeys() {
         .issue(Account {
             id: "loopback-admin@acme.example".into(),
             tenant: "org-default".into(),
-            scopes: vec!["*".into()],
+            roles: crate::access::builtin_roles_without_response(),
         })
         .unwrap()
         .to_str()
@@ -1402,15 +1453,27 @@ async fn every_non_none_confirm_class_rpc_refuses_bare_header_at_single_enforcem
     let (console, operator) = routers(state, confirm_security());
     let mut checked = 0usize;
 
-    for desc in all_methods() {
+    for desc in served_methods() {
         if matches!(desc.confirm, ConfirmClass::Unspecified | ConfirmClass::None) {
             continue;
         }
         let expected_code = confirm_requirement(desc.confirm).grdr_code;
         let (app, token) = if desc.service.starts_with("grdr.operator.") {
-            (&operator, OP_TOK)
+            let tok = if desc.permission.starts_with("support_access.") {
+                OP_SUPPORT_TOK
+            } else if desc.permission.starts_with("break_glass.") {
+                OP_ONCALL_TOK
+            } else {
+                OP_TOK
+            };
+            (&operator, tok)
         } else {
-            (&console, ADMIN_TOK)
+            let tok = if desc.permission.starts_with("response.execute") {
+                RESPONDER_TOK
+            } else {
+                ADMIN_TOK
+            };
+            (&console, tok)
         };
         let auth = format!("Bearer {token}");
         let (st, _, body) = send_raw(
@@ -1459,7 +1522,8 @@ async fn quorum_preview_cross_plane_and_cross_tenant_nonces_enforce_isolation() 
             principal_id: "mallory@beta.example".into(),
             tenant_id: "org-beta".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -1484,6 +1548,8 @@ async fn quorum_preview_cross_plane_and_cross_tenant_nonces_enforce_isolation() 
         install_profile: "standard".into(),
         max_uses: 2,
         ttl_days: 7,
+        requires_approval: false,
+        readers: Vec::new(),
     })
     .unwrap();
     let console_preview = rpc_preview(&console, ADMIN_TOK, CREATE_KEY, &create_key_bytes).await;
@@ -1559,6 +1625,8 @@ async fn connect_idempotency_aborts_confirmation_failures_and_replays_success() 
         install_profile: "standard".into(),
         max_uses: 3,
         ttl_days: 7,
+        requires_approval: false,
+        readers: Vec::new(),
     })
     .unwrap();
     let (st_bad_nonce, _, body_bad_nonce) = send_raw(
@@ -1673,7 +1741,8 @@ async fn operator_support_and_breaker_rpcs_record_confirmation_evidence() {
             principal_id: "op-a@acme.example".into(),
             tenant_id: crate::bff::OPERATOR_TENANT.into(),
             plane: AuthPlane::Operator,
-            scopes: vec!["operator:read".into(), "operator:write".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["platform-operator".into()],
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -1727,13 +1796,13 @@ async fn operator_support_and_breaker_rpcs_record_confirmation_evidence() {
         bff: &Arc<Bff>,
         app: &Router,
         principal: &str,
-        scopes: &[&str],
+        roles: &[&str],
     ) -> (String, String, SoftPasskey) {
         let set_cookie = bff
             .issue(Account {
                 id: principal.to_owned(),
                 tenant: crate::bff::OPERATOR_TENANT.to_owned(),
-                scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+                roles: roles.iter().map(|r| (*r).to_owned()).collect(),
             })
             .unwrap()
             .to_str()
@@ -1833,14 +1902,14 @@ async fn operator_support_and_breaker_rpcs_record_confirmation_evidence() {
         &operator_bff,
         &operator,
         "op-a@acme.example",
-        &["operator:support", "operator:break_glass"],
+        &["support-staff"],
     )
     .await;
     let (c_b, csrf_b, mut cred_b) = op_session(
         &operator_bff,
         &operator,
         "op-b@acme.example",
-        &["operator:support", "operator:break_glass"],
+        &["security-oncall"],
     )
     .await;
 

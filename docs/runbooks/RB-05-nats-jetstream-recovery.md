@@ -15,7 +15,7 @@ rpo: 0m
 ## Actions
 
 1. Verify at least two of three JetStream RAFT peers remain healthy; replace failed PVC/peer node before shrinking replication factor.
-2. If backlog spikes due to stalled workers, scale consumer replicas up within `bounds.toml` rate limits rather than purging durable streams.
+2. If backlog spikes due to stalled workers, scale consumer replicas up within `contracts/ops-bounds.toml` rate limits rather than purging durable streams.
 3. Replay unacknowledged ingest sequences from durable stream checkpoints; idempotency keys deduplicate retried records safely.
 
 ## Verification

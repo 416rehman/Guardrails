@@ -13,7 +13,9 @@ use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_ipc_os::LocalEndpointAddress;
 use grdr_ipc_os::proto_io::ProtoIpcStream;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
-use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE};
+use grdr_model::enrolment::{
+    CaptureLevel, DeviceAdmission, DeviceLifecycleState, ENROLMENT_RECORD_FILE, LOCAL_ORG_ID,
+};
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ApprovalState, ControlPoint, Grant, GrantScope,
     InstallProfile, KillSwitchState, LocalApproval, Mode, PolicyPack, PolicyRule, ProvenanceSource,
@@ -1827,12 +1829,12 @@ fn enrolled_record_json() -> Result<String, serde_json::Error> {
         server_url: FLEET_SERVER.to_owned(),
         profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
-        local_org_alias: "org_local_standalone".to_owned(),
+        local_org_alias: LOCAL_ORG_ID.to_owned(),
         server_org_id: "org_test".to_owned(),
         readers: Vec::new(),
         locked_rules: Vec::new(),
+        admission: DeviceAdmission::Admitted,
         backfill_audit: false,
-        enrolled_user: None,
         history_preserved_entries: 0,
         joined_at: Timestamp::UNIX_EPOCH,
         project_root_fingerprint: None,
@@ -1845,7 +1847,7 @@ fn standalone_record_json() -> Result<String, serde_json::Error> {
     record_json(&DeviceLifecycleState::Standalone {
         profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
-        local_org_id: "org_local_standalone".to_owned(),
+        local_org_id: LOCAL_ORG_ID.to_owned(),
         history_preserved_entries: 0,
         updated_at: Timestamp::UNIX_EPOCH,
     })
@@ -1896,8 +1898,26 @@ impl EnrolmentFixture {
         })
     }
 
+    /// The record file as the service writes it: signed with the daemon key it will load.
+    fn signed(&self, json: &str) -> Result<String, Box<dyn Error>> {
+        let data_dir = self.root.join("data");
+        grdr_peer_os::fs_open::create_private_dir_all(&data_dir)?;
+        let key = grdr_crypto::load_or_create_keypair_with_scope(
+            &data_dir.join("daemon-signing.key"),
+            grdr_crypto::KeyFileScope::User,
+        )?;
+        let record: DeviceLifecycleState = serde_json::from_str(json)?;
+        let signed = grdr_model::enrolment_seal::SignedEnrolmentRecord::sign(record, &key)?;
+        Ok(serde_json::to_string_pretty(&signed)?)
+    }
+
     fn write_record(&self, json: &str) -> Result<(), Box<dyn Error>> {
-        std::fs::write(self.root.join("state").join(ENROLMENT_RECORD_FILE), json)?;
+        let signed = self.signed(json)?;
+        self.write_text(&signed)
+    }
+
+    fn write_text(&self, text: &str) -> Result<(), Box<dyn Error>> {
+        std::fs::write(self.root.join("state").join(ENROLMENT_RECORD_FILE), text)?;
         Ok(())
     }
 
@@ -2057,12 +2077,11 @@ fn daemon_with_an_enrolment_record_starts_the_uplink_from_it() {
 #[test]
 fn daemon_refuses_a_tampered_enrolment_record_and_starts_no_uplink() {
     let fixture = EnrolmentFixture::new(840_000).expect("fixture");
+    let signed = fixture
+        .signed(&enrolled_record_json().expect("record json"))
+        .expect("signed record");
     fixture
-        .write_record(
-            &enrolled_record_json()
-                .expect("record json")
-                .replace("https://", "http://"),
-        )
+        .write_text(&signed.replace("https://", "http://"))
         .expect("write record");
     let mut daemon = fixture.spawn_daemon().expect("spawn daemon");
     let status = fixture
@@ -3164,6 +3183,15 @@ fn stage_trusted_test_bin_as(
     let _ = grdr_peer_os::fs_open::create_private_dir_all(bin_dir)?;
     let dst = bin_dir.join(target_name);
     std::fs::copy(src, &dst)?;
+    #[cfg(windows)]
+    if target_name.starts_with("grdr-") {
+        // Trigger first-run OS image validation on the copied binary before daemon enforces the 1.5s child handshake budget.
+        let _ = Command::new(&dst)
+            .arg("--help")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -3461,38 +3489,35 @@ fn connect_with_retry_for_daemon(
 ) -> Result<PlatformTestLink, Box<dyn Error>> {
     let connector = SystemConnector::default();
     let clock = SystemClock::new();
-    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
-    while std::time::Instant::now() < deadline {
+    let started = std::time::Instant::now();
+    loop {
         let ts = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
-        if let Ok(link) =
-            connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)
-        {
-            return Ok(link);
-        }
-        if let Some((ref mut proc_handle, log_path)) = daemon
-            && let Ok(Some(exit)) = proc_handle.try_wait()
-        {
-            let tail = log_path.map(read_log_tail).unwrap_or_default();
-            return Err(format!(
-                "daemon exited early ({exit}) before IPC endpoint {addr:?} became ready; stderr:\n{tail}"
-            )
-            .into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let ts = FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH));
-    connector
-        .connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts)
-        .map_err(|err| {
-            let tail = daemon
-                .and_then(|(_, log_path)| log_path.map(read_log_tail))
-                .unwrap_or_default();
-            if tail.is_empty() {
-                Box::new(err) as Box<dyn Error>
-            } else {
-                format!("{err}; daemon stderr:\n{tail}").into()
+        let attempt = connector.connect(addr, IpcDeadline::from_millis_capped(2_000, 2_000), &ts);
+        match attempt {
+            Ok(link) => return Ok(link),
+            Err(err) => {
+                if let Some((ref mut proc_handle, log_path)) = daemon
+                    && let Ok(Some(exit)) = proc_handle.try_wait()
+                {
+                    let tail = log_path.map(read_log_tail).unwrap_or_default();
+                    return Err(format!(
+                        "daemon exited early ({exit}) before IPC endpoint {addr:?} became ready; stderr:\n{tail}"
+                    )
+                    .into());
+                }
+                if started.elapsed() >= TEST_IPC_DEADLINE {
+                    let tail = daemon
+                        .and_then(|(_, log_path)| log_path.map(read_log_tail))
+                        .unwrap_or_default();
+                    if tail.is_empty() {
+                        return Err(err.into());
+                    }
+                    return Err(format!("{err}; daemon stderr:\n{tail}").into());
+                }
+                std::thread::sleep(Duration::from_millis(50));
             }
-        })
+        }
+    }
 }
 
 #[test]

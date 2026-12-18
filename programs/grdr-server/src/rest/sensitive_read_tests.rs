@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::{
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
+};
 use crate::routes;
 use crate::store::access_audit::{AccessChannel, AccessRecord};
 use crate::store::users::DirectoryUserRecord;
@@ -47,15 +49,20 @@ fn scratch_dir(name: &str) -> PathBuf {
 
 fn console_app(state: AppState) -> Router {
     let mut principal_tokens = BTreeMap::new();
-    for (token, principal, tenant, scopes) in [
-        (ALPHA_TOK, ALPHA_PRINCIPAL, ALPHA_TENANT, vec!["*".into()]),
-        (BETA_TOK, BETA_PRINCIPAL, BETA_TENANT, vec!["*".into()]),
+    for (token, principal, tenant, roles) in [
         (
-            NARROW_TOK,
-            "narrow@alpha.example",
+            ALPHA_TOK,
+            ALPHA_PRINCIPAL,
             ALPHA_TENANT,
-            vec!["overview:read".into()],
+            crate::access::builtin_roles_without_response(),
         ),
+        (
+            BETA_TOK,
+            BETA_PRINCIPAL,
+            BETA_TENANT,
+            crate::access::builtin_roles_without_response(),
+        ),
+        (NARROW_TOK, "narrow@alpha.example", ALPHA_TENANT, Vec::new()),
     ] {
         principal_tokens.insert(
             token.to_owned(),
@@ -63,7 +70,8 @@ fn console_app(state: AppState) -> Router {
                 principal_id: principal.to_owned(),
                 tenant_id: tenant.to_owned(),
                 plane: AuthPlane::Console,
-                scopes,
+                kind: PrincipalKind::Person,
+                roles,
                 assurance: ConfirmAssertion::ConfirmedIntent,
             },
         );
@@ -917,6 +925,21 @@ async fn seed_rest_inventory_isolation(state: &AppState) {
         .respond
         .device_orgs
         .insert("dev-rest-foreign".into(), ALPHA_TENANT.into());
+    drop(guard);
+    for (dev_id, org_id) in [
+        ("dev-rest-default", crate::auth::DEFAULT_TENANT),
+        ("dev-rest-second", crate::auth::DEFAULT_TENANT),
+        ("dev-rest-foreign", ALPHA_TENANT),
+    ] {
+        let kp = grdr_crypto::SigningKeypair::generate().unwrap();
+        state
+            .seed_test_admitted_device(
+                dev_id,
+                org_id,
+                grdr_model::TrustedKeyInfo::device_key(kp.key_id().to_owned(), kp.public_key_b64()),
+            )
+            .unwrap();
+    }
 }
 
 #[tokio::test]

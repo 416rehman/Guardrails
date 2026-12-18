@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use grdr_core::discover::{
+use grdr_discover::discover::{
     AgenticIndicator, BuildingBlockRole, ClassifierConfig, ScanBlockedReason,
 };
 use grdr_ports::{LocalFsPort, RegularEntryKind};

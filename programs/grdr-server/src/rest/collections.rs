@@ -88,7 +88,7 @@ pub async fn get_overview(
     Extension(auth): Extension<AuthContext>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("overview:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let rev = revision_for_ctx(&state, &auth, CollectionKind::Packs, "overview");
@@ -116,12 +116,12 @@ pub async fn list_devices(
     headers: HeaderMap,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let filter_text = q.filter.as_deref().unwrap_or("");
     let (items, identity_mode) = match state
-        .devices_for_filtered(&auth.tenant_id, filter_text)
+        .devices_in_filtered(&auth.tenant_id, filter_text)
         .await
     {
         Ok(res) => res,
@@ -171,10 +171,13 @@ pub async fn list_agents(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let rows = state.agents_for(&auth.tenant_id).await;
+    let rows = match state.agent_rows_in(&auth.tenant_id).await {
+        Ok(rows) => rows,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     match page_collection_ctx(
         &state,
         &auth,
@@ -217,10 +220,13 @@ pub async fn list_mcp_servers(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
-    let rows = state.mcp_servers_for(&auth.tenant_id).await;
+    let rows = match state.mcp_rows_in(&auth.tenant_id).await {
+        Ok(rows) => rows,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     match page_collection_ctx(
         &state,
         &auth,
@@ -263,12 +269,12 @@ pub async fn list_artifacts(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::read("inventory:read")) {
+    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let filter_text = q.filter.as_deref().unwrap_or("");
     let (rows, identity_mode) = match state
-        .artifacts_for_filtered(&auth.tenant_id, filter_text)
+        .artifacts_in_filtered(&auth.tenant_id, filter_text)
         .await
     {
         Ok(res) => res,
@@ -307,7 +313,7 @@ pub async fn list_sessions(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("activity:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let tenant = match crate::rpc::activity_reads::tenant_ctx(&auth) {
@@ -362,7 +368,7 @@ pub async fn get_session(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("activity:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let tenant = match crate::rpc::activity_reads::tenant_ctx(&auth) {
@@ -394,7 +400,10 @@ fn default_sys_auth() -> AuthContext {
         principal_id: "public".into(),
         tenant_id: crate::auth::DEFAULT_TENANT.into(),
         plane: crate::auth::AuthPlane::Console,
-        scopes: Vec::new(),
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: Vec::new(),
+        token_scopes: None,
+        sponsor: None,
         confirmation: crate::auth::ConfirmAssertion::None,
     }
 }

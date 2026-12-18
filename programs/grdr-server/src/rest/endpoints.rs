@@ -4,21 +4,24 @@
 //! The REST `/v1` endpoint manifest: the single declaration behind the OpenAPI document, the
 //! generated SDKs, idempotency enforcement and traffic classification.
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use axum::http::Method;
 use grdr_proto::common::{AuditClass, ConfirmClass, MethodDescriptor, find_method};
+use grdr_schema::access::{Realm, catalogue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::connect_codec::percent_decode_segment_strict;
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 
+use super::endpoints_match::{
+    InvalidPathEncoding, decode_segments, segment_param, template_matches, templates_overlap,
+};
 use super::rate_limit::TrafficClass;
 
 const ENDPOINTS_JSON: &str = include_str!("endpoints.json");
 const MANIFEST_SCHEMA_VERSION: u32 = 1;
-const API_PREFIX: &str = "/v1";
 
 static MANIFEST: OnceLock<Result<Vec<EndpointSpec>, EndpointManifestError>> = OnceLock::new();
 
@@ -74,6 +77,16 @@ pub enum EtagSource {
     Keys,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum EndpointPlane {
+    Device,
+    Public,
+    #[default]
+    Console,
+    Operator,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RestConfirmRule {
@@ -83,14 +96,14 @@ pub enum RestConfirmRule {
     Propose,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum EndpointPlane {
-    Device,
-    Public,
-    #[default]
-    Console,
-    Operator,
+/// The catalogue permission an operation needs: one id, any of several ids (when object state or
+/// ownership picks which rule decides), or one per plane for an operation served on several planes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EndpointPermission {
+    One(String),
+    Any(Vec<String>),
+    PerPlane(BTreeMap<EndpointPlane, String>),
 }
 
 // grdr:allow-s4 deserialized REST endpoint manifest schema flags
@@ -121,6 +134,9 @@ pub struct EndpointSpec {
     pub terraform: Vec<TerraformBinding>,
     #[serde(default)]
     pub traffic_class: Option<TrafficClass>,
+    /// The catalogue permission a caller needs; every non-public operation names one.
+    #[serde(default)]
+    pub permission: Option<EndpointPermission>,
     #[serde(default)]
     pub rpc_method: Option<String>,
     #[serde(default)]
@@ -137,15 +153,28 @@ struct EndpointManifest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointManifestError(pub String);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct InvalidPathEncoding;
+type ManifestResult = Result<Vec<EndpointSpec>, EndpointManifestError>;
 
-struct PathSegment<'a> {
-    raw: &'a str,
-    decoded: String,
+impl EndpointPermission {
+    pub fn all_for_plane(&self, plane: EndpointPlane) -> Vec<&str> {
+        match self {
+            Self::One(id) => vec![id.as_str()],
+            Self::Any(ids) => ids.iter().map(String::as_str).collect(),
+            Self::PerPlane(ids) => ids.get(&plane).map(String::as_str).into_iter().collect(),
+        }
+    }
 }
 
-type ManifestResult = Result<Vec<EndpointSpec>, EndpointManifestError>;
+impl EndpointPlane {
+    fn realm(self) -> Option<Realm> {
+        match self {
+            Self::Public => None,
+            Self::Console => Some(Realm::Console),
+            Self::Operator => Some(Realm::Operator),
+            Self::Device => Some(Realm::Device),
+        }
+    }
+}
 
 impl std::fmt::Display for EndpointManifestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -312,6 +341,41 @@ impl EndpointSpec {
         Ok(())
     }
 
+    /// Every permission accepted on `plane` before object-level handler rules decide.
+    pub fn permissions_for(&self, plane: EndpointPlane) -> Vec<&str> {
+        self.permission
+            .as_ref()
+            .map(|p| p.all_for_plane(plane))
+            .unwrap_or_default()
+    }
+
+    fn validate_permission(&self) -> Result<(), EndpointManifestError> {
+        let realm_of = |id: &str| catalogue().ok()?.permission(id).map(|p| p.realm);
+        let fits = self.planes.iter().all(|plane| {
+            let perms = self.permissions_for(*plane);
+            match plane.realm() {
+                None => perms.is_empty(),
+                Some(realm) => {
+                    !perms.is_empty() && perms.iter().all(|id| realm_of(id) == Some(realm))
+                }
+            }
+        });
+        let extra = match &self.permission {
+            Some(EndpointPermission::PerPlane(ids)) => {
+                self.planes.len() < 2 || ids.keys().any(|plane| !self.has_plane(*plane))
+            }
+            Some(EndpointPermission::One(_) | EndpointPermission::Any(_)) => self.planes.len() > 1,
+            None => false,
+        };
+        if fits && !extra {
+            return Ok(());
+        }
+        Err(EndpointManifestError(format!(
+            "`{}` must name a catalogue permission of each plane it is served on (one per plane when it has several), and only a non-public operation names one",
+            self.operation_id
+        )))
+    }
+
     fn validate_rpc_method(&self) -> Result<(), EndpointManifestError> {
         let Some(rpc_path) = self.rpc_method.as_deref() else {
             return Ok(());
@@ -368,13 +432,32 @@ pub fn parse_manifest(raw: &str) -> ManifestResult {
         )));
     }
     for endpoint in &manifest.endpoints {
+        endpoint.validate_planes()?;
+        endpoint.validate_permission()?;
+        endpoint.validate_rpc_method()?;
         for binding in &endpoint.terraform {
             binding.validate(&endpoint.operation_id)?;
         }
-        endpoint.validate_planes()?;
-        endpoint.validate_rpc_method()?;
     }
+    reject_cross_plane_overlap(&manifest.endpoints)?;
     Ok(manifest.endpoints)
+}
+
+/// A request path must resolve to one plane's operations: two operations on different planes whose
+/// method and template could match the same path are refused.
+fn reject_cross_plane_overlap(endpoints: &[EndpointSpec]) -> Result<(), EndpointManifestError> {
+    for (i, a) in endpoints.iter().enumerate() {
+        let clash = endpoints.iter().skip(i.saturating_add(1)).find(|b| {
+            a.method == b.method && a.planes != b.planes && templates_overlap(&a.path, &b.path)
+        });
+        if let Some(b) = clash {
+            return Err(EndpointManifestError(format!(
+                "`{}` and `{}` are on different planes but can match the same path",
+                a.operation_id, b.operation_id
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub fn rest_endpoints() -> Result<&'static [EndpointSpec], &'static EndpointManifestError> {
@@ -415,18 +498,49 @@ pub(crate) fn try_find_endpoint(
     method: &Method,
     request_path: &str,
 ) -> Result<Option<&'static EndpointSpec>, InvalidPathEncoding> {
+    best_match_on(method, request_path, |_| true)
+}
+
+pub fn find_endpoint(method: &Method, request_path: &str) -> Option<&'static EndpointSpec> {
+    try_find_endpoint(method, request_path).ok().flatten()
+}
+
+/// The operation `plane` serves for this method and path, ignoring other planes' operations.
+pub fn find_endpoint_on(
+    plane: EndpointPlane,
+    method: &Method,
+    request_path: &str,
+) -> Option<&'static EndpointSpec> {
+    best_match_on(method, request_path, |e| e.has_plane(plane))
+        .ok()
+        .flatten()
+}
+
+/// Whether `plane` serves this path under any method, so a request with another method is answered
+/// 405 rather than 404.
+pub fn path_served_on(plane: EndpointPlane, request_path: &str) -> bool {
+    let Ok(segments) = decode_segments(request_path) else {
+        return false;
+    };
+    rest_endpoints().is_ok_and(|all| {
+        all.iter()
+            .any(|e| e.has_plane(plane) && template_matches(&e.path, &segments))
+    })
+}
+
+fn best_match_on(
+    method: &Method,
+    request_path: &str,
+    served: impl Fn(&EndpointSpec) -> bool,
+) -> Result<Option<&'static EndpointSpec>, InvalidPathEncoding> {
     let segments = decode_segments(request_path)?;
     let Ok(endpoints) = rest_endpoints() else {
         return Ok(None);
     };
     Ok(endpoints
         .iter()
-        .filter(|e| e.method.matches(method) && template_matches(&e.path, &segments))
+        .filter(|e| served(e) && e.method.matches(method) && template_matches(&e.path, &segments))
         .max_by_key(|e| e.literal_weight()))
-}
-
-pub fn find_endpoint(method: &Method, request_path: &str) -> Option<&'static EndpointSpec> {
-    try_find_endpoint(method, request_path).ok().flatten()
 }
 
 /// Every mutating request needs a key unless its endpoint is a pure evaluation (guard, check,
@@ -451,47 +565,6 @@ pub fn traffic_class(method: &Method, request_path: &str) -> TrafficClass {
         } else {
             TrafficClass::Critical
         })
-}
-
-fn decode_segments(request_path: &str) -> Result<Vec<PathSegment<'_>>, InvalidPathEncoding> {
-    let path = request_path
-        .strip_prefix(API_PREFIX)
-        .unwrap_or(request_path);
-    path.split('/')
-        .map(|raw| {
-            let decoded = percent_decode_segment_strict(raw).ok_or(InvalidPathEncoding)?;
-            Ok(PathSegment { raw, decoded })
-        })
-        .collect()
-}
-
-fn template_matches(template: &str, segments: &[PathSegment<'_>]) -> bool {
-    let mut template_segments = template.split('/');
-    let mut path_segments = segments.iter();
-    loop {
-        match (template_segments.next(), path_segments.next()) {
-            (None, None) => return true,
-            (Some(t), Some(p)) if segment_matches(t, p) => {}
-            _ => return false,
-        }
-    }
-}
-
-fn segment_param<'a>(template: &'a str, segment: &'a str) -> Option<(&'a str, &'a str)> {
-    let (prefix, rest) = template.split_once('{')?;
-    let (name, suffix) = rest.split_once('}')?;
-    let value = segment
-        .strip_prefix(prefix)
-        .and_then(|s| s.strip_suffix(suffix))
-        .filter(|value| !value.is_empty())?;
-    Some((name, value))
-}
-
-fn segment_matches(template: &str, segment: &PathSegment<'_>) -> bool {
-    if !template.contains('{') {
-        return template == segment.raw;
-    }
-    segment_param(template, &segment.decoded).is_some()
 }
 
 #[cfg(test)]
@@ -538,10 +611,40 @@ mod tests {
     }
 
     #[test]
+    fn every_operation_names_a_permission_of_its_plane() {
+        let entry = |plane: &str, permission: &str| {
+            format!(
+                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"get","path":"/a","summary":"s","planes":["{plane}"]{permission}}}]}}"#
+            )
+        };
+        assert!(parse_manifest(&entry("console", r#","permission":"audit.read""#)).is_ok());
+        assert!(
+            parse_manifest(&entry(
+                "console",
+                r#","permission":["policy.change.propose","policy.draft.write"]"#
+            ))
+            .is_ok()
+        );
+        assert!(parse_manifest(&entry("public", "")).is_ok());
+        for bad in [
+            entry("console", ""),
+            entry("console", r#","permission":[]"#),
+            entry("console", r#","permission":["audit.read","setting.write"]"#),
+            entry("console", r#","permission":"audit.everything""#),
+            entry("console", r#","permission":"setting.write""#),
+            entry("operator", r#","permission":"audit.read""#),
+            entry("public", r#","permission":"audit.read""#),
+            entry("console", r#","permission":{"console":"audit.read"}"#),
+        ] {
+            assert!(parse_manifest(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn terraform_bindings_are_validated() {
         let wrap = |binding: &str| {
             format!(
-                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"post","path":"/a","summary":"s","terraform":{binding}}}]}}"#
+                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"post","path":"/a","summary":"s","permission":"policy.draft.write","terraform":{binding}}}]}}"#
             )
         };
         assert!(
@@ -624,24 +727,95 @@ mod tests {
     fn planes_default_to_console_and_must_be_distinct() {
         let with = |planes: &str| {
             format!(
-                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"get","path":"/a","summary":"s"{planes}}}]}}"#
+                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"get","path":"/a","summary":"s","permission":"audit.read"{planes}}}]}}"#
             )
         };
         let parsed = parse_manifest(&with("")).unwrap();
         assert_eq!(parsed[0].planes, vec![EndpointPlane::Console]);
-        assert!(parse_manifest(&with(r#","planes":["console","operator"]"#)).is_ok());
         assert!(parse_manifest(&with(r#","planes":[]"#)).is_err());
-        assert!(parse_manifest(&with(r#","planes":["operator","operator"]"#)).is_err());
+        assert!(parse_manifest(&with(r#","planes":["console","console"]"#)).is_err());
         assert!(parse_manifest(&with(r#","planes":["public","console"]"#)).is_err());
-        assert!(parse_manifest(&with(r#","plane":"operator""#)).is_err());
+        assert!(parse_manifest(&with(r#","plane":"console""#)).is_err());
+    }
+
+    #[test]
+    fn a_shared_operation_names_one_permission_per_plane() {
+        let shared = |permission: &str| {
+            format!(
+                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"post","path":"/a","summary":"s","planes":["console","operator"],"permission":{permission}}}]}}"#
+            )
+        };
+        let parsed = parse_manifest(&shared(
+            r#"{"console":"step_up.request","operator":"operator_step_up.request"}"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            parsed[0].permissions_for(EndpointPlane::Operator),
+            vec!["operator_step_up.request"]
+        );
+        assert_eq!(
+            parsed[0].permissions_for(EndpointPlane::Console),
+            vec!["step_up.request"]
+        );
+        for bad in [
+            r#""step_up.request""#,
+            r#"{"console":"step_up.request"}"#,
+            r#"{"console":"step_up.request","operator":"step_up.request"}"#,
+            r#"{"console":"step_up.request","operator":"operator_step_up.request","device":"device.self.ingest"}"#,
+        ] {
+            assert!(parse_manifest(&shared(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn operations_on_different_planes_never_match_the_same_path() {
+        let pair = |second_path: &str, second_planes: &str| {
+            format!(
+                r#"{{"schema_version":1,"endpoints":[{{"operation_id":"a","method":"get","path":"/things/{{id}}","summary":"s","permission":"audit.read"}},{{"operation_id":"b","method":"get","path":"{second_path}","summary":"s","planes":{second_planes},"permission":"{perm}"}}]}}"#,
+                perm = if second_planes.contains("operator") {
+                    "operator_audit.read"
+                } else {
+                    "audit.read"
+                },
+            )
+        };
+        assert!(parse_manifest(&pair("/things/{id}", r#"["console"]"#)).is_ok());
+        assert!(parse_manifest(&pair("/things/search", r#"["console"]"#)).is_ok());
+        assert!(parse_manifest(&pair("/other/{id}", r#"["operator"]"#)).is_ok());
+        for clash in ["/things/search", "/things/{name}", "/{kind}/x"] {
+            assert!(
+                parse_manifest(&pair(clash, r#"["operator"]"#)).is_err(),
+                "{clash}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plane_finds_only_its_own_operations() {
+        for endpoint in rest_endpoints().unwrap() {
+            let method =
+                Method::from_bytes(endpoint.method.as_str().to_uppercase().as_bytes()).unwrap();
+            let path = format!(
+                "{}{}",
+                super::super::endpoints_match::API_PREFIX,
+                endpoint.path
+            );
+            for plane in [EndpointPlane::Console, EndpointPlane::Operator] {
+                let found = find_endpoint_on(plane, &method, &path);
+                assert!(found.is_none_or(|f| f.has_plane(plane)));
+                if endpoint.has_plane(plane) {
+                    assert!(found.is_some(), "{}", endpoint.operation_id);
+                }
+            }
+        }
     }
 
     #[test]
     fn rpc_method_validates_descriptor_links_and_extracts_path_params() {
-        let bad_rpc = r#"{"schema_version":1,"endpoints":[{"operation_id":"a","method":"get","path":"/a","summary":"s","rpc_method":"/grdr.api.nope.v1alpha1.NoService/NoMethod"}]}"#;
+        let bad_rpc = r#"{"schema_version":1,"endpoints":[{"operation_id":"a","method":"get","path":"/a","summary":"s","permission":"audit.read","rpc_method":"/grdr.api.nope.v1alpha1.NoService/NoMethod"}]}"#;
         assert!(parse_manifest(bad_rpc).is_err());
 
-        let replay_sensitive = r#"{"schema_version":1,"endpoints":[{"operation_id":"a","method":"post","path":"/a","summary":"s","idempotent":true,"rpc_method":"/grdr.api.tenancy.v1alpha1.UserService/ListUsers"}]}"#;
+        let replay_sensitive = r#"{"schema_version":1,"endpoints":[{"operation_id":"a","method":"post","path":"/a","summary":"s","permission":"policy.draft.write","idempotent":true,"rpc_method":"/grdr.api.tenancy.v1alpha1.UserService/ListUsers"}]}"#;
         assert!(parse_manifest(replay_sensitive).is_err());
 
         let public_sensitive = r#"{"schema_version":1,"endpoints":[{"operation_id":"a","method":"get","path":"/a","summary":"s","planes":["public"],"rpc_method":"/grdr.api.tenancy.v1alpha1.UserService/ListUsers"}]}"#;

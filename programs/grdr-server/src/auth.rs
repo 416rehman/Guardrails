@@ -8,9 +8,8 @@ use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use axum::Extension;
-use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use grdr_crypto::{AeadKey, sha256_hex};
@@ -22,9 +21,9 @@ use zeroize::Zeroizing;
 
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
-use crate::routes::rest::rate_limit::{self, TenantRateLimiter, TrafficClass};
 use crate::store::AppState;
 
+pub use crate::auth_context::{AuthContext, PrincipalKind};
 use crate::auth_principals::{
     resolve_console_principal, resolve_operator_principal, with_step_up_proof,
 };
@@ -91,17 +90,9 @@ pub struct PrincipalIdentity {
     pub principal_id: String,
     pub tenant_id: String,
     pub plane: AuthPlane,
-    pub scopes: Vec<String>,
+    pub kind: PrincipalKind,
+    pub roles: Vec<String>,
     pub assurance: ConfirmAssertion,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthContext {
-    pub principal_id: String,
-    pub tenant_id: String,
-    pub plane: AuthPlane,
-    pub scopes: Vec<String>,
-    pub confirmation: ConfirmAssertion,
 }
 
 /// Secret bearer credential cleared from memory on drop and hidden from debug logs.
@@ -124,14 +115,6 @@ pub struct ServerSecurityConfig {
     pub principal_token_hashes: BTreeMap<String, PrincipalIdentity>,
     /// Ed25519 public keys principals use to prove GitOps approvals, keyed by principal id.
     pub step_up_public_keys: BTreeMap<String, String>,
-}
-
-#[derive(Clone)]
-pub struct EnrolmentVerifyState {
-    pub expected: Option<SecretToken>,
-    pub limiter: TenantRateLimiter,
-    pub rate_per_min_per_ip: u32,
-    pub window_secs: i64,
 }
 
 #[derive(Clone)]
@@ -245,41 +228,6 @@ impl ConfirmAssertion {
             Self::ServerConfirmed { evidence, .. } => evidence.proof_ref.is_some(),
             _ => false,
         }
-    }
-}
-
-impl AuthContext {
-    pub(crate) fn with_confirm_note(&self, summary: impl Into<String>) -> String {
-        let mut out = summary.into();
-        if let Some(note) = self.confirmation.audit_note()
-            && !out.contains("[confirm:")
-        {
-            out.push_str(" [confirm: ");
-            out.push_str(&note);
-            out.push(']');
-        }
-        out
-    }
-
-    pub(crate) fn mark_confirm_audit_recorded(&self) {
-        self.confirmation.mark_audit_recorded();
-    }
-
-    pub fn allows_scope(&self, required: &str) -> bool {
-        if required.is_empty() {
-            return true;
-        }
-        if required.starts_with("operator:") && self.plane != AuthPlane::Operator {
-            return false;
-        }
-        let service_prefix = required
-            .split_once(':')
-            .map(|(ns, _)| format!("{ns}:*"))
-            .unwrap_or_default();
-        self.scopes.iter().any(|s| {
-            let allow_star = s == "*" && !required.starts_with("operator:");
-            allow_star || s == required || (!service_prefix.is_empty() && s == &service_prefix)
-        })
     }
 }
 
@@ -537,39 +485,6 @@ pub async fn require_dedicated_operator_auth(
     )
 }
 
-pub async fn verify_enrolment_credential(
-    State(verify): State<EnrolmentVerifyState>,
-    https: Option<Extension<crate::tls_listener::HttpsRequest>>,
-    connect_info: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
-    headers: HeaderMap,
-) -> Response {
-    if https.is_none() {
-        return (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response();
-    }
-    let peer_ip = connect_info
-        .map(|Extension(ConnectInfo(addr))| addr.ip().to_string())
-        .unwrap_or_else(|| "unknown-peer".to_owned());
-    let decision = verify
-        .limiter
-        .check_with_limit(
-            "_enrolment_verify",
-            &peer_ip,
-            TrafficClass::Critical,
-            verify.rate_per_min_per_ip,
-        )
-        .await;
-    if !decision.allowed {
-        return rate_limit::rate_limited_response(&decision, verify.window_secs);
-    }
-    let supplied = single_header(&headers, ENROLMENT_CREDENTIAL_HEADER);
-    let status = match (supplied, verify.expected.as_deref()) {
-        (Some(value), Some(expected)) if constant_time_eq(value, expected) => {
-            StatusCode::NO_CONTENT
-        }
-        _ => StatusCode::UNAUTHORIZED,
-    };
-    (status, [(header::CACHE_CONTROL, "no-store")]).into_response()
-}
 fn unauthorized_response(request_id: &str, message: &str, next_step: &str) -> Response {
     let err = ApiError::unauthenticated(message, next_step);
     encode_connect_error(WireEncoding::Json, request_id, &err)

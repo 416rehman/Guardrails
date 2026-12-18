@@ -23,16 +23,12 @@ use super::types::{
 use super::{GitopsStore, api_error_json_response};
 
 const OPERATOR_READ: RestPolicy = RestPolicy {
-    scope: "operator:read",
-    alt_scope: Some("operator:write"),
     assurance: AssuranceRule::None,
     actor: ActorRule::HumanOnly,
     plane: PlaneRule::OperatorOnly,
 };
 
 const OPERATOR_WRITE: RestPolicy = RestPolicy {
-    scope: "operator:write",
-    alt_scope: None,
     assurance: AssuranceRule::Confirmed,
     actor: ActorRule::HumanOnly,
     plane: PlaneRule::OperatorOnly,

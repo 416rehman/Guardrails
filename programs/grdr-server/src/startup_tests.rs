@@ -6,7 +6,9 @@ use std::net::SocketAddr;
 use grdr_ports::operator_namespaces::BFF_OPERATOR_REALM;
 use zeroize::Zeroizing;
 
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::{
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
+};
 use crate::listeners::ListenAddress;
 use crate::store::kv::Expect;
 use crate::store::{AppState, StorageBackend};
@@ -43,7 +45,13 @@ fn security(console: Credential, operator: Credential) -> ServerSecurityConfig {
                         principal_id: "usr_a".into(),
                         tenant_id: "org-default".into(),
                         plane,
-                        scopes: Vec::new(),
+                        kind: PrincipalKind::Person,
+                        roles: crate::access::all_builtin_roles(match plane {
+                            AuthPlane::Console => grdr_schema::access::Realm::Console,
+                            AuthPlane::Operator | AuthPlane::Device => {
+                                grdr_schema::access::Realm::Operator
+                            }
+                        }),
                         assurance: ConfirmAssertion::None,
                     },
                 );
@@ -338,7 +346,13 @@ async fn a_start_that_fails_after_bind_still_issues_a_bootstrap_token_on_restart
         stored["Available"]["digest"],
         grdr_crypto::sha256_hex(token.as_bytes())
     );
-    assert_eq!(state.deployment_keys().unwrap().len(), 1);
+    assert_eq!(
+        state
+            .deployment_keys(crate::auth::DEFAULT_TENANT)
+            .unwrap()
+            .len(),
+        1
+    );
     drop(browser);
     drop(state);
     std::fs::remove_dir_all(&dir).ok();
