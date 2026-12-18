@@ -449,7 +449,13 @@ mod tests {
         assert!(tl_raw.contains("2026-10-10T12:00:00Z"));
         assert!(tl_raw.contains("2026-10-12T12:00:00Z"));
 
-        // Clean approved workspace/third-party Cargo.lock passes with docs/legal/export.md.
+        let export_fixture = tmp.join("export.md");
+        fs::write(
+            &export_fixture,
+            "# Export Control Fixture\n\n- Ed25519 (RFC 8032)\n- ChaCha20-Poly1305 (RFC 8439)\n- SHA-256 & HMAC-SHA256\n- TLS 1.3\n",
+        )
+        .unwrap();
+
         let clean_lock = tmp.join("CleanCargo.lock");
         fs::write(
             &clean_lock,
@@ -459,7 +465,7 @@ mod tests {
         assert_eq!(
             ops::run_comply(ComplyCommand::AuditCrypto(AuditCryptoArgs {
                 cargo_lock: clean_lock,
-                export_doc: Some(root.join("docs").join("legal").join("export.md")),
+                export_doc: Some(export_fixture.clone()),
                 json: true,
             }))
             .unwrap(),
@@ -476,7 +482,7 @@ mod tests {
         assert!(
             ops::run_comply(ComplyCommand::AuditCrypto(AuditCryptoArgs {
                 cargo_lock: root.join("Cargo.lock"),
-                export_doc: Some(root.join("docs").join("legal").join("export.md")),
+                export_doc: Some(export_fixture),
                 json: true,
             }))
             .is_err()
