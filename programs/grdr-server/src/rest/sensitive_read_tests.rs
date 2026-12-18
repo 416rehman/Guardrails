@@ -929,11 +929,26 @@ async fn seed_rest_inventory_isolation(state: &AppState) {
     guard
         .respond
         .device_orgs
-        .insert("dev-rest-second".into(), org_id);
+        .insert("dev-rest-second".into(), org_id.clone());
     guard
         .respond
         .device_orgs
         .insert("dev-rest-foreign".into(), BETA_TENANT.into());
+    drop(guard);
+    for (dev_id, device_org) in [
+        ("dev-rest-default", org_id.as_str()),
+        ("dev-rest-second", org_id.as_str()),
+        ("dev-rest-foreign", BETA_TENANT),
+    ] {
+        let kp = grdr_crypto::SigningKeypair::generate().unwrap();
+        state
+            .seed_test_admitted_device(
+                dev_id,
+                device_org,
+                grdr_model::TrustedKeyInfo::device_key(kp.key_id().to_owned(), kp.public_key_b64()),
+            )
+            .unwrap();
+    }
 }
 
 #[tokio::test]

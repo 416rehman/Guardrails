@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
     ArtifactEntry, AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest,
-    DeviceCheckinResponse, Grant, IdentityMode, SignatureStatus, verify_grant, verify_pack,
+    DeviceCheckinResponse, Grant, IdentityMode, KillSwitchState, SignatureStatus, verify_grant,
+    verify_pack,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -12,13 +14,14 @@ use uuid::Uuid;
 use crate::aip::collections::{
     ARTIFACT_FILTERS, AgentInventoryRow, DEVICE_FILTERS, McpInventoryRow,
 };
+use crate::aip::filter::FilterFieldSpec;
 use crate::connect_error::ApiError;
 use crate::device_auth::EndpointRequest;
 use crate::rpc::check_filter_privacy;
 
-use super::device_credentials::{forbidden, invalid_proof};
-use super::surfaces_exports::{OutboxMode, org_owns_device};
-use super::users::{mask_devices, sorted_masked_artifacts_for};
+use super::device_admission::unaudited_change;
+use super::device_credentials::{DeviceCredentials, EnrolRollback, forbidden, invalid_proof};
+use super::users::{collect_sorted_artifacts, mask_devices};
 use super::{AppState, StoreData};
 
 const ERROR_CODE_PREFIX: &str = "GRDR-";
@@ -36,31 +39,27 @@ fn is_error_code(code: &str) -> bool {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn owned_devices<'a>(
-    data: &'a StoreData,
-    org_id: &'a str,
-    server_org: &'a str,
-    local: bool,
-) -> impl Iterator<Item = &'a Device> + 'a {
-    data.devices
-        .iter()
-        .filter(move |dev| org_owns_device(data, org_id, server_org, &dev.id, local))
-}
-
-fn collect_masked_devices(
-    data: &StoreData,
-    org_id: &str,
-    server_org: &str,
-    local: bool,
-) -> Vec<Device> {
-    let mut devices: Vec<Device> = owned_devices(data, org_id, server_org, local)
-        .cloned()
-        .collect();
-    mask_devices(&mut devices, data, org_id);
-    devices
-}
-
 impl AppState {
+    /// Undoes what a failed check-in changed in the credentials, and returns the error to
+    /// report. Reverting a fresh enrolment restores the record as it was, release included; a
+    /// device that asked to leave gets back the admission it left from.
+    fn undo_checkin(
+        &self,
+        device_id: &str,
+        rollback: Option<&EnrolRollback>,
+        left_from: Option<DeviceAdmission>,
+        err: CodedError,
+    ) -> CodedError {
+        if let Some(rollback) = rollback {
+            let _ = self.revert_endpoint_enrolment(device_id, rollback);
+        } else if let Some(admission) = left_from
+            && let Err(undo) = self.restore_admission(device_id, admission)
+        {
+            return unaudited_change(&err, &undo);
+        }
+        err
+    }
+
     pub async fn checkin_device(
         &self,
         endpoint: &EndpointRequest,
@@ -160,19 +159,26 @@ impl AppState {
             last_refusal,
         };
 
+        let terms = match self.device_enrolment(&guard, &device_id, req.leaving) {
+            Ok(terms) => terms,
+            Err(err) => return Err(self.undo_checkin(&device_id, rollback.as_ref(), None, err)),
+        };
+        let left_from = terms.left_from;
+        let enrolment = terms.enrolment;
+        let admitted = enrolment.admission == DeviceAdmission::Admitted;
         let trusted_keys = self.trusted_keys();
         let server_tls = req.server_tls;
         if let Some(storage) = &self.storage
             && let Err(err) = storage.persist_inventory_device(&device)
         {
-            if let Some(rollback) = &rollback {
-                let _ = self.revert_endpoint_enrolment(&device_id, rollback);
-            }
-            return Err(err);
+            return Err(self.undo_checkin(&device_id, rollback.as_ref(), left_from, err));
         }
         let device_org = guard
-            .org_for_device(&device_id, self.org_id().as_str())
-            .to_owned();
+            .respond
+            .device_orgs
+            .get(&device_id)
+            .cloned()
+            .unwrap_or_else(|| enrolment.org_id.clone());
         let (packs, grants, kill_switch) = {
             let code_before = previous
                 .as_ref()
@@ -215,6 +221,18 @@ impl AppState {
                     },
                 );
             }
+            if left_from.is_some() {
+                audit.push(AuditEntry {
+                    id: format!("aud_{}", Uuid::now_v7().simple()),
+                    timestamp: now,
+                    kind: "device.left".into(),
+                    actor: device.id.clone(),
+                    summary: format!("Endpoint {} left the organisation", device.id),
+                    target: device.id.clone(),
+                    organisation: Some(device_org.clone()),
+                    policy_change: None,
+                });
+            }
             if let Err(err) = self.append_endpoint_audit(&mut guard, &audit) {
                 if let Some(storage) = &self.storage {
                     let _ = match &previous {
@@ -222,10 +240,7 @@ impl AppState {
                         None => storage.delete_inventory_device(&device_id),
                     };
                 }
-                if let Some(rollback) = &rollback {
-                    let _ = self.revert_endpoint_enrolment(&device_id, rollback);
-                }
-                return Err(err);
+                return Err(self.undo_checkin(&device_id, rollback.as_ref(), left_from, err));
             }
             if let Some(existing) = guard.devices.iter_mut().find(|d| d.id == device_id) {
                 *existing = device.clone();
@@ -236,6 +251,7 @@ impl AppState {
                 guard
                     .packs_for(&device_org)
                     .iter()
+                    .filter(|_| admitted)
                     .filter(|pack| verify_pack(pack, &trusted_keys) == SignatureStatus::Verified)
                     .cloned()
                     .collect(),
@@ -243,13 +259,18 @@ impl AppState {
                     .grants
                     .iter()
                     .filter(|g| {
-                        g.is_active(now)
+                        admitted
+                            && g.is_active(now)
                             && grant_applies_to(g, &device_id)
                             && verify_grant(g, &trusted_keys) == SignatureStatus::Verified
                     })
                     .cloned()
                     .collect(),
-                guard.kill_switch_for(&device_org).clone(),
+                if admitted {
+                    guard.kill_switch_for(&device_org).clone()
+                } else {
+                    KillSwitchState::Inactive
+                },
             )
         };
 
@@ -277,71 +298,102 @@ impl AppState {
             server_time: now,
             trusted_keys,
             tls_pins: self.tls_rotation.published_pins(),
+            enrolment: Some(enrolment),
         })
     }
 
-    pub(crate) async fn devices_for_filtered(
+    /// The inventory a console of `org_id` sees: the devices enrolled in it, masked for the
+    /// organisation's privacy mode. A device with no enrolment is listed to no organisation.
+    pub(crate) async fn devices_in(&self, org_id: &str) -> Result<Vec<Device>, CodedError> {
+        let credentials = self.credentials()?;
+        let guard = self.inner.read().await;
+        Ok(collect_enrolled_devices(&credentials, &guard, org_id).0)
+    }
+
+    pub(crate) async fn devices_in_filtered(
         &self,
         org_id: &str,
         filter: &str,
     ) -> Result<(Vec<Device>, IdentityMode), ApiError> {
-        let local = self.outbox_mode() != OutboxMode::Shared;
-        let guard = self.inner.read().await;
-        let identity_mode = guard.effective_privacy_for(org_id).identity_mode;
-        check_filter_privacy(identity_mode, filter, DEVICE_FILTERS, &self.limits.filter)?;
-        Ok((
-            collect_masked_devices(&guard, org_id, self.org_id().as_str(), local),
-            identity_mode,
-        ))
+        self.filtered_enrolled_devices(org_id, filter, DEVICE_FILTERS)
+            .await
     }
 
-    pub(crate) async fn devices_for(&self, org_id: &str) -> Vec<Device> {
-        let local = self.outbox_mode() != OutboxMode::Shared;
-        let guard = self.inner.read().await;
-        collect_masked_devices(&guard, org_id, self.org_id().as_str(), local)
-    }
-
-    pub(crate) async fn agents_for(&self, org_id: &str) -> Vec<AgentInventoryRow> {
-        let local = self.outbox_mode() != OutboxMode::Shared;
-        let guard = self.inner.read().await;
-        owned_devices(&guard, org_id, self.org_id().as_str(), local)
+    pub(crate) async fn agent_rows_in(
+        &self,
+        org_id: &str,
+    ) -> Result<Vec<AgentInventoryRow>, CodedError> {
+        let devices = self.devices_in(org_id).await?;
+        Ok(devices
+            .into_iter()
             .flat_map(|dev| {
-                dev.agents.iter().map(move |agent| AgentInventoryRow {
-                    composite_id: format!("{}:{}", dev.id, agent.id),
-                    device_id: dev.id.clone(),
-                    device_name: dev.hostname.clone(),
-                    agent: agent.clone(),
+                let device_id = dev.id;
+                let device_name = dev.hostname;
+                dev.agents.into_iter().map(move |agent| AgentInventoryRow {
+                    composite_id: format!("{}:{}", device_id, agent.id),
+                    device_id: device_id.clone(),
+                    device_name: device_name.clone(),
+                    agent,
                 })
             })
-            .collect()
+            .collect())
     }
 
-    pub(crate) async fn mcp_servers_for(&self, org_id: &str) -> Vec<McpInventoryRow> {
-        let local = self.outbox_mode() != OutboxMode::Shared;
-        let guard = self.inner.read().await;
-        owned_devices(&guard, org_id, self.org_id().as_str(), local)
+    pub(crate) async fn mcp_rows_in(
+        &self,
+        org_id: &str,
+    ) -> Result<Vec<McpInventoryRow>, CodedError> {
+        let devices = self.devices_in(org_id).await?;
+        Ok(devices
+            .into_iter()
             .flat_map(|dev| {
-                dev.mcp_servers.iter().map(move |server| McpInventoryRow {
-                    composite_id: format!("{}:{}:{}", dev.id, server.source_agent, server.name),
-                    device_id: dev.id.clone(),
-                    device_name: dev.hostname.clone(),
-                    server: server.clone(),
-                })
+                let device_id = dev.id;
+                let device_name = dev.hostname;
+                dev.mcp_servers
+                    .into_iter()
+                    .map(move |server| McpInventoryRow {
+                        composite_id: format!(
+                            "{}:{}:{}",
+                            device_id, server.source_agent, server.name
+                        ),
+                        device_id: device_id.clone(),
+                        device_name: device_name.clone(),
+                        server,
+                    })
             })
-            .collect()
+            .collect())
     }
 
-    pub(crate) async fn artifacts_for_filtered(
+    pub(crate) async fn artifacts_in(
+        &self,
+        org_id: &str,
+    ) -> Result<Vec<ArtifactEntry>, CodedError> {
+        let devices = self.devices_in(org_id).await?;
+        Ok(collect_sorted_artifacts(&devices))
+    }
+
+    pub(crate) async fn artifacts_in_filtered(
         &self,
         org_id: &str,
         filter: &str,
     ) -> Result<(Vec<ArtifactEntry>, IdentityMode), ApiError> {
-        let local = self.outbox_mode() != OutboxMode::Shared;
+        let (devices, identity_mode) = self
+            .filtered_enrolled_devices(org_id, filter, ARTIFACT_FILTERS)
+            .await?;
+        Ok((collect_sorted_artifacts(&devices), identity_mode))
+    }
+
+    async fn filtered_enrolled_devices(
+        &self,
+        org_id: &str,
+        filter: &str,
+        allowed_filters: &[FilterFieldSpec],
+    ) -> Result<(Vec<Device>, IdentityMode), ApiError> {
+        let credentials = self.credentials()?;
         let guard = self.inner.read().await;
         let identity_mode = guard.effective_privacy_for(org_id).identity_mode;
-        check_filter_privacy(identity_mode, filter, ARTIFACT_FILTERS, &self.limits.filter)?;
-        let list = sorted_masked_artifacts_for(&guard, org_id, self.org_id().as_str(), local);
-        Ok((list, identity_mode))
+        check_filter_privacy(identity_mode, filter, allowed_filters, &self.limits.filter)?;
+        Ok(collect_enrolled_devices(&credentials, &guard, org_id))
     }
 
     pub async fn record_update_report(
@@ -444,4 +496,25 @@ impl AppState {
             commands: Vec::new(),
         })
     }
+}
+
+fn collect_enrolled_devices(
+    credentials: &DeviceCredentials,
+    data: &StoreData,
+    org_id: &str,
+) -> (Vec<Device>, IdentityMode) {
+    let identity_mode = data.effective_privacy_for(org_id).identity_mode;
+    let mut devices: Vec<Device> = data
+        .devices
+        .iter()
+        .filter(|device| {
+            credentials
+                .devices
+                .get(&device.id)
+                .is_some_and(|enrolled| enrolled.org_id == org_id)
+        })
+        .cloned()
+        .collect();
+    mask_devices(&mut devices, data, org_id);
+    (devices, identity_mode)
 }

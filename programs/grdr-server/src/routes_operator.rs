@@ -15,11 +15,21 @@ use crate::rpc;
 use crate::startup::attach_static_dir;
 use crate::store::AppState;
 
+#[cfg(test)]
 pub fn build_operator_router_with_security(
     state: AppState,
     operator_web_dir: Option<PathBuf>,
-    mut security: ServerSecurityConfig,
+    security: ServerSecurityConfig,
 ) -> Router {
+    try_build_operator_router_with_security(state, operator_web_dir, security)
+        .unwrap_or_else(crate::http_routes::fail_closed_router)
+}
+
+pub(crate) fn try_build_operator_router_with_security(
+    state: AppState,
+    operator_web_dir: Option<PathBuf>,
+    mut security: ServerSecurityConfig,
+) -> Result<Router, crate::http_routes::RouteTableError> {
     security.console_launch = None;
     let cors = auth::build_operator_cors_layer(&security);
     let mut op_state = (*state.operator_plane).clone();
@@ -151,9 +161,9 @@ pub fn build_operator_router_with_security(
         .layer(cors);
 
     let api = if let Some(bff) = security.bff {
-        api.merge(bff.router(auth::AuthPlane::Operator))
+        api.merge(bff.try_router(auth::AuthPlane::Operator)?)
     } else {
         api
     };
-    attach_static_dir(api, operator_web_dir)
+    Ok(attach_static_dir(api, operator_web_dir))
 }

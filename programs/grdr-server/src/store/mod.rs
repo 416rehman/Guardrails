@@ -11,6 +11,7 @@ mod connect;
 #[cfg(any(test, feature = "demo-seed"))]
 pub(crate) mod connect_demo;
 mod connect_mdm;
+pub(crate) mod connect_mdm_scripts;
 mod connector_ingest;
 mod decision_state;
 #[cfg(test)]
@@ -18,6 +19,7 @@ pub(crate) use decision_state::record_attempt_and_receipt;
 pub(crate) mod defaults_source;
 mod deployment_credentials;
 pub(crate) mod detection_packs;
+pub(crate) mod device_admission;
 pub(crate) mod device_audit;
 pub(crate) use device_audit::AUDIT_ACCESS;
 pub(crate) mod device_credentials;
@@ -198,7 +200,7 @@ pub use profile::{
 pub use state_types::DeviceOwner;
 pub use state_types::StoreData;
 pub(crate) use state_types::{LiveStreamTicket, RuleAuthor, is_baseline_rule, resolve_rule_author};
-pub(crate) use surfaces_exports::{OutboxMode, org_owns_device, org_owns_record, outbox};
+pub(crate) use surfaces_exports::{OutboxMode, org_owns_record, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 
@@ -237,6 +239,8 @@ pub struct AppState {
     pub(crate) boot_bus_credentials: Option<Arc<zeroize::Zeroizing<String>>>,
     pub(crate) boot_object_store_endpoint: Option<String>,
     pub signing_key: SigningKeypair,
+    /// Keys the digests enrolment keys are stored as; independent of the fleet signing key.
+    pub(crate) enrolment_digest_key: Arc<grdr_crypto::Zeroizing<[u8; grdr_crypto::SECRET_KEY_LEN]>>,
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
@@ -268,6 +272,16 @@ pub struct AppState {
     pub(crate) fail_support_audit: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) operation_waits: Arc<operations::WaitSlots>,
     pub(crate) write_gate: Arc<write_revision::WriteGate>,
+    /// Where machines reach this server and the roots its certificate chains to, written into
+    /// the enrolment files and MDM scripts the console renders.
+    pub(crate) device_endpoint: DeviceEndpoint,
+}
+
+/// The origin joining machines use and the private roots that authenticate it, from boot.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DeviceEndpoint {
+    pub(crate) origin: Option<String>,
+    pub(crate) tls_anchors: Option<String>,
 }
 
 impl AppState {

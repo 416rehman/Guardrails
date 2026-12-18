@@ -59,6 +59,16 @@ impl EndpointRequest {
             _sealed: (),
         })
     }
+
+    /// A request from a machine that is joining with `token`, as the enrolment path admits it.
+    #[cfg(test)]
+    pub(crate) fn joining_for_test(proof: DeviceRequestProof, token: &str) -> Self {
+        Self {
+            proof,
+            enrol_token: Some(Zeroizing::new(token.to_owned())),
+            _sealed: (),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,13 +351,25 @@ pub(crate) async fn require_device_proof(
     ) {
         return encode_connect_error(encoding, &request_id, &err);
     }
+    let tenant_id = match app.endpoint_tenant(
+        &endpoint.proof.device_id,
+        endpoint.enrol_token.as_ref().map(|token| token.as_str()),
+    ) {
+        Ok(tenant_id) => tenant_id,
+        Err(err) => return encode_connect_error(encoding, &request_id, &ApiError::from(err)),
+    };
+    if endpoint.enrol_token.is_none()
+        && let Err(err) = app.require_admission_for(&endpoint.proof.device_id, uri.path())
+    {
+        return encode_connect_error(encoding, &request_id, &ApiError::from(err));
+    }
     parts.headers.remove(ENROL_TOKEN_HEADER);
     parts
         .extensions
         .insert(grdr_ports::TenantCtx::single(app.org_id().clone()));
     parts.extensions.insert(AuthContext {
         principal_id: endpoint.proof.device_id.clone(),
-        tenant_id: app.org_id().to_string(),
+        tenant_id,
         plane: AuthPlane::Device,
         kind: PrincipalKind::Device,
         roles: Vec::new(),

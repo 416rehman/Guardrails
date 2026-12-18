@@ -3,22 +3,17 @@
 
 //! Authentication request helpers and credential verification utilities.
 
-use axum::Extension;
-use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::extract::Request;
+use axum::http::{HeaderMap, Method, header};
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use grdr_server_config::valid_bearer_token;
-use grdr_wire::enrolment_file::ENROLMENT_CREDENTIAL_HEADER;
 
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
-use crate::routes::rest::rate_limit::{self, TrafficClass};
 use crate::store::AppState;
 
-use super::{
-    AuthContext, AuthPlane, EnrolmentVerifyState, LIVE_EVENTS, ServerSecurityConfig, tenant,
-};
+use super::{AuthContext, AuthPlane, LIVE_EVENTS, ServerSecurityConfig, tenant};
 
 pub(super) async fn run_console_request(
     app: &AppState,
@@ -96,40 +91,6 @@ pub(crate) fn live_ticket(request: &Request) -> Option<String> {
         return None;
     }
     extract_query_param(request.uri().query()?, "ticket")
-}
-
-pub async fn verify_enrolment_credential(
-    State(verify): State<EnrolmentVerifyState>,
-    https: Option<Extension<crate::tls_listener::HttpsRequest>>,
-    connect_info: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
-    headers: HeaderMap,
-) -> Response {
-    if https.is_none() {
-        return (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response();
-    }
-    let peer_ip = connect_info
-        .map(|Extension(ConnectInfo(addr))| addr.ip().to_string())
-        .unwrap_or_else(|| "unknown-peer".to_owned());
-    let decision = verify
-        .limiter
-        .check_with_limit(
-            "_enrolment_verify",
-            &peer_ip,
-            TrafficClass::Critical,
-            verify.rate_per_min_per_ip,
-        )
-        .await;
-    if !decision.allowed {
-        return rate_limit::rate_limited_response(&decision, verify.window_secs);
-    }
-    let supplied = single_header(&headers, ENROLMENT_CREDENTIAL_HEADER);
-    let status = match (supplied, verify.expected.as_deref()) {
-        (Some(value), Some(expected)) if constant_time_eq(value, expected) => {
-            StatusCode::NO_CONTENT
-        }
-        _ => StatusCode::UNAUTHORIZED,
-    };
-    (status, [(header::CACHE_CONTROL, "no-store")]).into_response()
 }
 
 pub(super) fn unauthorized_response(request_id: &str, message: &str, next_step: &str) -> Response {

@@ -496,13 +496,6 @@ values = ["Guardrails"]
 count = 1
 
 [[allow]]
-path = "programs/grdr-server/src/main.rs"
-owner = "#876"
-reason = "CLI, server, path and wire text not yet read from the brand file"
-values = ["Guardrails ADR"]
-count = 2
-
-[[allow]]
 path = "programs/grdr-server/src/rpc/overview.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
@@ -514,7 +507,7 @@ path = "programs/grdr-server/src/store/connect_mdm.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
 values = ["Guardrails"]
-count = 17
+count = 6
 
 [[allow]]
 path = "programs/grdr-server/src/store/surfaces_exports_grc.rs"

@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::sync::Arc;
-
 use axum::body::Body;
-use axum::extract::{Extension, State};
+use axum::extract::State;
 use axum::http::Request;
 use axum::response::Response;
 
 use grdr_model::proto_conv::{
     agent_to_proto, artifact_to_proto, connect_config_to_proto, deployment_key_to_proto,
     device_to_proto, integration_to_proto, mcp_to_proto, mdm_render_to_proto, proto_to_mdm_format,
-    proto_to_update_report,
 };
 use grdr_model::{
     CreateDeploymentKeyRequest as ModelCreateKeyReq, MdmRenderRequest as ModelMdmReq,
@@ -24,11 +21,7 @@ use grdr_proto::api::inventory::{
     ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem, RenderMdmConfigRequest,
     RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
 };
-use grdr_proto::common::{
-    AuditClass, CollectionKind, ConfirmClass, IdempotencyLevel, MethodDescriptor, RateClass,
-};
-use grdr_wire::device_request::{PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH};
-use jiff::Timestamp;
+use grdr_proto::common::CollectionKind;
 
 use crate::aip::collections::{
     AGENT_DEFAULT_ORDER, AGENT_FILTERS, AGENT_SORT, ARTIFACT_DEFAULT_ORDER, ARTIFACT_FILTERS,
@@ -36,43 +29,15 @@ use crate::aip::collections::{
     MCP_FILTERS, MCP_SORT,
 };
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
-use crate::device_auth::{
-    EndpointRequest, audit_denial, require_device_administrator, require_tenant_console,
-};
-use crate::fleet_reply::{RequestBinding, sign_checkin_response};
+use crate::device_auth::{require_device_administrator, require_tenant_console};
 use crate::rpc::{
     CollectionPageSpec, PageParams, page_collection_bound, page_collection_ctx,
-    privacy_page_binding, revision_for_ctx, run_rpc_ctx, run_rpc_descriptor,
+    privacy_page_binding, revision_for_ctx, run_rpc_ctx,
 };
 use crate::store::AppState;
 
 pub use super::inventory_checkin::{device_checkin, enrol_device};
-
-static REPORT_UPDATE_DESC: MethodDescriptor = MethodDescriptor {
-    service: "grdr.fleet.v1alpha1.FleetService",
-    method: "ReportUpdate",
-    path: REPORT_UPDATE_PATH,
-    idempotency: IdempotencyLevel::Unknown,
-    permission: crate::access::perm::DEVICE_SELF_REPORT_UPDATE,
-    audit: AuditClass::Mutation,
-    rate_class: RateClass::Standard,
-    confirm: ConfirmClass::None,
-    mcp_exposed: false,
-    collection: Some(CollectionKind::Devices),
-};
-
-static PENDING_COMMANDS_DESC: MethodDescriptor = MethodDescriptor {
-    service: "grdr.fleet.v1alpha1.FleetService",
-    method: "PendingCommands",
-    path: PENDING_COMMANDS_PATH,
-    idempotency: IdempotencyLevel::NoSideEffects,
-    permission: crate::access::perm::DEVICE_SELF_PENDING_COMMANDS,
-    audit: AuditClass::Read,
-    rate_class: RateClass::Standard,
-    confirm: ConfirmClass::None,
-    mcp_exposed: false,
-    collection: Some(CollectionKind::Devices),
-};
+pub use super::inventory_fleet::{pending_commands, report_update};
 
 pub async fn list_devices(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
@@ -82,7 +47,7 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
         |state, auth, req: ListDevicesRequest| async move {
             require_tenant_console(&state, &auth)?;
             let (devices, identity_mode) = state
-                .devices_for_filtered(&auth.tenant_id, &req.filter)
+                .devices_in_filtered(&auth.tenant_id, &req.filter)
                 .await?;
             let (paged, rev) = page_collection_bound(
                 &state,
@@ -123,7 +88,7 @@ pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) 
         request,
         |state, auth, req: ListAgentsRequest| async move {
             require_tenant_console(&state, &auth)?;
-            let rows = state.agents_for(&auth.tenant_id).await;
+            let rows = state.agent_rows_in(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -170,7 +135,7 @@ pub async fn list_mcp_servers(State(state): State<AppState>, request: Request<Bo
         request,
         |state, auth, req: ListMcpServersRequest| async move {
             require_tenant_console(&state, &auth)?;
-            let rows = state.mcp_servers_for(&auth.tenant_id).await;
+            let rows = state.mcp_rows_in(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -218,7 +183,7 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
         |state, auth, req: ListArtifactsRequest| async move {
             require_tenant_console(&state, &auth)?;
             let (artifacts, identity_mode) = state
-                .artifacts_for_filtered(&auth.tenant_id, &req.filter)
+                .artifacts_in_filtered(&auth.tenant_id, &req.filter)
                 .await?;
             let (paged, rev) = page_collection_bound(
                 &state,
@@ -282,7 +247,7 @@ pub async fn create_deployment_key(
         request,
         |state, auth, req: CreateDeploymentKeyRequest| async move {
             require_device_administrator(&state, &auth)?;
-            let out = state
+            let mut out = state
                 .create_deployment_key_as(
                     &auth,
                     ModelCreateKeyReq {
@@ -291,6 +256,8 @@ pub async fn create_deployment_key(
                         install_profile: req.install_profile,
                         max_uses: req.max_uses,
                         ttl_days: req.ttl_days,
+                        requires_approval: req.requires_approval,
+                        readers: req.readers,
                     },
                 )
                 .await?;
@@ -299,7 +266,7 @@ pub async fn create_deployment_key(
             Ok((
                 CreateDeploymentKeyResponse {
                     key: Some(deployment_key_to_proto(&out.key)),
-                    plaintext_token: out.plaintext_token,
+                    plaintext_token: std::mem::take(&mut out.plaintext_token),
                 },
                 None,
             ))
@@ -348,12 +315,16 @@ pub async fn render_mdm_config(State(state): State<AppState>, request: Request<B
                 )
             })?;
             let rendered = state
-                .render_mdm_config(ModelMdmReq {
-                    format,
-                    deployment_key_id: req.deployment_key_id,
-                    include_browser_extension: req.include_browser_extension,
-                    update_authority: req.update_authority,
-                })
+                .render_mdm_config(
+                    &auth.tenant_id,
+                    ModelMdmReq {
+                        format,
+                        deployment_key_id: req.deployment_key_id,
+                        include_browser_extension: req.include_browser_extension,
+                        update_authority: req.update_authority,
+                        enrolment_key: Some(req.enrolment_key).filter(|key| !key.is_empty()),
+                    },
+                )
                 .await?;
             Ok((mdm_render_to_proto(&rendered), None))
         },
@@ -409,70 +380,4 @@ pub async fn check_integration_readiness(
         },
     )
     .await
-}
-
-pub async fn report_update(
-    State(state): State<AppState>,
-    Extension(endpoint): Extension<Arc<EndpointRequest>>,
-    request: Request<Body>,
-) -> Response {
-    let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
-    let signing_state = state.clone();
-    let server_time = Timestamp::now();
-    let reply = run_rpc_descriptor(
-        &REPORT_UPDATE_DESC,
-        state,
-        request,
-        move |state, _auth, req: grdr_proto::canonical::fleet::ReportUpdateRequest| async move {
-            let model_report = proto_to_update_report(req).map_err(|detail| {
-                ApiError::invalid_argument(
-                    CODE_API_BAD_REQUEST,
-                    "INVALID_UPDATE_REPORT",
-                    detail,
-                    "Supply a valid UpdateReport message.",
-                )
-            })?;
-            let resp = audit_denial(
-                &state,
-                "device.update_report_denied",
-                &endpoint,
-                state
-                    .record_update_report(&endpoint, model_report, server_time)
-                    .await,
-            )
-            .await?;
-            Ok((resp, None))
-        },
-    )
-    .await;
-    sign_checkin_response(&signing_state, &binding, reply, server_time).await
-}
-
-pub async fn pending_commands(
-    State(state): State<AppState>,
-    Extension(endpoint): Extension<Arc<EndpointRequest>>,
-    request: Request<Body>,
-) -> Response {
-    let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
-    let signing_state = state.clone();
-    let server_time = Timestamp::now();
-    let reply = run_rpc_descriptor(
-        &PENDING_COMMANDS_DESC,
-        state,
-        request,
-        move |state, _auth, req: grdr_proto::canonical::fleet::PendingCommandsRequest| async move {
-            let resp = audit_denial(
-                &state,
-                "device.commands_denied",
-                &endpoint,
-                state
-                    .pending_commands_for_device(&endpoint, &req.device_id)
-                    .await,
-            )
-            .await?;
-            Ok((resp, None))
-        },
-    )
-    .await;
-    sign_checkin_response(&signing_state, &binding, reply, server_time).await
 }

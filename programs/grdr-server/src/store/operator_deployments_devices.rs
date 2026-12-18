@@ -26,6 +26,12 @@ struct EnrolledDeviceRoute {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct KeyTokenRef {
+    key_id: String,
+    token_hash: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct EnrolledDeviceRef {
     dep_id: String,
     device_id: String,
@@ -33,7 +39,24 @@ struct EnrolledDeviceRef {
 
 impl OperatorPlaneState {
     pub(super) fn clear_org_device_routes(&self, org: &OrgId) -> Result<(), CodedError> {
-        self.clear_org_index::<String>(&org_tokens_key(org), |hash| token_org_key(hash))?;
+        let idx_key = org_tokens_key(org);
+        if let Some(entries) = self
+            .kv
+            .get::<Vec<KeyTokenRef>>(OPERATOR_ORG_DEPLOYMENTS, &idx_key)
+            .map_err(kv_error)?
+        {
+            for item in &entries.value {
+                self.kv
+                    .delete(OPERATOR_ORG_DEPLOYMENTS, &token_org_key(&item.token_hash))
+                    .map_err(kv_error)?;
+                self.kv
+                    .delete(OPERATOR_ORG_DEPLOYMENTS, &key_token_key(org, &item.key_id))
+                    .map_err(kv_error)?;
+            }
+        }
+        self.kv
+            .delete(OPERATOR_ORG_DEPLOYMENTS, &idx_key)
+            .map_err(kv_error)?;
         self.clear_org_index::<String>(&org_device_codes_key(org), |hash| {
             device_code_org_key(hash)
         })?;
@@ -42,18 +65,14 @@ impl OperatorPlaneState {
         })
     }
 
-    pub(crate) fn register_enrolment_token(
-        &self,
-        org: &OrgId,
-        token_hash: &str,
-    ) -> Result<(), CodedError> {
+    fn store_enrolment_token_route(&self, org: &OrgId, token_hash: &str) -> Result<(), CodedError> {
         let org_str = org.as_str().to_owned();
         let tok_key = token_org_key(token_hash);
         match self
             .kv
             .put(OPERATOR_ORG_DEPLOYMENTS, &tok_key, Expect::Absent, &org_str)
         {
-            Ok(_) => {}
+            Ok(_) => Ok(()),
             Err(KvError::Mismatch { .. }) => {
                 let current = self
                     .kv
@@ -66,22 +85,51 @@ impl OperatorPlaneState {
                         "Generate a fresh deployment key.",
                     ));
                 }
+                Ok(())
             }
-            Err(err) => return Err(kv_error(err)),
+            Err(err) => Err(kv_error(err)),
         }
-        self.update_org_index(&org_tokens_key(org), |items: &mut Vec<String>| {
-            if !items.iter().any(|existing| existing == token_hash) {
-                items.push(token_hash.to_owned());
-            }
+    }
+
+    pub(crate) fn register_enrolment_token(
+        &self,
+        org: &OrgId,
+        key_id: &str,
+        token: &str,
+    ) -> Result<(), CodedError> {
+        let token_hash = sha256_hex(token.as_bytes());
+        self.store_enrolment_token_route(org, &token_hash)?;
+        self.kv
+            .put(
+                OPERATOR_ORG_DEPLOYMENTS,
+                &key_token_key(org, key_id),
+                Expect::Any,
+                &token_hash,
+            )
+            .map_err(kv_error)?;
+        let entry = KeyTokenRef {
+            key_id: key_id.to_owned(),
+            token_hash,
+        };
+        self.update_org_index(&org_tokens_key(org), |items: &mut Vec<KeyTokenRef>| {
+            items.retain(|existing| existing.key_id != entry.key_id);
+            items.push(entry.clone());
         })
     }
 
     pub(crate) fn unregister_enrolment_token(
         &self,
         org: &OrgId,
-        token_hash: &str,
+        key_id: &str,
     ) -> Result<(), CodedError> {
-        let tok_key = token_org_key(token_hash);
+        let Some(stored) = self
+            .kv
+            .get::<String>(OPERATOR_ORG_DEPLOYMENTS, &key_token_key(org, key_id))
+            .map_err(kv_error)?
+        else {
+            return Ok(());
+        };
+        let tok_key = token_org_key(&stored.value);
         if let Some(existing) = self
             .kv
             .get::<String>(OPERATOR_ORG_DEPLOYMENTS, &tok_key)
@@ -92,8 +140,35 @@ impl OperatorPlaneState {
                 .delete(OPERATOR_ORG_DEPLOYMENTS, &tok_key)
                 .map_err(kv_error)?;
         }
-        self.update_org_index(&org_tokens_key(org), |items: &mut Vec<String>| {
-            items.retain(|existing| existing != token_hash);
+        Ok(())
+    }
+
+    pub(crate) fn reactivate_enrolment_token(
+        &self,
+        org: &OrgId,
+        key_id: &str,
+    ) -> Result<(), CodedError> {
+        let Some(stored) = self
+            .kv
+            .get::<String>(OPERATOR_ORG_DEPLOYMENTS, &key_token_key(org, key_id))
+            .map_err(kv_error)?
+        else {
+            return Ok(());
+        };
+        self.store_enrolment_token_route(org, &stored.value)
+    }
+
+    pub(crate) fn remove_enrolment_token(
+        &self,
+        org: &OrgId,
+        key_id: &str,
+    ) -> Result<(), CodedError> {
+        self.unregister_enrolment_token(org, key_id)?;
+        self.kv
+            .delete(OPERATOR_ORG_DEPLOYMENTS, &key_token_key(org, key_id))
+            .map_err(kv_error)?;
+        self.update_org_index(&org_tokens_key(org), |items: &mut Vec<KeyTokenRef>| {
+            items.retain(|existing| existing.key_id != key_id);
         })
     }
 
@@ -316,6 +391,10 @@ impl OperatorPlaneState {
 
 fn token_org_key(token_hash: &str) -> String {
     format!("tok/{token_hash}")
+}
+
+fn key_token_key(org: &OrgId, key_id: &str) -> String {
+    format!("key_tok/{}/{key_id}", org.as_str())
 }
 
 fn org_tokens_key(org: &OrgId) -> String {

@@ -14,7 +14,7 @@ use grdr_wire::fleet_response::{HEADER_CONTENT_DIGEST, HEADER_SIGNATURE, HEADER_
 use jiff::Timestamp;
 
 use super::TenantListener;
-use crate::auth::{ENROLL_HEADER, single_header};
+use crate::auth::single_header;
 
 pub(crate) fn resolve_operator_jwt_org(listener: &TenantListener, token: &str) -> Option<String> {
     let (header, _, signing_input, sig_arr) = split_jwt_raw(token).ok()?;
@@ -43,8 +43,9 @@ pub(crate) fn resolve_operator_jwt_org(listener: &TenantListener, token: &str) -
 pub(super) fn resolve_enrolment_token_org(
     listener: &TenantListener,
     headers: &HeaderMap,
+    header_name: &str,
 ) -> Option<String> {
-    let token = single_header(headers, ENROLL_HEADER)
+    let token = single_header(headers, header_name)
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
     if listener.security.is_admin_token(token) {

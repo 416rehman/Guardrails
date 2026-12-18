@@ -1720,6 +1720,9 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
 
     let ep = TestEndpoint::named(&state, "alpha-owned-device");
     ep.enrol(&app, &state, "alpha-owned-host").await;
+    state
+        .bind_test_device_org(&ep.id, ALPHA_TENANT)
+        .expect("bind device credential to org-alpha");
     {
         let mut guard = state.inner.write().await;
         guard
@@ -1781,6 +1784,7 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
                     refused_at: jiff::Timestamp::now(),
                 }),
                 server_tls: None,
+                leaving: false,
             },
             jiff::Timestamp::now(),
         )

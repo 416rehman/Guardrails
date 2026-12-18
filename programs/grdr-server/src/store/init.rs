@@ -370,6 +370,12 @@ impl AppState {
             #[cfg(any(test, feature = "demo-seed"))]
             SeedMode::Demo => demo::apply_demo_seed(&mut data, now),
         }
+        #[cfg(any(test, feature = "demo-seed"))]
+        let demo_devices = if matches!(seed, SeedMode::Demo) {
+            data.devices.clone()
+        } else {
+            Vec::new()
+        };
 
         data.bind_organisation(org)?;
         let (gov_version, governance) = operator_plane
@@ -388,6 +394,9 @@ impl AppState {
             | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
             StorageBackend::Memory => None,
         };
+        let enrolment_digest_key = Arc::new(
+            super::deployment_credentials::load_enrolment_digest_key(identity_dir)?,
+        );
         let deployment_id = if organisation.has_tenant_data() {
             operator_plane.ensure_organisation_deployment_id(&organisation.id, identity_dir)?
         } else {
@@ -461,6 +470,7 @@ impl AppState {
                 .map(|secret| Arc::new(zeroize::Zeroizing::new(secret.to_string()))),
             boot_object_store_endpoint: trust.object_store_endpoint.map(ToString::to_string),
             signing_key,
+            enrolment_digest_key,
             fleet_replies,
             page_key,
             revisions,
@@ -468,8 +478,13 @@ impl AppState {
             feed: Arc::new(EventFeed::new()),
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),
+            device_endpoint: super::DeviceEndpoint::default(),
         };
         app.operator_plane.register_ceiling_target(&app);
+        #[cfg(any(test, feature = "demo-seed"))]
+        if matches!(seed, SeedMode::Demo) {
+            app.seed_demo_credentials(&demo_devices)?;
+        }
         Ok(app)
     }
 }

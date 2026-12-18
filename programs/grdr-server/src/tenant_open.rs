@@ -31,7 +31,8 @@ use crate::auth::{AuthPlane, ServerSecurityConfig};
 use crate::bff::Bff;
 use crate::connect_error::ApiError;
 use crate::federation::FederationState;
-use crate::routes::build_console_router_with_federation;
+use crate::http_routes::CODE_API_ROUTE_TABLE;
+use crate::routes::try_build_console_router_with_federation;
 use crate::rpc::permission_denied_err;
 use crate::store::organisation::Organisation;
 use crate::store::outbox::OutboxWorker;
@@ -364,12 +365,19 @@ impl TenantListener {
         } else {
             None
         };
-        let router = build_console_router_with_federation(
+        let router = try_build_console_router_with_federation(
             app,
             self.web_dir.clone(),
             security,
             federation.clone(),
-        );
+        )
+        .map_err(|err| {
+            ApiError::from_coded(CodedError::new(
+                CODE_API_ROUTE_TABLE,
+                err.to_string(),
+                "Fix contracts/http-routes.toml.",
+            ))
+        })?;
         Ok((org_bff, federation, router))
     }
 

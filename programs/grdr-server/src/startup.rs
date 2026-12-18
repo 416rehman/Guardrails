@@ -27,7 +27,9 @@ use crate::store::AppState;
 use crate::tls_identity::KeyPairFiles;
 use crate::tls_listener::Transport;
 use crate::{CODE_BOOT_TRANSPORT, CODE_STARTUP_AUTH};
-pub(crate) use services::{prepare_integrations, prepare_runtime_services};
+pub(crate) use services::{
+    SecurityOptions, build_security_config, prepare_integrations, prepare_runtime_services,
+};
 
 /// Which realms offer a browser sign-in.
 #[derive(Clone, Copy)]
@@ -451,6 +453,64 @@ pub(crate) fn invalid_browser_sign_in() -> ExitCode {
 pub(crate) fn federation_failure(err: &CodedError) -> ExitCode {
     error!(code = %err.code, message = %err.message, "Failed initializing federation state");
     ExitCode::FAILURE
+}
+
+/// Validates the permission catalogue and HTTP route manifest before any store write or bind.
+pub(crate) fn preflight_contracts() -> Result<(), ExitCode> {
+    if let Err(message) = crate::access::preflight() {
+        error!(message = %message, "The permission catalogue did not load");
+        return Err(ExitCode::FAILURE);
+    }
+    if let Err(err) = crate::http_routes::validate_boot_routes() {
+        error!(
+            code = crate::http_routes::CODE_API_ROUTE_TABLE,
+            error = %err,
+            "Invalid HTTP route manifest"
+        );
+        return Err(ExitCode::FAILURE);
+    }
+    Ok(())
+}
+
+pub(crate) fn build_server_routers(
+    state: &AppState,
+    boot: &BootConfig,
+    browser: Listeners,
+    mut security: ServerSecurityConfig,
+    federation: crate::federation::FederationState,
+) -> Result<(Router, Router), ExitCode> {
+    let console_router = crate::routes::try_build_tenant_listener(
+        state.clone(),
+        boot.api.web_dir.clone(),
+        ServerSecurityConfig {
+            bff: browser.console,
+            ..security.clone()
+        },
+        federation,
+    )
+    .map_err(|err| {
+        error!(
+            code = crate::http_routes::CODE_API_ROUTE_TABLE,
+            error = %err,
+            "Failed building Console router"
+        );
+        ExitCode::FAILURE
+    })?;
+    security.bff = browser.operator;
+    let operator_router = crate::routes::try_build_operator_router_with_security(
+        state.clone(),
+        boot.operator.web_dir.clone(),
+        security,
+    )
+    .map_err(|err| {
+        error!(
+            code = crate::http_routes::CODE_API_ROUTE_TABLE,
+            error = %err,
+            "Failed building Operator router"
+        );
+        ExitCode::FAILURE
+    })?;
+    Ok((console_router, operator_router))
 }
 
 #[cfg(test)]

@@ -19,7 +19,6 @@ use tower_http::cors::CorsLayer;
 use zeroize::Zeroizing;
 
 use crate::connect_codec::extract_request_id;
-use crate::routes::rest::rate_limit::TenantRateLimiter;
 use crate::store::kv::DurableKv;
 use crate::store::{AppState, OperatorPlaneState};
 
@@ -33,9 +32,7 @@ mod helpers;
 #[path = "auth_tenant.rs"]
 mod tenant;
 pub use helpers::constant_time_eq;
-pub(crate) use helpers::{
-    bearer_token, is_operator_credential, live_ticket, single_header, verify_enrolment_credential,
-};
+pub(crate) use helpers::{bearer_token, is_operator_credential, live_ticket, single_header};
 use helpers::{run_console_request, unauthorized_response};
 pub(crate) use tenant::{
     LifecycleAdmission, LifecycleClass, attempt_is_spine, check_device_request_admission,
@@ -132,14 +129,6 @@ pub struct ServerSecurityConfig {
     pub principal_token_hashes: BTreeMap<String, PrincipalIdentity>,
     /// Ed25519 public keys principals use to prove GitOps approvals, keyed by principal id.
     pub step_up_public_keys: BTreeMap<String, String>,
-}
-
-#[derive(Clone)]
-pub struct EnrolmentVerifyState {
-    pub expected: Option<SecretToken>,
-    pub limiter: TenantRateLimiter,
-    pub rate_per_min_per_ip: u32,
-    pub window_secs: i64,
 }
 
 #[derive(Clone)]

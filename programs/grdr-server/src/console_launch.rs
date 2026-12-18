@@ -11,7 +11,6 @@ use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{Html, Response};
-use axum::routing::get;
 use base64::Engine as _;
 use grdr_crypto::{
     SHA256_DIGEST_LEN, constant_time_eq, encode_lower_hex, fill_random, sha256_digest,
@@ -22,12 +21,18 @@ use zeroize::Zeroizing;
 
 use crate::auth::{LifecycleClass, single_header, with_lifecycle};
 use crate::bff::{Account, Bff, SignIn, private_response};
+use crate::http_routes::{
+    ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable, RoutePlane,
+    RouteTableError, binding_from_table, ids_from_table, mount_owner_routes, try_path_for,
+};
 
 #[cfg(test)]
 #[path = "console_launch_tests.rs"]
 mod tests;
 
-pub(crate) const LAUNCH_PATH: &str = "/_grdr/console/launch";
+const HANDLERS: RouteHandlerTable<Arc<ConsoleLaunch>> = &[("launch", || {
+    RouteBinding::get(launch_page).and_post(exchange_launch)
+})];
 pub(crate) const LAUNCH_PRINCIPAL_ID: &str = "acc_local_console";
 const FETCH_SITE: &str = "sec-fetch-site";
 const CODE_LAUNCH_DENIED: &str = "GRDR-AUTH-0001";
@@ -86,6 +91,7 @@ pub struct ConsoleLaunch {
     organisation: grdr_ports::OrgId,
     host: String,
     origin: String,
+    launch_path: &'static str,
     bff: Arc<Bff>,
     overview: Option<String>,
     access: Mutex<Option<LaunchToken>>,
@@ -102,6 +108,7 @@ impl ConsoleLaunch {
         if !launch_reaches(bff.origin(), address) {
             return None;
         }
+        let launch_path = try_path_for("console_launch.launch").ok()?;
         let origin = bff.origin().origin().ascii_serialization();
         let host = origin.strip_prefix("http://")?.to_owned();
         bff.bind_sign_in(&launch_account(&organisation), &SignIn::LocalConsole)
@@ -111,6 +118,7 @@ impl ConsoleLaunch {
                 organisation,
                 host,
                 origin,
+                launch_path,
                 bff,
                 overview,
                 access: Mutex::new(Some(code.access)),
@@ -120,7 +128,7 @@ impl ConsoleLaunch {
     }
 
     pub fn link(&self, token: &str) -> Zeroizing<String> {
-        Zeroizing::new(format!("{}{LAUNCH_PATH}#{token}", self.origin))
+        Zeroizing::new(format!("{}{}#{token}", self.origin, self.launch_path))
     }
 
     /// Restarts the link's lifetime as it is shown, so the work between drawing the token and
@@ -158,12 +166,18 @@ impl ConsoleLaunch {
         Some((Arc::new(launch), link))
     }
 
-    pub fn router(self: Arc<Self>) -> Router {
-        let mut router = Router::new().route(LAUNCH_PATH, get(launch_page).post(exchange_launch));
+    pub fn try_router(self: Arc<Self>) -> Result<Router, RouteTableError> {
+        let mut router = mount_owner_routes(
+            OwnerModule::ConsoleLaunch,
+            ListenerKind::Api,
+            RoutePlane::Console,
+            |spec| matches!(spec.condition, None | Some(RouteCondition::ConsoleLaunch)),
+            binding_for,
+        )?;
         if let Some(app) = self.bff.console() {
             router = with_lifecycle(router, app.clone(), LifecycleClass::Read);
         }
-        router.with_state(self)
+        Ok(router.with_state(self))
     }
 
     fn on_listener(&self, request: &Request) -> bool {
@@ -234,6 +248,14 @@ impl LaunchCode {
         };
         Some(Self { token, access })
     }
+}
+
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
+}
+
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<Arc<ConsoleLaunch>>> {
+    binding_from_table(HANDLERS, id)
 }
 
 fn launch_account(organisation: &grdr_ports::OrgId) -> Account {

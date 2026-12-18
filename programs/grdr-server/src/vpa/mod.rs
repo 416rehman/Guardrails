@@ -14,7 +14,6 @@ use std::sync::{Arc, OnceLock};
 use axum::Router;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
 use grdr_integrations::IntegrationError;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{CodedError, PolicyPack};
@@ -24,18 +23,20 @@ pub(crate) use declared::{VpaInstance, VpaVendor};
 pub use declared::{VpaInstanceSpec, declared_instance_orgs, declared_instances_scoped};
 pub(crate) use declared::{duplicate_instance, instance_owners};
 
+use crate::http_routes::{
+    ListenerKind, OwnerModule, RouteBinding, RouteHandlerTable, RoutePlane, RouteTableError,
+    binding_from_table, ids_from_table, mount_owner_routes,
+};
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::tuning::tuning;
 
-const ANTHROPIC_HOOK_ROUTE: &str = "/v1/adapters/anthropic/inference-hooks/{instance}";
-const COPILOT_VALIDATE_ROUTE: &str = "/v1/adapters/copilot-studio/{instance}/validate";
-const COPILOT_ANALYZE_ROUTE: &str = "/v1/adapters/copilot-studio/{instance}/analyze-tool-execution";
-/// The vendor routes, each routed to the organisation that declared its `{instance}`.
-pub(crate) const INSTANCE_ROUTES: &[&str] = &[
-    ANTHROPIC_HOOK_ROUTE,
-    COPILOT_VALIDATE_ROUTE,
-    COPILOT_ANALYZE_ROUTE,
+const HANDLERS: RouteHandlerTable<AppState> = &[
+    ("anthropic_inference_hook", || {
+        RouteBinding::post(anthropic::inference_hook)
+    }),
+    ("copilot_validate", || RouteBinding::post(copilot::validate)),
+    ("copilot_analyze", || RouteBinding::post(copilot::analyze)),
 ];
 
 /// The vendor hook instances this server answers for, set once at startup.
@@ -144,13 +145,24 @@ impl Context {
     }
 }
 
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
+}
+
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<AppState>> {
+    binding_from_table(HANDLERS, id)
+}
+
 /// The routes vendors call. They carry no console token: each call proves itself with the
 /// vendor's own signature or token, which the handler checks before acting on the body.
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route(ANTHROPIC_HOOK_ROUTE, post(anthropic::inference_hook))
-        .route(COPILOT_VALIDATE_ROUTE, post(copilot::validate))
-        .route(COPILOT_ANALYZE_ROUTE, post(copilot::analyze))
+pub fn try_routes() -> Result<Router<AppState>, RouteTableError> {
+    mount_owner_routes(
+        OwnerModule::Vpa,
+        ListenerKind::Api,
+        RoutePlane::Console,
+        |_| true,
+        binding_for,
+    )
 }
 
 /// A caller that fails its signature or token gets nothing it can use to probe the check.

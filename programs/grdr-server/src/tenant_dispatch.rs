@@ -15,8 +15,10 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use grdr_ports::OrgId;
 use grdr_wire::device_request::{
-    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, ROTATE_DEVICE_KEY_PATH,
+    CHECKIN_PATH, ENROL_DEVICE_PATH, INGEST_PATH, PENDING_COMMANDS_PATH, REPORT_UPDATE_PATH,
+    ROTATE_DEVICE_KEY_PATH,
 };
+use grdr_wire::enrolment_file::{ENROLMENT_CREDENTIAL_HEADER, ENROLMENT_VERIFY_PATH};
 use jiff::Timestamp;
 use tokio::sync::{Mutex, RwLock};
 use tower::ServiceExt as _;
@@ -30,7 +32,8 @@ use crate::bff::Bff;
 use crate::connect_codec::extract_request_id;
 use crate::connect_error::{WireEncoding, encode_connect_error};
 use crate::federation::{self, FederationState};
-use crate::routes::build_console_router_with_federation;
+use crate::http_routes::{OwnerModule, RouteTableError, try_path_for, validate_boot_routes};
+use crate::routes::try_build_console_router_with_federation;
 use crate::store::{AppState, LiveAppState};
 #[cfg(test)]
 pub(super) use verify::resolve_operator_jwt_org as resolve_operator_jwt_org_for_test;
@@ -137,13 +140,36 @@ impl TenantListenerHandle {
     }
 }
 
+pub(crate) fn try_build_tenant_listener(
+    primary: AppState,
+    web_dir: Option<PathBuf>,
+    security: ServerSecurityConfig,
+    federation: FederationState,
+) -> Result<Router, RouteTableError> {
+    try_build_tenant_listener_with_state(primary, web_dir, security, federation)
+        .map(|(_, router)| router)
+}
+
+#[cfg(test)]
 pub(crate) fn build_tenant_listener(
     primary: AppState,
     web_dir: Option<PathBuf>,
     security: ServerSecurityConfig,
     federation: FederationState,
 ) -> Router {
-    build_tenant_listener_with_state(primary, web_dir, security, federation).1
+    try_build_tenant_listener(primary, web_dir, security, federation)
+        .unwrap_or_else(crate::http_routes::fail_closed_router)
+}
+
+#[cfg(test)]
+pub(super) fn build_tenant_listener_with_state(
+    primary: AppState,
+    web_dir: Option<PathBuf>,
+    security: ServerSecurityConfig,
+    federation: FederationState,
+) -> (Arc<TenantListener>, Router) {
+    try_build_tenant_listener_with_state(primary, web_dir, security, federation)
+        .expect("tenant listener router")
 }
 
 #[cfg(test)]
@@ -154,16 +180,17 @@ pub(crate) fn build_tenant_listener_for_test(
     federation: FederationState,
 ) -> (TenantListenerHandle, Router) {
     let (listener, router) =
-        build_tenant_listener_with_state(primary, web_dir, security, federation);
+        try_build_tenant_listener_with_state(primary, web_dir, security, federation)
+            .expect("tenant listener router");
     (TenantListenerHandle(listener), router)
 }
 
-pub(super) fn build_tenant_listener_with_state(
+pub(super) fn try_build_tenant_listener_with_state(
     primary: AppState,
     web_dir: Option<PathBuf>,
     security: ServerSecurityConfig,
     federation: FederationState,
-) -> (Arc<TenantListener>, Router) {
+) -> Result<(Arc<TenantListener>, Router), RouteTableError> {
     let live = LiveAppState::from_app(&primary);
     let other_apps = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
     if let Ok(mut guard) = primary.operator_plane.tenant_apps.lock() {
@@ -173,12 +200,12 @@ pub(super) fn build_tenant_listener_with_state(
         crate::store::organisation_purge::TenantMaintenance::from_app(&primary),
     ));
     let primary_bff = security.bff.clone();
-    let primary_router = build_console_router_with_federation(
+    let primary_router = try_build_console_router_with_federation(
         primary.clone(),
         web_dir.clone(),
         security.clone(),
         federation.clone(),
-    );
+    )?;
     let others = primary.tenant_routers.clone();
     let mut deployment_map = BTreeMap::new();
     if primary.organisation.has_tenant_data() {
@@ -236,7 +263,7 @@ pub(super) fn build_tenant_listener_with_state(
     let router = Router::new()
         .fallback(dispatch)
         .with_state(listener.clone());
-    (listener, router)
+    Ok((listener, router))
 }
 
 /// Adds instances to the webhook routing map. VPA instances and chat callbacks share the map, so
@@ -308,7 +335,9 @@ async fn dispatch(State(listener): State<Arc<TenantListener>>, mut request: Requ
             },
         }
     } else if is_federation_route(&path) {
-        if path == federation::TOKEN_ROUTE || path == federation::DEVICE_AUTHORIZATION_ROUTE {
+        if Some(path.as_str()) == try_path_for("federation.oauth_token").ok()
+            || Some(path.as_str()) == try_path_for("federation.oauth_device_authorization").ok()
+        {
             let explicit = explicit_org_hint(request.headers(), request.uri().query());
             let (req, body_target) =
                 resolve_federation_body_org(&listener, request, explicit).await;
@@ -351,6 +380,9 @@ pub(super) fn resolve_credential_org(
     default_org: &OrgId,
 ) -> Option<String> {
     let headers = request.headers();
+    if path == ENROLMENT_VERIFY_PATH && headers.contains_key(ENROLMENT_CREDENTIAL_HEADER) {
+        return resolve_enrolment_token_org(listener, headers, ENROLMENT_CREDENTIAL_HEADER);
+    }
     if matches!(path, ENROL_DEVICE_PATH | DEVICE_CHECKIN | DEVICE_INGEST)
         && headers.contains_key(ENROLL_HEADER)
     {
@@ -360,7 +392,7 @@ pub(super) fn resolve_credential_org(
             return Some(ctx.tenant_id);
         }
         if path == ENROL_DEVICE_PATH {
-            return resolve_enrolment_token_org(listener, headers);
+            return resolve_enrolment_token_org(listener, headers, ENROLL_HEADER);
         }
         return None;
     }
@@ -492,24 +524,35 @@ fn explicit_org_hint(headers: &HeaderMap, query: Option<&str>) -> Option<String>
 fn is_device_route(path: &str) -> bool {
     matches!(
         path,
-        ENROL_DEVICE_PATH | CHECKIN_PATH | INGEST_PATH | ROTATE_DEVICE_KEY_PATH | REST_INGEST_PATH
+        ENROL_DEVICE_PATH
+            | CHECKIN_PATH
+            | INGEST_PATH
+            | REPORT_UPDATE_PATH
+            | PENDING_COMMANDS_PATH
+            | ROTATE_DEVICE_KEY_PATH
+            | REST_INGEST_PATH
     )
 }
 
 fn is_federation_route(path: &str) -> bool {
-    federation::HINTED_ROUTES
-        .iter()
-        .chain([&crate::routes::mcp_server::PROTECTED_RESOURCE_METADATA_PATH])
-        .any(|template| route_params(template, path).is_some())
+    let Ok(manifest) = validate_boot_routes() else {
+        return false;
+    };
+    manifest.routes().iter().any(|spec| {
+        (spec.owner == OwnerModule::Federation || spec.id == "mcp.protected_resource_metadata")
+            && route_params(&spec.path, path).is_some()
+    })
 }
 
 /// The `{instance}` of a vendor route, which the instance's declaring organisation serves.
 fn adapter_instance_id(path: &str) -> Option<String> {
-    crate::vpa::INSTANCE_ROUTES
+    let manifest = validate_boot_routes().ok()?;
+    manifest
+        .routes()
         .iter()
-        .chain(crate::chat::INSTANCE_ROUTES)
-        .find_map(|template| {
-            route_params(template, path)?
+        .filter(|spec| matches!(spec.owner, OwnerModule::Vpa | OwnerModule::Chat))
+        .find_map(|spec| {
+            route_params(&spec.path, path)?
                 .first()
                 .map(|id| (*id).to_owned())
         })
