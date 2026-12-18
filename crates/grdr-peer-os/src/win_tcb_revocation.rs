@@ -60,6 +60,14 @@ pub fn tcb_revocation_downgrades() -> u64 {
 /// whether the signature alone is checked. A revoked certificate never reaches the second check.
 pub(crate) fn verify_with_revocation_policy(
     policy: TcbRevocationOffline,
+    verify: impl FnMut(RevocationCheck) -> WvtOutcome,
+) -> WvtOutcome {
+    verify_with_revocation_counter(policy, &DOWNGRADES, verify)
+}
+
+fn verify_with_revocation_counter(
+    policy: TcbRevocationOffline,
+    downgrades: &AtomicU64,
     mut verify: impl FnMut(RevocationCheck) -> WvtOutcome,
 ) -> WvtOutcome {
     let status = match verify(RevocationCheck::WholeChain) {
@@ -70,7 +78,7 @@ pub(crate) fn verify_with_revocation_policy(
         TcbRevocationOffline::Deny => WvtOutcome::Status(status),
         TcbRevocationOffline::AllowSignatureOnly => match verify(RevocationCheck::Skipped) {
             WvtOutcome::Trusted => {
-                DOWNGRADES.fetch_add(1, Ordering::Relaxed);
+                downgrades.fetch_add(1, Ordering::Relaxed);
                 WvtOutcome::Trusted
             }
             WvtOutcome::Status(_) | WvtOutcome::Untrusted => WvtOutcome::Untrusted,
@@ -80,16 +88,20 @@ pub(crate) fn verify_with_revocation_policy(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, PoisonError};
+
     use super::*;
 
     const CRYPT_E_REVOKED: i32 = -2_146_885_616;
+    static GLOBAL_COUNTER_LOCK: Mutex<()> = Mutex::new(());
 
     fn drive(
         policy: TcbRevocationOffline,
+        downgrades: &AtomicU64,
         first: WvtOutcome,
     ) -> (WvtOutcome, Vec<RevocationCheck>) {
         let mut calls = Vec::new();
-        let outcome = verify_with_revocation_policy(policy, |check| {
+        let outcome = verify_with_revocation_counter(policy, downgrades, |check| {
             calls.push(check);
             match check {
                 RevocationCheck::WholeChain => first,
@@ -102,21 +114,26 @@ mod tests {
     #[test]
     fn unavailable_revocation_is_refused_by_default() {
         assert_eq!(configured_policy(), TcbRevocationOffline::Deny);
-        let before = tcb_revocation_downgrades();
+        let downgrades = AtomicU64::new(0);
         for status in REVOCATION_UNAVAILABLE {
-            let (outcome, calls) = drive(TcbRevocationOffline::Deny, WvtOutcome::Status(status));
+            let (outcome, calls) = drive(
+                TcbRevocationOffline::Deny,
+                &downgrades,
+                WvtOutcome::Status(status),
+            );
             assert!(!outcome.trusted(), "{status:#x}");
             assert_eq!(calls, [RevocationCheck::WholeChain]);
         }
-        assert_eq!(tcb_revocation_downgrades(), before);
+        assert_eq!(downgrades.load(Ordering::Relaxed), 0);
     }
 
     #[test]
     fn signature_only_policy_downgrades_and_counts_each_unavailable_status() {
-        let before = tcb_revocation_downgrades();
+        let downgrades = AtomicU64::new(0);
         for status in REVOCATION_UNAVAILABLE {
             let (outcome, calls) = drive(
                 TcbRevocationOffline::AllowSignatureOnly,
+                &downgrades,
                 WvtOutcome::Status(status),
             );
             assert!(outcome.trusted(), "{status:#x}");
@@ -125,32 +142,62 @@ mod tests {
                 [RevocationCheck::WholeChain, RevocationCheck::Skipped]
             );
         }
-        assert!(tcb_revocation_downgrades() >= before.saturating_add(3));
+        assert_eq!(downgrades.load(Ordering::Relaxed), 3);
     }
 
     #[test]
     fn a_revoked_certificate_never_passes_under_any_policy() {
+        let downgrades = AtomicU64::new(0);
         for policy in [
             TcbRevocationOffline::Deny,
             TcbRevocationOffline::AllowSignatureOnly,
         ] {
-            let (outcome, calls) = drive(policy, WvtOutcome::Status(CRYPT_E_REVOKED));
+            let (outcome, calls) = drive(policy, &downgrades, WvtOutcome::Status(CRYPT_E_REVOKED));
             assert_eq!(outcome, WvtOutcome::Status(CRYPT_E_REVOKED));
             assert_eq!(calls, [RevocationCheck::WholeChain]);
-            let (untrusted, _) = drive(policy, WvtOutcome::Untrusted);
+            let (untrusted, _) = drive(policy, &downgrades, WvtOutcome::Untrusted);
             assert!(!untrusted.trusted());
         }
+        assert_eq!(downgrades.load(Ordering::Relaxed), 0);
     }
 
     #[test]
     fn a_failed_signature_only_check_stays_untrusted() {
-        let outcome =
+        let downgrades = AtomicU64::new(0);
+        let outcome = verify_with_revocation_counter(
+            TcbRevocationOffline::AllowSignatureOnly,
+            &downgrades,
+            |check| match check {
+                RevocationCheck::WholeChain => WvtOutcome::Status(-2_146_885_613),
+                RevocationCheck::Skipped => WvtOutcome::Status(-2_146_762_496),
+            },
+        );
+        assert_eq!(outcome, WvtOutcome::Untrusted);
+        assert_eq!(downgrades.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn process_downgrade_counter_tracks_signature_only_fallback() {
+        let _guard = GLOBAL_COUNTER_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let before = tcb_revocation_downgrades();
+        let refused =
+            verify_with_revocation_policy(TcbRevocationOffline::Deny, |check| match check {
+                RevocationCheck::WholeChain => WvtOutcome::Status(-2_146_885_613),
+                RevocationCheck::Skipped => WvtOutcome::Trusted,
+            });
+        assert!(!refused.trusted());
+        assert_eq!(tcb_revocation_downgrades(), before);
+
+        let allowed =
             verify_with_revocation_policy(TcbRevocationOffline::AllowSignatureOnly, |check| {
                 match check {
                     RevocationCheck::WholeChain => WvtOutcome::Status(-2_146_885_613),
-                    RevocationCheck::Skipped => WvtOutcome::Status(-2_146_762_496),
+                    RevocationCheck::Skipped => WvtOutcome::Trusted,
                 }
             });
-        assert_eq!(outcome, WvtOutcome::Untrusted);
+        assert!(allowed.trusted());
+        assert_eq!(tcb_revocation_downgrades(), before.saturating_add(1));
     }
 }

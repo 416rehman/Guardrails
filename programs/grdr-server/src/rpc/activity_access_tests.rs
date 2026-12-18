@@ -1805,6 +1805,21 @@ async fn seed_inventory_fixture(state: &AppState) {
     data.respond
         .device_orgs
         .insert("dev_foreign".into(), "org_other".into());
+    drop(data);
+    for (dev_id, org_id) in [
+        ("dev_default", crate::auth::DEFAULT_TENANT),
+        ("dev_unlisted", crate::auth::DEFAULT_TENANT),
+        ("dev_foreign", "org_other"),
+    ] {
+        let kp = grdr_crypto::SigningKeypair::generate().unwrap();
+        state
+            .seed_test_admitted_device(
+                dev_id,
+                org_id,
+                grdr_model::TrustedKeyInfo::device_key(kp.key_id().to_owned(), kp.public_key_b64()),
+            )
+            .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -1869,21 +1884,21 @@ async fn inventory_connect_endpoints_and_store_helpers_scope_by_organisation() {
             "Unassigned",
         ));
 
-    let other_devices = state.devices_for("org_other").await;
+    let other_devices = state.devices_in("org_other").await.unwrap();
     assert_eq!(other_devices.len(), 1);
     assert_eq!(other_devices[0].id, "dev_foreign");
 
-    let other_agents = state.agents_for("org_other").await;
+    let other_agents = state.agent_rows_in("org_other").await.unwrap();
     assert_eq!(other_agents.len(), 1);
     assert_eq!(other_agents[0].device_id, "dev_foreign");
     assert_eq!(other_agents[0].agent.id, "ag_foreign");
 
-    let other_mcps = state.mcp_servers_for("org_other").await;
+    let other_mcps = state.mcp_rows_in("org_other").await.unwrap();
     assert_eq!(other_mcps.len(), 1);
     assert_eq!(other_mcps[0].device_id, "dev_foreign");
     assert_eq!(other_mcps[0].server.name, "mcp_foreign");
 
-    let other_artifacts = state.artifacts_for("org_other").await;
+    let other_artifacts = state.artifacts_in("org_other").await.unwrap();
     assert_eq!(other_artifacts.len(), 1);
     assert_eq!(other_artifacts[0].id, "art_foreign");
 }
