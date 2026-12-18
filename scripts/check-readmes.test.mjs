@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { checkReadmes } from './check-readmes.mjs';
+import { MANIFEST, checkReadmes } from './check-readmes.mjs';
 
 const OK = '../../guides/Install%20guide.md';
 
@@ -29,10 +29,10 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'grdr-check-readmes-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
-  for (const dir of ['docs', 'guides', 'modules/agent']) {
+  for (const dir of ['scripts', 'guides', 'modules/agent']) {
     mkdirSync(join(root, dir), { recursive: true });
   }
-  writeFileSync(join(root, 'docs', 'readme-folders.toml'), 'folders = ["guides", "modules/*"]\n');
+  writeFileSync(join(root, MANIFEST), 'folders = ["guides", "modules/*"]\n');
   writeFileSync(join(root, 'guides', 'README.md'), '# Guides\n\n[Agent](../modules/agent/)\n');
   writeFileSync(join(root, 'guides', 'Install guide.md'), '# Install\n');
   writeFileSync(join(root, 'modules', 'manifest.toml'), 'name = "agent"\n');
@@ -109,7 +109,7 @@ test('delegates signed-pack style folders listed in parent_readme_folders to the
   mkdirSync(join(root, 'packs', 'signed'), { recursive: true });
   writeFileSync(join(root, 'modules', 'agent', 'README.md'), '# Agent\n');
   writeFileSync(
-    join(root, 'docs', 'readme-folders.toml'),
+    join(root, MANIFEST),
     'folders = ["guides", "modules/*", "packs/*"]\nparent_readme_folders = ["packs/signed"]\n',
   );
 
@@ -124,7 +124,7 @@ test('fails closed when a glob pattern matches no directories or manifest has an
   const root = fixture(t);
   writeFileSync(join(root, 'modules', 'agent', 'README.md'), '# Agent\n');
   writeFileSync(
-    join(root, 'docs', 'readme-folders.toml'),
+    join(root, MANIFEST),
     'folders = ["guides", "modules/*", "missing/*"]\nparent_readme_folders = ["packs/absent"]\n',
   );
 
@@ -132,7 +132,7 @@ test('fails closed when a glob pattern matches no directories or manifest has an
   assert.ok(errors.some((e) => e.includes('missing/*')));
   assert.ok(errors.some((e) => e.includes('packs/absent')));
 
-  writeFileSync(join(root, 'docs', 'readme-folders.toml'), 'folders = ["guides"]\nparent_readme_folder = []\n');
+  writeFileSync(join(root, MANIFEST), 'folders = ["guides"]\nparent_readme_folder = []\n');
   assert.throws(() => checkReadmes(root), /unknown key/i);
 });
 
