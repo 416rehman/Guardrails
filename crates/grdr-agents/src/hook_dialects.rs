@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 

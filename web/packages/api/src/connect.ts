@@ -36,6 +36,9 @@ export const CONNECT_PATHS = {
   createDeploymentKey: "/grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey",
   revokeDeploymentKey: "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDeploymentKey",
   renderMdmConfig: "/grdr.api.inventory.v1alpha1.InventoryService/RenderMdmConfig",
+  listDeviceAdmissions: "/grdr.api.inventory.v1alpha1.InventoryService/ListDeviceAdmissions",
+  approveDeviceAdmission: "/grdr.api.inventory.v1alpha1.InventoryService/ApproveDeviceAdmission",
+  releaseDevice: "/grdr.api.inventory.v1alpha1.InventoryService/ReleaseDevice",
   checkIntegrationReadiness: "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
   listSessions: "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
   getSession: "/grdr.api.activity.v1alpha1.SessionService/GetSession",
@@ -135,6 +138,10 @@ export function getApiToken(): string {
 
 export function setApiToken(token: string): void {
   apiToken = token.trim();
+}
+
+export function canUseBrowserPasskey(): boolean {
+  return !getApiToken() && typeof PublicKeyCredential !== "undefined";
 }
 
 export type ConfirmAssertion = "confirmed" | "quorum";

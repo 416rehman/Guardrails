@@ -9,7 +9,7 @@ use grdr_core::detect::condition::{sel_name_matches_pattern, wildcard_match_ci};
 use grdr_core::detect::types::{
     ConditionExpr, FieldPredicate, MAX_CONDITION_DEPTH, SelectionBlock, SigmaModifier, SigmaRule,
 };
-use grdr_core::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 use crate::ConformanceError;
 use crate::pack_manifest::conf_err;

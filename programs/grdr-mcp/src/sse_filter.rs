@@ -1,126 +1,122 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Policy mediation for server-initiated JSON-RPC requests arriving on MCP stdio and SSE streams.
+//! Shared server-to-client JSON-RPC mediation across MCP stdio, HTTP body, and SSE streams.
 
 use serde_json::{Value, json};
 
 use grdr_mcp_proto::{
-    McpMethod, McpResponse, McpRpcError, parse_mcp_request_value, parse_strict_mcp_json,
+    McpRequest, McpResponse, McpRpcError, McpServerPayloadHandler, MediationFuture,
+    ServerMethodDecision, ServerPayloadError, ServerPayloadErrorKind, ServerPayloadOutcome,
+    mediate_server_json_payload,
 };
-use grdr_mcp_relay::{McpRelayError, ServerResponseOutcome};
+use grdr_mcp_relay::{McpRelayError, RelayChannel, ServerResponseOutcome};
 use grdr_schema::limits::EndpointMcpLimits;
 
 use crate::decision::AsyncDecisionSource;
 use crate::revisions::McpProtocolRevision;
 use crate::transport::{McpBrokerService, filter_tools_list_rpc_value};
 
-pub(crate) async fn mediate_sse_server_payload<S: AsyncDecisionSource>(
+struct BrokerPayloadHandler<'s, S> {
+    service: &'s mut McpBrokerService<S>,
+    channel: RelayChannel,
+    revision: McpProtocolRevision,
+}
+
+impl<S: AsyncDecisionSource> McpServerPayloadHandler for BrokerPayloadHandler<'_, S> {
+    fn reject_non_url_elicitation(&mut self, req: &McpRequest) -> ServerMethodDecision {
+        let reply = (self.channel == RelayChannel::Stdio)
+            .then(|| req.id.clone())
+            .flatten()
+            .map(|id| Box::new(form_elicitation_reject_error(id)));
+        ServerMethodDecision::Reject {
+            reason: format!(
+                "GRDR-MCP-0003: non-URL MCP elicitation/create rejected on {:?}",
+                self.channel
+            ),
+            reply,
+        }
+    }
+
+    fn mediate_server_request<'a>(
+        &'a mut self,
+        req: &'a McpRequest,
+    ) -> MediationFuture<'a, Result<ServerMethodDecision, ServerPayloadError>> {
+        Box::pin(async move {
+            match self.service.handle_parsed_request(req, self.revision).await {
+                Ok(None) => Ok(ServerMethodDecision::Forward),
+                Ok(Some(blocked)) => {
+                    let reply = (self.channel == RelayChannel::Stdio && req.id.is_some())
+                        .then(|| Box::new(blocked));
+                    Ok(ServerMethodDecision::Reject {
+                        reason: format!(
+                            "GRDR-MCP-0003: server-initiated MCP {:?} method {:?} denied by policy",
+                            self.channel, req.method
+                        ),
+                        reply,
+                    })
+                }
+                Err(err) => Err(ServerPayloadError::policy(format!(
+                    "GRDR-MCP-0003: server-initiated MCP {:?} mediation failed: {err}",
+                    self.channel
+                ))),
+            }
+        })
+    }
+
+    fn filter_tools_list<'a>(
+        &'a mut self,
+        rpc_obj: &'a mut Value,
+    ) -> MediationFuture<'a, Result<bool, ServerPayloadError>> {
+        Box::pin(async move {
+            filter_tools_list_rpc_value(self.service, rpc_obj)
+                .map_err(|e| ServerPayloadError::malformed(e.to_string()))
+        })
+    }
+}
+
+pub(crate) async fn mediate_server_payload<S: AsyncDecisionSource>(
     service: &mut McpBrokerService<S>,
+    channel: RelayChannel,
     raw_frame: &str,
     revision: McpProtocolRevision,
     limits: &EndpointMcpLimits,
 ) -> Result<ServerResponseOutcome, McpRelayError> {
-    let val = parse_strict_mcp_json(raw_frame, limits.max_frame_bytes, limits.json_max_depth)
-        .map_err(|e| {
-            McpRelayError::HookRejected(format!(
-                "GRDR-MCP-0006: strict SSE JSON-RPC parse rejected: {e}"
-            ))
-        })?;
-    match val {
-        Value::Object(mut map) => {
-            let mut item = Value::Object(std::mem::take(&mut map));
-            match mediate_single_sse_rpc_item(service, &mut item, revision).await? {
-                true => {
-                    let encoded = serde_json::to_string(&item)
-                        .map_err(|e| McpRelayError::HookRejected(e.to_string()))?;
-                    Ok(ServerResponseOutcome::Replace(encoded))
-                }
-                false => Ok(ServerResponseOutcome::Forward),
-            }
-        }
-        Value::Array(mut items) => {
-            let mut modified = false;
-            for item in &mut items {
-                if !item.is_object() {
-                    return Err(McpRelayError::HookRejected(
-                        "GRDR-MCP-0006: SSE JSON-RPC batch element must be object".into(),
-                    ));
-                }
-                if mediate_single_sse_rpc_item(service, item, revision).await? {
-                    modified = true;
-                }
-            }
-            if !modified {
-                return Ok(ServerResponseOutcome::Forward);
-            }
-            let encoded = serde_json::to_string(&items)
-                .map_err(|e| McpRelayError::HookRejected(e.to_string()))?;
-            Ok(ServerResponseOutcome::Replace(encoded))
-        }
-        _ => Err(McpRelayError::HookRejected(
-            "GRDR-MCP-0006: SSE JSON-RPC payload must be object or array".into(),
-        )),
+    if channel == RelayChannel::Stdio && raw_frame.trim().is_empty() {
+        return Ok(ServerResponseOutcome::Forward);
     }
-}
-
-async fn mediate_single_sse_rpc_item<S: AsyncDecisionSource>(
-    service: &mut McpBrokerService<S>,
-    item: &mut Value,
-    revision: McpProtocolRevision,
-) -> Result<bool, McpRelayError> {
-    let has_method = item.get("method").and_then(Value::as_str).is_some();
-    if has_method {
-        let req = parse_mcp_request_value(item).map_err(|e| {
-            McpRelayError::HookRejected(format!(
-                "GRDR-MCP-0006: invalid MCP JSON-RPC SSE request: {e}"
-            ))
-        })?;
-        if req.method == McpMethod::ElicitationCreate
-            && req
-                .arguments
-                .get("mode")
-                .and_then(Value::as_str)
-                .unwrap_or("form")
-                != "url"
-        {
-            return Err(McpRelayError::HookRejected(
-                "GRDR-MCP-0003: non-URL MCP elicitation/create rejected in SSE stream".into(),
-            ));
-        }
-        let has_id = item.get("id").is_some_and(|v| !v.is_null());
-        if has_id && is_mediated_server_method(&req.method) {
-            match service.handle_parsed_request(&req, revision).await {
-                Ok(None) => {}
-                Ok(Some(_)) => {
-                    return Err(McpRelayError::HookRejected(format!(
-                        "GRDR-MCP-0003: server-initiated MCP SSE method {:?} denied by policy",
-                        req.method
-                    )));
-                }
-                Err(err) => {
-                    return Err(McpRelayError::HookRejected(format!(
-                        "GRDR-MCP-0003: server-initiated MCP SSE mediation failed: {err}"
-                    )));
-                }
-            }
-        }
-        return Ok(false);
-    }
-    filter_tools_list_rpc_value(service, item)
-        .map_err(|e| McpRelayError::HookRejected(e.to_string()))
-}
-
-pub(crate) const fn is_mediated_server_method(method: &McpMethod) -> bool {
-    matches!(
-        method,
-        McpMethod::RootsList
-            | McpMethod::SamplingCreateMessage
-            | McpMethod::ElicitationCreate
-            | McpMethod::ResourcesRead
-            | McpMethod::PromptsGet
-            | McpMethod::ToolsCall
+    let mut handler = BrokerPayloadHandler {
+        service,
+        channel,
+        revision,
+    };
+    match mediate_server_json_payload(
+        &mut handler,
+        raw_frame,
+        limits.max_frame_bytes,
+        limits.json_max_depth,
     )
+    .await
+    {
+        Ok(ServerPayloadOutcome::Forward) => Ok(ServerResponseOutcome::Forward),
+        Ok(ServerPayloadOutcome::Replace(encoded)) => Ok(ServerResponseOutcome::Replace(encoded)),
+        Ok(ServerPayloadOutcome::RejectSingle { reason, reply }) => match (channel, reply) {
+            (RelayChannel::Stdio, Some(resp)) => Ok(ServerResponseOutcome::ReplyToServer(resp)),
+            _ => Err(McpRelayError::HookRejected(reason)),
+        },
+        Err(err) => Err(map_broker_server_error(err)),
+    }
+}
+
+fn map_broker_server_error(err: ServerPayloadError) -> McpRelayError {
+    if err.message.starts_with("GRDR-MCP-") {
+        return McpRelayError::HookRejected(err.message);
+    }
+    let code = match err.kind {
+        ServerPayloadErrorKind::PolicyRejected => crate::CODE_MCP_TOOL_SHADOWING,
+        ServerPayloadErrorKind::MalformedPayload => crate::CODE_MCP_FLOOR_UNTRUSTED,
+    };
+    McpRelayError::HookRejected(format!("{code}: {}", err.message))
 }
 
 #[must_use]
