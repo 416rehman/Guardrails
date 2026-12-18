@@ -104,7 +104,7 @@ impl OpsBounds {
             return Err(saas_error(
                 CODE_SAAS_OPS_BOUND_EXCEEDED,
                 "OpsBounds require max_blast_radius_pct <= 100 and max_concurrent_regions >= 1.",
-                "Adjust bounds configuration in docs/ops/bounds.toml.",
+                "Adjust max_blast_radius_pct and max_concurrent_regions in contracts/ops-bounds.toml.",
             ));
         }
         Ok(())
@@ -159,7 +159,7 @@ impl OperationsRunner {
                     "Step blast radius {}% exceeds bound {}%.",
                     step.blast_radius_pct, self.bounds.max_blast_radius_pct
                 ),
-                "Split rollout batches within bounds.toml limits.",
+                "Split rollout batches within the max_blast_radius_pct limit in contracts/ops-bounds.toml.",
             ));
         }
         for freeze in &self.freezes {

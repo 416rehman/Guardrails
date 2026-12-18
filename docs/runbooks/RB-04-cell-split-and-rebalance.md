@@ -9,7 +9,7 @@ rpo: 0m
 
 ## Diagnosis
 
-1. Alert fires when any capacity dimension (CPU, active sessions, storage, write IOPS) hits the 70% cell soft cap configured in `docs/ops/bounds.toml` and `contracts/limits.toml`.
+1. Alert fires when any capacity dimension (CPU, active sessions, storage, write IOPS) hits the 70% cell soft cap configured in `contracts/ops-bounds.toml` and `contracts/limits.toml`.
 2. Confirm the active target cell owns at least two contiguous shard buckets.
 
 ## Actions
