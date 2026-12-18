@@ -8,4 +8,4 @@ Billing activation requires passing `HostedGateChecklist` plus every item below.
 | `reconciliation_zero_variance` | `reconcile_usage_vs_invoice` passes with 0% variance across Statement/Stripe/Kill Bill | #490, [RB-09](../runbooks/RB-09-billing-reconciliation-halt.md) |
 | `dunning_keeps_enforcement` | `TenantLifecycleRecord::local_enforcement_active()` stays `true` during `PastDue` / `Suspended` | #490, [RB-11](../runbooks/RB-11-tenant-abuse-dunning-erasure.md) |
 | `sanctions_screen_wired` | Fail-closed `SanctionsScreen` attached prior to provisioning paid org tenants | #490 |
-| `model_terms_reviewed` | External counsel review on `docs/legal/model-terms.yaml` fresh within 180 days (`LBC-28`) | [counsel-register.yaml](../legal/counsel-register.yaml), [model-terms.yaml](../legal/model-terms.yaml) |
+| `model_terms_reviewed` | External counsel review on `contracts/legal/model-terms.yaml` fresh within 180 days (`LBC-28`) | [counsel-register.yaml](../../contracts/legal/counsel-register.yaml), [model-terms.yaml](../../contracts/legal/model-terms.yaml) |

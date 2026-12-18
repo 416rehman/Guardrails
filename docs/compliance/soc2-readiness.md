@@ -3,7 +3,7 @@
 Scope: Guardrails ADR (`grdr`) hosted and self-hosted Trust Services Criteria mapping
 (`aicpa-tsc-2017` plus Availability `A1.2`/`A1.3` and Privacy `P4.1` per
 `docs/design/29-compliance-and-privacy.md` section 11). External paid SOC 2 examination
-remains gated by precondition `pre-external-audit` (`docs/plan/preconditions.toml`);
+remains gated by precondition `pre-external-audit` (`contracts/plan/preconditions.toml`);
 self-hosters inherit no third-party certification and generate evidence directly from
 their deployment via `grdr comply`.
 

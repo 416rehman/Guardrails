@@ -5,28 +5,28 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT, syncGeneratedDocs } from './check-docs-gen.mjs';
+
 import {
+  RELOCATED_DOCS_PATHS,
+  checkRelocatedDataCitations,
   findBannedCdnHost,
   findHygieneViolations,
   findInternalIdentifier,
+  listFilesWithExtensions,
   loadDocsRulesContract,
   matchPlanningAnchor,
 } from './docs-rules.mjs';
 
-function listFilesWithExtensions(dir, extensions, { excludeGenerated = false } = {}, out = []) {
-  if (!fs.existsSync(dir)) return out;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (entry.name === 'node_modules' || entry.name === 'build' || entry.name === '.docusaurus') continue;
-      if (excludeGenerated && entry.name === '_generated') continue;
-      listFilesWithExtensions(full, extensions, { excludeGenerated }, out);
-    } else if (entry.isFile() && extensions.some((ext) => entry.name.endsWith(ext))) {
-      out.push(full);
-    }
-  }
-  return out;
-}
+export const DATA_PATHS = {
+  buildOrder: 'contracts/plan/build-order.toml',
+  risks: 'contracts/plan/risks.toml',
+  preconditions: 'contracts/plan/preconditions.toml',
+  modelTerms: 'contracts/legal/model-terms.yaml',
+  costModel: 'contracts/cost-model.json',
+  brandClearance: 'contracts/legal/brand-clearance-2026-11-27.json',
+};
+
+export { RELOCATED_DOCS_PATHS, checkRelocatedDataCitations };
 
 function listMarkdownRecursive(dir, opts = {}, out = []) {
   return listFilesWithExtensions(dir, ['.md'], opts, out);
@@ -275,10 +275,10 @@ export function checkProductAndRunbooks(root) {
 export function checkPlansAndLifecycle(root) {
   const errors = [];
 
-  const slicesRaw = fs.readFileSync(path.join(root, 'docs/plan/build-order.toml'), 'utf8');
+  const slicesRaw = fs.readFileSync(path.join(root, DATA_PATHS.buildOrder), 'utf8');
   const sliceIds = new Set();
   const sliceBlocks = slicesRaw.split(/^\[\[slice\]\]/m).slice(1);
-  if (sliceBlocks.length === 0) errors.push('RM-1: docs/plan/build-order.toml has no slices');
+  if (sliceBlocks.length === 0) errors.push(`RM-1: ${DATA_PATHS.buildOrder} has no slices`);
   const parsedSlices = [];
   for (const blk of sliceBlocks) {
     const id = blk.match(/^id\s*=\s*"([^"]+)"/m)?.[1];
@@ -295,7 +295,7 @@ export function checkPlansAndLifecycle(root) {
     }
   }
 
-  const risksRaw = fs.readFileSync(path.join(root, 'docs/plan/risks.toml'), 'utf8');
+  const risksRaw = fs.readFileSync(path.join(root, DATA_PATHS.risks), 'utf8');
   for (const blk of risksRaw.split(/^\[\[risk\]\]/m).slice(1)) {
     const id = blk.match(/^id\s*=\s*"([^"]+)"/m)?.[1] ?? '?';
     if (!/^owner_role\s*=/m.test(blk) || !/^response\s*=/m.test(blk)) {
@@ -303,7 +303,7 @@ export function checkPlansAndLifecycle(root) {
     }
   }
 
-  const preRaw = fs.readFileSync(path.join(root, 'docs/plan/preconditions.toml'), 'utf8');
+  const preRaw = fs.readFileSync(path.join(root, DATA_PATHS.preconditions), 'utf8');
   for (const blk of preRaw.split(/^\[\[precondition\]\]/m).slice(1)) {
     const id = blk.match(/^id\s*=\s*"([^"]+)"/m)?.[1] ?? '?';
     if (!/^external_owner\s*=/m.test(blk) || !/^fallback_while_unmet\s*=/m.test(blk)) {
@@ -385,7 +385,7 @@ export function checkPlansAndLifecycle(root) {
 
 export function checkLegalGovernanceAndOps(root, referenceDate = new Date()) {
   const errors = [];
-  const termsRaw = fs.readFileSync(path.join(root, 'docs/legal/model-terms.yaml'), 'utf8');
+  const termsRaw = fs.readFileSync(path.join(root, DATA_PATHS.modelTerms), 'utf8');
   const maxAgeDays = Number(termsRaw.match(/^review_max_age_days\s*:\s*(\d+)/m)?.[1] ?? 180);
   for (const m of termsRaw.matchAll(/last_reviewed\s*:\s*"(\d{4}-\d{2}-\d{2})"/g)) {
     const reviewed = new Date(`${m[1]}T00:00:00Z`);
@@ -406,7 +406,7 @@ export function checkLegalGovernanceAndOps(root, referenceDate = new Date()) {
     errors.push('LBC-14: plans.toml must keep audit_retention_days = 0 across all plans');
   }
 
-  const model = JSON.parse(fs.readFileSync(path.join(root, 'docs/ops/cost-model/model.json'), 'utf8'));
+  const model = JSON.parse(fs.readFileSync(path.join(root, DATA_PATHS.costModel), 'utf8'));
   const minMargin = model.assumptions?.A16_target_min_gross_margin_bps ?? 7000;
   for (const sc of model.scenarios ?? []) {
     const rev = sc.paid_endpoints * sc.price_per_endpoint_cents;
@@ -430,7 +430,7 @@ export function checkLegalGovernanceAndOps(root, referenceDate = new Date()) {
     'rfcs/README.md',
     'rfcs/0000-template.md',
     'docs/community/health.md',
-    'docs/legal/brand-clearance-2026-11-27.json',
+    DATA_PATHS.brandClearance,
     '.github/CODEOWNERS',
   ]) {
     if (!fs.existsSync(path.join(root, reqFile))) {
@@ -451,6 +451,7 @@ export function runAllDocsChecks(root = REPO_ROOT) {
   errors.push(...checkProductAndRunbooks(root));
   errors.push(...checkPlansAndLifecycle(root));
   errors.push(...checkLegalGovernanceAndOps(root));
+  errors.push(...checkRelocatedDataCitations(root));
   return errors;
 }
 
