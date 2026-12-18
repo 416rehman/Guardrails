@@ -213,7 +213,8 @@ message ReportUpdateResponse {
   google.protobuf.Timestamp server_time = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
 }
 
-// Device enrolment endpoint.
+// Device enrolment endpoint. Not served: a device enrols through
+// EnrolDevice, the check-in that carries the enrolment key (ADR-0059).
 service EnrolService {
   // Enrols a device and issues initial organisation binding and trust certificates.
   rpc Enrol(EnrolRequest) returns (EnrolResponse);

@@ -166,7 +166,7 @@ pub(crate) fn map_airgap_err(err: crate::airgap::AirgapCliError) -> EnrolCliErro
             if crate::enrol_state::is_permission_denied_detail(detail)
     ) {
         return EnrolCliError::ProtectRefused {
-            code: "GRDR-ENROL-0007",
+            code: "GRDR-ENROL-0012",
             detail: err.to_string(),
         };
     }

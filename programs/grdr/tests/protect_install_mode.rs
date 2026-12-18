@@ -73,8 +73,8 @@ fn protect_with_no_source_exits_nonzero_with_coded_error_and_changes_no_file()
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        if !combined.contains("GRDR-ENROL-0006") {
-            return Err(format!("missing GRDR-ENROL-0006 in output: {combined}").into());
+        if !combined.contains("GRDR-ENROL-0011") {
+            return Err(format!("missing GRDR-ENROL-0011 in output: {combined}").into());
         }
         if !(combined.contains("--package")
             && combined.contains("--from")
@@ -191,7 +191,7 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
     let isolated_doc: serde_json::Value = serde_json::from_slice(&isolated_out.stdout)?;
     expect_eq(
         isolated_doc["error"]["code"].as_str(),
-        Some("GRDR-ENROL-0007"),
+        Some("GRDR-ENROL-0012"),
         "isolated error code",
     )?;
     expect_eq(
@@ -254,17 +254,20 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
         server_org_id: "org_1".to_owned(),
         readers: vec![],
         locked_rules: vec![],
+        admission: grdr_model::enrolment::DeviceAdmission::Admitted,
         backfill_audit: false,
-        enrolled_user: None,
         history_preserved_entries: 0,
         joined_at: jiff::Timestamp::now(),
         project_root_fingerprint: Some("a".repeat(64)),
         deployment_root_fingerprint: None,
         fleet_trust: Box::new(grdr_model::enrolment::FleetTrust::default()),
     };
+    let signing_key = grdr_crypto::SigningKeypair::generate()?;
+    let signed_record =
+        grdr_model::enrolment_seal::SignedEnrolmentRecord::sign(enrolled, &signing_key)?;
     fs::write(
         conflict_state.join(grdr_model::enrolment::ENROLMENT_RECORD_FILE),
-        serde_json::to_vec(&enrolled)?,
+        serde_json::to_vec(&signed_record)?,
     )?;
     let dummy_mirror = dir.join("dummy-mirror");
     fs::create_dir_all(dummy_mirror.join("tuf"))?;
@@ -295,7 +298,7 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
     let conflict_doc: serde_json::Value = serde_json::from_slice(&conflict_out.stdout)?;
     expect_eq(
         conflict_doc["error"]["code"].as_str(),
-        Some("GRDR-ENROL-0007"),
+        Some("GRDR-ENROL-0012"),
         "pin conflict error code",
     )?;
     expect_cond(

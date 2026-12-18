@@ -9,11 +9,37 @@ use grdr_model::enrolment::DeviceLifecycleState;
 use crate::cli_contract::{CliErrorDetail, emit_json_error};
 use crate::cli_term::ExitStatusCode;
 use crate::enrol::EnrolCliError;
+use crate::enrol_join::{JoinOutcome, Joined};
 
 const CODE_ENROL_INVALID: &str = "GRDR-ENROL-0001";
-const CODE_ENROL_PROTECT_NO_SOURCE: &str = "GRDR-ENROL-0006";
-const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0007";
-const CODE_ENROL_PROTECT_ACTIVATE: &str = "GRDR-ENROL-0008";
+const CODE_ENROL_PROTECT_NO_SOURCE: &str = "GRDR-ENROL-0011";
+const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0012";
+const CODE_ENROL_PROTECT_ACTIVATE: &str = "GRDR-ENROL-0013";
+
+pub(crate) fn print_joined(joined: &Joined, json: bool) -> ExitCode {
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "apiVersion": "grdr.cli.v1alpha1",
+                "type": "enrol.join",
+                "joined": joined,
+            })
+        );
+    } else {
+        match joined.outcome {
+            JoinOutcome::Joined => println!(
+                "Joined {} ({}). This machine now reports to that server.",
+                joined.server_url, joined.server_org_id
+            ),
+            JoinOutcome::WaitingForApproval => println!(
+                "Joined {} ({}). An administrator approves this machine before organisation rules apply; `grdr status` shows when.",
+                joined.server_url, joined.server_org_id
+            ),
+        }
+    }
+    ExitCode::SUCCESS
+}
 
 pub(crate) fn print_lifecycle_output(
     kind: &str,
@@ -36,8 +62,10 @@ pub(crate) fn print_lifecycle_output(
     } = state
     {
         println!("{kind}: {server_url} ({server_org_id})");
+    } else if let DeviceLifecycleState::Enrolling { server_url, .. } = state {
+        println!("{kind}: still joining {server_url}");
     } else {
-        println!("{kind}: {:?}", state);
+        println!("This machine is standalone. It no longer reports to a server.");
     }
     ExitCode::SUCCESS
 }
@@ -147,6 +175,7 @@ fn classify_enrol_error(err: &EnrolCliError) -> (ExitStatusCode, CliErrorDetail)
                 fix: "Ensure the update mirror or Protected local daemon endpoint is reachable.",
             },
         ),
+        EnrolCliError::Service(text) => classify_service_error(text, msg),
         EnrolCliError::Egress(egress_err) => match egress_err {
             crate::egress::EgressError::OutsideIsolatedAllowList { .. } => (
                 ExitStatusCode::Refused,
@@ -174,6 +203,70 @@ fn classify_enrol_error(err: &EnrolCliError) -> (ExitStatusCode, CliErrorDetail)
     }
 }
 
+fn classify_service_error(text: &str, msg: String) -> (ExitStatusCode, CliErrorDetail) {
+    if text.starts_with("GRDR-ENROL-0006") {
+        (
+            ExitStatusCode::Refused,
+            CliErrorDetail {
+                code: "GRDR-ENROL-0006",
+                reason: "SERVICE_REFUSED",
+                class: "PERMISSION_DENIED",
+                message: msg,
+                message_id: "SERVICE_REFUSED",
+                fix: "Verify the enrolment key or server admission and retry.",
+            },
+        )
+    } else if text.starts_with("GRDR-ENROL-0009") {
+        (
+            ExitStatusCode::NegativeAnswer,
+            CliErrorDetail {
+                code: "GRDR-ENROL-0009",
+                reason: "ALREADY_ENROLLED",
+                class: "FAILED_PRECONDITION",
+                message: msg,
+                message_id: "ALREADY_ENROLLED",
+                fix: "Run `grdr status` or `grdr leave` before enrolling again.",
+            },
+        )
+    } else if text.starts_with("GRDR-ENROL-0002") {
+        (
+            ExitStatusCode::NegativeAnswer,
+            CliErrorDetail {
+                code: "GRDR-ENROL-0002",
+                reason: "ENROLMENT_CREDENTIAL_FAILED",
+                class: "FAILED_PRECONDITION",
+                message: msg,
+                message_id: "ENROLMENT_CREDENTIAL_FAILED",
+                fix: "Check the enrolment credential or server fingerprint and retry.",
+            },
+        )
+    } else if text.starts_with("GRDR-ENROL-0007") || text.contains("not reachable") {
+        (
+            ExitStatusCode::Unreachable,
+            CliErrorDetail {
+                code: "GRDR-ENROL-0007",
+                reason: "SERVICE_UNREACHABLE",
+                class: "UNAVAILABLE",
+                message: msg,
+                message_id: "SERVICE_UNREACHABLE",
+                fix: "Start the daemon and run `grdr doctor` to verify its status.",
+            },
+        )
+    } else {
+        (
+            ExitStatusCode::NegativeAnswer,
+            CliErrorDetail {
+                code: "GRDR-ENROL-0007",
+                reason: "SERVICE_ERROR",
+                class: "INTERNAL",
+                message: msg,
+                message_id: "SERVICE_ERROR",
+                fix: "Check the daemon logs and run `grdr doctor`.",
+            },
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,26 +281,26 @@ mod tests {
 
         let (refused_status, refused_detail) =
             classify_enrol_error(&EnrolCliError::ProtectRefused {
-                code: "GRDR-ENROL-0007",
+                code: "GRDR-ENROL-0012",
                 detail: "isolated blocked".to_owned(),
             });
         assert_eq!(refused_status, ExitStatusCode::Refused);
-        assert_eq!(refused_detail.code, "GRDR-ENROL-0007");
+        assert_eq!(refused_detail.code, "GRDR-ENROL-0012");
         assert_eq!(refused_detail.class, "PERMISSION_DENIED");
 
         let (unreach_status, unreach_detail) =
             classify_enrol_error(&EnrolCliError::ProtectUnreachable {
-                code: "GRDR-ENROL-0008",
+                code: "GRDR-ENROL-0013",
                 detail: "daemon unreachable".to_owned(),
             });
         assert_eq!(unreach_status, ExitStatusCode::Unreachable);
-        assert_eq!(unreach_detail.code, "GRDR-ENROL-0008");
+        assert_eq!(unreach_detail.code, "GRDR-ENROL-0013");
         assert_eq!(unreach_detail.class, "UNAVAILABLE");
 
         let (no_src_status, no_src_detail) =
             classify_enrol_error(&EnrolCliError::ProtectSourceUnavailable("none".to_owned()));
         assert_eq!(no_src_status, ExitStatusCode::NegativeAnswer);
-        assert_eq!(no_src_detail.code, "GRDR-ENROL-0006");
+        assert_eq!(no_src_detail.code, "GRDR-ENROL-0011");
 
         let (io_status, io_detail) = classify_enrol_error(&EnrolCliError::Io {
             path: "/var/lib/grdr/state".to_owned(),

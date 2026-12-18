@@ -23,8 +23,8 @@ use crate::enrol::{EnrolCliError, ProtectOptions};
 use crate::protect_source::verify_err;
 use crate::version::LocalInstallConfig;
 
-const CODE_ENROL_PROTECT_NO_SOURCE: &str = "GRDR-ENROL-0006";
-const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0007";
+const CODE_ENROL_PROTECT_NO_SOURCE: &str = "GRDR-ENROL-0011";
+const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0012";
 
 #[derive(Debug)]
 pub(crate) struct PinnedRemoteOrigin {

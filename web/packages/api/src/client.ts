@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+import { admissionApi } from "./client-admissions";
 import {
   CONNECT_PATHS,
   connectConfirmedPost,
@@ -481,6 +482,8 @@ export const api = {
     install_profile: string;
     max_uses: number;
     ttl_days: number;
+    requires_approval: boolean;
+    readers: string[];
   }): Promise<CreateDeploymentKeyResponse> =>
     normCreateDeploymentKey(
       await connectConfirmedPost<Raw>(CONNECT_PATHS.createDeploymentKey, {
@@ -489,6 +492,8 @@ export const api = {
         installProfile: body.install_profile,
         maxUses: body.max_uses,
         ttlDays: body.ttl_days,
+        requiresApproval: body.requires_approval,
+        readers: body.readers,
       }),
     ),
 
@@ -513,6 +518,7 @@ export const api = {
     deployment_key_id?: string | null;
     include_browser_extension: boolean;
     update_authority: string;
+    enrolment_key?: string;
   }): Promise<MdmRenderResponse> =>
     normMdmRender(
       await connectPost<Raw>(CONNECT_PATHS.renderMdmConfig, {
@@ -520,6 +526,7 @@ export const api = {
         deploymentKeyId: body.deployment_key_id ?? undefined,
         includeBrowserExtension: body.include_browser_extension,
         updateAuthority: body.update_authority,
+        enrolmentKey: body.enrolment_key || undefined,
       }),
     ),
 
@@ -569,6 +576,7 @@ export const api = {
       }),
     ),
   ...surfaceApi,
+  ...admissionApi,
   ...roleApi,
   ...supportApi,
 };

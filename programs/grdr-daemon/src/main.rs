@@ -18,7 +18,7 @@ mod approver_roster;
 mod brand;
 mod catalogue_guard;
 mod child_loop;
-mod cli;
+mod cli_args;
 mod cli_startup;
 mod daemon_runtime;
 mod data_dir_lock;
@@ -28,6 +28,9 @@ mod dir_guard;
 mod engine_bundle;
 mod engine_findings;
 mod engine_snapshot;
+mod enrol_files;
+mod enrol_join;
+mod enrol_settle;
 mod enrolment_record;
 mod fleet_trust;
 mod floor_compiler;
@@ -83,30 +86,15 @@ mod uplink_transport;
 
 use std::process::ExitCode;
 
-use clap::Parser;
-use grdr_model::InstallProfile;
-use thiserror::Error;
-
 use grdr_wire::peer_auth::Profile;
 
-pub(crate) use crate::cli::{Args, CliProfile};
+pub(crate) use crate::cli_args::{Args, DaemonError};
+use crate::cli_args::{run_self_test, run_state_reset};
 #[cfg(test)]
 pub(crate) use crate::cli_startup::has_protected_override;
 use crate::cli_startup::{resolve_dirs, resolve_profile};
 use crate::runtime_loops::discover_trusted_worker_for_state_dir;
-use crate::self_test::{run_ephemeral_self_test, run_readonly_self_test};
-
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub(crate) enum DaemonError {
-    #[error("GRDR-DAEM-0001: daemon initialization failed: {0}")]
-    InitFailed(String),
-    #[error("GRDR-DAEM-0002: daemon supervision loop error: {0}")]
-    RuntimeFailed(String),
-    #[error(
-        "GRDR-DAEM-0020: the Protected profile needs its policy engine, and no verified grdr-engine was found in the daemon's directory or the package worker directory ({0})"
-    )]
-    EngineMissing(String),
-}
+use clap::Parser;
 
 fn main() -> ExitCode {
     let _ = tracing_subscriber::fmt()
@@ -139,38 +127,6 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-fn run_self_test(args: &Args) -> Result<(), DaemonError> {
-    grdr_crypto::startup_crypto_self_test_from_env()
-        .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-    let (install_profile, _) = resolve_profile(args)?;
-    if install_profile == InstallProfile::Protected {
-        return Err(DaemonError::InitFailed(
-            "Protected profile prohibits --self-test".to_string(),
-        ));
-    }
-    if let Some(ref existing_data) = args.data_dir {
-        let state_dir = args
-            .state_dir
-            .clone()
-            .unwrap_or_else(|| existing_data.join("state"));
-        return run_readonly_self_test(existing_data, &state_dir);
-    }
-    run_ephemeral_self_test(args.state_dir.as_deref())
-}
-
-fn run_state_reset(args: &Args) -> Result<(), DaemonError> {
-    let (install_profile, profile) = resolve_profile(args)?;
-    let (data_dir, _) = resolve_dirs(args, profile)?;
-    let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
-    let backup_dir =
-        state_reset::request_state_reset(&data_dir, key_scope).map_err(DaemonError::InitFailed)?;
-    println!(
-        "Start the daemon service to reset its state. It moves the previous files into {} and starts healthy.",
-        backup_dir.display()
-    );
-    Ok(())
 }
 
 fn run_prepare_handover_cmd(args: &Args) -> Result<(), DaemonError> {

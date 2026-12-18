@@ -22,7 +22,7 @@ use grdr_wire::peer_auth::Profile;
 use crate::enrol::EnrolCliError;
 use crate::protect_source::{HostPackagePlatform, VerifiedProtectPackage};
 
-const CODE_ENROL_PROTECT_ACTIVATE: &str = "GRDR-ENROL-0008";
+const CODE_ENROL_PROTECT_ACTIVATE: &str = "GRDR-ENROL-0013";
 
 enum ProbeProtectedError {
     Unreachable(String),

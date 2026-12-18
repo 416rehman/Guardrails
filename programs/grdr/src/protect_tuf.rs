@@ -512,7 +512,6 @@ mod tests {
     use super::origin::{capture_origin_err, record_captured_metadata};
     use super::*;
     use grdr_crypto::SigningKeypair;
-    use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, FleetTrust};
     use grdr_update::mirror::consistent_target_path;
     use grdr_update::tuf_client::TufOriginReader;
     use grdr_update::{
@@ -742,24 +741,6 @@ mod tests {
         )
     }
 
-    fn enrolled_with_pin(pin: &str) -> DeviceLifecycleState {
-        DeviceLifecycleState::Enrolled {
-            server_url: "https://console.example.test".to_owned(),
-            capture_level: CaptureLevel::Metadata,
-            local_org_alias: "org-1".to_owned(),
-            server_org_id: "org_1".to_owned(),
-            readers: vec![],
-            locked_rules: vec![],
-            backfill_audit: false,
-            enrolled_user: None,
-            history_preserved_entries: 0,
-            joined_at: Timestamp::now(),
-            project_root_fingerprint: Some(pin.to_owned()),
-            deployment_root_fingerprint: None,
-            fleet_trust: Box::new(FleetTrust::default()),
-        }
-    }
-
     #[test]
     fn remote_tuf_enforces_pin_rejects_conflicts_and_supports_root_rotation_and_consistent_targets()
     {
@@ -813,8 +794,7 @@ mod tests {
             EnrolCliError::ProtectVerificationFailed(_)
         ));
 
-        let enrolled = enrolled_with_pin(&"a".repeat(64));
-        crate::enrol_state::save_state(&dir, &enrolled).unwrap();
+        crate::enrol_state::write_enrolled_record_for_tests(&dir, Some(&"a".repeat(64)), None);
         let conflict_err = verify_tuf_origin_package(
             &repo,
             &ProtectOptions {
@@ -830,8 +810,7 @@ mod tests {
             EnrolCliError::ProtectVerificationFailed(_)
         ));
 
-        let enrolled_match = enrolled_with_pin(&root_fp);
-        crate::enrol_state::save_state(&dir, &enrolled_match).unwrap();
+        crate::enrol_state::write_enrolled_record_for_tests(&dir, Some(&root_fp), None);
         let ok = verify_tuf_origin_package(
             &repo,
             &ProtectOptions {
