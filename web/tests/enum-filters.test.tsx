@@ -72,7 +72,7 @@ describe("generated enum value tables and console filters", () => {
     );
 
     const finding = normFinding({
-      id: "f-1",
+      findingId: "f-1",
       findingClass: "FINDING_CLASS_POLICY_VIOLATION",
       severity: "FINDING_SEVERITY_CRITICAL",
       lifecycle: "FINDING_LIFECYCLE_ACKNOWLEDGED",
@@ -92,7 +92,7 @@ describe("generated enum value tables and console filters", () => {
     expect(approval.state.status).toBe("expired");
 
     const incident = normIncident({
-      id: "i-1",
+      incidentId: "i-1",
       severity: "FINDING_SEVERITY_HIGH",
       lifecycle: "FINDING_LIFECYCLE_CONTAINED",
     });

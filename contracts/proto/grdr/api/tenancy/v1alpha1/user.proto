@@ -9,6 +9,7 @@ package grdr.api.tenancy.v1alpha1;
 import "grdr/common/v1alpha1/options.proto";
 import "grdr/common/v1alpha1/enums.proto";
 import "grdr/common/v1alpha1/resources.proto";
+import "grdr/finding/v1alpha1/finding.proto";
 import "grdr/common/v1alpha1/types.proto";
 
 // Request for ListUsers using AIP-158 cursor pagination and AIP-160 filters.
@@ -55,7 +56,7 @@ message GetUserResponse {
   // Decision receipts attributed to this user.
   repeated grdr.common.v1alpha1.DecisionReceipt receipts = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Findings attributed to this user.
-  repeated grdr.common.v1alpha1.Finding findings = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  repeated grdr.finding.v1alpha1.Finding findings = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Artifacts attributed to this user.
   repeated grdr.common.v1alpha1.ArtifactEntry artifacts = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Effective organisation identity mode applied when rendering this detail.

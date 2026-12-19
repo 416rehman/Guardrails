@@ -14,7 +14,7 @@ use grdr_core::detect::response::{
     ActiveKillEntry, ApprovalOutcomeSignal, GranularKillSwitchState, KillSwitchScope,
 };
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_UNAUTHORIZED};
-use grdr_model::{AuditEntry, CodedError, Finding, FindingLifecycle};
+use grdr_model::{AuditEntry, CodedError};
 use grdr_review::queue::ReviewCandidate;
 use grdr_review::verifier::ExtendedReviewSignals;
 
@@ -35,8 +35,7 @@ use crate::store::surfaces_respond_store::{
     operational_caps, push_bounded, validate_respond_snapshot,
 };
 use crate::store::surfaces_respond_triage::{
-    FindingSuppression, RespondIncident, TriageSessionEntry, classify_and_enqueue_session,
-    group_finding_into_incident, worth_a_look_within_cap,
+    FindingSuppression, TriageSessionEntry, classify_and_enqueue_session, worth_a_look_within_cap,
 };
 use crate::store::surfaces_respond_webauthn::{
     ApproverRole, ApproverRosterState, WebAuthnReplayState, WebAuthnStepUpAssertion,
@@ -55,7 +54,6 @@ pub struct RespondOperationsState {
     #[serde(default)]
     pub device_orgs: BTreeMap<String, String>,
     pub response_actions: Vec<ServerResponseActionRecord>,
-    pub incidents: Vec<RespondIncident>,
     pub triage_queue: Vec<TriageSessionEntry>,
     pub suppressions: Vec<FindingSuppression>,
     pub ticket_manifests: Vec<TicketSyncManifest>,
@@ -152,33 +150,6 @@ impl RespondOperationsState {
             self.device_orgs.insert(did.to_owned(), org_id.to_owned());
         }
         Ok(())
-    }
-
-    /// Groups Open findings deterministically within a 24h window and enforces tenant binding.
-    pub fn group_finding_into_incident(
-        &mut self,
-        org_id: &str,
-        artefact_or_rule_key: &str,
-        finding: &Finding,
-        now_sec: i64,
-    ) -> Option<&RespondIncident> {
-        if org_id.trim().is_empty()
-            || artefact_or_rule_key.trim().is_empty()
-            || finding.id.trim().is_empty()
-            || finding.session_id.trim().is_empty()
-            || finding.lifecycle != FindingLifecycle::Open
-        {
-            return None;
-        }
-        self.register_tenant_binding(org_id, Some(&finding.session_id), Some(&finding.device_id))
-            .ok()?;
-        group_finding_into_incident(
-            &mut self.incidents,
-            org_id,
-            artefact_or_rule_key,
-            finding,
-            now_sec,
-        )
     }
 
     /// Evaluates triage priority bucket with 0.2% HMAC sample and analyst canary routing.

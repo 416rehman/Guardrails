@@ -183,7 +183,7 @@ export function normApproval(raw: RawRecord): ApprovalRequest {
 
 export function normFinding(raw: RawRecord): Finding {
   return {
-    id: str(raw.id),
+    id: str(raw.findingId),
     session_id: str(raw.sessionId ?? raw.session_id),
     device_id: str(raw.deviceId ?? raw.device_id),
     device_name: str(raw.deviceName ?? raw.device_name),
@@ -198,15 +198,15 @@ export function normFinding(raw: RawRecord): Finding {
     rule_id: optStr(raw.ruleId ?? raw.rule_id),
     title: str(raw.title),
     summary: str(raw.summary),
-    target: str(raw.target),
-    detected_at: str(raw.detectedAt ?? raw.detected_at),
+    target: str(rec(raw.target).value),
+    detected_at: str(raw.detectedAt),
   };
 }
 
 export function normIncident(raw: RawRecord): Incident {
   const rawLabels = raw.labels;
   return {
-    id: str(raw.id),
+    id: str(raw.incidentId),
     session_id: str(raw.sessionId ?? raw.session_id),
     device_id: str(raw.deviceId ?? raw.device_id),
     device_name: str(raw.deviceName ?? raw.device_name),
@@ -221,8 +221,8 @@ export function normIncident(raw: RawRecord): Incident {
       (l: unknown) =>
         enumWireValue(SESSION_LABEL_VALUES, l, "credential_accessed") as SessionLabel,
     ),
-    first_seen: str(raw.firstSeen ?? raw.first_seen),
-    last_seen: str(raw.lastSeen ?? raw.last_seen),
+    first_seen: str(raw.firstSeenAt),
+    last_seen: str(raw.lastSeenAt),
   };
 }
 

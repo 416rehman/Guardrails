@@ -367,7 +367,7 @@ pub fn run_two_stage_review(req: &TwoStageReviewRequest<'_>) -> TwoStageReviewOu
             .cloned()
             .collect();
 
-        let bounded_sev = min_severity(cap_model_severity(verdict.severity_after), finder_cap_sev);
+        let bounded_sev = cap_model_severity(verdict.severity_after).min(finder_cap_sev);
         let inert_text = if verdict.explanation.trim().is_empty() {
             render_inert_explanation(&candidate.explanation)
         } else {
@@ -486,22 +486,5 @@ fn cap_model_severity(sev: FindingSeverity) -> FindingSeverity {
     match sev {
         FindingSeverity::Critical => FindingSeverity::High,
         other => other,
-    }
-}
-
-fn min_severity(a: FindingSeverity, b: FindingSeverity) -> FindingSeverity {
-    if severity_rank(a) <= severity_rank(b) {
-        a
-    } else {
-        b
-    }
-}
-
-fn severity_rank(sev: FindingSeverity) -> u8 {
-    match sev {
-        FindingSeverity::Low => 1,
-        FindingSeverity::Medium => 2,
-        FindingSeverity::High => 3,
-        FindingSeverity::Critical => 4,
     }
 }

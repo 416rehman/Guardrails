@@ -184,16 +184,15 @@ fn collect_common_schema(set: &DescriptorSet) -> Result<CollectedSchema, ProtoEr
     let mut filter_fields = Vec::new();
 
     for file in &set.files {
-        if file.package != COMMON_PACKAGE {
-            continue;
-        }
-        for enm in &file.enums {
-            let collected = collect_enum(enm, ext.enum_wire_name_tag)?;
-            if enums.insert(collected.name.clone(), collected).is_some() {
-                return Err(ProtoError::ConstraintViolation(format!(
-                    "duplicate enum `{}` in {COMMON_PACKAGE}",
-                    enm.name
-                )));
+        if file.package == COMMON_PACKAGE {
+            for enm in &file.enums {
+                let collected = collect_enum(enm, ext.enum_wire_name_tag)?;
+                if enums.insert(collected.name.clone(), collected).is_some() {
+                    return Err(ProtoError::ConstraintViolation(format!(
+                        "duplicate enum `{}` in {COMMON_PACKAGE}",
+                        enm.name
+                    )));
+                }
             }
         }
         for msg in &file.messages {

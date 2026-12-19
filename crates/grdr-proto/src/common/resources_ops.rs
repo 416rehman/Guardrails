@@ -7,10 +7,7 @@ use super::enums::{
     action_class_serde, approval_grade_serde, approval_status_serde, grant_scope_serde,
     kill_scope_serde, kill_state_serde, mode_serde,
 };
-use super::enums_ext::{
-    finding_class_serde, finding_lifecycle_serde, finding_severity_serde, identity_mode_serde,
-    risk_tier_serde, session_label_serde,
-};
+use super::enums_ext::{identity_mode_serde, risk_tier_serde};
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -193,93 +190,6 @@ pub struct ApprovalRequest {
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct Finding {
-    #[prost(string, tag = "1")]
-    pub id: String,
-    #[prost(string, tag = "2")]
-    #[serde(alias = "session_id")]
-    pub session_id: String,
-    #[prost(string, tag = "3")]
-    #[serde(alias = "device_id")]
-    pub device_id: String,
-    #[prost(string, tag = "4")]
-    #[serde(alias = "device_name")]
-    pub device_name: String,
-    #[prost(string, tag = "5")]
-    #[serde(alias = "agent_name")]
-    pub agent_name: String,
-    #[prost(enumeration = "super::enums_ext::FindingClass", tag = "6")]
-    #[serde(with = "finding_class_serde", alias = "finding_class", alias = "class")]
-    pub finding_class: i32,
-    #[prost(enumeration = "super::enums_ext::FindingSeverity", tag = "7")]
-    #[serde(with = "finding_severity_serde")]
-    pub severity: i32,
-    #[prost(enumeration = "super::enums_ext::FindingLifecycle", tag = "8")]
-    #[serde(with = "finding_lifecycle_serde")]
-    pub lifecycle: i32,
-    #[prost(string, optional, tag = "9")]
-    #[serde(alias = "rule_id")]
-    pub rule_id: Option<String>,
-    #[prost(string, tag = "10")]
-    pub title: String,
-    #[prost(string, tag = "11")]
-    pub summary: String,
-    #[prost(string, tag = "12")]
-    pub target: String,
-    #[prost(string, tag = "13")]
-    #[serde(alias = "detected_at")]
-    pub detected_at: String,
-    #[prost(string, optional, tag = "14")]
-    #[serde(alias = "finding_class_other")]
-    pub finding_class_other: Option<String>,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Incident {
-    #[prost(string, tag = "1")]
-    pub id: String,
-    #[prost(string, tag = "2")]
-    #[serde(alias = "session_id")]
-    pub session_id: String,
-    #[prost(string, tag = "3")]
-    #[serde(alias = "device_id")]
-    pub device_id: String,
-    #[prost(string, tag = "4")]
-    #[serde(alias = "device_name")]
-    pub device_name: String,
-    #[prost(string, tag = "5")]
-    #[serde(alias = "agent_name")]
-    pub agent_name: String,
-    #[prost(string, tag = "6")]
-    pub title: String,
-    #[prost(string, tag = "7")]
-    pub summary: String,
-    #[prost(enumeration = "super::enums_ext::FindingSeverity", tag = "8")]
-    #[serde(with = "finding_severity_serde")]
-    pub severity: i32,
-    #[prost(enumeration = "super::enums_ext::FindingLifecycle", tag = "9")]
-    #[serde(with = "finding_lifecycle_serde")]
-    pub lifecycle: i32,
-    #[prost(string, repeated, tag = "10")]
-    #[serde(alias = "finding_ids")]
-    pub finding_ids: Vec<String>,
-    #[prost(uint64, tag = "11")]
-    #[serde(alias = "finding_count")]
-    pub finding_count: u64,
-    #[prost(enumeration = "super::enums_ext::SessionLabel", repeated, tag = "12")]
-    #[serde(with = "session_label_serde::vec")]
-    pub labels: Vec<i32>,
-    #[prost(string, tag = "13")]
-    #[serde(alias = "first_seen")]
-    pub first_seen: String,
-    #[prost(string, tag = "14")]
-    #[serde(alias = "last_seen")]
-    pub last_seen: String,
-}
-
-#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
 pub struct AuditEntry {
     #[prost(string, tag = "1")]
     pub id: String,
@@ -433,10 +343,8 @@ pub struct OrgPrivacyConfig {
 mod tests {
     use prost::Message;
 
-    use crate::common::enums_ext::{ArtifactKind, FindingClass};
+    use crate::common::enums_ext::ArtifactKind;
     use crate::common::resources::ArtifactEntry;
-
-    use super::Finding;
 
     #[test]
     fn other_fields_wire_and_json_round_trip() {
@@ -453,19 +361,5 @@ mod tests {
         let json = serde_json::to_string(&artifact).expect("json");
         let from_json: ArtifactEntry = serde_json::from_str(&json).expect("from_json");
         assert_eq!(from_json, artifact);
-
-        let finding = Finding {
-            id: "fnd-1".into(),
-            finding_class: FindingClass::Other as i32,
-            finding_class_other: Some("supply_chain_drift".into()),
-            detected_at: "2026-06-01T12:00:00Z".into(),
-            ..Finding::default()
-        };
-        let wire_f = finding.encode_to_vec();
-        let decoded_f = Finding::decode(wire_f.as_slice()).expect("decode Finding");
-        assert_eq!(decoded_f, finding);
-        let json_f = serde_json::to_string(&finding).expect("json");
-        let from_json_f: Finding = serde_json::from_str(&json_f).expect("from_json");
-        assert_eq!(from_json_f, finding);
     }
 }

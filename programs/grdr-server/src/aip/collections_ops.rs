@@ -64,7 +64,7 @@ pub const APPROVAL_DEFAULT_ORDER: OrderSpec = OrderSpec {
 
 pub const FINDING_FILTERS: &[FilterFieldSpec] = &[
     FilterFieldSpec {
-        name: "id",
+        name: "finding_id",
         ty: FilterFieldType::Text,
     },
     FilterFieldSpec {
@@ -104,7 +104,7 @@ pub const FINDING_FILTERS: &[FilterFieldSpec] = &[
         ty: FilterFieldType::Timestamp,
     },
 ];
-pub const FINDING_SORT: &[&str] = &["id", "severity", "lifecycle", "detected_at"];
+pub const FINDING_SORT: &[&str] = &["finding_id", "severity", "lifecycle", "detected_at"];
 pub const FINDING_DEFAULT_ORDER: OrderSpec = OrderSpec {
     field: "detected_at",
     desc: true,
@@ -112,7 +112,7 @@ pub const FINDING_DEFAULT_ORDER: OrderSpec = OrderSpec {
 
 pub const INCIDENT_FILTERS: &[FilterFieldSpec] = &[
     FilterFieldSpec {
-        name: "id",
+        name: "incident_id",
         ty: FilterFieldType::Text,
     },
     FilterFieldSpec {
@@ -140,24 +140,24 @@ pub const INCIDENT_FILTERS: &[FilterFieldSpec] = &[
         ty: FilterFieldType::Enum(&FINDING_LIFECYCLE_VALUES),
     },
     FilterFieldSpec {
-        name: "first_seen",
+        name: "first_seen_at",
         ty: FilterFieldType::Timestamp,
     },
     FilterFieldSpec {
-        name: "last_seen",
+        name: "last_seen_at",
         ty: FilterFieldType::Timestamp,
     },
 ];
 pub const INCIDENT_SORT: &[&str] = &[
-    "id",
+    "incident_id",
     "severity",
     "lifecycle",
     "finding_count",
-    "first_seen",
-    "last_seen",
+    "first_seen_at",
+    "last_seen_at",
 ];
 pub const INCIDENT_DEFAULT_ORDER: OrderSpec = OrderSpec {
-    field: "last_seen",
+    field: "last_seen_at",
     desc: true,
 };
 
@@ -231,7 +231,7 @@ impl KeysetItem for ApprovalRequest {
 impl FilterRecord for Finding {
     fn field_value(&self, field: &str) -> Option<FilterValue> {
         match field {
-            "id" => Some(FilterValue::Text(self.id.clone())),
+            "finding_id" => Some(FilterValue::Text(self.id.clone())),
             "session_id" => Some(FilterValue::Text(self.session_id.clone())),
             "device_id" => Some(FilterValue::Text(self.device_id.clone())),
             "device_name" => Some(FilterValue::Text(self.device_name.clone())),
@@ -255,7 +255,7 @@ impl KeysetItem for Finding {
 
     fn sort_key(&self, field: &str) -> SortKeyValue {
         match field {
-            "severity" => SortKeyValue::U64(severity_rank(self.severity)),
+            "severity" => severity_sort_key(self.severity),
             "lifecycle" => SortKeyValue::Text(
                 FINDING_LIFECYCLE_VALUES
                     .to_wire_name(finding_lifecycle_to_proto(self.lifecycle))
@@ -271,7 +271,7 @@ impl KeysetItem for Finding {
 impl FilterRecord for Incident {
     fn field_value(&self, field: &str) -> Option<FilterValue> {
         match field {
-            "id" => Some(FilterValue::Text(self.id.clone())),
+            "incident_id" => Some(FilterValue::Text(self.id.clone())),
             "session_id" => Some(FilterValue::Text(self.session_id.clone())),
             "device_id" => Some(FilterValue::Text(self.device_id.clone())),
             "device_name" => Some(FilterValue::Text(self.device_name.clone())),
@@ -280,8 +280,8 @@ impl FilterRecord for Incident {
             "lifecycle" => Some(FilterValue::Enum(finding_lifecycle_to_proto(
                 self.lifecycle,
             ))),
-            "first_seen" => Some(FilterValue::Timestamp(self.first_seen)),
-            "last_seen" => Some(FilterValue::Timestamp(self.last_seen)),
+            "first_seen_at" => Some(FilterValue::Timestamp(self.first_seen)),
+            "last_seen_at" => Some(FilterValue::Timestamp(self.last_seen)),
             _ => None,
         }
     }
@@ -294,7 +294,7 @@ impl KeysetItem for Incident {
 
     fn sort_key(&self, field: &str) -> SortKeyValue {
         match field {
-            "severity" => SortKeyValue::U64(severity_rank(self.severity)),
+            "severity" => severity_sort_key(self.severity),
             "lifecycle" => SortKeyValue::Text(
                 FINDING_LIFECYCLE_VALUES
                     .to_wire_name(finding_lifecycle_to_proto(self.lifecycle))
@@ -304,8 +304,8 @@ impl KeysetItem for Incident {
             "finding_count" => {
                 SortKeyValue::U64(u64::try_from(self.finding_count).unwrap_or(u64::MAX))
             }
-            "first_seen" => SortKeyValue::TimestampNanos(self.first_seen.as_nanosecond()),
-            "last_seen" => SortKeyValue::TimestampNanos(self.last_seen.as_nanosecond()),
+            "first_seen_at" => SortKeyValue::TimestampNanos(self.first_seen.as_nanosecond()),
+            "last_seen_at" => SortKeyValue::TimestampNanos(self.last_seen.as_nanosecond()),
             _ => SortKeyValue::Text(self.id.clone()),
         }
     }
@@ -346,11 +346,51 @@ fn approval_status_num(state: &ApprovalState) -> i32 {
     }
 }
 
-fn severity_rank(s: FindingSeverity) -> u64 {
-    match s {
-        FindingSeverity::Low => 1,
-        FindingSeverity::Medium => 2,
-        FindingSeverity::High => 3,
-        FindingSeverity::Critical => 4,
+fn severity_sort_key(severity: FindingSeverity) -> SortKeyValue {
+    SortKeyValue::U64(u64::try_from(finding_severity_to_proto(severity)).unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+
+    use grdr_model::{FindingClass, FindingLifecycle};
+
+    use super::*;
+
+    const SEVERITIES: [FindingSeverity; 4] = [
+        FindingSeverity::Low,
+        FindingSeverity::Medium,
+        FindingSeverity::High,
+        FindingSeverity::Critical,
+    ];
+
+    fn finding(severity: FindingSeverity) -> Finding {
+        Finding {
+            id: format!("fnd-{severity:?}"),
+            session_id: "s1".into(),
+            device_id: "d1".into(),
+            device_name: "host".into(),
+            agent_name: "claude-code".into(),
+            class: FindingClass::Threat,
+            finding_class_other: None,
+            severity,
+            lifecycle: FindingLifecycle::Open,
+            rule_id: None,
+            title: "t".into(),
+            summary: "s".into(),
+            target: "x".into(),
+            detected_at: Timestamp::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn severity_sort_keys_follow_the_derived_order_of_finding_severity() {
+        for low in SEVERITIES {
+            for high in SEVERITIES {
+                let by_key = finding(low).sort_key("severity") < finding(high).sort_key("severity");
+                assert_eq!(by_key, low < high, "{low:?} against {high:?}");
+            }
+        }
     }
 }

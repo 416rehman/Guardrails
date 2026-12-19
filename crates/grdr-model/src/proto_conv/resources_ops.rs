@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_crypto::domain_sha256_hex;
+use grdr_proto::canonical::common_types::TargetRef;
+use grdr_proto::canonical::finding as finding_pb;
 use grdr_proto::common as pb;
 
 use super::enums::{
     action_class_to_proto, approval_grade_to_proto, finding_class_to_proto,
     finding_lifecycle_to_proto, finding_severity_to_proto, grant_scope_to_proto,
     identity_mode_to_proto, kill_scope_to_proto, proto_to_action_class, proto_to_approval_grade,
-    proto_to_finding_class, proto_to_finding_lifecycle, proto_to_finding_severity,
-    proto_to_grant_scope, risk_tier_to_proto, session_label_to_proto, validate_other_label,
+    proto_to_grant_scope, risk_tier_to_proto, session_label_to_proto,
 };
 use super::pack::rule_to_proto;
-use super::resources::parse_ts;
+use super::resources::{parse_ts, timestamp_to_proto};
 use crate::{
     ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry, Finding, FindingClass,
-    FindingLifecycle, Grant, GrantScope, Incident, KillSwitchState, OrgPrivacyConfig, UserProfile,
+    Grant, GrantScope, Incident, KillSwitchState, OrgPrivacyConfig, UserProfile,
 };
+
+const FINDING_TARGET_DIGEST_DOMAIN: &str = "grdr.finding.target.v1";
 
 pub fn grant_to_proto(g: &Grant) -> pb::Grant {
     pb::Grant {
@@ -118,13 +122,12 @@ pub fn approval_to_proto(a: &ApprovalRequest) -> pb::ApprovalRequest {
     }
 }
 
-pub fn finding_to_proto(f: &Finding) -> pb::Finding {
-    pb::Finding {
-        id: f.id.clone(),
+pub fn finding_to_proto(org_id: &str, f: &Finding) -> finding_pb::Finding {
+    finding_pb::Finding {
+        finding_id: f.id.clone(),
+        org_id: org_id.to_owned(),
         session_id: f.session_id.clone(),
         device_id: f.device_id.clone(),
-        device_name: f.device_name.clone(),
-        agent_name: f.agent_name.clone(),
         finding_class: finding_class_to_proto(f.class),
         finding_class_other: (f.class == FindingClass::Other)
             .then(|| f.finding_class_other.clone())
@@ -134,57 +137,46 @@ pub fn finding_to_proto(f: &Finding) -> pb::Finding {
         rule_id: f.rule_id.clone(),
         title: f.title.clone(),
         summary: f.summary.clone(),
-        target: f.target.clone(),
-        detected_at: f.detected_at.to_string(),
+        target: Some(target_ref(&f.target)),
+        evidence_spans: Vec::new(),
+        observables: Vec::new(),
+        retro: false,
+        detected_at: Some(timestamp_to_proto(f.detected_at)),
+        device_name: f.device_name.clone(),
+        agent_name: f.agent_name.clone(),
     }
 }
 
-pub fn proto_to_finding(f: pb::Finding) -> Result<Finding, String> {
-    let class = proto_to_finding_class(f.finding_class);
-    let finding_class_other = validate_other_label(
-        f.finding_class_other,
-        class == FindingClass::Other,
-        "finding_class_other",
-    )?;
-    Ok(Finding {
-        id: f.id,
-        session_id: f.session_id,
-        device_id: f.device_id,
-        device_name: f.device_name,
-        agent_name: f.agent_name,
-        class,
-        finding_class_other,
-        severity: proto_to_finding_severity(f.severity),
-        lifecycle: proto_to_finding_lifecycle(f.lifecycle).unwrap_or(FindingLifecycle::Open),
-        rule_id: f.rule_id,
-        title: f.title,
-        summary: f.summary,
-        target: f.target,
-        detected_at: parse_ts(&f.detected_at)?,
-    })
-}
-
-pub fn incident_to_proto(i: &Incident) -> pb::Incident {
-    pb::Incident {
-        id: i.id.clone(),
+pub fn incident_to_proto(org_id: &str, i: &Incident) -> finding_pb::Incident {
+    finding_pb::Incident {
+        incident_id: i.id.clone(),
+        org_id: org_id.to_owned(),
         session_id: i.session_id.clone(),
         device_id: i.device_id.clone(),
-        device_name: i.device_name.clone(),
-        agent_name: i.agent_name.clone(),
         title: i.title.clone(),
         summary: i.summary.clone(),
         severity: finding_severity_to_proto(i.severity),
         lifecycle: finding_lifecycle_to_proto(i.lifecycle),
         finding_ids: i.finding_ids.clone(),
-        finding_count: u64::try_from(i.finding_count).unwrap_or(u64::MAX),
+        first_seen_at: Some(timestamp_to_proto(i.first_seen)),
+        last_seen_at: Some(timestamp_to_proto(i.last_seen)),
+        device_name: i.device_name.clone(),
+        agent_name: i.agent_name.clone(),
         labels: i
             .labels
             .iter()
             .copied()
             .map(session_label_to_proto)
             .collect(),
-        first_seen: i.first_seen.to_string(),
-        last_seen: i.last_seen.to_string(),
+        finding_count: u64::try_from(i.finding_count).unwrap_or(u64::MAX),
+    }
+}
+
+fn target_ref(target: &str) -> TargetRef {
+    TargetRef {
+        target_digest: domain_sha256_hex(FINDING_TARGET_DIGEST_DOMAIN, target.as_bytes()),
+        classification: String::new(),
+        value: Some(target.to_owned()),
     }
 }
 
