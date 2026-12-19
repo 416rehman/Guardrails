@@ -5,8 +5,10 @@ use grdr_ports::{
     DEVICE_LAST_SEEN_INDEX_SQL, DialectMigration, SQLITE_CORE_TABLES_SQL, SQLITE_NO_OP_SQL,
     SQLITE_OPERATOR_KV_SQL, SQLITE_TOKEN_USE_LEDGER_SQL, STEP_CORE_TABLES,
     STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV,
-    STEP_OPERATOR_KV_REALM, STEP_TOKEN_USE_LEDGER,
+    STEP_OPERATOR_KV_REALM, STEP_OPERATOR_ROLE, STEP_TOKEN_USE_LEDGER,
 };
+
+use crate::operator_role::OPERATOR_ROLE_SQL;
 
 const CORE_TABLES_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS delegation_snapshot (
@@ -337,9 +339,8 @@ CREATE TABLE IF NOT EXISTS operator_kv (
 
 /// Only a transaction that declared the operator realm (`SET LOCAL grdr.realm = 'operator'`)
 /// sees or changes a row, so a tenant query, which sets only its organisation, reads nothing.
-/// This is defence in depth only: tenant and operator queries share the `grdr_runtime` role,
-/// which may set `grdr.realm` itself, so an injected tenant statement could still declare the
-/// realm. The dedicated operator database role (#907) is the boundary.
+/// This is defence in depth: the application role may set `grdr.realm` itself, so the boundary
+/// is the operator database role, the only grantee of the table (`operator_role.sql`).
 const OPERATOR_KV_REALM_POSTGRES_SQL: &str = r#"
 ALTER TABLE operator_kv ENABLE ROW LEVEL SECURITY;
 ALTER TABLE operator_kv FORCE ROW LEVEL SECURITY;
@@ -378,6 +379,10 @@ pub const POSTGRES_MIGRATIONS: &[DialectMigration] = &[
         step: &STEP_OPERATOR_KV_REALM,
         sql: OPERATOR_KV_REALM_POSTGRES_SQL,
     },
+    DialectMigration {
+        step: &STEP_OPERATOR_ROLE,
+        sql: OPERATOR_ROLE_SQL,
+    },
 ];
 
 pub(crate) const OFFLINE_MIGRATIONS: &[DialectMigration] = &[
@@ -407,6 +412,10 @@ pub(crate) const OFFLINE_MIGRATIONS: &[DialectMigration] = &[
     },
     DialectMigration {
         step: &STEP_OPERATOR_KV_REALM,
+        sql: SQLITE_NO_OP_SQL,
+    },
+    DialectMigration {
+        step: &STEP_OPERATOR_ROLE,
         sql: SQLITE_NO_OP_SQL,
     },
 ];

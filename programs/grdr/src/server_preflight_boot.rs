@@ -44,6 +44,10 @@ pub struct PreflightArgs {
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     postgres_dsn: Option<String>,
 
+    /// The Operator Plane's own PostgreSQL login (`grdr_operator`).
+    #[arg(long, env = "GRDR_POSTGRES_OPERATOR_DSN", hide_env_values = true)]
+    postgres_operator_dsn: Option<String>,
+
     /// Overrides `storage.bus.url`.
     #[arg(long)]
     nats_url: Option<String>,
@@ -106,6 +110,7 @@ pub struct PreflightArgs {
 struct ResolvedPreflightBoot {
     boot: BootConfig,
     postgres_dsn: Option<Zeroizing<String>>,
+    operator_postgres_dsn: Option<Zeroizing<String>>,
     nats_credentials: Option<Zeroizing<String>>,
     boot_ca_pem: Option<String>,
     ssl_cert_file: Option<PathBuf>,
@@ -161,6 +166,7 @@ impl PreflightArgs {
         }
         let references = boot.resolve_references(
             self.postgres_dsn.clone().map(Zeroizing::new),
+            self.postgres_operator_dsn.clone().map(Zeroizing::new),
             env("GRDR_API_TOKEN").map(Zeroizing::new),
             env("GRDR_OPERATOR_TOKEN").map(Zeroizing::new),
             env("GRDR_ENROLL_TOKEN").map(Zeroizing::new),
@@ -170,6 +176,7 @@ impl PreflightArgs {
         Ok(ResolvedPreflightBoot {
             boot,
             postgres_dsn: references.database_dsn,
+            operator_postgres_dsn: references.operator_database_dsn,
             nats_credentials: references.bus_credentials,
             boot_ca_pem: references.ca_pem,
             ssl_cert_file,
@@ -186,6 +193,11 @@ pub fn run_preflight_command(args: &PreflightArgs) -> ExitCode {
     if let Err(err) = resolved
         .boot
         .validate_storage(resolved.postgres_dsn.is_some())
+        .and_then(|()| {
+            resolved
+                .boot
+                .validate_operator_database(resolved.operator_postgres_dsn.is_some())
+        })
     {
         return run_boot_config_failure(&err, args.json);
     }
@@ -193,6 +205,10 @@ pub fn run_preflight_command(args: &PreflightArgs) -> ExitCode {
     opts.data_dir = resolved.boot.data_dir.as_deref();
     opts.backup_dir = args.backup_dir.as_deref();
     opts.postgres_dsn = resolved.postgres_dsn.as_deref().map(String::as_str);
+    opts.operator_dsn = resolved
+        .operator_postgres_dsn
+        .as_deref()
+        .map(String::as_str);
     opts.boot_ca_pem = resolved.boot_ca_pem.as_deref();
     opts.nats_url = resolved.boot.bus_url.as_deref();
     opts.nats_credentials = resolved.nats_credentials.as_deref().map(String::as_str);

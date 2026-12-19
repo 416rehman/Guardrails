@@ -948,6 +948,8 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         self.assertEqual(srv_rendered.count("mountPath: /etc/grdr/server.toml"), 3)
         self.assertIn("GRDR_SCHEMA_POSTGRES_DSN", srv_rendered)
         self.assertIn("key: migration-url", srv_rendered)
+        self.assertIn("GRDR_POSTGRES_OPERATOR_DSN", srv_rendered)
+        self.assertIn("key: operator-database-url", srv_rendered)
         self.assertEqual(boot["storage"]["outbox"]["key_file"], "/etc/grdr/secrets/outbox-key")
         self.assertEqual(srv_rendered.count("mountPath: /etc/grdr/secrets/outbox-key"), 2)
         self.assertNotIn("GRDR_OUTBOX_KEY_FILE", srv_rendered)

@@ -12,6 +12,8 @@ where export secrets live in the OS keystore and environment, `outbox_key` reads
 file, `outbox_queries` shares the pending-job and event-feed SQL rules, and `outbox_sink` names where a destination keeps its sink and event feed streams, for the same reason. A cluster server refuses
 a database an embedded import has not finished (`GRDR-STORE-0004`).
 
+The operator audit anchor (`operator-audit.anchor`) is one of those files: the signed count of operator audit entries the server has seen, kept outside the database so a database rollback cannot hide an audit rollback. `storage.database.operator_dsn_file` names the DSN of the `grdr_operator` login the Operator Plane connects as; `ha` and `distributed` require it.
+
 `identity` resolves the deployment identity directory (the data directory for
 `embedded`, the cluster state directory for `ha` and `distributed`) and reads or
 creates the deployment id in it. The server adopts its id there and

@@ -680,6 +680,10 @@ async fn a_replica_with_another_shared_outbox_key_is_refused_before_binding() {
     let mut command = server_command_with("ha", &["--data-dir", state_dir.to_str().unwrap()]);
     command
         .env("GRDR_POSTGRES_DSN", &dsn)
+        .env(
+            "GRDR_POSTGRES_OPERATOR_DSN",
+            std::env::var("GRDR_TEST_POSTGRES_OPERATOR_DSN").unwrap(),
+        )
         .env("GRDR_OBJECT_STORE_DIR", dir.join("objects"))
         .env("GRDR_OUTBOX_KEY_FILE", &key_file);
 

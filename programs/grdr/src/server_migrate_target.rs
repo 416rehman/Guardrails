@@ -96,6 +96,12 @@ pub(super) fn required_targets(
     if opts.postgres_dsn.is_none_or(|d| d.trim().is_empty()) {
         return Err(missing("--postgres-dsn", "GRDR_POSTGRES_DSN"));
     }
+    if opts.operator_dsn.is_none_or(|d| d.trim().is_empty()) {
+        return Err(missing(
+            "--postgres-operator-dsn",
+            "GRDR_POSTGRES_OPERATOR_DSN",
+        ));
+    }
     if profile == ProfileKind::Distributed && opts.nats_url.is_none_or(|u| u.trim().is_empty()) {
         return Err(missing("--nats-url", "GRDR_NATS_URL"));
     }
@@ -111,6 +117,7 @@ pub(super) fn preflight_gate(
 ) -> Result<(), CodedError> {
     let mut pf = PreflightOptions::for_profile(profile.as_str());
     pf.postgres_dsn = opts.postgres_dsn;
+    pf.operator_dsn = opts.operator_dsn;
     pf.boot_ca_pem = opts.ca_pem;
     pf.nats_url = opts.nats_url;
     pf.nats_credentials = opts.nats_credentials;
@@ -146,7 +153,14 @@ pub(super) fn connect(
     let policy = BackendTransportPolicy::for_profile(profile)?;
     let dsn = opts.postgres_dsn.unwrap_or_default();
     let config = PostgresConfig::parse_dsn_for_policy(dsn, policy, opts.ca_pem)?;
-    let relational = Arc::new(PostgresRelationalStore::connect(config)?);
+    let operator = PostgresConfig::parse_dsn_for_policy(
+        opts.operator_dsn.unwrap_or_default(),
+        policy,
+        opts.ca_pem,
+    )?;
+    let relational = Arc::new(PostgresRelationalStore::connect_with_operator(
+        config, operator,
+    )?);
     relational.check_runtime_schema()?;
     let bus = match profile {
         ProfileKind::Distributed => {

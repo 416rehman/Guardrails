@@ -35,6 +35,10 @@ impl Drop for LeaseCleanup<'_> {
     }
 }
 
+fn operator_dsn() -> String {
+    std::env::var("GRDR_TEST_POSTGRES_OPERATOR_DSN").unwrap()
+}
+
 fn ha_transport_policy() -> grdr_ports::transport::BackendTransportPolicy {
     grdr_ports::transport::BackendTransportPolicy::for_profile(ProfileKind::Ha).unwrap()
 }
@@ -67,10 +71,16 @@ async fn begin_ha_pg_test(
         .await;
     let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
     ensure_schema(&dsn);
-    let cfg = grdr_rel_postgres::PostgresConfig::parse_dsn(&dsn)
-        .unwrap()
-        .with_transport_policy(ha_transport_policy());
-    let pg = grdr_rel_postgres::PostgresRelationalStore::connect(cfg).unwrap();
+    let login = |dsn: &str| {
+        grdr_rel_postgres::PostgresConfig::parse_dsn(dsn)
+            .unwrap()
+            .with_transport_policy(ha_transport_policy())
+    };
+    let pg = grdr_rel_postgres::PostgresRelationalStore::connect_with_operator(
+        login(&dsn),
+        login(&operator_dsn()),
+    )
+    .unwrap();
     for &ns in grdr_ports::operator_namespaces::OPERATOR_ONLY_NAMESPACES {
         for (key, _) in pg.list_operator_kv(ns).unwrap() {
             pg.delete_operator_kv(ns, &key).unwrap();
@@ -100,6 +110,7 @@ fn replica(dsn: &str, dir: &std::path::Path, name: &str) -> (AppState, Router) {
     }
     let backend = StorageBackend::Ha {
         postgres_dsn: dsn.to_owned().into(),
+        operator_dsn: operator_dsn().into(),
         object_store_dir: dir.join("objects"),
         state_dir: dir.join(name),
     };

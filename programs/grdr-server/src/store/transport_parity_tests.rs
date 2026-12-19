@@ -13,18 +13,21 @@ use zeroize::Zeroizing;
 use super::{AppState, BackendTrust, SeedMode, StorageBackend, validate_backend_endpoints};
 
 fn backend_for(case: &BackendTransportCase, dsn: String, dir: PathBuf) -> StorageBackend {
+    let operator_dsn = Zeroizing::new(dsn.replacen("//grdr@", "//grdr_operator@", 1));
     let postgres_dsn = Zeroizing::new(dsn);
     let object_store_dir = dir.join("blobs");
     let state_dir = dir.join("state");
     match (case.profile, case.nats_url) {
         (ProfileKind::Distributed, Some(nats_url)) => StorageBackend::Distributed {
             postgres_dsn,
+            operator_dsn,
             nats_url: nats_url.to_owned(),
             object_store_dir,
             state_dir,
         },
         (ProfileKind::Ha, None) => StorageBackend::Ha {
             postgres_dsn,
+            operator_dsn,
             object_store_dir,
             state_dir,
         },

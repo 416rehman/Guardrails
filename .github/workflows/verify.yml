@@ -249,11 +249,14 @@ jobs:
           sudo systemctl start postgresql
           owner_pw=$(openssl rand -hex 24)
           runtime_pw=$(openssl rand -hex 24)
+          operator_pw=$(openssl rand -hex 24)
           echo "::add-mask::$owner_pw"
           echo "::add-mask::$runtime_pw"
-          sudo -u postgres psql -v ON_ERROR_STOP=1 -q -v owner_pw="$owner_pw" -v runtime_pw="$runtime_pw" <<'SQL'
+          echo "::add-mask::$operator_pw"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -q -v owner_pw="$owner_pw" -v runtime_pw="$runtime_pw" -v operator_pw="$operator_pw" <<'SQL'
           CREATE ROLE grdr_owner LOGIN SUPERUSER PASSWORD :'owner_pw';
           CREATE ROLE grdr_runtime LOGIN PASSWORD :'runtime_pw';
+          CREATE ROLE grdr_operator LOGIN PASSWORD :'operator_pw';
           CREATE DATABASE guardrails OWNER grdr_owner;
           \connect guardrails
           ALTER DEFAULT PRIVILEGES FOR ROLE grdr_owner

@@ -26,13 +26,15 @@ pub(crate) enum ServerBus {
 impl ServerRelational {
     pub(crate) fn connect_postgres_store(
         dsn: &str,
+        operator_dsn: &str,
         policy: BackendTransportPolicy,
         ca_pem: Option<&str>,
         token_use_timeout_ms: u32,
     ) -> Result<std::sync::Arc<PostgresRelationalStore>, CodedError> {
         let config = PostgresConfig::parse_dsn_for_policy(dsn, policy, ca_pem)?
             .with_token_use_statement_timeout_ms(token_use_timeout_ms);
-        let store = PostgresRelationalStore::connect(config)?;
+        let operator = PostgresConfig::parse_dsn_for_policy(operator_dsn, policy, ca_pem)?;
+        let store = PostgresRelationalStore::connect_with_operator(config, operator)?;
         store.check_runtime_schema()?;
         grdr_server_config::state_layout::refuse_unfinished_import(
             &store,

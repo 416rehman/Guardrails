@@ -62,6 +62,24 @@ impl BootConfig {
         Err(invalid(problem.into()))
     }
 
+    /// Checks the Operator Plane's own PostgreSQL connection (`D-70`): the `ha` and `distributed`
+    /// profiles need it, and `embedded` has no database role to give it.
+    pub fn validate_operator_database(
+        &self,
+        has_operator_database: bool,
+    ) -> Result<(), CodedError> {
+        let problem = match (self.profile, has_operator_database) {
+            (ProfileKind::Embedded, true) => {
+                "Embedded storage cannot use an operator PostgreSQL DSN"
+            }
+            (ProfileKind::Ha | ProfileKind::Distributed, false) => {
+                "HA and distributed storage require an operator PostgreSQL DSN (`storage.database.operator_dsn_file`)"
+            }
+            _ => return Ok(()),
+        };
+        Err(invalid(problem.into()))
+    }
+
     /// Checks that the current server can enforce every requested listener, TLS, and Keys option.
     pub fn validate_server_support(&self) -> Result<(), CodedError> {
         if !matches!(self.keys, KeysConfig::Local) {
@@ -231,6 +249,11 @@ pub(crate) fn resolve_file(
             "storage.database.dsn_file",
             storage.database.dsn_file,
             base_for("storage.database.dsn_file"),
+        )?,
+        database_operator_dsn_file: clean_optional_path(
+            "storage.database.operator_dsn_file",
+            storage.database.operator_dsn_file,
+            base_for("storage.database.operator_dsn_file"),
         )?,
         bus_url: clean_optional_text("storage.bus.url", storage.bus.url)?,
         bus_credentials_file: clean_optional_path(

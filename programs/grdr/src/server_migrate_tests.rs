@@ -37,6 +37,10 @@ const STATE_FILES: &[(&str, &[u8])] = &[
     ("lake.kek", b"lake-kek-bytes"),
     ("deployment.id", b"dep-0001"),
     ("federation.json", b"{\"sealed\":\"federation\"}"),
+    (
+        "operator-audit.anchor",
+        b"{\"entry_count\":4,\"signature_b64\":\"c2ln\"}",
+    ),
 ];
 const DELEGATION: &str = "dlg-7";
 /// The highest fence the seeded embedded install's bus consumer accepted.
@@ -74,6 +78,7 @@ impl Fixture {
             target_data_dir: None,
             target_object_store_dir: Some(&self.bucket),
             postgres_dsn: Some("postgres://grdr@127.0.0.1:1/grdr?sslmode=verify-full"),
+            operator_dsn: Some("postgres://grdr_operator@127.0.0.1:1/grdr?sslmode=verify-full"),
             nats_url: Some("tls://127.0.0.1:1"),
             nats_credentials: None,
             ca_pem: None,
@@ -322,6 +327,11 @@ fn migrate_refuses_missing_or_unsupported_targets_before_touching_anything() {
         migrate_embedded(&opts).unwrap_err().code,
         CODE_MIGRATE_INVALID_TARGET
     );
+    let mut no_operator = fx.opts("ha");
+    no_operator.operator_dsn = None;
+    let err = migrate_embedded(&no_operator).unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_INVALID_TARGET);
+    assert!(err.message.contains("--postgres-operator-dsn"), "{err:?}");
     assert_eq!(
         migrate_embedded(&fx.opts("embedded")).unwrap_err().code,
         CODE_MIGRATE_INVALID_TARGET

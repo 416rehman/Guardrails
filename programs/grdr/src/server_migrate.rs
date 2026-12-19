@@ -70,6 +70,8 @@ pub struct MigrateOptions<'a> {
     /// The cluster's `storage.object_store.dir`.
     pub target_object_store_dir: Option<&'a Path>,
     pub postgres_dsn: Option<&'a str>,
+    /// The cluster's operator login (`grdr_operator`), which the operator realm's rows go through.
+    pub operator_dsn: Option<&'a str>,
     pub nats_url: Option<&'a str>,
     pub nats_credentials: Option<&'a str>,
     pub ca_pem: Option<&'a str>,

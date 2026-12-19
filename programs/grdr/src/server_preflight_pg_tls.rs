@@ -9,7 +9,7 @@ use grdr_model::CodedError;
 use grdr_ports::transport::BackendTransportPolicy;
 use grdr_rel_postgres::{
     CODE_PG_IO, PostgresConfig, PostgresSslMode, PostgresTransport,
-    inspect_postgres_runtime_schema, tls_server_end_point_binding,
+    inspect_postgres_runtime_schema, tls_server_end_point_binding, verify_operator_role,
 };
 
 use crate::server_preflight::pg_scram::{authenticate_pg, query_pg_epoch, query_pg_rows};
@@ -145,26 +145,7 @@ pub(super) fn probe_postgres(
                     )));
                 }
             }
-            let write_res = tls_stream.write_all(&[b'X', 0, 0, 0, 4]);
-            tls_stream.conn.send_close_notify();
-            if let Err(err) = write_res.and_then(|()| tls_stream.flush())
-                && !matches!(
-                    err.kind(),
-                    ErrorKind::BrokenPipe
-                        | ErrorKind::ConnectionReset
-                        | ErrorKind::ConnectionAborted
-                        | ErrorKind::UnexpectedEof
-                )
-            {
-                checks.push(raw_to_check(pg_res(
-                    "PF-07",
-                    "postgres_tls_termination",
-                    ProbeOutcomeKind::Fail,
-                    ErrCodeSlot::PgTcp,
-                    format!("PostgreSQL TLS session termination failed: {err}"),
-                    Some("Verify PostgreSQL TLS connection stability."),
-                )));
-            }
+            close_session(&mut tls_stream, checks);
         }
         Err(detail) => {
             checks.push(raw_to_check(pg_res(
@@ -176,6 +157,120 @@ pub(super) fn probe_postgres(
                 Some("Enable ssl = on with valid certificates on PostgreSQL 18."),
             )));
         }
+    }
+}
+
+/// Logs in as the operator role and checks it holds `operator_kv` and nothing more.
+pub(super) fn probe_operator_login(
+    cfg: &PostgresConfig,
+    thresholds: &PreflightThresholds,
+    checks: &mut Vec<PreflightCheck>,
+) {
+    let PostgresTransport::TcpWire {
+        endpoint,
+        user,
+        database,
+        password,
+    } = &cfg.transport
+    else {
+        return;
+    };
+    let mut report = |kind, err_slot, detail: String, remedy| {
+        checks.push(raw_to_check(pg_res(
+            "PF-06",
+            "postgres_operator_role",
+            kind,
+            err_slot,
+            detail,
+            remedy,
+        )));
+    };
+    if cfg.ssl_mode == PostgresSslMode::Disable {
+        report(
+            ProbeOutcomeKind::Warn,
+            ErrCodeSlot::None,
+            "PostgreSQL sslmode=disable: the operator login was not probed.".into(),
+            Some("Set sslmode=verify-full on GRDR_POSTGRES_OPERATOR_DSN."),
+        );
+        return;
+    }
+    let mut stream = match upgrade_pg_ssl_and_tls(cfg, endpoint, thresholds) {
+        Ok(stream) => stream,
+        Err(detail) => {
+            report(
+                ProbeOutcomeKind::Fail,
+                ErrCodeSlot::PgTcp,
+                detail,
+                Some("Enable ssl = on with valid certificates on PostgreSQL 18."),
+            );
+            return;
+        }
+    };
+    let peer_binding = stream
+        .conn
+        .peer_certificates()
+        .and_then(|certs| certs.first())
+        .map(|leaf| tls_server_end_point_binding(leaf.as_ref()));
+    let login = authenticate_pg(
+        &mut stream,
+        user,
+        database,
+        password.as_deref().map(String::as_str),
+        peer_binding.as_deref(),
+        thresholds,
+    );
+    match login {
+        Err(detail) => report(
+            ProbeOutcomeKind::Fail,
+            ErrCodeSlot::PgTcp,
+            detail,
+            Some("Check the grdr_operator password and that the role may connect to the database."),
+        ),
+        Ok(()) => match verify_operator_role(|sql| {
+            query_pg_rows(&mut stream, sql, thresholds).map_err(schema_query_error)
+        }) {
+            Ok(()) => report(
+                ProbeOutcomeKind::Pass,
+                ErrCodeSlot::None,
+                "The operator role holds operator_kv and nothing more.".into(),
+                None,
+            ),
+            Err(err) => report(
+                ProbeOutcomeKind::Fail,
+                ErrCodeSlot::PgConfig,
+                err.message,
+                Some(
+                    "Migrate the schema as the owner role so the operator role is granted operator_kv only.",
+                ),
+            ),
+        },
+    }
+    close_session(&mut stream, checks);
+}
+
+fn close_session(
+    stream: &mut rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
+    checks: &mut Vec<PreflightCheck>,
+) {
+    let write_res = stream.write_all(&[b'X', 0, 0, 0, 4]);
+    stream.conn.send_close_notify();
+    if let Err(err) = write_res.and_then(|()| stream.flush())
+        && !matches!(
+            err.kind(),
+            ErrorKind::BrokenPipe
+                | ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::UnexpectedEof
+        )
+    {
+        checks.push(raw_to_check(pg_res(
+            "PF-07",
+            "postgres_tls_termination",
+            ProbeOutcomeKind::Fail,
+            ErrCodeSlot::PgTcp,
+            format!("PostgreSQL TLS session termination failed: {err}"),
+            Some("Verify PostgreSQL TLS connection stability."),
+        )));
     }
 }
 

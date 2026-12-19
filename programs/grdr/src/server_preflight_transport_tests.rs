@@ -19,7 +19,9 @@ fn preflight_judges_shared_backend_transport_cases() {
     for case in BACKEND_TRANSPORT_CASES {
         let dsn = case.postgres_dsn_in(&base).unwrap();
         let mut opts = PreflightOptions::for_profile(case.profile.as_str());
+        let operator_dsn = dsn.replacen("//grdr@", "//grdr_operator@", 1);
         opts.postgres_dsn = Some(&dsn);
+        opts.operator_dsn = Some(&operator_dsn);
         opts.boot_ca_pem = Some(DEPLOYMENT_CA_PEM);
         opts.nats_url = case.nats_url;
         opts.object_store_dir = Some(&object_store_dir);

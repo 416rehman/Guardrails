@@ -93,6 +93,7 @@ pub(crate) struct StorageKeys {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DatabaseKeys {
     pub(crate) dsn_file: Option<PathBuf>,
+    pub(crate) operator_dsn_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -153,6 +154,7 @@ pub struct BootConfig {
     pub operator: OperatorConfig,
     pub management_listen: Option<String>,
     pub database_dsn_file: Option<PathBuf>,
+    pub database_operator_dsn_file: Option<PathBuf>,
     pub bus_url: Option<String>,
     pub bus_credentials_file: Option<PathBuf>,
     pub outbox_key_file: Option<PathBuf>,
@@ -303,6 +305,11 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
         key: "storage.database.dsn_file",
         env: "GRDR_POSTGRES_DSN_FILE",
         apply: |f, v| set_path(&mut f.storage.database.dsn_file, v),
+    },
+    BootKey {
+        key: "storage.database.operator_dsn_file",
+        env: "GRDR_POSTGRES_OPERATOR_DSN_FILE",
+        apply: |f, v| set_path(&mut f.storage.database.operator_dsn_file, v),
     },
     BootKey {
         key: "storage.bus.url",

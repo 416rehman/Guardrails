@@ -190,6 +190,9 @@ export function checkHelmCharts(ctx, errors) {
       !haOut.includes("key: migration-url")) {
     errors.push("grdr-server ha profile must run schema migrations with separate database credentials");
   }
+  if (!haOut.includes("name: GRDR_POSTGRES_OPERATOR_DSN") || !haOut.includes("key: operator-database-url")) {
+    errors.push("grdr-server ha profile must give the server the operator database login");
+  }
   if (!haOut.includes("name: console-sec") || !haOut.includes("key: api-token")) {
     errors.push("grdr-server ha profile must pass the Console credential to the server");
   }
@@ -294,6 +297,10 @@ export function checkHelmCharts(ctx, errors) {
     ...validHa,
     "--set", "storage.database.migrationUrlKey=database-url",
   ], "shared ha database secret key", errors, "storage.database.migrationUrlKey must name a separate Secret key");
+  assertCommandFails("helm", [
+    ...validHa,
+    "--set", "storage.database.operatorUrlKey=database-url",
+  ], "shared operator database secret key", errors, "storage.database.operatorUrlKey must name a separate Secret key");
   assertCommandFails("helm", [...validEmbedded, "--set", "upgrade.strategy=Recreate"], "embedded Recreate", errors);
   assertCommandFails("helm", [...validHa, "--set", "storage.database.sslMode=require"], "sslMode=require", errors);
   assertCommandFails("helm", [...validHa, "--set", "extraEnv[0].name=GRDR_API_TOKEN", "--set", "extraEnv[0].value=x"], "extraEnv secret override", errors);

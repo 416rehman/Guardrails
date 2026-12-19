@@ -3,7 +3,10 @@
 
 use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
 use grdr_ports::transport::{BackendConnection, BackendTransportPolicy, s3_endpoint_verification};
-use grdr_rel_postgres::{POSTGRES_MIGRATIONS, PostgresConfig, PostgresTransport};
+use grdr_rel_postgres::{
+    OPERATOR_DATABASE_ROLE, POSTGRES_MIGRATIONS, PostgresConfig, PostgresTransport,
+    check_operator_connection,
+};
 
 use crate::server_preflight::nats_probes;
 use crate::server_preflight::pg_tls_probes;
@@ -119,10 +122,60 @@ impl BackendProbe<'_> {
                     )));
                     pg_tls_probes::probe_postgres(&cfg, opts.pg_clock_probe, thresholds, checks);
                 }
+                self.check_operator_login(&cfg, checks);
             }
             Err(err) => checks.push(mk_check(
                 "PF-06",
                 "postgres_18_dsn",
+                CheckOutcome::Fail,
+                err.message,
+                Some(err.code),
+                Some(err.next_step.as_str()),
+            )),
+        }
+    }
+
+    /// The Operator Plane connects as its own database role, never as the application's.
+    fn check_operator_login(&self, application: &PostgresConfig, checks: &mut Vec<PreflightCheck>) {
+        let Self {
+            opts,
+            policy,
+            probe_network,
+            thresholds,
+        } = *self;
+        let Some(dsn) = opts.operator_dsn else {
+            checks.push(mk_check(
+                "PF-06",
+                "postgres_operator_dsn",
+                CheckOutcome::Fail,
+                format!(
+                    "Missing the operator PostgreSQL DSN for the `{OPERATOR_DATABASE_ROLE}` login."
+                ),
+                Some(CODE_PG_DSN.into()),
+                Some("Provide GRDR_POSTGRES_OPERATOR_DSN or storage.database.operator_dsn_file."),
+            ));
+            return;
+        };
+        let parsed = PostgresConfig::parse_dsn_for_policy(dsn, policy, opts.boot_ca_pem).and_then(
+            |operator| check_operator_connection(application, &operator).map(|()| operator),
+        );
+        match parsed {
+            Ok(operator) => {
+                checks.push(mk_check(
+                    "PF-06",
+                    "postgres_operator_dsn",
+                    CheckOutcome::Pass,
+                    format!("The operator DSN logs in as `{OPERATOR_DATABASE_ROLE}` on the application database."),
+                    None,
+                    None,
+                ));
+                if probe_network {
+                    pg_tls_probes::probe_operator_login(&operator, thresholds, checks);
+                }
+            }
+            Err(err) => checks.push(mk_check(
+                "PF-06",
+                "postgres_operator_dsn",
                 CheckOutcome::Fail,
                 err.message,
                 Some(err.code),

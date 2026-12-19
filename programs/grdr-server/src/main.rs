@@ -140,11 +140,13 @@ async fn main() -> ExitCode {
     }
     let BootReferences {
         database_dsn,
+        operator_database_dsn,
         bus_credentials,
         tokens,
         ca_pem,
     } = match boot.resolve_references(
         args.postgres_dsn.map(SecretToken::expose_for_boot),
+        args.postgres_operator_dsn.map(SecretToken::expose_for_boot),
         args.api_token.map(SecretToken::expose_for_boot),
         args.operator_token.map(SecretToken::expose_for_boot),
         args.enroll_token.map(SecretToken::expose_for_boot),
@@ -157,7 +159,10 @@ async fn main() -> ExitCode {
         }
     };
 
-    if let Err(err) = boot.validate_storage(database_dsn.is_some()) {
+    if let Err(err) = boot
+        .validate_storage(database_dsn.is_some())
+        .and_then(|()| boot.validate_operator_database(operator_database_dsn.is_some()))
+    {
         error!(code = %err.code, message = %err.message, "Invalid boot storage configuration");
         return ExitCode::FAILURE;
     }
@@ -167,6 +172,7 @@ async fn main() -> ExitCode {
         args.memory,
         boot.data_dir.take(),
         database_dsn,
+        operator_database_dsn,
         boot.bus_url.take(),
         boot.object_store.dir.take(),
     ) {

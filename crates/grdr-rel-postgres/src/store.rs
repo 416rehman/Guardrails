@@ -29,6 +29,8 @@ pub struct PostgresRelationalStore {
     pub(crate) config: Box<PostgresConfig>,
     pub(crate) backend: StoreBackend,
     pub(crate) pool: Option<Box<PgConnectionPool>>,
+    /// The operator realm's own login (`D-70`); only `operator_kv` statements use it.
+    pub(crate) operator_pool: Option<Box<PgConnectionPool>>,
 }
 
 impl PostgresRelationalStore {
@@ -39,6 +41,7 @@ impl PostgresRelationalStore {
             config: Box::new(PostgresConfig::offline()),
             backend: StoreBackend::OfflineSqlite(Mutex::new(conn)),
             pool: None,
+            operator_pool: None,
         })
     }
 
@@ -53,6 +56,7 @@ impl PostgresRelationalStore {
                     config: Box::new(config),
                     backend: StoreBackend::WireTcp,
                     pool: Some(Box::new(pool)),
+                    operator_pool: None,
                 })
             }
         }

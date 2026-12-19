@@ -15,6 +15,7 @@ const ROOT = resolve(import.meta.dirname, "..");
 const COMPOSE_FILE = "deploy/compose/ha.yml";
 const OWNER = "grdr";
 const RUNTIME = "grdr_runtime";
+const OPERATOR = "grdr_operator";
 const READY_TIMEOUT_MS = 90_000;
 const READY_POLL_MS = 500;
 const APPLY_SCHEMA = ["-p", "grdr-rel-postgres", "--test", "live_provision", "--", "--ignored", "apply_the_schema_for_a_live_suite"];
@@ -24,6 +25,10 @@ export const SUITES = [
   {
     database: "live_sealed_import",
     cargo: ["-p", "grdr-rel-postgres", "--test", "outbox_live", "--", "--ignored", "sealed_outbox_import_keeps_the_port_contract"],
+  },
+  {
+    database: "live_operator_role",
+    cargo: ["-p", "grdr-rel-postgres", "--test", "operator_role_live", "--", "--ignored"],
   },
   {
     database: "live_delivery_signer",
@@ -148,24 +153,32 @@ function main() {
   const name = `grdr-postgres-live-${process.pid}`;
   const ownerPassword = randomBytes(18).toString("hex");
   const runtimePassword = randomBytes(18).toString("hex");
+  const operatorPassword = randomBytes(18).toString("hex");
   const caFile = join(certDir, "ca.pem");
   try {
     writeCertificates(certDir);
     const port = startPostgres(name, image, certDir, ownerPassword);
     psql(name, "postgres", `CREATE ROLE ${RUNTIME} LOGIN PASSWORD '${runtimePassword}'`);
+    // The schema step grants this login `operator_kv`, so it exists before the schema is applied.
+    psql(name, "postgres", `CREATE ROLE ${OPERATOR} LOGIN PASSWORD '${operatorPassword}'`);
     for (const suite of SUITES) {
       psql(name, "postgres", `CREATE DATABASE ${suite.database}`);
       psql(name, suite.database, [
         `GRANT CONNECT ON DATABASE ${suite.database} TO ${RUNTIME}`,
         `GRANT USAGE ON SCHEMA public TO ${RUNTIME}`,
+        `GRANT CONNECT ON DATABASE ${suite.database} TO ${OPERATOR}`,
+        `GRANT USAGE ON SCHEMA public TO ${OPERATOR}`,
         `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${RUNTIME}`,
         `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${RUNTIME}`,
       ].join("; "));
       const at = { port, database: suite.database, caFile };
       const runtimeDsn = dsn({ ...at, user: RUNTIME, password: runtimePassword });
+      const operatorDsn = dsn({ ...at, user: OPERATOR, password: operatorPassword });
       const suiteEnv = {
         ...process.env,
         GRDR_TEST_POSTGRES_DSN: runtimeDsn,
+        GRDR_TEST_POSTGRES_OPERATOR_DSN: operatorDsn,
+        GRDR_TEST_PG_OPERATOR_DSN: operatorDsn,
         GRDR_TEST_PG_DSN: dsn({ ...at, user: OWNER, password: ownerPassword }),
       };
       for (const args of [APPLY_SCHEMA, suite.cargo]) {

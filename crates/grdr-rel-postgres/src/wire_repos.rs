@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 use grdr_model::CodedError;
 use grdr_ports::{EntityKind, EntitySearchHit, MigrationRecord, TenantCtx};
 
-use crate::dialect::{PostgresSqlRegistry, PostgresStatementId, operator_realm_statements};
+use crate::dialect::{PostgresSqlRegistry, PostgresStatementId};
 use crate::store::{PostgresRelationalStore, decode_json};
 use crate::wire::WireStatement;
 use crate::wire_codec::format_pg_text_array;
@@ -105,12 +105,11 @@ pub(crate) fn wire_list_operator_kv(
     store: &PostgresRelationalStore,
     namespace: &str,
 ) -> Result<Vec<(String, String)>, CodedError> {
-    wire_list_kv_rows(
-        store,
-        &operator_realm_statements(),
-        PostgresStatementId::ListOperatorKv,
-        vec![Some(namespace.to_string())],
-    )
+    let stmts = [WireStatement {
+        sql: PostgresSqlRegistry::sql_for(PostgresStatementId::ListOperatorKv),
+        params: vec![Some(namespace.to_string())],
+    }];
+    Ok(kv_rows(&store.execute_operator_statements(&stmts)?))
 }
 
 fn wire_list_kv_rows(
@@ -123,7 +122,10 @@ fn wire_list_kv_rows(
         sql: PostgresSqlRegistry::sql_for(stmt_id),
         params,
     }];
-    let res = store.execute_wire_statements(rls, &stmts)?;
+    Ok(kv_rows(&store.execute_wire_statements(rls, &stmts)?))
+}
+
+fn kv_rows(res: &[Vec<Vec<Option<String>>>]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if let Some(rows) = res.first() {
         for cols in rows {
@@ -132,7 +134,7 @@ fn wire_list_kv_rows(
             }
         }
     }
-    Ok(out)
+    out
 }
 
 pub(crate) fn wire_search_entities(

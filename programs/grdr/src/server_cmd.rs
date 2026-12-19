@@ -20,7 +20,7 @@ use crate::server_preflight::boot::{PreflightArgs, run_preflight_command};
 /// Cluster settings a host exports for every server, which `--schema` does not use. A value
 /// read from the environment is ignored with `--schema`; the same value passed as a flag is
 /// refused, since it would have no effect.
-const IGNORED_WITH_SCHEMA: [&str; 2] = ["nats_url", "outbox_key_file"];
+const IGNORED_WITH_SCHEMA: [&str; 3] = ["nats_url", "outbox_key_file", "postgres_operator_dsn"];
 
 /// The migrate flags, with a flag that `--schema` would ignore refused at parse time.
 #[derive(Debug)]
@@ -65,6 +65,12 @@ struct MigrateFlags {
 
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     postgres_dsn: Option<String>,
+
+    /// The cluster's operator login (`grdr_operator`) for `--to ha` and `--to distributed`;
+    /// the operator realm's rows go through it. --schema ignores GRDR_POSTGRES_OPERATOR_DSN,
+    /// which cluster hosts set, and refuses the flag.
+    #[arg(long, env = "GRDR_POSTGRES_OPERATOR_DSN", hide_env_values = true)]
+    postgres_operator_dsn: Option<String>,
 
     /// NATS JetStream URL for `--to distributed`. --schema ignores GRDR_NATS_URL, which
     /// cluster hosts set, and refuses the flag.
@@ -211,6 +217,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 target_object_store_dir,
                 target_data_dir,
                 postgres_dsn,
+                postgres_operator_dsn,
                 nats_url,
                 outbox_key_file,
                 resume,
@@ -237,6 +244,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             data_dir: target_data_dir,
                             object_store_dir: target_object_store_dir,
                             postgres_dsn,
+                            operator_dsn: postgres_operator_dsn,
                             nats_url,
                             outbox_key_file,
                         },
@@ -254,6 +262,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             target_data_dir: target.data_dir.as_deref(),
                             target_object_store_dir: target.object_store_dir.as_deref(),
                             postgres_dsn: target.postgres_dsn.as_deref().map(String::as_str),
+                            operator_dsn: target.operator_dsn.as_deref().map(String::as_str),
                             nats_url: target.bus_url.as_deref(),
                             nats_credentials: target.bus_credentials.as_deref().map(String::as_str),
                             ca_pem: target.ca_pem.as_deref(),
@@ -853,6 +862,42 @@ mod tests {
         serve_empty_pg_ledger(&mut io);
     }
 
+    /// Answers the operator login probe: a startup, then the role check, which it passes.
+    fn serve_operator_login(
+        listener: &std::net::TcpListener,
+        server: std::sync::Arc<rustls::ServerConfig>,
+    ) {
+        use std::io::{Read, Write};
+
+        let (mut tcp, mut tls) = accept_pg_ssl_connection(listener, server).unwrap();
+        let mut io = rustls::Stream::new(&mut tls, &mut tcp);
+        let mut header = [0; 4];
+        io.read_exact(&mut header).unwrap();
+        let len = u32::from_be_bytes(header) as usize;
+        io.read_exact(&mut vec![0; len.saturating_sub(4)]).unwrap();
+        io.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I'])
+            .unwrap();
+        io.flush().unwrap();
+        let mut query_header = [0; 5];
+        io.read_exact(&mut query_header).unwrap();
+        assert_eq!(query_header[0], b'Q');
+        let len = u32::from_be_bytes(query_header[1..].try_into().unwrap()) as usize;
+        let mut query = vec![0; len.saturating_sub(4)];
+        io.read_exact(&mut query).unwrap();
+        assert!(
+            std::str::from_utf8(&query)
+                .unwrap()
+                .contains("pg_roles AS reachable")
+        );
+        io.write_all(&[
+            b'D', 0, 0, 0, 14, 0, 1, 0, 0, 0, 4, b't', b'r', b'u', b'e', b'Z', 0, 0, 0, 5, b'I',
+        ])
+        .unwrap();
+        io.flush().unwrap();
+        io.read_exact(&mut query_header).unwrap();
+        assert_eq!(query_header[0], b'X');
+    }
+
     fn serve_pg_version(io: &mut (impl std::io::Read + std::io::Write)) {
         let mut header = [0; 5];
         io.read_exact(&mut header).unwrap();
@@ -963,6 +1008,10 @@ mod tests {
         for (flag, value) in [
             ("--outbox-key-file", "outbox.key"),
             ("--nats-url", "nats://bus:4222"),
+            (
+                "--postgres-operator-dsn",
+                "postgres://grdr_operator@db/grdr",
+            ),
         ] {
             let explicit = cmd
                 .clone()
@@ -1006,6 +1055,8 @@ mod tests {
         let mut dist_opts = PreflightOptions::for_profile("distributed");
         dist_opts.postgres_dsn =
             Some("postgres://grdr@pg.example.test:5432/guardrails?sslmode=verify-full");
+        dist_opts.operator_dsn =
+            Some("postgres://grdr_operator@pg.example.test:5432/guardrails?sslmode=verify-full");
         dist_opts.nats_url = Some("tls://nats.example.test:4222");
         dist_opts.object_store_dir = Some(&obj_dir);
         let dist_ok = build_preflight_report(&dist_opts);
@@ -1040,7 +1091,8 @@ mod tests {
         let pg_addr = pg_listener.local_addr().unwrap();
         let srv_cfg_pg = srv_cfg.clone();
         let pg_thread = std::thread::spawn(move || {
-            serve_fresh_pg(&pg_listener, srv_cfg_pg);
+            serve_fresh_pg(&pg_listener, srv_cfg_pg.clone());
+            serve_operator_login(&pg_listener, srv_cfg_pg);
         });
 
         let nats_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1097,10 +1149,13 @@ mod tests {
         });
 
         let live_pg = format!("postgres://grdr@{pg_addr}/guardrails?sslmode=verify-full");
+        let live_operator_pg =
+            format!("postgres://grdr_operator@{pg_addr}/guardrails?sslmode=verify-full");
         let live_nats = format!("tls://{nats_addr}");
         let certs = vec![ca_path];
         let mut live_opts = PreflightOptions::for_profile("distributed");
         live_opts.postgres_dsn = Some(&live_pg);
+        live_opts.operator_dsn = Some(&live_operator_pg);
         live_opts.nats_url = Some(&live_nats);
         live_opts.nats_credentials = Some(&credentials);
         live_opts.object_store_dir = Some(&obj_dir);
@@ -1324,9 +1379,12 @@ mod tests {
         let pg_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let pg_addr = pg_listener.local_addr().unwrap();
         let pg_thread = std::thread::spawn(move || {
-            serve_fresh_pg(&pg_listener, srv_cfg);
+            serve_fresh_pg(&pg_listener, srv_cfg.clone());
+            serve_operator_login(&pg_listener, srv_cfg);
         });
         let pg_dsn = format!("postgres://grdr@{pg_addr}/guardrails?sslmode=verify-full");
+        let pg_operator_dsn =
+            format!("postgres://grdr_operator@{pg_addr}/guardrails?sslmode=verify-full");
 
         let (s3_addr, s3_ok_thread) = spawn_s3_mock(
             tls_server_cfg(&pki),
@@ -1344,6 +1402,7 @@ mod tests {
         let certs = vec![ca_path];
         let mut ok_opts = PreflightOptions::for_profile("ha");
         ok_opts.postgres_dsn = Some(&pg_dsn);
+        ok_opts.operator_dsn = Some(&pg_operator_dsn);
         ok_opts.boot_ca_pem = Some(&pki.ca_pem);
         ok_opts.object_store_endpoint = Some(&endpoint);
         ok_opts.object_store_bucket = Some("grdr-lake");

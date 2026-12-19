@@ -28,7 +28,7 @@ The setup command prints the path to `enrol.toml` in the volume. Copy it out wit
 
 For a mounted certificate, add read-only certificate directory mounts to the service and use `server init --tls mounted` with the paths inside the container. See the [server setup options](../../programs/grdr-server/README.md).
 
-The `ha` file requires `GRDR_PUBLIC_URL` set to the shared HTTPS Console origin, `GRDR_OPERATOR_HOST` set to the HTTPS Operator hostname, and three distinct tokens in `GRDR_API_TOKEN`, `GRDR_OPERATOR_TOKEN` and `GRDR_ENROLL_TOKEN`. Set `GRDR_CONSOLE_TLS_DIR` and `GRDR_OPERATOR_TLS_DIR` to directories containing the PEM certificate chain (`tls.crt`) and private key (`tls.key`) for each listener. It also needs `GRDR_POSTGRES_PASSWORD`, `GRDR_OUTBOX_KEY_FILE` (a root-owned 32-byte key file readable by group `65532`), and the files named by `GRDR_CA_CERT_FILE`, `GRDR_PG_TLS_CERT_FILE` and `GRDR_PG_TLS_KEY_FILE`. Use `sslmode=verify-full` in both `GRDR_SCHEMA_POSTGRES_DSN` (the migration owner) and `GRDR_POSTGRES_DSN` (the application role).
+The `ha` file requires `GRDR_PUBLIC_URL` set to the shared HTTPS Console origin, `GRDR_OPERATOR_HOST` set to the HTTPS Operator hostname, and three distinct tokens in `GRDR_API_TOKEN`, `GRDR_OPERATOR_TOKEN` and `GRDR_ENROLL_TOKEN`. Set `GRDR_CONSOLE_TLS_DIR` and `GRDR_OPERATOR_TLS_DIR` to directories containing the PEM certificate chain (`tls.crt`) and private key (`tls.key`) for each listener. It also needs `GRDR_POSTGRES_PASSWORD`, `GRDR_OUTBOX_KEY_FILE` (a root-owned 32-byte key file readable by group `65532`), and the files named by `GRDR_CA_CERT_FILE`, `GRDR_PG_TLS_CERT_FILE` and `GRDR_PG_TLS_KEY_FILE`. Use `sslmode=verify-full` in `GRDR_SCHEMA_POSTGRES_DSN` (the migration owner), `GRDR_POSTGRES_DSN` (the application role) and `GRDR_POSTGRES_OPERATOR_DSN` (the `grdr_operator` login the Operator Plane uses).
 
 For a fresh local database, bring up the `postgres` service first and provision the application login. As the migration owner, grant it default table and sequence privileges before running `docker compose -f deploy/compose/ha.yml up --build`. The `grdr-schema` service completes before the server starts. The migration ledger accepts changes only from the owner, and `grdr_delivery_key` / `grdr_job_fence` revoke write privileges on creation.
 
@@ -43,6 +43,14 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO grdr_runtime;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
     GRANT USAGE, SELECT ON SEQUENCES TO grdr_runtime;
+```
+
+Create the `grdr_operator` login before the schema service runs. The schema step grants it `operator_kv` and takes that table away from every other role, `grdr_runtime` included, so give it no default privileges.
+
+```sql
+CREATE ROLE grdr_operator LOGIN PASSWORD '<password>';
+GRANT CONNECT ON DATABASE grdr TO grdr_operator;
+GRANT USAGE ON SCHEMA public TO grdr_operator;
 ```
 
 ## Related

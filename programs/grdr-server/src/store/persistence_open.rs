@@ -100,11 +100,13 @@ impl EmbeddedStorage {
         state_dir: &Path,
         object_store_dir: &Path,
         postgres_dsn: &str,
+        operator_dsn: &str,
         policy: BackendTransportPolicy,
         trust: BackendTrust<'_>,
     ) -> Result<Self, CodedError> {
         let dir_lock = lock_state_dir(state_dir)?;
-        let (relational, jobs) = connect_cluster_database(postgres_dsn, policy, trust.ca_pem)?;
+        let (relational, jobs) =
+            connect_cluster_database(postgres_dsn, operator_dsn, policy, trust.ca_pem)?;
         let bus = ServerBus::Log(SqliteLogBus::open(
             &state_dir.join(grdr_server_config::state_layout::BUS_FILE),
         )?);
@@ -125,12 +127,14 @@ impl EmbeddedStorage {
         state_dir: &Path,
         object_store_dir: &Path,
         postgres_dsn: &str,
+        operator_dsn: &str,
         nats_url: &str,
         policy: BackendTransportPolicy,
         trust: BackendTrust<'_>,
     ) -> Result<Self, CodedError> {
         let dir_lock = lock_state_dir(state_dir)?;
-        let (relational, jobs) = connect_cluster_database(postgres_dsn, policy, trust.ca_pem)?;
+        let (relational, jobs) =
+            connect_cluster_database(postgres_dsn, operator_dsn, policy, trust.ca_pem)?;
         let nats_cfg =
             NatsConfig::for_policy(nats_url, trust.ca_pem, trust.bus_credentials, policy)?;
         let bus = ServerBus::Nats(NatsJetStreamBus::connect(nats_cfg)?);
@@ -179,12 +183,14 @@ impl EmbeddedStorage {
 /// the same writer lease.
 fn connect_cluster_database(
     postgres_dsn: &str,
+    operator_dsn: &str,
     policy: BackendTransportPolicy,
     ca_pem: Option<&str>,
 ) -> Result<(ServerRelational, Arc<dyn JobPort + Send + Sync>), CodedError> {
     let token_use_timeout_ms = limits()?.server.federation.token_use_timeout_ms;
     let store = ServerRelational::connect_postgres_store(
         postgres_dsn,
+        operator_dsn,
         policy,
         ca_pem,
         token_use_timeout_ms,

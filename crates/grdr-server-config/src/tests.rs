@@ -761,3 +761,43 @@ fn outbox_key_file_reads_boot_and_env_and_rejects_embedded_or_missing_ha() {
     assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID);
     assert_eq!(emb_cfg.public_url_https(), None);
 }
+
+#[test]
+fn operator_dsn_file_reads_boot_and_env_and_is_required_only_by_cluster_profiles() {
+    let path = write_file(
+        "ha-operator-dsn",
+        "[server]\nprofile = \"ha\"\npublic_url = \"https://grdr.example.invalid\"\ndata_dir = \"/var/lib/grdr\"\n\n[storage.database]\noperator_dsn_file = \"/etc/grdr/secrets/operator-dsn\"\n",
+    );
+    let cfg = load(Some(&path), &BTreeMap::new())
+        .unwrap()
+        .resolve()
+        .unwrap();
+    assert_eq!(
+        cfg.database_operator_dsn_file,
+        Some(PathBuf::from("/etc/grdr/secrets/operator-dsn"))
+    );
+    assert!(cfg.validate_operator_database(true).is_ok());
+    let missing = cfg.validate_operator_database(false).unwrap_err();
+    assert_eq!(missing.code, CODE_BOOT_CONFIG_INVALID);
+    assert!(missing.message.contains("operator PostgreSQL DSN"));
+
+    let env = BTreeMap::from([(
+        "GRDR_POSTGRES_OPERATOR_DSN_FILE",
+        "/run/secrets/operator-dsn",
+    )]);
+    let overridden = load(Some(&path), &env).unwrap().resolve().unwrap();
+    assert_eq!(
+        overridden.database_operator_dsn_file,
+        Some(PathBuf::from("/run/secrets/operator-dsn"))
+    );
+
+    let embedded = BootSettings::load_unchecked(None, &no_env)
+        .unwrap()
+        .resolve()
+        .unwrap();
+    assert!(embedded.validate_operator_database(false).is_ok());
+    assert_eq!(
+        embedded.validate_operator_database(true).unwrap_err().code,
+        CODE_BOOT_CONFIG_INVALID
+    );
+}

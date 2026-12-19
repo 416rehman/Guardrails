@@ -42,6 +42,14 @@ In the `ha` and `distributed` profiles the server refuses to start, and `grdr se
 
 When `tls.ca_file` is set, PostgreSQL and NATS trust only that bundle; public and operating-system roots are not added. A PostgreSQL `sslrootcert` replaces `tls.ca_file` for that connection. Without either, the bundled public roots and the operating-system store verify the server.
 
+## The Operator Plane's database login
+
+The `ha` and `distributed` profiles connect to PostgreSQL twice. The application role (`GRDR_POSTGRES_DSN`) serves customer data and has no privilege on `operator_kv`, the table that holds the Operator Plane's settings, sessions and audit ledger. The Operator Plane connects as its own login, `grdr_operator` (`GRDR_POSTGRES_OPERATOR_DSN`, or `storage.database.operator_dsn_file`), which holds that table and nothing else. Both DSNs name the same host, port and database; the server refuses to start when the operator DSN uses another user or another database, and `grdr server preflight` checks that the role holds exactly those privileges.
+
+Create the login before `grdr server migrate --schema`: the migration grants it `operator_kv` and revokes the table from every other role. Give it `CONNECT` on the database and `USAGE` on the schema, and no default privileges.
+
+The operator audit ledger's high-water mark is kept outside the database too, in `operator-audit.anchor` in the server's data directory (`embedded`) or state directory (`ha`, `distributed`), signed with the server's key. A server raises it before an audit entry counts as written and checks it on every verification, so someone who can write every operator table cannot roll the ledger back unnoticed. `grdr server migrate --from-data-dir` carries the file into the cluster's state directory. A server that has no anchor yet takes the ledger as it stands and anchors it.
+
 ## Preflight Verification
 
 Run preflight checks before starting or upgrading a deployment profile:
@@ -57,6 +65,8 @@ Add `--check-object-store-data` to also write, read back, list, range-read, over
 ## Move an embedded install to `ha` or `distributed`
 
 Stop the embedded server first and run the migration as the account the cluster server runs as, so the files it writes belong to that account. Pass the cluster's boot configuration with `--config`: the migration then writes exactly where the cluster reads (`server.data_dir` and `storage.object_store.dir`) and uses its database, bus and trust anchors. Without `--config`, pass `--to`, `--target-object-store-dir` (and `--target-data-dir` when the state directory is not the `<object-store-dir>-state` sibling), `--postgres-dsn` and, for `distributed`, `--nats-url`. A flag may repeat the configuration but never contradict it.
+
+The migration writes the Operator Plane's records through the cluster's operator login, so it needs `--postgres-operator-dsn` (`GRDR_POSTGRES_OPERATOR_DSN`) beside `--postgres-dsn`, or both from `--config`.
 
 `--to ha` copies the embedded server into PostgreSQL and the cluster directories; `--to distributed` instead replays the bus messages no consumer has processed yet onto NATS JetStream. The command runs the same checks as preflight before it writes anything, and refuses a database, bus or directory that already holds data, a data directory holding files the server does not own, and an embedded server that is still running. It copies every organisation's records, the event lake and its catalogue, the signing key, lake key, deployment ID, federation, response and job state, and verifies each one by count and SHA-256 digest (`keyed per-run hmac-sha256` for `outbox-jobs.sqlite3`, so the printed digest reveals nothing about endpoint tokens). Files are written to hidden staging directories and moved into place together only after every check matches. If anything fails, the database stays marked incomplete, cluster servers refuse to start on it, and the command exits non-zero; rerun with `--resume` from the same embedded directory to finish it.
 
@@ -75,7 +85,7 @@ A resumed migration needs the outbox key even when the embedded server no longer
 ```powershell
 cargo run -p grdr -- server migrate --config ./grdr-server.toml --from-data-dir ./grdr-data --dry-run
 cargo run -p grdr -- server migrate --config ./grdr-server.toml --from-data-dir ./grdr-data
-cargo run -p grdr -- server migrate --to ha --from-data-dir ./grdr-data --target-object-store-dir ./grdr-object-store --postgres-dsn "$env:GRDR_POSTGRES_DSN" --outbox-key-file ./outbox.key
+cargo run -p grdr -- server migrate --to ha --from-data-dir ./grdr-data --target-object-store-dir ./grdr-object-store --postgres-dsn "$env:GRDR_POSTGRES_DSN" --postgres-operator-dsn "$env:GRDR_POSTGRES_OPERATOR_DSN" --outbox-key-file ./outbox.key
 ```
 
 Consult [RB-02 Upgrade and Rollback](../../runbooks/RB-02-release-upgrade-rollback.md) before hopping minor versions.

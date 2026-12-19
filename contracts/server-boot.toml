@@ -16,6 +16,7 @@
 # server.operator.token_file          GRDR_OPERATOR_TOKEN_FILE    GRDR_OPERATOR_TOKEN carries the value
 # server.management.listen            GRDR_MANAGEMENT_BIND        unset: no /livez and /readyz listener
 # storage.database.dsn_file           GRDR_POSTGRES_DSN_FILE      GRDR_POSTGRES_DSN carries the value
+# storage.database.operator_dsn_file  GRDR_POSTGRES_OPERATOR_DSN_FILE  GRDR_POSTGRES_OPERATOR_DSN carries the value; the grdr_operator login, required for ha and distributed
 # storage.bus.url                     GRDR_NATS_URL
 # storage.bus.credentials_file        GRDR_NATS_CREDENTIALS_FILE   NATS .creds file for distributed
 # storage.outbox.key_file             GRDR_OUTBOX_KEY_FILE        32-byte key file for shared outbox

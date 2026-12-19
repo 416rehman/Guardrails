@@ -1126,6 +1126,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     assert_eq!(
         StorageBackend::Ha {
             postgres_dsn: "postgres://grdr@db:5432/grdr".to_owned().into(),
+            operator_dsn: "postgres://grdr_operator@db:5432/grdr".to_owned().into(),
             object_store_dir: dir.join("objects"),
             state_dir: dir.join("state"),
         }
@@ -1250,6 +1251,11 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             false,
             None,
             Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
+            Some(
+                "postgres://grdr_operator@localhost:5432/grdr"
+                    .to_owned()
+                    .into()
+            ),
             None,
             None,
         )
@@ -1263,6 +1269,11 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             true,
             None,
             Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
+            Some(
+                "postgres://grdr_operator@localhost:5432/grdr"
+                    .to_owned()
+                    .into()
+            ),
             None,
             Some(dir.join("bucket")),
         )
@@ -1276,6 +1287,11 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             false,
             Some(dir.join("bucket")),
             Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
+            Some(
+                "postgres://grdr_operator@localhost:5432/grdr"
+                    .to_owned()
+                    .into()
+            ),
             None,
             Some(dir.join("bucket")),
         )
@@ -1289,6 +1305,11 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             false,
             Some(dir.join("other").join("..").join("bucket")),
             Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
+            Some(
+                "postgres://grdr_operator@localhost:5432/grdr"
+                    .to_owned()
+                    .into()
+            ),
             None,
             Some(dir.join("bucket")),
         )
@@ -1304,6 +1325,11 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             false,
             Some(existing_bucket.join("nested-nonexistent-state")),
             Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
+            Some(
+                "postgres://grdr_operator@localhost:5432/grdr"
+                    .to_owned()
+                    .into()
+            ),
             None,
             Some(existing_bucket),
         )
@@ -1316,6 +1342,11 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
         false,
         None,
         Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
+        Some(
+            "postgres://grdr_operator@localhost:5432/grdr"
+                .to_owned()
+                .into(),
+        ),
         None,
         Some(dir.join("ha-bucket")),
     )
@@ -1375,16 +1406,23 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
         postgres_dsn: "postgres://grdr:topsecret_pg_pw@db.internal:5432/grdr?password=qpsecret"
             .to_owned()
             .into(),
+        operator_dsn: "postgres://grdr_operator:topsecret_op_pw@db.internal:5432/grdr"
+            .to_owned()
+            .into(),
         object_store_dir: dir.join("s-bucket"),
         state_dir: dir.join("s-state"),
     };
     let secret_ha_dbg = format!("{secret_ha:?}");
     assert!(!secret_ha_dbg.contains("topsecret_pg_pw"));
     assert!(!secret_ha_dbg.contains("qpsecret"));
+    assert!(!secret_ha_dbg.contains("topsecret_op_pw"));
     assert!(secret_ha_dbg.contains("[REDACTED]"));
 
     let secret_dist = StorageBackend::Distributed {
         postgres_dsn: "postgres://grdr:topsecret_pg_pw@db.internal:5432/grdr"
+            .to_owned()
+            .into(),
+        operator_dsn: "postgres://grdr_operator:topsecret_op_pw@db.internal:5432/grdr"
             .to_owned()
             .into(),
         nats_url: "nats://natsuser:natspass_secret@nats.internal:4222?token=toksecret".into(),
@@ -1393,6 +1431,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     };
     let secret_dist_dbg = format!("{secret_dist:?}");
     assert!(!secret_dist_dbg.contains("topsecret_pg_pw"));
+    assert!(!secret_dist_dbg.contains("topsecret_op_pw"));
     assert!(!secret_dist_dbg.contains("natspass_secret"));
     assert!(!secret_dist_dbg.contains("toksecret"));
     assert!(secret_dist_dbg.contains("[REDACTED]"));
@@ -1401,18 +1440,18 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     std::fs::create_dir_all(&contract_dir).unwrap();
     let db_path = contract_dir.join("relational.sqlite3");
     const NEXT_EXPAND: grdr_ports::MigrationStep = grdr_ports::MigrationStep {
-        version: 8,
-        name: "0008_expand_future",
+        version: 9,
+        name: "0009_expand_future",
         phase: grdr_ports::MigrationPhase::Expand,
         release: "0.2.0",
         requires: 0,
     };
     const NEXT_CONTRACT: grdr_ports::MigrationStep = grdr_ports::MigrationStep {
-        version: 9,
-        name: "0009_contract_future",
+        version: 10,
+        name: "0010_contract_future",
         phase: grdr_ports::MigrationPhase::Contract,
         release: "0.3.0",
-        requires: 8,
+        requires: 9,
     };
     let mut future = grdr_rel_sqlite::SQLITE_MIGRATIONS.to_vec();
     future.push(grdr_ports::DialectMigration {
