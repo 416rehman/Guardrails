@@ -33,11 +33,11 @@ mod outbox_tests;
 
 const ORG: &str = "org-embedded";
 const STATE_FILES: &[(&str, &[u8])] = &[
-    ("signing.key", b"signing-key-bytes"),
-    ("lake.kek", b"lake-kek-bytes"),
     ("deployment.id", b"dep-0001"),
     ("federation.json", b"{\"sealed\":\"federation\"}"),
 ];
+/// The embedded server's keys, which a cluster holds in its Keys back end instead of on disk.
+const KEY_FILES: [&str; 2] = ["signing.key", "lake.kek"];
 const DELEGATION: &str = "dlg-7";
 /// The highest fence the seeded embedded install's bus consumer accepted.
 const SOURCE_FENCE: u64 = 70;
@@ -77,6 +77,7 @@ impl Fixture {
             nats_url: Some("tls://127.0.0.1:1"),
             nats_credentials: None,
             ca_pem: None,
+            keys_config: None,
             outbox_key_file: None,
             dry_run: false,
             resume: false,
@@ -161,6 +162,9 @@ fn seed_source(src: &Path) {
 
     for (name, bytes) in STATE_FILES {
         std::fs::write(src.join(name), bytes).unwrap();
+    }
+    for name in KEY_FILES {
+        grdr_crypto::load_or_create_keypair(&src.join(name)).unwrap();
     }
     std::fs::write(src.join("respond-ops.json"), b"{\"respond\":1}").unwrap();
     bus.subscribe(
@@ -302,6 +306,45 @@ fn offline() -> Targets {
     offline_with(None)
 }
 
+fn source_key(fx: &Fixture, name: &str) -> grdr_crypto::SigningKeypair {
+    grdr_crypto::read_existing_keypair_with_scope(
+        &fx.src.join(name),
+        grdr_crypto::KeyFileScope::User,
+    )
+    .unwrap()
+    .unwrap()
+}
+
+/// The cluster's servers open the embedded server's keys through the Keys back end, and no
+/// key file reached `state_dir`.
+fn assert_keys_imported(fx: &Fixture, targets: &Targets, state_dir: &Path) {
+    for name in KEY_FILES {
+        assert!(!state_dir.join(name).exists(), "{name} was copied to disk");
+    }
+    let limits = grdr_schema::limits::load_embedded_limits()
+        .unwrap()
+        .server
+        .keys;
+    let port = grdr_keys::open_key_port(
+        &grdr_keys::KeyBackendConfig::default(),
+        &state_dir.join("root.key"),
+        &limits,
+    )
+    .unwrap();
+    let records = grdr_keys::KvSecretRecords::new(targets.relational.as_ref(), ctx());
+    let secrets = grdr_keys::ServerSecrets::open_or_create(port.as_ref(), &records).unwrap();
+    assert_eq!(
+        secrets.signing_key().seed_b64(),
+        source_key(fx, "signing.key").seed_b64(),
+        "the server key travels unchanged, so the operator audit ledger verifies on the cluster"
+    );
+    assert_eq!(
+        secrets.lake_kek().seed_b64(),
+        source_key(fx, "lake.kek").seed_b64(),
+        "the lake KEK travels unchanged, so existing lake objects still open"
+    );
+}
+
 fn import_lease_state(t: &Targets) -> LeaseState {
     t.leases
         .inspect_lease(IMPORT_LEASE, Timestamp::now().as_millisecond())
@@ -410,6 +453,10 @@ fn migrate_to_ha_moves_all_state_with_parity_and_refuses_a_second_run() {
     for (name, bytes) in STATE_FILES {
         assert_eq!(std::fs::read(state.join(name)).unwrap(), *bytes, "{name}");
     }
+    for name in KEY_FILES {
+        assert_eq!(count(name), Some(1), "{name} has a parity record");
+    }
+    assert_keys_imported(&fx, &targets, &state);
     assert!(state.join("lake-catalogue.sqlite3").is_file());
     assert!(!state.join("jobs.sqlite3").exists());
     let read = TenantCtx::Single(ctx());
@@ -578,32 +625,45 @@ fn migrate_writes_state_into_the_configured_data_dir() {
     let data_dir = fx.base.join("cluster-data");
     let mut opts = fx.opts("ha");
     opts.target_data_dir = Some(&data_dir);
-    let report = migrate_with_targets(&opts, &offline()).unwrap();
+    let targets = offline();
+    let report = migrate_with_targets(&opts, &targets).unwrap();
     assert_eq!(report.state_dir, data_dir.display().to_string());
-    assert_eq!(
-        std::fs::read(data_dir.join("signing.key")).unwrap(),
-        b"signing-key-bytes",
-        "the server key travels unchanged, so the operator audit ledger verifies on the cluster"
-    );
+    assert_keys_imported(&fx, &targets, &data_dir);
     assert!(!fx.state().exists());
 }
 
 #[cfg(unix)]
 #[test]
-fn migrated_key_material_is_private_whatever_the_source_mode() {
+fn migrated_state_is_private_whatever_the_source_mode() {
     use std::os::unix::fs::PermissionsExt;
     let fx = Fixture::new("modes");
-    for name in ["signing.key", "lake.kek"] {
+    std::fs::set_permissions(
+        fx.src.join("lake-catalogue.sqlite3"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    migrate_with_targets(&fx.opts("ha"), &offline()).unwrap();
+    let mode = std::fs::metadata(fx.state().join("lake-catalogue.sqlite3"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o077, 0, "lake-catalogue.sqlite3 is {mode:o}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_source_key_other_users_can_read_is_refused_before_anything_moves() {
+    use std::os::unix::fs::PermissionsExt;
+    for name in KEY_FILES {
+        let fx = Fixture::new("loose-key");
         std::fs::set_permissions(fx.src.join(name), std::fs::Permissions::from_mode(0o644))
             .unwrap();
-    }
-    migrate_with_targets(&fx.opts("ha"), &offline()).unwrap();
-    for name in ["signing.key", "lake.kek", "lake-catalogue.sqlite3"] {
-        let mode = std::fs::metadata(fx.state().join(name))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o077, 0, "{name} is {mode:o}");
+        let targets = offline();
+        let err = migrate_with_targets(&fx.opts("ha"), &targets).unwrap_err();
+        assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID, "{name}: {err:?}");
+        assert!(err.message.contains(name), "{}", err.message);
+        assert!(!fx.bucket.exists() && !fx.state().exists());
+        assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
     }
 }
 
@@ -883,7 +943,7 @@ fn migrate_to_distributed_replays_only_the_unconsumed_bus_tail() {
     // the floor); the uncommitted decision stream moves whole: 5 plain and 2 delegated.
     assert_eq!(tail.target_count, 30 + 3 + 5 + 2);
     assert!(!fx.state().join("bus.sqlite3").exists());
-    assert!(fx.state().join("signing.key").is_file());
+    assert_keys_imported(&fx, &targets, &fx.state());
     assert_cluster_writes(&fx, targets.leases.as_ref(), ProfileKind::Distributed);
 
     let bus = targets.bus.as_ref().unwrap();

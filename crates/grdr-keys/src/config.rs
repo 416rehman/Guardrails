@@ -92,6 +92,16 @@ impl Default for KeyBackendConfig {
 }
 
 impl KeyBackendConfig {
+    /// Reads the settings document `keys.config_file` and `grdr server keys --keys-config` name.
+    pub fn from_json(text: &str) -> Result<Self, KeyError> {
+        serde_json::from_str(text).map_err(|e| {
+            KeyError::invalid(
+                format!("The Keys back end settings are not valid: {e}"),
+                "Fix the settings file; its form is in the grdr-keys README.",
+            )
+        })
+    }
+
     #[must_use]
     pub const fn backend_kind(&self) -> KeyBackendKind {
         match self {
