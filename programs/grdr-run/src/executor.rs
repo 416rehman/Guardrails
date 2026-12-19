@@ -161,7 +161,11 @@ pub fn build_os_containment_spec(
         mode: plan.sandbox_mode,
         workdir: Some(PathBuf::from(&req.workspace_root)),
         writable_paths,
-        read_only_paths: Vec::new(),
+        read_only_paths: req
+            .trust_bundle
+            .iter()
+            .map(|grant| PathBuf::from(&grant.path))
+            .collect(),
         deny_paths,
         extra_allow_env: req.extra_allow_env.clone(),
         strip_secret_env: true,
