@@ -1276,7 +1276,7 @@ Hands-on self-paced labs designed for onboarding solo developers, SRE operators,
 - [Developer Lab](developer-lab.md): Build workspace binaries, verify `grdr-hook` fail-closed behavior, run `grdr mcp-proxy`, and verify hash-chained audit logs.
 - [Operator Lab](operator-lab.md): Run split Console/Operator servers, execute `grdr server preflight --profile embedded --strict`, run `grdr doctor`, and test SaaS cell portability/reconciliation invariants in `grdr-saas`.
 
-<!-- source: docs/product/reference/_generated/error-codes.md sha256:4da49ee48b69009a5b0a8fec871931c2d7e5b9d00dbfbf71d5b5ffec152efa2c -->
+<!-- source: docs/product/reference/_generated/error-codes.md sha256:6971212d706d34608ff4130e82084b6a8997c39f54a67b417af10fb9319f47dc -->
 ---
 id: ref-error-codes
 type: reference
@@ -1298,7 +1298,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (747 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (746 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -1901,7 +1901,6 @@ Generated automatically from `contracts/codes/registry.toml` (747 registered cod
 | `GRDR-SCHEMA-0006` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0007` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0100` | `grdr-schema` | `crates/grdr-schema/src/special_actions.rs` |
-| `GRDR-SCHEMA-0101` | `grdr-schema` | `crates/grdr-schema/src/scim.rs` |
 | `GRDR-SENSOR-0001` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
 | `GRDR-SENSOR-0002` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
 | `GRDR-SENSOR-0003` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
