@@ -64,9 +64,6 @@ pub struct Args {
     #[arg(long, env = "GRDR_ENROLL_TOKEN", hide_env_values = true)]
     pub enroll_token: Option<SecretToken>,
 
-    #[arg(long, env = "GRDR_CORS_ORIGINS", value_delimiter = ',')]
-    pub cors_origins: Vec<String>,
-
     #[arg(long, env = "GRDR_OPERATOR_CORS_ORIGINS", value_delimiter = ',')]
     pub operator_cors_origins: Vec<String>,
 
@@ -97,7 +94,6 @@ impl From<Args> for ServerLaunchArgs {
             operator_token: args.operator_token,
             console_url: args.console_url,
             enroll_token: args.enroll_token,
-            cors_origins: args.cors_origins,
             operator_cors_origins: args.operator_cors_origins,
             trusted_proxies: args.trusted_proxies,
             max_body_bytes: args.max_body_bytes,

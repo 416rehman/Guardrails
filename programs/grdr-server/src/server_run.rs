@@ -36,7 +36,6 @@ pub struct ServerLaunchArgs {
     pub operator_token: Option<SecretToken>,
     pub console_url: Option<String>,
     pub enroll_token: Option<SecretToken>,
-    pub cors_origins: Vec<String>,
     pub operator_cors_origins: Vec<String>,
     pub trusted_proxies: Vec<String>,
     pub max_body_bytes: Option<usize>,
@@ -201,7 +200,6 @@ pub async fn run_server(args: ServerLaunchArgs, ready_banner: &str) -> ExitCode 
         &boot,
         tokens,
         startup::SecurityOptions {
-            cors_origins: args.cors_origins,
             operator_cors_origins: args.operator_cors_origins,
             trusted_proxies: args.trusted_proxies,
             max_body_bytes: args.max_body_bytes,
