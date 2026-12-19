@@ -121,5 +121,120 @@
       "MonthlyUsageStatement",
       "MeterPeriod"
     ]
+  },
+  "relocated_data_citations": {
+    "root_files": [
+      "README.md",
+      "llms.txt",
+      "GOVERNANCE.md",
+      "CONTRIBUTING.md",
+      "SECURITY.md",
+      "CODE_OF_CONDUCT.md"
+    ],
+    "top_level_doc_dirs": [
+      { "dir": "docs", "extensions": [".md"] }
+    ],
+    "recursive_dirs": [
+      { "dir": "security/advisories", "extensions": [".toml", ".md"] },
+      { "dir": "docs/product", "extensions": [".md"] },
+      { "dir": "docs/runbooks", "extensions": [".md"] },
+      { "dir": "docs/extending", "extensions": [".md"] },
+      { "dir": "docs/training", "extensions": [".md"] },
+      { "dir": "docs/crates", "extensions": [".md"] },
+      { "dir": "docs/community", "extensions": [".md"] },
+      { "dir": "docs/ops", "extensions": [".md"] },
+      { "dir": "docs/compliance", "extensions": [".md"] },
+      { "dir": "docs/governance", "extensions": [".md"] },
+      { "dir": "docs/legal", "extensions": [".md"] },
+      { "dir": "docs/lifecycle", "extensions": [".md"] },
+      { "dir": "docs/plan", "extensions": [".md"] }
+    ],
+    "relocations": [
+      {
+        "old_path": "docs/ops/bounds.toml",
+        "new_path": "contracts/ops-bounds.toml",
+        "unqualified": "`bounds.toml`"
+      },
+      {
+        "old_path": "docs/ops/slo-rules.yaml",
+        "new_path": "deploy/observability/slo-rules.yaml",
+        "unqualified": "`slo-rules.yaml`"
+      },
+      {
+        "old_path": "docs/ops/cost-model/model.json",
+        "new_path": "contracts/cost-model.json",
+        "unqualified": "`model.json`"
+      },
+      {
+        "old_path": "docs/ops/status/status-feed.schema.json",
+        "new_path": "contracts/ops/status-feed.schema.json",
+        "unqualified": "`status-feed.schema.json`"
+      },
+      {
+        "old_path": "docs/lifecycle/deprecations.toml",
+        "new_path": "contracts/lifecycle/deprecations.toml",
+        "unqualified": "`deprecations.toml`",
+        "exempt_files": ["docs/lifecycle/README.md"]
+      },
+      {
+        "old_path": "docs/lifecycle/known-issues.toml",
+        "new_path": "contracts/lifecycle/known-issues.toml",
+        "unqualified": "`known-issues.toml`",
+        "exempt_files": ["docs/lifecycle/README.md"]
+      },
+      {
+        "old_path": "docs/legal/counsel-register.yaml",
+        "new_path": "contracts/legal/counsel-register.yaml",
+        "unqualified": "`counsel-register.yaml`",
+        "exempt_files": ["docs/legal/README.md"]
+      },
+      {
+        "old_path": "docs/legal/model-terms.yaml",
+        "new_path": "contracts/legal/model-terms.yaml",
+        "unqualified": "`model-terms.yaml`",
+        "exempt_files": ["docs/legal/README.md"]
+      },
+      {
+        "old_path": "docs/legal/subprocessors.yaml",
+        "new_path": "contracts/legal/subprocessors.yaml",
+        "unqualified": "`subprocessors.yaml`",
+        "exempt_files": ["docs/legal/README.md"]
+      },
+      {
+        "old_path": "docs/legal/brand-clearance-2026-11-27.json",
+        "new_path": "contracts/legal/brand-clearance-2026-11-27.json",
+        "unqualified": "`brand-clearance-2026-11-27.json`",
+        "exempt_files": ["docs/legal/README.md"]
+      },
+      {
+        "old_path": "docs/plan/build-order.toml",
+        "new_path": "contracts/plan/build-order.toml",
+        "unqualified": "`build-order.toml`",
+        "exempt_files": ["docs/plan/README.md"]
+      },
+      {
+        "old_path": "docs/plan/preconditions.toml",
+        "new_path": "contracts/plan/preconditions.toml",
+        "unqualified": "`preconditions.toml`",
+        "exempt_files": ["docs/plan/README.md"]
+      },
+      {
+        "old_path": "docs/plan/risks.toml",
+        "new_path": "contracts/plan/risks.toml",
+        "unqualified": "`risks.toml`",
+        "exempt_files": ["docs/plan/README.md"]
+      },
+      {
+        "old_path": "docs/plan/spikes.toml",
+        "new_path": "contracts/plan/spikes.toml",
+        "unqualified": "`spikes.toml`",
+        "exempt_files": ["docs/plan/README.md"]
+      },
+      {
+        "old_path": "docs/readme-folders.toml",
+        "new_path": "scripts/readme-folders.toml",
+        "unqualified": "`readme-folders.toml`"
+      }
+    ]
   }
 }

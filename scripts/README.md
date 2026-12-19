@@ -11,7 +11,7 @@ Contributors and CI.
 | Script | What it checks | Run |
 | --- | --- | --- |
 | `check-docs.mjs` | Links, front matter and wording in the documentation, and that generated reference pages are current | `node scripts/check-docs.mjs` |
-| `check-readmes.mjs` | Required module READMEs and their relative links, using [`docs/readme-folders.toml`](../docs/readme-folders.toml) | `node scripts/check-readmes.mjs` |
+| `check-readmes.mjs` | Required module READMEs and their relative links, using [`scripts/readme-folders.toml`](readme-folders.toml) | `node scripts/check-readmes.mjs` |
 | `check-docs-gen.mjs` | Regenerates the reference pages under `docs/product/reference/_generated/`. With no flag it only checks they are current | `node scripts/check-docs-gen.mjs --write` |
 | `check-architecture.mjs` | Crate layers and allowed dependencies, the error-code register, the `unsafe` register and the plans file. Needs `cargo` | `node scripts/check-architecture.mjs` (add `--write-unsafe-ranges` to refresh line ranges) |
 | `licence-lint.mjs` | Licence and copyright headers on files, against `security/supply-chain/` | `node scripts/licence-lint.mjs` |
@@ -20,7 +20,7 @@ Contributors and CI.
 | `postgres-live.mjs` | The outbox import, its delivery signing key, a cluster server reading imported rows, and `grdr server migrate` moving an outbox, against a throwaway PostgreSQL 18 container with TLS. Needs Docker, OpenSSL and cargo | `node scripts/postgres-live.mjs` |
 | `gen-desktop-icons.mjs` | Regenerates the desktop app's icon file from the Lucide icons in `node_modules` (or `GRDR_LUCIDE_ICONS_DIR`), and fails if an OS glyph in `icons.toml` is missing | `node scripts/gen-desktop-icons.mjs` |
 
-Helpers used by the scripts above: `rust-scan.mjs`, `unsafe-register.mjs`, `glob-match.mjs`, `markdown-blocks.mjs`, `markdown-destinations.mjs`, `markdown-html.mjs`, `markdown-links.mjs` and `toml-parse.mjs`. The `*.test.mjs` files are their tests:
+Helpers used by the scripts above: `docs-rules.mjs`, `rust-scan.mjs`, `unsafe-register.mjs`, `glob-match.mjs`, `markdown-blocks.mjs`, `markdown-destinations.mjs`, `markdown-html.mjs`, `markdown-links.mjs`, `toml-parse.mjs`, `verify-deploy-containers.mjs`, `verify-deploy-helm.mjs` and `verify-deploy-packaging.mjs`. The `*.test.mjs` files are their tests:
 
 ```sh
 node --test scripts/check-architecture.test.mjs scripts/check-docs.test.mjs scripts/check-readmes.test.mjs scripts/postgres-live.test.mjs

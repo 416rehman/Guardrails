@@ -1,4 +1,4 @@
-# External Security Audit Register (`docs/plan/preconditions.toml`: `pre-external-audit`, W5-4 [EXT]).
+# External Security Audit Register (`contracts/plan/preconditions.toml`: `pre-external-audit`, W5-4 [EXT]).
 schema = "grdr.external-audits.v1alpha1"
 precondition_id = "pre-external-audit"
 blocking_phase = "public_production_ga_seal"
