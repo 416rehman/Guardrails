@@ -124,6 +124,8 @@ pub struct RequestBuildOptions {
     pub root_session_id: Option<String>,
     /// Immediate parent session identifier when observed inside a child process tree.
     pub parent_session_id: Option<String>,
+    /// Ordered root-to-leaf ancestor session identifiers for multi-hop lineage inheritance.
+    pub ancestor_session_ids: Vec<String>,
     /// Optional principal/logon isolation prefix applied to engine session-state lookup keys.
     pub state_scope_prefix: Option<String>,
     /// Optional outbound payload bytes verified against `DigestDeclassificationGrant`.
@@ -187,6 +189,7 @@ impl Default for RequestBuildOptions {
             claimed_session_id: None,
             root_session_id: None,
             parent_session_id: None,
+            ancestor_session_ids: Vec::new(),
             state_scope_prefix: None,
             egress_payload: None,
             content_sha256: None,

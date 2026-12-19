@@ -1596,6 +1596,7 @@ version = "0.1.0"
 dependencies = [
  "grdr-core",
  "grdr-crypto",
+ "grdr-discover",
  "grdr-model",
  "grdr-peer-os",
  "grdr-ports",
@@ -1622,6 +1623,7 @@ dependencies = [
  "base64 0.23.1",
  "cedar-policy",
  "grdr-crypto",
+ "grdr-discover",
  "grdr-fastpath",
  "grdr-model",
  "grdr-schema",
@@ -1675,6 +1677,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-discover"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-model",
+ "serde",
+]
+
+[[package]]
 name = "grdr-fastpath"
 version = "0.1.0"
 
@@ -1719,6 +1730,7 @@ dependencies = [
  "thiserror 2.0.21",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

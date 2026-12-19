@@ -12,6 +12,7 @@ renders = "none"
 
 [dependencies]
 grdr-core = { workspace = true }
+grdr-discover = { workspace = true }
 grdr-llm-proto = { workspace = true }
 grdr-mcp-proto = { workspace = true }
 grdr-messages = { workspace = true }

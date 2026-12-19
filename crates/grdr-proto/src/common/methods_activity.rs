@@ -5,10 +5,83 @@ use super::collections::CollectionKind;
 use super::methods::{IdempotencyLevel, MethodDescriptor};
 use crate::generated::grdr::common::v1alpha1::{AuditClass, ConfirmClass, RateClass};
 
+const SESSION_SVC: &str = "grdr.api.activity.v1alpha1.SessionService";
 const ACTIVITY_SVC: &str = "grdr.api.activity.v1alpha1.ActivityService";
 const SAVED_VIEW_SVC: &str = "grdr.api.activity.v1alpha1.SavedViewService";
 
 pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
+    MethodDescriptor {
+        service: SESSION_SVC,
+        method: "ListSessions",
+        path: "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+        idempotency: IdempotencyLevel::NoSideEffects,
+        permission: "session.metadata.read",
+        audit: AuditClass::SensitiveRead,
+        rate_class: RateClass::Standard,
+        confirm: ConfirmClass::None,
+        mcp_exposed: true,
+        collection: Some(CollectionKind::Sessions),
+    },
+    MethodDescriptor {
+        service: SESSION_SVC,
+        method: "GetSession",
+        path: "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+        idempotency: IdempotencyLevel::NoSideEffects,
+        permission: "session.metadata.read",
+        audit: AuditClass::SensitiveRead,
+        rate_class: RateClass::Interactive,
+        confirm: ConfirmClass::None,
+        mcp_exposed: true,
+        collection: Some(CollectionKind::Sessions),
+    },
+    MethodDescriptor {
+        service: SESSION_SVC,
+        method: "GetQuerySchema",
+        path: "/grdr.api.activity.v1alpha1.SessionService/GetQuerySchema",
+        idempotency: IdempotencyLevel::NoSideEffects,
+        permission: "session.metadata.read",
+        audit: AuditClass::Read,
+        rate_class: RateClass::Standard,
+        confirm: ConfirmClass::None,
+        mcp_exposed: false,
+        collection: None,
+    },
+    MethodDescriptor {
+        service: SESSION_SVC,
+        method: "GetQueryEntities",
+        path: "/grdr.api.activity.v1alpha1.SessionService/GetQueryEntities",
+        idempotency: IdempotencyLevel::NoSideEffects,
+        permission: "session.metadata.read",
+        audit: AuditClass::Read,
+        rate_class: RateClass::Standard,
+        confirm: ConfirmClass::None,
+        mcp_exposed: false,
+        collection: None,
+    },
+    MethodDescriptor {
+        service: SESSION_SVC,
+        method: "GetQueryUserIntent",
+        path: "/grdr.api.activity.v1alpha1.SessionService/GetQueryUserIntent",
+        idempotency: IdempotencyLevel::NoSideEffects,
+        permission: "session.metadata.read",
+        audit: AuditClass::Read,
+        rate_class: RateClass::Standard,
+        confirm: ConfirmClass::None,
+        mcp_exposed: false,
+        collection: None,
+    },
+    MethodDescriptor {
+        service: SESSION_SVC,
+        method: "SampleQuery",
+        path: "/grdr.api.activity.v1alpha1.SessionService/SampleQuery",
+        idempotency: IdempotencyLevel::NoSideEffects,
+        permission: "session.metadata.read",
+        audit: AuditClass::SensitiveRead,
+        rate_class: RateClass::Interactive,
+        confirm: ConfirmClass::None,
+        mcp_exposed: false,
+        collection: None,
+    },
     read(
         ACTIVITY_SVC,
         "GetActivitySchema",

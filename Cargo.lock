@@ -2580,6 +2580,7 @@ version = "0.1.0"
 dependencies = [
  "grdr-core",
  "grdr-crypto",
+ "grdr-discover",
  "grdr-fastpath",
  "grdr-model",
  "grdr-peer-os",
@@ -2651,6 +2652,7 @@ name = "grdr-broker"
 version = "0.1.0"
 dependencies = [
  "grdr-core",
+ "grdr-discover",
  "grdr-llm-proto",
  "grdr-mcp-proto",
  "grdr-messages",
@@ -2717,8 +2719,8 @@ dependencies = [
 name = "grdr-comply"
 version = "0.1.0"
 dependencies = [
- "grdr-core",
  "grdr-crypto",
+ "grdr-discover",
  "grdr-model",
  "grdr-schema",
  "jiff 1.1.0",
@@ -2737,6 +2739,7 @@ dependencies = [
  "grdr-comply",
  "grdr-core",
  "grdr-crypto",
+ "grdr-discover",
  "grdr-export",
  "grdr-identity",
  "grdr-llm-proto",
@@ -2762,6 +2765,7 @@ dependencies = [
  "base64 0.23.1",
  "cedar-policy",
  "grdr-crypto",
+ "grdr-discover",
  "grdr-fastpath",
  "grdr-model",
  "grdr-schema",
@@ -2828,6 +2832,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-discover"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-model",
+ "serde",
+]
+
+[[package]]
 name = "grdr-egress"
 version = "0.1.0"
 dependencies = [
@@ -2836,11 +2849,13 @@ dependencies = [
  "grdr-wire",
  "idna",
  "ipnet",
+ "rcgen",
  "reqwest",
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
@@ -2971,6 +2986,7 @@ dependencies = [
  "base64 0.23.1",
  "grdr-core",
  "grdr-crypto",
+ "grdr-discover",
  "grdr-egress",
  "grdr-export",
  "grdr-model",
@@ -3238,6 +3254,7 @@ dependencies = [
  "thiserror 2.0.21",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -3627,6 +3644,7 @@ dependencies = [
  "grdr-comply",
  "grdr-core",
  "grdr-crypto",
+ "grdr-discover",
  "grdr-egress",
  "grdr-export",
  "grdr-identity",

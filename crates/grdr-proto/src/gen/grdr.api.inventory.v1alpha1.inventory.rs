@@ -390,6 +390,25 @@ pub struct DeploymentKey {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub created_by: ::buffa::alloc::string::String,
+    /// An administrator approves each machine that joins with this key before organisation packs apply.
+    ///
+    /// Field 12: `requires_approval`
+    #[serde(
+        rename = "requiresApproval",
+        alias = "requires_approval",
+        with = "::buffa::json_helpers::proto_bool",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
+    )]
+    pub requires_approval: bool,
+    /// Who can read the activity of machines that join with this key, shown to the person joining.
+    ///
+    /// Field 13: `readers`
+    #[serde(
+        rename = "readers",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub readers: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -408,6 +427,8 @@ impl ::core::fmt::Debug for DeploymentKey {
             .field("created_at", &self.created_at)
             .field("expires_at", &self.expires_at)
             .field("created_by", &self.created_by)
+            .field("requires_approval", &self.requires_approval)
+            .field("readers", &self.readers)
             .finish()
     }
 }
@@ -477,6 +498,12 @@ impl ::buffa::Message for DeploymentKey {
         if !self.created_by.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.created_by) as u64;
         }
+        if self.requires_approval {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        for v in &self.readers {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -522,6 +549,12 @@ impl ::buffa::Message for DeploymentKey {
         }
         if !self.created_by.is_empty() {
             ::buffa::types::put_string_field(11u32, &self.created_by, buf);
+        }
+        if self.requires_approval {
+            ::buffa::types::put_bool_field(12u32, self.requires_approval, buf);
+        }
+        for v in &self.readers {
+            ::buffa::types::put_string_field(13u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -615,6 +648,24 @@ impl ::buffa::Message for DeploymentKey {
                 )?;
                 ::buffa::types::merge_string(&mut self.created_by, buf)?;
             }
+            12u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.requires_approval = ::buffa::types::decode_bool(buf)?;
+            }
+            13u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.readers.push(__elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -634,6 +685,8 @@ impl ::buffa::Message for DeploymentKey {
         self.created_at.clear();
         self.expires_at.clear();
         self.created_by.clear();
+        self.requires_approval = false;
+        self.readers.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -2674,6 +2727,17 @@ pub struct EnrolDeviceResponse {
         deserialize_with = "::buffa::json_helpers::null_as_default"
     )]
     pub tls_pins: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
+    /// The machine's enrolment as the server records it.
+    ///
+    /// Field 8: `enrolment`
+    #[serde(
+        rename = "enrolment",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+    )]
+    pub enrolment: ::buffa::MessageField<
+        DeviceEnrolment,
+        ::buffa::Inline<DeviceEnrolment>,
+    >,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -2688,6 +2752,7 @@ impl ::core::fmt::Debug for EnrolDeviceResponse {
             .field("server_time", &self.server_time)
             .field("trusted_keys", &self.trusted_keys)
             .field("tls_pins", &self.tls_pins)
+            .field("enrolment", &self.enrolment)
             .finish()
     }
 }
@@ -2764,6 +2829,14 @@ impl ::buffa::Message for EnrolDeviceResponse {
         for v in &self.tls_pins {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.enrolment.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.enrolment.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -2819,6 +2892,14 @@ impl ::buffa::Message for EnrolDeviceResponse {
         }
         for v in &self.tls_pins {
             ::buffa::types::put_string_field(7u32, v, buf);
+        }
+        if self.enrolment.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                8u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.enrolment.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -2909,6 +2990,17 @@ impl ::buffa::Message for EnrolDeviceResponse {
                 )?;
                 self.tls_pins.push(__elem);
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.enrolment.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -2924,6 +3016,7 @@ impl ::buffa::Message for EnrolDeviceResponse {
         self.server_time.clear();
         self.trusted_keys.clear();
         self.tls_pins.clear();
+        self.enrolment = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -3117,6 +3210,15 @@ pub struct DeviceCheckinRequest {
         ServerTlsReport,
         ::buffa::Inline<ServerTlsReport>,
     >,
+    /// The machine is leaving; the server records it and its reply releases the machine.
+    ///
+    /// Field 16: `leaving`
+    #[serde(
+        rename = "leaving",
+        with = "::buffa::json_helpers::proto_bool",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
+    )]
+    pub leaving: bool,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -3139,6 +3241,7 @@ impl ::core::fmt::Debug for DeviceCheckinRequest {
             .field("device_public_key", &self.device_public_key)
             .field("last_refusal", &self.last_refusal)
             .field("server_tls", &self.server_tls)
+            .field("leaving", &self.leaving)
             .finish()
     }
 }
@@ -3281,6 +3384,9 @@ impl ::buffa::Message for DeviceCheckinRequest {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if self.leaving {
+            size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -3368,6 +3474,9 @@ impl ::buffa::Message for DeviceCheckinRequest {
                 buf,
             );
             self.server_tls.write_to(__cache, buf);
+        }
+        if self.leaving {
+            ::buffa::types::put_bool_field(16u32, self.leaving, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -3529,6 +3638,13 @@ impl ::buffa::Message for DeviceCheckinRequest {
                     ctx,
                 )?;
             }
+            16u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.leaving = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -3552,6 +3668,7 @@ impl ::buffa::Message for DeviceCheckinRequest {
         self.device_public_key = ::buffa::MessageField::none();
         self.last_refusal = ::buffa::MessageField::none();
         self.server_tls = ::buffa::MessageField::none();
+        self.leaving = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -3740,6 +3857,217 @@ pub const __SERVER_TLS_REPORT_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = :
     type_url: "type.googleapis.com/grdr.api.inventory.v1alpha1.ServerTlsReport",
     to_json: ::buffa::type_registry::any_to_json::<ServerTlsReport>,
     from_json: ::buffa::type_registry::any_from_json::<ServerTlsReport>,
+    is_wkt: false,
+};
+/// The server's word on one machine's enrolment, carried in every signed check-in reply.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct DeviceEnrolment {
+    /// Organisation of the deployment key that enrolled the machine.
+    ///
+    /// Field 1: `org_id`
+    #[serde(
+        rename = "orgId",
+        alias = "org_id",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub org_id: ::buffa::alloc::string::String,
+    /// Admission state: pending, admitted or released.
+    ///
+    /// Field 2: `admission`
+    #[serde(
+        rename = "admission",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub admission: ::buffa::alloc::string::String,
+    /// Who may read this machine's activity, as the deployment key names them.
+    ///
+    /// Field 3: `readers`
+    #[serde(
+        rename = "readers",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub readers: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
+    /// Rule ids the organisation locks on this machine.
+    ///
+    /// Field 4: `locked_rules`
+    #[serde(
+        rename = "lockedRules",
+        alias = "locked_rules",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub locked_rules: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for DeviceEnrolment {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("DeviceEnrolment")
+            .field("org_id", &self.org_id)
+            .field("admission", &self.admission)
+            .field("readers", &self.readers)
+            .field("locked_rules", &self.locked_rules)
+            .finish()
+    }
+}
+impl DeviceEnrolment {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.DeviceEnrolment";
+}
+::buffa::impl_default_instance!(DeviceEnrolment);
+impl ::buffa::MessageName for DeviceEnrolment {
+    const PACKAGE: &'static str = "grdr.api.inventory.v1alpha1";
+    const NAME: &'static str = "DeviceEnrolment";
+    const FULL_NAME: &'static str = "grdr.api.inventory.v1alpha1.DeviceEnrolment";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.DeviceEnrolment";
+}
+impl ::buffa::Message for DeviceEnrolment {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.org_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.org_id) as u64;
+        }
+        if !self.admission.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.admission) as u64;
+        }
+        for v in &self.readers {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        for v in &self.locked_rules {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.org_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.org_id, buf);
+        }
+        if !self.admission.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.admission, buf);
+        }
+        for v in &self.readers {
+            ::buffa::types::put_string_field(3u32, v, buf);
+        }
+        for v in &self.locked_rules {
+            ::buffa::types::put_string_field(4u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.org_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.admission, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.readers.push(__elem);
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.locked_rules.push(__elem);
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.org_id.clear();
+        self.admission.clear();
+        self.readers.clear();
+        self.locked_rules.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for DeviceEnrolment {
+    const PROTO_FQN: &'static str = "grdr.api.inventory.v1alpha1.DeviceEnrolment";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for DeviceEnrolment {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __DEVICE_ENROLMENT_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.inventory.v1alpha1.DeviceEnrolment",
+    to_json: ::buffa::type_registry::any_to_json::<DeviceEnrolment>,
+    from_json: ::buffa::type_registry::any_from_json::<DeviceEnrolment>,
     is_wkt: false,
 };
 /// The old device key authorizes its successor, which also proves possession.
@@ -4662,6 +4990,17 @@ pub struct DeviceCheckinResponse {
         deserialize_with = "::buffa::json_helpers::null_as_default"
     )]
     pub tls_pins: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
+    /// The machine's enrolment as the server records it.
+    ///
+    /// Field 8: `enrolment`
+    #[serde(
+        rename = "enrolment",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+    )]
+    pub enrolment: ::buffa::MessageField<
+        DeviceEnrolment,
+        ::buffa::Inline<DeviceEnrolment>,
+    >,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -4676,6 +5015,7 @@ impl ::core::fmt::Debug for DeviceCheckinResponse {
             .field("server_time", &self.server_time)
             .field("trusted_keys", &self.trusted_keys)
             .field("tls_pins", &self.tls_pins)
+            .field("enrolment", &self.enrolment)
             .finish()
     }
 }
@@ -4752,6 +5092,14 @@ impl ::buffa::Message for DeviceCheckinResponse {
         for v in &self.tls_pins {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.enrolment.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.enrolment.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -4807,6 +5155,14 @@ impl ::buffa::Message for DeviceCheckinResponse {
         }
         for v in &self.tls_pins {
             ::buffa::types::put_string_field(7u32, v, buf);
+        }
+        if self.enrolment.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                8u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.enrolment.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -4897,6 +5253,17 @@ impl ::buffa::Message for DeviceCheckinResponse {
                 )?;
                 self.tls_pins.push(__elem);
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.enrolment.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -4912,6 +5279,7 @@ impl ::buffa::Message for DeviceCheckinResponse {
         self.server_time.clear();
         self.trusted_keys.clear();
         self.tls_pins.clear();
+        self.enrolment = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -7262,6 +7630,25 @@ pub struct CreateDeploymentKeyRequest {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u32"
     )]
     pub ttl_days: u32,
+    /// An administrator approves each machine that joins with this key before organisation packs apply.
+    ///
+    /// Field 6: `requires_approval`
+    #[serde(
+        rename = "requiresApproval",
+        alias = "requires_approval",
+        with = "::buffa::json_helpers::proto_bool",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
+    )]
+    pub requires_approval: bool,
+    /// Who can read the activity of machines that join with this key.
+    ///
+    /// Field 7: `readers`
+    #[serde(
+        rename = "readers",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub readers: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -7274,6 +7661,8 @@ impl ::core::fmt::Debug for CreateDeploymentKeyRequest {
             .field("install_profile", &self.install_profile)
             .field("max_uses", &self.max_uses)
             .field("ttl_days", &self.ttl_days)
+            .field("requires_approval", &self.requires_approval)
+            .field("readers", &self.readers)
             .finish()
     }
 }
@@ -7321,6 +7710,12 @@ impl ::buffa::Message for CreateDeploymentKeyRequest {
         if self.ttl_days != 0u32 {
             size += 1u64 + ::buffa::types::uint32_encoded_len(self.ttl_days) as u64;
         }
+        if self.requires_approval {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        for v in &self.readers {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -7345,6 +7740,12 @@ impl ::buffa::Message for CreateDeploymentKeyRequest {
         }
         if self.ttl_days != 0u32 {
             ::buffa::types::put_uint32_field(5u32, self.ttl_days, buf);
+        }
+        if self.requires_approval {
+            ::buffa::types::put_bool_field(6u32, self.requires_approval, buf);
+        }
+        for v in &self.readers {
+            ::buffa::types::put_string_field(7u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -7394,6 +7795,24 @@ impl ::buffa::Message for CreateDeploymentKeyRequest {
                 )?;
                 self.ttl_days = ::buffa::types::decode_uint32(buf)?;
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.requires_approval = ::buffa::types::decode_bool(buf)?;
+            }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.readers.push(__elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -7407,6 +7826,8 @@ impl ::buffa::Message for CreateDeploymentKeyRequest {
         self.install_profile.clear();
         self.max_uses = 0u32;
         self.ttl_days = 0u32;
+        self.requires_approval = false;
+        self.readers.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -7918,6 +8339,16 @@ pub struct RenderMdmConfigRequest {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub update_authority: ::buffa::alloc::string::String,
+    /// The enrolment key an enrolling script carries; it must be the key named by deployment_key_id.
+    ///
+    /// Field 5: `enrolment_key`
+    #[serde(
+        rename = "enrolmentKey",
+        alias = "enrolment_key",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub enrolment_key: ::buffa::alloc::string::String,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -7929,6 +8360,7 @@ impl ::core::fmt::Debug for RenderMdmConfigRequest {
             .field("deployment_key_id", &self.deployment_key_id)
             .field("include_browser_extension", &self.include_browser_extension)
             .field("update_authority", &self.update_authority)
+            .field("enrolment_key", &self.enrolment_key)
             .finish()
     }
 }
@@ -7988,6 +8420,10 @@ impl ::buffa::Message for RenderMdmConfigRequest {
                 += 1u64
                     + ::buffa::types::string_encoded_len(&self.update_authority) as u64;
         }
+        if !self.enrolment_key.is_empty() {
+            size
+                += 1u64 + ::buffa::types::string_encoded_len(&self.enrolment_key) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -8012,6 +8448,9 @@ impl ::buffa::Message for RenderMdmConfigRequest {
         }
         if !self.update_authority.is_empty() {
             ::buffa::types::put_string_field(4u32, &self.update_authority, buf);
+        }
+        if !self.enrolment_key.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.enrolment_key, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -8061,6 +8500,13 @@ impl ::buffa::Message for RenderMdmConfigRequest {
                 )?;
                 ::buffa::types::merge_string(&mut self.update_authority, buf)?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.enrolment_key, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -8073,6 +8519,7 @@ impl ::buffa::Message for RenderMdmConfigRequest {
         self.deployment_key_id = ::core::option::Option::None;
         self.include_browser_extension = false;
         self.update_authority.clear();
+        self.enrolment_key.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -8342,6 +8789,996 @@ pub const __RENDER_MDM_CONFIG_RESPONSE_JSON_ANY: ::buffa::type_registry::JsonAny
     type_url: "type.googleapis.com/grdr.api.inventory.v1alpha1.RenderMdmConfigResponse",
     to_json: ::buffa::type_registry::any_to_json::<RenderMdmConfigResponse>,
     from_json: ::buffa::type_registry::any_from_json::<RenderMdmConfigResponse>,
+    is_wkt: false,
+};
+/// A machine that joined with a key that needs approval, waiting for an administrator.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct DeviceAdmission {
+    /// The waiting device.
+    ///
+    /// Field 1: `device_id`
+    #[serde(
+        rename = "deviceId",
+        alias = "device_id",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub device_id: ::buffa::alloc::string::String,
+    /// The hostname the device reported.
+    ///
+    /// Field 2: `hostname`
+    #[serde(
+        rename = "hostname",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub hostname: ::buffa::alloc::string::String,
+    /// The deployment key the device joined with.
+    ///
+    /// Field 3: `deployment_key_id`
+    #[serde(
+        rename = "deploymentKeyId",
+        alias = "deployment_key_id",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub deployment_key_id: ::buffa::alloc::string::String,
+    /// The label of that deployment key.
+    ///
+    /// Field 4: `deployment_key_label`
+    #[serde(
+        rename = "deploymentKeyLabel",
+        alias = "deployment_key_label",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub deployment_key_label: ::buffa::alloc::string::String,
+    /// The device's operating system.
+    ///
+    /// Field 5: `os`
+    #[serde(
+        rename = "os",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub os: ::buffa::alloc::string::String,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for DeviceAdmission {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("DeviceAdmission")
+            .field("device_id", &self.device_id)
+            .field("hostname", &self.hostname)
+            .field("deployment_key_id", &self.deployment_key_id)
+            .field("deployment_key_label", &self.deployment_key_label)
+            .field("os", &self.os)
+            .finish()
+    }
+}
+impl DeviceAdmission {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.DeviceAdmission";
+}
+::buffa::impl_default_instance!(DeviceAdmission);
+impl ::buffa::MessageName for DeviceAdmission {
+    const PACKAGE: &'static str = "grdr.api.inventory.v1alpha1";
+    const NAME: &'static str = "DeviceAdmission";
+    const FULL_NAME: &'static str = "grdr.api.inventory.v1alpha1.DeviceAdmission";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.DeviceAdmission";
+}
+impl ::buffa::Message for DeviceAdmission {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.device_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.device_id) as u64;
+        }
+        if !self.hostname.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.hostname) as u64;
+        }
+        if !self.deployment_key_id.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.deployment_key_id) as u64;
+        }
+        if !self.deployment_key_label.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.deployment_key_label)
+                        as u64;
+        }
+        if !self.os.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.os) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.device_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.device_id, buf);
+        }
+        if !self.hostname.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.hostname, buf);
+        }
+        if !self.deployment_key_id.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.deployment_key_id, buf);
+        }
+        if !self.deployment_key_label.is_empty() {
+            ::buffa::types::put_string_field(4u32, &self.deployment_key_label, buf);
+        }
+        if !self.os.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.os, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.device_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.hostname, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.deployment_key_id, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.deployment_key_label, buf)?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.os, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.device_id.clear();
+        self.hostname.clear();
+        self.deployment_key_id.clear();
+        self.deployment_key_label.clear();
+        self.os.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for DeviceAdmission {
+    const PROTO_FQN: &'static str = "grdr.api.inventory.v1alpha1.DeviceAdmission";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for DeviceAdmission {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __DEVICE_ADMISSION_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.inventory.v1alpha1.DeviceAdmission",
+    to_json: ::buffa::type_registry::any_to_json::<DeviceAdmission>,
+    from_json: ::buffa::type_registry::any_from_json::<DeviceAdmission>,
+    is_wkt: false,
+};
+/// Request for ListDeviceAdmissions.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct ListDeviceAdmissionsRequest {
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ListDeviceAdmissionsRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ListDeviceAdmissionsRequest").finish()
+    }
+}
+impl ListDeviceAdmissionsRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.ListDeviceAdmissionsRequest";
+}
+::buffa::impl_default_instance!(ListDeviceAdmissionsRequest);
+impl ::buffa::MessageName for ListDeviceAdmissionsRequest {
+    const PACKAGE: &'static str = "grdr.api.inventory.v1alpha1";
+    const NAME: &'static str = "ListDeviceAdmissionsRequest";
+    const FULL_NAME: &'static str = "grdr.api.inventory.v1alpha1.ListDeviceAdmissionsRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.ListDeviceAdmissionsRequest";
+}
+impl ::buffa::Message for ListDeviceAdmissionsRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ListDeviceAdmissionsRequest {
+    const PROTO_FQN: &'static str = "grdr.api.inventory.v1alpha1.ListDeviceAdmissionsRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for ListDeviceAdmissionsRequest {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __LIST_DEVICE_ADMISSIONS_REQUEST_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.inventory.v1alpha1.ListDeviceAdmissionsRequest",
+    to_json: ::buffa::type_registry::any_to_json::<ListDeviceAdmissionsRequest>,
+    from_json: ::buffa::type_registry::any_from_json::<ListDeviceAdmissionsRequest>,
+    is_wkt: false,
+};
+/// Response for ListDeviceAdmissions.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct ListDeviceAdmissionsResponse {
+    /// Devices waiting for an administrator's approval.
+    ///
+    /// Field 1: `admissions`
+    #[serde(
+        rename = "admissions",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub admissions: ::buffa::alloc::vec::Vec<DeviceAdmission>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ListDeviceAdmissionsResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ListDeviceAdmissionsResponse")
+            .field("admissions", &self.admissions)
+            .finish()
+    }
+}
+impl ListDeviceAdmissionsResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.ListDeviceAdmissionsResponse";
+}
+::buffa::impl_default_instance!(ListDeviceAdmissionsResponse);
+impl ::buffa::MessageName for ListDeviceAdmissionsResponse {
+    const PACKAGE: &'static str = "grdr.api.inventory.v1alpha1";
+    const NAME: &'static str = "ListDeviceAdmissionsResponse";
+    const FULL_NAME: &'static str = "grdr.api.inventory.v1alpha1.ListDeviceAdmissionsResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.ListDeviceAdmissionsResponse";
+}
+impl ::buffa::Message for ListDeviceAdmissionsResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        for v in &self.admissions {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        for v in &self.admissions {
+            ::buffa::types::put_len_delimited_header(
+                1u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.admissions.push(elem);
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.admissions.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ListDeviceAdmissionsResponse {
+    const PROTO_FQN: &'static str = "grdr.api.inventory.v1alpha1.ListDeviceAdmissionsResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for ListDeviceAdmissionsResponse {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __LIST_DEVICE_ADMISSIONS_RESPONSE_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.inventory.v1alpha1.ListDeviceAdmissionsResponse",
+    to_json: ::buffa::type_registry::any_to_json::<ListDeviceAdmissionsResponse>,
+    from_json: ::buffa::type_registry::any_from_json::<ListDeviceAdmissionsResponse>,
+    is_wkt: false,
+};
+/// Request for ApproveDeviceAdmission.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct ApproveDeviceAdmissionRequest {
+    /// The device to admit.
+    ///
+    /// Field 1: `device_id`
+    #[serde(
+        rename = "deviceId",
+        alias = "device_id",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub device_id: ::buffa::alloc::string::String,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ApproveDeviceAdmissionRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ApproveDeviceAdmissionRequest")
+            .field("device_id", &self.device_id)
+            .finish()
+    }
+}
+impl ApproveDeviceAdmissionRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionRequest";
+}
+::buffa::impl_default_instance!(ApproveDeviceAdmissionRequest);
+impl ::buffa::MessageName for ApproveDeviceAdmissionRequest {
+    const PACKAGE: &'static str = "grdr.api.inventory.v1alpha1";
+    const NAME: &'static str = "ApproveDeviceAdmissionRequest";
+    const FULL_NAME: &'static str = "grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionRequest";
+}
+impl ::buffa::Message for ApproveDeviceAdmissionRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.device_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.device_id) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.device_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.device_id, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.device_id, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.device_id.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ApproveDeviceAdmissionRequest {
+    const PROTO_FQN: &'static str = "grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for ApproveDeviceAdmissionRequest {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __APPROVE_DEVICE_ADMISSION_REQUEST_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionRequest",
+    to_json: ::buffa::type_registry::any_to_json::<ApproveDeviceAdmissionRequest>,
+    from_json: ::buffa::type_registry::any_from_json::<ApproveDeviceAdmissionRequest>,
+    is_wkt: false,
+};
+/// Response for ApproveDeviceAdmission.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct ApproveDeviceAdmissionResponse {
+    /// The device that was admitted.
+    ///
+    /// Field 1: `admission`
+    #[serde(
+        rename = "admission",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+    )]
+    pub admission: ::buffa::MessageField<
+        DeviceAdmission,
+        ::buffa::Inline<DeviceAdmission>,
+    >,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ApproveDeviceAdmissionResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ApproveDeviceAdmissionResponse")
+            .field("admission", &self.admission)
+            .finish()
+    }
+}
+impl ApproveDeviceAdmissionResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionResponse";
+}
+::buffa::impl_default_instance!(ApproveDeviceAdmissionResponse);
+impl ::buffa::MessageName for ApproveDeviceAdmissionResponse {
+    const PACKAGE: &'static str = "grdr.api.inventory.v1alpha1";
+    const NAME: &'static str = "ApproveDeviceAdmissionResponse";
+    const FULL_NAME: &'static str = "grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionResponse";
+}
+impl ::buffa::Message for ApproveDeviceAdmissionResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if self.admission.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.admission.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if self.admission.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                1u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.admission.write_to(__cache, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.admission.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.admission = ::buffa::MessageField::none();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ApproveDeviceAdmissionResponse {
+    const PROTO_FQN: &'static str = "grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for ApproveDeviceAdmissionResponse {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __APPROVE_DEVICE_ADMISSION_RESPONSE_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionResponse",
+    to_json: ::buffa::type_registry::any_to_json::<ApproveDeviceAdmissionResponse>,
+    from_json: ::buffa::type_registry::any_from_json::<ApproveDeviceAdmissionResponse>,
+    is_wkt: false,
+};
+/// Request for ReleaseDevice.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct ReleaseDeviceRequest {
+    /// The device to release from the organisation.
+    ///
+    /// Field 1: `device_id`
+    #[serde(
+        rename = "deviceId",
+        alias = "device_id",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub device_id: ::buffa::alloc::string::String,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ReleaseDeviceRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ReleaseDeviceRequest")
+            .field("device_id", &self.device_id)
+            .finish()
+    }
+}
+impl ReleaseDeviceRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.ReleaseDeviceRequest";
+}
+::buffa::impl_default_instance!(ReleaseDeviceRequest);
+impl ::buffa::MessageName for ReleaseDeviceRequest {
+    const PACKAGE: &'static str = "grdr.api.inventory.v1alpha1";
+    const NAME: &'static str = "ReleaseDeviceRequest";
+    const FULL_NAME: &'static str = "grdr.api.inventory.v1alpha1.ReleaseDeviceRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.ReleaseDeviceRequest";
+}
+impl ::buffa::Message for ReleaseDeviceRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.device_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.device_id) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.device_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.device_id, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.device_id, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.device_id.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ReleaseDeviceRequest {
+    const PROTO_FQN: &'static str = "grdr.api.inventory.v1alpha1.ReleaseDeviceRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for ReleaseDeviceRequest {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __RELEASE_DEVICE_REQUEST_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.inventory.v1alpha1.ReleaseDeviceRequest",
+    to_json: ::buffa::type_registry::any_to_json::<ReleaseDeviceRequest>,
+    from_json: ::buffa::type_registry::any_from_json::<ReleaseDeviceRequest>,
+    is_wkt: false,
+};
+/// Response for ReleaseDevice.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct ReleaseDeviceResponse {
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ReleaseDeviceResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ReleaseDeviceResponse").finish()
+    }
+}
+impl ReleaseDeviceResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.ReleaseDeviceResponse";
+}
+::buffa::impl_default_instance!(ReleaseDeviceResponse);
+impl ::buffa::MessageName for ReleaseDeviceResponse {
+    const PACKAGE: &'static str = "grdr.api.inventory.v1alpha1";
+    const NAME: &'static str = "ReleaseDeviceResponse";
+    const FULL_NAME: &'static str = "grdr.api.inventory.v1alpha1.ReleaseDeviceResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.ReleaseDeviceResponse";
+}
+impl ::buffa::Message for ReleaseDeviceResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ReleaseDeviceResponse {
+    const PROTO_FQN: &'static str = "grdr.api.inventory.v1alpha1.ReleaseDeviceResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for ReleaseDeviceResponse {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __RELEASE_DEVICE_RESPONSE_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.inventory.v1alpha1.ReleaseDeviceResponse",
+    to_json: ::buffa::type_registry::any_to_json::<ReleaseDeviceResponse>,
+    from_json: ::buffa::type_registry::any_from_json::<ReleaseDeviceResponse>,
     is_wkt: false,
 };
 /// Request for ListIntegrations.

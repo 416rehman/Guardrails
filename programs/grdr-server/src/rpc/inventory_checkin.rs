@@ -93,6 +93,7 @@ fn checkin_to_enrol_response(resp: DeviceCheckinResponse) -> EnrolDeviceResponse
         server_time: resp.server_time,
         trusted_keys: resp.trusted_keys,
         tls_pins: resp.tls_pins,
+        enrolment: resp.enrolment,
         ..Default::default()
     }
 }
@@ -241,6 +242,7 @@ pub(crate) fn decode_checkin_request(
         device_public_key,
         last_refusal,
         server_tls,
+        leaving: req.leaving,
     })
 }
 

@@ -414,6 +414,8 @@ async fn bare_confirm_header_is_refused_for_every_non_none_class_with_specific_g
                 install_profile: "standard".into(),
                 max_uses: 5,
                 ttl_days: 7,
+                requires_approval: false,
+                readers: Vec::new(),
                 ..Default::default()
             })
             .unwrap(),
@@ -501,6 +503,8 @@ async fn consequence_and_propose_nonces_enforce_single_use_digest_principal_and_
         install_profile: "standard".into(),
         max_uses: 5,
         ttl_days: 7,
+        requires_approval: false,
+        readers: Vec::new(),
         ..Default::default()
     };
     let key_bytes = serde_json::to_vec(&key_req).unwrap();
@@ -695,16 +699,22 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
     let rule_id = created_rule["rule"]["id"].as_str().unwrap().to_owned();
 
     let key = state
-        .create_deployment_key(grdr_model::CreateDeploymentKeyRequest {
-            label: "Typed key".into(),
-            wave: String::new(),
-            install_profile: "standard".into(),
-            max_uses: 1,
-            ttl_days: 1,
-        })
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            grdr_model::CreateDeploymentKeyRequest {
+                label: "Typed key".into(),
+                wave: String::new(),
+                install_profile: "standard".into(),
+                max_uses: 1,
+                ttl_days: 1,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
         .await
         .unwrap()
-        .key;
+        .key
+        .clone();
 
     // 1. SetKillSwitch Kill -> server expects "fleet-kill"; wrong phrase refused without mutating.
     let responder_auth = format!("Bearer {RESPONDER_TOK}");
@@ -1558,6 +1568,8 @@ async fn quorum_preview_cross_plane_and_cross_tenant_nonces_enforce_isolation() 
         install_profile: "standard".into(),
         max_uses: 2,
         ttl_days: 7,
+        requires_approval: false,
+        readers: Vec::new(),
         ..Default::default()
     })
     .unwrap();
@@ -1635,6 +1647,8 @@ async fn connect_idempotency_aborts_confirmation_failures_and_replays_success() 
         install_profile: "standard".into(),
         max_uses: 3,
         ttl_days: 7,
+        requires_approval: false,
+        readers: Vec::new(),
         ..Default::default()
     })
     .unwrap();

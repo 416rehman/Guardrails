@@ -63,12 +63,23 @@ pub fn build_console_router_with_security(
     build_console_router_with_federation(state, web_dir, security, fed_state)
 }
 
+#[cfg(test)]
 pub fn build_console_router_with_federation(
     state: AppState,
     web_dir: Option<PathBuf>,
     security: ServerSecurityConfig,
     fed_state: crate::federation::FederationState,
 ) -> Router {
+    try_build_console_router_with_federation(state, web_dir, security, fed_state)
+        .unwrap_or_else(crate::http_routes::fail_closed_router)
+}
+
+pub(crate) fn try_build_console_router_with_federation(
+    state: AppState,
+    web_dir: Option<PathBuf>,
+    security: ServerSecurityConfig,
+    fed_state: crate::federation::FederationState,
+) -> Result<Router, crate::http_routes::RouteTableError> {
     let cors = auth::build_cors_layer(&security);
     let auth_state = AuthLayerState::new(security.clone(), state.clone());
 
@@ -91,7 +102,7 @@ pub fn build_console_router_with_federation(
             PENDING_COMMANDS_PATH,
             post(rpc::inventory::pending_commands),
         )
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_device_proof,
         ));
@@ -102,8 +113,8 @@ pub fn build_console_router_with_federation(
     let verify_limiter = rest::rate_limit::TenantRateLimiter::new(
         rest::rate_limit::RateLimitConfig::from_limits(&state.limits),
     );
-    let verify_state = auth::EnrolmentVerifyState {
-        expected: security.enroll_token.clone(),
+    let verify_state = crate::enrolment_verify::EnrolmentVerifyState {
+        app: state.clone(),
         limiter: verify_limiter,
         rate_per_min_per_ip: state.limits.server.enrolment.verify_rate_per_min_per_ip,
         window_secs: i64::try_from(state.limits.server.rest.rate_limit_window_secs)
@@ -112,7 +123,7 @@ pub fn build_console_router_with_federation(
     let enrolment_verify = Router::new()
         .route(
             ENROLMENT_VERIFY_PATH,
-            post(auth::verify_enrolment_credential),
+            post(crate::enrolment_verify::verify_enrolment_credential),
         )
         .with_state(verify_state);
 
@@ -120,6 +131,18 @@ pub fn build_console_router_with_federation(
         .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDevice",
             post(rpc::device_keys::revoke_device),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/ListDeviceAdmissions",
+            post(rpc::device_admission::list_device_admissions),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/ApproveDeviceAdmission",
+            post(rpc::device_admission::approve_device_admission),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/ReleaseDevice",
+            post(rpc::device_admission::release_device),
         )
         .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
@@ -355,7 +378,7 @@ pub fn build_console_router_with_federation(
         .merge(rpc::activity_reads::routes())
         .merge(rpc::support_access::console_routes())
         .merge(rpc::operations::routes())
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_console_auth,
         ));
@@ -372,12 +395,12 @@ pub fn build_console_router_with_federation(
     let rpc_contract = rpc::RpcContract::new(&state);
     let launch = security.console_launch.clone();
     let bff = security.bff.clone();
-    let fed_protected = crate::federation::protected_routes(fed_state.clone())
-        .layer(middleware::from_fn_with_state(
+    let fed_protected = crate::federation::try_protected_routes(fed_state.clone())?
+        .route_layer(middleware::from_fn_with_state(
             state.clone(),
             rest::authz::rest_confirm_middleware,
         ))
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_console_auth,
         ));
@@ -387,14 +410,17 @@ pub fn build_console_router_with_federation(
         .merge(enrolment_verify)
         .merge(device_routes)
         .merge(console_routes)
-        .merge(crate::vpa::routes())
-        .merge(crate::chat::routes())
+        .merge(crate::vpa::try_routes()?)
+        .merge(crate::chat::try_routes()?)
         .merge(rest::public_v1_router())
         .merge(rest::v1_router(auth_state.clone()))
-        .merge(mcp_server::mcp_public_router())
-        .merge(mcp_server::mcp_router(security.clone(), fed_state.clone()))
+        .merge(mcp_server::try_mcp_public_router()?)
+        .merge(mcp_server::try_mcp_router(
+            security.clone(),
+            fed_state.clone(),
+        )?)
         .with_state(state)
-        .merge(crate::federation::public_routes(fed_state.clone()))
+        .merge(crate::federation::try_public_routes(fed_state.clone())?)
         .merge(fed_protected)
         .layer(Extension(fed_state))
         .layer(Extension(gitops_store))
@@ -408,23 +434,33 @@ pub fn build_console_router_with_federation(
         .layer(cors);
 
     let api = if let Some(launch) = launch {
-        api.merge(launch.router())
+        api.merge(launch.try_router()?)
     } else {
         api
     };
     let api = if let Some(bff) = bff {
-        api.merge(bff.router(auth::AuthPlane::Console))
+        api.merge(bff.try_router(auth::AuthPlane::Console)?)
     } else {
         api
     };
-    attach_static_dir(api, web_dir)
+    Ok(attach_static_dir(api, web_dir))
 }
 
+#[cfg(test)]
 pub fn build_operator_router_with_security(
     state: AppState,
     operator_web_dir: Option<PathBuf>,
-    mut security: ServerSecurityConfig,
+    security: ServerSecurityConfig,
 ) -> Router {
+    try_build_operator_router_with_security(state, operator_web_dir, security)
+        .unwrap_or_else(crate::http_routes::fail_closed_router)
+}
+
+pub(crate) fn try_build_operator_router_with_security(
+    state: AppState,
+    operator_web_dir: Option<PathBuf>,
+    mut security: ServerSecurityConfig,
+) -> Result<Router, crate::http_routes::RouteTableError> {
     security.console_launch = None;
     let cors = auth::build_operator_cors_layer(&security);
     let auth_state = AuthLayerState::new(security.clone(), state.clone());
@@ -481,7 +517,7 @@ pub fn build_operator_router_with_security(
             post(rpc::operator::approve_server_certificate_switch),
         )
         .merge(rpc::support_access::operator_routes())
-        .layer(middleware::from_fn_with_state(
+        .route_layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_dedicated_operator_auth,
         ));
@@ -507,11 +543,11 @@ pub fn build_operator_router_with_security(
         .layer(cors);
 
     let api = if let Some(bff) = security.bff {
-        api.merge(bff.router(auth::AuthPlane::Operator))
+        api.merge(bff.try_router(auth::AuthPlane::Operator)?)
     } else {
         api
     };
-    attach_static_dir(api, operator_web_dir)
+    Ok(attach_static_dir(api, operator_web_dir))
 }
 
 pub use crate::startup::has_web_index;

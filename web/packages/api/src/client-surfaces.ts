@@ -7,7 +7,7 @@ import {
   connectGet,
   connectPasskeyPost,
   connectPost,
-  getApiToken,
+  canUseBrowserPasskey,
   type StepUpProofHeaders,
 } from "./connect";
 import { optStr, rec, recArr, str, type RawRecord } from "./normalize";
@@ -53,7 +53,27 @@ import type {
   WhyExplanation,
 } from "./types-surfaces";
 
+const QUORUM_STEP_UP_REQUIRED_MESSAGE =
+  "Quorum approval requires a browser passkey session or a signed step-up approval via grdrctl.";
+
 type Raw = RawRecord;
+
+async function postQuorumApproval(
+  path: string,
+  payload: Record<string, unknown>,
+  opts: { passkey?: boolean; step_up_proof?: StepUpProofHeaders },
+): Promise<Raw> {
+  const usePasskey = (opts.passkey ?? true) && canUseBrowserPasskey();
+  if (!usePasskey && !opts.step_up_proof) {
+    throw new Error(QUORUM_STEP_UP_REQUIRED_MESSAGE);
+  }
+  return usePasskey
+    ? connectPasskeyPost<Raw>(path, payload, { quorum: true })
+    : connectConfirmedPost<Raw>(path, payload, "quorum", {
+        quorum: true,
+        stepUpProof: opts.step_up_proof,
+      });
+}
 
 export const surfaceApi = {
   explainReceipt: async (reference: string): Promise<WhyExplanation> => {
@@ -114,7 +134,8 @@ export const surfaceApi = {
       overrideLegalBasis: body.override_legal_basis,
       captureLevel: body.capture_level,
     };
-    const res = body.passkey
+    const usePasskey = Boolean(body.passkey) && canUseBrowserPasskey();
+    const res = usePasskey
       ? await connectPasskeyPost<Raw>(CONNECT_PATHS.updateCompliancePolicy, payload, {
           previewNonce: body.previewNonce,
         })
@@ -146,19 +167,11 @@ export const surfaceApi = {
     passkey?: boolean;
     step_up_proof?: StepUpProofHeaders;
   }): Promise<LegalHoldEntry> => {
-    const payload = { holdId: body.hold_id, note: body.note };
-    const usePasskey = body.passkey ?? (!getApiToken() && typeof PublicKeyCredential !== "undefined");
-    if (!usePasskey && !body.step_up_proof) {
-      throw new Error(
-        "Quorum approval requires a registered passkey or signed Ed25519 step-up proof (X-Grdr-Step-Up-Challenge / X-Grdr-Step-Up-Proof).",
-      );
-    }
-    const res = usePasskey
-      ? await connectPasskeyPost<Raw>(CONNECT_PATHS.approveLegalHold, payload, { quorum: true })
-      : await connectConfirmedPost<Raw>(CONNECT_PATHS.approveLegalHold, payload, "quorum", {
-          quorum: true,
-          stepUpProof: body.step_up_proof,
-        });
+    const res = await postQuorumApproval(
+      CONNECT_PATHS.approveLegalHold,
+      { holdId: body.hold_id, note: body.note },
+      body,
+    );
     return normLegalHold(rec(res.hold ?? res));
   },
 
@@ -199,19 +212,11 @@ export const surfaceApi = {
     passkey?: boolean;
     step_up_proof?: StepUpProofHeaders;
   }): Promise<ReidentificationRequestEntry> => {
-    const payload = { requestId: body.request_id, note: body.note };
-    const usePasskey = body.passkey ?? (!getApiToken() && typeof PublicKeyCredential !== "undefined");
-    if (!usePasskey && !body.step_up_proof) {
-      throw new Error(
-        "Quorum approval requires a registered passkey or signed Ed25519 step-up proof (X-Grdr-Step-Up-Challenge / X-Grdr-Step-Up-Proof).",
-      );
-    }
-    const res = usePasskey
-      ? await connectPasskeyPost<Raw>(CONNECT_PATHS.approveReidentification, payload, { quorum: true })
-      : await connectConfirmedPost<Raw>(CONNECT_PATHS.approveReidentification, payload, "quorum", {
-          quorum: true,
-          stepUpProof: body.step_up_proof,
-        });
+    const res = await postQuorumApproval(
+      CONNECT_PATHS.approveReidentification,
+      { requestId: body.request_id, note: body.note },
+      body,
+    );
     return normReidRequest(rec(res.request ?? res));
   },
 

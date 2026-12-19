@@ -28,6 +28,7 @@ pub mod __buffa {
         reg.register_json_any(super::__ENROL_DEVICE_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__DEVICE_CHECKIN_REQUEST_JSON_ANY);
         reg.register_json_any(super::__SERVER_TLS_REPORT_JSON_ANY);
+        reg.register_json_any(super::__DEVICE_ENROLMENT_JSON_ANY);
         reg.register_json_any(super::__ROTATE_DEVICE_KEY_REQUEST_JSON_ANY);
         reg.register_json_any(super::__ROTATE_DEVICE_KEY_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__REVOKE_DEVICE_REQUEST_JSON_ANY);
@@ -51,6 +52,13 @@ pub mod __buffa {
         reg.register_json_any(super::__REVOKE_DEPLOYMENT_KEY_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__RENDER_MDM_CONFIG_REQUEST_JSON_ANY);
         reg.register_json_any(super::__RENDER_MDM_CONFIG_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__DEVICE_ADMISSION_JSON_ANY);
+        reg.register_json_any(super::__LIST_DEVICE_ADMISSIONS_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__LIST_DEVICE_ADMISSIONS_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__APPROVE_DEVICE_ADMISSION_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__APPROVE_DEVICE_ADMISSION_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__RELEASE_DEVICE_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__RELEASE_DEVICE_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__LIST_INTEGRATIONS_REQUEST_JSON_ANY);
         reg.register_json_any(super::__LIST_INTEGRATIONS_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__CHECK_INTEGRATION_READINESS_REQUEST_JSON_ANY);

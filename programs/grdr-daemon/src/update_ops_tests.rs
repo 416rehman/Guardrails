@@ -728,6 +728,7 @@ fn uplink_launcher_syncs_enrolled_deployment_and_org_ids_onto_daemon_data() {
         UplinkOverrides::default(),
     )
     .expect("launcher");
+    let signing_key = state.inner.lock().expect("lock").signing_key.clone();
     launcher.start(&state, &[]).expect("start unenrolled");
     {
         let guard = state.inner.lock().expect("lock");
@@ -748,7 +749,7 @@ fn uplink_launcher_syncs_enrolled_deployment_and_org_ids_onto_daemon_data() {
     };
     atomic_write_private_in_verified_dir(
         &state_dir.join(ENROLMENT_RECORD_FILE),
-        record_json(&enrolled(SERVER, trust)).as_bytes(),
+        record_json(&enrolled(SERVER, trust), &signing_key).as_bytes(),
     )
     .expect("write enrolled record");
     launcher.follow_record(&state);
@@ -784,7 +785,7 @@ fn uplink_launcher_syncs_enrolled_deployment_and_org_ids_onto_daemon_data() {
 
     atomic_write_private_in_verified_dir(
         &state_dir.join(ENROLMENT_RECORD_FILE),
-        record_json(&standalone()).as_bytes(),
+        record_json(&standalone(), &signing_key).as_bytes(),
     )
     .expect("write standalone record");
     launcher.follow_record(&state);

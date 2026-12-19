@@ -11,11 +11,12 @@ use std::net::IpAddr;
 use reqwest::header::HeaderValue;
 
 use crate::allowlist::{
-    AllowEntry, PrivateAddressPolicy, is_disallowed_private_or_link_local, is_rfc1918_ipv4,
-    parse_https_target, parse_proxy_host,
+    AllowEntry, PrivateAddressPolicy, is_disallowed_private_or_link_local, parse_https_target,
+    parse_proxy_host,
 };
 use crate::dialer_ladder::{NetworkMode, ResolvedProxyEndpoint};
 use crate::error::UplinkError;
+use crate::private_origin::PrivateServerOrigins;
 use crate::proxy_resolver::{
     ProxyAuthHeader, ProxyCredentialKind, ProxyResolver, ProxyScheme, ProxySelection,
     ResolvedProxy, default_proxy_resolver, validate_negotiate_header_value,
@@ -60,7 +61,7 @@ pub(crate) fn resolve_active_proxy(
     network_mode: &NetworkMode,
     proxy: &ProxySelection,
     private_policy: PrivateAddressPolicy,
-    allowed_private_server_origins: &[AllowEntry],
+    allowed_private_server_origins: &PrivateServerOrigins,
     proxy_resolver: Option<&dyn ProxyResolver>,
     target_uri: &str,
 ) -> Result<Option<ResolvedProxyEndpoint>, UplinkError> {
@@ -167,7 +168,7 @@ pub(crate) fn resolve_active_proxy(
 fn validate_resolved_proxy(
     network_mode: &NetworkMode,
     private_policy: PrivateAddressPolicy,
-    allowed_private_server_origins: &[AllowEntry],
+    allowed_private_server_origins: &PrivateServerOrigins,
     credential: ProxyCredentialKind,
     resolved: ResolvedProxy,
 ) -> Result<Option<ResolvedProxyEndpoint>, UplinkError> {
@@ -219,7 +220,7 @@ fn validate_resolved_proxy(
 pub(crate) fn validate_candidate_ips(
     network_mode: &NetworkMode,
     private_policy: PrivateAddressPolicy,
-    allowed_private_server_origins: &[AllowEntry],
+    allowed_private_server_origins: &PrivateServerOrigins,
     label: &str,
     host: &str,
     host_ip: Option<IpAddr>,
@@ -332,12 +333,15 @@ fn matches_configured_private_origin(
     label: &str,
     host: &str,
     ip: IpAddr,
-    origins: &[AllowEntry],
+    origins: &PrivateServerOrigins,
 ) -> bool {
-    if (label != "egress target" && label != "target") || origins.is_empty() || !is_rfc1918_ipv4(ip)
+    if (label != "egress target" && label != "target")
+        || origins.is_empty()
+        || !origins.admits_address_class(ip)
     {
         return false;
     }
+    let origins = origins.entries();
     let has_ip_rules = origins.iter().any(AllowEntry::is_ip_rule);
     let ip_ok = origins.iter().any(|rule| rule.matches_ip(ip));
     let host_is_literal_ip = host

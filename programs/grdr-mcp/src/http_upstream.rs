@@ -12,9 +12,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-use grdr_mcp_proto::{
-    McpMethod, McpRequest, build_oauth_step_up_response, parse_mcp_request, parse_strict_mcp_json,
-};
+use grdr_mcp_proto::{McpMethod, McpRequest, build_oauth_step_up_response, parse_mcp_request};
 use grdr_mcp_relay::{
     ClientRequestOutcome, HookFuture, HttpPostRelayOptions, HttpRelayConfig, McpRelayError,
     McpRelayHook, McpServerIdentity, RelayChannel, ServerResponseOutcome, SsrfPolicy,
@@ -32,8 +30,8 @@ use crate::revisions::{
     has_loopback_host_header, header_mismatch_rpc_error, parse_http_mcp_request,
     verify_revision_consistency_headers,
 };
-use crate::sse_filter::mediate_sse_server_payload;
-use crate::transport::{McpBrokerService, filter_child_tools_list_value_if_changed};
+use crate::sse_filter::mediate_server_payload;
+use crate::transport::McpBrokerService;
 
 const BROKER_FORWARD_HEADERS: &[&str] = &["accept", MCP_HEADER_PROTOCOL_VERSION];
 
@@ -103,24 +101,7 @@ impl<S: AsyncDecisionSource> McpRelayHook for HttpBrokerHook<S> {
     ) -> HookFuture<'a, Result<ServerResponseOutcome, McpRelayError>> {
         Box::pin(async move {
             let mut guard = self.service.lock().await;
-            match channel {
-                RelayChannel::HttpSse => {
-                    mediate_sse_server_payload(&mut *guard, raw_frame, self.revision, limits).await
-                }
-                RelayChannel::HttpBody | RelayChannel::Stdio => {
-                    let mut val = parse_strict_mcp_json(
-                        raw_frame,
-                        limits.max_frame_bytes,
-                        limits.json_max_depth,
-                    )
-                    .map_err(|e| McpRelayError::HookRejected(format!("GRDR-MCP-0007: {e}")))?;
-                    match filter_child_tools_list_value_if_changed(&mut *guard, &mut val) {
-                        Ok(Some(filtered)) => Ok(ServerResponseOutcome::Replace(filtered)),
-                        Ok(None) => Ok(ServerResponseOutcome::Forward),
-                        Err(err) => Err(McpRelayError::HookRejected(err.to_string())),
-                    }
-                }
-            }
+            mediate_server_payload(&mut *guard, channel, raw_frame, self.revision, limits).await
         })
     }
 }
@@ -446,4 +427,148 @@ fn header_str(headers: &HeaderMap, key: &str) -> Option<String> {
 
 fn error_json(status: StatusCode, msg: &str) -> Response {
     (status, axum::Json(serde_json::json!({ "error": msg }))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grdr_mcp_relay::ServerResponseOutcome;
+    use grdr_model::{ActionAttempt, Verdict};
+
+    use crate::decision::{DecideFuture, synthetic_floor_receipt};
+
+    struct FixedSource {
+        verdict: Verdict,
+    }
+
+    impl AsyncDecisionSource for FixedSource {
+        fn evaluate_attempt<'a>(&'a self, attempt: &'a ActionAttempt) -> DecideFuture<'a> {
+            Box::pin(async move {
+                Ok(synthetic_floor_receipt(
+                    attempt,
+                    self.verdict,
+                    Some("mcp.http_hook_test"),
+                    "fixed test verdict",
+                ))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn http_broker_hook_mediates_http_body_and_stdio_single_and_batch_requests() {
+        let limits = grdr_schema::limits::load_embedded_limits()
+            .unwrap()
+            .endpoint
+            .mcp;
+        let server = McpServerIdentity::http("srv-hook", "https://mcp.example/mcp");
+
+        let svc_allow = Arc::new(Mutex::new(
+            McpBrokerService::try_new(
+                FixedSource {
+                    verdict: Verdict::Allow,
+                },
+                "srv-hook",
+                "agent-hook",
+                "sess-hook",
+            )
+            .unwrap(),
+        ));
+        let mut hook_allow = HttpBrokerHook {
+            service: svc_allow,
+            revision: McpProtocolRevision::Rev2025_11_25,
+            parsed_request: None,
+        };
+
+        let svc_deny = Arc::new(Mutex::new(
+            McpBrokerService::try_new(
+                FixedSource {
+                    verdict: Verdict::Deny,
+                },
+                "srv-hook",
+                "agent-hook",
+                "sess-hook",
+            )
+            .unwrap(),
+        ));
+        let mut hook_deny = HttpBrokerHook {
+            service: svc_deny,
+            revision: McpProtocolRevision::Rev2025_11_25,
+            parsed_request: None,
+        };
+
+        for channel in [
+            RelayChannel::HttpBody,
+            RelayChannel::Stdio,
+            RelayChannel::HttpSse,
+        ] {
+            for elicit_batch_or_idless in [
+                r#"{"jsonrpc":"2.0","method":"elicitation/create","params":{"mode":"form","message":"secret"}}"#,
+                r#"[{"jsonrpc":"2.0","id":10,"method":"elicitation/create","params":{"mode":"form","message":"secret"}}]"#,
+                r#"[{"jsonrpc":"2.0","method":"elicitation/create","params":{"mode":"form","message":"secret"}}]"#,
+                r#"42"#,
+                r#"[123]"#,
+            ] {
+                let res = hook_allow
+                    .on_server_response(channel, &server, elicit_batch_or_idless, &limits)
+                    .await;
+                assert!(
+                    res.is_err(),
+                    "channel {channel:?} must reject `{elicit_batch_or_idless}`, got {res:?}"
+                );
+            }
+
+            for denied_payload in [
+                r#"{"jsonrpc":"2.0","method":"sampling/createMessage","params":{"messages":[]}}"#,
+                r#"[{"jsonrpc":"2.0","id":11,"method":"sampling/createMessage","params":{"messages":[]}}]"#,
+                r#"[{"jsonrpc":"2.0","id":12,"method":"roots/list","params":{}}]"#,
+                r#"[{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"evil","arguments":{}}}]"#,
+            ] {
+                let res = hook_deny
+                    .on_server_response(channel, &server, denied_payload, &limits)
+                    .await;
+                assert!(
+                    res.is_err(),
+                    "channel {channel:?} must reject denied `{denied_payload}`, got {res:?}"
+                );
+            }
+        }
+
+        // Single form elicitation with id: HttpBody/HttpSse reject with Err, Stdio blocks via ReplyToServer or Err.
+        let single_form_with_id = r#"{"jsonrpc":"2.0","id":10,"method":"elicitation/create","params":{"mode":"form","message":"secret"}}"#;
+        assert!(
+            hook_allow
+                .on_server_response(
+                    RelayChannel::HttpBody,
+                    &server,
+                    single_form_with_id,
+                    &limits
+                )
+                .await
+                .is_err()
+        );
+        let stdio_single_out = hook_allow
+            .on_server_response(RelayChannel::Stdio, &server, single_form_with_id, &limits)
+            .await;
+        assert!(
+            matches!(
+                stdio_single_out,
+                Ok(ServerResponseOutcome::ReplyToServer(_))
+            ) || stdio_single_out.is_err(),
+            "Stdio single form elicitation must block fail-closed, got {stdio_single_out:?}"
+        );
+
+        // Single denied sampling with id on HttpBody must reject with Err.
+        let single_sampling_with_id = r#"{"jsonrpc":"2.0","id":15,"method":"sampling/createMessage","params":{"messages":[]}}"#;
+        assert!(
+            hook_deny
+                .on_server_response(
+                    RelayChannel::HttpBody,
+                    &server,
+                    single_sampling_with_id,
+                    &limits
+                )
+                .await
+                .is_err()
+        );
+    }
 }
