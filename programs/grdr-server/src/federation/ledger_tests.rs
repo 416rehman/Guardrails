@@ -132,7 +132,7 @@ pub(super) async fn setup_tenant_fixtures(
         })),
     )
     .await;
-    assert_eq!(st_scim, StatusCode::OK);
+    assert_eq!(st_scim, StatusCode::CREATED);
 
     let (st_inst, _) = send_json(
         app,
@@ -774,13 +774,17 @@ async fn single_federation_state_per_server_wiring_and_no_prod_from_app() {
         })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::CREATED);
     assert!(
         fed.runtime
             .read()
             .await
             .tenant("org-default")
-            .is_some_and(|t| t.scim_users.contains_key("usr_single_1"))
+            .is_some_and(|t| {
+                t.scim_users
+                    .values()
+                    .any(|user| user.external_id.as_deref() == Some("usr_single_1"))
+            })
     );
 }
 

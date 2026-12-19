@@ -1,6 +1,6 @@
 # 06. Attribution and the session graph
 
-_Status: draft 5 against spine version 4, rulings R-07, R-10 and R-15 (`_review/01-document-rulings.md`), the owner answers (`_review/02-owner-answers.md`) and the owner's instructions of 2026-11-11 (`_review/04-owner-kit-instructions.md`; P15). Date: 2026-11-10. Owning squad: Session and attribution (`session` module of `grdr-core`, container code in `grdr-daemon`, attribution probes in the sensors). Read with: `00-decisions.md` (D-06, D-13, D-21, D-25, D-26, D-27, D-51, sections 3 and 7); 03 (daemon and engine split); 04 (envelope, evidence vocabulary, grade table, `session.link`); 05 (catalogue, program identity); 07 (expectations, hook-dark, assurance record); the sensor documents 08 to 10; 12 (Cedar context, rules for undetermined actors, grants); 13 (detection content); 15 (credentials released to agents); 16 (capture and redaction); 18 (approvals); 20 (lake); 21 (keys, pseudonym key); 25 (export); 27 and 28 (screens)._
+_Status: draft 5 against spine version 4, rulings R-07, R-10 and R-15 (`_review/01-document-rulings.md`), the owner answers (`_review/02-owner-answers.md`) and the owner's instructions of 2026-11-11 (`_review/04-owner-kit-instructions.md`; P15). Date: 2026-11-10. Owning squad: Session and attribution (`grdr-session-join` for correlation, lifecycle, lineage depth and reconciliation; `session` rule overlay in `grdr-core`; container code in `grdr-daemon`; attribution probes in the sensors). Read with: `00-decisions.md` (D-06, D-13, D-21, D-25, D-26, D-27, D-51, sections 3 and 7); 03 (daemon and engine split); 04 (envelope, evidence vocabulary, grade table, `session.link`); 05 (catalogue, program identity); 07 (expectations, hook-dark, assurance record); the sensor documents 08 to 10; 12 (Cedar context, rules for undetermined actors, grants); 13 (detection content); 15 (credentials released to agents); 16 (capture and redaction); 18 (approvals); 20 (lake); 21 (keys, pseudonym key); 25 (export); 27 and 28 (screens)._
 
 ## Summary
 
@@ -11,7 +11,7 @@ Key choices:
 1. **The sensor mints sessions; the harness only claims.** A session id exists from the first observation of a session-exclusive root, before any hook fires. Native session ids are claims joined to it (D-25, P3).
 2. **A container is kernel-maintained or it is not a container.** Linux: a BPF task-storage tag that our fork hook copies to every child, plus a cgroup v2 scope where nesting is safe. Windows: a nested job object without breakaway. macOS: an Endpoint Security tree follower or, on macOS 27, a descendants client. A tree reconstructed by polling yields `lineage`, never `session-container`.
 3. **Adoption gives attribution, not containment** (D-21). A running agent gets a session marked `adopted`, its pre-adoption history is back-filled as claims, and hook-dark is suppressed if it started before our hook entry existed.
-4. **The join is a deterministic function in the core**, replayable from the receipts' inputs: inherited binding, then tool-call tag, then expectation match on process key, command digest and window, with fixed tie-breaks. Ambiguity is recorded and never resolved by guessing.
+4. **The join is a deterministic function in `grdr-session-join`**, replayable from the receipts' inputs: inherited binding, then tool-call tag, then expectation match on process key, command digest and window, with fixed tie-breaks. Ambiguity is recorded and never resolved by guessing.
 5. **The graph is events plus two relational tables.** Process-level edges live in the lake as `session.link` events; sessions and session-level edges live on the relational port; there is no graph database (03).
 6. **Brokered hops are grade 1 unless we mediate them.** Docker, SSH and Kubernetes endpoints substituted per session by `grdr run` stamp the created object, which raises the far side to grade 3. Timing alone is grade 0.
 7. **`human` needs positive, kernel-observed evidence** of an interactive entry point outside every agent session and agent-capable host. A claim never sets it (P3). Inside an IDE, unbound activity is `undetermined`.
@@ -45,7 +45,7 @@ Key choices:
 | Field (04) | Set by | Rule |
 |---|---|---|
 | `principal` | Daemon, from kernel credentials of the acting process | The human or service on whose behalf: owner of the session root's login session. If the root runs as a dedicated agent principal (our sandbox user, a Windows agent account), the principal is the launching human from our launch record and the evidence gains `os-principal` |
-| `actor_chain` | Engine (`session` module) | Agent type and instance from the root's program identity (05); `sessions[]` from root to the deepest child bound at grade 2 or more; `tool_call_id` only when bound by section 5 |
+| `actor_chain` | Engine (`grdr-session-join` / `session` overlay) | Agent type and instance from the root's program identity (05); `sessions[]` from root to the deepest child bound at grade 2 or more; `tool_call_id` only when bound by section 5 |
 | `actor_kind` | Engine | Section 9 |
 | `attribution` | Engine, checked by the daemon | Evidence items, grade (section 11), advisory score |
 
@@ -112,7 +112,7 @@ At daemon start, on install and on every catalogue update:
 
 ### 5. The join: binding OS effects to tool calls
 
-The join is a pure function in the core's `session` module over events ordered by `(epoch, monotonic_ns)`. Expectations are 07's: session, tool-use id, agent process key, action class, effect descriptor, grant id, window.
+The join is a pure function in `grdr-session-join` over events ordered by `(epoch, monotonic_ns)`. Expectations are 07's: session, tool-use id, agent process key, action class, effect descriptor, grant id, window.
 
 **Keys.**
 
@@ -350,7 +350,7 @@ The **git note** is opt-in per organisation: ref `refs/notes/grdr`, content a de
 ## Work breakdown
 
 **E1 Session model**
-- 06-1 Session ids, `start_basis`, state machine, boot handling in the `session` module. Accept: property tests over every transition; a `SessionEnd` claim alone never ends a session.
+- 06-1 Session ids, `start_basis`, state machine, boot handling in `grdr-session-join` (with rule overlay in `grdr-core::session`). Accept: property tests over every transition; a `SessionEnd` claim alone never ends a session.
 - 06-2 Resume and lingering. Accept: a resumed Claude Code session carries `secret-read` from its predecessor; a background process started by an ended session keeps lineage labels and is attributed to it.
 
 **E2 Containers and adoption**
