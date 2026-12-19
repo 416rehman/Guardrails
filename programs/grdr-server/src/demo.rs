@@ -7,8 +7,7 @@ use grdr_core::{detect, policy};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry,
-    ControlPoint, Device, Finding, Grant, KillSwitchState, ProvenanceSource, SecondaryAction,
-    SpanKind, Verdict,
+    ControlPoint, Device, Finding, Grant, ProvenanceSource, SecondaryAction, SpanKind, Verdict,
 };
 
 use crate::demo_devices::{demo_devices, demo_user_directory};
@@ -260,7 +259,7 @@ pub fn build_demo_seed(now: Timestamp) -> SeedSnapshot {
             compaction: spec.compaction,
             ..ActionAttempt::default()
         };
-        let receipt = policy::evaluate(&attempt, &packs, &[], &KillSwitchState::Inactive, ts);
+        let receipt = policy::evaluate(&attempt, &packs, &[], &[], ts);
         if receipt.verdict == Verdict::StepUp {
             approvals.push(ApprovalRequest {
                 id: format!("apr-demo-{}", spec.id),

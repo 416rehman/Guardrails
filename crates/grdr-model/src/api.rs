@@ -7,9 +7,10 @@ use uuid::Uuid;
 
 pub use crate::api_sessions::{summarize_session_turns, summarize_sessions};
 use crate::artifacts::ArtifactEntry;
+use crate::containment::{ContainmentAck, ContainmentRecord};
 use crate::domain::{
     ActionClass, ApprovalGrade, AssuranceLevel, AssuranceRecord, ControlPoint, FindingLifecycle,
-    GrantScope, InstallProfile, KillScope, KillSwitchState, Mode, SessionLabel, Verdict,
+    GrantScope, InstallProfile, Mode, SessionLabel, Verdict,
 };
 use crate::identity::UserProfile;
 use crate::key_purpose::KeyPurpose;
@@ -192,7 +193,7 @@ pub struct OverviewResponse {
     pub open_findings: usize,
     #[serde(default)]
     pub open_incidents: usize,
-    pub kill_switch: KillSwitchState,
+    pub active_containments: usize,
     pub tiles: Vec<InsightTile>,
     pub setup_steps: Vec<SetupStep>,
 }
@@ -233,6 +234,10 @@ pub struct DeviceCheckinRequest {
     /// The machine is leaving: the server records it and its reply releases the machine.
     #[serde(default)]
     pub leaving: bool,
+    /// Containment records this device enforces, sent until the server lists the device as
+    /// having confirmed them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containment_acks: Vec<ContainmentAck>,
 }
 
 /// The server certificate keys an endpoint accepts.
@@ -269,7 +274,7 @@ pub struct DeviceCheckinResponse {
     pub device: Device,
     pub packs: Vec<PolicyPack>,
     pub grants: Vec<crate::policy::Grant>,
-    pub kill_switch: KillSwitchState,
+    pub containments: Vec<ContainmentRecord>,
     pub server_time: Timestamp,
     #[serde(default)]
     pub trusted_keys: Vec<TrustedKeyInfo>,
@@ -353,23 +358,6 @@ pub struct DecideApprovalInput {
 pub struct UpdateFindingInput {
     pub lifecycle: FindingLifecycle,
     pub note: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KillSwitchInput {
-    pub action: KillAction,
-    pub scope: KillScope,
-    pub target_id: String,
-    pub reason: String,
-    pub duration_minutes: Option<i64>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KillAction {
-    Freeze,
-    Kill,
-    Release,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

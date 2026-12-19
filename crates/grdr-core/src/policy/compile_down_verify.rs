@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Rendering and conformance-subset verification helpers for `D-12` compile-down.
 
-use grdr_model::{ActionAttempt, ActionClass, IdentityMode, KillSwitchState, PolicyPack, Verdict};
+use grdr_model::{ActionAttempt, ActionClass, IdentityMode, PolicyPack, Verdict};
 use jiff::Timestamp;
 
 use super::caps::{DeterministicEntropy, control_point_caps_without_hold};
@@ -60,7 +60,7 @@ pub fn verify_compile_down_subset(
     for identity_mode in [IdentityMode::Named, IdentityMode::Pseudonymous] {
         let Ok(bundle) = compile_packs_with_options(
             packs,
-            &KillSwitchState::Inactive,
+            &[],
             "",
             "",
             &CompileOptions {

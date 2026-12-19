@@ -208,6 +208,14 @@ components:
         - CONFIG_REVISION_LIFECYCLE_SUPERSEDED
         - CONFIG_REVISION_LIFECYCLE_DISCARDED
       description: Operator runtime configuration revision lifecycle (closed enum).
+    grdr.common.v1alpha1.ContainmentAction:
+      type: string
+      title: ContainmentAction
+      enum:
+        - CONTAINMENT_ACTION_UNSPECIFIED
+        - CONTAINMENT_ACTION_FREEZE
+        - CONTAINMENT_ACTION_KILL
+      description: What a containment record does to its target.
     grdr.common.v1alpha1.ContainmentMode:
       type: string
       title: ContainmentMode
@@ -218,6 +226,24 @@ components:
         - CONTAINMENT_MODE_WRAP_TOOLS
         - CONTAINMENT_MODE_WRAP_AGENT
       description: Session/process sandbox containment enforcement strategy (D-21).
+    grdr.common.v1alpha1.ContainmentOrigin:
+      type: string
+      title: ContainmentOrigin
+      enum:
+        - CONTAINMENT_ORIGIN_UNSPECIFIED
+        - CONTAINMENT_ORIGIN_SERVER
+        - CONTAINMENT_ORIGIN_LOCAL
+      description: Where a containment record came from.
+    grdr.common.v1alpha1.ContainmentStatus:
+      type: string
+      title: ContainmentStatus
+      enum:
+        - CONTAINMENT_STATUS_UNSPECIFIED
+        - CONTAINMENT_STATUS_PENDING
+        - CONTAINMENT_STATUS_IN_FORCE
+        - CONTAINMENT_STATUS_RELEASED
+        - CONTAINMENT_STATUS_EXPIRED
+      description: Lifecycle state of one containment record.
     grdr.common.v1alpha1.ControlPoint:
       type: string
       title: ControlPoint
@@ -417,15 +443,6 @@ components:
         - KILL_SCOPE_DEVICE
         - KILL_SCOPE_ORGANISATION
       description: Target scope for emergency kill-switch or freeze actions.
-    grdr.common.v1alpha1.KillState:
-      type: string
-      title: KillState
-      enum:
-        - KILL_STATE_UNSPECIFIED
-        - KILL_STATE_INACTIVE
-        - KILL_STATE_FROZEN
-        - KILL_STATE_KILLED
-      description: Current active state of the emergency kill switch.
     grdr.common.v1alpha1.Lane:
       type: string
       title: Lane

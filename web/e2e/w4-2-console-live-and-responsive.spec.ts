@@ -5,7 +5,7 @@ import {
   attachDiagnostics,
   captureVerifiedScreenshot,
   expect,
-  rpcConfirmedPost,
+  releaseAllContainments,
   rpcPost,
   test,
   trackRpcSettling,
@@ -246,7 +246,7 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
       const [deviceKillReq] = await Promise.all([
         page.waitForRequest(
           (req) =>
-            req.url().includes("ResponseService/SetKillSwitch") && req.method() === "POST",
+            req.url().includes("ResponseService/SetContainment") && req.method() === "POST",
         ),
         modal.getByRole("button", { name: /Activate kill switch \(1\)/ }).click(),
       ]);
@@ -255,14 +255,14 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
       expect(devicePayload.scope).toBe("device");
       expect(devicePayload.targetId).toBe("dev-demo-01");
       expect(String(devicePayload.reason ?? "")).toContain("agents=Cursor");
-      await expect(
-        page.getByText(/Active device containment \(target dev-demo-01\)/),
-      ).toBeVisible();
+      const deviceRow = page.getByRole("row").filter({ hasText: "dev-macbook-pro" });
+      await expect(deviceRow).toBeVisible();
+      await expect(deviceRow.getByText(/Pending|In force/)).toBeVisible();
 
-      const releaseBtn = page.getByRole("button", { name: "Release" });
+      const releaseBtn = deviceRow.getByRole("button", { name: "Release" });
       await expect(releaseBtn).toBeVisible();
       await releaseBtn.click();
-      const firstReleaseDialog = page.getByRole("alertdialog", { name: "Confirm kill switch release" });
+      const firstReleaseDialog = page.getByRole("alertdialog", { name: "Confirm containment release" });
       await expect(firstReleaseDialog).toBeVisible();
       await firstReleaseDialog.getByLabel("Type release to confirm").fill("release");
       await firstReleaseDialog.getByRole("button", { name: "Confirm release" }).click();
@@ -281,7 +281,7 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
       const [orgKillReq] = await Promise.all([
         page.waitForRequest(
           (req) =>
-            req.url().includes("ResponseService/SetKillSwitch") && req.method() === "POST",
+            req.url().includes("ResponseService/SetContainment") && req.method() === "POST",
         ),
         modal.getByRole("button", { name: /Activate kill switch \(1\)/ }).click(),
       ]);
@@ -290,9 +290,8 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
       expect(orgPayload.scope).toBe("organisation");
       expect(orgPayload.targetId).toBe("*");
       expect(String(orgPayload.reason ?? "")).toContain("agents=Claude Code");
-      await expect(
-        page.getByText(/Active fleet-wide organisation containment/),
-      ).toBeVisible();
+      const orgRow = page.getByRole("row").filter({ hasText: "All endpoints" });
+      await expect(orgRow).toBeVisible();
       await assertDesktopTabletMobileClean("Respond active scoped kill switch");
       await captureVerifiedScreenshot(page, testInfo.project.name, "w4-respond-killswitch");
 
@@ -312,24 +311,20 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
       await modal.getByRole("button", { name: "Cancel" }).click();
       await expect(modal).toHaveCount(0);
 
-      await expect(releaseBtn).toBeVisible();
-      await releaseBtn.click();
-      const finalReleaseDialog = page.getByRole("alertdialog", { name: "Confirm kill switch release" });
+      const orgReleaseBtn = orgRow.getByRole("button", { name: "Release" });
+      await expect(orgReleaseBtn).toBeVisible();
+      await orgReleaseBtn.click();
+      const finalReleaseDialog = page.getByRole("alertdialog", { name: "Confirm containment release" });
       await expect(finalReleaseDialog).toBeVisible();
       await finalReleaseDialog.getByLabel("Type release to confirm").fill("release");
       await finalReleaseDialog.getByRole("button", { name: "Confirm release" }).click();
       await expect(finalReleaseDialog).toHaveCount(0);
-      await expect(releaseBtn).toHaveCount(0);
+      await expect(orgReleaseBtn).toHaveCount(0);
       await waitSettled();
       releasedInUi = true;
     } finally {
       if (!releasedInUi) {
-        await rpcConfirmedPost(request, "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch", {
-          action: "KILL_ACTION_RELEASE",
-          scope: "KILL_SCOPE_ORGANISATION",
-          targetId: "*",
-          reason: "W4-2 E2E cleanup",
-        }, "release").catch(() => {});
+        await releaseAllContainments(request, "W4-2 E2E cleanup").catch(() => {});
       }
     }
 

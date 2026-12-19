@@ -8,8 +8,8 @@ use grdr_core::policy::{
 use grdr_crypto::{fill_random, sha256_hex};
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, AssuranceLevel, AssuranceRecord, ControlPoint,
-    ControlStrength, DecisionReceipt, IdentityMode, InstallProfile, KillSwitchState, OnFailure,
-    PolicyPack, SignatureStatus, TamperGrade, TrustedKeyInfo, Verdict, Visibility, verify_pack,
+    ControlStrength, DecisionReceipt, IdentityMode, InstallProfile, OnFailure, PolicyPack,
+    SignatureStatus, TamperGrade, TrustedKeyInfo, Verdict, Visibility, verify_pack,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -99,7 +99,7 @@ pub fn evaluate_stateless_only(
     }
     let compiled = compile_packs_with_options(
         packs,
-        &KillSwitchState::Inactive,
+        &[],
         VPA_SESSION_ID,
         VPA_DEVICE_ID,
         &CompileOptions::default(),

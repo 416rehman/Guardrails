@@ -17,8 +17,8 @@ use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, ArtifactEntry,
     ArtifactKind, ArtifactScope, AssuranceLevel, AssuranceRecord, ControlPoint, ControlStrength,
     Device, DiscoveredAgent, Finding, FindingClass, FindingLifecycle, FindingSeverity,
-    InstallProfile, KillSwitchState, McpServerEntry, OnFailure, ProvenanceSource, SessionSummary,
-    SpanKind, TamperGrade, Visibility,
+    InstallProfile, McpServerEntry, OnFailure, ProvenanceSource, SessionSummary, SpanKind,
+    TamperGrade, Visibility,
 };
 use grdr_proto::common::{
     ACTION_CLASS_VALUES, APPROVAL_GRADE_VALUES, APPROVAL_STATUS_VALUES, ARTIFACT_KIND_VALUES,
@@ -461,8 +461,7 @@ async fn seed_exhaustive_state() -> AppState {
                 workload: None,
                 attributes: Default::default(),
             };
-            let mut receipt =
-                policy::evaluate(&attempt, &packs, &[], &KillSwitchState::Inactive, now);
+            let mut receipt = policy::evaluate(&attempt, &packs, &[], &[], now);
             if matches!(idx, 1..=3) {
                 receipt.verdict = grdr_model::Verdict::Deny;
             }

@@ -10,8 +10,8 @@ use grdr_agents::{
 use grdr_core::policy::{essentials_pack, evaluate};
 use grdr_crypto::{fill_random, sha256_hex};
 use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, AssuranceLevel, ControlPoint, KillSwitchState, Mode,
-    PolicyPack, PolicyRule, RuleMatch, Verdict,
+    ActionAttempt, ActionClass, ApprovalGrade, AssuranceLevel, ControlPoint, Mode, PolicyPack,
+    PolicyRule, RuleMatch, Verdict,
 };
 use grdr_sandbox_engine::{ContainmentMode, SandboxSpec, prepare_contained_command};
 use jiff::Timestamp;
@@ -325,7 +325,7 @@ fn verify_compile_down_soundness_d12(now: Timestamp) -> Result<(), ConformanceEr
                     timestamp: now,
                     ..Default::default()
                 };
-                let receipt = evaluate(&probe, &packs, &[], &KillSwitchState::Inactive, now);
+                let receipt = evaluate(&probe, &packs, &[], &[], now);
                 if receipt.verdict != Verdict::Deny {
                     return Err(ConformanceError::UnsoundCompileDown {
                         rule_id: native.rule_id.clone(),

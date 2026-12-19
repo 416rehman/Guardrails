@@ -358,9 +358,8 @@ mod tests {
     use crate::policy::caps::{DeterministicEntropy, control_point_caps_without_hold};
     use crate::policy::compiler::{CompileOptions, compile_packs_with_options};
     use crate::policy::{
-        ActorKind, KillSwitchState, RequestBuildOptions, VerdictEvalConfig,
-        build_cedar_request_with_options, evaluate, load_cedar_policy_pack_from_dir,
-        resolve_verdict,
+        ActorKind, RequestBuildOptions, VerdictEvalConfig, build_cedar_request_with_options,
+        evaluate, load_cedar_policy_pack_from_dir, resolve_verdict,
     };
     use grdr_model::{
         ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, InstallProfile, Verdict,
@@ -393,7 +392,7 @@ mod tests {
             &attempt("v1", ActionClass::FileWrite, ".claude/settings.json"),
             &packs,
             &[],
-            &KillSwitchState::Inactive,
+            &[],
             now,
         );
         assert_eq!(write_ctrl.verdict, Verdict::Deny);
@@ -406,7 +405,7 @@ mod tests {
             &attempt("v1b", ActionClass::Exec, "claude --no-sandbox $(id)"),
             &packs,
             &[],
-            &KillSwitchState::Inactive,
+            &[],
             now,
         );
         assert_eq!(no_sandbox_subshell.verdict, Verdict::Deny);
@@ -415,7 +414,7 @@ mod tests {
             &attempt("v2", ActionClass::FileRead, "~/.ssh/id_rsa"),
             &packs,
             &[],
-            &KillSwitchState::Inactive,
+            &[],
             now,
         );
         assert_eq!(read_key.verdict, Verdict::StepUp);
@@ -428,7 +427,7 @@ mod tests {
             &attempt("v2b", ActionClass::CredUse, "~/.ssh/id_rsa"),
             &packs,
             &[],
-            &KillSwitchState::Inactive,
+            &[],
             now,
         );
         assert_eq!(cred_use_ssh.verdict, Verdict::StepUp);
@@ -441,7 +440,7 @@ mod tests {
             &attempt("v3", ActionClass::FileDelete, "tmp/scratch -rf"),
             &packs,
             &[],
-            &KillSwitchState::Inactive,
+            &[],
             now,
         );
         assert_eq!(workspace_del.verdict, Verdict::Allow);
@@ -450,7 +449,7 @@ mod tests {
             &attempt("v4", ActionClass::FileDelete, "/var/tmp/outside -rf"),
             &packs,
             &[],
-            &KillSwitchState::Inactive,
+            &[],
             now,
         );
         assert_eq!(outside_del.verdict, Verdict::StepUp);
@@ -463,7 +462,7 @@ mod tests {
             &attempt("v5", ActionClass::Exec, "sudo id"),
             &packs,
             &[],
-            &KillSwitchState::Inactive,
+            &[],
             now,
         );
         assert_eq!(exec_elev.verdict, Verdict::StepUp);
@@ -476,7 +475,7 @@ mod tests {
         };
         let bundle = compile_packs_with_options(
             &packs,
-            &KillSwitchState::Inactive,
+            &[],
             &undet_attempt.session_id,
             &undet_attempt.device_id,
             &CompileOptions::default(),

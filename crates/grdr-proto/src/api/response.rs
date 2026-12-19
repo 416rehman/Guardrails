@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    ApprovalRequest, AuditEntry, Finding, Incident, KillSwitchState, PageInfo, RevisionMeta,
-    finding_lifecycle_serde, grant_scope_serde, kill_action_serde, kill_scope_serde,
+    ApprovalRequest, AuditEntry, ContainmentRecord, Finding, Incident, PageInfo, RevisionMeta,
+    containment_action_serde, finding_lifecycle_serde, grant_scope_serde, kill_scope_serde,
 };
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -136,23 +136,37 @@ pub struct ListIncidentsResponse {
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct GetKillSwitchRequest {}
+pub struct ListContainmentsRequest {
+    #[prost(uint32, tag = "1")]
+    #[serde(alias = "page_size")]
+    pub page_size: u32,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "page_token")]
+    pub page_token: String,
+    #[prost(string, tag = "3")]
+    pub filter: String,
+    #[prost(string, tag = "4")]
+    #[serde(alias = "order_by")]
+    pub order_by: String,
+}
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct GetKillSwitchResponse {
-    #[prost(message, optional, tag = "1")]
-    #[serde(alias = "kill_switch")]
-    pub kill_switch: Option<KillSwitchState>,
+pub struct ListContainmentsResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub containments: Vec<ContainmentRecord>,
     #[prost(message, optional, tag = "2")]
+    #[serde(alias = "page_info")]
+    pub page_info: Option<PageInfo>,
+    #[prost(message, optional, tag = "3")]
     pub revision: Option<RevisionMeta>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct SetKillSwitchRequest {
-    #[prost(enumeration = "crate::common::KillAction", tag = "1")]
-    #[serde(with = "kill_action_serde")]
+pub struct SetContainmentRequest {
+    #[prost(enumeration = "crate::common::ContainmentAction", tag = "1")]
+    #[serde(with = "containment_action_serde")]
     pub action: i32,
     #[prost(enumeration = "crate::common::KillScope", tag = "2")]
     #[serde(with = "kill_scope_serde")]
@@ -169,10 +183,25 @@ pub struct SetKillSwitchRequest {
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct SetKillSwitchResponse {
+pub struct SetContainmentResponse {
     #[prost(message, optional, tag = "1")]
-    #[serde(alias = "kill_switch")]
-    pub kill_switch: Option<KillSwitchState>,
+    pub containment: Option<ContainmentRecord>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReleaseContainmentRequest {
+    #[prost(string, tag = "1")]
+    pub id: String,
+    #[prost(string, tag = "2")]
+    pub reason: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReleaseContainmentResponse {
+    #[prost(message, optional, tag = "1")]
+    pub containment: Option<ContainmentRecord>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

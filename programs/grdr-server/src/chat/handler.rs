@@ -11,7 +11,7 @@ use grdr_integrations::{
 };
 use grdr_model::{
     ApprovalGrade, ApprovalRequest, ApprovalState, DecideApprovalInput, FindingClass, GrantScope,
-    KillSwitchState, PolicyPack,
+    PolicyPack,
 };
 use jiff::Timestamp;
 use serde_json::Value;
@@ -73,7 +73,7 @@ fn alert_of(approval: &ApprovalRequest, author: &str) -> NotificationAlert {
 fn chat_may_decide(packs: &[PolicyPack], rule_id: &str, now: Timestamp) -> bool {
     let Ok(compiled) = compile_packs_with_options(
         packs,
-        &KillSwitchState::Inactive,
+        &[],
         CHAT_SESSION,
         CHAT_SESSION,
         &CompileOptions::default(),

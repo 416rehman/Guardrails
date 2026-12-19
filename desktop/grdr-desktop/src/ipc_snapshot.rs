@@ -148,7 +148,7 @@ pub(crate) fn query_live_snapshot(
         organization_name: health
             .uplink_alive
             .then(|| say(detect_locale(), MessageKey::ManagedOrgUnnamed, &[])),
-        kill_switch_active: health.kill_switch_active,
+        contained: health.contained,
         daemon_degraded_reason: degraded_reason,
         stale_bundle: None,
         spool_backlog: health.spool_bytes,

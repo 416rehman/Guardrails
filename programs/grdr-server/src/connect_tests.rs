@@ -37,7 +37,7 @@ use grdr_proto::api::policy::{
 };
 use grdr_proto::api::response::{
     DecideApprovalRequest, DecideApprovalResponse, ListApprovalsRequest, ListApprovalsResponse,
-    ListIncidentsRequest, ListIncidentsResponse, SetKillSwitchRequest, SetKillSwitchResponse,
+    ListIncidentsRequest, ListIncidentsResponse, SetContainmentRequest, SetContainmentResponse,
 };
 use grdr_proto::api::tenancy::{
     GetUserRequest, GetUserResponse, ListUsersRequest, ListUsersResponse,
@@ -48,8 +48,8 @@ use grdr_proto::api::verdict::{
     IngestBatchRequest,
 };
 use grdr_proto::common::{
-    ActionAttempt, ActionClass, ApprovalStatus, DeploymentKeyStatus, DiscoveredAgent, KillAction,
-    KillScope, KillState, RuleMatch, SecondaryAction, Verdict,
+    ActionAttempt, ActionClass, ApprovalStatus, ContainmentAction, ContainmentStatus,
+    DeploymentKeyStatus, DiscoveredAgent, KillScope, RuleMatch, SecondaryAction, Verdict,
 };
 
 use crate::auth::ServerSecurityConfig;
@@ -247,8 +247,7 @@ async fn connect_unary_json_proto_get_etag_and_error_envelope() {
 async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
     use grdr_model::proto_conv::{attempt_to_proto, receipt_to_proto};
     use grdr_model::{
-        ActionAttempt, ControlPoint, KillSwitchState, SigningKeypairExt as _,
-        receipt_target_fingerprint,
+        ActionAttempt, ControlPoint, SigningKeypairExt as _, receipt_target_fingerprint,
     };
     use grdr_proto::api::verdict::IngestBatchResponse;
     use grdr_proto::common::ProvenanceSource;
@@ -296,8 +295,7 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
         }
         attempts.push(body);
         if matches!(id, "unsigned" | "signed" | "late") {
-            let mut receipt =
-                grdr_core::policy::evaluate(&attempt, &[], &[], &KillSwitchState::Inactive, now);
+            let mut receipt = grdr_core::policy::evaluate(&attempt, &[], &[], &[], now);
             receipt.target = receipt_target_fingerprint(&attempt.target);
             if id != "unsigned" {
                 endpoint.key.sign_receipt(&mut receipt).unwrap();
@@ -576,11 +574,11 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
     assert_eq!(st, StatusCode::OK);
     assert!(replay_resp.summary.unwrap().total_scanned >= 1);
 
-    let (st, ks_resp): (_, SetKillSwitchResponse) = rpc_post_json(
+    let (st, ks_resp): (_, SetContainmentResponse) = rpc_post_json(
         &app,
-        "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
-        &SetKillSwitchRequest {
-            action: KillAction::Freeze as i32,
+        "/grdr.api.response.v1alpha1.ResponseService/SetContainment",
+        &SetContainmentRequest {
+            action: ContainmentAction::Freeze as i32,
             scope: KillScope::Organisation as i32,
             target_id: "org-default".into(),
             reason: "Drill".into(),
@@ -589,7 +587,9 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(ks_resp.kill_switch.unwrap().state, KillState::Frozen as i32);
+    let record = ks_resp.containment.unwrap();
+    assert_eq!(record.action, ContainmentAction::Freeze as i32);
+    assert_eq!(record.status, ContainmentStatus::Pending as i32);
 }
 
 #[tokio::test]

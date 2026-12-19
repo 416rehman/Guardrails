@@ -14,8 +14,8 @@ use grdr_comply::{
 use grdr_core::policy::{essentials_pack, evaluate};
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
-    ActionAttempt, ActionClass, ControlPoint, KillSwitchState, SignatureStatus,
-    SigningKeypairExt as _, Verdict, verify_receipt,
+    ActionAttempt, ActionClass, ControlPoint, SignatureStatus, SigningKeypairExt as _, Verdict,
+    verify_receipt,
 };
 use grdr_update::{
     AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, AirgapBundlePayload,
@@ -304,7 +304,7 @@ fn s31_offline_enforcement_and_signed_receipts() -> Result<ScenarioResult, Confo
         timestamp: now,
         ..Default::default()
     };
-    let mut deny_receipt = evaluate(&control_write, &packs, &[], &KillSwitchState::Inactive, now);
+    let mut deny_receipt = evaluate(&control_write, &packs, &[], &[], now);
     if deny_receipt.verdict != Verdict::Deny {
         return Err(map_err(
             "S31-03",
@@ -328,7 +328,7 @@ fn s31_offline_enforcement_and_signed_receipts() -> Result<ScenarioResult, Confo
         target: "/home/dev/.ssh/id_ed25519".into(),
         ..control_write
     };
-    let ask_receipt = evaluate(&cred_read, &packs, &[], &KillSwitchState::Inactive, now);
+    let ask_receipt = evaluate(&cred_read, &packs, &[], &[], now);
     if ask_receipt.verdict != Verdict::StepUp {
         return Err(map_err(
             "S31-03",

@@ -4,8 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::enums::{
-    action_class_serde, approval_grade_serde, approval_status_serde, grant_scope_serde,
-    kill_scope_serde, kill_state_serde, mode_serde,
+    action_class_serde, approval_grade_serde, approval_status_serde, containment_action_serde,
+    containment_origin_serde, containment_status_serde, grant_scope_serde, kill_scope_serde,
+    mode_serde,
 };
 use super::enums_ext::{
     finding_class_serde, finding_lifecycle_serde, finding_severity_serde, identity_mode_serde,
@@ -326,27 +327,74 @@ pub struct PolicyAuditChange {
     pub after: Option<super::PolicyRule>,
 }
 
-// grdr:allow-s4 prost enumeration wire representation uses i32 backed by KillState enum codec
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct KillSwitchState {
-    #[prost(enumeration = "super::enums::KillState", tag = "1")]
-    #[serde(with = "kill_state_serde")]
-    pub state: i32,
-    #[prost(enumeration = "super::enums::KillScope", optional, tag = "2")]
-    #[serde(with = "kill_scope_serde::opt")]
-    pub scope: Option<i32>,
-    #[prost(string, optional, tag = "3")]
+pub struct ContainmentDeviceAck {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "enforced_at")]
+    pub enforced_at: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ContainmentAck {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "record_id")]
+    pub record_id: String,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "enforced_at")]
+    pub enforced_at: String,
+}
+
+// grdr:allow-s4 prost enumeration wire representation uses i32 backed by the Containment enum codecs
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ContainmentRecord {
+    #[prost(string, tag = "1")]
+    pub id: String,
+    #[prost(enumeration = "super::enums::KillScope", tag = "2")]
+    #[serde(with = "kill_scope_serde")]
+    pub scope: i32,
+    #[prost(string, tag = "3")]
     #[serde(alias = "target_id")]
-    pub target_id: Option<String>,
-    #[prost(string, optional, tag = "4")]
-    pub reason: Option<String>,
-    #[prost(string, optional, tag = "5")]
+    pub target_id: String,
+    #[prost(enumeration = "super::enums::ContainmentAction", tag = "4")]
+    #[serde(with = "containment_action_serde")]
+    pub action: i32,
+    #[prost(string, tag = "5")]
+    pub reason: String,
+    #[prost(string, tag = "6")]
+    pub actor: String,
+    #[prost(enumeration = "super::enums::ContainmentOrigin", tag = "7")]
+    #[serde(with = "containment_origin_serde")]
+    pub origin: i32,
+    #[prost(string, tag = "8")]
     #[serde(alias = "issued_at")]
-    pub issued_at: Option<String>,
-    #[prost(string, optional, tag = "6")]
-    #[serde(alias = "expires_at")]
+    pub issued_at: String,
+    #[prost(string, optional, tag = "9")]
+    #[serde(alias = "expires_at", skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+    #[prost(enumeration = "super::enums::ContainmentStatus", tag = "10")]
+    #[serde(with = "containment_status_serde")]
+    pub status: i32,
+    #[prost(string, optional, tag = "11")]
+    #[serde(alias = "enforced_at", skip_serializing_if = "Option::is_none")]
+    pub enforced_at: Option<String>,
+    #[prost(string, optional, tag = "12")]
+    #[serde(alias = "released_at", skip_serializing_if = "Option::is_none")]
+    pub released_at: Option<String>,
+    #[prost(string, optional, tag = "13")]
+    #[serde(alias = "released_by", skip_serializing_if = "Option::is_none")]
+    pub released_by: Option<String>,
+    #[prost(string, optional, tag = "14")]
+    #[serde(alias = "expired_at", skip_serializing_if = "Option::is_none")]
+    pub expired_at: Option<String>,
+    #[prost(message, repeated, tag = "15")]
+    #[serde(alias = "device_acks")]
+    pub device_acks: Vec<ContainmentDeviceAck>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

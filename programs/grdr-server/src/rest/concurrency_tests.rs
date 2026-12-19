@@ -60,7 +60,7 @@ async fn call(
 async fn every_mutating_method_needs_an_idempotency_key() {
     let app = server_app();
     for (method, uri) in [
-        (Method::PUT, "/v1/kill-switch"),
+        (Method::POST, "/v1/containments"),
         (Method::PATCH, "/v1/findings/f-1"),
         (Method::DELETE, "/v1/rules/r-1"),
         (Method::DELETE, "/v1/deployment-keys/k-1"),
@@ -75,7 +75,7 @@ async fn every_mutating_method_needs_an_idempotency_key() {
 #[tokio::test]
 async fn if_match_is_honoured_on_collection_backed_resources() {
     let app = server_app();
-    let (status, headers, _) = call(&app, Method::GET, "/v1/kill-switch", &[], json!({})).await;
+    let (status, headers, _) = call(&app, Method::GET, "/v1/containments", &[], json!({})).await;
     assert_eq!(status, StatusCode::OK);
     let current = headers
         .get(header::ETAG)
@@ -86,8 +86,8 @@ async fn if_match_is_honoured_on_collection_backed_resources() {
 
     let (stale, _, body) = call(
         &app,
-        Method::PUT,
-        "/v1/kill-switch",
+        Method::POST,
+        "/v1/containments",
         &[("idempotency-key", "ks-stale"), ("if-match", "\"stale\"")],
         json!({ "action": "ENGAGE" }),
     )
@@ -97,8 +97,8 @@ async fn if_match_is_honoured_on_collection_backed_resources() {
 
     let (matching, _, _) = call(
         &app,
-        Method::PUT,
-        "/v1/kill-switch",
+        Method::POST,
+        "/v1/containments",
         &[("idempotency-key", "ks-current"), ("if-match", &current)],
         json!({ "action": "ENGAGE" }),
     )

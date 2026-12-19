@@ -4,8 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    KillSwitchState, RevisionMeta, TrustedKeyInfo, server_health_serde, storage_kind_serde,
-    verdict_serde,
+    RevisionMeta, TrustedKeyInfo, server_health_serde, storage_kind_serde, verdict_serde,
 };
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -107,9 +106,9 @@ pub struct GetOverviewResponse {
     #[prost(uint64, tag = "9")]
     #[serde(alias = "open_incidents")]
     pub open_incidents: u64,
-    #[prost(message, optional, tag = "10")]
-    #[serde(alias = "kill_switch")]
-    pub kill_switch: Option<KillSwitchState>,
+    #[prost(uint64, tag = "10")]
+    #[serde(alias = "active_containments")]
+    pub active_containments: u64,
     #[prost(message, repeated, tag = "11")]
     pub tiles: Vec<InsightTile>,
     #[prost(message, repeated, tag = "12")]

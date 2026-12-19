@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! Table-free reference evaluator over PolicyPack, Grant, KillSwitchState, and ActionAttempt.
+//! Table-free reference evaluator over PolicyPack, Grant, ContainmentRecord, and ActionAttempt.
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -9,8 +9,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use grdr_model::{
-    ActionAttempt, ActionClass, CommandParseStatus, Grant, KillSwitchState, Mode, PolicyPack,
-    PolicyRule, SessionLabel, Verdict,
+    ActionAttempt, ActionClass, CommandParseStatus, ContainmentRecord, Grant, Mode, PolicyPack,
+    PolicyRule, SessionLabel, Verdict, blocking_for,
 };
 
 use crate::cedar_stub::{
@@ -150,17 +150,17 @@ pub fn evaluate_ref(
     attempt: &ActionAttempt,
     packs: &[PolicyPack],
     grants: &[Grant],
-    kill_switch: &KillSwitchState,
+    containments: &[ContainmentRecord],
     now: Timestamp,
 ) -> ReferenceDecision {
-    evaluate_ref_with_lifted(attempt, packs, grants, kill_switch, now).0
+    evaluate_ref_with_lifted(attempt, packs, grants, containments, now).0
 }
 
 fn evaluate_ref_with_lifted(
     attempt: &ActionAttempt,
     packs: &[PolicyPack],
     grants: &[Grant],
-    kill_switch: &KillSwitchState,
+    containments: &[ContainmentRecord],
     now: Timestamp,
 ) -> (ReferenceDecision, Vec<String>) {
     for pack in packs {
@@ -189,7 +189,7 @@ fn evaluate_ref_with_lifted(
         }
     }
 
-    if kill_switch.is_active_for(&attempt.session_id, &attempt.device_id, now) {
+    if blocking_for(containments, &attempt.session_id, &attempt.device_id, now).is_some() {
         return (
             ReferenceDecision {
                 verdict: Verdict::Deny,
@@ -353,10 +353,10 @@ pub fn evaluate_ref_mut(
     attempt: &ActionAttempt,
     packs: &[PolicyPack],
     grants: &mut [Grant],
-    kill_switch: &KillSwitchState,
+    containments: &[ContainmentRecord],
     now: Timestamp,
 ) -> ReferenceDecision {
-    let (decision, consumed) = evaluate_ref_with_lifted(attempt, packs, grants, kill_switch, now);
+    let (decision, consumed) = evaluate_ref_with_lifted(attempt, packs, grants, containments, now);
     consume_matching_grants(&consumed, grants);
     decision
 }
@@ -365,7 +365,7 @@ pub fn evaluate_ref_with_session(
     attempt: &ActionAttempt,
     packs: &[PolicyPack],
     grants: &mut [Grant],
-    kill_switch: &KillSwitchState,
+    containments: &[ContainmentRecord],
     session_state: &mut RefSessionState,
     now: Timestamp,
 ) -> ReferenceDecision {
@@ -387,7 +387,7 @@ pub fn evaluate_ref_with_session(
     }
 
     let (mut decision, consumed) =
-        evaluate_ref_with_lifted(attempt, packs, grants, kill_switch, now);
+        evaluate_ref_with_lifted(attempt, packs, grants, containments, now);
     consume_matching_grants(&consumed, grants);
 
     if decision.verdict == Verdict::Allow {

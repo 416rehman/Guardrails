@@ -3,7 +3,6 @@
 
 //! Confirmation target resolution and pre-confirmation caller authorization for REST endpoints.
 
-use grdr_model::KillAction;
 use grdr_proto::common::ConfirmClass;
 
 use crate::auth::AuthContext;
@@ -18,7 +17,8 @@ pub(super) fn authorize_confirmed_spec(
 ) -> Result<(), ApiError> {
     let policy_spec = match spec.operation_id.as_str() {
         "decide_approval"
-        | "put_kill_switch"
+        | "create_containment"
+        | "release_containment"
         | "update_browser_policy"
         | "create_rule"
         | "update_rule"
@@ -67,29 +67,28 @@ pub(super) fn resolve_rest_confirm_spec(
 ) -> (ConfirmClass, Option<String>, String) {
     let class = spec.confirm_class();
     let params = spec.path_param_values(uri_path);
-    if spec.operation_id == "put_kill_switch" {
-        let parsed = serde_json::from_slice::<serde_json::Value>(raw_bytes).ok();
-        let is_release = parsed
-            .as_ref()
-            .and_then(|v| v.get("action"))
-            .and_then(super::response_rest::parse_kill_action)
-            == Some(KillAction::Release);
-        let phrase = if is_release { "release" } else { "fleet-kill" }.to_owned();
-        let summary = if is_release {
-            "Release active kill switch".to_owned()
-        } else {
-            let target = parsed
-                .as_ref()
-                .and_then(|v| v.get("targetId").or_else(|| v.get("target_id")))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            match target {
-                Some(t) => format!("Engage kill switch on {t}"),
-                None => "Engage kill switch".to_owned(),
-            }
+    if spec.operation_id == "create_containment" {
+        let target = serde_json::from_slice::<serde_json::Value>(raw_bytes)
+            .ok()
+            .and_then(|v| {
+                v.get("targetId")
+                    .or_else(|| v.get("target_id"))
+                    .and_then(|t| t.as_str())
+                    .map(|t| t.trim().to_owned())
+            })
+            .filter(|t| !t.is_empty());
+        let summary = match target {
+            Some(t) => format!("Contain {t}"),
+            None => "Contain a target".to_owned(),
         };
-        return (ConfirmClass::Typed, Some(phrase), summary);
+        return (ConfirmClass::Typed, Some("fleet-kill".to_owned()), summary);
+    }
+    if spec.operation_id == "release_containment" {
+        let summary = match params.get("id").and_then(|v| v.as_str()) {
+            Some(id) => format!("Release containment record {id}"),
+            None => "Release a containment record".to_owned(),
+        };
+        return (ConfirmClass::Typed, Some("release".to_owned()), summary);
     }
 
     let target_param = ["id", "device_id", "revision_id"]

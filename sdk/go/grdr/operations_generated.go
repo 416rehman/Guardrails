@@ -29,6 +29,7 @@ var OpCancelOperation = Operation{ID: "cancel_operation", Method: "POST", Path: 
 var OpCancelPolicyChange = Operation{ID: "cancel_policy_change", Method: "POST", Path: "/policy-changes/{id}:cancel", Summary: "Cancel or halt a PolicyChange", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
 var OpChallengeGitopsOperation = Operation{ID: "challenge_gitops_operation", Method: "POST", Path: "/gitops-operations/{id}:challenge", Summary: "Issue the calling operator a one-time challenge for a GitOps operation", Idempotent: true, Paginated: false, ItemsField: "", Plane: "operator"}
 var OpCheckPolicyChange = Operation{ID: "check_policy_change", Method: "POST", Path: "/policy-changes/{id}:check", Summary: "Check Cedar policy compilation and semantic diff", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
+var OpCreateContainment = Operation{ID: "create_containment", Method: "POST", Path: "/containments", Summary: "Freeze or kill one session, device or organisation", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
 var OpCreateDeploymentKey = Operation{ID: "create_deployment_key", Method: "POST", Path: "/deployment-keys", Summary: "Create deployment key", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
 var OpCreatePolicyChange = Operation{ID: "create_policy_change", Method: "POST", Path: "/policy-changes", Summary: "Create candidate PolicyChange", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
 var OpCreateRule = Operation{ID: "create_rule", Method: "POST", Path: "/rules", Summary: "Create a policy rule (GitOps-lock aware)", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
@@ -42,7 +43,6 @@ var OpGetDeploymentKey = Operation{ID: "get_deployment_key", Method: "GET", Path
 var OpGetGitopsBinding = Operation{ID: "get_gitops_binding", Method: "GET", Path: "/gitops-binding", Summary: "Get active GitOps repository binding and drift state", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGetGitopsBundle = Operation{ID: "get_gitops_bundle", Method: "GET", Path: "/gitops-bundle", Summary: "Export the signed policy bundle for Git or Terraform", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGetHealth = Operation{ID: "get_health", Method: "GET", Path: "/health", Summary: "Service health status", Idempotent: false, Paginated: false, ItemsField: "", Plane: "public"}
-var OpGetKillSwitch = Operation{ID: "get_kill_switch", Method: "GET", Path: "/kill-switch", Summary: "Get kill switch state", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGetOpenapi = Operation{ID: "get_openapi", Method: "GET", Path: "/openapi.json", Summary: "OpenAPI 3.1 specification document", Idempotent: false, Paginated: false, ItemsField: "", Plane: "public"}
 var OpGetOperation = Operation{ID: "get_operation", Method: "GET", Path: "/operations/{id}", Summary: "Get async operation job status", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGetOperatorGitopsBinding = Operation{ID: "get_operator_gitops_binding", Method: "GET", Path: "/operator/gitops-binding", Summary: "Get full operator GitOps repository binding, signers, and drift state", Idempotent: false, Paginated: false, ItemsField: "", Plane: "operator"}
@@ -59,6 +59,7 @@ var OpListArtifacts = Operation{ID: "list_artifacts", Method: "GET", Path: "/art
 var OpListAuditEvents = Operation{ID: "list_audit_events", Method: "GET", Path: "/audit-events", Summary: "List tamper-evident audit events", Idempotent: false, Paginated: true, ItemsField: "entries", Plane: "console"}
 var OpListBrowserPolicies = Operation{ID: "list_browser_policies", Method: "GET", Path: "/browser-policies", Summary: "List Browser AI policies", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpListChangeFeed = Operation{ID: "list_change_feed", Method: "GET", Path: "/change-feed", Summary: "Poll signed export change feed", Idempotent: false, Paginated: false, ItemsField: "events", Plane: "console"}
+var OpListContainments = Operation{ID: "list_containments", Method: "GET", Path: "/containments", Summary: "List freeze and kill records with their state", Idempotent: false, Paginated: true, ItemsField: "containments", Plane: "console"}
 var OpListDeploymentKeys = Operation{ID: "list_deployment_keys", Method: "GET", Path: "/deployment-keys", Summary: "List deployment keys without their secrets", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpListDevices = Operation{ID: "list_devices", Method: "GET", Path: "/devices", Summary: "List devices with cursor pagination and AIP-160 filters", Idempotent: false, Paginated: true, ItemsField: "devices", Plane: "console"}
 var OpListFindings = Operation{ID: "list_findings", Method: "GET", Path: "/findings", Summary: "List findings", Idempotent: false, Paginated: true, ItemsField: "findings", Plane: "console"}
@@ -70,8 +71,8 @@ var OpListPolicyChanges = Operation{ID: "list_policy_changes", Method: "GET", Pa
 var OpListSessions = Operation{ID: "list_sessions", Method: "GET", Path: "/sessions", Summary: "List sessions", Idempotent: false, Paginated: true, ItemsField: "sessions", Plane: "console"}
 var OpListUsers = Operation{ID: "list_users", Method: "GET", Path: "/users", Summary: "List tenant users", Idempotent: false, Paginated: true, ItemsField: "users", Plane: "console"}
 var OpListWebhookEndpoints = Operation{ID: "list_webhook_endpoints", Method: "GET", Path: "/webhook-endpoints", Summary: "List webhook endpoints", Idempotent: false, Paginated: false, ItemsField: "endpoints", Plane: "console"}
-var OpPutKillSwitch = Operation{ID: "put_kill_switch", Method: "PUT", Path: "/kill-switch", Summary: "Update kill switch state", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
 var OpReconcileGitopsBinding = Operation{ID: "reconcile_gitops_binding", Method: "POST", Path: "/gitops-binding:reconcile", Summary: "Reconcile GitOps bundle commit hash", Idempotent: true, Paginated: false, ItemsField: "", Plane: "operator"}
+var OpReleaseContainment = Operation{ID: "release_containment", Method: "POST", Path: "/containments/{id}:release", Summary: "Release one containment record", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
 var OpReplayRule = Operation{ID: "replay_rule", Method: "POST", Path: "/rules/{id}:replay", Summary: "Replay rule against historical telemetry", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpRequestBindingChange = Operation{ID: "request_binding_change", Method: "POST", Path: "/gitops-binding:change", Summary: "Request replacing or removing the GitOps lock; two operators must prove it", Idempotent: true, Paginated: false, ItemsField: "", Plane: "operator"}
 var OpRequestEditAnyway = Operation{ID: "request_edit_anyway", Method: "POST", Path: "/gitops-binding:edit-anyway", Summary: "Request a policy edit that bypasses the GitOps lock; two operators must prove it", Idempotent: true, Paginated: false, ItemsField: "", Plane: "operator"}
@@ -95,6 +96,7 @@ var Operations = []Operation{
 	OpCancelPolicyChange,
 	OpChallengeGitopsOperation,
 	OpCheckPolicyChange,
+	OpCreateContainment,
 	OpCreateDeploymentKey,
 	OpCreatePolicyChange,
 	OpCreateRule,
@@ -108,7 +110,6 @@ var Operations = []Operation{
 	OpGetGitopsBinding,
 	OpGetGitopsBundle,
 	OpGetHealth,
-	OpGetKillSwitch,
 	OpGetOpenapi,
 	OpGetOperation,
 	OpGetOperatorGitopsBinding,
@@ -125,6 +126,7 @@ var Operations = []Operation{
 	OpListAuditEvents,
 	OpListBrowserPolicies,
 	OpListChangeFeed,
+	OpListContainments,
 	OpListDeploymentKeys,
 	OpListDevices,
 	OpListFindings,
@@ -136,8 +138,8 @@ var Operations = []Operation{
 	OpListSessions,
 	OpListUsers,
 	OpListWebhookEndpoints,
-	OpPutKillSwitch,
 	OpReconcileGitopsBinding,
+	OpReleaseContainment,
 	OpReplayRule,
 	OpRequestBindingChange,
 	OpRequestEditAnyway,
@@ -186,6 +188,11 @@ func (c *Client) ChallengeGitopsOperation(ctx context.Context, gitopsOperationID
 // CheckPolicyChange: Check Cedar policy compilation and semantic diff.
 func (c *Client) CheckPolicyChange(ctx context.Context, policyChangeID string, body map[string]any, opts ...CallOption) (map[string]any, error) {
 	return c.Invoke(ctx, OpCheckPolicyChange, []string{policyChangeID}, body, opts...)
+}
+
+// CreateContainment: Freeze or kill one session, device or organisation.
+func (c *Client) CreateContainment(ctx context.Context, body map[string]any, opts ...CallOption) (map[string]any, error) {
+	return c.Invoke(ctx, OpCreateContainment, nil, body, opts...)
 }
 
 // CreateDeploymentKey: Create deployment key.
@@ -251,11 +258,6 @@ func (c *Client) GetGitopsBundle(ctx context.Context, opts ...CallOption) (map[s
 // GetHealth: Service health status.
 func (c *Client) GetHealth(ctx context.Context, opts ...CallOption) (map[string]any, error) {
 	return c.Invoke(ctx, OpGetHealth, nil, nil, opts...)
-}
-
-// GetKillSwitch: Get kill switch state.
-func (c *Client) GetKillSwitch(ctx context.Context, opts ...CallOption) (map[string]any, error) {
-	return c.Invoke(ctx, OpGetKillSwitch, nil, nil, opts...)
 }
 
 // GetOpenapi: OpenAPI 3.1 specification document.
@@ -338,6 +340,11 @@ func (c *Client) ListChangeFeed(ctx context.Context, opts ...CallOption) (map[st
 	return c.Invoke(ctx, OpListChangeFeed, nil, nil, opts...)
 }
 
+// ListContainments: List freeze and kill records with their state.
+func (c *Client) ListContainments(ctx context.Context, opts ...CallOption) (map[string]any, error) {
+	return c.Invoke(ctx, OpListContainments, nil, nil, opts...)
+}
+
 // ListDeploymentKeys: List deployment keys without their secrets.
 func (c *Client) ListDeploymentKeys(ctx context.Context, opts ...CallOption) (map[string]any, error) {
 	return c.Invoke(ctx, OpListDeploymentKeys, nil, nil, opts...)
@@ -393,14 +400,14 @@ func (c *Client) ListWebhookEndpoints(ctx context.Context, opts ...CallOption) (
 	return c.Invoke(ctx, OpListWebhookEndpoints, nil, nil, opts...)
 }
 
-// PutKillSwitch: Update kill switch state.
-func (c *Client) PutKillSwitch(ctx context.Context, body map[string]any, opts ...CallOption) (map[string]any, error) {
-	return c.Invoke(ctx, OpPutKillSwitch, nil, body, opts...)
-}
-
 // ReconcileGitopsBinding: Reconcile GitOps bundle commit hash.
 func (c *Client) ReconcileGitopsBinding(ctx context.Context, body map[string]any, opts ...CallOption) (map[string]any, error) {
 	return c.Invoke(ctx, OpReconcileGitopsBinding, nil, body, opts...)
+}
+
+// ReleaseContainment: Release one containment record.
+func (c *Client) ReleaseContainment(ctx context.Context, containmentID string, body map[string]any, opts ...CallOption) (map[string]any, error) {
+	return c.Invoke(ctx, OpReleaseContainment, []string{containmentID}, body, opts...)
 }
 
 // ReplayRule: Replay rule against historical telemetry.

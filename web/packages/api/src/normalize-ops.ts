@@ -3,6 +3,8 @@
 
 import { enumWireValue } from "./enum_helpers";
 import {
+  CONTAINMENT_ACTION_VALUES,
+  CONTAINMENT_STATUS_VALUES,
   APPROVAL_GRADE_VALUES,
   APPROVAL_STATUS_VALUES,
   BROWSER_DLP_CLASS_VALUES,
@@ -15,7 +17,6 @@ import {
   INTEGRATION_CATEGORY_VALUES,
   INTEGRATION_HEALTH_STATE_VALUES,
   KILL_SCOPE_VALUES,
-  KILL_STATE_VALUES,
   MDM_FORMAT_VALUES,
   SERVER_HEALTH_VALUES,
   SESSION_LABEL_VALUES,
@@ -51,7 +52,6 @@ import type {
   IdentityMode,
   Incident,
   KillScope,
-  KillSwitchState,
   NavRoute,
   OrgPrivacyConfig,
   OverviewResponse,
@@ -64,6 +64,7 @@ import type {
   StorageMode,
   UserDetailResponse,
 } from "./types";
+import type { ContainmentAction, ContainmentRecord, ContainmentStatus } from "./types-containment";
 import type {
   BrowserAppPolicy,
   BrowserDlpClass,
@@ -226,30 +227,29 @@ export function normIncident(raw: RawRecord): Incident {
   };
 }
 
-export function normKillSwitch(raw: RawRecord | undefined): KillSwitchState {
-  if (!raw) return { state: "inactive" };
-  const s = enumWireValue(KILL_STATE_VALUES, raw.state, "inactive");
-  const scope = enumWireValue(KILL_SCOPE_VALUES, raw.scope, "organisation") as KillScope;
-  if (s === "frozen") {
-    return {
-      state: "frozen",
-      scope,
-      target_id: str(raw.targetId ?? raw.target_id, "*"),
-      reason: str(raw.reason),
-      issued_at: str(raw.issuedAt ?? raw.issued_at),
-      expires_at: str(raw.expiresAt ?? raw.expires_at),
-    };
-  }
-  if (s === "killed") {
-    return {
-      state: "killed",
-      scope,
-      target_id: str(raw.targetId ?? raw.target_id, "*"),
-      reason: str(raw.reason),
-      issued_at: str(raw.issuedAt ?? raw.issued_at),
-    };
-  }
-  return { state: "inactive" };
+export function normContainmentRecord(raw: RawRecord): ContainmentRecord {
+  const scope = enumWireValue(KILL_SCOPE_VALUES, raw.scope, "device") as KillScope;
+  const action = enumWireValue(CONTAINMENT_ACTION_VALUES, raw.action, "freeze") as ContainmentAction;
+  const status = enumWireValue(CONTAINMENT_STATUS_VALUES, raw.status, "pending") as ContainmentStatus;
+  return {
+    id: str(raw.id),
+    scope,
+    target_id: str(raw.targetId ?? raw.target_id, "*"),
+    action,
+    reason: str(raw.reason),
+    actor: str(raw.actor),
+    issued_at: str(raw.issuedAt ?? raw.issued_at),
+    expires_at: optStr(raw.expiresAt ?? raw.expires_at),
+    status,
+    enforced_at: optStr(raw.enforcedAt ?? raw.enforced_at),
+    released_at: optStr(raw.releasedAt ?? raw.released_at),
+    released_by: optStr(raw.releasedBy ?? raw.released_by),
+    expired_at: optStr(raw.expiredAt ?? raw.expired_at),
+    device_acks: recArr(raw.deviceAcks ?? raw.device_acks).map((ack) => ({
+      device_id: str(ack.deviceId ?? ack.device_id),
+      enforced_at: str(ack.enforcedAt ?? ack.enforced_at),
+    })),
+  };
 }
 
 export function normOverview(raw: RawRecord): OverviewResponse {
@@ -267,7 +267,7 @@ export function normOverview(raw: RawRecord): OverviewResponse {
     pending_approvals: num(raw.pendingApprovals ?? raw.pending_approvals),
     open_findings: num(raw.openFindings ?? raw.open_findings),
     open_incidents: num(raw.openIncidents ?? raw.open_incidents),
-    kill_switch: normKillSwitch(rec(raw.killSwitch ?? raw.kill_switch)),
+    active_containments: num(raw.activeContainments ?? raw.active_containments),
     tiles: recArr(raw.tiles).map((t) => ({
       id: str(t.id),
       headline: str(t.headline),

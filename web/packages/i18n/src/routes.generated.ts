@@ -5,7 +5,7 @@
 import type { MessageKey } from "./generated";
 
 export type RouteScope = "device" | "operator" | "organisation" | "provider";
-export type LiveTopic = "session.verdict" | "approval.decided" | "policy.changed" | "inventory.device" | "finding.updated" | "kill_switch.updated" | "privacy.updated" | "support.access" | "uplink.batch";
+export type LiveTopic = "session.verdict" | "approval.decided" | "policy.changed" | "inventory.device" | "finding.updated" | "containment.updated" | "privacy.updated" | "support.access" | "uplink.batch";
 export type AttentionKind = "approvals" | "incidents" | "unknown_agents";
 export type RouteRequirement = "daemon" | "server" | "provider" | "operator-api";
 
@@ -35,7 +35,7 @@ export const TOPIC_QUERY_KEYS: Readonly<Record<LiveTopic, readonly string[] | "a
   "policy.changed": ["packs", "browserPolicies", "overview"],
   "inventory.device": ["devices", "devicesPage", "agentsPage", "mcpServersPage", "artifactsPage", "overview"],
   "finding.updated": ["findings", "findingsPage", "incidents", "incidentsPage", "overview"],
-  "kill_switch.updated": ["killSwitch", "overview"],
+  "containment.updated": ["containments", "overview"],
   "privacy.updated": ["privacyConfig", "users", "usersPage", "userDetail"],
   "support.access": ["supportAccess"],
   "uplink.batch": "all",
@@ -256,7 +256,7 @@ export const CONSOLE_ROUTES = {
     kind: "page", parent: "respond", path: "/respond/kill-switch", template: "overview",
     title: "route.respond.kill_switch", titleByScope: {  }, purpose: "route.respond.kill_switch.purpose", icon: "nav.kill_switch", objectType: null,
     scopes: ["device", "organisation"], requires: "daemon", permission: "response.execute", defaultChild: null, timeScoped: false,
-    search: [], views: [], liveTopics: ["kill_switch.updated"], attention: null, palette: true,
+    search: [], views: [], liveTopics: ["containment.updated"], attention: null, palette: true,
     renderers: ["web"], trail: ["respond", "respond.kill_switch"], subNav: [], web: "screen",
   },
   "respond.approvals.approval": {

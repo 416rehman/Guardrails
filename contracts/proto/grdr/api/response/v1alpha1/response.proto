@@ -124,37 +124,65 @@ message ListIncidentsResponse {
   reserved 900 to 999;
 }
 
-// Request for GetKillSwitch.
-message GetKillSwitchRequest {}
-
-// Response for GetKillSwitch.
-message GetKillSwitchResponse {
-  // Active emergency kill-switch or freeze state.
-  grdr.common.v1alpha1.KillSwitchState kill_switch = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Revision and ETag metadata.
-  grdr.common.v1alpha1.RevisionMeta revision = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+// Request for ListContainments using AIP-158 cursor pagination and AIP-160 filters.
+message ListContainmentsRequest {
+  // Requested page size (default 50, maximum 1000).
+  uint32 page_size = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // AEAD-sealed opaque page cursor token.
+  string page_token = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Bounded AIP-160 filter expression over filterable ContainmentRecord fields.
+  string filter = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Sort specification over sortable ContainmentRecord fields.
+  string order_by = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
-// Request for SetKillSwitch.
-message SetKillSwitchRequest {
-  // Emergency action (freeze, kill, or release).
-  grdr.common.v1alpha1.KillAction action = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Target containment scope.
+// Response for ListContainments.
+message ListContainmentsResponse {
+  // Current page of containment records.
+  repeated grdr.common.v1alpha1.ContainmentRecord containments = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // AIP-158 cursor pagination metadata.
+  grdr.common.v1alpha1.PageInfo page_info = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision and ETag metadata.
+  grdr.common.v1alpha1.RevisionMeta revision = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for SetContainment.
+message SetContainmentRequest {
+  // Freeze or kill.
+  grdr.common.v1alpha1.ContainmentAction action = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // What the record targets.
   grdr.common.v1alpha1.KillScope scope = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Target session, device, or organisation identifier.
+  // Session, device, or organisation identifier to contain.
   string target_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Operator rationale required for audit trail.
+  // Operator rationale required for the audit trail.
   string reason = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
-  // Optional freeze duration in minutes (clamped safely on server).
+  // Freeze duration in minutes; ignored for a kill.
   optional int64 duration_minutes = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
-// Response for SetKillSwitch.
-message SetKillSwitchResponse {
-  // Updated kill-switch state.
-  grdr.common.v1alpha1.KillSwitchState kill_switch = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+// Response for SetContainment.
+message SetContainmentResponse {
+  // The record that now holds the target.
+  grdr.common.v1alpha1.ContainmentRecord containment = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for ReleaseContainment.
+message ReleaseContainmentRequest {
+  // Identifier of the record to release.
+  string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Operator rationale recorded with the release.
+  string reason = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Response for ReleaseContainment.
+message ReleaseContainmentResponse {
+  // The record in its released state.
+  grdr.common.v1alpha1.ContainmentRecord containment = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -232,8 +260,8 @@ service ResponseService {
     option (grdr.common.v1alpha1.mcp_exposed) = true;
   }
 
-  // Returns the current emergency kill-switch or freeze state.
-  rpc GetKillSwitch(GetKillSwitchRequest) returns (GetKillSwitchResponse) {
+  // Lists the freeze and kill records of the organisation with their lifecycle state.
+  rpc ListContainments(ListContainmentsRequest) returns (ListContainmentsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (grdr.common.v1alpha1.permission) = "finding.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
@@ -241,8 +269,17 @@ service ResponseService {
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
   }
 
-  // Activates, updates, or releases an emergency freeze or kill switch.
-  rpc SetKillSwitch(SetKillSwitchRequest) returns (SetKillSwitchResponse) {
+  // Freezes or kills one session, device or organisation; other targets stay as they are.
+  rpc SetContainment(SetContainmentRequest) returns (SetContainmentResponse) {
+    option (grdr.common.v1alpha1.permission) = "response.execute";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Releases one containment record without touching the others.
+  rpc ReleaseContainment(ReleaseContainmentRequest) returns (ReleaseContainmentResponse) {
     option (grdr.common.v1alpha1.permission) = "response.execute";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;

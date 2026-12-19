@@ -13,8 +13,8 @@ use grdr_core::compile::evaluate_compiled_floor;
 use grdr_core::policy::{essentials_pack, evaluate};
 use grdr_fastpath::{FastActionClass, FastVerdict};
 use grdr_model::{
-    ActionAttempt, ActionClass, CompiledFloorTable, KillSwitchState, SignatureStatus,
-    TrustedKeyInfo, Verdict, verify_floor_table,
+    ActionAttempt, ActionClass, CompiledFloorTable, SignatureStatus, TrustedKeyInfo, Verdict,
+    verify_floor_table,
 };
 
 use crate::gate::{GateDecisionSource, GateVerdict};
@@ -174,7 +174,7 @@ pub(crate) fn evaluate_signed_floor_file(
     }
 
     let packs = [essentials_pack()];
-    let receipt = evaluate(attempt, &packs, &[], &KillSwitchState::Inactive, now);
+    let receipt = evaluate(attempt, &packs, &[], &[], now);
     let verdict = match receipt.verdict {
         Verdict::Allow => WireVerdict::Allow,
         Verdict::StepUp => WireVerdict::Ask,
@@ -251,7 +251,7 @@ pub(crate) fn evaluate_in_memory_floor(
         });
     }
     let packs = [essentials_pack()];
-    let receipt = evaluate(attempt, &packs, &[], &KillSwitchState::Inactive, now);
+    let receipt = evaluate(attempt, &packs, &[], &[], now);
     match receipt.verdict {
         Verdict::Allow => Ok(GateVerdict::Allow { source }),
         Verdict::Deny | Verdict::StepUp | Verdict::Defer | Verdict::Modify => {

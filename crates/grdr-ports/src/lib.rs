@@ -123,7 +123,7 @@ pub use token_use::{
 };
 
 use grdr_model::{
-    ActionAttempt, CodedError, DecisionReceipt, Grant, KillSwitchState, LiveEvent, PolicyPack,
+    ActionAttempt, CodedError, ContainmentRecord, DecisionReceipt, Grant, LiveEvent, PolicyPack,
     TrustedKeyInfo,
 };
 
@@ -137,7 +137,7 @@ pub struct PortSnapshot {
     pub packs: Vec<PolicyPack>,
     pub grants: Vec<Grant>,
     pub trusted_keys: Vec<TrustedKeyInfo>,
-    pub kill_switch: KillSwitchState,
+    pub containments: Vec<ContainmentRecord>,
     pub attempts: Vec<ActionAttempt>,
     pub receipts: Vec<DecisionReceipt>,
     pub pending_attempts: Vec<ActionAttempt>,
@@ -206,7 +206,7 @@ mod tests {
             packs: Vec::new(),
             grants: Vec::new(),
             trusted_keys: Vec::new(),
-            kill_switch: KillSwitchState::Inactive,
+            containments: Vec::new(),
             attempts: Vec::new(),
             receipts: Vec::new(),
             pending_attempts: Vec::new(),

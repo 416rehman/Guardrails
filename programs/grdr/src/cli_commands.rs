@@ -8,7 +8,7 @@ use grdr_agents::discover_local_agents;
 use grdr_core::policy::{
     CompileOptions, CompiledPolicyBundle, compile_packs_with_options, essentials_pack,
 };
-use grdr_model::{InstallProfile, KillSwitchState, Mode};
+use grdr_model::{InstallProfile, Mode};
 use serde::Serialize;
 
 use crate::cli_contract::{CliErrorDetail, emit_json_error, emit_json_success};
@@ -170,7 +170,7 @@ fn compile_essentials_bundle() -> Result<CompiledPolicyBundle, String> {
     let pack = essentials_pack();
     compile_packs_with_options(
         &[pack],
-        &KillSwitchState::Inactive,
+        &[],
         "cli-check",
         "local",
         &CompileOptions::default(),

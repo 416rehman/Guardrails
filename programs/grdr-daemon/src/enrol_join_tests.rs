@@ -669,7 +669,42 @@ fn releasing_a_pending_join_clears_join_progress_from_status() {
     ));
 }
 
-fn seed_mixed_org_and_local_policy(fixture: &Fixture, kill_switch: grdr_model::KillSwitchState) {
+fn org_freeze_records(
+    scope: grdr_model::KillScope,
+    target: String,
+    reason: String,
+    issued_at: jiff::Timestamp,
+    expires_at: jiff::Timestamp,
+) -> Vec<grdr_model::ContainmentRecord> {
+    vec![grdr_model::ContainmentRecord::freeze(
+        "cnt-org-freeze".into(),
+        grdr_model::ContainmentOrigin::Server,
+        (scope, target),
+        reason,
+        issued_at,
+        expires_at,
+    )]
+}
+
+fn org_kill_records(
+    scope: grdr_model::KillScope,
+    target: String,
+    reason: String,
+    issued_at: jiff::Timestamp,
+) -> Vec<grdr_model::ContainmentRecord> {
+    vec![grdr_model::ContainmentRecord::kill(
+        "cnt-org-kill".into(),
+        grdr_model::ContainmentOrigin::Server,
+        (scope, target),
+        reason,
+        issued_at,
+    )]
+}
+
+fn seed_mixed_org_and_local_policy(
+    fixture: &Fixture,
+    containments: Vec<grdr_model::ContainmentRecord>,
+) {
     use grdr_crypto::SigningKeypair;
     use grdr_model::{
         ActionClass, ApprovalGrade, Grant, GrantScope, Mode, PolicyPack, PolicyRule, RuleMatch,
@@ -817,7 +852,7 @@ fn seed_mixed_org_and_local_policy(fixture: &Fixture, kill_switch: grdr_model::K
     guard.trusted_keys = vec![fleet.public_info_for(&grdr_model::KeyPurpose::fleet_delegable())];
     guard.packs = vec![local_pack, org_pack];
     guard.grants = vec![org_grant, local_owned_grant, local_queued_grant];
-    guard.kill_switch = kill_switch;
+    guard.containments = containments;
     guard.fleet = crate::state::FleetEnrollment::Enrolled;
     fixture
         .state
@@ -831,8 +866,6 @@ fn assert_org_state_shed_and_local_kept(fixture: &Fixture) {
 }
 
 fn assert_org_policy_and_floor_shed(fixture: &Fixture) {
-    use grdr_model::KillSwitchState;
-
     assert!(matches!(
         fixture.record(),
         Some(DeviceLifecycleState::Standalone { ref local_org_id, .. }) if local_org_id == LOCAL_ORG_ID
@@ -840,7 +873,7 @@ fn assert_org_policy_and_floor_shed(fixture: &Fixture) {
     {
         let guard = fixture.state.inner.lock().expect("lock");
         assert_eq!(guard.fleet, crate::state::FleetEnrollment::Unenrolled);
-        assert_eq!(guard.kill_switch, KillSwitchState::Inactive);
+        assert!(guard.containments.is_empty());
         let pack_ids: Vec<&str> = guard.packs.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(pack_ids, ["pack-local-custom"]);
         let grant_ids: Vec<&str> = guard.grants.iter().map(|g| g.grant_id.as_str()).collect();
@@ -881,7 +914,7 @@ fn assert_org_policy_and_floor_shed(fixture: &Fixture) {
     let pack_ids: Vec<&str> = guard.packs.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(pack_ids, ["pack-local-custom"]);
     assert!(!guard.grants.iter().any(|g| g.grant_id == "gr-org-1"));
-    assert_eq!(guard.kill_switch, KillSwitchState::Inactive);
+    assert!(guard.containments.is_empty());
     assert!(
         !guard
             .floor
@@ -897,15 +930,14 @@ fn released_machine_sheds_org_packs_grants_and_kill_switch_while_preserving_loca
     let fixture = Fixture::new("released-sheds-org");
     fixture.seed(&enrolled_record(SERVER));
     let now = crate::state::now_wall();
-    let org_freeze = grdr_model::KillSwitchState::Frozen {
-        scope: grdr_model::KillScope::Organisation,
-        target_id: "*".into(),
-        reason: "org freeze".into(),
-        issued_at: now,
-        expires_at: now
-            .checked_add(jiff::SignedDuration::from_hours(1))
+    let org_freeze = org_freeze_records(
+        grdr_model::KillScope::Organisation,
+        "*".into(),
+        "org freeze".into(),
+        now,
+        now.checked_add(jiff::SignedDuration::from_hours(1))
             .expect("exp"),
-    };
+    );
     seed_mixed_org_and_local_policy(&fixture, org_freeze);
 
     fixture.server_says(DeviceAdmission::Released);
@@ -920,12 +952,12 @@ fn forced_leave_sheds_org_state_and_clears_join_even_on_early_return() {
     let fixture = Fixture::new("force-sheds-org");
     fixture.seed(&enrolled_record(SERVER));
     let now = crate::state::now_wall();
-    let org_kill = grdr_model::KillSwitchState::Killed {
-        scope: grdr_model::KillScope::Organisation,
-        target_id: "*".into(),
-        reason: "org kill".into(),
-        issued_at: now,
-    };
+    let org_kill = org_kill_records(
+        grdr_model::KillScope::Organisation,
+        "*".into(),
+        "org kill".into(),
+        now,
+    );
     seed_mixed_org_and_local_policy(&fixture, org_kill.clone());
     {
         let mut guard = fixture.state.inner.lock().expect("lock");
@@ -989,7 +1021,7 @@ fn epoch_counter_path(fixture: &Fixture) -> PathBuf {
 fn assert_org_policy_retained(fixture: &Fixture) {
     let guard = fixture.state.inner.lock().expect("lock");
     assert_eq!(guard.fleet, crate::state::FleetEnrollment::Enrolled);
-    assert_ne!(guard.kill_switch, grdr_model::KillSwitchState::Inactive);
+    assert!(!guard.containments.is_empty());
     assert!(guard.packs.iter().any(|p| p.id == "pack-org-custom"));
     assert!(guard.grants.iter().any(|g| g.grant_id == "gr-org-1"));
     assert!(
@@ -1008,15 +1040,14 @@ fn release_keeps_enrolled_record_when_bundle_prepare_fails_and_recovers_on_retry
     let fixture = Fixture::new("release-prepare-fail");
     fixture.seed(&enrolled_record(SERVER));
     let now = crate::state::now_wall();
-    let org_freeze = grdr_model::KillSwitchState::Frozen {
-        scope: grdr_model::KillScope::Organisation,
-        target_id: "*".into(),
-        reason: "org freeze".into(),
-        issued_at: now,
-        expires_at: now
-            .checked_add(jiff::SignedDuration::from_hours(1))
+    let org_freeze = org_freeze_records(
+        grdr_model::KillScope::Organisation,
+        "*".into(),
+        "org freeze".into(),
+        now,
+        now.checked_add(jiff::SignedDuration::from_hours(1))
             .expect("exp"),
-    };
+    );
     seed_mixed_org_and_local_policy(&fixture, org_freeze);
 
     let epoch_path = epoch_counter_path(&fixture);
@@ -1049,12 +1080,12 @@ fn forced_leave_keeps_enrolled_record_when_bundle_prepare_fails_and_recovers_on_
     let fixture = Fixture::new("force-prepare-fail");
     fixture.seed(&enrolled_record(SERVER));
     let now = crate::state::now_wall();
-    let org_kill = grdr_model::KillSwitchState::Killed {
-        scope: grdr_model::KillScope::Organisation,
-        target_id: "*".into(),
-        reason: "org kill".into(),
-        issued_at: now,
-    };
+    let org_kill = org_kill_records(
+        grdr_model::KillScope::Organisation,
+        "*".into(),
+        "org kill".into(),
+        now,
+    );
     seed_mixed_org_and_local_policy(&fixture, org_kill);
     {
         let mut guard = fixture.state.inner.lock().expect("lock");
@@ -1112,12 +1143,12 @@ fn forced_leave_when_already_standalone_sheds_lingering_org_policy() {
     let fixture = Fixture::new("standalone-lingering-org");
     fixture.seed(&enrolled_record(SERVER));
     let now = crate::state::now_wall();
-    let org_kill = grdr_model::KillSwitchState::Killed {
-        scope: grdr_model::KillScope::Organisation,
-        target_id: "*".into(),
-        reason: "org kill".into(),
-        issued_at: now,
-    };
+    let org_kill = org_kill_records(
+        grdr_model::KillScope::Organisation,
+        "*".into(),
+        "org kill".into(),
+        now,
+    );
     seed_mixed_org_and_local_policy(&fixture, org_kill);
     {
         let mut guard = fixture.state.inner.lock().expect("lock");
@@ -1164,15 +1195,14 @@ fn device_scoped_freeze_is_detected_and_shed_when_standalone() {
     fixture.seed(&standalone_local);
     {
         let mut guard = fixture.state.inner.lock().expect("lock");
-        guard.kill_switch = grdr_model::KillSwitchState::Frozen {
-            scope: grdr_model::KillScope::Device,
-            target_id: "*".into(),
-            reason: "device freeze".into(),
-            issued_at: now,
-            expires_at: now
-                .checked_add(jiff::SignedDuration::from_hours(1))
+        guard.containments = org_freeze_records(
+            grdr_model::KillScope::Device,
+            "*".into(),
+            "device freeze".into(),
+            now,
+            now.checked_add(jiff::SignedDuration::from_hours(1))
                 .expect("exp"),
-        };
+        );
     }
     assert!(
         crate::enrol_settle::has_non_local_policy_for_standalone(&fixture.state),
@@ -1180,9 +1210,14 @@ fn device_scoped_freeze_is_detected_and_shed_when_standalone() {
     );
     let forced = fixture.leave(true);
     assert!(!refused(&forced), "{}", forced.message);
-    assert_eq!(
-        fixture.state.inner.lock().expect("lock").kill_switch,
-        grdr_model::KillSwitchState::Inactive
+    assert!(
+        fixture
+            .state
+            .inner
+            .lock()
+            .expect("lock")
+            .containments
+            .is_empty()
     );
     assert!(!crate::enrol_settle::has_non_local_policy_for_standalone(
         &fixture.state
@@ -1194,15 +1229,14 @@ fn forced_leave_retry_cleans_leftover_enrolment_key_after_standalone_write() {
     let fixture = Fixture::new("leave-retry-key-removal");
     fixture.seed(&enrolled_record(SERVER));
     let now = crate::state::now_wall();
-    let org_freeze = grdr_model::KillSwitchState::Frozen {
-        scope: grdr_model::KillScope::Device,
-        target_id: "*".into(),
-        reason: "device freeze".into(),
-        issued_at: now,
-        expires_at: now
-            .checked_add(jiff::SignedDuration::from_hours(1))
+    let org_freeze = org_freeze_records(
+        grdr_model::KillScope::Device,
+        "*".into(),
+        "device freeze".into(),
+        now,
+        now.checked_add(jiff::SignedDuration::from_hours(1))
             .expect("exp"),
-    };
+    );
     seed_mixed_org_and_local_policy(&fixture, org_freeze);
     {
         let mut guard = fixture.state.inner.lock().expect("lock");
@@ -1279,15 +1313,14 @@ fn apply_server_terms_released_during_enrolling_rolls_back_and_retries_shed_fail
     };
     fixture.seed(&enrolling);
     fixture.restart();
-    let org_freeze = grdr_model::KillSwitchState::Frozen {
-        scope: grdr_model::KillScope::Device,
-        target_id: "*".into(),
-        reason: "device freeze".into(),
-        issued_at: now,
-        expires_at: now
-            .checked_add(jiff::SignedDuration::from_hours(1))
+    let org_freeze = org_freeze_records(
+        grdr_model::KillScope::Device,
+        "*".into(),
+        "device freeze".into(),
+        now,
+        now.checked_add(jiff::SignedDuration::from_hours(1))
             .expect("exp"),
-    };
+    );
     seed_mixed_org_and_local_policy(&fixture, org_freeze);
     fixture.server_says(DeviceAdmission::Released);
 
@@ -1323,12 +1356,12 @@ fn rejoin_released_after_enrolled_transitions_to_standalone_and_sheds_org_policy
     let fixture = Fixture::new("rejoin-released-enrolled");
     fixture.seed(&enrolled_record(SERVER));
     let now = crate::state::now_wall();
-    let org_kill = grdr_model::KillSwitchState::Killed {
-        scope: grdr_model::KillScope::Organisation,
-        target_id: "*".into(),
-        reason: "org kill".into(),
-        issued_at: now,
-    };
+    let org_kill = org_kill_records(
+        grdr_model::KillScope::Organisation,
+        "*".into(),
+        "org kill".into(),
+        now,
+    );
     seed_mixed_org_and_local_policy(&fixture, org_kill);
 
     assert!(!refused(&fixture.join(SERVER)));

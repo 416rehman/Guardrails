@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use grdr_model::{
-    ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, KeyPurpose, KillScope,
-    KillSwitchState, PolicyPack, SigningKeypairExt as _,
+    ActionClass, ApprovalGrade, ContainmentAction, ContainmentOrigin, ContainmentRecord, Grant,
+    GrantScope, InstallProfile, KeyPurpose, KillScope, PolicyPack, SigningKeypairExt as _,
 };
 use grdr_store_local::{
     CODE_STORE_MISSING_SEAL, CODE_STORE_ROLLBACK, OperatorPin, SNAPSHOT_SCHEMA_VERSION,
@@ -129,12 +129,13 @@ pub(crate) fn planted_trust_snapshot(schema_version: u32) -> PersistedDaemonSnap
         operator_pins: vec![OperatorPin {
             key_id: grant_key.key_id().to_owned(),
         }],
-        kill_switch: KillSwitchState::Killed {
-            scope: KillScope::Device,
-            target_id: PLANTED_DEVICE_ID.into(),
-            reason: "planted".into(),
-            issued_at: now,
-        },
+        containments: vec![ContainmentRecord::kill(
+            "cnt-planted".into(),
+            ContainmentOrigin::Server,
+            (KillScope::Device, PLANTED_DEVICE_ID.into()),
+            "planted".into(),
+            now,
+        )],
         attempts: Vec::new(),
         receipts: Vec::new(),
         pending_attempts: Vec::new(),
@@ -150,10 +151,7 @@ pub(crate) fn planted_trust_snapshot(schema_version: u32) -> PersistedDaemonSnap
 pub(crate) fn assert_planted_trust_absent(state: &DaemonState) {
     assert_planted_permissions_absent(state);
     assert!(!has_planted_revocation(state), "planted revocation loaded");
-    assert_eq!(
-        state.inner.lock().unwrap().kill_switch,
-        KillSwitchState::Inactive
-    );
+    assert!(state.inner.lock().unwrap().containments.is_empty());
 }
 
 /// Fails if anything [`planted_trust_snapshot`] allows or grants, other than its revocation and
@@ -194,7 +192,12 @@ pub(crate) fn assert_planted_trust_loaded(state: &DaemonState) {
             .iter()
             .any(|id| id == PLANTED_REVOKED_ID)
     );
-    assert!(matches!(guard.kill_switch, KillSwitchState::Killed { .. }));
+    assert!(
+        guard
+            .containments
+            .iter()
+            .any(|record| record.action == ContainmentAction::Kill)
+    );
 }
 
 pub(crate) fn assert_recovery(state: &DaemonState, snapshot_code: &str) {

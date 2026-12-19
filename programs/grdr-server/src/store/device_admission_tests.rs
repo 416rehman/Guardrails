@@ -321,6 +321,7 @@ fn device_report(device: &TestEndpoint) -> grdr_model::DeviceCheckinRequest {
         last_refusal: None,
         leaving: false,
         server_tls: None,
+        containment_acks: Vec::new(),
     }
 }
 
@@ -1210,22 +1211,23 @@ async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_cre
 }
 
 #[tokio::test]
-async fn pending_and_released_checkins_never_receive_org_kill_switch_packs_or_grants() {
+async fn pending_and_released_checkins_never_receive_org_containments_packs_or_grants() {
     use grdr_model::{
-        ActionClass, ApprovalGrade, Grant, GrantScope, KillScope, KillSwitchState, Mode,
-        PolicyPack, PolicyRule, RuleMatch,
+        ActionClass, ApprovalGrade, ContainmentOrigin, ContainmentRecord, Grant, GrantScope,
+        KillScope, Mode, PolicyPack, PolicyRule, RuleMatch,
     };
     use jiff::{SignedDuration, Timestamp};
 
     let fleet = Fleet::new();
     let now = Timestamp::now();
-    let active_ks = KillSwitchState::Frozen {
-        scope: KillScope::Organisation,
-        target_id: "*".into(),
-        reason: "org containment".into(),
-        issued_at: now,
-        expires_at: now.checked_add(SignedDuration::from_hours(1)).expect("exp"),
-    };
+    let org_freeze = ContainmentRecord::freeze(
+        "cnt-org-freeze".into(),
+        ContainmentOrigin::Server,
+        (KillScope::Organisation, "*".into()),
+        "org containment".into(),
+        now,
+        now.checked_add(SignedDuration::from_hours(1)).expect("exp"),
+    );
     let approval_key = fleet.key(DEFAULT_TENANT, true, 5).await;
     let device = TestEndpoint::named(&fleet.state, "ks-isolation");
     let mut org_pack = PolicyPack {
@@ -1286,7 +1288,9 @@ async fn pending_and_released_checkins_never_receive_org_kill_switch_packs_or_gr
     {
         let mut guard = fleet.state.inner.write().await;
         guard.packs.push(org_pack);
-        guard.kill_switch = active_ks.clone();
+        guard
+            .containments_by_org
+            .insert(DEFAULT_TENANT.to_owned(), vec![org_freeze.clone()]);
         guard.grants.push(grant);
     }
 
@@ -1297,7 +1301,7 @@ async fn pending_and_released_checkins_never_receive_org_kill_switch_packs_or_gr
     assert_eq!(admission(&pending_reply), DeviceAdmission::Pending);
     assert!(pending_reply.packs.is_empty());
     assert!(pending_reply.grants.is_empty());
-    assert_eq!(pending_reply.kill_switch, KillSwitchState::Inactive);
+    assert!(pending_reply.containments.is_empty());
 
     // 2. Approving the device delivers org packs, org grants, and the active org kill switch.
     let (status, _) = fleet
@@ -1310,7 +1314,7 @@ async fn pending_and_released_checkins_never_receive_org_kill_switch_packs_or_gr
     assert_eq!(admission(&admitted_reply), DeviceAdmission::Admitted);
     assert!(!admitted_reply.packs.is_empty());
     assert_eq!(admitted_reply.grants.len(), 1);
-    assert_eq!(admitted_reply.kill_switch, active_ks);
+    assert_eq!(admitted_reply.containments, vec![org_freeze]);
 
     // 3. Releasing via admin ReleaseDevice stops org kill switch, packs, and grants.
     let (status, _) = fleet
@@ -1323,26 +1327,30 @@ async fn pending_and_released_checkins_never_receive_org_kill_switch_packs_or_gr
     assert_eq!(admission(&released_reply), DeviceAdmission::Released);
     assert!(released_reply.packs.is_empty());
     assert!(released_reply.grants.is_empty());
-    assert_eq!(released_reply.kill_switch, KillSwitchState::Inactive);
+    assert!(released_reply.containments.is_empty());
 
     // 4. Killed org kill switch must also not reach a leaving (Released) device.
     let open_key = fleet.key(DEFAULT_TENANT, false, 5).await;
     let leaver = TestEndpoint::named(&fleet.state, "ks-leave-killed");
     let (status, _) = fleet.device_call(&leaver, Some(&open_key), false).await;
     assert_eq!(status, StatusCode::OK);
-    fleet.state.inner.write().await.kill_switch = KillSwitchState::Killed {
-        scope: KillScope::Organisation,
-        target_id: "*".into(),
-        reason: "org lock".into(),
-        issued_at: now,
-    };
+    fleet.state.inner.write().await.containments_by_org.insert(
+        DEFAULT_TENANT.to_owned(),
+        vec![ContainmentRecord::kill(
+            "cnt-org-lock".into(),
+            ContainmentOrigin::Server,
+            (KillScope::Organisation, "*".into()),
+            "org lock".into(),
+            now,
+        )],
+    );
     let (status, leave_reply) = fleet.device_call(&leaver, None, true).await;
     assert_eq!(status, StatusCode::OK);
     let leave_reply = leave_reply.expect("leave reply");
     assert_eq!(admission(&leave_reply), DeviceAdmission::Released);
     assert!(leave_reply.packs.is_empty());
     assert!(leave_reply.grants.is_empty());
-    assert_eq!(leave_reply.kill_switch, KillSwitchState::Inactive);
+    assert!(leave_reply.containments.is_empty());
 }
 
 #[tokio::test]

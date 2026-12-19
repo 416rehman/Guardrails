@@ -193,25 +193,6 @@ pub enum KillScope {
     Organisation,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum KillSwitchState {
-    Inactive,
-    Frozen {
-        scope: KillScope,
-        target_id: String,
-        reason: String,
-        issued_at: Timestamp,
-        expires_at: Timestamp,
-    },
-    Killed {
-        scope: KillScope,
-        target_id: String,
-        reason: String,
-        issued_at: Timestamp,
-    },
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FindingClass {
@@ -386,33 +367,14 @@ impl SessionLabel {
     }
 }
 
-impl KillSwitchState {
-    pub fn is_active_for(&self, session_id: &str, device_id: &str, now: Timestamp) -> bool {
+impl KillScope {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Inactive => false,
-            Self::Frozen {
-                scope,
-                target_id,
-                expires_at,
-                ..
-            } => {
-                if *expires_at <= now {
-                    return false;
-                }
-                scope_matches(*scope, target_id, session_id, device_id)
-            }
-            Self::Killed {
-                scope, target_id, ..
-            } => scope_matches(*scope, target_id, session_id, device_id),
+            Self::Session => "session",
+            Self::Device => "device",
+            Self::Organisation => "organisation",
         }
-    }
-}
-
-fn scope_matches(scope: KillScope, target_id: &str, session_id: &str, device_id: &str) -> bool {
-    match scope {
-        KillScope::Organisation => true,
-        KillScope::Device => target_id == "*" || target_id == device_id,
-        KillScope::Session => target_id == "*" || target_id == session_id,
     }
 }
 
@@ -457,24 +419,5 @@ mod tests {
             tamper: TamperGrade::Platform,
         };
         assert_eq!(al4.level(), AssuranceLevel::Al4Enforced);
-    }
-
-    #[test]
-    fn kill_switch_respects_scope_and_expiry() {
-        let now = Timestamp::from_second(1_700_000_000).unwrap();
-        let active = KillSwitchState::Frozen {
-            scope: KillScope::Session,
-            target_id: "sess-1".into(),
-            reason: "freeze".into(),
-            issued_at: now,
-            expires_at: Timestamp::from_second(1_700_003_600).unwrap(),
-        };
-        assert!(active.is_active_for("sess-1", "dev-1", now));
-        assert!(!active.is_active_for("sess-2", "dev-1", now));
-        assert!(!active.is_active_for(
-            "sess-1",
-            "dev-1",
-            Timestamp::from_second(1_700_004_000).unwrap()
-        ));
     }
 }

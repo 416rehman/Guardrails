@@ -16,8 +16,7 @@ use grdr_broker::{
 };
 use grdr_core::policy::{essentials_pack, evaluate_mut};
 use grdr_model::{
-    ActionAttempt, ActionClass, CodedError, ControlPoint, DecisionReceipt, Grant, KillSwitchState,
-    PolicyPack,
+    ActionAttempt, ActionClass, CodedError, ControlPoint, DecisionReceipt, Grant, PolicyPack,
 };
 use grdr_ports::{DecisionEnginePort, LocalFsPort, RegularEntryKind};
 use jiff::Timestamp;
@@ -124,7 +123,7 @@ impl DecisionEnginePort for CorePolicyAdapter {
             attempt,
             &self.packs,
             &mut self.grants,
-            &KillSwitchState::Inactive,
+            &[],
             attempt.timestamp,
         ))
     }

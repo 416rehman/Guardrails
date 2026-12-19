@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_model::eval::CacheScope;
-use grdr_model::{ExecutedVerb, Grant, GrantScope, KillSwitchState, Mode, PolicyPack, Verdict};
+use grdr_model::{ContainmentRecord, ExecutedVerb, Grant, GrantScope, Mode, PolicyPack, Verdict};
 use jiff::Timestamp;
 
 use super::PolicyError;
@@ -50,7 +50,7 @@ pub struct Engine {
     pub(crate) layer_overrides: BTreeMap<String, EffectiveLayerRule>,
     pub(crate) interest: InterestSet,
     pub(crate) snapshot_key: [u8; 32],
-    pub(crate) kill_switch: KillSwitchState,
+    pub(crate) containments: Vec<ContainmentRecord>,
     pub(crate) grants: Vec<Grant>,
     pub(crate) grant_label_epochs: BTreeMap<String, u64>,
     pub(crate) session_label_epochs: BTreeMap<String, u64>,
@@ -88,7 +88,7 @@ impl Engine {
             layer_overrides,
             interest,
             snapshot_key,
-            kill_switch: KillSwitchState::Inactive,
+            containments: Vec::new(),
             grants: Vec::new(),
             grant_label_epochs: BTreeMap::new(),
             session_label_epochs: BTreeMap::new(),
@@ -110,8 +110,8 @@ impl Engine {
         &self.interest
     }
 
-    pub fn kill_switch(&self) -> &KillSwitchState {
-        &self.kill_switch
+    pub fn containments(&self) -> &[ContainmentRecord] {
+        &self.containments
     }
 
     pub fn effective_hash(&self) -> &str {
@@ -178,8 +178,8 @@ impl Engine {
                     session_state_seq: self.session_state_seq,
                 })
             }
-            EngineInput::UpdateKillSwitch { kill_switch } => {
-                self.kill_switch = kill_switch;
+            EngineInput::UpdateContainments { containments } => {
+                self.containments = containments;
                 self.verdict_cache.clear();
                 self.session_state_seq = self.session_state_seq.saturating_add(1);
                 Ok(EngineOutput::StateAdvanced {
@@ -276,7 +276,7 @@ impl Engine {
             bundle_hash: self.bundle.bundle_hash.clone(),
             effective_hash: self.compiled.effective_hash.clone(),
             session_state_seq: self.session_state_seq,
-            kill_switch: self.kill_switch.clone(),
+            containments: self.containments.clone(),
             grants: self.grants.clone(),
             grant_label_epochs: self.grant_label_epochs.clone(),
             session_label_epochs: self.session_label_epochs.clone(),
@@ -315,7 +315,7 @@ impl Engine {
                 ),
             });
         }
-        engine.kill_switch = snapshot.kill_switch;
+        engine.containments = snapshot.containments;
         engine.grants = snapshot
             .grants
             .into_iter()
@@ -383,7 +383,7 @@ impl Engine {
     ) -> Result<CompiledPolicyBundle, PolicyError> {
         compile_packs_with_options(
             &self.effective_packs,
-            &self.kill_switch,
+            &self.containments,
             session_id,
             device_id,
             &CompileOptions {

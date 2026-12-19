@@ -150,7 +150,7 @@ impl DaemonState {
             grants,
             revoked_grant_ids,
             trusted_keys,
-            kill_switch,
+            containments,
             recent_receipts,
         ) = crate::receipt_audit::restore_daemon_snapshot(snap, derived_id);
 
@@ -295,7 +295,7 @@ impl DaemonState {
             trusted_keys,
             operator_pinned_keys,
             fleet_pinned_keys: Vec::new(),
-            kill_switch,
+            containments,
             last_checkin_server_s,
             last_state_reset_id,
             last_refusal: None,

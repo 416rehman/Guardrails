@@ -263,6 +263,15 @@ export const CONFIRM_CLASS_VALUES = {
   ],
 } as const satisfies ProtoEnumValueTable;
 
+export const CONTAINMENT_ACTION_VALUES = {
+  enumName: "ContainmentAction",
+  unspecifiedName: "CONTAINMENT_ACTION_UNSPECIFIED",
+  entries: [
+    { number: 1, protoName: "CONTAINMENT_ACTION_FREEZE", wireName: "freeze" },
+    { number: 2, protoName: "CONTAINMENT_ACTION_KILL", wireName: "kill" },
+  ],
+} as const satisfies ProtoEnumValueTable;
+
 export const CONTAINMENT_MODE_VALUES = {
   enumName: "ContainmentMode",
   unspecifiedName: "CONTAINMENT_MODE_UNSPECIFIED",
@@ -271,6 +280,26 @@ export const CONTAINMENT_MODE_VALUES = {
     { number: 2, protoName: "CONTAINMENT_MODE_DELEGATE", wireName: "delegate" },
     { number: 3, protoName: "CONTAINMENT_MODE_WRAP_TOOLS", wireName: "wrap_tools" },
     { number: 4, protoName: "CONTAINMENT_MODE_WRAP_AGENT", wireName: "wrap_agent" },
+  ],
+} as const satisfies ProtoEnumValueTable;
+
+export const CONTAINMENT_ORIGIN_VALUES = {
+  enumName: "ContainmentOrigin",
+  unspecifiedName: "CONTAINMENT_ORIGIN_UNSPECIFIED",
+  entries: [
+    { number: 1, protoName: "CONTAINMENT_ORIGIN_SERVER", wireName: "server" },
+    { number: 2, protoName: "CONTAINMENT_ORIGIN_LOCAL", wireName: "local" },
+  ],
+} as const satisfies ProtoEnumValueTable;
+
+export const CONTAINMENT_STATUS_VALUES = {
+  enumName: "ContainmentStatus",
+  unspecifiedName: "CONTAINMENT_STATUS_UNSPECIFIED",
+  entries: [
+    { number: 1, protoName: "CONTAINMENT_STATUS_PENDING", wireName: "pending" },
+    { number: 2, protoName: "CONTAINMENT_STATUS_IN_FORCE", wireName: "in_force" },
+    { number: 3, protoName: "CONTAINMENT_STATUS_RELEASED", wireName: "released" },
+    { number: 4, protoName: "CONTAINMENT_STATUS_EXPIRED", wireName: "expired" },
   ],
 } as const satisfies ProtoEnumValueTable;
 
@@ -565,16 +594,6 @@ export const KILL_SCOPE_VALUES = {
   ],
 } as const satisfies ProtoEnumValueTable;
 
-export const KILL_STATE_VALUES = {
-  enumName: "KillState",
-  unspecifiedName: "KILL_STATE_UNSPECIFIED",
-  entries: [
-    { number: 1, protoName: "KILL_STATE_INACTIVE", wireName: "inactive" },
-    { number: 2, protoName: "KILL_STATE_FROZEN", wireName: "frozen" },
-    { number: 3, protoName: "KILL_STATE_KILLED", wireName: "killed" },
-  ],
-} as const satisfies ProtoEnumValueTable;
-
 export const LANE_VALUES = {
   enumName: "Lane",
   unspecifiedName: "LANE_UNSPECIFIED",
@@ -861,7 +880,10 @@ export const ENUM_VALUE_TABLES = {
   CompatOutcomeKind: COMPAT_OUTCOME_KIND_VALUES,
   ConfigRevisionLifecycle: CONFIG_REVISION_LIFECYCLE_VALUES,
   ConfirmClass: CONFIRM_CLASS_VALUES,
+  ContainmentAction: CONTAINMENT_ACTION_VALUES,
   ContainmentMode: CONTAINMENT_MODE_VALUES,
+  ContainmentOrigin: CONTAINMENT_ORIGIN_VALUES,
+  ContainmentStatus: CONTAINMENT_STATUS_VALUES,
   ContentKind: CONTENT_KIND_VALUES,
   ControlPoint: CONTROL_POINT_VALUES,
   ControlStrength: CONTROL_STRENGTH_VALUES,
@@ -889,7 +911,6 @@ export const ENUM_VALUE_TABLES = {
   IntegrationHealthState: INTEGRATION_HEALTH_STATE_VALUES,
   KillAction: KILL_ACTION_VALUES,
   KillScope: KILL_SCOPE_VALUES,
-  KillState: KILL_STATE_VALUES,
   Lane: LANE_VALUES,
   MdmFormat: MDM_FORMAT_VALUES,
   Mode: MODE_VALUES,
@@ -924,6 +945,9 @@ export const FILTERABLE_ENUM_FIELDS = [
   { message: "ApprovalRequest", field: "status", enumName: "ApprovalStatus" },
   { message: "ArtifactEntry", field: "kind", enumName: "ArtifactKind" },
   { message: "ArtifactEntry", field: "scope", enumName: "ArtifactScope" },
+  { message: "ContainmentRecord", field: "action", enumName: "ContainmentAction" },
+  { message: "ContainmentRecord", field: "scope", enumName: "KillScope" },
+  { message: "ContainmentRecord", field: "status", enumName: "ContainmentStatus" },
   { message: "Device", field: "install_profile", enumName: "InstallProfile" },
   { message: "DiscoveredAgent", field: "assurance_level", enumName: "AssuranceLevel" },
   { message: "Finding", field: "finding_class", enumName: "FindingClass" },

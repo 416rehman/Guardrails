@@ -8,12 +8,12 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 use grdr_model::proto_conv::{
-    approval_to_proto, deployment_key_to_proto, integration_to_proto, kill_switch_to_proto,
-    proto_to_finding_lifecycle, proto_to_kill_action, proto_to_kill_scope,
+    approval_to_proto, containment_to_proto, deployment_key_to_proto, integration_to_proto,
+    proto_to_containment_action, proto_to_finding_lifecycle, proto_to_kill_scope,
 };
 use grdr_model::{
-    CreateDeploymentKeyRequest as ModelCreateKeyReq, DecideApprovalInput, GrantScope, KillAction,
-    KillScope, KillSwitchInput, UpdateFindingInput,
+    ContainmentAction, CreateDeploymentKeyRequest as ModelCreateKeyReq, DecideApprovalInput,
+    GrantScope, KillScope, ReleaseContainmentInput, SetContainmentInput, UpdateFindingInput,
 };
 use grdr_proto::api::inventory::CreateDeploymentKeyRequest;
 use grdr_proto::api::response::{DecideApprovalRequest, UpdateFindingRequest};
@@ -29,27 +29,7 @@ use super::etag::{source_etag, with_tag};
 use super::json_scan::{JsonBounds, obj_strict_opt_i64, obj_strict_opt_str, parse_json_bytes};
 use super::policy_rest::bad_arg;
 
-pub async fn get_kill_switch(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthContext>,
-) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
-        return api_error_json_response(&err);
-    }
-    let ks = state
-        .inner
-        .read()
-        .await
-        .kill_switch_for(&auth.tenant_id)
-        .clone();
-    let tag = super::etag::source_etag(&state, &auth, super::endpoints::EtagSource::KillSwitch);
-    super::etag::with_tag(
-        Json(json!({ "killSwitch": kill_switch_to_proto(&ks) })).into_response(),
-        &tag,
-    )
-}
-
-pub async fn put_kill_switch(
+pub async fn create_containment(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     body: axum::body::Bytes,
@@ -60,13 +40,13 @@ pub async fn put_kill_switch(
     let Ok(Value::Object(obj)) =
         parse_json_bytes(&body, JsonBounds::request(&state.limits.server.rest))
     else {
-        return bad_arg("Invalid kill-switch JSON payload");
+        return bad_arg("Invalid containment JSON payload");
     };
-    let Some(action) = obj.get("action").and_then(parse_kill_action) else {
-        return bad_arg("Missing or invalid kill-switch action");
+    let Some(action) = obj.get("action").and_then(parse_containment_action) else {
+        return bad_arg("Missing or invalid containment action");
     };
     let Some(scope) = obj.get("scope").and_then(parse_kill_scope) else {
-        return bad_arg("Missing or invalid kill-switch scope");
+        return bad_arg("Missing or invalid containment scope");
     };
     if let Err(err) = crate::access::require_kill_scope(&state, &auth, scope) {
         return api_error_json_response(&err);
@@ -83,19 +63,56 @@ pub async fn put_kill_switch(
         Ok(v) => v,
         Err(msg) => return bad_arg(&msg),
     };
-    let input = KillSwitchInput {
+    let input = SetContainmentInput {
         action,
         scope,
         target_id,
         reason,
         duration_minutes,
     };
-    match state.set_kill_switch_as(&auth, input).await {
-        Ok(ks) => {
-            state.bump_revision(CollectionKind::KillSwitch);
-            state.bump_revision(CollectionKind::AuditEvents);
-            Json(json!({ "killSwitch": kill_switch_to_proto(&ks) })).into_response()
-        }
+    match state.set_containment_as(&auth, input).await {
+        Ok(record) => Json(json!({ "containment": containment_to_proto(&record) })).into_response(),
+        Err(err) => api_error_json_response(&err.into()),
+    }
+}
+
+pub async fn containment_action(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(action_path): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let Some((id, "release")) = action_path.split_once(':') else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found" }))).into_response();
+    };
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Typed)) {
+        return api_error_json_response(&err);
+    }
+    let Ok(Value::Object(obj)) =
+        parse_json_bytes(&body, JsonBounds::request(&state.limits.server.rest))
+    else {
+        return bad_arg("Invalid containment JSON payload");
+    };
+    let reason = match obj_strict_opt_str(&obj, "reason", "reason") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(msg) => return bad_arg(&msg),
+    };
+    let held = state
+        .list_containments_for(&auth.tenant_id)
+        .await
+        .into_iter()
+        .find(|record| record.id == id);
+    if let Some(record) = &held
+        && let Err(err) = crate::access::require_kill_scope(&state, &auth, record.scope)
+    {
+        return api_error_json_response(&err);
+    }
+    let input = ReleaseContainmentInput {
+        id: id.to_owned(),
+        reason,
+    };
+    match state.release_containment_as(&auth, input).await {
+        Ok(record) => Json(json!({ "containment": containment_to_proto(&record) })).into_response(),
         Err(err) => api_error_json_response(&err.into()),
     }
 }
@@ -319,14 +336,13 @@ pub async fn operation_action(
     }
 }
 
-pub(crate) fn parse_kill_action(val: &Value) -> Option<KillAction> {
+fn parse_containment_action(val: &Value) -> Option<ContainmentAction> {
     if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
-        return proto_to_kill_action(n);
+        return proto_to_containment_action(n);
     }
     match val.as_str()?.trim().to_ascii_lowercase().as_str() {
-        "freeze" | "kill_action_freeze" => Some(KillAction::Freeze),
-        "kill" | "kill_action_kill" => Some(KillAction::Kill),
-        "release" | "kill_action_release" => Some(KillAction::Release),
+        "freeze" | "containment_action_freeze" => Some(ContainmentAction::Freeze),
+        "kill" | "containment_action_kill" => Some(ContainmentAction::Kill),
         _ => None,
     }
 }

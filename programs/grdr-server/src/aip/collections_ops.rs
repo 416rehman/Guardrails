@@ -2,13 +2,18 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_model::proto_conv::{
-    action_class_to_proto, approval_grade_to_proto, finding_class_to_proto,
-    finding_lifecycle_to_proto, finding_severity_to_proto,
+    action_class_to_proto, approval_grade_to_proto, containment_action_to_proto,
+    finding_class_to_proto, finding_lifecycle_to_proto, finding_severity_to_proto,
+    kill_scope_to_proto,
 };
-use grdr_model::{ApprovalRequest, ApprovalState, AuditEntry, Finding, FindingSeverity, Incident};
+use grdr_model::{
+    ApprovalRequest, ApprovalState, AuditEntry, ContainmentRecord, ContainmentState, Finding,
+    FindingSeverity, Incident,
+};
 use grdr_proto::common::{
     ACTION_CLASS_VALUES, APPROVAL_GRADE_VALUES, APPROVAL_STATUS_VALUES, ApprovalStatus,
-    FINDING_CLASS_VALUES, FINDING_LIFECYCLE_VALUES, FINDING_SEVERITY_VALUES,
+    CONTAINMENT_ACTION_VALUES, CONTAINMENT_STATUS_VALUES, ContainmentStatus, FINDING_CLASS_VALUES,
+    FINDING_LIFECYCLE_VALUES, FINDING_SEVERITY_VALUES, KILL_SCOPE_VALUES,
 };
 
 use super::filter::{FilterFieldSpec, FilterFieldType, FilterRecord, FilterValue};
@@ -59,6 +64,42 @@ pub const APPROVAL_FILTERS: &[FilterFieldSpec] = &[
 pub const APPROVAL_SORT: &[&str] = &["id", "requested_at", "status"];
 pub const APPROVAL_DEFAULT_ORDER: OrderSpec = OrderSpec {
     field: "requested_at",
+    desc: true,
+};
+
+pub const CONTAINMENT_FILTERS: &[FilterFieldSpec] = &[
+    FilterFieldSpec {
+        name: "id",
+        ty: FilterFieldType::Text,
+    },
+    FilterFieldSpec {
+        name: "scope",
+        ty: FilterFieldType::Enum(&KILL_SCOPE_VALUES),
+    },
+    FilterFieldSpec {
+        name: "target_id",
+        ty: FilterFieldType::Text,
+    },
+    FilterFieldSpec {
+        name: "action",
+        ty: FilterFieldType::Enum(&CONTAINMENT_ACTION_VALUES),
+    },
+    FilterFieldSpec {
+        name: "actor",
+        ty: FilterFieldType::Text,
+    },
+    FilterFieldSpec {
+        name: "status",
+        ty: FilterFieldType::Enum(&CONTAINMENT_STATUS_VALUES),
+    },
+    FilterFieldSpec {
+        name: "issued_at",
+        ty: FilterFieldType::Timestamp,
+    },
+];
+pub const CONTAINMENT_SORT: &[&str] = &["id", "issued_at"];
+pub const CONTAINMENT_DEFAULT_ORDER: OrderSpec = OrderSpec {
+    field: "issued_at",
     desc: true,
 };
 
@@ -228,6 +269,34 @@ impl KeysetItem for ApprovalRequest {
     }
 }
 
+impl FilterRecord for ContainmentRecord {
+    fn field_value(&self, field: &str) -> Option<FilterValue> {
+        match field {
+            "id" => Some(FilterValue::Text(self.id.clone())),
+            "scope" => Some(FilterValue::Enum(kill_scope_to_proto(self.scope))),
+            "target_id" => Some(FilterValue::Text(self.target_id.clone())),
+            "action" => Some(FilterValue::Enum(containment_action_to_proto(self.action))),
+            "actor" => Some(FilterValue::Text(self.actor.clone())),
+            "status" => Some(FilterValue::Enum(containment_status_num(&self.state))),
+            "issued_at" => Some(FilterValue::Timestamp(self.issued_at)),
+            _ => None,
+        }
+    }
+}
+
+impl KeysetItem for ContainmentRecord {
+    fn item_id(&self) -> &str {
+        &self.id
+    }
+
+    fn sort_key(&self, field: &str) -> SortKeyValue {
+        match field {
+            "issued_at" => SortKeyValue::TimestampNanos(self.issued_at.as_nanosecond()),
+            _ => SortKeyValue::Text(self.id.clone()),
+        }
+    }
+}
+
 impl FilterRecord for Finding {
     fn field_value(&self, field: &str) -> Option<FilterValue> {
         match field {
@@ -343,6 +412,15 @@ fn approval_status_num(state: &ApprovalState) -> i32 {
         ApprovalState::Approved { .. } => ApprovalStatus::Approved as i32,
         ApprovalState::Denied { .. } => ApprovalStatus::Denied as i32,
         ApprovalState::Expired { .. } => ApprovalStatus::Expired as i32,
+    }
+}
+
+fn containment_status_num(state: &ContainmentState) -> i32 {
+    match state {
+        ContainmentState::Pending => ContainmentStatus::Pending as i32,
+        ContainmentState::InForce { .. } => ContainmentStatus::InForce as i32,
+        ContainmentState::Released { .. } => ContainmentStatus::Released as i32,
+        ContainmentState::Expired { .. } => ContainmentStatus::Expired as i32,
     }
 }
 

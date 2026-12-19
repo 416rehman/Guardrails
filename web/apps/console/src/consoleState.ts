@@ -7,7 +7,7 @@ import {
   type Device,
   type Finding,
   type Incident,
-  type KillSwitchState,
+  type ContainmentRecord,
   type OrgPrivacyConfig,
   type OverviewResponse,
   type PolicyPack,
@@ -48,7 +48,7 @@ export interface ConsoleSnapshot {
   approvals: ApprovalRequest[];
   findings: Finding[];
   incidents: Incident[];
-  killSwitch: KillSwitchState;
+  containments: ContainmentRecord[];
 }
 
 export type LoadState<T> =
@@ -66,7 +66,7 @@ export const EMPTY_CONSOLE_SNAPSHOT: ConsoleSnapshot = {
   approvals: [],
   findings: [],
   incidents: [],
-  killSwitch: { state: "inactive" },
+  containments: [],
 };
 
 export interface VelocityDayPoint {
@@ -339,7 +339,7 @@ export function resolveKillSwitchBlastRadius(
 }
 
 export async function fetchConsoleSnapshot(): Promise<ConsoleSnapshot> {
-  const [overview, users, privacyConfig, devices, sessions, packs, approvals, findings, incidents, killSwitch] =
+  const [overview, users, privacyConfig, devices, sessions, packs, approvals, findings, incidents, containments] =
     await Promise.all([
       api.getOverview(),
       api.getUsers(),
@@ -350,7 +350,7 @@ export async function fetchConsoleSnapshot(): Promise<ConsoleSnapshot> {
       api.getApprovals(),
       api.getFindings(),
       api.getIncidents(),
-      api.getKillSwitch(),
+      api.getContainments(),
     ]);
   return {
     overview,
@@ -362,6 +362,6 @@ export async function fetchConsoleSnapshot(): Promise<ConsoleSnapshot> {
     approvals,
     findings,
     incidents,
-    killSwitch,
+    containments,
   };
 }

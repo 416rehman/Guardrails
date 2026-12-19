@@ -7,7 +7,6 @@
 
 use std::sync::atomic::Ordering;
 
-use grdr_model::KillSwitchState;
 use grdr_wire::messages::{DaemonHealthSummary, WireEnforcementMode};
 
 use crate::state::{DaemonState, UplinkState, now_wall};
@@ -110,7 +109,10 @@ impl DaemonState {
             gap_count: u64::try_from(guard.spool.gap_records().len()).unwrap_or(0),
             rss_bytes,
             receipts_total: guard.receipts_total,
-            kill_switch_active: !matches!(guard.kill_switch, KillSwitchState::Inactive),
+            contained: guard
+                .containments
+                .iter()
+                .any(|record| record.is_enforcing(now_wall())),
         }
     }
 

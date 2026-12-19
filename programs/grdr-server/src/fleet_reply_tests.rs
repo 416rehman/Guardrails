@@ -18,9 +18,10 @@ use axum::http::{HeaderMap, Request, StatusCode};
 
 use grdr_crypto::verify_bytes;
 use grdr_model::{
-    ActionClass, ApprovalGrade, CheckinRefusal, CreateRuleInput, DeviceCheckinRequest,
-    DeviceCheckinResponse, Grant, GrantScope, InstallProfile, KillScope, KillSwitchState, Mode,
-    RuleMatch, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo, verify_grant, verify_pack,
+    ActionClass, ApprovalGrade, CheckinRefusal, ContainmentOrigin, ContainmentRecord,
+    CreateRuleInput, DeviceCheckinRequest, DeviceCheckinResponse, Grant, GrantScope,
+    InstallProfile, KillScope, Mode, RuleMatch, SignatureStatus, SigningKeypairExt as _,
+    TrustedKeyInfo, verify_grant, verify_pack,
 };
 use grdr_os_clock::SystemClock;
 use grdr_uplink::allowlist::AllowEntry;
@@ -163,12 +164,16 @@ impl Fleet {
         self.runtime.block_on(async {
             let mut guard = self.state.inner.write().await;
             guard.grants.push(grant.clone());
-            guard.kill_switch = KillSwitchState::Killed {
-                scope: KillScope::Organisation,
-                target_id: "org-default".to_owned(),
-                reason: "containment drill".to_owned(),
-                issued_at: now,
-            };
+            guard.containments_by_org.insert(
+                crate::auth::DEFAULT_TENANT.to_owned(),
+                vec![ContainmentRecord::kill(
+                    "cnt-drill".to_owned(),
+                    ContainmentOrigin::Server,
+                    (KillScope::Organisation, "org-default".to_owned()),
+                    "containment drill".to_owned(),
+                    now,
+                )],
+            );
         });
         grant
     }
@@ -229,6 +234,7 @@ impl Device {
             last_refusal,
             server_tls: None,
             leaving: false,
+            containment_acks: Vec::new(),
         })
         .expect("request json");
         let headers = self.endpoint.headers(CHECKIN_PATH, &body);
@@ -339,18 +345,19 @@ fn server_reply_is_accepted_by_the_uplink_worker_and_the_daemon_verifier() {
 
     let applied = daemon_opens(&fleet.pinned, &event)
         .expect("the daemon verifier accepts the proof the worker forwards");
-    let (server_packs, server_kill_switch) = fleet.runtime.block_on(async {
+    let (server_packs, server_containments) = fleet.runtime.block_on(async {
         let guard = fleet.state.inner.read().await;
         (
             guard.packs_for(crate::auth::DEFAULT_TENANT).to_vec(),
-            guard.kill_switch_for(crate::auth::DEFAULT_TENANT).clone(),
+            guard.containments_for(crate::auth::DEFAULT_TENANT).to_vec(),
         )
     });
     assert_eq!(applied.device.id, test_device_id(DEVICE_LABEL));
     assert!(!applied.packs.is_empty());
     assert_eq!(applied.packs, server_packs);
     assert_eq!(applied.grants, vec![grant]);
-    assert_eq!(applied.kill_switch, server_kill_switch);
+    assert_eq!(applied.containments, server_containments);
+    assert_eq!(applied.containments.len(), 1);
     assert_eq!(applied.trusted_keys, fleet.pinned);
     for pack in &applied.packs {
         assert_eq!(verify_pack(pack, &fleet.pinned), SignatureStatus::Verified);

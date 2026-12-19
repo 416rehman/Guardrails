@@ -13,7 +13,7 @@ use crate::approval_ops::{
     kill_switch_approval_allowed,
 };
 use crate::grant_ops::{
-    apply_local_kill_switch, record_revoked_grant_id, revoke_grant_entry, validate_and_insert_grant,
+    apply_local_containment, record_revoked_grant_id, revoke_grant_entry, validate_and_insert_grant,
 };
 use crate::receipt_audit::now_wall_checked;
 use crate::state::{CallerPrincipal, DaemonData, DaemonState};
@@ -44,7 +44,7 @@ impl DaemonState {
                 return Err(INVALID_APPROVAL.to_owned());
             }
             let backup = crate::state::RuleStateBackup::capture(&guard);
-            if let Err(err) = apply_local_kill_switch(&mut guard, active, "", now) {
+            if let Err(err) = apply_local_containment(&mut guard, active, "", now) {
                 backup.restore(&mut guard);
                 return Err(err);
             }
@@ -284,8 +284,7 @@ mod tests {
     use crate::approval_ops::tests::{command_statement, install_approver, signed_note};
     use grdr_crypto::SigningKeypair;
     use grdr_model::{
-        ActionClass, ApprovalGrade, GrantScope, InstallProfile, KillSwitchState,
-        SigningKeypairExt as _,
+        ActionClass, ApprovalGrade, GrantScope, InstallProfile, SigningKeypairExt as _,
     };
     use grdr_wire::approval::SpecialActionClass;
     use std::time::Duration;
@@ -398,9 +397,9 @@ mod tests {
         drop(order);
 
         assert!(worker.join().expect("worker").expect("kill switch applied"));
-        let issued_at = match &state.inner.lock().expect("lock").kill_switch {
-            KillSwitchState::Frozen { issued_at, .. } => *issued_at,
-            other => panic!("expected Frozen kill switch, got {other:?}"),
+        let issued_at = match state.inner.lock().expect("lock").containments.as_slice() {
+            [record] => record.issued_at,
+            other => panic!("expected one local freeze, got {other:?}"),
         };
         assert!(
             issued_at >= released_at,

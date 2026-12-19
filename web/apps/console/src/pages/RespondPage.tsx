@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-import { useContext, useEffect, useState } from "react";
+import { useContext, useState } from "react";
 import {
   api,
+  isContainmentActive,
   type ApprovalRequest,
+  type ContainmentAction,
+  type ContainmentRecord,
   type Device,
   type Finding,
   type FindingLifecycle,
   type GrantScope,
   type Incident,
   type KillScope,
-  type KillSwitchState,
 } from "@grdr/api";
 import {
   CONSOLE_ROUTES,
-  capitalizeLabel,
   routePurpose,
   routeTitle,
   type ConsoleRouteId,
@@ -28,7 +29,9 @@ import {
   type KillSwitchSelection,
 } from "../consoleState";
 import type { ConsoleSearchParams } from "../searchSchema";
+import { ContainmentRecordsList } from "./ContainmentRecordsList";
 import { KillSwitchSection, type KillSwitchFlow, type KillSwitchTriggerResult } from "./KillSwitchControls";
+import { KillSwitchReleaseDialog } from "./KillSwitchDialogs";
 import { FindingsSection } from "./FindingsSection";
 import {
   CorrelatedIncidentsSection,
@@ -41,14 +44,14 @@ type RespondFeedback =
   | { kind: "exported"; message: string };
 
 export function buildKillSwitchPayload(
-  action: "freeze" | "kill" | "release",
+  action: ContainmentAction,
   scope: KillScope,
   targetId: string,
   reason: string,
   devices: Device[],
   selection?: KillSwitchSelection,
 ): {
-  action: "freeze" | "kill" | "release";
+  action: ContainmentAction;
   scope: KillScope;
   target_id: string;
   reason: string;
@@ -59,7 +62,7 @@ export function buildKillSwitchPayload(
   const blockedGateways = selection?.blockedGateways ?? [];
   const combinedTargets = [...blockedAgents, ...blockedModels, ...blockedGateways];
 
-  if (action !== "release" && combinedTargets.length > 0) {
+  if (combinedTargets.length > 0) {
     const blastRadius = resolveKillSwitchBlastRadius(devices, {
       blockedAgents,
       blockedModels,
@@ -106,7 +109,7 @@ export function RespondPage({
   findings,
   incidents,
   devices = [],
-  killSwitch,
+  containments,
   defaultSessionId,
   urlSearch,
   onUpdateSearch,
@@ -120,7 +123,7 @@ export function RespondPage({
   findings: Finding[];
   incidents: Incident[];
   devices?: Device[];
-  killSwitch: KillSwitchState;
+  containments: ContainmentRecord[];
   defaultSessionId: string;
   urlSearch?: ConsoleSearchParams;
   onUpdateSearch?: (patch: Partial<ConsoleSearchParams>) => void;
@@ -139,15 +142,10 @@ export function RespondPage({
   const [savedSelection, setSavedSelection] = useState<KillSwitchSelection>(EMPTY_KILL_SELECTION);
   const [killFlow, setKillFlow] = useState<KillSwitchFlow>({ kind: "closed", inlineArmed: false });
 
-  const killScope = killSwitch.state === "inactive" ? null : killSwitch.scope;
-  const killTargetId = killSwitch.state === "inactive" ? null : killSwitch.target_id;
-
-  useEffect(() => {
-    if (killSwitch.state !== "inactive" && killScope && killTargetId !== null) {
-      setScope(killScope);
-      setTargetId(killScope === "organisation" ? "*" : killTargetId);
-    }
-  }, [killSwitch.state, killScope, killTargetId]);
+  const [releasing, setReleasing] = useState<{ record: ContainmentRecord; phrase: string } | null>(
+    null,
+  );
+  const activeContainments = containments.filter(isContainmentActive).length;
 
   function handleScopeChange(nextScope: KillScope) {
     setScope(nextScope);
@@ -245,13 +243,13 @@ export function RespondPage({
   }
 
   async function handleKillSwitch(
-    action: "freeze" | "kill" | "release",
+    action: ContainmentAction,
     selection?: KillSwitchSelection,
     typedText?: string,
   ): Promise<KillSwitchTriggerResult> {
     setFeedback({ kind: "idle" });
-    const handledByModal = action === "release" || selection !== undefined;
-    if (action !== "release" && !selection && scope !== "organisation" && !targetId.trim()) {
+    const handledByModal = selection !== undefined;
+    if (!selection && scope !== "organisation" && !targetId.trim()) {
       const message = "Choose a session or device to target first.";
       if (!handledByModal) {
         setFeedback({ kind: "error", message });
@@ -267,21 +265,34 @@ export function RespondPage({
         devices,
         selection,
       );
-      await api.setKillSwitch({ ...payload, typed_text: typedText });
-      if (action === "release") {
-        setSavedSelection(EMPTY_KILL_SELECTION);
-      } else if (selection) {
+      await api.setContainment({ ...payload, typed_text: typedText });
+      if (selection) {
         setSavedSelection(selection);
       }
       setKillFlow({ kind: "closed", inlineArmed: false });
       bumpRefresh();
       return { ok: true };
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Kill switch update failed.";
+      const message = err instanceof Error ? err.message : "Containment failed.";
       if (!handledByModal) {
         setFeedback({ kind: "error", message });
       }
       return { ok: false, error: message };
+    }
+  }
+
+  async function handleRelease(record: ContainmentRecord, typedText: string): Promise<KillSwitchTriggerResult> {
+    try {
+      await api.releaseContainment({
+        id: record.id,
+        reason: "Released in Respond console",
+        typed_text: typedText,
+      });
+      setSavedSelection(EMPTY_KILL_SELECTION);
+      bumpRefresh();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Release failed." };
     }
   }
 
@@ -327,13 +338,13 @@ export function RespondPage({
           </div>
         </div>
         <div className="metric-cell">
-          <div className="metric-value tabular">{capitalizeLabel(killSwitch.state)}</div>
-          <div className="metric-label">Kill switch status</div>
+          <div className="metric-value tabular">{activeContainments}</div>
+          <div className="metric-label">Contained targets</div>
           <div className="kpi-bar" style={{ height: 6 }}>
             <div
               style={{
                 width: "100%",
-                background: killSwitch.state === "inactive" ? "var(--tone-allow)" : "var(--viz-block-start)",
+                background: activeContainments === 0 ? "var(--tone-allow)" : "var(--viz-block-start)",
               }}
             />
           </div>
@@ -385,7 +396,6 @@ export function RespondPage({
 
       {page === "respond.kill_switch" && (
       <KillSwitchSection
-        killSwitch={killSwitch}
         devices={devices}
         sessions={sessions}
         savedSelection={savedSelection}
@@ -399,6 +409,27 @@ export function RespondPage({
         onFlowChange={updateKillFlow}
         onTrigger={handleKillSwitch}
       />
+      )}
+
+      {page === "respond.kill_switch" && (
+      <>
+      <ContainmentRecordsList
+        containments={containments}
+        devices={devices}
+        onOpenEntity={onOpenEntity}
+        onRelease={(record) => setReleasing({ record, phrase: "" })}
+      />
+      <KillSwitchReleaseDialog
+        isOpen={releasing !== null}
+        record={releasing?.record ?? null}
+        phrase={releasing?.phrase ?? ""}
+        onChangePhrase={(phrase) => setReleasing((held) => (held ? { ...held, phrase } : held))}
+        onClose={() => setReleasing(null)}
+        onConfirmRelease={(typedText) =>
+          releasing ? handleRelease(releasing.record, typedText) : Promise.resolve({ ok: false })
+        }
+      />
+      </>
       )}
     </VStack>
   );

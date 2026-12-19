@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useEffect, useState } from "react";
-import type { KillSwitchState } from "@grdr/api";
+import type { ContainmentRecord } from "@grdr/api";
 import { pluralize } from "@grdr/i18n";
 import {
   Banner,
@@ -340,14 +340,14 @@ export function ScopedKillSwitchDialog({
 
 export function KillSwitchReleaseDialog({
   isOpen,
-  killSwitch,
+  record,
   phrase,
   onChangePhrase,
   onClose,
   onConfirmRelease,
 }: {
   isOpen: boolean;
-  killSwitch: KillSwitchState;
+  record: ContainmentRecord | null;
   phrase: string;
   onChangePhrase: (next: string) => void;
   onClose: () => void;
@@ -367,13 +367,13 @@ export function KillSwitchReleaseDialog({
       purpose="required"
       width={480}
       padding={4}
-      aria-label="Confirm kill switch release"
+      aria-label="Confirm containment release"
     >
       <VStack gap={3}>
         <HStack justify="between" align="start">
           <HStack gap={2} align="center">
             <GrdrIcon name="shield-check" size={18} color="var(--tone-allow)" />
-            <Heading level={2}>Release kill switch</Heading>
+            <Heading level={2}>Release containment</Heading>
           </HStack>
           <IconButton
             label="Close"
@@ -385,9 +385,11 @@ export function KillSwitchReleaseDialog({
           />
         </HStack>
         <Text size="sm" color="secondary">
-          {killSwitch.state !== "inactive" && killSwitch.scope !== "organisation"
-            ? `Releasing ${killSwitch.scope} containment (${killSwitch.target_id}) restores normal execution.`
-            : "Releasing organisation containment restores normal agent execution across the fleet."}
+          {record === null
+            ? "Releasing a containment record restores normal execution for its target."
+            : record.scope === "organisation"
+              ? "Releasing organisation containment restores normal agent execution across the fleet."
+              : `Releasing the ${record.scope} containment on ${record.target_id} restores normal execution. Other targets stay contained.`}
         </Text>
         {localError && (
           <Banner status="error" title={localError} collapsible={false} role="alert" />

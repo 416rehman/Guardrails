@@ -100,10 +100,10 @@ export function HomePage({
 
   return (
     <VStack gap={4}>
-      {overview?.kill_switch && overview.kill_switch.state !== "inactive" && (
+      {overview && overview.active_containments > 0 && (
         <Banner
           status="error"
-          title={`Kill switch active (${overview.kill_switch.state}): ${overview.kill_switch.reason}`}
+          title={`${pluralize(overview.active_containments, "target")} contained`}
           collapsible={false}
           role="alert"
           endContent={

@@ -10,8 +10,8 @@ use grdr_core::policy::{
     render_codex_requirements_toml,
 };
 use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, DecisionReceipt, Finding, Grant,
-    IdentityMode, InstallProfile, KillSwitchState, Mode, PolicyPack, ProvenanceSource,
+    ActionAttempt, ActionClass, ApprovalGrade, ContainmentRecord, ControlPoint, DecisionReceipt,
+    Finding, Grant, IdentityMode, InstallProfile, Mode, PolicyPack, ProvenanceSource,
     SignatureStatus, TrustedKeyInfo, Verdict, verify_grant, verify_pack,
 };
 use grdr_wire::limits::embedded_limits;
@@ -371,6 +371,25 @@ pub(crate) fn decode_and_verify_grants(
     Ok(grants)
 }
 
+pub(crate) fn decode_containments(
+    blobs: &[Vec<u8>],
+    max_blob_bytes: usize,
+) -> Result<Vec<ContainmentRecord>, EngineError> {
+    blobs
+        .iter()
+        .map(|raw| {
+            if raw.len() > max_blob_bytes {
+                return Err(EngineError::InvalidBundle(format!(
+                    "containment blob {} exceeds {max_blob_bytes} bytes",
+                    raw.len()
+                )));
+            }
+            serde_json::from_slice(raw)
+                .map_err(|err| EngineError::InvalidBundle(format!("decode containment: {err}")))
+        })
+        .collect()
+}
+
 pub(crate) fn grants_require_scrub(live_grants: &[Grant], incoming_grants: &[Grant]) -> bool {
     for live in live_grants {
         let Some(next) = incoming_grants.iter().find(|g| g.grant_id == live.grant_id) else {
@@ -426,13 +445,13 @@ pub(crate) fn resolve_bundle_detect_modes(
 
 pub(crate) fn build_compiled_down_payload(
     bundle: &VerifiedBundle,
-    kill_switch: &KillSwitchState,
+    containments: &[ContainmentRecord],
     default_device_id: &str,
     now_wall: Timestamp,
 ) -> Result<CompiledDownPayload, EngineError> {
     let compiled = compile_packs_with_options(
         bundle.packs(),
-        kill_switch,
+        containments,
         "system",
         default_device_id,
         &CompileOptions::default(),

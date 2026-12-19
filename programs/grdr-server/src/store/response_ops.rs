@@ -8,8 +8,7 @@ use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecideApprovalInput, Finding, Grant,
-    GrantScope, KillAction, KillScope, KillSwitchInput, KillSwitchState, SigningKeypairExt as _,
-    UpdateFindingInput,
+    GrantScope, SigningKeypairExt as _, UpdateFindingInput,
 };
 use grdr_proto::common::CollectionKind;
 use serde::{Deserialize, Serialize};
@@ -18,7 +17,7 @@ use crate::auth::AuthContext;
 
 use super::AppState;
 use super::kv::{Expect, tenant_key, tenant_prefix};
-use super::surfaces_exports::{OutboxMode, org_owns_device, org_owns_record, owns_unassigned};
+use super::surfaces_exports::{OutboxMode, org_owns_record};
 
 const NS_SESSION_SPONSORS: &str = "access.session_sponsors";
 
@@ -383,115 +382,6 @@ impl AppState {
             None,
         );
         Ok(finding)
-    }
-
-    #[allow(dead_code)]
-    pub async fn set_kill_switch(
-        &self,
-        org_id: &str,
-        input: KillSwitchInput,
-    ) -> Result<KillSwitchState, CodedError> {
-        self.set_kill_switch_with_auth(org_id, None, input).await
-    }
-
-    pub(crate) async fn set_kill_switch_as(
-        &self,
-        auth: &AuthContext,
-        input: KillSwitchInput,
-    ) -> Result<KillSwitchState, CodedError> {
-        self.set_kill_switch_with_auth(&auth.tenant_id, Some(auth), input)
-            .await
-    }
-
-    async fn set_kill_switch_with_auth(
-        &self,
-        org_id: &str,
-        auth: Option<&AuthContext>,
-        input: KillSwitchInput,
-    ) -> Result<KillSwitchState, CodedError> {
-        let now = Timestamp::now();
-        let local = self.outbox_mode() != OutboxMode::Shared;
-        let target_id = input.target_id.clone();
-        let scope = input.scope;
-        let actor = auth
-            .map(|a| a.principal_id.clone())
-            .unwrap_or_else(|| "console-operator".into());
-        let next = match input.action {
-            KillAction::Release => KillSwitchState::Inactive,
-            KillAction::Freeze => {
-                let mins = input.duration_minutes.unwrap_or(60).max(1);
-                let secs = mins.saturating_mul(60);
-                KillSwitchState::Frozen {
-                    scope: input.scope,
-                    target_id: input.target_id,
-                    reason: input.reason,
-                    issued_at: now,
-                    expires_at: add_seconds(now, secs),
-                }
-            }
-            KillAction::Kill => KillSwitchState::Killed {
-                scope: input.scope,
-                target_id: input.target_id,
-                reason: input.reason,
-                issued_at: now,
-            },
-        };
-        let base_summary = format!("Updated kill switch state: {next:?}");
-        let summary = match auth {
-            Some(ctx) => ctx.with_confirm_note(base_summary),
-            None => base_summary,
-        };
-
-        {
-            let mut guard = self.inner.write().await;
-            if input.action != KillAction::Release && !target_id.trim().is_empty() {
-                let owns_target = match scope {
-                    KillScope::Device => org_owns_device(&guard, org_id, &target_id, local),
-                    KillScope::Session => guard
-                        .respond
-                        .session_orgs
-                        .get(&target_id)
-                        .map_or_else(|| owns_unassigned(org_id, local), |owner| owner == org_id),
-                    KillScope::Organisation => target_id == "*" || target_id == org_id,
-                };
-                if !owns_target {
-                    return Err(CodedError::new(
-                        CODE_NOT_FOUND,
-                        format!("Kill-switch target `{target_id}` not found in this organisation."),
-                        "Select a target owned by your organisation.",
-                    ));
-                }
-            }
-            guard
-                .kill_switch_by_org
-                .insert(org_id.to_owned(), next.clone());
-            guard.audit.insert(
-                0,
-                AuditEntry {
-                    policy_change: None,
-                    id: format!("aud_{}", Uuid::now_v7().simple()),
-                    timestamp: now,
-                    kind: "kill_switch.updated".into(),
-                    actor,
-                    summary,
-                    target: "kill-switch".into(),
-                    org_id: Some(org_id.to_owned()),
-                },
-            );
-            self.persist_store(&guard)?;
-            if let Some(ctx) = auth {
-                ctx.mark_confirm_audit_recorded();
-            }
-        }
-
-        self.emit_live(
-            org_id,
-            crate::access::perm::FINDING_READ,
-            "kill_switch.updated",
-            "Kill switch state updated".into(),
-            None,
-        );
-        Ok(next)
     }
 
     /// Records a fallback audit entry when a confirmed tenant call succeeded without emitting one.

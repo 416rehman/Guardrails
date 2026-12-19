@@ -1622,6 +1622,12 @@ components:
           type: boolean
           title: leaving
           description: The machine is leaving; the server records it and its reply releases the machine.
+        containmentAcks:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentAck'
+          title: containment_acks
+          description: Containment records this device enforces, until the server lists the device as having confirmed them.
       title: DeviceCheckinRequest
       additionalProperties: false
       description: Request for DeviceCheckin submitted by grdr-daemon endpoints.
@@ -1644,10 +1650,12 @@ components:
             $ref: '#/components/schemas/grdr.common.v1alpha1.Grant'
           title: grants
           description: Active signed temporary grants targeting this device.
-        killSwitch:
-          title: kill_switch
-          description: Current emergency kill-switch state.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.KillSwitchState'
+        containments:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentRecord'
+          title: containments
+          description: Containment records that apply to this device, its sessions or its organisation.
         serverTime:
           type: string
           title: server_time
@@ -1800,10 +1808,12 @@ components:
             $ref: '#/components/schemas/grdr.common.v1alpha1.Grant'
           title: grants
           description: Active signed temporary grants targeting this device.
-        killSwitch:
-          title: kill_switch
-          description: Current emergency kill-switch state.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.KillSwitchState'
+        containments:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentRecord'
+          title: containments
+          description: Containment records that apply to this device, its sessions or its organisation.
         serverTime:
           type: string
           title: server_time
@@ -2609,6 +2619,138 @@ components:
       title: ConfigOption
       additionalProperties: false
       description: Value-and-label option entry supplied by server configuration schemas.
+    grdr.common.v1alpha1.ContainmentAck:
+      type: object
+      properties:
+        recordId:
+          type: string
+          title: record_id
+          description: Containment record identifier the device enforces.
+        enforcedAt:
+          type: string
+          title: enforced_at
+          description: RFC 3339 time the device started enforcing the record.
+      title: ContainmentAck
+      additionalProperties: false
+      description: A device's report, sent with check-in, that it enforces a containment record.
+    grdr.common.v1alpha1.ContainmentAction:
+      type: string
+      title: ContainmentAction
+      enum:
+        - CONTAINMENT_ACTION_UNSPECIFIED
+        - CONTAINMENT_ACTION_FREEZE
+        - CONTAINMENT_ACTION_KILL
+      description: What a containment record does to its target.
+    grdr.common.v1alpha1.ContainmentDeviceAck:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: Endpoint device identifier.
+        enforcedAt:
+          type: string
+          title: enforced_at
+          description: RFC 3339 time the endpoint started enforcing the record.
+      title: ContainmentDeviceAck
+      additionalProperties: false
+      description: One endpoint's confirmation that it enforces a containment record.
+    grdr.common.v1alpha1.ContainmentOrigin:
+      type: string
+      title: ContainmentOrigin
+      enum:
+        - CONTAINMENT_ORIGIN_UNSPECIFIED
+        - CONTAINMENT_ORIGIN_SERVER
+        - CONTAINMENT_ORIGIN_LOCAL
+      description: Where a containment record came from.
+    grdr.common.v1alpha1.ContainmentRecord:
+      type: object
+      properties:
+        id:
+          type: string
+          title: id
+          description: Unique record identifier.
+        scope:
+          title: scope
+          description: What the record targets.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.KillScope'
+        targetId:
+          type: string
+          title: target_id
+          description: Session, device or organisation identifier the record targets.
+        action:
+          title: action
+          description: Freeze or kill.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentAction'
+        reason:
+          type: string
+          title: reason
+          description: Operator rationale recorded for the audit trail.
+        actor:
+          type: string
+          title: actor
+          description: Principal that issued the record.
+        origin:
+          title: origin
+          description: Where the record came from.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentOrigin'
+        issuedAt:
+          type: string
+          title: issued_at
+          description: RFC 3339 issue time.
+        expiresAt:
+          type:
+            - string
+            - "null"
+          title: expires_at
+          description: RFC 3339 time a freeze ends by itself; absent for a kill.
+        status:
+          title: status
+          description: Lifecycle state.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentStatus'
+        enforcedAt:
+          type:
+            - string
+            - "null"
+          title: enforced_at
+          description: RFC 3339 time the first endpoint confirmed enforcement.
+        releasedAt:
+          type:
+            - string
+            - "null"
+          title: released_at
+          description: RFC 3339 time the record was released.
+        releasedBy:
+          type:
+            - string
+            - "null"
+          title: released_by
+          description: Principal that released the record.
+        expiredAt:
+          type:
+            - string
+            - "null"
+          title: expired_at
+          description: RFC 3339 time the record expired.
+        deviceAcks:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ContainmentDeviceAck'
+          title: device_acks
+          description: Endpoints that confirmed enforcement.
+      title: ContainmentRecord
+      additionalProperties: false
+      description: A freeze or kill for one session, device or organisation, with its lifecycle.
+    grdr.common.v1alpha1.ContainmentStatus:
+      type: string
+      title: ContainmentStatus
+      enum:
+        - CONTAINMENT_STATUS_UNSPECIFIED
+        - CONTAINMENT_STATUS_PENDING
+        - CONTAINMENT_STATUS_IN_FORCE
+        - CONTAINMENT_STATUS_RELEASED
+        - CONTAINMENT_STATUS_EXPIRED
+      description: Lifecycle state of one containment record.
     grdr.common.v1alpha1.ControlStrength:
       type: string
       title: ControlStrength
@@ -2877,55 +3019,6 @@ components:
         - KILL_SCOPE_DEVICE
         - KILL_SCOPE_ORGANISATION
       description: Target scope for emergency kill-switch or freeze actions.
-    grdr.common.v1alpha1.KillState:
-      type: string
-      title: KillState
-      enum:
-        - KILL_STATE_UNSPECIFIED
-        - KILL_STATE_INACTIVE
-        - KILL_STATE_FROZEN
-        - KILL_STATE_KILLED
-      description: Current active state of the emergency kill switch.
-    grdr.common.v1alpha1.KillSwitchState:
-      type: object
-      properties:
-        state:
-          title: state
-          description: Current emergency switch state.
-          $ref: '#/components/schemas/grdr.common.v1alpha1.KillState'
-        scope:
-          oneOf:
-            - $ref: '#/components/schemas/grdr.common.v1alpha1.KillScope'
-            - type: "null"
-          title: scope
-          description: Target scope when frozen or killed.
-        targetId:
-          type:
-            - string
-            - "null"
-          title: target_id
-          description: Target entity id when frozen or killed.
-        reason:
-          type:
-            - string
-            - "null"
-          title: reason
-          description: Operator rationale when frozen or killed.
-        issuedAt:
-          type:
-            - string
-            - "null"
-          title: issued_at
-          description: RFC 3339 activation timestamp.
-        expiresAt:
-          type:
-            - string
-            - "null"
-          title: expires_at
-          description: RFC 3339 automatic expiration timestamp when frozen.
-      title: KillSwitchState
-      additionalProperties: false
-      description: Active emergency kill-switch or freeze state.
     grdr.common.v1alpha1.McpServerEntry:
       type: object
       properties:
