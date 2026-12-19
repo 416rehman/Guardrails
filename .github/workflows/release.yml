@@ -773,7 +773,7 @@ jobs:
         with:
           persist-credentials: false
       - id: toolchain
-        uses: ./.github/actions/tree-paths
+        uses: $/.github/actions/tree-paths
       - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
         env:
           CHANNEL: ${{ steps.toolchain.outputs.channel }}
