@@ -32,7 +32,7 @@ mod inspection_engine;
 #[cfg(feature = "content-scan")]
 mod inspection_load;
 pub mod inspection_pack;
-#[cfg(test)]
+#[cfg(all(test, feature = "content-scan"))]
 mod inspection_tests;
 pub mod install;
 mod install_entries;
