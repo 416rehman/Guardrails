@@ -13,11 +13,11 @@ use grdr_proto::api::activity::{
     UpdateSavedViewRequest,
 };
 use grdr_proto::api::inventory::{
-    AllowDeviceReenrolmentRequest, CheckIntegrationReadinessRequest, CreateDeploymentKeyRequest,
-    DeviceCheckinRequest, EnrolDeviceRequest, GetConnectConfigRequest, ListAgentsRequest,
-    ListArtifactsRequest, ListDevicesRequest, ListIntegrationsRequest, ListMcpServersRequest,
-    RenderMdmConfigRequest, RevokeDeploymentKeyRequest, RevokeDeviceRequest,
-    RotateDeviceKeyRequest,
+    AllowDeviceReenrolmentRequest, ApproveDeviceAdmissionRequest, CheckIntegrationReadinessRequest,
+    CreateDeploymentKeyRequest, DeviceCheckinRequest, EnrolDeviceRequest, GetConnectConfigRequest,
+    ListAgentsRequest, ListArtifactsRequest, ListDeviceAdmissionsRequest, ListDevicesRequest,
+    ListIntegrationsRequest, ListMcpServersRequest, ReleaseDeviceRequest, RenderMdmConfigRequest,
+    RevokeDeploymentKeyRequest, RevokeDeviceRequest, RotateDeviceKeyRequest,
 };
 use grdr_proto::api::operations::{
     CancelOperationRequest, GetOperationRequest, ListOperationsRequest, WaitOperationRequest,
@@ -155,6 +155,7 @@ impl_non_typed_confirm_target!(
     DeleteSavedViewRequest,
     // Inventory (non-typed)
     ListDevicesRequest,
+    ListDeviceAdmissionsRequest,
     DeviceCheckinRequest,
     EnrolDeviceRequest,
     RotateDeviceKeyRequest,
@@ -304,6 +305,18 @@ impl ConfirmRequestTarget for RevokeDeviceRequest {
 
     fn expected_typed_name(&self) -> Option<String> {
         Some(self.device_id.trim().to_owned()).filter(|s| !s.is_empty())
+    }
+}
+
+impl ConfirmRequestTarget for ApproveDeviceAdmissionRequest {
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        format!("Approve admission for device {}", self.device_id)
+    }
+}
+
+impl ConfirmRequestTarget for ReleaseDeviceRequest {
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        format!("Release device {} from organisation", self.device_id)
     }
 }
 

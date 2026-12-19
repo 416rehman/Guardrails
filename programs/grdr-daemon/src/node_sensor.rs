@@ -164,6 +164,7 @@ mod tests {
                     &[KeyPurpose::Grant],
                 )],
                 tls_pins: Vec::new(),
+                enrolment: None,
                 org_intel_packs: Vec::new(),
             };
             let bytes =

@@ -5,6 +5,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub use crate::api_sessions::{summarize_session_turns, summarize_sessions};
 use crate::artifacts::ArtifactEntry;
 use crate::domain::{
     ActionClass, ApprovalGrade, AssuranceLevel, AssuranceRecord, ControlPoint, FindingLifecycle,
@@ -13,8 +14,6 @@ use crate::domain::{
 use crate::identity::UserProfile;
 use crate::key_purpose::KeyPurpose;
 use crate::policy::{ActionAttempt, CompiledFloorTable, DecisionReceipt, PolicyPack, RuleMatch};
-
-pub use crate::api_sessions::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerEntry {
@@ -78,6 +77,15 @@ pub struct Device {
     pub public_key: Option<TrustedKeyInfo>,
     #[serde(default)]
     pub last_refusal: Option<CheckinRefusal>,
+}
+
+/// The server's word on one machine's enrolment, carried in every signed check-in reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceEnrolment {
+    pub org_id: String,
+    pub admission: crate::enrolment::DeviceAdmission,
+    pub readers: Vec<String>,
+    pub locked_rules: Vec<String>,
 }
 
 /// The last check-in reply a device refused, with the code that says why.
@@ -222,6 +230,9 @@ pub struct DeviceCheckinRequest {
     /// `None` only from endpoints that predate the report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_tls: Option<ServerTlsReport>,
+    /// The machine is leaving: the server records it and its reply releases the machine.
+    #[serde(default)]
+    pub leaving: bool,
 }
 
 /// The server certificate keys an endpoint accepts.
@@ -265,6 +276,8 @@ pub struct DeviceCheckinResponse {
     /// SHA-256 hashes of the serving server certificate key, then the next one while it waits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tls_pins: Vec<String>,
+    #[serde(default)]
+    pub enrolment: Option<DeviceEnrolment>,
     /// Signed organisation threat-intelligence packs distributed at check-in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub org_intel_packs: Vec<crate::org_intel::SignedOrgIntelPack>,
@@ -425,5 +438,22 @@ impl DecideInput {
             },
             ..Default::default()
         }
+    }
+}
+
+pub fn slugify_id(raw: &str, max_len: usize, fallback: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        fallback.into()
+    } else {
+        trimmed.chars().take(max_len).collect()
     }
 }

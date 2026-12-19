@@ -3,10 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::inventory::{
-    DeploymentKey, DeviceCheckinRequest, DeviceCheckinResponse, EnrolDeviceRequest,
-    EnrolDeviceResponse, InstallerSpec, IntegrationEntry, OtlpFanoutConfig,
-};
+use crate::api::inventory::{DeploymentKey, InstallerSpec, IntegrationEntry, OtlpFanoutConfig};
 use crate::common::{ConfigOption, RevisionMeta, mdm_format_serde};
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -63,6 +60,11 @@ pub struct CreateDeploymentKeyRequest {
     #[prost(uint32, tag = "5")]
     #[serde(alias = "ttl_days")]
     pub ttl_days: u32,
+    #[prost(bool, tag = "6")]
+    #[serde(alias = "requires_approval")]
+    pub requires_approval: bool,
+    #[prost(string, repeated, tag = "7")]
+    pub readers: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -104,6 +106,9 @@ pub struct RenderMdmConfigRequest {
     #[prost(string, tag = "4")]
     #[serde(alias = "update_authority")]
     pub update_authority: String,
+    #[prost(string, tag = "5")]
+    #[serde(alias = "enrolment_key")]
+    pub enrolment_key: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -123,6 +128,62 @@ pub struct RenderMdmConfigResponse {
     #[serde(alias = "deployment_notes")]
     pub deployment_notes: Vec<String>,
 }
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeviceAdmission {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+    #[prost(string, tag = "2")]
+    pub hostname: String,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "deployment_key_id")]
+    pub deployment_key_id: String,
+    #[prost(string, tag = "4")]
+    #[serde(alias = "deployment_key_label")]
+    pub deployment_key_label: String,
+    #[prost(string, tag = "5")]
+    pub os: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListDeviceAdmissionsRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListDeviceAdmissionsResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub admissions: Vec<DeviceAdmission>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ApproveDeviceAdmissionRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ApproveDeviceAdmissionResponse {
+    #[prost(message, optional, tag = "1")]
+    pub admission: Option<DeviceAdmission>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReleaseDeviceRequest {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "device_id")]
+    pub device_id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReleaseDeviceResponse {}
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -149,40 +210,4 @@ pub struct CheckIntegrationReadinessRequest {
 pub struct CheckIntegrationReadinessResponse {
     #[prost(message, optional, tag = "1")]
     pub integration: Option<IntegrationEntry>,
-}
-
-impl From<EnrolDeviceRequest> for DeviceCheckinRequest {
-    fn from(req: EnrolDeviceRequest) -> Self {
-        Self {
-            device_id: req.device_id,
-            hostname: req.hostname,
-            os: req.os,
-            arch: req.arch,
-            install_profile: req.install_profile,
-            daemon_version: req.daemon_version,
-            hook_effective: req.hook_effective,
-            agents: req.agents,
-            mcp_servers: req.mcp_servers,
-            artifacts: req.artifacts,
-            user_id: req.user_id,
-            user_display: req.user_display,
-            device_public_key: req.device_public_key,
-            last_refusal: req.last_refusal,
-            server_tls: req.server_tls,
-        }
-    }
-}
-
-impl From<DeviceCheckinResponse> for EnrolDeviceResponse {
-    fn from(resp: DeviceCheckinResponse) -> Self {
-        Self {
-            device: resp.device,
-            packs: resp.packs,
-            grants: resp.grants,
-            kill_switch: resp.kill_switch,
-            server_time: resp.server_time,
-            trusted_keys: resp.trusted_keys,
-            tls_pins: resp.tls_pins,
-        }
-    }
 }

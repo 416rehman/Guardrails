@@ -66,7 +66,7 @@ The Steward will initiate transfer of all covenant assets to the chosen neutral 
 ## 7. Springing Assignment & Fallback
 
 A springing assignment covering the marks, project domain, and repository ownership is held in
-escrow for execution when Trigger 6(a) or 6(b) fires (`docs/legal/counsel-register.yaml` L-06).
+escrow for execution when Trigger 6(a) or 6(b) fires (`contracts/legal/counsel-register.yaml` L-06).
 If no neutral foundation accepts the project when triggered, ownership transfers to an independent
 steward foundation or public benefit entity formed by the unaffiliated maintainers, governed by the
 same one-organisation voting caps and OSI licence lock.

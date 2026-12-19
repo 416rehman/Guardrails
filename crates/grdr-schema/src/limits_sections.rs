@@ -48,15 +48,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     crate::limits_latency::LATENCY_ALLOWED_SECTION,
     crate::limits_ipc::IPC_ALLOWED_SECTION,
     (
-        "endpoint.enrolment",
-        &[
-            "record_max_bytes",
-            "credential_file_max_bytes",
-            "audit_scan_max_bytes",
-            "verify_timeout_ms",
-            "state_reset_request_ttl_s",
-            "state_reset_request_max_future_s",
-        ],
+        crate::limits_validate_enrolment::ENDPOINT_ENROLMENT_SECTION,
+        crate::limits_validate_enrolment::ENDPOINT_ENROLMENT_KEYS,
     ),
     (
         "endpoint.prompts",

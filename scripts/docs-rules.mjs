@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_RULES_PATH = path.resolve(THIS_DIR, "..", "contracts", "interface", "docs-rules.json");
+const DEFAULT_RULES_CONTRACT = existsSync(DEFAULT_RULES_PATH)
+  ? JSON.parse(readFileSync(DEFAULT_RULES_PATH, "utf8"))
+  : null;
+
+/** Relocated `docs/` paths listed in `contracts/interface/docs-rules.json`. */
+export const RELOCATED_DOCS_PATHS = (DEFAULT_RULES_CONTRACT?.relocated_data_citations?.relocations ?? []).map(
+  (entry) => entry.old_path,
+);
 
 function isAsciiDigit(code) {
   return code >= 48 && code <= 57;
@@ -332,4 +340,79 @@ export function findInternalIdentifier(text, rules) {
     if (containsWholeWord(text, word, false)) return word;
   }
   return null;
+}
+
+/** Lists files under `dir` matching `extensions`, sorted deterministically by entry name. */
+export function listFilesWithExtensions(dir, extensions, { excludeGenerated = false, recursive = true } = {}, out = []) {
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (!recursive) continue;
+      if (entry.name === "node_modules" || entry.name === "build" || entry.name === ".docusaurus") continue;
+      if (excludeGenerated && entry.name === "_generated") continue;
+      listFilesWithExtensions(full, extensions, { excludeGenerated, recursive }, out);
+    } else if (entry.isFile() && extensions.some((ext) => entry.name.endsWith(ext))) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function collectCitationTargetFiles(root, citationRules) {
+  const seen = new Set();
+  const out = [];
+  const addFile = (full) => {
+    const resolved = path.resolve(full);
+    if (!seen.has(resolved) && existsSync(resolved)) {
+      seen.add(resolved);
+      out.push(resolved);
+    }
+  };
+  for (const rel of citationRules.root_files ?? []) {
+    addFile(path.join(root, rel));
+  }
+  for (const [dirs, recursive] of [
+    [citationRules.top_level_doc_dirs ?? [], false],
+    [citationRules.recursive_dirs ?? [], true],
+  ]) {
+    for (const entry of dirs) {
+      for (const full of listFilesWithExtensions(path.join(root, entry.dir), entry.extensions ?? [".md"], { recursive })) {
+        addFile(full);
+      }
+    }
+  }
+  return out;
+}
+
+/** Checks governed docs for stale relocated paths and unqualified file citations using `docs-rules.json`. */
+export function checkRelocatedDataCitations(root, rules = loadDocsRulesContract(root)) {
+  const errors = [];
+  const citationRules = rules?.relocated_data_citations;
+  const relocations = citationRules?.relocations ?? [];
+  if (relocations.length === 0) {
+    errors.push("docs-rules: relocated_data_citations.relocations must not be empty");
+    return errors;
+  }
+
+  const compiled = relocations.map((entry) => ({
+    oldPath: entry.old_path,
+    newPath: entry.new_path,
+    unqualified: entry.unqualified ?? "",
+    exemptFiles: new Set(entry.exempt_files ?? []),
+  }));
+
+  for (const file of collectCitationTargetFiles(root, citationRules)) {
+    const rel = path.relative(root, file).replace(/\\/g, "/");
+    const text = readFileSync(file, "utf8");
+    for (const rule of compiled) {
+      if (rule.oldPath && text.includes(rule.oldPath)) {
+        errors.push(`${rel}: stale citation to moved path '${rule.oldPath}' (use '${rule.newPath}')`);
+      }
+      if (rule.unqualified && !rule.exemptFiles.has(rel) && text.includes(rule.unqualified)) {
+        errors.push(`${rel}: unqualified citation '${rule.unqualified}' (use '${rule.newPath}')`);
+      }
+    }
+  }
+  return errors;
 }

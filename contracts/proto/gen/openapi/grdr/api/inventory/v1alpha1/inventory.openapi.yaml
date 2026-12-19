@@ -43,6 +43,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.AllowDeviceReenrolmentResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/ApproveDeviceAdmission:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ApproveDeviceAdmission
+      description: Admits a waiting device so organisation packs and grants reach it.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ApproveDeviceAdmission
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionResponse'
   /grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness:
     post:
       tags:
@@ -511,6 +550,110 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListArtifactsResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/ListDeviceAdmissions:
+    get:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListDeviceAdmissions
+      description: Lists devices that joined with a key that needs approval and wait for an administrator.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListDeviceAdmissions.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListDeviceAdmissionsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListDeviceAdmissionsResponse'
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListDeviceAdmissions
+      description: Lists devices that joined with a key that needs approval and wait for an administrator.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListDeviceAdmissions
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListDeviceAdmissionsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListDeviceAdmissionsResponse'
   /grdr.api.inventory.v1alpha1.InventoryService/ListDevices:
     get:
       tags:
@@ -823,6 +966,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListMcpServersResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/ReleaseDevice:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ReleaseDevice
+      description: Releases a device from the organisation; its next check-in returns it to standalone.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ReleaseDevice
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ReleaseDeviceRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ReleaseDeviceResponse'
   /grdr.api.inventory.v1alpha1.InventoryService/RenderMdmConfig:
     get:
       tags:
@@ -1179,6 +1361,26 @@ components:
       title: AllowDeviceReenrolmentResponse
       additionalProperties: false
       description: Empty acknowledgement returned once replacement-key authorization is recorded.
+    grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionRequest:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: The device to admit.
+      title: ApproveDeviceAdmissionRequest
+      additionalProperties: false
+      description: Request for ApproveDeviceAdmission.
+    grdr.api.inventory.v1alpha1.ApproveDeviceAdmissionResponse:
+      type: object
+      properties:
+        admission:
+          title: admission
+          description: The device that was admitted.
+          $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeviceAdmission'
+      title: ApproveDeviceAdmissionResponse
+      additionalProperties: false
+      description: Response for ApproveDeviceAdmission.
     grdr.api.inventory.v1alpha1.CheckIntegrationReadinessRequest:
       type: object
       properties:
@@ -1222,6 +1424,16 @@ components:
           type: integer
           title: ttl_days
           description: Validity duration in days.
+        requiresApproval:
+          type: boolean
+          title: requires_approval
+          description: An administrator approves each machine that joins with this key before organisation packs apply.
+        readers:
+          type: array
+          items:
+            type: string
+          title: readers
+          description: Who can read the activity of machines that join with this key.
       title: CreateDeploymentKeyRequest
       additionalProperties: false
       description: Request for CreateDeploymentKey.
@@ -1286,9 +1498,45 @@ components:
           type: string
           title: created_by
           description: Creator identity.
+        requiresApproval:
+          type: boolean
+          title: requires_approval
+          description: An administrator approves each machine that joins with this key before organisation packs apply.
+        readers:
+          type: array
+          items:
+            type: string
+          title: readers
+          description: Who can read the activity of machines that join with this key, shown to the person joining.
       title: DeploymentKey
       additionalProperties: false
       description: Endpoint enrolment deployment key metadata (never carries plaintext secret after creation).
+    grdr.api.inventory.v1alpha1.DeviceAdmission:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: The waiting device.
+        hostname:
+          type: string
+          title: hostname
+          description: The hostname the device reported.
+        deploymentKeyId:
+          type: string
+          title: deployment_key_id
+          description: The deployment key the device joined with.
+        deploymentKeyLabel:
+          type: string
+          title: deployment_key_label
+          description: The label of that deployment key.
+        os:
+          type: string
+          title: os
+          description: The device's operating system.
+      title: DeviceAdmission
+      additionalProperties: false
+      description: A machine that joined with a key that needs approval, waiting for an administrator.
     grdr.api.inventory.v1alpha1.DeviceCheckinRequest:
       type: object
       properties:
@@ -1370,6 +1618,10 @@ components:
             - type: "null"
           title: server_tls
           description: Whether the endpoint pins the server certificate, and which published keys it accepts.
+        leaving:
+          type: boolean
+          title: leaving
+          description: The machine is leaving; the server records it and its reply releases the machine.
       title: DeviceCheckinRequest
       additionalProperties: false
       description: Request for DeviceCheckin submitted by grdr-daemon endpoints.
@@ -1412,6 +1664,10 @@ components:
             type: string
           title: tls_pins
           description: 'SHA-256 hashes (hex) of the server certificate public keys: the serving one first, then the next one while it waits.'
+        enrolment:
+          title: enrolment
+          description: The machine's enrolment as the server records it.
+          $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeviceEnrolment'
         orgIntelPacks:
           type: array
           items:
@@ -1421,6 +1677,32 @@ components:
       title: DeviceCheckinResponse
       additionalProperties: false
       description: Response for DeviceCheckin.
+    grdr.api.inventory.v1alpha1.DeviceEnrolment:
+      type: object
+      properties:
+        orgId:
+          type: string
+          title: org_id
+          description: Organisation of the deployment key that enrolled the machine.
+        admission:
+          type: string
+          title: admission
+          description: 'Admission state: pending, admitted or released.'
+        readers:
+          type: array
+          items:
+            type: string
+          title: readers
+          description: Who may read this machine's activity, as the deployment key names them.
+        lockedRules:
+          type: array
+          items:
+            type: string
+          title: locked_rules
+          description: Rule ids the organisation locks on this machine.
+      title: DeviceEnrolment
+      additionalProperties: false
+      description: The server's word on one machine's enrolment, carried in every signed check-in reply.
     grdr.api.inventory.v1alpha1.EnrolDeviceRequest:
       type: object
       properties:
@@ -1544,6 +1826,10 @@ components:
             type: string
           title: tls_pins
           description: 'SHA-256 hashes (hex) of the server certificate public keys: the serving one first, then the next one while it waits.'
+        enrolment:
+          title: enrolment
+          description: The machine's enrolment as the server records it.
+          $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeviceEnrolment'
       title: EnrolDeviceResponse
       additionalProperties: false
       description: Initial registration response returned for EnrolDevice.
@@ -1780,6 +2066,23 @@ components:
       title: ListArtifactsResponse
       additionalProperties: false
       description: Response for ListArtifacts.
+    grdr.api.inventory.v1alpha1.ListDeviceAdmissionsRequest:
+      type: object
+      title: ListDeviceAdmissionsRequest
+      additionalProperties: false
+      description: Request for ListDeviceAdmissions.
+    grdr.api.inventory.v1alpha1.ListDeviceAdmissionsResponse:
+      type: object
+      properties:
+        admissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeviceAdmission'
+          title: admissions
+          description: Devices waiting for an administrator's approval.
+      title: ListDeviceAdmissionsResponse
+      additionalProperties: false
+      description: Response for ListDeviceAdmissions.
     grdr.api.inventory.v1alpha1.ListDevicesRequest:
       type: object
       properties:
@@ -1958,6 +2261,21 @@ components:
       title: ReadinessCheck
       additionalProperties: false
       description: Readiness probe check for an integration connector.
+    grdr.api.inventory.v1alpha1.ReleaseDeviceRequest:
+      type: object
+      properties:
+        deviceId:
+          type: string
+          title: device_id
+          description: The device to release from the organisation.
+      title: ReleaseDeviceRequest
+      additionalProperties: false
+      description: Request for ReleaseDevice.
+    grdr.api.inventory.v1alpha1.ReleaseDeviceResponse:
+      type: object
+      title: ReleaseDeviceResponse
+      additionalProperties: false
+      description: Response for ReleaseDevice.
     grdr.api.inventory.v1alpha1.RenderMdmConfigRequest:
       type: object
       properties:
@@ -1979,6 +2297,10 @@ components:
           type: string
           title: update_authority
           description: Update authority URL embedded in generated manifests.
+        enrolmentKey:
+          type: string
+          title: enrolment_key
+          description: The enrolment key an enrolling script carries; it must be the key named by deployment_key_id.
       title: RenderMdmConfigRequest
       additionalProperties: false
       description: Request for RenderMdmConfig.

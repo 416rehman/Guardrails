@@ -6,19 +6,18 @@
 use crate::limits_federation::parse_federation;
 use crate::limits_parse::{SectionMap, req_f64, req_u32, req_u64, req_usize};
 use crate::limits_types::{
-    LimitsError, ServerEnrolmentLimits, ServerIngestLimits, ServerIntegrationsLimits,
-    ServerLakeLimits, ServerLimits, ServerOperatorLimits, ServerOutboxLimits,
-    ServerPreflightLimits, ServerRelationalLimits, ServerTenancyLimits,
+    LimitsError, ServerIngestLimits, ServerIntegrationsLimits, ServerLakeLimits, ServerLimits,
+    ServerOperatorLimits, ServerOutboxLimits, ServerPreflightLimits, ServerRelationalLimits,
+    ServerTenancyLimits,
 };
 
 pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> {
-    let (i, l, r, t, p, e, o, ob, ig) = (
+    let (i, l, r, t, p, o, ob, ig) = (
         "server.ingest",
         "server.lake",
         "server.relational",
         "server.tenancy",
         "server.preflight",
-        "server.enrolment",
         "server.operator",
         "server.outbox",
         "server.integrations",
@@ -105,14 +104,7 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             max_cert_pem_bytes: req_usize(sections, p, "max_cert_pem_bytes")?,
             max_drill_marker_bytes: req_usize(sections, p, "max_drill_marker_bytes")?,
         },
-        enrolment: ServerEnrolmentLimits {
-            default_rate_per_hour: req_u32(sections, e, "default_rate_per_hour")?,
-            vdi_pool_rate_per_hour: req_u32(sections, e, "vdi_pool_rate_per_hour")?,
-            max_devices_default: req_u32(sections, e, "max_devices_default")?,
-            token_ttl_hours: req_u32(sections, e, "token_ttl_hours")?,
-            verify_rate_per_min_per_ip: req_u32(sections, e, "verify_rate_per_min_per_ip")?,
-            device_request_nonces: req_u32(sections, e, "device_request_nonces")?,
-        },
+        enrolment: crate::limits_validate_enrolment::parse_server_enrolment(sections)?,
         tls: crate::limits_tls::parse_tls(sections)?,
         keys: crate::limits_keys::parse_keys(sections)?,
         operator: ServerOperatorLimits {

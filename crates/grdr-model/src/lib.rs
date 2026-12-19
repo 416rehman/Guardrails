@@ -5,7 +5,7 @@
 pub mod activity;
 pub mod aip_filter;
 pub mod api;
-mod api_sessions;
+pub mod api_sessions;
 pub mod artifacts;
 pub mod browser;
 pub mod capture_filter;
@@ -20,6 +20,8 @@ pub mod decode_limits;
 pub mod deflate;
 pub mod domain;
 pub mod enrolment;
+pub mod enrolment_join;
+pub mod enrolment_seal;
 pub mod error;
 pub mod eval;
 mod eval_rules;

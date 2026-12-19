@@ -3,10 +3,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::api::{SessionSummary, TurnSummary};
 use crate::domain::{AssuranceLevel, Mode, Verdict};
-use crate::policy::{ActionAttempt, DecisionReceipt};
-
-use super::api::{SessionSummary, TurnSummary};
+use crate::policy::{ActionAttempt, DecisionReceipt, SpanKind};
 
 pub fn summarize_sessions(
     attempts: &[ActionAttempt],
@@ -92,7 +91,7 @@ pub fn summarize_session_turns(
         let verdict = verdict_by_attempt.get(attempt.id.as_str()).copied();
         let is_blocked = verdict == Some(Verdict::Deny);
         let is_asked = verdict == Some(Verdict::StepUp);
-        let is_handoff = attempt.span_kind == crate::policy::SpanKind::SubagentSpawn;
+        let is_handoff = attempt.span_kind == SpanKind::SubagentSpawn;
 
         let summary = turns.entry(turn_num).or_insert_with(|| TurnSummary {
             turn_index: turn_num,
@@ -113,7 +112,7 @@ pub fn summarize_session_turns(
         if is_asked {
             summary.asked_count = summary.asked_count.saturating_add(1);
         }
-        if attempt.compaction || attempt.span_kind == crate::policy::SpanKind::Compaction {
+        if attempt.compaction || attempt.span_kind == SpanKind::Compaction {
             summary.has_compaction = true;
         }
         if is_handoff {
@@ -125,21 +124,4 @@ pub fn summarize_session_turns(
     }
 
     turns.into_values().collect()
-}
-
-pub fn slugify_id(raw: &str, max_len: usize, fallback: &str) -> String {
-    let mut out = String::new();
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-        } else if !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        fallback.into()
-    } else {
-        trimmed.chars().take(max_len).collect()
-    }
 }

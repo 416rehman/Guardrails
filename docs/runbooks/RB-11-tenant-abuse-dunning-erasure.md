@@ -28,4 +28,4 @@ While pending erasure inside the `30`-day cancellation window, customer authoriz
 
 ## Escalation
 
-Escalate immediately to Legal Counsel (`docs/legal/counsel-register.yaml`) if conflicting regulatory retention and erasure demands occur.
+Escalate immediately to Legal Counsel (`contracts/legal/counsel-register.yaml`) if conflicting regulatory retention and erasure demands occur.
