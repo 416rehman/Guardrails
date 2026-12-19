@@ -12,8 +12,8 @@ use grdr_export::replay::deliver_syslog_rfc5425;
 use grdr_export::signatures::{AwsSigV4Credentials, WebhookSigningKey, WebhookSigningScheme};
 use grdr_export::sinks::{
     HttpExportConfig, OtlpWireFormat, SplunkSubmission, deliver_chronicle_udm,
-    deliver_elastic_bulk, deliver_otlp_http, deliver_s3_sigv4_put, deliver_splunk_hec,
-    deliver_webhook_ed25519, poll_splunk_hec_ack, submit_splunk_hec_ack,
+    deliver_elastic_bulk, deliver_http_post, deliver_otlp_http, deliver_s3_sigv4_put,
+    deliver_splunk_hec, deliver_webhook_ed25519, poll_splunk_hec_ack, submit_splunk_hec_ack,
 };
 use grdr_export::{ExportError, compress_ndjson_zstd_frame};
 use grdr_integrations::IntegrationError;
@@ -28,6 +28,7 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
+use super::relay::relay_url;
 use super::tuning::{seconds_to_ms, tuning};
 
 const S3_SERVICE: &str = "s3";
@@ -313,6 +314,20 @@ pub async fn dispatch_to_destination(
         ) => deliver_otlp_http(&cfg, OtlpWireFormat::Protobuf, envs)
             .await
             .map_err(DispatchError::from),
+        (OutboxDispatchPayload::OtlpRelay(batch), OutboxSinkKind::OtlpRelay { signals })
+            if signals.contains(&batch.signal) =>
+        {
+            let body = batch.body().map_err(|_| {
+                DispatchError::Permanent("The queued OTLP batch is not valid base64.".into())
+            })?;
+            let relay_cfg = HttpExportConfig {
+                endpoint_url: relay_url(&dest.endpoint_url, batch.signal),
+                ..cfg
+            };
+            deliver_http_post(&relay_cfg, batch.encoding.content_type(), body)
+                .await
+                .map_err(DispatchError::from)
+        }
         (
             OutboxDispatchPayload::ChronicleBatch { body_json },
             OutboxSinkKind::ChronicleUdm { secret_ref },

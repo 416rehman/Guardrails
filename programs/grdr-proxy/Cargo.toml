@@ -19,6 +19,7 @@ futures-util = { workspace = true }
 grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-fastpath = { workspace = true }
+grdr-gateway = { workspace = true }
 grdr-identity = { workspace = true }
 grdr-ipc-os = { workspace = true }
 grdr-llm-proto = { workspace = true }

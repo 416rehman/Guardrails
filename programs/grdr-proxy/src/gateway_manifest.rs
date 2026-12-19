@@ -1,68 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Declarative cloud gateway adapter manifest (`P14`), CVE-2026-37004 header guard,
-//! N-23 template-injection / master-key protection, caller binding, and assurance records.
+//! The proxy's side of the cloud gateway adapters: caller binding to a session instance token or
+//! the deployment shared secret, and assurance records. The adapter manifest, normalisers and
+//! replies are shared with the server through `grdr-gateway`.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 use axum::http::HeaderMap;
 use grdr_crypto::constant_time_eq;
+use grdr_gateway::{
+    GatewayAdapterManifest, GatewayBounds, GatewayCaller, GatewayError, GatewayOnFailure,
+};
+use grdr_llm_proto::strict_json::MAX_JSON_DEPTH;
 use grdr_model::ControlPoint;
-use grdr_strings::sanitize_untrusted_text;
 use serde::{Deserialize, Serialize};
 
 use crate::ProxyError;
 use crate::sr39::InstanceTokenRegistry;
 
-const EMBEDDED_GATEWAY_MANIFEST_JSON: &str = include_str!("../manifests/gateway_adapters.json");
 pub const MAX_GATEWAY_BODY_BYTES: usize = 1_048_576;
+const MAX_GATEWAY_STRINGS: usize = 16_384;
 
-static CACHED_GATEWAY_MANIFEST: OnceLock<Result<GatewayAdapterManifest, String>> = OnceLock::new();
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GatewayOnFailure {
-    #[default]
-    Closed,
-    Open,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GatewayAdapterSpec {
-    pub id: String,
-    pub display_name: String,
-    pub route_path: String,
-    #[serde(default)]
-    pub default_on_failure: GatewayOnFailure,
-    pub visibility: String,
-    pub control_strength: String,
-    pub tamper_grade: String,
-    #[serde(default)]
-    pub supports_authzen: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SensitiveSinkSpec {
-    pub sink_kind: String,
-    pub method_names: Vec<String>,
-    pub blocked_session_labels: Vec<String>,
-    pub rule_id: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GatewayAdapterManifest {
-    pub schema_version: u32,
-    #[serde(default)]
-    pub adapters: Vec<GatewayAdapterSpec>,
-    #[serde(default)]
-    pub sensitive_sinks: Vec<SensitiveSinkSpec>,
-    #[serde(default)]
-    pub host_bypass_forbidden_headers: Vec<String>,
-    #[serde(default)]
-    pub template_injection_tokens: Vec<String>,
-}
+pub const GATEWAY_BOUNDS: GatewayBounds = GatewayBounds {
+    max_body_bytes: MAX_GATEWAY_BODY_BYTES,
+    max_inspected_strings: MAX_GATEWAY_STRINGS,
+    max_json_depth: MAX_JSON_DEPTH,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayAssuranceRecord {
@@ -89,6 +53,31 @@ pub struct GatewayCallerBinding {
     pub device_id: String,
     pub via_shared_secret: bool,
     pub session_owner: Option<crate::SessionPrincipal>,
+}
+
+impl From<GatewayError> for ProxyError {
+    fn from(err: GatewayError) -> Self {
+        match err {
+            GatewayError::Rejected(msg) => Self::Sr39Rejected(msg),
+            GatewayError::PolicyDenied(msg) => Self::PolicyDenied(msg),
+            GatewayError::Manifest(msg) => Self::Transport(format!("gateway manifest: {msg}")),
+        }
+    }
+}
+
+impl GatewayCallerBinding {
+    /// The caller as `grdr-gateway` normalises payloads for it.
+    pub fn as_caller(&self) -> GatewayCaller<'_> {
+        match &self.bound_session_id {
+            Some(session_id) => GatewayCaller::Session {
+                session_id,
+                agent_name: &self.agent_name,
+            },
+            None => GatewayCaller::Service {
+                fallback_session_id: None,
+            },
+        }
+    }
 }
 
 impl GatewayAssuranceTracker {
@@ -149,53 +138,6 @@ impl GatewayAssuranceTracker {
     pub fn snapshot(&self) -> Vec<GatewayAssuranceRecord> {
         self.records.values().cloned().collect()
     }
-}
-
-pub fn embedded_gateway_manifest() -> Result<&'static GatewayAdapterManifest, ProxyError> {
-    CACHED_GATEWAY_MANIFEST
-        .get_or_init(|| {
-            serde_json::from_str::<GatewayAdapterManifest>(EMBEDDED_GATEWAY_MANIFEST_JSON)
-                .map_err(|e| e.to_string())
-        })
-        .as_ref()
-        .map_err(|err| {
-            ProxyError::Transport(format!(
-                "GRDR-PROXY-0005: embedded gateway manifest invalid: {err}"
-            ))
-        })
-}
-
-pub fn check_forbidden_host_headers(
-    headers: &HeaderMap,
-    manifest: &GatewayAdapterManifest,
-) -> Result<(), ProxyError> {
-    for forbidden in &manifest.host_bypass_forbidden_headers {
-        let lower = forbidden.trim().to_ascii_lowercase();
-        if !lower.is_empty() && headers.contains_key(lower.as_str()) {
-            return Err(ProxyError::Sr39Rejected(format!(
-                "CVE-2026-37004 guard rejected spoofable host/routing header `{lower}`"
-            )));
-        }
-    }
-    Ok(())
-}
-
-pub fn check_template_injection_and_master_key(
-    texts: &[String],
-    manifest: &GatewayAdapterManifest,
-) -> Result<(), ProxyError> {
-    for raw in texts {
-        let lower = raw.to_ascii_lowercase();
-        for tok in &manifest.template_injection_tokens {
-            if !tok.is_empty() && lower.contains(&tok.to_ascii_lowercase()) {
-                return Err(ProxyError::PolicyDenied(format!(
-                    "GRDR-PROXY-0003: gateway rejected template injection or master-key token `{}`",
-                    sanitize_untrusted_text(tok)
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 pub fn bind_gateway_caller(

@@ -407,6 +407,13 @@ pub(crate) fn try_build_console_router_with_federation(
             require_console_auth,
         ));
 
+    let gateway_routes = crate::gateway::try_routes()?
+        .merge(crate::otlp_relay::try_routes()?)
+        .route_layer(middleware::from_fn_with_state(
+            auth_state.clone(),
+            require_console_auth,
+        ));
+
     let browser_routes = Router::new()
         .merge(public_routes)
         .merge(console_routes)
@@ -419,6 +426,7 @@ pub(crate) fn try_build_console_router_with_federation(
         .merge(device_routes)
         .merge(crate::vpa::try_routes()?)
         .merge(crate::chat::try_routes()?)
+        .merge(gateway_routes)
         .merge(mcp_server::try_mcp_public_router()?)
         .merge(mcp_server::try_mcp_router(
             security.clone(),

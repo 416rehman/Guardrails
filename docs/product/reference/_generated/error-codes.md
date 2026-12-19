@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (748 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (751 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -352,6 +352,9 @@ Generated automatically from `contracts/codes/registry.toml` (748 registered cod
 | `GRDR-FS-0002` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0003` | `grdr` | `programs/grdr/src/fs_safe.rs` |
 | `GRDR-FS-0004` | `grdr` | `programs/grdr/src/fs_safe.rs` |
+| `GRDR-GATEWAY-0001` | `grdr-gateway` | `crates/grdr-gateway/src/error.rs` |
+| `GRDR-GATEWAY-0002` | `grdr-gateway` | `crates/grdr-gateway/src/error.rs` |
+| `GRDR-GATEWAY-0003` | `grdr-gateway` | `crates/grdr-gateway/src/error.rs` |
 | `GRDR-GEN-0001` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/model.rs` |
 | `GRDR-GEN-0002` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/model.rs` |
 | `GRDR-GEN-0003` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/model.rs` |

@@ -138,12 +138,9 @@ pub(crate) fn demo_connect_state(now: Timestamp) -> DemoConnectState {
         grpc_port: OTLP_DEFAULT_GRPC_PORT,
         http_port: OTLP_DEFAULT_HTTP_PORT,
         bind_address: OTLP_DEFAULT_BIND_ADDRESS.into(),
-        downstream_targets: vec![
-            "https://collector.soc.internal:4317".into(),
-            "https://splunk-hec.soc.internal:8088".into(),
-        ],
+        downstream_targets: Vec::new(),
         loopback_only: true,
-        accepted_spans_24h: 18_420,
+        accepted_spans_24h: 0,
     };
 
     DemoConnectState {

@@ -15,6 +15,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::HeaderMap;
 use axum::routing::{any, post};
 use grdr_core::policy::control_point_caps_without_hold;
+use grdr_gateway::{GatewayAdapterManifest, GatewayOnFailure, embedded_gateway_manifest};
 use grdr_model::{ActionAttempt, ControlPoint, DecisionReceipt};
 use grdr_schema::limits::{EndpointMcpLimits, load_embedded_limits};
 use grdr_wire::peer_auth::Profile;
@@ -25,9 +26,7 @@ use crate::cred_inject::ProxyCredentialManager;
 use crate::egress::{EgressGuardConfig, resolve_and_vet_chained_proxy_guarded};
 use crate::egress_controls::ProxyRuntimeControls;
 use crate::gateway::mount_gateway_routes;
-use crate::gateway_manifest::{
-    GatewayAdapterManifest, GatewayAssuranceTracker, GatewayOnFailure, embedded_gateway_manifest,
-};
+use crate::gateway_manifest::GatewayAssuranceTracker;
 use crate::mcp_relay::{handle_mcp_relay_root, handle_mcp_relay_tail};
 use crate::mcp_relay_state::McpRelayState;
 use crate::mitm_budget::{MitmBodyBudget, MitmBudgetConfig};

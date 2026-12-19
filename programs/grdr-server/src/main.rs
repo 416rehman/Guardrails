@@ -44,12 +44,14 @@ mod feed;
 mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
+mod gateway;
 mod http_routes;
 mod listeners;
 #[cfg(test)]
 mod operator_ha_pg_tests;
 #[cfg(test)]
 mod operator_migrate_tests;
+mod otlp_relay;
 #[cfg(test)]
 mod policy_audit_tests;
 mod pollers;

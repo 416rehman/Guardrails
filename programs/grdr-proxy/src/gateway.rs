@@ -13,6 +13,10 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use grdr_gateway::{
+    GatewayOnFailure, NormalizedGatewayRequest, adapter_reply, check_forbidden_host_headers,
+    normalize_gateway_payload,
+};
 use grdr_llm_proto::providers::{SigV4Metadata, parse_sigv4_request, resolve_sigv4_verdict};
 use grdr_model::eval::ObligationKind;
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, Verdict};
@@ -20,12 +24,7 @@ use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::sanitize_untrusted_text;
 use uuid::Uuid;
 
-use crate::gateway_adapters::{
-    NormalizedGatewayRequest, format_adapter_response, normalize_gateway_payload,
-};
-use crate::gateway_manifest::{
-    GatewayOnFailure, MAX_GATEWAY_BODY_BYTES, bind_gateway_caller, check_forbidden_host_headers,
-};
+use crate::gateway_manifest::{GATEWAY_BOUNDS, MAX_GATEWAY_BODY_BYTES, bind_gateway_caller};
 use crate::router::ProxyGatewayState;
 use crate::router_http::denial_403;
 use crate::sr39::validate_sr39_headers;
@@ -161,9 +160,12 @@ async fn evaluate_gateway_endpoint<C: ProxyDecisionClient + 'static>(
     if let Err(err) = validate_sr39_headers(&headers, state.listener_port, true) {
         return denial_403(&err);
     }
-    if let Err(err) = check_forbidden_host_headers(&headers, &state.gateway_manifest) {
+    if let Err(err) = check_forbidden_host_headers(
+        headers.keys().map(axum::http::HeaderName::as_str),
+        &state.gateway_manifest,
+    ) {
         record_assurance(&state, adapter_id, default_fail, true, false).await;
-        return denial_403(&err);
+        return denial_403(&err.into());
     }
 
     let raw_bytes = match to_bytes(body, MAX_GATEWAY_BODY_BYTES).await {
@@ -194,13 +196,14 @@ async fn evaluate_gateway_endpoint<C: ProxyDecisionClient + 'static>(
         adapter_id,
         &raw_bytes,
         &state.gateway_manifest,
-        &caller,
+        caller.as_caller(),
         deployment_fail,
+        &GATEWAY_BOUNDS,
     ) {
         Ok(r) => r,
         Err(err) => {
             record_assurance(&state, adapter_id, default_fail, true, false).await;
-            return denial_403(&err);
+            return denial_403(&err.into());
         }
     };
 
@@ -254,7 +257,7 @@ async fn evaluate_normalized_gateway_request<C: ProxyDecisionClient + 'static>(
         }
         if let Some(a2a_method) = &req.a2a_method
             && ctrl.session_has_secret_taint(&req.session_id)
-            && is_sensitive_a2a_sink(a2a_method, &state.gateway_manifest)
+            && state.gateway_manifest.is_sensitive_sink(a2a_method)
         {
             ctrl.record_finding(
                 "a2a.secret-read-sink-blocked",
@@ -420,18 +423,6 @@ async fn evaluate_normalized_gateway_request<C: ProxyDecisionClient + 'static>(
     }
 }
 
-fn is_sensitive_a2a_sink(
-    method: &str,
-    manifest: &crate::gateway_manifest::GatewayAdapterManifest,
-) -> bool {
-    let lower = method.trim().to_ascii_lowercase();
-    manifest.sensitive_sinks.iter().any(|sink| {
-        sink.method_names
-            .iter()
-            .any(|m| m.to_ascii_lowercase() == lower)
-    })
-}
-
 fn parse_sigv4_pairs_strict(headers: &HeaderMap) -> Result<Option<SigV4Metadata>, ProxyError> {
     let mut pairs = Vec::with_capacity(headers.len());
     for (k, v) in headers {
@@ -466,7 +457,7 @@ fn block_or_protocol_response(
     reason: &str,
     receipt_id: &str,
 ) -> Response {
-    let payload = format_adapter_response(
+    let reply = adapter_reply(
         adapter_id,
         verdict,
         on_failure,
@@ -474,14 +465,6 @@ fn block_or_protocol_response(
         reason,
         receipt_id,
     );
-    let status = if verdict == Verdict::Allow
-        || matches!(
-            adapter_id,
-            "authzen_evaluation_v1" | "litellm_generic_guardrail"
-        ) {
-        StatusCode::OK
-    } else {
-        StatusCode::FORBIDDEN
-    };
-    (status, axum::Json(payload)).into_response()
+    let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::FORBIDDEN);
+    (status, axum::Json(reply.body)).into_response()
 }

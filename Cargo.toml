@@ -35,6 +35,7 @@ grdr-discover = { version = "0.1.0", path = "crates/grdr-discover" }
 grdr-egress = { version = "0.1.0", path = "crates/grdr-egress" }
 grdr-export = { version = "0.1.0", path = "crates/grdr-export" }
 grdr-fastpath = { version = "0.1.0", path = "crates/grdr-fastpath" }
+grdr-gateway = { version = "0.1.0", path = "crates/grdr-gateway" }
 grdr-identity = { version = "0.1.0", path = "crates/grdr-identity" }
 grdr-integrations = { version = "0.1.0", path = "crates/grdr-integrations" }
 grdr-intel = { version = "0.1.0", path = "crates/grdr-intel" }

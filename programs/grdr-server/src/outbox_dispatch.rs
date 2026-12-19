@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_crypto::sha256_hex;
 use grdr_export::codecs::StreamExportEnvelope;
@@ -20,6 +20,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::relay::{OtlpSignal, RelayedBatch};
 use super::tuning::tuning;
 use crate::feed::{FEED_STREAMS, FeedSubscription};
 
@@ -35,6 +36,11 @@ pub enum OutboxSinkKind {
     },
     OtlpHttpJson,
     OtlpHttpProtobuf,
+    /// A collector that receives the OTLP batches sent to the server, as sent. The destination's
+    /// `endpoint_url` is the collector's base address.
+    OtlpRelay {
+        signals: BTreeSet<OtlpSignal>,
+    },
     ChronicleUdm {
         secret_ref: SecretRef,
     },
@@ -68,6 +74,7 @@ impl OutboxSinkKind {
             Self::SplunkHec { .. } => "splunk_hec",
             Self::OtlpHttpJson => "otlp_http_json",
             Self::OtlpHttpProtobuf => "otlp_http_protobuf",
+            Self::OtlpRelay { .. } => "otlp_relay",
             Self::ChronicleUdm { .. } => "chronicle_udm",
             Self::ElasticBulk { .. } => "elastic_bulk",
             Self::SyslogRfc5425 { .. } => "syslog_rfc5425",
@@ -81,6 +88,7 @@ impl OutboxSinkKind {
     /// receipts only; alert sinks take findings and Ask escalations; mail has no feed producer.
     pub fn accepts_stream(&self, stream: ExportStream) -> bool {
         match self {
+            Self::OtlpRelay { .. } => false,
             Self::ChronicleUdm { .. } | Self::ElasticBulk { .. } => {
                 stream == ExportStream::Decision
             }
@@ -168,6 +176,7 @@ pub enum OutboxDispatchPayload {
         object_key: String,
         ndjson: String,
     },
+    OtlpRelay(RelayedBatch),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

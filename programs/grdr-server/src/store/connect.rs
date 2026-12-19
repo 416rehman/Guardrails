@@ -48,6 +48,7 @@ fn normalized_readers(readers: &[String]) -> Result<Vec<String>, CodedError> {
 impl AppState {
     pub async fn connect_config(&self, org_id: &str) -> Result<ConnectConfigResponse, CodedError> {
         let deployment_keys = self.deployment_keys(org_id)?;
+        let otlp = self.otlp_fanout_status(org_id).await;
         let guard = self.inner.read().await;
         let integrations = guard
             .integrations_for(org_id)
@@ -64,11 +65,7 @@ impl AppState {
             installers: default_installers(&origin),
             server_origin: origin,
             deployment_keys,
-            otlp: {
-                let mut otlp = guard.otlp_config.clone();
-                otlp.enabled = guard.operator_ceiling().telemetry_export(otlp.enabled);
-                otlp
-            },
+            otlp,
             integrations,
             deployment_key_profile_options: self
                 .defaults

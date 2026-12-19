@@ -2800,6 +2800,18 @@ name = "grdr-fastpath"
 version = "0.1.0"
 
 [[package]]
+name = "grdr-gateway"
+version = "0.1.0"
+dependencies = [
+ "grdr-llm-proto",
+ "grdr-model",
+ "grdr-strings",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "grdr-hook"
 version = "0.1.0"
 dependencies = [
@@ -3254,6 +3266,7 @@ dependencies = [
  "grdr-core",
  "grdr-crypto",
  "grdr-fastpath",
+ "grdr-gateway",
  "grdr-identity",
  "grdr-ipc-os",
  "grdr-llm-proto",
@@ -3531,10 +3544,12 @@ dependencies = [
  "grdr-discover",
  "grdr-egress",
  "grdr-export",
+ "grdr-gateway",
  "grdr-identity",
  "grdr-integrations",
  "grdr-jobs",
  "grdr-lake",
+ "grdr-llm-proto",
  "grdr-messages",
  "grdr-model",
  "grdr-os-clock",

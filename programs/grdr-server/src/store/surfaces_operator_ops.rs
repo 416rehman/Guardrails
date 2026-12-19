@@ -27,6 +27,7 @@ use super::AppState;
 use super::kv::Expect;
 use super::operator_realm::seed::{TargetProbe, target_spec, unchecked_target};
 use super::operator_realm::{OperatorAuditSpec, OperatorPrecondition, operator_state_revision};
+use super::outbox::OutboxWorker;
 use super::surfaces_operator_helpers::validate_operator_text_len;
 use super::surfaces_types::{
     BackupDrillStateRecord, DrillLifecycle, OperatorGovernanceState, TargetHealthLifecycle,
@@ -205,11 +206,10 @@ impl AppState {
                 },
             },
             TargetProbe::TelemetryExporter => {
-                let guard = self.inner.read().await;
-                let enabled = guard
-                    .operator_ceiling()
-                    .telemetry_export(guard.otlp_config.enabled);
-                let collectors = guard.otlp_config.downstream_targets.len();
+                let enabled = self.telemetry_export_allowed().await;
+                let collectors = OutboxWorker::for_app_state(self)
+                    .and_then(|worker| worker.relay_destination_total())
+                    .map_err(|e| e.message)?;
                 if !enabled {
                     Err("Telemetry export is turned off".to_owned())
                 } else if collectors == 0 {

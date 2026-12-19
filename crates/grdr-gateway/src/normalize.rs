@@ -1,21 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Vendor payload normalizers and response formatters for cloud gateway adapters
-//! (`/v1/guard`, AuthZEN v1.0, LiteLLM, agentgateway, Agent Router, Kong).
+use grdr_llm_proto::strict_json::parse_strict_json_bytes;
+use grdr_model::ActionClass;
+use serde_json::{Map, Value};
 
-use grdr_llm_proto::strict_json::{MAX_JSON_DEPTH, parse_strict_json_bytes};
-use grdr_model::{ActionClass, Verdict};
-use grdr_strings::sanitize_untrusted_text;
-use serde_json::{Map, Value, json};
-
-use crate::ProxyError;
-use crate::gateway_manifest::{
-    GatewayAdapterManifest, GatewayCallerBinding, GatewayOnFailure, MAX_GATEWAY_BODY_BYTES,
-    check_template_injection_and_master_key,
+use crate::error::GatewayError;
+use crate::manifest::{
+    GatewayAdapterManifest, GatewayOnFailure, check_template_injection_and_master_key,
 };
 
-const MAX_GATEWAY_STRINGS: usize = 16_384;
+/// What a host allows one gateway payload to carry. Each host reads these from its own limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GatewayBounds {
+    pub max_body_bytes: usize,
+    pub max_inspected_strings: usize,
+    pub max_json_depth: usize,
+}
+
+/// Who is calling, as the host proved it before the payload was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayCaller<'a> {
+    /// A credential minted for one session: the payload cannot name another session.
+    Session {
+        session_id: &'a str,
+        agent_name: &'a str,
+    },
+    /// A deployment-wide credential: the session comes from the payload, or from the host's
+    /// fallback when the payload names none.
+    Service {
+        fallback_session_id: Option<&'a str>,
+    },
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedGatewayRequest {
@@ -31,123 +47,110 @@ pub struct NormalizedGatewayRequest {
     pub on_failure: GatewayOnFailure,
 }
 
+type Normalizer = fn(
+    &Map<String, Value>,
+    GatewayOnFailure,
+    Vec<String>,
+) -> Result<NormalizedGatewayRequest, GatewayError>;
+
 pub fn normalize_gateway_payload(
     adapter_id: &str,
     body: &[u8],
     manifest: &GatewayAdapterManifest,
-    caller: &GatewayCallerBinding,
+    caller: GatewayCaller<'_>,
     deployment_on_failure: Option<GatewayOnFailure>,
-) -> Result<NormalizedGatewayRequest, ProxyError> {
-    let val = parse_strict_json_bytes(body, MAX_GATEWAY_BODY_BYTES, MAX_JSON_DEPTH)
-        .map_err(|e| ProxyError::Sr39Rejected(format!("invalid gateway JSON payload: {e}")))?;
+    bounds: &GatewayBounds,
+) -> Result<NormalizedGatewayRequest, GatewayError> {
+    let val = parse_strict_json_bytes(body, bounds.max_body_bytes, bounds.max_json_depth)
+        .map_err(|e| GatewayError::Rejected(format!("invalid gateway JSON payload: {e}")))?;
     let Some(obj) = val.as_object() else {
-        return Err(ProxyError::Sr39Rejected(
+        return Err(GatewayError::Rejected(
             "gateway JSON root must be an object".into(),
         ));
     };
 
-    let spec = manifest.adapters.iter().find(|a| a.id == adapter_id);
-    let default_fail = spec.map_or(GatewayOnFailure::Closed, |s| s.default_on_failure);
+    let default_fail = manifest
+        .adapter(adapter_id)
+        .map_or(GatewayOnFailure::Closed, |s| s.default_on_failure);
     let configured_fail = deployment_on_failure.unwrap_or(default_fail);
-    if let Some(req_fail_raw) = obj.get("on_failure").and_then(Value::as_str)
-        && req_fail_raw.eq_ignore_ascii_case("open")
+    let requested_fail = obj.get("on_failure").and_then(Value::as_str);
+    if requested_fail.is_some_and(|raw| raw.eq_ignore_ascii_case("open"))
         && configured_fail != GatewayOnFailure::Open
     {
-        return Err(ProxyError::PolicyDenied(
-            "GRDR-PROXY-0003: untrusted request cannot escalate adapter on_failure=open".into(),
+        return Err(GatewayError::PolicyDenied(
+            "untrusted request cannot escalate adapter on_failure=open".into(),
         ));
     }
-    let effective_fail = if obj
-        .get("on_failure")
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.eq_ignore_ascii_case("closed"))
-    {
+    let effective_fail = if requested_fail.is_some_and(|raw| raw.eq_ignore_ascii_case("closed")) {
         GatewayOnFailure::Closed
     } else {
         configured_fail
     };
 
     let mut texts = Vec::new();
-    collect_json_strings(&val, 0, &mut texts)?;
+    collect_json_strings(&val, 0, bounds, &mut texts)?;
     check_template_injection_and_master_key(&texts, manifest)?;
 
-    let mut req = match adapter_id {
-        "authzen_evaluation_v1" => normalize_authzen(obj, effective_fail, texts),
-        "litellm_generic_guardrail" => normalize_litellm(obj, effective_fail, texts),
-        "agentgateway_ext_mcp" => normalize_agentgateway(obj, effective_fail, texts),
-        "agent_router_ext_proc" => normalize_agent_router(obj, effective_fail, texts),
-        "kong_ai_proxy" => normalize_kong(obj, effective_fail, texts),
-        _ => normalize_guard_v1(obj, effective_fail, texts),
-    }?;
-
-    if let Some(bound_sid) = &caller.bound_session_id {
-        if !req.session_id.is_empty() && req.session_id != *bound_sid {
-            return Err(ProxyError::PolicyDenied(
-                "GRDR-PROXY-0003: caller token session mismatch".into(),
-            ));
-        }
-        req.session_id = bound_sid.clone();
-        req.agent_name = caller.agent_name.clone();
-    } else if req.session_id.trim().is_empty() {
-        return Err(ProxyError::Sr39Rejected(
-            "shared-secret gateway call requires non-empty session_id".into(),
-        ));
-    }
-
+    let normalize = normalizer_for(adapter_id)?;
+    let mut req = normalize(obj, effective_fail, texts)?;
+    bind_session(&mut req, caller)?;
     Ok(req)
 }
 
-#[must_use]
-pub fn format_adapter_response(
-    adapter_id: &str,
-    verdict: Verdict,
-    on_failure: GatewayOnFailure,
-    failed_open: bool,
-    reason: &str,
-    receipt_id: &str,
-) -> Value {
-    let allow = verdict == Verdict::Allow;
-    let clean_reason = sanitize_untrusted_text(reason);
+fn normalizer_for(adapter_id: &str) -> Result<Normalizer, GatewayError> {
     match adapter_id {
-        "authzen_evaluation_v1" => json!({
-            "decision": allow,
-            "context": {
-                "verdict": format!("{verdict:?}"),
-                "receipt_id": receipt_id,
-                "reason": clean_reason,
-                "on_failure": on_failure,
-            }
-        }),
-        "litellm_generic_guardrail" => {
-            let action = match verdict {
-                Verdict::Allow => "NONE",
-                Verdict::Modify => "GUARDRAIL_INTERVENED",
-                _ => "BLOCKED",
-            };
-            json!({
-                "action": action,
-                "blocked_reason": if allow { Value::Null } else { Value::String(clean_reason) },
-                "on_failure": on_failure,
-                "failed_open": failed_open,
-                "receipt_id": receipt_id,
-            })
-        }
-        _ => json!({
-            "adapter": adapter_id,
-            "decision": allow,
-            "verdict": format!("{verdict:?}"),
-            "receipt_id": receipt_id,
-            "reason": clean_reason,
-            "on_failure": on_failure,
-        }),
+        "grdr_guard_v1" => Ok(normalize_guard_v1),
+        "authzen_evaluation_v1" => Ok(normalize_authzen),
+        "litellm_generic_guardrail" => Ok(normalize_litellm),
+        "agentgateway_ext_mcp" => Ok(normalize_agentgateway),
+        "agent_router_ext_proc" => Ok(normalize_agent_router),
+        "kong_ai_proxy" => Ok(normalize_kong),
+        other => Err(GatewayError::Rejected(format!(
+            "no normalizer for gateway adapter `{}`",
+            grdr_strings::sanitize_untrusted_text(other)
+        ))),
     }
+}
+
+fn bind_session(
+    req: &mut NormalizedGatewayRequest,
+    caller: GatewayCaller<'_>,
+) -> Result<(), GatewayError> {
+    match caller {
+        GatewayCaller::Session {
+            session_id,
+            agent_name,
+        } => {
+            if !req.session_id.is_empty() && req.session_id != session_id {
+                return Err(GatewayError::PolicyDenied(
+                    "caller token session mismatch".into(),
+                ));
+            }
+            session_id.clone_into(&mut req.session_id);
+            agent_name.clone_into(&mut req.agent_name);
+        }
+        GatewayCaller::Service {
+            fallback_session_id,
+        } => {
+            if req.session_id.trim().is_empty() {
+                let fallback = fallback_session_id.filter(|s| !s.trim().is_empty());
+                let Some(fallback) = fallback else {
+                    return Err(GatewayError::Rejected(
+                        "service gateway call requires a non-empty session_id".into(),
+                    ));
+                };
+                fallback.clone_into(&mut req.session_id);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn normalize_guard_v1(
     obj: &Map<String, Value>,
     on_failure: GatewayOnFailure,
     texts: Vec<String>,
-) -> Result<NormalizedGatewayRequest, ProxyError> {
+) -> Result<NormalizedGatewayRequest, GatewayError> {
     let session_id = pick_str(obj, &["session_id"]).unwrap_or_default();
     let agent_name = pick_str(obj, &["agent_name"]).unwrap_or_else(|| "gateway-agent".into());
     let target = pick_str(obj, &["target", "url", "resource"]).unwrap_or_else(|| "gateway".into());
@@ -176,19 +179,19 @@ fn normalize_authzen(
     obj: &Map<String, Value>,
     on_failure: GatewayOnFailure,
     texts: Vec<String>,
-) -> Result<NormalizedGatewayRequest, ProxyError> {
+) -> Result<NormalizedGatewayRequest, GatewayError> {
     let subject = obj
         .get("subject")
         .and_then(Value::as_object)
-        .ok_or_else(|| ProxyError::Sr39Rejected("AuthZEN missing `subject` object".into()))?;
+        .ok_or_else(|| GatewayError::Rejected("AuthZEN missing `subject` object".into()))?;
     let resource = obj
         .get("resource")
         .and_then(Value::as_object)
-        .ok_or_else(|| ProxyError::Sr39Rejected("AuthZEN missing `resource` object".into()))?;
+        .ok_or_else(|| GatewayError::Rejected("AuthZEN missing `resource` object".into()))?;
     let action = obj
         .get("action")
         .and_then(Value::as_object)
-        .ok_or_else(|| ProxyError::Sr39Rejected("AuthZEN missing `action` object".into()))?;
+        .ok_or_else(|| GatewayError::Rejected("AuthZEN missing `action` object".into()))?;
     let ctx = obj.get("context").and_then(Value::as_object);
     let action_name = action.get("name").and_then(Value::as_str).unwrap_or("");
     let session_id = ctx
@@ -241,7 +244,7 @@ fn normalize_litellm(
     obj: &Map<String, Value>,
     on_failure: GatewayOnFailure,
     texts: Vec<String>,
-) -> Result<NormalizedGatewayRequest, ProxyError> {
+) -> Result<NormalizedGatewayRequest, GatewayError> {
     let session_id =
         pick_str(obj, &["session_id", "user_id", "litellm_call_id"]).unwrap_or_default();
     let model = pick_str(obj, &["model"]).unwrap_or_else(|| "litellm-model".into());
@@ -265,7 +268,7 @@ fn normalize_agentgateway(
     obj: &Map<String, Value>,
     on_failure: GatewayOnFailure,
     texts: Vec<String>,
-) -> Result<NormalizedGatewayRequest, ProxyError> {
+) -> Result<NormalizedGatewayRequest, GatewayError> {
     let session_id = pick_str(obj, &["session_id"]).unwrap_or_default();
     let is_mcp = obj.get("mcp").is_some();
     let tool = obj
@@ -300,7 +303,7 @@ fn normalize_agent_router(
     obj: &Map<String, Value>,
     on_failure: GatewayOnFailure,
     texts: Vec<String>,
-) -> Result<NormalizedGatewayRequest, ProxyError> {
+) -> Result<NormalizedGatewayRequest, GatewayError> {
     let path = obj
         .get("attributes")
         .and_then(|a| a.get("request"))
@@ -328,7 +331,7 @@ fn normalize_kong(
     obj: &Map<String, Value>,
     on_failure: GatewayOnFailure,
     texts: Vec<String>,
-) -> Result<NormalizedGatewayRequest, ProxyError> {
+) -> Result<NormalizedGatewayRequest, GatewayError> {
     let host = obj
         .get("service")
         .and_then(|s| s.get("host"))
@@ -373,36 +376,40 @@ fn parse_action_class(raw: Option<&str>) -> ActionClass {
 fn collect_json_strings(
     val: &Value,
     depth: usize,
+    bounds: &GatewayBounds,
     out: &mut Vec<String>,
-) -> Result<(), ProxyError> {
-    if depth > MAX_JSON_DEPTH {
-        return Err(ProxyError::Sr39Rejected(format!(
-            "gateway JSON nesting depth {depth} exceeds {MAX_JSON_DEPTH}"
+) -> Result<(), GatewayError> {
+    if depth > bounds.max_json_depth {
+        return Err(GatewayError::Rejected(format!(
+            "gateway JSON nesting depth {depth} exceeds {}",
+            bounds.max_json_depth
         )));
     }
+    let too_many = || {
+        GatewayError::Rejected(format!(
+            "gateway payload exceeds {} inspected strings",
+            bounds.max_inspected_strings
+        ))
+    };
     match val {
         Value::String(s) => {
-            if out.len() >= MAX_GATEWAY_STRINGS {
-                return Err(ProxyError::Sr39Rejected(format!(
-                    "gateway payload exceeds {MAX_GATEWAY_STRINGS} inspected strings"
-                )));
+            if out.len() >= bounds.max_inspected_strings {
+                return Err(too_many());
             }
             out.push(s.clone());
         }
         Value::Array(arr) => {
             for item in arr {
-                collect_json_strings(item, depth.saturating_add(1), out)?;
+                collect_json_strings(item, depth.saturating_add(1), bounds, out)?;
             }
         }
         Value::Object(map) => {
             for (k, v) in map {
-                if out.len() >= MAX_GATEWAY_STRINGS {
-                    return Err(ProxyError::Sr39Rejected(format!(
-                        "gateway payload exceeds {MAX_GATEWAY_STRINGS} inspected strings"
-                    )));
+                if out.len() >= bounds.max_inspected_strings {
+                    return Err(too_many());
                 }
                 out.push(k.clone());
-                collect_json_strings(v, depth.saturating_add(1), out)?;
+                collect_json_strings(v, depth.saturating_add(1), bounds, out)?;
             }
         }
         _ => {}

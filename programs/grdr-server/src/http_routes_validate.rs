@@ -87,6 +87,13 @@ pub(super) fn live_catalog(owner: OwnerModule) -> Result<RegisteredCatalog, Rout
         ),
         OwnerModule::Vpa => collect_methods(crate::vpa::handler_ids(), crate::vpa::binding_for),
         OwnerModule::Chat => collect_methods(crate::chat::handler_ids(), crate::chat::binding_for),
+        OwnerModule::Gateway => {
+            collect_methods(crate::gateway::handler_ids(), crate::gateway::binding_for)
+        }
+        OwnerModule::OtlpRelay => collect_methods(
+            crate::otlp_relay::handler_ids(),
+            crate::otlp_relay::binding_for,
+        ),
         OwnerModule::ConsoleLaunch => collect_methods(
             crate::console_launch::handler_ids(),
             crate::console_launch::binding_for,

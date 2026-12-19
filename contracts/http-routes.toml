@@ -604,6 +604,94 @@ standard = "Chat platform interactive callback contract"
 owner = "chat"
 handler = "callback"
 
+# --- AI gateway adapters: decision endpoints other gateways call (docs/design/17 section 9) ---
+
+[[route]]
+id = "gateway.litellm_guardrail"
+path = "/beta/litellm_basic_guardrail_api"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "vendor_callback"
+standard = "LiteLLM Generic Guardrail API"
+owner = "gateway"
+handler = "litellm_generic_guardrail"
+
+[[route]]
+id = "gateway.agentgateway"
+path = "/adapters/agentgateway"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "vendor_callback"
+standard = "agentgateway ExtMCP and LLM guardrail callout"
+owner = "gateway"
+handler = "agentgateway_ext_mcp"
+
+[[route]]
+id = "gateway.agent_router"
+path = "/adapters/agent-router"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "vendor_callback"
+standard = "Agent Router ext_authz and ext_proc callout"
+owner = "gateway"
+handler = "agent_router_ext_proc"
+
+[[route]]
+id = "gateway.kong"
+path = "/adapters/kong"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "vendor_callback"
+standard = "Kong AI Proxy guardrail callout"
+owner = "gateway"
+handler = "kong_ai_proxy"
+
+# --- OTLP/HTTP intake: telemetry the server relays to the organisation's collectors ---
+
+[[route]]
+id = "otlp.traces"
+path = "/v1/traces"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "OpenTelemetry Protocol 1.x, OTLP/HTTP: default path for the traces signal"
+owner = "otlp_relay"
+handler = "traces"
+
+[[route]]
+id = "otlp.logs"
+path = "/v1/logs"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "OpenTelemetry Protocol 1.x, OTLP/HTTP: default path for the logs signal"
+owner = "otlp_relay"
+handler = "logs"
+
+[[route]]
+id = "otlp.metrics"
+path = "/v1/metrics"
+methods = ["POST"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "OpenTelemetry Protocol 1.x, OTLP/HTTP: default path for the metrics signal"
+owner = "otlp_relay"
+handler = "metrics"
+
 # --- Loopback local console launch ---
 
 [[route]]

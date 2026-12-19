@@ -136,7 +136,9 @@ fn render_batch(
             rfc5424_lines: syslog_lines(organisation, batch)?,
         },
         OutboxSinkKind::ObjectStorage { .. } => object_batch(organisation, batch, &dedup_key)?,
-        OutboxSinkKind::Notification { .. } | OutboxSinkKind::SmtpSmartHost { .. } => {
+        OutboxSinkKind::Notification { .. }
+        | OutboxSinkKind::SmtpSmartHost { .. }
+        | OutboxSinkKind::OtlpRelay { .. } => {
             return Err(invalid(format!(
                 "A `{}` destination has no batch rendering.",
                 sink.label()

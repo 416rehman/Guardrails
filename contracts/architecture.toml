@@ -25,6 +25,7 @@ schema = "grdr.architecture.v1"
   "grdr-bus-nats",
   "grdr-comply",
   "grdr-export",
+  "grdr-gateway",
   "grdr-identity",
   "grdr-integrations",
   "grdr-ipc-os",
