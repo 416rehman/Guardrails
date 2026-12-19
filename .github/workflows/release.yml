@@ -775,6 +775,7 @@ jobs:
       - id: toolchain
         uses: $/.github/actions/tree-paths
       - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
         env:
           CHANNEL: ${{ steps.toolchain.outputs.channel }}
         run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
@@ -856,6 +857,16 @@ jobs:
           sparse-checkout: |
             contracts
             deploy/release
+            .github/actions/tree-paths
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
       - name: Fetch the command, its digest checked, the unsigned metadata and the release files
         env:
           GH_TOKEN: ${{ github.token }}
@@ -964,6 +975,16 @@ jobs:
           sparse-checkout: |
             contracts
             deploy/release
+            .github/actions/tree-paths
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
       - name: Fetch the command, its digest checked, the metadata the release signer signed and the rebuild attestation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1038,6 +1059,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
       - name: Check the chain against the pinned root, the release manifest, the rebuild and the published versions
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1100,6 +1130,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
       - name: Write each stage, push it and wait until the origin serves it before the next
         env:
           GH_TOKEN: ${{ github.token }}
