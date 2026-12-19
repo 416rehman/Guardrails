@@ -56,7 +56,7 @@ pub struct AuditKindManifest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("GRDR-SCHEMA-0101: audit kinds manifest is invalid: {0}")]
+#[error("GRDR-SCHEMA-0102: audit kinds manifest is invalid: {0}")]
 pub struct AuditKindsError(String);
 
 /// The row for a kind the manifest does not declare: kept as security, never limited.

@@ -190,6 +190,13 @@ pub(super) async fn planes_on(backend: StorageBackend) -> Planes {
         .unwrap(),
     );
     security.bff = Some(console_bff.clone());
+    security.allowed_origins = vec![
+        grdr_server_config::AllowedOrigin::parse(
+            "server.api.allowed_origins",
+            &format!("https://{OPERATOR_HOST}"),
+        )
+        .unwrap(),
+    ];
     let console = routes::build_console_router_with_security(state.clone(), None, security);
     let owner = console_person(&console, &console_bff, "acc_owner", &["owner"]).await;
     Planes {

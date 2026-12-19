@@ -14,6 +14,7 @@ Contributors changing behaviour, integrators reading the API, and operators who 
 | [`proto/`](proto/) | Protobuf definitions of every message and service |
 | [`cedar/`](cedar/) | The Cedar schemas that policies are written against |
 | [`interface/`](interface/) | Words, icons, colours, routes, shortcuts and brand for every screen |
+| [`scim/`](scim/) | SCIM 2.0 discovery, schemas, resource types, filter rules and endpoints |
 | [`codes/`](codes/) | The register of every `GRDR-<AREA>-<NNNN>` error code |
 | `audit_kinds.json` | Every audit entry kind the server records: how long it is kept, what it links to in the console and which repeats are merged |
 | `http-routes.toml` | Standards-fixed, browser BFF, vendor callback, and probe HTTP routes outside Connect RPC |

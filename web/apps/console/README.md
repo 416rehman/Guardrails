@@ -24,6 +24,10 @@ Open `http://localhost:5173`. The dev server forwards API calls to `127.0.0.1:87
 
 The screens above exist and talk to the server's API. Data comes from whatever the server holds; a freshly started server without `--demo-seed` shows empty states.
 
+## Approving protected changes
+
+Changes that widen access, weaken a rule or switch the privacy mode ask you to prove you are present. In a browser session the console signs the server's single-use step-up challenge with your passkey and sends the proof with that one request; no shared secret is involved. Register your first passkey under **Approval passkeys** on the privacy settings screen. Adding another passkey or removing one asks an existing passkey to sign first. A session that signs in with an API token uses `grdrctl --step-up` with its approval key instead.
+
 ## Related
 
 - [`web/packages`](../../packages/): the shared packages it uses.
