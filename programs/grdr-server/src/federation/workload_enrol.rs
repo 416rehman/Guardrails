@@ -17,13 +17,13 @@ use uuid::Uuid;
 
 use crate::auth::AuthContext;
 
-use super::enrol::EnrolmentDecisionResponse;
-use super::runtime::{
-    api_bad_request, api_conflict, api_denied, console_caller, tenant_trust_domain,
+use super::enrol::{
+    EnrolmentDecisionResponse, admit_federated_device, ensure_below_cap, ensure_not_enrolled,
 };
+use super::runtime::{api_bad_request, api_denied, console_caller, tenant_trust_domain};
 use super::trust_anchors::WorkloadTrustAnchor;
 use super::types::{
-    EnrolledDeviceRecord, EnrolmentMethod, FedError, FederationRuntime, FederationState,
+    EnrolmentDecision, EnrolmentMethod, FedError, FederationRuntime, FederationState,
     ServerEnrolmentState,
 };
 
@@ -94,30 +94,24 @@ pub async fn enrol_workload_oidc(
             Duration::from_secs(u64::from(rt.limits.federation.jwks_cache_secs)),
         )
     };
+    {
+        let store_guard = st.app.inner.read().await;
+        ensure_not_enrolled(&st, &store_guard, &req.device_id)?;
+        ensure_below_cap(&st, &store_guard, &ctx.tenant_id).await?;
+    }
     let keys = anchor.keys(&req.claim.issuer, ttl).await?;
     let oidc_claims: WorkloadOidcClaims = keys
         .verify_oidc_token(req.id_token_jwt.trim())
         .map_err(|_| api_denied("OIDC JWT verification failed"))?;
 
     let (now, now_sec, spiffe) = {
-        let mut rt = st.runtime.write().await;
+        let rt = st.runtime.write().await;
         let now = Timestamp::now();
         let now_sec = now.as_second();
         ensure_registration_unchanged(&rt, &ctx.tenant_id, &req.claim.issuer, &anchor)?;
         let expected_aud = rt.issuer_url.clone();
         let expected_domain = tenant_trust_domain(&ctx.tenant_id);
         let max_skew = rt.limits.max_skew_secs;
-        let max_devices = rt.limits.max_devices;
-        let tenant = rt.tenant_mut(&ctx.tenant_id);
-        if tenant.enrolled_devices.contains_key(&req.device_id) {
-            return Err(api_conflict(&format!(
-                "device_id `{}` is already enrolled",
-                req.device_id
-            )));
-        }
-        if tenant.enrolled_devices.len() >= max_devices {
-            return Err(api_denied("tenant enrolled device cap reached"));
-        }
         if oidc_claims.iss != req.claim.issuer
             || oidc_claims.sub != req.claim.subject
             || !oidc_claims.matches_audience(&expected_aud)
@@ -168,7 +162,7 @@ pub async fn enrol_workload_oidc(
         public_key_b64: req.public_key_b64,
         issued_at: now,
     };
-    let dev = EnrolledDeviceRecord {
+    let dev = EnrolmentDecision {
         device_id: req.device_id.clone(),
         hostname: req.hostname,
         profile: InstallProfile::Protected,
@@ -179,31 +173,23 @@ pub async fn enrol_workload_oidc(
         deployment_key_id: None,
         enrolled_at: now,
     };
-    let mut rt = st.runtime.write().await;
-    // The ledger wait released the lock: the anchor may have been removed or rotated since.
-    ensure_registration_unchanged(&rt, &ctx.tenant_id, &req.claim.issuer, &anchor)?;
-    let max_devices = rt.limits.max_devices;
+    let mut store_guard = st.app.inner.write().await;
     {
-        let tenant = rt.tenant_mut(&ctx.tenant_id);
-        if tenant.enrolled_devices.contains_key(&dev.device_id) {
-            return Err(api_conflict(&format!(
-                "device_id `{}` is already enrolled",
-                dev.device_id
-            )));
-        }
-        if tenant.enrolled_devices.len() >= max_devices {
-            return Err(api_denied("tenant enrolled device cap reached"));
-        }
-        tenant
-            .enrolled_devices
-            .insert(dev.device_id.clone(), dev.clone());
+        let rt = st.runtime.read().await;
+        // The ledger wait released the lock: the anchor may have been removed or rotated since.
+        ensure_registration_unchanged(&rt, &ctx.tenant_id, &req.claim.issuer, &anchor)?;
     }
-    if let Err(err) = st.persist_runtime(&rt) {
-        rt.tenant_mut(&ctx.tenant_id)
-            .enrolled_devices
-            .remove(&dev.device_id);
-        return Err(err);
-    }
+    let trusted_key =
+        grdr_model::TrustedKeyInfo::device_key(cert.key_id.clone(), cert.public_key_b64.clone());
+    admit_federated_device(
+        &st,
+        &mut store_guard,
+        &ctx.tenant_id,
+        &dev,
+        trusted_key,
+        now,
+    )
+    .await?;
     Ok(Json(EnrolmentDecisionResponse {
         device: dev,
         cert: Some(cert),

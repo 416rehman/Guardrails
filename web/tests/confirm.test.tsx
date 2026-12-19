@@ -982,6 +982,7 @@ describe("Server-checked confirmations web client and UI", () => {
             daemon_version: "0.2.0",
             online: true,
             hook_effective: true,
+            lifecycle: "active",
             agents: [
               {
                 id: "agent-1",

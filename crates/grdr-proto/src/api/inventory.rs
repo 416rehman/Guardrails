@@ -344,6 +344,22 @@ pub struct RevokeDeviceResponse {}
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct RetireDeviceRequest {
+    #[prost(string, repeated, tag = "1")]
+    #[serde(alias = "device_ids")]
+    pub device_ids: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RetireDeviceResponse {
+    #[prost(string, repeated, tag = "1")]
+    #[serde(alias = "retired_device_ids")]
+    pub retired_device_ids: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AllowDeviceReenrolmentRequest {
     #[prost(string, tag = "1")]
     #[serde(alias = "device_id")]

@@ -9,14 +9,14 @@ use serde::Deserialize;
 use serde_json::json;
 
 use grdr_model::proto_conv::{
-    agent_to_proto, artifact_to_proto, attempt_to_proto, device_to_proto, mcp_to_proto,
-    receipt_to_proto, session_to_proto, turn_to_proto, user_to_proto,
+    agent_to_proto, artifact_to_proto, attempt_to_proto, mcp_to_proto, receipt_to_proto,
+    session_to_proto, turn_to_proto, user_to_proto,
 };
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::collections::{
     AGENT_DEFAULT_ORDER, AGENT_FILTERS, AGENT_SORT, ARTIFACT_DEFAULT_ORDER, ARTIFACT_FILTERS,
-    ARTIFACT_SORT, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT, MCP_DEFAULT_ORDER,
+    ARTIFACT_SORT, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT, DeviceRow, MCP_DEFAULT_ORDER,
     MCP_FILTERS, MCP_SORT, SESSION_DEFAULT_ORDER, SESSION_FILTERS, SESSION_SORT,
 };
 use crate::auth::AuthContext;
@@ -150,7 +150,7 @@ pub async fn list_devices(
             if let Some(not_mod) = etag_not_modified(&headers, &rev) {
                 return not_mod;
             }
-            let protos: Vec<_> = paged.items.iter().map(device_to_proto).collect();
+            let protos: Vec<_> = paged.items.iter().map(DeviceRow::to_proto).collect();
             with_etag(
                 (
                     StatusCode::OK,

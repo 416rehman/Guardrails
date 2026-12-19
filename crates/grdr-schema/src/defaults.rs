@@ -128,6 +128,10 @@ fn build_config(sections: &DefaultsSections) -> Result<DefaultsConfig, DefaultsE
             max_uses_limit: req_u32(sections, "deployment_key", "max_uses_limit")?,
             max_ttl_days_limit: req_u32(sections, "deployment_key", "max_ttl_days_limit")?,
         },
+        fleet: FleetDefaults {
+            stale_after_days: req_u32(sections, "fleet", "stale_after_days")?,
+            retire_after_stale_days: req_u32(sections, "fleet", "retire_after_stale_days")?,
+        },
         options,
     })
 }
@@ -258,6 +262,17 @@ fn validate_defaults_config(cfg: &DefaultsConfig) -> Result<(), DefaultsError> {
         &cfg.options.release_channels,
     )?;
     validate_deployment_key(cfg)?;
+    validate_fleet(&cfg.fleet)?;
+    Ok(())
+}
+
+fn validate_fleet(fleet: &FleetDefaults) -> Result<(), DefaultsError> {
+    if fleet.stale_after_days == 0 {
+        return Err(DefaultsError::InvalidValue {
+            key: "fleet.stale_after_days".into(),
+            reason: "stale_after_days must be at least 1".into(),
+        });
+    }
     Ok(())
 }
 

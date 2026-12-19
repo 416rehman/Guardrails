@@ -194,6 +194,21 @@ proto_enum_codec_from_table!(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
+pub enum DeviceLifecycle {
+    Unspecified = 0,
+    Pending = 1,
+    Active = 2,
+    Stale = 3,
+    Retired = 4,
+}
+proto_enum_codec_from_table!(
+    DeviceLifecycle,
+    device_lifecycle_serde,
+    super::enum_tables::DEVICE_LIFECYCLE_VALUES
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+#[repr(i32)]
 pub enum ApprovalGrade {
     Unspecified = 0,
     G0 = 1,

@@ -8,7 +8,7 @@ use axum::response::Response;
 
 use grdr_model::proto_conv::{
     agent_to_proto, artifact_to_proto, connect_config_to_proto, deployment_key_to_proto,
-    device_to_proto, integration_to_proto, mcp_to_proto, mdm_render_to_proto, proto_to_mdm_format,
+    integration_to_proto, mcp_to_proto, mdm_render_to_proto, proto_to_mdm_format,
 };
 use grdr_model::{
     CreateDeploymentKeyRequest as ModelCreateKeyReq, MdmRenderRequest as ModelMdmReq,
@@ -25,7 +25,7 @@ use grdr_proto::common::CollectionKind;
 
 use crate::aip::collections::{
     AGENT_DEFAULT_ORDER, AGENT_FILTERS, AGENT_SORT, ARTIFACT_DEFAULT_ORDER, ARTIFACT_FILTERS,
-    ARTIFACT_SORT, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT, MCP_DEFAULT_ORDER,
+    ARTIFACT_SORT, DEVICE_DEFAULT_ORDER, DEVICE_FILTERS, DEVICE_SORT, DeviceRow, MCP_DEFAULT_ORDER,
     MCP_FILTERS, MCP_SORT,
 };
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
@@ -70,7 +70,7 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
             )?;
             Ok((
                 ListDevicesResponse {
-                    devices: paged.items.iter().map(device_to_proto).collect(),
+                    devices: paged.items.iter().map(DeviceRow::to_proto).collect(),
                     page_info: Some(paged.page_info),
                     revision: Some(rev.clone()),
                 },

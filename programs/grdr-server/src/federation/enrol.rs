@@ -25,7 +25,7 @@ use super::runtime::{
     console_caller,
 };
 use super::types::{
-    EnrolledDeviceRecord, EnrolmentMethod, FedError, FederationState, ServerEnrolmentState,
+    EnrolmentDecision, EnrolmentMethod, FedError, FederationState, ServerEnrolmentState,
     TenantFederationState,
 };
 
@@ -46,7 +46,7 @@ pub struct AdmitDeploymentKeyRequest {
 
 #[derive(Debug, Serialize)]
 pub struct EnrolmentDecisionResponse {
-    pub device: EnrolledDeviceRecord,
+    pub device: EnrolmentDecision,
     pub cert: Option<BootKeyCertificate>,
     pub workload_spiffe_id: Option<String>,
 }
@@ -96,29 +96,7 @@ pub async fn admit_deployment_key(
 
     let now = Timestamp::now();
     let mut store_guard = st.app.inner.write().await;
-    let mut rt = st.runtime.write().await;
-    {
-        let existing_inventory = match &st.app.storage {
-            Some(storage) => storage
-                .inventory_device(&req.device_id)
-                .map_err(|e| api_internal(&e.message))?
-                .is_some(),
-            None => false,
-        };
-        let tenant = rt.tenant_mut(&ctx.tenant_id);
-        if tenant.enrolled_devices.contains_key(&req.device_id)
-            || store_guard.devices.iter().any(|d| d.id == req.device_id)
-            || existing_inventory
-        {
-            return Err(api_conflict(&format!(
-                "device_id `{}` is already enrolled",
-                req.device_id
-            )));
-        }
-        if tenant.enrolled_devices.len() >= rt.limits.max_devices {
-            return Err(api_denied("tenant enrolled device cap reached"));
-        }
-    }
+    ensure_not_enrolled(&st, &store_guard, &req.device_id)?;
 
     let trusted_key =
         grdr_model::TrustedKeyInfo::device_key(dev_key_id.clone(), req.public_key_b64.clone());
@@ -160,31 +138,20 @@ pub async fn admit_deployment_key(
         issued_at: now,
     });
     let prev_owner = store_guard.device_owners.get(&req.device_id).cloned();
-    store_guard.devices.push(Device {
-        id: req.device_id.clone(),
-        hostname: req.hostname.clone(),
-        os: std::env::consts::OS.to_string(),
-        arch: std::env::consts::ARCH.to_string(),
-        install_profile: profile,
-        daemon_version: env!("CARGO_PKG_VERSION").to_string(),
-        online: true,
-        hook_effective: false,
-        agents: Vec::new(),
-        mcp_servers: Vec::new(),
-        artifacts: Vec::new(),
-        user_id: None,
-        user_display: None,
-        last_seen: now,
-        public_key: Some(trusted_key),
-        last_refusal: None,
-    });
+    store_guard.devices.push(enrolled_device(
+        &req.device_id,
+        &req.hostname,
+        profile,
+        trusted_key,
+        now,
+    ));
     store_guard.bind_device_owner(&req.device_id, req.owner_user_id.as_deref(), now);
     if let Err(err) = st.app.persist_store(&store_guard) {
         revert_admitted_store(&st, &mut store_guard, &req.device_id, prev_owner, &rollback);
         return Err(api_internal(&err.message));
     }
 
-    let dev = EnrolledDeviceRecord {
+    let dev = EnrolmentDecision {
         device_id: req.device_id.clone(),
         hostname: req.hostname,
         profile,
@@ -196,16 +163,6 @@ pub async fn admit_deployment_key(
         enrolled_at: now,
     };
 
-    rt.tenant_mut(&ctx.tenant_id)
-        .enrolled_devices
-        .insert(dev.device_id.clone(), dev.clone());
-    if let Err(err) = st.persist_runtime(&rt) {
-        rt.tenant_mut(&ctx.tenant_id)
-            .enrolled_devices
-            .remove(&dev.device_id);
-        revert_admitted_store(&st, &mut store_guard, &dev.device_id, prev_owner, &rollback);
-        return Err(err);
-    }
     let entry = AuditEntry {
         id: format!("aud-{}", Uuid::now_v7().simple()),
         kind: "connect.enrol.deployment_key".into(),
@@ -220,10 +177,6 @@ pub async fn admit_deployment_key(
         policy_change: None,
     };
     if let Err(err) = st.app.append_endpoint_audit(&mut store_guard, &[entry]) {
-        rt.tenant_mut(&ctx.tenant_id)
-            .enrolled_devices
-            .remove(&dev.device_id);
-        let _ = st.persist_runtime(&rt);
         revert_admitted_store(&st, &mut store_guard, &dev.device_id, prev_owner, &rollback);
         return Err(api_internal(&err.message));
     }
@@ -270,20 +223,15 @@ pub async fn enrol_attested_hardware(
     }
     let now = Timestamp::now();
     let now_sec = now.as_second();
+    {
+        let store_guard = st.app.inner.read().await;
+        ensure_not_enrolled(&st, &store_guard, &req.device_id)?;
+        ensure_below_cap(&st, &store_guard, &ctx.tenant_id).await?;
+    }
     let payload: HardwareAttestationPayload = {
         let mut rt = st.runtime.write().await;
         let max_skew = rt.limits.max_skew_secs;
-        let max_devices = rt.limits.max_devices;
         let tenant = rt.tenant_mut(&ctx.tenant_id);
-        if tenant.enrolled_devices.contains_key(&req.device_id) {
-            return Err(api_conflict(&format!(
-                "device_id `{}` is already enrolled",
-                req.device_id
-            )));
-        }
-        if tenant.enrolled_devices.len() >= max_devices {
-            return Err(api_denied("tenant enrolled device cap reached"));
-        }
         verify_pinned_hardware_signature(
             tenant,
             &req.hardware_vendor,
@@ -337,7 +285,7 @@ pub async fn enrol_attested_hardware(
         public_key_b64: payload.device_pubkey_b64,
         issued_at: now,
     };
-    let dev = EnrolledDeviceRecord {
+    let dev = EnrolmentDecision {
         device_id: req.device_id.clone(),
         hostname: req.hostname,
         profile: InstallProfile::Protected,
@@ -348,41 +296,133 @@ pub async fn enrol_attested_hardware(
         deployment_key_id: None,
         enrolled_at: now,
     };
-    let mut rt = st.runtime.write().await;
-    let max_devices = rt.limits.max_devices;
+    let mut store_guard = st.app.inner.write().await;
     {
-        let tenant = rt.tenant_mut(&ctx.tenant_id);
+        let rt = st.runtime.read().await;
         // The ledger wait released the lock: the signing CA key may have been unpinned since.
-        verify_pinned_hardware_signature(
-            tenant,
-            &req.hardware_vendor,
-            &req.attestation_payload,
-            &req.attestation_signature_b64,
-        )?;
-        if tenant.enrolled_devices.contains_key(&dev.device_id) {
-            return Err(api_conflict(&format!(
-                "device_id `{}` is already enrolled",
-                dev.device_id
-            )));
+        if let Some(tenant) = rt.tenant(&ctx.tenant_id) {
+            verify_pinned_hardware_signature(
+                tenant,
+                &req.hardware_vendor,
+                &req.attestation_payload,
+                &req.attestation_signature_b64,
+            )?;
         }
-        if tenant.enrolled_devices.len() >= max_devices {
-            return Err(api_denied("tenant enrolled device cap reached"));
-        }
-        tenant
-            .enrolled_devices
-            .insert(dev.device_id.clone(), dev.clone());
     }
-    if let Err(err) = st.persist_runtime(&rt) {
-        rt.tenant_mut(&ctx.tenant_id)
-            .enrolled_devices
-            .remove(&dev.device_id);
-        return Err(err);
-    }
+    let trusted_key =
+        grdr_model::TrustedKeyInfo::device_key(cert.key_id.clone(), cert.public_key_b64.clone());
+    admit_federated_device(
+        &st,
+        &mut store_guard,
+        &ctx.tenant_id,
+        &dev,
+        trusted_key,
+        now,
+    )
+    .await?;
     Ok(Json(EnrolmentDecisionResponse {
         device: dev,
         cert: Some(cert),
         workload_spiffe_id: None,
     }))
+}
+
+/// The inventory record a device gets when it enrols outside a check-in: what the server
+/// knows is the host name, the install profile and the key it enrolled with.
+pub(super) fn enrolled_device(
+    device_id: &str,
+    hostname: &str,
+    profile: InstallProfile,
+    key: grdr_model::TrustedKeyInfo,
+    now: Timestamp,
+) -> Device {
+    Device {
+        id: device_id.to_owned(),
+        hostname: hostname.to_owned(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        install_profile: profile,
+        daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+        online: true,
+        hook_effective: false,
+        agents: Vec::new(),
+        mcp_servers: Vec::new(),
+        artifacts: Vec::new(),
+        user_id: None,
+        user_display: None,
+        last_seen: now,
+        public_key: Some(key),
+        last_refusal: None,
+    }
+}
+
+/// Refuses a device ID that the inventory already holds.
+pub(super) fn ensure_not_enrolled(
+    st: &FederationState,
+    data: &crate::store::StoreData,
+    device_id: &str,
+) -> Result<(), FedError> {
+    let in_storage = match &st.app.storage {
+        Some(storage) => storage
+            .inventory_device(device_id)
+            .map_err(|e| api_internal(&e.message))?
+            .is_some(),
+        None => false,
+    };
+    if in_storage || data.devices.iter().any(|d| d.id == device_id) {
+        return Err(api_conflict(&format!(
+            "device_id `{device_id}` is already enrolled"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses an enrolment that would take the organisation past its device cap.
+pub(super) async fn ensure_below_cap(
+    st: &FederationState,
+    data: &crate::store::StoreData,
+    tenant_id: &str,
+) -> Result<(), FedError> {
+    let max_devices = st.runtime.read().await.limits.max_devices;
+    let held = data
+        .devices
+        .iter()
+        .filter(|d| data.respond.device_orgs.get(&d.id).map(String::as_str) == Some(tenant_id))
+        .count();
+    if held >= max_devices {
+        return Err(api_denied("tenant enrolled device cap reached"));
+    }
+    Ok(())
+}
+
+/// Records a device enrolled by attestation or workload identity in the one inventory, bound to
+/// its organisation. The caller holds the store lock; a failed write leaves nothing behind.
+pub(super) async fn admit_federated_device(
+    st: &FederationState,
+    data: &mut crate::store::StoreData,
+    tenant_id: &str,
+    dev: &EnrolmentDecision,
+    key: grdr_model::TrustedKeyInfo,
+    now: Timestamp,
+) -> Result<(), FedError> {
+    ensure_not_enrolled(st, data, &dev.device_id)?;
+    ensure_below_cap(st, data, tenant_id).await?;
+    data.respond
+        .register_tenant_binding(tenant_id, None, Some(&dev.device_id))
+        .map_err(|err| api_conflict(&err.message))?;
+    data.devices.push(enrolled_device(
+        &dev.device_id,
+        &dev.hostname,
+        dev.profile,
+        key,
+        now,
+    ));
+    if let Err(err) = st.app.persist_store(data) {
+        data.devices.retain(|d| d.id != dev.device_id);
+        data.respond.device_orgs.remove(&dev.device_id);
+        return Err(api_internal(&err.message));
+    }
+    Ok(())
 }
 
 /// The key's approval policy decides, as for every join, except that a machine on a User-profile

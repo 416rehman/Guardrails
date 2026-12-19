@@ -18,7 +18,9 @@ use grdr_model::error::{
 use grdr_proto::common::{ErrorClass, ErrorDetail, ErrorInfo};
 
 use crate::aip::pagination::PaginationError;
-use crate::store::device_credentials::{CODE_DEVICE_FORBIDDEN, CODE_DEVICE_PROOF};
+use crate::store::device_credentials::{
+    CODE_DEVICE_FORBIDDEN, CODE_DEVICE_PROOF, CODE_DEVICE_RETIRED,
+};
 use crate::store::{
     CODE_CONNECT_NOT_FOUND, CODE_OPERATOR_AUDIT_TAMPERED, CODE_STORE_WRITER_STANDBY,
 };
@@ -283,7 +285,7 @@ impl ApiError {
             )
         } else if matches!(
             err.code.as_str(),
-            CODE_POLICY_DENIED | CODE_DEVICE_FORBIDDEN
+            CODE_POLICY_DENIED | CODE_DEVICE_FORBIDDEN | CODE_DEVICE_RETIRED
         ) {
             (
                 ConnectCode::PermissionDenied,

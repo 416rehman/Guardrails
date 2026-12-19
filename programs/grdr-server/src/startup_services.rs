@@ -54,7 +54,7 @@ pub(crate) struct SecurityOptions {
 
 impl RuntimeServices {
     /// Starts outbox delivery, the server certificate pin gate, the operator ceiling sync,
-    /// the stuck GitOps operation sweep, support retention and the pollers, and hands back where
+    /// the stuck GitOps operation sweep, support retention, the silent device sweep and the pollers, and hands back where
     /// to find the bootstrap credential, if one is open.
     pub(crate) fn start(self, state: &AppState) -> Option<Notice> {
         state.start_outbox_delivery(self.outbox.as_ref());
@@ -66,6 +66,9 @@ impl RuntimeServices {
         ));
         tokio::spawn(crate::routes::gitops::lock_sweep::run_stuck_operation_sweep(state.clone()));
         tokio::spawn(crate::store::support_access_audit::run_support_retention(
+            state.clone(),
+        ));
+        tokio::spawn(crate::store::device_retirement::run_silent_device_sweep(
             state.clone(),
         ));
         if let Some(pollers) = self.pollers {

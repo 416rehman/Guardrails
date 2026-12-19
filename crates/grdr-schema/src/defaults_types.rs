@@ -142,6 +142,14 @@ pub struct DeploymentKeyDefaults {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetDefaults {
+    /// Days without a check-in before an approved device counts as stale.
+    pub stale_after_days: u32,
+    /// Days a device stays stale before the server retires it; 0 never retires it.
+    pub retire_after_stale_days: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OptionsCatalog {
     pub install_profiles: Vec<SelectOptionSpec>,
     pub capture_levels: Vec<SelectOptionSpec>,
@@ -163,6 +171,7 @@ pub struct DefaultsConfig {
     pub network: NetworkDefaults,
     pub baseline: BaselineDefaults,
     pub deployment_key: DeploymentKeyDefaults,
+    pub fleet: FleetDefaults,
     pub options: OptionsCatalog,
 }
 

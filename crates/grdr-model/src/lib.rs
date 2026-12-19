@@ -18,6 +18,7 @@ pub mod decode;
 pub mod decode_layers;
 pub mod decode_limits;
 pub mod deflate;
+pub mod device_lifecycle;
 pub mod domain;
 pub mod enrolment;
 pub mod enrolment_join;
@@ -63,6 +64,7 @@ pub use capture_filter::{
     CaptureOutcome, apply_capture, apply_capture_with_pack,
 };
 pub use connect::*;
+pub use device_lifecycle::{DeviceLifecycle, DeviceStanding};
 pub use domain::*;
 pub use error::*;
 pub use identity::*;

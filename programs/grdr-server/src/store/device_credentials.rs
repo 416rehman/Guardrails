@@ -18,6 +18,7 @@ use super::kv::{Expect, KvError};
 
 pub(crate) const CODE_DEVICE_PROOF: &str = "GRDR-ENROL-0004";
 pub(crate) const CODE_DEVICE_FORBIDDEN: &str = "GRDR-ENROL-0005";
+pub(crate) const CODE_DEVICE_RETIRED: &str = "GRDR-ENROL-0011";
 const CREDENTIALS: &str = "device_credentials";
 const DEVICE_NONCES: &str = "device_nonces";
 
@@ -53,6 +54,12 @@ pub(super) enum CredentialStatus {
     Active,
     Revoked,
     ReenrolmentAllowed(TrustedKeyInfo),
+    /// An administrator retired the device, or the device left. It enrols again with a
+    /// deployment key; until then every call is refused.
+    Retired {
+        at: Timestamp,
+        by: String,
+    },
 }
 
 #[derive(Clone)]
@@ -85,6 +92,14 @@ pub(super) fn ensure_tenant_realm(org_id: &str) -> Result<(), CodedError> {
         ));
     }
     Ok(())
+}
+
+pub(crate) fn retired() -> CodedError {
+    CodedError::new(
+        CODE_DEVICE_RETIRED,
+        "This device was retired and must enrol again.",
+        "Run `grdr join` on the device with a deployment key from the console.",
+    )
 }
 
 pub(crate) fn invalid_proof() -> CodedError {
@@ -135,6 +150,7 @@ impl DeviceCredential {
                 return Err(forbidden("Device credential has been revoked."));
             }
             CredentialStatus::ReenrolmentAllowed(_) => return Err(not_enrolled()),
+            CredentialStatus::Retired { .. } => return Err(retired()),
         }
         proof
             .verify_device_key(&self.key.key_id, &self.key.public_key_b64)
@@ -451,12 +467,13 @@ pub(super) fn check_enrol_slot(
 ) -> Result<(), CodedError> {
     let previous = credentials.devices.get(device_id);
     if let Some(device) = previous
-        && device.admission == DeviceAdmission::Released
-        && matches!(device.status, CredentialStatus::Active)
         && keys_match(&device.key, key)
+        && (device.admission == DeviceAdmission::Released
+            && matches!(device.status, CredentialStatus::Active)
+            || matches!(device.status, CredentialStatus::Retired { .. }))
     {
-        // A released machine may join again with the key it already holds; that key is
-        // registered to this device alone, so no other device can collide with it.
+        // A released or retired machine may join again with the key it already holds; that key
+        // is registered to this device alone, so no other device can collide with it.
         return Ok(());
     }
     match previous.map(|device| &device.status) {

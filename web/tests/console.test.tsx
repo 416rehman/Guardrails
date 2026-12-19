@@ -76,6 +76,7 @@ const devicesFixture: Device[] = [
     online: true,
     hook_effective: false,
     last_seen: "2026-11-23T12:00:00Z",
+    lifecycle: "active",
     agents: [
       {
         id: "agent-claude",
