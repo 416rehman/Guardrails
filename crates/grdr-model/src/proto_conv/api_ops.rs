@@ -18,8 +18,8 @@ use super::resources::{
 use super::resources_ops::{finding_to_proto, kill_switch_to_proto, user_to_proto};
 use crate::{
     BrowserAppPolicy, ConnectConfigResponse, DeploymentKey, HealthResponse, IntegrationEntry,
-    LiveEvent, MdmRenderResponse, OverviewResponse, QueryCellValue, QuerySampleResponse,
-    ReplaySummary, StorageMode, UserDetailResponse, UserIntentDescriptor,
+    LakeHealthStatus, LiveEvent, MdmRenderResponse, OverviewResponse, QueryCellValue,
+    QuerySampleResponse, ReplaySummary, StorageMode, UserDetailResponse, UserIntentDescriptor,
 };
 
 pub fn health_to_proto(h: &HealthResponse) -> api_pb::overview::GetHealthResponse {
@@ -48,6 +48,20 @@ pub fn health_to_proto(h: &HealthResponse) -> api_pb::overview::GetHealthRespons
         version: h.version.clone(),
         storage_mode: Some(storage_mode),
         timestamp: h.timestamp.to_string(),
+        lake: h.lake.as_ref().map(lake_health_to_proto),
+    }
+}
+
+pub fn lake_health_to_proto(l: &LakeHealthStatus) -> api_pb::overview::LakeHealth {
+    api_pb::overview::LakeHealth {
+        memtable_bytes: l.memtable_bytes,
+        memtable_budget_bytes: l.memtable_budget_bytes,
+        flush_lag_ms: l.flush_lag_ms,
+        store_pending_messages: l.store_pending_messages,
+        last_flush_at: l.last_flush_at.map(|t| t.to_string()),
+        oldest_compaction_at: l.oldest_compaction_at.map(|t| t.to_string()),
+        organisations_compacted: l.organisations_compacted,
+        last_error_code: l.last_error_code.clone(),
     }
 }
 

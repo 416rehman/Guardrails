@@ -71,6 +71,29 @@ pub struct GetHealthResponse {
     pub storage_mode: Option<StorageMode>,
     #[prost(string, tag = "4")]
     pub timestamp: String,
+    #[prost(message, optional, tag = "5")]
+    pub lake: Option<LakeHealth>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LakeHealth {
+    #[prost(uint64, tag = "1")]
+    pub memtable_bytes: u64,
+    #[prost(uint64, tag = "2")]
+    pub memtable_budget_bytes: u64,
+    #[prost(uint64, tag = "3")]
+    pub flush_lag_ms: u64,
+    #[prost(uint64, tag = "4")]
+    pub store_pending_messages: u64,
+    #[prost(string, optional, tag = "5")]
+    pub last_flush_at: Option<String>,
+    #[prost(string, optional, tag = "6")]
+    pub oldest_compaction_at: Option<String>,
+    #[prost(uint32, tag = "7")]
+    pub organisations_compacted: u32,
+    #[prost(string, optional, tag = "8")]
+    pub last_error_code: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

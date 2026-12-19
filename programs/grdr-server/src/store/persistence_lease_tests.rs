@@ -95,7 +95,7 @@ fn a_standby_replica_refuses_every_store_write_and_takes_over_after_release() {
     assert!(!holds(&second));
 
     let standby = |err: CodedError| assert_eq!(err.code, CODE_STORE_WRITER_STANDBY);
-    standby(second.append_and_commit_event("dev-a", b"{}").unwrap_err());
+    standby(second.append_event("dev-a", b"{}", 0).unwrap_err());
     standby(
         second
             .persist_store_data(&StoreData::default())
@@ -124,7 +124,7 @@ fn a_standby_replica_refuses_every_store_write_and_takes_over_after_release() {
     );
 
     let held = first.claim_store_writer().unwrap();
-    first.append_and_commit_event("dev-a", b"{}").unwrap();
+    first.append_event("dev-a", b"{}", 0).unwrap();
     first.persist_store_data(&StoreData::default()).unwrap();
 
     first.release_store_writer();
@@ -132,7 +132,7 @@ fn a_standby_replica_refuses_every_store_write_and_takes_over_after_release() {
     second.lease.renew().unwrap();
     let taken = second.claim_store_writer().unwrap();
     assert!(taken > held);
-    second.append_and_commit_event("dev-a", b"{}").unwrap();
+    second.append_event("dev-a", b"{}", 0).unwrap();
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn the_holder_keeps_writing_while_its_background_renewal_runs() {
         EmbeddedStorage::open_on_jobs(&scratch.replica("a"), jobs.clone(), quick("a")).unwrap();
     std::thread::sleep(Duration::from_millis(1_500));
     assert!(holds(&first), "renewal must keep the lease past its expiry");
-    first.append_and_commit_event("dev-a", b"{}").unwrap();
+    first.append_event("dev-a", b"{}", 0).unwrap();
     let second =
         EmbeddedStorage::open_on_jobs(&scratch.replica("b"), jobs.clone(), quick("b")).unwrap();
     assert!(!holds(&second), "a renewed lease must not lapse to another");
@@ -250,12 +250,9 @@ fn postgres_replicas_share_one_writer_and_fail_over_with_a_higher_fence() {
     assert!(holds(&first));
     assert!(!holds(&second));
     let held = first.claim_store_writer().unwrap();
-    first.append_and_commit_event("dev-a", b"{}").unwrap();
+    first.append_event("dev-a", b"{}", 0).unwrap();
     assert_eq!(
-        second
-            .append_and_commit_event("dev-a", b"{}")
-            .unwrap_err()
-            .code,
+        second.append_event("dev-a", b"{}", 0).unwrap_err().code,
         CODE_STORE_WRITER_STANDBY
     );
     assert_eq!(
@@ -269,7 +266,7 @@ fn postgres_replicas_share_one_writer_and_fail_over_with_a_higher_fence() {
     first.release_store_writer();
     second.lease.renew().unwrap();
     assert!(second.claim_store_writer().unwrap() > held);
-    second.append_and_commit_event("dev-a", b"{}").unwrap();
+    second.append_event("dev-a", b"{}", 0).unwrap();
 }
 
 #[test]
@@ -328,7 +325,7 @@ fn release_and_immediate_takeover_never_races_background_renewal() {
 
         let taken = second.claim_store_writer().unwrap();
         assert!(taken > held, "round {round} did not advance fencing token");
-        second.append_and_commit_event("dev-a", b"{}").unwrap();
+        second.append_event("dev-a", b"{}", 0).unwrap();
         second.release_store_writer();
     }
 }

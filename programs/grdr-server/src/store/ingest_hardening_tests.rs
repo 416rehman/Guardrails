@@ -221,11 +221,7 @@ async fn failed_bus_commit_rolls_back_sqlite_finding_session_and_dedup() {
             .await
             .unwrap();
 
-        state
-            .storage
-            .as_ref()
-            .unwrap()
-            .force_stale_bus_fence_for_test();
+        state.storage.as_ref().unwrap().fail_bus_appends_for_test();
 
         let fail_attempt = make_attempt(&endpoint.id, "att-rb-1", "sess-rb-1", now);
         let fail_receipt =
@@ -243,7 +239,7 @@ async fn failed_bus_commit_rolls_back_sqlite_finding_session_and_dedup() {
                 },
             )
             .await;
-        assert!(err.is_err(), "stale bus fence must fail ingest_batch");
+        assert!(err.is_err(), "a failed bus append must fail ingest_batch");
         (
             Some(fail_attempt),
             Some(fail_receipt),
@@ -346,11 +342,7 @@ async fn failed_bus_commit_does_not_leak_to_event_feed_or_outbox() {
             .unwrap();
         assert_eq!(worker.snapshot_destination(&org, "b1-sink").queued_count, 0);
 
-        state
-            .storage
-            .as_ref()
-            .unwrap()
-            .force_stale_bus_fence_for_test();
+        state.storage.as_ref().unwrap().fail_bus_appends_for_test();
 
         let fail_attempt = make_attempt(&endpoint.id, "att-b1-rb", "sess-b1-rb", now);
         let fail_receipt =

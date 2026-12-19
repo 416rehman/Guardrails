@@ -17,7 +17,8 @@ use grdr_ports::{
 
 use crate::compaction::{record_daily_data_objects, reserve_daily_puts};
 use crate::crypto::{
-    ArchivePayload, archive_seal_domain, day_from_ms, derive_segment_dek, seal_envelope, sha256_hex,
+    ArchiveBatch, ArchivePayload, archive_seal_domain, day_from_ms, derive_segment_dek,
+    seal_envelope, sha256_hex,
 };
 use crate::manifest_verify::manifest_sig_message;
 use crate::schema::lake_sql_err;
@@ -37,6 +38,7 @@ pub(crate) struct FlushContext<'a> {
     pub(crate) now_ms: i64,
     pub(crate) signing_key: Option<&'a SigningKeypair>,
     pub(crate) bounds: &'a SegmentBounds,
+    pub(crate) checkpoints: &'a BTreeMap<u32, u64>,
 }
 
 struct ManifestMeta<'a> {
@@ -46,6 +48,13 @@ struct ManifestMeta<'a> {
     entries_json: &'a str,
     signature_b64: Option<&'a str>,
     signer_pubkey_b64: Option<&'a str>,
+}
+
+#[derive(Default)]
+struct ArchiveGroup {
+    records: Vec<LakeRecord>,
+    sessions: BTreeSet<String>,
+    batches: Vec<ArchiveBatch>,
 }
 
 struct ArchiveInsert {
@@ -71,15 +80,13 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
     due_batches: Vec<LakeBatch>,
 ) -> Result<LakeFlushResult, CodedError> {
     let org_id = ctx.organisation_id();
-    let mut committed_through: Option<u64> = None;
+    let committed_through = flush_ctx.checkpoints.values().copied().max();
     let mut grouped: BTreeMap<(RetentionClass, String), Vec<LakeRecord>> = BTreeMap::new();
-    let mut archive_uploads = Vec::new();
+    let mut archive_groups: BTreeMap<(String, String), ArchiveGroup> = BTreeMap::new();
     let mut planned_puts: BTreeMap<String, u64> = BTreeMap::new();
     let mut rows_flushed = 0usize;
 
     for batch in due_batches {
-        committed_through =
-            Some(committed_through.map_or(batch.bus_offset, |cur| cur.max(batch.bus_offset)));
         let mut session_ids = BTreeSet::new();
         let mut archive_day = day_from_ms(flush_ctx.now_ms)?;
         let mut batch_records = Vec::with_capacity(batch.records.len());
@@ -96,39 +103,24 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
                 .push(rec);
         }
         if !batch.archive_bytes.is_empty() {
-            let arch_key = format!(
-                "class=archive/lane={}/day={archive_day}/{}.seg",
-                batch.lane,
-                Uuid::now_v7().simple()
-            );
-            let payload = ArchivePayload {
-                lane: batch.lane.clone(),
-                day: archive_day.clone(),
-                records: batch_records,
-                raw_archive_b64: Some(B64_URL.encode(&batch.archive_bytes)),
-                reduced_sessions: Vec::new(),
-            };
-            let plain_bytes = serde_json::to_vec(&payload).map_err(json_io_err)?;
-            let (arch_key_id, arch_dek) =
-                derive_segment_dek(org_kek, org_id, "archive", &archive_day);
-            let sealed_bytes = seal_envelope(
-                &arch_dek,
-                &arch_key_id,
-                archive_seal_domain(),
-                &[org_id.as_str(), "archive", &archive_day, &arch_key],
-                &plain_bytes,
-            )?;
-            let count = planned_puts.entry(archive_day.clone()).or_insert(0);
-            *count = count.saturating_add(1);
-            let row = ArchiveInsert {
-                arch_key,
-                lane: batch.lane,
-                day: archive_day,
-                sessions: session_ids.into_iter().collect(),
-                digest: sha256_hex(&sealed_bytes),
-            };
-            archive_uploads.push((row, sealed_bytes));
+            let group = archive_groups.entry((batch.lane, archive_day)).or_default();
+            group.records.extend(batch_records);
+            group.sessions.extend(session_ids.iter().cloned());
+            group.batches.push(ArchiveBatch {
+                partition: batch.partition,
+                bus_offset: batch.bus_offset,
+                root_session_ids: session_ids.into_iter().collect(),
+                raw_b64: Some(B64_URL.encode(&batch.archive_bytes)),
+            });
         }
+    }
+
+    let mut archive_uploads = Vec::with_capacity(archive_groups.len());
+    for ((lane, archive_day), group) in archive_groups {
+        let upload = seal_archive_group(org_kek, org_id, lane, archive_day, group)?;
+        let count = planned_puts.entry(upload.0.day.clone()).or_insert(0);
+        *count = count.saturating_add(1);
+        archive_uploads.push(upload);
     }
 
     let mut manifest_entries = Vec::new();
@@ -345,8 +337,77 @@ fn commit_flush_tx(
         ],
     )
     .map_err(lake_sql_err)?;
+    for (partition, offset) in flush_ctx.checkpoints {
+        tx.execute(
+            "INSERT INTO lake_bus_checkpoints (organisation_id, partition, committed_through)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(organisation_id, partition) DO UPDATE SET
+               committed_through = MAX(lake_bus_checkpoints.committed_through, excluded.committed_through)",
+            rusqlite::params![
+                org_id.as_str(),
+                i64::from(*partition),
+                i64::try_from(*offset).unwrap_or(i64::MAX)
+            ],
+        )
+        .map_err(lake_sql_err)?;
+    }
     tx.commit().map_err(lake_sql_err)?;
     Ok(())
+}
+
+fn seal_archive_group(
+    org_kek: &AeadKey,
+    org_id: &OrgId,
+    lane: String,
+    day: String,
+    group: ArchiveGroup,
+) -> Result<(ArchiveInsert, Vec<u8>), CodedError> {
+    let arch_key = format!(
+        "class=archive/lane={lane}/day={day}/{}.seg",
+        Uuid::now_v7().simple()
+    );
+    let payload = ArchivePayload {
+        lane: lane.clone(),
+        day: day.clone(),
+        records: group.records,
+        batches: group.batches,
+        reduced_sessions: Vec::new(),
+    };
+    let plain_bytes = serde_json::to_vec(&payload).map_err(json_io_err)?;
+    let (arch_key_id, arch_dek) = derive_segment_dek(org_kek, org_id, "archive", &day);
+    let sealed_bytes = seal_envelope(
+        &arch_dek,
+        &arch_key_id,
+        archive_seal_domain(),
+        &[org_id.as_str(), "archive", &day, &arch_key],
+        &plain_bytes,
+    )?;
+    let row = ArchiveInsert {
+        arch_key,
+        lane,
+        day,
+        sessions: group.sessions.into_iter().collect(),
+        digest: sha256_hex(&sealed_bytes),
+    };
+    Ok((row, sealed_bytes))
+}
+
+/// The bus offset per partition whose rows the lake has committed for the organisation.
+pub(crate) fn read_bus_checkpoint(
+    conn: &Connection,
+    org_id: &OrgId,
+    partition: u32,
+) -> Result<Option<u64>, CodedError> {
+    let value: Option<i64> = conn
+        .query_row(
+            "SELECT committed_through FROM lake_bus_checkpoints
+             WHERE organisation_id = ?1 AND partition = ?2",
+            rusqlite::params![org_id.as_str(), i64::from(partition)],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(lake_sql_err)?;
+    Ok(value.and_then(|v| u64::try_from(v).ok()))
 }
 
 pub(crate) fn json_io_err(err: serde_json::Error) -> CodedError {

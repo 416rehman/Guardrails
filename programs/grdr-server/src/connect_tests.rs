@@ -1200,20 +1200,39 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     let future_ms = jiff::Timestamp::now()
         .as_millisecond()
         .saturating_add(60_000);
-    let flushed = state.flush_lake(future_ms).unwrap();
+    let flushed = state
+        .storage
+        .as_deref()
+        .unwrap()
+        .flush_lake(future_ms)
+        .unwrap();
     assert!(flushed.rows_flushed >= 1);
-    assert!(state.lake_manifest().unwrap().is_some());
+    assert!(
+        state
+            .storage
+            .as_deref()
+            .unwrap()
+            .lake_manifest()
+            .unwrap()
+            .is_some()
+    );
 
     let timeline = state
+        .storage
+        .as_deref()
+        .unwrap()
         .query_lake(&LakeQueryIr::Timeline {
             root_session_id: "sess-lake-e2e".into(),
             include_content: false,
             limit: 10,
         })
         .unwrap();
-    assert_eq!(timeline.rows.len(), 1);
+    assert_eq!(timeline.rows.len(), 2, "the attempt and its receipt");
 
     let agg = state
+        .storage
+        .as_deref()
+        .unwrap()
         .query_lake(&LakeQueryIr::Aggregate {
             retention_class: RetentionClass::Decision,
             group_by: vec!["device_id".into()],
@@ -1227,13 +1246,33 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
         .unwrap();
     assert_eq!(agg.rows.len(), 1);
 
-    let compacted = state.compact_lake(future_ms).unwrap();
+    let compacted = state
+        .storage
+        .as_deref()
+        .unwrap()
+        .compact_lake(future_ms)
+        .unwrap()
+        .expect("the only replica holds the compaction singleton");
     assert!(compacted.segments_compacted >= 1);
+
+    {
+        let mut g = state.inner.write().await;
+        g.attempts.retain(|a| a.session_id != "sess-lake-e2e");
+        g.receipts.retain(|r| r.session_id != "sess-lake-e2e");
+    }
+    let detail = state.session_detail("sess-lake-e2e").await.unwrap();
+    assert_eq!(detail.attempts.len(), 1, "attempt read back from the lake");
+    assert_eq!(detail.receipts.len(), 1, "receipt read back from the lake");
+    assert_eq!(detail.receipts[0].signature_verified, Some(true));
 
     let receipt = state
         .erase_lake_session("sess-lake-e2e", "retention_drill", future_ms)
         .unwrap();
     assert_eq!(receipt.archive_segments_reduced, 1);
+    assert!(
+        state.session_detail("sess-lake-e2e").await.is_err(),
+        "erased content is not readable from the lake"
+    );
 
     // Ensure raw unencrypted ingest/events/offset-*.json copies are never written.
     assert!(

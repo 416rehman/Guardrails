@@ -722,6 +722,7 @@ Pass: zero acknowledged loss; the latency targets above; at most 9 objects and 2
 6. **Lint number to settle with 03 and 28.** Resolved by R-21: ARCH-014 `tier0-no-port`, ARCH-015 `tenant-path`, ARCH-016 `rune-leaf`.
 7. **Archive and the second pseudonym layer (D-51).** `store` replaces device-side pseudonyms with server pseudonyms in lake and relational rows, but the byte-exact archive keeps the device-side values. Rebuilding the lake from the archive therefore needs the ingest pseudonym key. Resolved by R-64: the key is in 21's hierarchy, wrapped by the organisation key, and included in backups and the organisation bundle. Owner question 9 can still remove the device layer.
 8. **The `ha` ceiling figure.** D-58 puts the `ha` ceiling at about 50,000 endpoints; this document's earlier target was 10,000 endpoints at 5,000 events a day or 2,000 at 100,000. Resolved by R-65: the ceiling is what the load test proves, and S-03 targets 50,000 endpoints at 5,000 events a day and 10,000 at 100,000.
+9. **Interim: the event-store writer lease is also the `store` and compaction lease (issue #247).** The server runs one `events` partition and one writer at a time, so the lease that gates every event-store write (section 2) also decides which process consumes the bus, flushes, compacts and applies retention. The lake rejects any other fence, so no second compaction singleton lease exists. Both split into their own leases when `store` is partitioned and the catalogue moves to the relational port (section 5.4).
 
 ## Sources
 

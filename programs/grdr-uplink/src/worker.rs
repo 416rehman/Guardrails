@@ -14,6 +14,7 @@ use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{UplinkCommandFrame, UplinkEventFrame};
 
 use crate::auth::{EphemeralTransportSigner, FleetTrustAnchor, OutboundAuth, ResponseVerifier};
+use crate::backoff::SplitMix64;
 use crate::control::{ControlChannel, OpaqueArtifactStager};
 use crate::dialer::{NetworkMode, ProxySelection};
 use crate::error::UplinkError;
@@ -24,6 +25,7 @@ use crate::schedule::ScheduleManager;
 use crate::staging_fs::ensure_private_staging_dir;
 use crate::tls_pin::{TlsPinPolicy, TlsTransportOptions};
 use crate::watermark::WatermarkTracker;
+use crate::worker_backoff::DataBackoff;
 use crate::worker_connect::{configure_auth, configure_transport};
 use crate::worker_http::{FlushRequest, LiveEnv, execute_live_flush_batch, validate_worker_config};
 use crate::worker_pool::WorkerHttpPool;
@@ -70,6 +72,8 @@ pub struct UplinkWorkerState {
     pub(crate) policy: WorkerPolicy,
     pub(crate) server_url: Option<String>,
     schedule: ScheduleManager,
+    data_backoff: DataBackoff,
+    backoff_prng: SplitMix64,
     batcher: LaneBatcher,
     pub(crate) channel: ControlChannel,
     stager: OpaqueArtifactStager,
@@ -219,6 +223,8 @@ impl UplinkWorkerState {
             },
             server_url: config.server_url,
             schedule,
+            data_backoff: DataBackoff::Clear,
+            backoff_prng: SplitMix64::from_os_entropy()?,
             batcher,
             channel: ControlChannel::new(),
             stager: OpaqueArtifactStager::new(staging_root),
@@ -383,6 +389,11 @@ impl UplinkWorkerState {
                 .insert((lane, rec.seq), rec.entry_hash_hex);
         }
 
+        if directive.verified_ack.is_none()
+            && let Some(err) = self.data_backoff.pending(now_mono)
+        {
+            return degraded_event(&cmd.command_id, &cmd.lane, current_durable, &err);
+        }
         let packed = self.batcher.pack_next_batch(
             format!("batch-{}", cmd.command_id),
             PowerSource::Ac,
@@ -437,6 +448,7 @@ impl UplinkWorkerState {
         };
         match ack_outcome {
             Ok((advance, _resp_hash)) => {
+                self.data_backoff = DataBackoff::clear(&mut self.schedule);
                 let durable = self.watermarks.durable_through_for(lane);
                 let _pruned = self.batcher.prune_durable_for_lane(lane, durable);
                 if let WatermarkAdvance::ServerEpochChanged { backfill_from_seq } = advance {
@@ -471,9 +483,24 @@ impl UplinkWorkerState {
             }
             Err(err) => {
                 let durable = self.watermarks.durable_through_for(lane);
+                if let UplinkError::RetryLater {
+                    status,
+                    retry_after_ms,
+                    ..
+                } = err
+                {
+                    self.data_backoff = DataBackoff::open(
+                        &mut self.schedule,
+                        &mut self.backoff_prng,
+                        status,
+                        retry_after_ms,
+                        now_mono,
+                    );
+                }
                 if matches!(
                     err,
                     UplinkError::Transport { .. }
+                        | UplinkError::RetryLater { .. }
                         | UplinkError::Refused { .. }
                         | UplinkError::Unauthenticated
                 ) {

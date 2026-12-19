@@ -32,6 +32,7 @@ mod tls_verifier;
 pub mod update_lane;
 pub mod watermark;
 pub mod worker;
+mod worker_backoff;
 mod worker_checkin;
 mod worker_connect;
 mod worker_http;

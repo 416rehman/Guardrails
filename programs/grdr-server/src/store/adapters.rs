@@ -6,9 +6,10 @@ use grdr_bus_nats::NatsJetStreamBus;
 use grdr_model::{CodedError, Device, Finding, PolicyPack, SessionSummary};
 use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{
-    BusAppendMessage, BusOffsetRange, BusPort, BusSubscription, DeviceRepo, FencingToken,
-    FindingRepo, KvSnapshotRepo, OperatorKvRepo, PolicyRepo, RelationalStorePort, SchemaStatus,
-    SessionSummaryRepo, SingleCtx, StoredPolicyPack, TenantCtx, TenantUserRecord, UserRepo,
+    BusAppendMessage, BusLag, BusMessage, BusOffsetRange, BusPort, BusSubscription, DeviceRepo,
+    FencingToken, FindingRepo, KvSnapshotRepo, OperatorKvRepo, PolicyRepo, RelationalStorePort,
+    SchemaStatus, SessionSummaryRepo, SingleCtx, StoredPolicyPack, TenantCtx, TenantUserRecord,
+    UserRepo,
 };
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
@@ -351,6 +352,33 @@ impl ServerBus {
             Self::Nats(n) => {
                 n.subscribe(consumer_group, stream, partition, holder, fence, expiry_ms)
             }
+        }
+    }
+
+    pub(crate) fn fetch(
+        &self,
+        ctx: &TenantCtx,
+        stream: &str,
+        partition: u32,
+        after_offset: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<BusMessage>, CodedError> {
+        match self {
+            Self::Log(l) => l.fetch(ctx, stream, partition, after_offset, limit),
+            Self::Nats(n) => n.fetch(ctx, stream, partition, after_offset, limit),
+        }
+    }
+
+    pub(crate) fn lag(
+        &self,
+        ctx: &TenantCtx,
+        consumer_group: &str,
+        stream: &str,
+        partition: u32,
+    ) -> Result<BusLag, CodedError> {
+        match self {
+            Self::Log(l) => l.lag(ctx, consumer_group, stream, partition),
+            Self::Nats(n) => n.lag(ctx, consumer_group, stream, partition),
         }
     }
 

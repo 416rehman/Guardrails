@@ -437,9 +437,14 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
         .storage
         .as_ref()
         .unwrap()
-        .append_and_commit_event("dev-eva", payload)
+        .append_event("dev-eva", payload, now_ms)
         .unwrap();
-    let flushed = state.flush_lake(now_ms.saturating_add(1_000)).unwrap();
+    let flushed = state
+        .storage
+        .as_deref()
+        .unwrap()
+        .flush_lake(now_ms.saturating_add(1_000))
+        .unwrap();
     assert!(flushed.rows_flushed >= 1);
 
     // Held erasure stays PendingHeld and does not disclose deferred hold IDs.
@@ -525,6 +530,9 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
     drop(g);
 
     let timeline = state
+        .storage
+        .as_deref()
+        .unwrap()
         .query_lake(&LakeQueryIr::Timeline {
             root_session_id: "sess-eva-01".into(),
             include_content: true,

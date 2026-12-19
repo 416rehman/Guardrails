@@ -39,8 +39,17 @@ pub(crate) struct ArchivePayload {
     pub(crate) lane: String,
     pub(crate) day: String,
     pub(crate) records: Vec<LakeRecord>,
-    pub(crate) raw_archive_b64: Option<String>,
+    pub(crate) batches: Vec<ArchiveBatch>,
     pub(crate) reduced_sessions: Vec<String>,
+}
+
+/// One received batch inside an archive segment; `raw_b64` is gone once reduced.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ArchiveBatch {
+    pub(crate) partition: u32,
+    pub(crate) bus_offset: u64,
+    pub(crate) root_session_ids: Vec<String>,
+    pub(crate) raw_b64: Option<String>,
 }
 
 pub(crate) fn ensure_session_key(
@@ -106,6 +115,24 @@ pub(crate) fn ensure_session_key(
     Ok(SessionKeyLookup::Active(
         kp.derive_aead_key(CONTENT_SEAL_DOMAIN),
     ))
+}
+
+/// Whether the session's content key was destroyed by erasure or content retention.
+pub(crate) fn session_key_destroyed(
+    conn: &Connection,
+    org_id: &OrgId,
+    root_session_id: &str,
+) -> Result<bool, CodedError> {
+    let state: Option<String> = conn
+        .query_row(
+            "SELECT state FROM lake_content_keys
+             WHERE organisation_id = ?1 AND root_session_id = ?2",
+            rusqlite::params![org_id.as_str(), root_session_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(lake_sql_err)?;
+    Ok(state.as_deref() == Some("destroyed"))
 }
 
 pub(crate) fn load_session_key(

@@ -425,6 +425,7 @@ GRDR-LAKE-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs
 GRDR-LAKE-0004 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs" }
 GRDR-LAKE-0005 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs" }
 GRDR-LAKE-0006 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs" }
+GRDR-LAKE-0007 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs" }
 GRDR-LIMITS-0001 = { owner = "grdr-schema", file = "crates/grdr-schema/src/limits_types.rs" }
 GRDR-LIMITS-0002 = { owner = "grdr-schema", file = "crates/grdr-schema/src/limits_types.rs" }
 GRDR-LIMITS-0003 = { owner = "grdr-schema", file = "crates/grdr-schema/src/limits_types.rs" }
@@ -625,6 +626,7 @@ GRDR-STORE-0005 = { owner = "grdr-server", file = "programs/grdr-server/src/stor
 GRDR-STORE-0006 = { owner = "grdr-server-config", file = "crates/grdr-server-config/src/dir_lock.rs" }
 GRDR-STORE-0007 = { owner = "grdr-server-config", file = "crates/grdr-server-config/src/dir_lock.rs" }
 GRDR-STORE-0008 = { owner = "grdr-ports", file = "crates/grdr-ports/src/transport.rs" }
+GRDR-STORE-0009 = { owner = "grdr-server", file = "programs/grdr-server/src/store/lake_task.rs" }
 GRDR-STR-0001 = { owner = "grdr-strings", file = "crates/grdr-strings/src/lib.rs" }
 GRDR-SUP-0001 = { owner = "grdr", file = "programs/grdr/src/support_bundle.rs" }
 GRDR-SUP-0002 = { owner = "grdr", file = "programs/grdr/src/support_bundle.rs" }
@@ -698,6 +700,7 @@ GRDR-UPLINK-0014 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/err
 GRDR-UPLINK-0015 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-UPLINK-0016 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-UPLINK-0017 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
+GRDR-UPLINK-0018 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-WIN-0001 = { owner = "grdr-agents", file = "crates/grdr-agents/src/windows_discovery.rs" }
 GRDR-WIN-0002 = { owner = "grdr-agents", file = "crates/grdr-agents/src/windows_process_parse.rs" }
 GRDR-WINSENS-0001 = { owner = "grdr-sensor-windows", file = "crates/grdr-sensor-windows/src/lib.rs" }
