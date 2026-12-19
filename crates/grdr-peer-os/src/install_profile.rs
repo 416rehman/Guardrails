@@ -20,7 +20,7 @@ pub fn scm_probes_indicate_installed_protected(probes: &[Option<ScmServiceProbe>
 }
 
 /// A directory only the OS owner can change: not a link, root-owned and not group or world
-/// writable on Unix. A stopped daemon leaves these behind, so they still mark a Protected install.
+/// writable on Unix, administrator-owned with no write grant to other principals on Windows. A stopped daemon leaves these behind, so they still mark a Protected install.
 #[must_use]
 pub fn trusted_protected_dir_exists(path: &Path) -> bool {
     if crate::fs_open::check_no_ancestor_symlinks(path).is_err() {
@@ -37,9 +37,15 @@ pub fn trusted_protected_dir_exists(path: &Path) -> bool {
         use std::os::unix::fs::MetadataExt as _;
         meta.uid() == 0 && (meta.mode() & 0o022) == 0
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        true
+        crate::fs_open::open_nofollow_dir_for_inspection(path)
+            .and_then(|dir| crate::fs_open_trust::verify_open_dir_trust(&dir, path, true))
+            .is_ok()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
     }
 }
 
@@ -186,6 +192,20 @@ mod tests {
         assert_eq!(trusted_protected_dir_exists(&dir), is_root);
         assert!(!trusted_protected_dir_exists(&dir.join("missing")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn user_created_dir_is_not_a_trusted_protected_dir() {
+        let dir = std::env::temp_dir().join(format!("grdr-trusted-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create user dir");
+        let trusted = trusted_protected_dir_exists(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !trusted,
+            "a folder a standard user created must not mark a Protected install"
+        );
+        assert!(!trusted_protected_dir_exists(&dir));
     }
 
     #[cfg(unix)]

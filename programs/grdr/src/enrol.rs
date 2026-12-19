@@ -629,9 +629,9 @@ mod tests {
         targets_map.insert(
             target_rel,
             TargetDescriptor {
-                role: TufRole::Targets,
-                pack_kind: grdr_update::PackKind::SchemaPolicy,
-                signer_class: grdr_update::SignerClass::ProjectContent,
+                role: TufRole::Binaries,
+                pack_kind: grdr_update::PackKind::Binary,
+                signer_class: grdr_update::SignerClass::ProjectBinaries,
                 version: "0.1.0".into(),
                 generation: 1,
                 sha256: pkg_sha,
@@ -643,21 +643,41 @@ mod tests {
                 role: TufRole::Targets,
                 version: 1,
                 expires: exp,
+                targets: BTreeMap::new(),
+            },
+            &[&key],
+        )
+        .unwrap();
+        let binaries = sign_metadata(
+            TargetsMetadata {
+                role: TufRole::Binaries,
+                version: 1,
+                expires: exp,
                 targets: targets_map,
             },
             &[&key],
         )
         .unwrap();
-        let tgt_raw = serde_json::to_vec(&targets.signed).unwrap();
         let mut snap_meta = BTreeMap::new();
-        snap_meta.insert(
-            TufRole::Targets,
-            SnapshotTargetRef {
-                version: 1,
-                sha256: canonical_sha256(&tgt_raw),
-                length: u64::try_from(tgt_raw.len()).unwrap(),
-            },
-        );
+        for (role, signed) in [
+            (
+                TufRole::Targets,
+                serde_json::to_vec(&targets.signed).unwrap(),
+            ),
+            (
+                TufRole::Binaries,
+                serde_json::to_vec(&binaries.signed).unwrap(),
+            ),
+        ] {
+            snap_meta.insert(
+                role,
+                SnapshotTargetRef {
+                    version: 1,
+                    sha256: canonical_sha256(&signed),
+                    length: u64::try_from(signed.len()).unwrap(),
+                },
+            );
+        }
         let snap = sign_metadata(
             SnapshotMetadata {
                 version: 1,
@@ -686,6 +706,11 @@ mod tests {
         fs::write(
             tuf_dir.join("targets.json"),
             serde_json::to_vec(&targets).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            tuf_dir.join("binaries.json"),
+            serde_json::to_vec(&binaries).unwrap(),
         )
         .unwrap();
         fs::write(
@@ -753,7 +778,7 @@ mod tests {
 
         let host_ext =
             crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
-        let pkg_name = format!("grdr-test{host_ext}");
+        let pkg_name = format!("grdr-test-{}{host_ext}", std::env::consts::ARCH);
         let pkg_bytes = b"verified-installer-payload".to_vec();
         let (root_path, root_fp, pkg_path) = build_test_tuf_pkg_dir(&mirror, &pkg_name, &pkg_bytes);
 
@@ -830,7 +855,7 @@ mod tests {
                 expected_fingerprint: Some(root_fp.clone()),
                 tuf_timestamp: Some(mirror.join("tuf/timestamp.json")),
                 tuf_snapshot: Some(mirror.join("tuf/snapshot.json")),
-                tuf_targets: Some(mirror.join("tuf/targets.json")),
+                tuf_targets: Some(mirror.join("tuf/binaries.json")),
                 state_dir: Some(state_dir.clone()),
                 apply: true,
                 ..ProtectOptions::default()
@@ -919,8 +944,11 @@ mod tests {
         ));
         let host_ext =
             crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
-        let (root_path, root_fp, _pkg) =
-            build_test_tuf_pkg_dir(&dir, &format!("grdr-test{host_ext}"), b"installer");
+        let (root_path, root_fp, _pkg) = build_test_tuf_pkg_dir(
+            &dir,
+            &format!("grdr-test-{}{host_ext}", std::env::consts::ARCH),
+            b"installer",
+        );
 
         let mut fail_install = FakeProtectHost::succeeding();
         fail_install.install_err = Some(EnrolCliError::ProtectActivationFailed(
@@ -1032,8 +1060,11 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let ext = crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
         let mirror = dir.join("tuf-mirror");
-        let (root_path, root_fp, _) =
-            build_test_tuf_pkg_dir(&mirror, &format!("grdr-warn{ext}"), b"tuf-bin");
+        let (root_path, root_fp, _) = build_test_tuf_pkg_dir(
+            &mirror,
+            &format!("grdr-warn-{}{ext}", std::env::consts::ARCH),
+            b"tuf-bin",
+        );
         let state = dir.join("tuf-state");
         let host = BlockStateHost {
             inner: FakeProtectHost::succeeding(),
@@ -1071,8 +1102,11 @@ mod tests {
 
         let ext = crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
         let mirror = dir.join("tuf-mirror");
-        let (root_path, root_fp, _) =
-            build_test_tuf_pkg_dir(&mirror, &format!("grdr-prev{ext}"), b"tuf-bin");
+        let (root_path, root_fp, _) = build_test_tuf_pkg_dir(
+            &mirror,
+            &format!("grdr-prev-{}{ext}", std::env::consts::ARCH),
+            b"tuf-bin",
+        );
 
         let rel_tuf_state = PathBuf::from(format!(
             "rel-protect-tuf-state-{}",

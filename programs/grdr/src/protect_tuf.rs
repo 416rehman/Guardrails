@@ -377,10 +377,8 @@ fn verify_tuf_origin_package(
             .map_err(verify_err)?;
     }
 
-    let (target_rel, desc) = pick_tuf_package_descriptor(
-        synced.binaries.as_ref().map(|b| &b.signed.targets),
-        &synced.targets.signed.targets,
-    )?;
+    let (target_rel, desc) =
+        pick_tuf_package_descriptor(synced.binaries.as_ref().map(|b| &b.signed.targets))?;
     let target_version = desc.version.clone();
     validate_archive_rel_path(&target_rel).map_err(verify_err)?;
     let target_candidates =
@@ -665,9 +663,9 @@ mod tests {
         map.insert(
             rel,
             TargetDescriptor {
-                role: TufRole::Targets,
-                pack_kind: grdr_update::PackKind::SchemaPolicy,
-                signer_class: grdr_update::SignerClass::ProjectContent,
+                role: TufRole::Binaries,
+                pack_kind: grdr_update::PackKind::Binary,
+                signer_class: grdr_update::SignerClass::ProjectBinaries,
                 version: env!("CARGO_PKG_VERSION").to_owned(),
                 generation: 1,
                 sha256: sha.clone(),
@@ -679,21 +677,41 @@ mod tests {
                 role: TufRole::Targets,
                 version: 1,
                 expires: exp,
+                targets: BTreeMap::new(),
+            },
+            &[signer_key],
+        )
+        .unwrap();
+        let binaries = sign_metadata(
+            TargetsMetadata {
+                role: TufRole::Binaries,
+                version: 1,
+                expires: exp,
                 targets: map,
             },
             &[signer_key],
         )
         .unwrap();
-        let targets_raw = serde_json::to_vec(&targets.signed).unwrap();
         let mut snap_meta = BTreeMap::new();
-        snap_meta.insert(
-            TufRole::Targets,
-            SnapshotTargetRef {
-                version: 1,
-                sha256: canonical_sha256(&targets_raw),
-                length: u64::try_from(targets_raw.len()).unwrap(),
-            },
-        );
+        for (role, signed) in [
+            (
+                TufRole::Targets,
+                serde_json::to_vec(&targets.signed).unwrap(),
+            ),
+            (
+                TufRole::Binaries,
+                serde_json::to_vec(&binaries.signed).unwrap(),
+            ),
+        ] {
+            snap_meta.insert(
+                role,
+                SnapshotTargetRef {
+                    version: 1,
+                    sha256: canonical_sha256(&signed),
+                    length: u64::try_from(signed.len()).unwrap(),
+                },
+            );
+        }
         let snap = sign_metadata(
             SnapshotMetadata {
                 version: 1,
@@ -721,6 +739,10 @@ mod tests {
         files.insert(
             "tuf/targets.json".to_owned(),
             serde_json::to_vec(&targets).unwrap(),
+        );
+        files.insert(
+            "tuf/binaries.json".to_owned(),
+            serde_json::to_vec(&binaries).unwrap(),
         );
         files.insert(
             "tuf/snapshot.json".to_owned(),
@@ -752,8 +774,11 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         ensure_safe_dir_all(&dir, false).unwrap();
         let ext = crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
-        let (repo, root_fp, pkg_sha) =
-            build_mem_repo(&format!("grdr-remote{ext}"), b"consistent-payload", true);
+        let (repo, root_fp, pkg_sha) = build_mem_repo(
+            &format!("grdr-remote-{}{ext}", std::env::consts::ARCH),
+            b"consistent-payload",
+            true,
+        );
 
         let mismatch_err = verify_tuf_origin_package(
             &repo,
@@ -838,7 +863,11 @@ mod tests {
 
         let ext = crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
         let payload = b"dir-source-installer";
-        let (mem, root_fp, pkg_sha) = build_mem_repo(&format!("grdr-dir{ext}"), payload, false);
+        let (mem, root_fp, pkg_sha) = build_mem_repo(
+            &format!("grdr-dir-{}{ext}", std::env::consts::ARCH),
+            payload,
+            false,
+        );
         for (rel, bytes) in mem.files {
             let dest = mirror.join(&rel);
             ensure_safe_dir_all(dest.parent().unwrap(), false).unwrap();
@@ -890,8 +919,11 @@ mod tests {
         ensure_safe_dir_all(&mirror, false).unwrap();
 
         let ext = crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
-        let (mem, root_fp, pkg_sha) =
-            build_mem_repo(&format!("grdr-unreach{ext}"), b"fallback-ok", false);
+        let (mem, root_fp, pkg_sha) = build_mem_repo(
+            &format!("grdr-unreach-{}{ext}", std::env::consts::ARCH),
+            b"fallback-ok",
+            false,
+        );
         let root_file = dir.join("project-root.json");
         fs::write(&root_file, &mem.files["tuf/root.json"]).unwrap();
         write_mem_repo_to_dir(&mem, &mirror);
@@ -974,8 +1006,11 @@ mod tests {
         ensure_safe_dir_all(&mirror, false).unwrap();
 
         let ext = crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
-        let (mem, root_fp, _pkg_sha) =
-            build_mem_repo(&format!("grdr-redir{ext}"), b"redirect-fallback", false);
+        let (mem, root_fp, _pkg_sha) = build_mem_repo(
+            &format!("grdr-redir-{}{ext}", std::env::consts::ARCH),
+            b"redirect-fallback",
+            false,
+        );
         let root_file = dir.join("project-root.json");
         fs::write(&root_file, &mem.files["tuf/root.json"]).unwrap();
         write_mem_repo_to_dir(&mem, &mirror);
@@ -1143,8 +1178,11 @@ mod tests {
         ensure_safe_dir_all(&sys_mirror, false).unwrap();
 
         let ext = crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
-        let (mem, root_fp, pkg_sha) =
-            build_mem_repo(&format!("grdr-relcfg{ext}"), b"relative-sys-dir", false);
+        let (mem, root_fp, pkg_sha) = build_mem_repo(
+            &format!("grdr-relcfg-{}{ext}", std::env::consts::ARCH),
+            b"relative-sys-dir",
+            false,
+        );
         write_mem_repo_to_dir(&mem, &sys_mirror);
 
         let user_cfg = user_dir.join("install.toml");
@@ -1199,7 +1237,7 @@ mod tests {
 
         // Unprefixed repo cannot satisfy strict consistent_snapshots = Some(true).
         let ext = crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
-        let pkg_name = format!("grdr-bin{ext}");
+        let pkg_name = format!("grdr-bin-{}{ext}", std::env::consts::ARCH);
         let (unprefixed_repo, unprefixed_fp, _) =
             build_mem_repo(&pkg_name, b"unprefixed-payload", false);
         let strict_cfg = LocalInstallConfig {
@@ -1265,7 +1303,7 @@ mod tests {
                         TargetDescriptor {
                             role: TufRole::Binaries,
                             pack_kind: grdr_update::PackKind::Binary,
-                            signer_class: grdr_update::SignerClass::ProjectContent,
+                            signer_class: grdr_update::SignerClass::ProjectBinaries,
                             version: env!("CARGO_PKG_VERSION").to_owned(),
                             generation: bin_ver,
                             sha256: sha,

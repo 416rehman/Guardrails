@@ -12,7 +12,8 @@ use grdr_crypto::constant_time_eq;
 use grdr_update::mirror::consistent_target_path;
 use grdr_update::tuf_client::TufOriginReader;
 use grdr_update::{
-    PackKind, RootMetadata, SignedMetadata, TargetDescriptor, UpdateError, canonical_sha256,
+    PackKind, RootMetadata, SignedMetadata, SignerClass, TargetDescriptor, TufRole, UpdateError,
+    canonical_sha256,
 };
 
 use crate::airgap_limits::airgap_limits;
@@ -395,86 +396,105 @@ pub(crate) fn build_target_candidates(
     }
 }
 
+const PACKAGE_ARCH_TOML: &str = include_str!("../../../contracts/package-arch.toml");
+
+#[derive(serde::Deserialize)]
+struct PackageArchTable {
+    family: Vec<PackageArchFamily>,
+}
+
+#[derive(serde::Deserialize)]
+struct PackageArchFamily {
+    name: String,
+    aliases: Vec<String>,
+}
+
+fn package_arch_table() -> Result<&'static PackageArchTable, EnrolCliError> {
+    static TABLE: std::sync::OnceLock<Result<PackageArchTable, String>> =
+        std::sync::OnceLock::new();
+    TABLE
+        .get_or_init(|| toml::from_str(PACKAGE_ARCH_TOML).map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(|e| {
+            verify_err(format!(
+                "embedded package architecture table is invalid: {e}"
+            ))
+        })
+}
+
+fn arch_family<'a>(table: &'a PackageArchTable, token: &str) -> Option<&'a str> {
+    table
+        .family
+        .iter()
+        .find(|f| f.name == token || f.aliases.iter().any(|a| a == token))
+        .map(|f| f.name.as_str())
+}
+
+/// Whether the file name declares exactly the host architecture. A name that declares none is
+/// refused, so a package built for one architecture is never offered on another.
+fn name_declares_host_arch(table: &PackageArchTable, rel: &str, host_arch: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
+    let declared: Vec<&str> = name
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter_map(|part| {
+            arch_family(table, part).or_else(|| part.split('_').find_map(|p| arch_family(table, p)))
+        })
+        .collect();
+    let host = arch_family(table, host_arch).unwrap_or(host_arch);
+    !declared.is_empty() && declared.iter().all(|family| *family == host)
+}
+
+/// Picks the system package to install. Only the binaries role may authorise a binary
+/// (D-37, design 22 section 6.5), so a mirror without one offers no package.
 pub(crate) fn pick_tuf_package_descriptor(
     binaries: Option<&BTreeMap<String, TargetDescriptor>>,
-    targets: &BTreeMap<String, TargetDescriptor>,
 ) -> Result<(String, TargetDescriptor), EnrolCliError> {
     pick_tuf_package_for(
         binaries,
-        targets,
         HostPackagePlatform::current_candidates(),
         env!("CARGO_PKG_VERSION"),
         std::env::consts::ARCH,
     )
 }
 
-fn arch_family(token: &str) -> Option<&'static str> {
-    match token {
-        "x86_64" | "amd64" | "x64" => Some("x86_64"),
-        "aarch64" | "arm64" => Some("aarch64"),
-        "i686" | "i386" | "x86" => Some("x86"),
-        "armv7" | "armhf" | "armv7l" => Some("arm"),
-        "riscv64" => Some("riscv64"),
-        _ => None,
-    }
-}
-
-fn name_matches_host_arch(rel: &str, host_arch: &str) -> bool {
-    let name = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
-    let mut declared = name
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .filter_map(|part| arch_family(part).or_else(|| part.split('_').find_map(arch_family)))
-        .peekable();
-    if declared.peek().is_none() {
-        return true;
-    }
-    let host = arch_family(host_arch).unwrap_or(host_arch);
-    declared.any(|family| family == host)
-}
-
 fn pick_tuf_package_for(
     binaries: Option<&BTreeMap<String, TargetDescriptor>>,
-    targets: &BTreeMap<String, TargetDescriptor>,
     candidates: &[HostPackagePlatform],
     version: &str,
     host_arch: &str,
 ) -> Result<(String, TargetDescriptor), EnrolCliError> {
     let wanted_version = version.trim_start_matches('v');
-    for (map, binaries_role) in [(binaries, true), (Some(targets), false)]
+    let table = package_arch_table()?;
+    let eligible: Vec<(HostPackagePlatform, &String, &TargetDescriptor)> = binaries
         .into_iter()
-        .filter_map(|(map, binaries_role)| map.map(|m| (m, binaries_role)))
-    {
-        let eligible: Vec<(HostPackagePlatform, &String, &TargetDescriptor)> = map
-            .iter()
-            .filter(|(_, desc)| {
-                // Root separation lets only the binaries role carry `Binary` descriptors, so a
-                // package listed there must say it is one; the plain targets role is the
-                // fallback for mirrors that publish no binaries role.
-                (!binaries_role || desc.pack_kind == PackKind::Binary)
-                    && desc.version.trim_start_matches('v') == wanted_version
-            })
-            .filter(|(rel, _)| name_matches_host_arch(rel, host_arch))
-            .filter_map(|(rel, desc)| {
-                let plat = HostPackagePlatform::from_filename(rel)?;
-                candidates.contains(&plat).then_some((plat, rel, desc))
-            })
-            .collect();
-        for wanted in candidates {
-            let mut matches = eligible.iter().filter(|(plat, _, _)| plat == wanted);
-            match (matches.next(), matches.next()) {
-                (Some((_, rel, desc)), None) => return Ok(((*rel).clone(), (*desc).clone())),
-                (Some(_), Some(_)) => {
-                    return Err(verify_err(format!(
-                        "TUF targets hold several `{}` packages for release {wanted_version} on this architecture; refusing to guess",
-                        wanted.extension()
-                    )));
-                }
-                _ => {}
+        .flatten()
+        .filter(|(_, desc)| {
+            desc.pack_kind == PackKind::Binary
+                && desc.signer_class == SignerClass::ProjectBinaries
+                && desc.role == TufRole::Binaries
+                && desc.version.trim_start_matches('v') == wanted_version
+        })
+        .filter(|(rel, _)| name_declares_host_arch(table, rel, host_arch))
+        .filter_map(|(rel, desc)| {
+            let plat = HostPackagePlatform::from_filename(rel)?;
+            candidates.contains(&plat).then_some((plat, rel, desc))
+        })
+        .collect();
+    for wanted in candidates {
+        let mut matches = eligible.iter().filter(|(plat, _, _)| plat == wanted);
+        match (matches.next(), matches.next()) {
+            (Some((_, rel, desc)), None) => return Ok(((*rel).clone(), (*desc).clone())),
+            (Some(_), Some(_)) => {
+                return Err(verify_err(format!(
+                    "TUF binaries hold several `{}` packages for release {wanted_version} on this architecture; refusing to guess",
+                    wanted.extension()
+                )));
             }
+            _ => {}
         }
     }
     Err(verify_err(format!(
-        "TUF targets do not contain a Protected system package for release {wanted_version} on this operating system and architecture ({})",
+        "TUF binaries do not contain a Protected system package for release {wanted_version} on this operating system and architecture ({})",
         expected_extensions_label(candidates)
     )))
 }
@@ -524,15 +544,14 @@ pub(crate) fn parse_versioned_root_rel(rel: &str) -> Option<u64> {
 #[cfg(test)]
 mod pick_tests {
     use super::*;
-    use grdr_update::{SignerClass, TufRole};
 
     const VERSION: &str = "0.3.0";
 
     fn desc(kind: PackKind, version: &str) -> TargetDescriptor {
         TargetDescriptor {
-            role: TufRole::Targets,
+            role: TufRole::Binaries,
             pack_kind: kind,
-            signer_class: SignerClass::ProjectContent,
+            signer_class: SignerClass::ProjectBinaries,
             version: version.to_owned(),
             generation: 1,
             sha256: "0".repeat(64),
@@ -548,55 +567,58 @@ mod pick_tests {
     }
 
     fn pick(
-        targets: &BTreeMap<String, TargetDescriptor>,
+        binaries: &BTreeMap<String, TargetDescriptor>,
         candidates: &[HostPackagePlatform],
         arch: &str,
     ) -> Result<String, EnrolCliError> {
-        pick_tuf_package_for(None, targets, candidates, VERSION, arch).map(|(rel, _)| rel)
-    }
-
-    fn pick_binaries(
-        binaries: &BTreeMap<String, TargetDescriptor>,
-        candidates: &[HostPackagePlatform],
-    ) -> Result<String, EnrolCliError> {
-        pick_tuf_package_for(
-            Some(binaries),
-            &BTreeMap::new(),
-            candidates,
-            VERSION,
-            "x86_64",
-        )
-        .map(|(rel, _)| rel)
+        pick_tuf_package_for(Some(binaries), candidates, VERSION, arch).map(|(rel, _)| rel)
     }
 
     #[test]
     fn picks_matching_release_over_older_one_that_sorts_first() {
         let t = map(&[
-            ("a/grdr-0.2.0.msi", PackKind::SchemaPolicy, "0.2.0"),
-            ("b/grdr-0.3.0.msi", PackKind::SchemaPolicy, "0.3.0"),
+            ("a/grdr-0.2.0-x64.msi", PackKind::Binary, "0.2.0"),
+            ("b/grdr-0.3.0-x64.msi", PackKind::Binary, "0.3.0"),
         ]);
         assert_eq!(
             pick(&t, &[HostPackagePlatform::Windows], "x86_64").unwrap(),
-            "b/grdr-0.3.0.msi"
+            "b/grdr-0.3.0-x64.msi"
         );
     }
 
     #[test]
-    fn binaries_role_entries_must_declare_the_binary_pack_kind() {
-        let wrong = map(&[("a/grdr.msi", PackKind::SchemaPolicy, VERSION)]);
-        assert!(pick_binaries(&wrong, &[HostPackagePlatform::Windows]).is_err());
-        let right = map(&[("a/grdr.msi", PackKind::Binary, VERSION)]);
-        assert_eq!(
-            pick_binaries(&right, &[HostPackagePlatform::Windows]).unwrap(),
-            "a/grdr.msi"
-        );
+    fn a_mirror_without_a_binaries_role_offers_no_package() {
+        let result = pick_tuf_package_for(None, &[HostPackagePlatform::Windows], VERSION, "x86_64");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn only_binary_packs_signed_by_the_binaries_role_are_offered() {
+        let c = [HostPackagePlatform::Windows];
+        let wrong_kind = map(&[("a/grdr-x64.msi", PackKind::SchemaPolicy, VERSION)]);
+        assert!(pick(&wrong_kind, &c, "x86_64").is_err());
+
+        let mut wrong_role = map(&[("a/grdr-x64.msi", PackKind::Binary, VERSION)]);
+        for d in wrong_role.values_mut() {
+            d.role = TufRole::Targets;
+        }
+        assert!(pick(&wrong_role, &c, "x86_64").is_err());
+
+        let mut wrong_signer = map(&[("a/grdr-x64.msi", PackKind::Binary, VERSION)]);
+        for d in wrong_signer.values_mut() {
+            d.signer_class = SignerClass::ProjectContent;
+        }
+        assert!(pick(&wrong_signer, &c, "x86_64").is_err());
+
+        let right = map(&[("a/grdr-x64.msi", PackKind::Binary, VERSION)]);
+        assert_eq!(pick(&right, &c, "x86_64").unwrap(), "a/grdr-x64.msi");
     }
 
     #[test]
     fn skips_other_architectures() {
         let t = map(&[
-            ("grdr-arm64.msi", PackKind::SchemaPolicy, VERSION),
-            ("grdr-x64.msi", PackKind::SchemaPolicy, VERSION),
+            ("grdr-arm64.msi", PackKind::Binary, VERSION),
+            ("grdr-x64.msi", PackKind::Binary, VERSION),
         ]);
         assert_eq!(
             pick(&t, &[HostPackagePlatform::Windows], "x86_64").unwrap(),
@@ -609,10 +631,17 @@ mod pick_tests {
     }
 
     #[test]
+    fn refuses_a_package_that_declares_no_architecture() {
+        let t = map(&[("grdr.msi", PackKind::Binary, VERSION)]);
+        assert!(pick(&t, &[HostPackagePlatform::Windows], "x86_64").is_err());
+        assert!(pick(&t, &[HostPackagePlatform::Windows], "aarch64").is_err());
+    }
+
+    #[test]
     fn follows_candidate_order_so_rpm_hosts_never_get_deb() {
         let t = map(&[
-            ("grdr_0.3.0_amd64.deb", PackKind::SchemaPolicy, VERSION),
-            ("grdr-0.3.0.x86_64.rpm", PackKind::SchemaPolicy, VERSION),
+            ("grdr_0.3.0_amd64.deb", PackKind::Binary, VERSION),
+            ("grdr-0.3.0.x86_64.rpm", PackKind::Binary, VERSION),
         ]);
         let rpm_first = [HostPackagePlatform::LinuxRpm, HostPackagePlatform::LinuxDeb];
         assert_eq!(
@@ -629,9 +658,14 @@ mod pick_tests {
     #[test]
     fn refuses_ambiguous_packages_of_the_same_kind() {
         let t = map(&[
-            ("one/grdr.msi", PackKind::SchemaPolicy, VERSION),
-            ("two/grdr.msi", PackKind::SchemaPolicy, VERSION),
+            ("one/grdr-x64.msi", PackKind::Binary, VERSION),
+            ("two/grdr-x64.msi", PackKind::Binary, VERSION),
         ]);
         assert!(pick(&t, &[HostPackagePlatform::Windows], "x86_64").is_err());
+    }
+
+    #[test]
+    fn embedded_arch_table_parses() {
+        assert!(package_arch_table().is_ok());
     }
 }

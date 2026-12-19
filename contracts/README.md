@@ -26,6 +26,7 @@ Contributors changing behaviour, integrators reading the API, and operators who 
 | `cost-model.json` | Unit economics reference scenarios and margin targets for hosted tiers |
 | `defaults.toml` | Starting defaults for install profile, capture level, retention periods, privacy profile, network mode, baseline rules and deployment keys, plus option catalogues and override layer precedence |
 | `server-boot.toml` | Default server boot configuration keys and their environment variable overrides, shared by `grdr-server`, `grdr server preflight`, and every install shape |
+| `package-arch.toml` | The CPU architecture families and the spellings a release package file name uses for each, read by `grdr protect` |
 | `architecture.toml` | Which crate sits in which layer, and which layer may depend on which |
 | `surfaces.toml` | The stability of each public crate and interface (all `experimental` today except one `internal`) |
 | `support.toml` | The support promise: supported operating systems, Kubernetes, databases, buses and object stores, and the compatibility matrix |
