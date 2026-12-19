@@ -12,6 +12,7 @@ import {
   type RetentionStateSummary,
   type SettingValueSource,
 } from "@grdr/api";
+import { t, type MessageKey } from "@grdr/i18n";
 import {
   Badge,
   Banner,
@@ -34,6 +35,12 @@ import {
 import { StepUpConfirmDialog, type StepUpConfirmPhase } from "./StepUpConfirmDialog";
 import { SupportAccessSection } from "./SupportAccessSection";
 import { WorkloadTrustSection } from "./WorkloadTrustSection";
+
+const SOURCE_LABEL = new Map<string, MessageKey>([
+  ["organisation", "console.settings.source_organisation"],
+  ["install", "console.settings.source_install"],
+  ["distribution", "console.settings.source_distribution"],
+]);
 
 interface PolicyDraft {
   privacyProfile?: "standard" | "works-council";
@@ -72,6 +79,11 @@ function optionListWithCurrent(
   return currentValue ? [{ value: currentValue, label: currentValue.replace(/-/g, " ") }] : [];
 }
 
+function sourceLabel(source: string): string {
+  const key = SOURCE_LABEL.get(source);
+  return key ? t(key) : t("console.settings.source_other", { source });
+}
+
 function settingSourceMeta(
   sources: readonly SettingValueSource[] | undefined,
   key: string,
@@ -86,7 +98,7 @@ function settingSourceMeta(
         : entry.source === "distribution"
           ? "info"
           : "neutral";
-  return { label: `Source: ${entry.source}`, variant };
+  return { label: sourceLabel(entry.source), variant };
 }
 
 export function SettingsPrivacyPage({

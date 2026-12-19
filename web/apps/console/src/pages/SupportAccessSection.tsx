@@ -4,14 +4,12 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ActiveSupportAccess, type SupportAccess, type SupportGrant, type SupportGrantState } from "@grdr/api";
-import { formatTimestamp } from "@grdr/i18n";
-import { Quoted } from "@grdr/kit";
+import { formatTimestamp, t, type MessageKey } from "@grdr/i18n";
+import { Quoted, ViewStateFrame } from "@grdr/kit";
 import {
   Banner,
   Button,
   Card,
-  EmptyState,
-  GrdrIcon,
   Heading,
   HStack,
   StatusInline,
@@ -23,15 +21,15 @@ import { consoleQueryKeys } from "../queries";
 
 type Action = "approve" | "deny" | "revoke";
 
-const STATE_LABEL: Record<SupportGrantState, string> = {
-  pending: "Waiting for you",
-  active: "Active",
-  expired: "Ended",
-  lapsed: "Not answered",
-  denied: "Declined",
-  withdrawn: "Withdrawn",
-  revoked: "Revoked",
-  unknown: "Unknown state",
+const STATE_LABEL: Record<SupportGrantState, MessageKey> = {
+  pending: "console.support.state_pending",
+  active: "common.support.state_active",
+  expired: "common.support.state_expired",
+  lapsed: "console.support.state_lapsed",
+  denied: "common.support.state_denied",
+  withdrawn: "common.support.state_withdrawn",
+  revoked: "common.support.state_revoked",
+  unknown: "common.support.state_unknown",
 };
 
 const STATE_TONE: Record<SupportGrantState, "allow" | "ask" | "block" | "neutral"> = {
@@ -45,8 +43,9 @@ const STATE_TONE: Record<SupportGrantState, "allow" | "ask" | "block" | "neutral
   unknown: "neutral",
 };
 
-function kindLabel(grant: SupportGrant): string {
-  return grant.kind === "break_glass" ? "Emergency access" : "Support access";
+function requestTitle(grant: SupportGrant): string {
+  const key = grant.kind === "break_glass" ? "common.support.request_emergency" : "common.support.request_support";
+  return t(key, { requester: grant.requested_by, ticket: grant.ticket_ref });
 }
 
 export function useSupportAccess() {
@@ -81,9 +80,12 @@ export function SupportAccessBanner({ onReview }: { onReview: () => void }) {
         status="warning"
         role="status"
         collapsible={false}
-        title={`${kindLabel(first)} is on: ${first.requested_by} can see this organisation's account information until ${formatTimestamp(first.expires_at)}.`}
-        description="Operator staff see counts and the audit log, never session content."
-        endContent={<Button size="sm" label="Review" onClick={onReview} />}
+        title={t(first.kind === "break_glass" ? "console.support.banner_emergency" : "console.support.banner_support", {
+          requester: first.requested_by,
+          until: formatTimestamp(first.expires_at),
+        })}
+        description={t("console.support.banner_scope")}
+        endContent={<Button size="sm" label={t("console.support.review")} onClick={onReview} />}
       />
     );
   }
@@ -93,8 +95,8 @@ export function SupportAccessBanner({ onReview }: { onReview: () => void }) {
         status="info"
         role="status"
         collapsible={false}
-        title={`Operator support asked for access to this organisation (${pendingCount}).`}
-        endContent={<Button size="sm" label="Review" onClick={onReview} />}
+        title={t("console.support.banner_pending", { count: pendingCount })}
+        endContent={<Button size="sm" label={t("console.support.review")} onClick={onReview} />}
       />
     );
   }
@@ -110,6 +112,7 @@ function GrantActions({
   busy: boolean;
   onAct: (grant: SupportGrant, action: Action) => void;
 }) {
+  const who = { requester: grant.requested_by, ticket: grant.ticket_ref };
   if (grant.state === "pending") {
     return (
       <HStack gap={2}>
@@ -117,26 +120,44 @@ function GrantActions({
           <Button
             size="sm"
             variant="primary"
-            label={`Approve for ${grant.duration_hours} hours`}
+            label={t("console.support.approve", { hours: grant.duration_hours })}
+            aria-label={t("console.support.approve_aria", { ...who, hours: grant.duration_hours })}
             isDisabled={busy}
             onClick={() => onAct(grant, "approve")}
           />
         )}
-        <Button size="sm" label="Decline" isDisabled={busy} onClick={() => onAct(grant, "deny")} />
+        <Button
+          size="sm"
+          label={t("console.support.decline")}
+          aria-label={t("console.support.decline_aria", who)}
+          isDisabled={busy}
+          onClick={() => onAct(grant, "deny")}
+        />
       </HStack>
     );
   }
   if (grant.state === "active") {
-    return <Button size="sm" variant="destructive" label="End access now" isDisabled={busy} onClick={() => onAct(grant, "revoke")} />;
+    return (
+      <Button
+        size="sm"
+        variant="destructive"
+        label={t("console.support.end_now")}
+        aria-label={t("console.support.end_now_aria", who)}
+        isDisabled={busy}
+        onClick={() => onAct(grant, "revoke")}
+      />
+    );
   }
   return null;
 }
 
 function grantTiming(grant: SupportGrant): string {
-  if (grant.state === "active") return `Until ${formatTimestamp(grant.expires_at)}`;
-  if (grant.state === "pending") return `Asked ${formatTimestamp(grant.requested_at)}`;
-  if (grant.ended_at) return `${STATE_LABEL[grant.state]} ${formatTimestamp(grant.ended_at)} by ${grant.ended_by}`;
-  if (grant.expires_at) return `Ended ${formatTimestamp(grant.expires_at)}`;
+  if (grant.state === "active") return t("common.support.when_until", { when: formatTimestamp(grant.expires_at) });
+  if (grant.state === "pending") return t("common.support.when_asked", { when: formatTimestamp(grant.requested_at) });
+  if (grant.ended_at) {
+    return t("console.support.when_ended_by", { when: formatTimestamp(grant.ended_at), actor: grant.ended_by });
+  }
+  if (grant.expires_at) return t("common.support.when_ended", { when: formatTimestamp(grant.expires_at) });
   return formatTimestamp(grant.requested_at);
 }
 
@@ -156,81 +177,81 @@ export function SupportAccessSection() {
       return api.revokeSupportAccess(grant.grant_id);
     },
     onMutate: () => setError(undefined),
-    onError: (err) => setError(err instanceof Error ? err.message : "The change was not saved."),
+    onError: (err) => setError(err instanceof Error ? err.message : t("common.support.save_failed")),
     onSettled: refresh,
   });
 
   const breakGlass = useMutation({
     mutationFn: (allowed: boolean) => api.updateSupportAccessSettings(allowed),
     onMutate: () => setError(undefined),
-    onError: (err) => setError(err instanceof Error ? err.message : "The change was not saved."),
+    onError: (err) => setError(err instanceof Error ? err.message : t("common.support.save_failed")),
     onSettled: refresh,
   });
 
   const grants = query.data?.grants ?? [];
+  const viewState = query.isPending ? "loading" : query.isError ? "error" : grants.length === 0 ? "empty" : "ready";
   const busy = act.isPending || breakGlass.isPending;
 
   return (
     <Card padding={3}>
       <VStack gap={3}>
         <VStack gap={0}>
-          <Heading level={2}>Support access</Heading>
+          <Heading level={2}>{t("console.support.heading")}</Heading>
           <Text size="sm" color="secondary">
-            The people who run this server ask here before they look at this organisation's account information. Access ends on its own, and your audit log records what they read.
+            {t("console.support.intro")}
           </Text>
         </VStack>
 
         {error && <Banner status="error" title={error} collapsible={false} role="alert" />}
-        {query.isError && (
-          <Banner
-            status="error"
-            title="Support access could not be loaded."
-            collapsible={false}
-            endContent={<Button size="sm" label="Retry" onClick={() => void query.refetch()} />}
+        {viewState === "loading" && <ViewStateFrame state="loading" title={t("console.support.loading")} />}
+        {viewState === "error" && (
+          <ViewStateFrame
+            state="error"
+            title={t("console.support.load_error")}
+            actions={<Button size="sm" label={t("kit.view_state.retry")} onClick={() => void query.refetch()} />}
+          />
+        )}
+        {viewState === "empty" && (
+          <ViewStateFrame
+            state="empty"
+            title={t("console.support.empty_title")}
+            description={t("console.support.empty_description")}
           />
         )}
 
-        {query.isSuccess && grants.length === 0 && (
-          <EmptyState
-            title="No support requests"
-            description="When operator support asks for access, the request appears here for you to approve or decline."
-            icon={<GrdrIcon name="shield" size={20} />}
-          />
-        )}
-
-        {grants.length > 0 && (
+        {viewState === "ready" && (
           <div className="table-wrap">
             <table className="table responsive-table">
               <thead>
                 <tr>
-                  <th>Request</th>
-                  <th>Status</th>
-                  <th>When</th>
-                  <th aria-label="Actions" />
+                  <th>{t("common.support.col_request")}</th>
+                  <th>{t("common.support.col_status")}</th>
+                  <th>{t("common.support.col_when")}</th>
+                  <th aria-label={t("common.support.col_actions")} />
                 </tr>
               </thead>
               <tbody>
                 {grants.map((grant) => (
                   <tr key={grant.grant_id}>
-                    <td data-label="Request">
+                    <td data-label={t("common.support.col_request")}>
                       <VStack gap={0}>
-                        <Text weight="semibold">{`${kindLabel(grant)} for ${grant.requested_by}, ticket ${grant.ticket_ref}`}</Text>
+                        <Text weight="semibold">{requestTitle(grant)}</Text>
                         <Quoted text={grant.reason} />
                         {grant.approved_by && (
-                          <Text size="sm" color="secondary">{`Approved by ${grant.approved_by}`}</Text>
+                          <Text size="sm" color="secondary">{t("console.support.approved_by", { approver: grant.approved_by })}</Text>
                         )}
                         {grant.read_count > 0 && (
                           <Text size="sm" color="secondary">
-                            {`Read ${grant.read_count === 1 ? "once" : `${grant.read_count} times`}, last ${formatTimestamp(grant.last_read_at)}`}
+                            {t("common.support.reads", { count: grant.read_count, when: formatTimestamp(grant.last_read_at) })}
                           </Text>
                         )}
                       </VStack>
                     </td>
-                    <td data-label="Status">
-                      <StatusInline tone={STATE_TONE[grant.state]} dot label={STATE_LABEL[grant.state]} />
+                    <td data-label={t("common.support.col_status")}>
+                      <StatusInline tone={STATE_TONE[grant.state]} dot label={t(STATE_LABEL[grant.state])} />
                     </td>
-                    <td data-label="When">{grantTiming(grant)}</td>
-                    <td data-label="Actions">
+                    <td data-label={t("common.support.col_when")}>{grantTiming(grant)}</td>
+                    <td data-label={t("common.support.col_actions")}>
                       <GrantActions grant={grant} busy={busy} onAct={(g, action) => act.mutate({ grant: g, action })} />
                     </td>
                   </tr>
@@ -242,8 +263,8 @@ export function SupportAccessSection() {
 
         {query.isSuccess && (
           <Switch
-            label="Allow emergency access"
-            description="When no one here can answer, two operator staff together can open short, time-limited access to account information. You are told at once and can end it."
+            label={t("console.support.break_glass_label")}
+            description={t("console.support.break_glass_description")}
             value={query.data.break_glass_allowed}
             isDisabled={busy}
             onChange={(allowed) => breakGlass.mutate(allowed)}

@@ -3,9 +3,10 @@
 
 import type { ReactNode } from "react";
 import { t } from "@grdr/i18n";
-import { Banner, EmptyState, useGrdrLocale } from "@grdr/ui";
+import { Banner, EmptyState, GrdrIcon, StatusInline, useGrdrLocale } from "@grdr/ui";
 
 export type ViewStateKind =
+  | "loading"
   | "ready"
   | "empty"
   | "error"
@@ -28,6 +29,16 @@ export function ViewStateFrame({
 }) {
   const { locale } = useGrdrLocale();
 
+  if (state === "loading") {
+    return (
+      <StatusInline
+        tone="neutral"
+        icon={<GrdrIcon name="refresh" size={14} />}
+        label={title ?? t("kit.view_state.loading", undefined, locale)}
+      />
+    );
+  }
+
   if (state === "empty") {
     return (
       <EmptyState
@@ -44,6 +55,8 @@ export function ViewStateFrame({
         status="error"
         title={title ?? t("kit.view_state.error", undefined, locale)}
         description={description}
+        collapsible={false}
+        endContent={actions}
         role="alert"
       />
     );

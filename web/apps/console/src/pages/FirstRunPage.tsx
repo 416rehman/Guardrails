@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api, type ComplianceWorkspaceResponse, type Device } from "@grdr/api";
-import { pluralize } from "@grdr/i18n";
+import { api, type ComplianceWorkspaceResponse, type ConfigOption, type Device } from "@grdr/api";
+import { pluralize, t, type MessageKey } from "@grdr/i18n";
 import { AssuranceBadge, EntityLink, type EntityTarget } from "@grdr/kit";
 import {
   Badge,
@@ -30,6 +30,21 @@ type FirstRunPhase =
   | { kind: "error"; message: string };
 
 const GOAL_GRADIENT_MIN_PCT = 20;
+
+const INSTALL_PROFILE_LABEL = new Map<string, MessageKey>([
+  ["protected", "console.first_run.install_profile_protected"],
+  ["user", "console.first_run.install_profile_user"],
+]);
+
+const INSTALL_PROFILE_FALLBACK: ConfigOption[] = [
+  { value: "protected", label: "protected" },
+  { value: "user", label: "user" },
+];
+
+function installProfileLabel(option: ConfigOption): string {
+  const key = INSTALL_PROFILE_LABEL.get(option.value);
+  return key ? t(key) : option.label;
+}
 
 export function FirstRunPage({
   devices,
@@ -157,27 +172,19 @@ export function FirstRunPage({
           <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 12 }}>
             <VStack gap={1}>
               <Text size="sm" weight="semibold">
-                Protection install profile
+                {t("console.first_run.install_profile")}
               </Text>
               <UiSdkSegmentedControl
-                ariaLabel="Protection install profile"
+                ariaLabel={t("console.first_run.install_profile")}
                 value={profile}
                 onChange={(next) => setProfile(next === "user" ? "user" : "protected")}
                 options={(
                   workspaceQuery.data?.config_options?.install_profiles.length
                     ? workspaceQuery.data.config_options.install_profiles
-                    : [
-                        { value: "protected", label: "Protected" },
-                        { value: "user", label: "User" },
-                      ]
+                    : INSTALL_PROFILE_FALLBACK
                 ).map((opt) => ({
                   value: opt.value,
-                  label:
-                    opt.value === "protected"
-                      ? `${opt.label} boundary`
-                      : opt.value === "user"
-                        ? `${opt.label} mode (requests only)`
-                        : opt.label,
+                  label: installProfileLabel(opt),
                   icon: (
                     <GrdrIcon
                       name={opt.value === "protected" ? "shield-check" : "shield"}
