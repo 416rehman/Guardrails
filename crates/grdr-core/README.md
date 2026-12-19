@@ -11,7 +11,7 @@ The evaluation engine program (`grdr-engine`), the `grdr` command line (offline 
 - **Policy** (`policy`): loads Cedar policy packs, applies Grants and the kill switch, and returns a Verdict and Receipt data. It ships the Essentials pack. `Engine` keeps per-session state between calls.
 - **Analyse** (`analyze`): turns raw input into facts a rule can use. It parses POSIX shell, PowerShell and cmd command lines, classifies paths and network targets, scans content for secrets and decodes nested encodings within fixed budgets.
 - **Detect** (`detect`): runs detection rules written in a Sigma-like YAML form, checks pack signatures and handles the kill switch.
-- **Session** (`session`): tracks what happened earlier in a session (for example a secret was read, then data left) and applies session rules.
+- **Session** (`session`): tracks what happened earlier in a session (for example a secret was read, then data left), applies session rules, and keeps the enforcement overlay (`overlay`) separate from [`grdr-session-join`](../grdr-session-join/).
 - **Audit** (`audit`): hash commitments and hash trees (Merkle trees, which let you prove one record belongs to a log without showing the rest) for the tamper-evident log.
 - **Compile** (`compile`): builds the small floor table that [`grdr-fastpath`](../grdr-fastpath/) checks when the engine is unreachable.
 
@@ -34,5 +34,6 @@ Used today by the engine program, the CLI, the server, the proxy and the MCP bro
 ## Related
 
 - [`grdr-discover`](../grdr-discover/): agent identity, behavioural discovery and the YAML parser.
+- [`grdr-session-join`](../grdr-session-join/): rule-free session/process/hook correlation and outward pseudonyms.
 - [`grdr-model`](../grdr-model/): the types it reads and returns.
 - [`grdr-policy-ref`](../grdr-policy-ref/): an independent second implementation used to cross-check it.
