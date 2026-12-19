@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
@@ -14,13 +15,13 @@ use grdr_ports::{
     TenantCtx, TenantPath,
 };
 
-use crate::crypto::{
-    ArchivePayload, archive_seal_domain, day_from_ms, derive_segment_dek, open_envelope,
-    seal_envelope, sha256_hex,
-};
+use crate::archive::{decode_archive, encode_archive};
+use crate::crypto::{day_from_ms, derive_segment_dek, sha256_hex};
 use crate::flush::json_io_err;
 use crate::retention::load_active_holds;
 use crate::schema::lake_sql_err;
+use crate::segment_bounds::SegmentBounds;
+use crate::segment_crypto::ObjectKeys;
 
 pub(crate) struct ErasureRequest<'a> {
     pub(crate) ctx: &'a SingleCtx,
@@ -43,6 +44,14 @@ struct ArchiveSegmentRow {
     day: String,
     sessions_json: String,
     reduced_at_ms: Option<i64>,
+}
+
+struct ArchiveReducer<'a, B> {
+    blobs: &'a B,
+    org_kek: &'a AeadKey,
+    bounds: &'a SegmentBounds,
+    ctx: &'a SingleCtx,
+    read_ctx: &'a TenantCtx,
 }
 
 struct SessionScope {
@@ -153,7 +162,8 @@ pub(crate) fn erase_session_records<B: BlobPort>(
     conn: &mut Connection,
     blobs: &B,
     org_kek: &AeadKey,
-    mem_batches: Option<&mut Vec<LakeBatch>>,
+    bounds: &SegmentBounds,
+    mem_batches: Option<&mut Vec<Arc<LakeBatch>>>,
     req: ErasureRequest<'_>,
 ) -> Result<ErasureReceipt, CodedError> {
     let ErasureRequest {
@@ -257,10 +267,13 @@ pub(crate) fn erase_session_records<B: BlobPort>(
     let mut archive_segments_reduced = 0usize;
     for row in target_archives {
         let digest = reduce_archive_blob(
-            blobs,
-            org_kek,
-            ctx,
-            &read_ctx,
+            ArchiveReducer {
+                blobs,
+                org_kek,
+                bounds,
+                ctx,
+                read_ctx: &read_ctx,
+            },
             &row.object_key,
             &row.day,
             root_session_id,
@@ -292,7 +305,7 @@ pub(crate) fn erase_session_records<B: BlobPort>(
     tx.commit().map_err(lake_sql_err)?;
 
     if let Some(batches) = mem_batches {
-        for batch in batches {
+        for batch in batches.iter_mut().map(Arc::make_mut) {
             let mut touches_session = false;
             for rec in &mut batch.records {
                 if rec.root_session_id == root_session_id {
@@ -322,7 +335,7 @@ fn collect_session_scope(
     tx: &Connection,
     org_id: &OrgId,
     root_session_id: &str,
-    mem_batches: &[LakeBatch],
+    mem_batches: &[Arc<LakeBatch>],
 ) -> Result<SessionScope, CodedError> {
     let mut devices = BTreeSet::new();
     let mut segments = Vec::new();
@@ -406,14 +419,18 @@ fn load_archive_rows(
 }
 
 fn reduce_archive_blob<B: BlobPort>(
-    blobs: &B,
-    org_kek: &AeadKey,
-    ctx: &SingleCtx,
-    read_ctx: &TenantCtx,
+    reducer: ArchiveReducer<'_, B>,
     object_key: &str,
     day: &str,
     root_session_id: &str,
 ) -> Result<String, CodedError> {
+    let ArchiveReducer {
+        blobs,
+        org_kek,
+        bounds,
+        ctx,
+        read_ctx,
+    } = reducer;
     let path = TenantPath::parse(ctx, object_key)?;
     let Some(obj) = blobs.get(read_ctx, &path)? else {
         return Err(CodedError::new(
@@ -424,34 +441,25 @@ fn reduce_archive_blob<B: BlobPort>(
     };
     let org_id = ctx.organisation_id();
     let (key_id, arch_dek) = derive_segment_dek(org_kek, org_id, "archive", day);
-    let plain_bytes = open_envelope(
-        &arch_dek,
-        archive_seal_domain(),
-        &[org_id.as_str(), "archive", day, object_key],
-        &obj.bytes,
-    )?;
-    let mut payload: ArchivePayload = serde_json::from_slice(&plain_bytes).map_err(json_io_err)?;
-    for rec in &mut payload.records {
-        if rec.root_session_id == root_session_id {
-            rec.content_fields.clear();
-        }
-    }
-    payload.raw_archive_b64 = None;
-    if !payload
-        .reduced_sessions
-        .iter()
-        .any(|s| s == root_session_id)
-    {
-        payload.reduced_sessions.push(root_session_id.to_string());
-    }
-    let reduced_plain = serde_json::to_vec(&payload).map_err(json_io_err)?;
-    let sealed_reduced = seal_envelope(
-        &arch_dek,
-        &key_id,
-        archive_seal_domain(),
-        &[org_id.as_str(), "archive", day, object_key],
-        &reduced_plain,
-    )?;
-    blobs.put(ctx, &path, &sealed_reduced)?;
-    Ok(sha256_hex(&sealed_reduced))
+    let keys = ObjectKeys {
+        org_id,
+        class_label: "archive",
+        day,
+        data_key_id: &key_id,
+        rel_key: object_key,
+        day_dek: &arch_dek,
+    };
+    let reduced: Vec<_> = decode_archive(&keys, obj.bytes)?
+        .into_iter()
+        .map(|entry| {
+            if entry.covers_session(root_session_id) {
+                entry.reduced()
+            } else {
+                entry
+            }
+        })
+        .collect();
+    let sealed = encode_archive(&keys, bounds, &reduced)?;
+    blobs.put(ctx, &path, &sealed)?;
+    Ok(sha256_hex(&sealed))
 }

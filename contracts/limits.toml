@@ -238,6 +238,17 @@ wal_bytes_per_event_max = 1536
 archive_lag_p99_s = 120
 row_group_max_rows = 131072
 segment_max_bytes = 67108864
+segment_max_rows = 4194304
+zstd_level = 3
+bloom_filter_fpp = 0.01
+bloom_filter_min_rows = 10000
+query_memory_bytes = 268435456
+query_prefetch_batches = 2
+query_batch_rows = 8192
+read_merge_gap_bytes = 65536
+query_default_rows = 1000
+query_max_rows = 100000
+compaction_merge_buffer_rows = 262144
 
 [server.relational]
 transaction_life_ms = 5000

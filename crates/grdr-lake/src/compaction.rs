@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use rusqlite::Connection;
 
@@ -13,12 +13,13 @@ use grdr_ports::{
 };
 
 use crate::crypto::{derive_segment_dek, sha256_hex};
-use crate::parquet_modular::{ParquetSliceDecryptCtx, open_modular_parquet};
 use crate::schema::lake_sql_err;
 use crate::segment_bounds::SegmentBounds;
 use crate::segment_catalogue::{insert_segment_rows, retire_segment};
+use crate::segment_crypto::ObjectKeys;
+use crate::segment_read::decode_segment;
 use crate::segment_split::{
-    SegmentOrigin, SegmentSealer, seal_bounded_segments, sort_segment_records,
+    SegmentOrigin, SegmentSealer, order_segment_records, seal_bounded_segments,
 };
 
 #[derive(Debug, Clone)]
@@ -39,6 +40,8 @@ pub(crate) struct ActiveSegment {
 pub(crate) struct CompactionPassStats {
     pub(crate) compacted_groups: usize,
     pub(crate) retired_source_segments: usize,
+    /// Most records held in memory at once by one merge.
+    pub(crate) peak_rows_in_memory: usize,
 }
 
 pub(crate) struct ReplacePlan<'a> {
@@ -200,39 +203,69 @@ pub(crate) fn coalesce_day_segments<B: BlobPort>(
     }
 
     let max_puts = lake_daily_put_limit()?;
+    let merge_rows = bounds
+        .row_group_max_rows()
+        .min(bounds.compaction_merge_buffer_rows())
+        .max(1);
     let mut stats = CompactionPassStats::default();
     for ((class, day), group) in by_partition {
-        if group.len() < 2 {
-            continue;
-        }
-        let (put_count, _) = read_daily_put_stats(conn, org_id, &day)?;
-        if put_count.saturating_add(1) > max_puts {
-            continue;
-        }
-        let records = read_group_records(blobs, ctx, org_kek, class, &day, &group)?;
-        if records.is_empty() {
-            continue;
-        }
-        let retired_segment_ids: Vec<&str> = group.iter().map(|s| s.segment_id.as_str()).collect();
-        let plan = ReplacePlan {
-            ctx,
-            org_kek,
-            bounds,
-            class,
-            day: &day,
-            origin: SegmentOrigin::Compaction,
-            retired_segment_ids: &retired_segment_ids,
-            fence: group.iter().map(|s| s.fence).max().unwrap_or_default(),
-            now_ms,
-        };
-        if let ReplaceOutcome::Replaced { .. } = replace_segments(conn, blobs, &plan, records)? {
-            stats.compacted_groups = stats.compacted_groups.saturating_add(1);
-            stats.retired_source_segments =
-                stats.retired_source_segments.saturating_add(group.len());
+        for bin in pack_merge_bins(group, merge_rows) {
+            if bin.len() < 2 {
+                continue;
+            }
+            let (put_count, _) = read_daily_put_stats(conn, org_id, &day)?;
+            if put_count.saturating_add(1) > max_puts {
+                break;
+            }
+            let records = read_group_records(blobs, ctx, org_kek, class, &day, &bin)?;
+            if records.is_empty() {
+                continue;
+            }
+            stats.peak_rows_in_memory = stats.peak_rows_in_memory.max(records.len());
+            let retired_segment_ids: Vec<&str> =
+                bin.iter().map(|s| s.segment_id.as_str()).collect();
+            let plan = ReplacePlan {
+                ctx,
+                org_kek,
+                bounds,
+                class,
+                day: &day,
+                origin: SegmentOrigin::Compaction,
+                retired_segment_ids: &retired_segment_ids,
+                fence: bin.iter().map(|s| s.fence).max().unwrap_or_default(),
+                now_ms,
+            };
+            if let ReplaceOutcome::Replaced { .. } = replace_segments(conn, blobs, &plan, records)?
+            {
+                stats.compacted_groups = stats.compacted_groups.saturating_add(1);
+                stats.retired_source_segments =
+                    stats.retired_source_segments.saturating_add(bin.len());
+            }
         }
     }
 
     Ok(stats)
+}
+
+/// Splits the small segments of one partition into runs whose rows fit one merge buffer, so a
+/// day is compacted a bin at a time and never loaded as a whole.
+fn pack_merge_bins(group: Vec<ActiveSegment>, merge_rows: usize) -> Vec<Vec<ActiveSegment>> {
+    let mut bins: Vec<Vec<ActiveSegment>> = Vec::new();
+    let mut bin_rows = 0usize;
+    for seg in group {
+        let rows = usize::try_from(seg.row_count).unwrap_or(usize::MAX);
+        match bins.last_mut() {
+            Some(bin) if bin_rows.saturating_add(rows) <= merge_rows => {
+                bin_rows = bin_rows.saturating_add(rows);
+                bin.push(seg);
+            }
+            _ => {
+                bin_rows = rows;
+                bins.push(vec![seg]);
+            }
+        }
+    }
+    bins
 }
 
 /// Seals `records` into bounded segments, commits them and retires the
@@ -294,8 +327,7 @@ pub(crate) fn read_group_records<B: BlobPort>(
 ) -> Result<Vec<LakeRecord>, CodedError> {
     let org_id = ctx.organisation_id();
     let read_ctx = TenantCtx::Single(ctx.clone());
-    let (_, day_dek) = derive_segment_dek(org_kek, org_id, class.as_str(), day);
-    let mut seen = BTreeSet::new();
+    let (data_key_id, day_dek) = derive_segment_dek(org_kek, org_id, class.as_str(), day);
     let mut merged = Vec::new();
     for seg in group {
         let path = TenantPath::parse(ctx, &seg.object_key)?;
@@ -319,34 +351,17 @@ pub(crate) fn read_group_records<B: BlobPort>(
                 "Restore the segment blob from backup before rewriting it.",
             ));
         }
-        let bounds = SegmentBounds::for_segment(seg.row_count, seg.size_bytes)?;
-        let decrypt = ParquetSliceDecryptCtx {
+        let keys = ObjectKeys {
             org_id,
-            class,
+            class_label: class.as_str(),
             day,
+            data_key_id: &data_key_id,
             rel_key: &seg.object_key,
             day_dek: &day_dek,
-            bounds: &bounds,
         };
-        let records = open_modular_parquet(&decrypt, &blob.bytes, None)?;
-        if u64::try_from(records.len()) != Ok(seg.row_count) {
-            return Err(CodedError::new(
-                CODE_LAKE_IO,
-                format!(
-                    "Lake segment `{}` holds a different row count than its catalogue row.",
-                    seg.object_key
-                ),
-                "Restore the segment blob from backup before rewriting it.",
-            ));
-        }
-        for rec in records {
-            let key = (rec.device_id.clone(), rec.epoch, rec.lane.clone(), rec.seq);
-            if seen.insert(key) {
-                merged.push(rec);
-            }
-        }
+        merged.extend(decode_segment(&keys, blob.bytes, seg.row_count)?);
     }
-    sort_segment_records(&mut merged);
+    order_segment_records(&mut merged);
     Ok(merged)
 }
 

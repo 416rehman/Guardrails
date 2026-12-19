@@ -11,10 +11,11 @@ use grdr_ports::{
 use grdr_ports_testkit::MemoryBlobStore;
 
 use crate::crypto::derive_segment_dek;
-use crate::parquet_modular::{ParquetSliceDecryptCtx, open_modular_parquet};
 use crate::segment_bounds::SegmentBounds;
+use crate::segment_crypto::ObjectKeys;
+use crate::segment_read::decode_segment;
 use crate::segment_split::{
-    SealedSegment, SegmentOrigin, SegmentSealer, seal_bounded_segments, sort_segment_records,
+    SealedSegment, SegmentOrigin, SegmentSealer, order_segment_records, seal_bounded_segments,
 };
 use crate::store::LakeStore;
 
@@ -105,6 +106,7 @@ fn timeline(
         &TenantCtx::Single(ctx.clone()),
         &LakeQueryIr::Timeline {
             root_session_id: SESSION.into(),
+            time_window: None,
             include_content: false,
             limit: 100_000,
         },
@@ -138,25 +140,25 @@ fn splitter_cuts_segments_at_the_row_bound_and_keeps_order() {
     let bounds = SegmentBounds::new(10, UNBOUNDED_BYTES);
     let mut input = records(25);
     input.reverse();
-    sort_segment_records(&mut input);
+    order_segment_records(&mut input);
     let expected = input.clone();
 
     let sealed = seal(&kek, &org, &bounds, input).unwrap();
 
     let rows: Vec<usize> = sealed.iter().map(|s| s.records.len()).collect();
     assert_eq!(rows, vec![10, 10, 5]);
-    let (_, dek) = derive_segment_dek(&kek, &org, RetentionClass::Activity.as_str(), DAY);
+    let (key_id, dek) = derive_segment_dek(&kek, &org, RetentionClass::Activity.as_str(), DAY);
     let mut read_back = Vec::new();
     for seg in &sealed {
-        let decrypt = ParquetSliceDecryptCtx {
+        let keys = ObjectKeys {
             org_id: &org,
-            class: RetentionClass::Activity,
+            class_label: RetentionClass::Activity.as_str(),
             day: DAY,
+            data_key_id: &key_id,
             rel_key: &seg.object_key,
             day_dek: &dek,
-            bounds: &bounds,
         };
-        read_back.extend(open_modular_parquet(&decrypt, &seg.bytes, None).unwrap());
+        read_back.extend(decode_segment(&keys, seg.bytes.clone(), seg.row_count()).unwrap());
     }
     assert_eq!(read_back, expected);
 }
@@ -259,7 +261,7 @@ fn compaction_output_obeys_the_bounds_and_a_second_pass_changes_nothing() {
     lake.compact_and_retain(&ctx, FencingToken::new(1), OBSERVED_MS)
         .unwrap();
 
-    assert_eq!(after_first, vec![100, 80]);
+    assert_eq!(after_first, vec![90, 90]);
     assert_eq!(lake.active_segment_rows(&ctx).unwrap(), after_first);
     assert_eq!(timeline(&lake, &ctx).unwrap(), expected_event_ids(180));
 }
