@@ -158,7 +158,17 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("retry.ingest_flush", RETRY_KEYS),
     ("retry.kms_unwrap", RETRY_KEYS),
     ("retry.webhook_deliver", RETRY_KEYS),
-    ("cli", &["lineage_query_timeout_ms"]),
+    (
+        "cli",
+        &[
+            "lineage_query_timeout_ms",
+            "content_bench_match_p99_ns",
+            "content_bench_miss_p99_ns",
+            "content_bench_min_iterations",
+            "content_corpus_max_mb",
+            "content_sign_key_max_bytes",
+        ],
+    ),
     (ACTIVITY_SECTION, ACTIVITY_KEYS),
     (FILTER_SECTION, FILTER_KEYS),
     ("broker", &["max_worker_threads"]),

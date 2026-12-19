@@ -701,6 +701,11 @@ diagnostic_max_chars = 256
 
 [cli]
 lineage_query_timeout_ms = 5000
+content_bench_match_p99_ns = 50000
+content_bench_miss_p99_ns = 1000
+content_bench_min_iterations = 100
+content_corpus_max_mb = 16
+content_sign_key_max_bytes = 4096
 
 # Activity reads on the server and in the local console (docs/design/27 section 14.11, 20 section 10).
 [activity]

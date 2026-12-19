@@ -32,6 +32,7 @@ More commands (run each with `--help`):
 | `egress` | Show which outbound destinations this machine would use |
 | `support-bundle` | Build a redacted support bundle on the device |
 | `comply` | Evidence, exports, notices and deadlines for audits |
+| `content` | Run `content lint <dir>`, `content test <dir>`, and `content sign <dir> --key <ref>` for detection packs |
 | `airgap build` and `airgap verify` | Package and verify content for offline sites |
 | `join <server>`, `leave`, `protect` | Enrol with a server, return to standalone, or move to the Protected profile |
 | `uninstall [--keep-data]`, `uninstall --authorisation <file>` | Put every agent setting back, remove the services, accounts and data, then remove the package |

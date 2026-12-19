@@ -723,6 +723,29 @@
       "read_verbs": [
         "status"
       ]
+    },
+    {
+      "name": "content",
+      "kind": "noun",
+      "verbs": [
+        "lint",
+        "test",
+        "sign"
+      ],
+      "desc": "Lint, test, and sign detection content packs offline",
+      "flags": [
+        "--json",
+        "--plain",
+        "--sarif",
+        "--format",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": [
+        "lint",
+        "test"
+      ]
     }
   ]
 }
