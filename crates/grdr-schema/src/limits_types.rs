@@ -15,6 +15,7 @@ pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocatio
 use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 pub use crate::limits_rpc::ServerRpcLimits;
+pub use crate::limits_session_join::EndpointSessionJoinLimits;
 pub use crate::limits_tls::ServerTlsLimits;
 pub use crate::limits_types_ops::{
     LimitsError, ServerEnrolmentLimits, ServerIntegrationsLimits, ServerOperatorLimits,
@@ -80,6 +81,7 @@ pub struct EndpointLimits {
     pub macos_sensor: EndpointMacOsSensorLimits,
     pub windows_sensor: EndpointWindowsSensorLimits,
     pub local_identity: EndpointLocalIdentityLimits,
+    pub session_join: EndpointSessionJoinLimits,
     pub hook: crate::limits_hook::EndpointHookLimits,
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,

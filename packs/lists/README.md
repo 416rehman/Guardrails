@@ -6,6 +6,7 @@ Lists the policy engine and the scanners share, kept as data so changing them ne
 
 - `protected-paths.yaml`: path patterns for agent control files and other protected locations.
 - `signal-patterns.yaml`: command patterns, such as destructive commands.
+- `argument-roles.yaml`: for each program, which operands and flags are write targets, delete targets or network destinations, which flag sets mean deleting a whole tree, how inline interpreter code is read, and which argument of a tool-server call is a path. The shell analyser turns each match into an effect, so `cp`, `sed -i`, a Python one-liner and a native file write get the same verdict. Add a program as one row; no code changes.
 - `network-endpoints.yaml`: network destinations the rules treat specially.
 - `content-recognisers.yaml`: patterns that recognise secrets and similar content in text. Content is scanned with them when it is captured, and [`grdr-export`](../../crates/grdr-export/) uses the same secret patterns to hide values before an event leaves for a log or security tool.
 - `secret-markers.yaml`: the header names whose values are always hidden on export, the auth schemes (`Bearer`, `Basic`, `Splunk`) and keys (`api_key=`, `password=` and others) whose values are hidden, and the replacement text. A list with an unknown key, an entry under three characters or an entry that appears in the replacement text is refused.

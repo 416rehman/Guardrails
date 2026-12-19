@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeMap;
+
 use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
@@ -20,7 +22,9 @@ use crate::device_auth::EndpointRequest;
 use crate::rpc::check_filter_privacy;
 
 use super::device_admission::unaudited_change;
-use super::device_credentials::{DeviceCredentials, EnrolRollback, forbidden, invalid_proof};
+use super::device_credentials::{
+    CredentialStatus, DeviceCredentials, EnrolRollback, forbidden, invalid_proof,
+};
 use super::users::{collect_sorted_artifacts, mask_devices};
 use super::{AppState, StoreData};
 
@@ -478,6 +482,30 @@ impl AppState {
         Ok(grdr_proto::canonical::fleet::PendingCommandsResponse {
             commands: Vec::new(),
         })
+    }
+
+    /// The measured hook state of every device `org_id` enrolled whose credential is still
+    /// trusted; a revoked or re-enrolling device attests nothing.
+    pub(crate) fn measured_hook_states(
+        &self,
+        store: &StoreData,
+        org_id: &str,
+    ) -> Result<BTreeMap<String, bool>, CodedError> {
+        let credentials = self.credentials()?;
+        Ok(store
+            .devices
+            .iter()
+            .filter(|device| {
+                credentials
+                    .devices
+                    .get(&device.id)
+                    .is_some_and(|credential| {
+                        credential.org_id == org_id
+                            && matches!(credential.status, CredentialStatus::Active)
+                    })
+            })
+            .map(|device| (device.id.clone(), device.hook_effective))
+            .collect())
     }
 }
 
