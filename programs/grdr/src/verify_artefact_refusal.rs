@@ -78,16 +78,19 @@ impl SigstoreRefusal {
 
     pub fn of(error: &Error) -> Self {
         match error {
-            Error::ArtifactMismatch(_) | Error::SignatureInvalid(_) => Self::ArtefactMismatch,
+            Error::ArtifactMismatch { .. } | Error::SignatureInvalid { .. } => {
+                Self::ArtefactMismatch
+            }
             Error::IdentityMismatch { .. } | Error::IssuerMismatch { .. } => Self::SignerIdentity,
             Error::Certificate(
                 CertificateError::Expired { .. }
                 | CertificateError::NotYetValid { .. }
                 | CertificateError::NoValidAuthority { .. },
             )
-            | Error::TransparencyLog(TransparencyLogError::IntegratedTime(_)) => {
-                Self::CertificateValidity
-            }
+            | Error::TransparencyLog(
+                TransparencyLogError::IntegratedTimeInFuture { .. }
+                | TransparencyLogError::IntegratedTimeOutsideCertificate { .. },
+            ) => Self::CertificateValidity,
             Error::Certificate(_) => Self::CertificateChain,
             Error::TransparencyLog(_)
             | Error::Bundle(
