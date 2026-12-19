@@ -18,7 +18,8 @@ use jiff::Timestamp;
 use grdr_update::canonical_sha256;
 
 use crate::airgap::AirgapCliError;
-use crate::airgap::airgap_bundle_tuf::{load_existing_private_keypair, root_fingerprint};
+use crate::airgap::airgap_bundle_tuf::root_fingerprint;
+use crate::airgap::airgap_custody::KeyHolder;
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
 
@@ -129,17 +130,18 @@ pub fn refuse_shared_key_directory(dir: &Path, expected_file: &str) -> Result<()
     Ok(())
 }
 
-/// Signs the staged manifest with one custodian key and writes a single-signature envelope. The
-/// file must be a bundle manifest whose digest equals `expected_sha256`; `announce` sees what is
-/// about to be signed before anything is.
+/// Signs the staged manifest with one custodian key, held the way `holder` says, and writes a
+/// single-signature envelope. The file must be a bundle manifest whose digest equals
+/// `expected_sha256`; `announce` sees what is about to be signed before anything is.
 pub fn sign_manifest_file(
     manifest: &Path,
     expected_sha256: &str,
     key_path: &Path,
+    holder: &KeyHolder,
     out: &Path,
     announce: &dyn Fn(&ManifestSummary),
 ) -> Result<String, AirgapCliError> {
-    refuse_shared_key_file_directory(key_path)?;
+    holder.refuse_shared_directory(key_path)?;
     let limits = airgap_limits()?;
     let bytes = read_bounded_regular(manifest, limits.max_meta_json_bytes)
         .map_err(|e| io_err(manifest, &e.to_string()))?;
@@ -161,7 +163,7 @@ pub fn sign_manifest_file(
         bundle_version: parsed.bundle_version,
         sha256,
     });
-    let key = load_existing_private_keypair(key_path)?;
+    let key = holder.load_existing(key_path)?.keypair;
     let payload_type = airgap_manifest_payload_type()?;
     let envelope = sign_dsse_envelope(&payload_type, &bytes, &[&key])?;
     let encoded = serde_json::to_vec_pretty(&envelope)
