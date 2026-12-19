@@ -15,7 +15,6 @@ pub(crate) const KIT_KEYS: &[&str] = &[
     "max_subscribers",
     "discovery_interval_ms",
     "discovery_min_interval_ms",
-    "gap_report_cadence_ms",
     "max_config_bytes",
     "max_declaration_bytes",
     "max_sources",
@@ -31,7 +30,6 @@ pub struct KitLimits {
     pub max_subscribers: usize,
     pub discovery_interval_ms: u64,
     pub discovery_min_interval_ms: u64,
-    pub gap_report_cadence_ms: u64,
     pub max_config_bytes: usize,
     pub max_declaration_bytes: usize,
     pub max_sources: usize,
@@ -47,7 +45,6 @@ pub(crate) fn parse_kit(sections: &SectionMap<'_>) -> Result<KitLimits, LimitsEr
         max_subscribers: req_usize(sections, s, "max_subscribers")?,
         discovery_interval_ms: req_u64(sections, s, "discovery_interval_ms")?,
         discovery_min_interval_ms: req_u64(sections, s, "discovery_min_interval_ms")?,
-        gap_report_cadence_ms: req_u64(sections, s, "gap_report_cadence_ms")?,
         max_config_bytes: req_usize(sections, s, "max_config_bytes")?,
         max_declaration_bytes: req_usize(sections, s, "max_declaration_bytes")?,
         max_sources: req_usize(sections, s, "max_sources")?,
@@ -72,7 +69,6 @@ pub(crate) fn validate_kit(kit: &KitLimits) -> Result<(), LimitsError> {
             "kit.discovery_min_interval_ms",
             kit.discovery_min_interval_ms,
         ),
-        ("kit.gap_report_cadence_ms", kit.gap_report_cadence_ms),
         (
             "kit.max_config_bytes",
             u64::try_from(kit.max_config_bytes).unwrap_or(u64::MAX),
@@ -116,7 +112,7 @@ mod tests {
         assert!(good.kit.max_subscribers > 0);
         assert!(good.kit.discovery_min_interval_ms <= good.kit.discovery_interval_ms);
 
-        let missing = EMBEDDED_LIMITS_TOML.replace("gap_report_cadence_ms =", "# removed =");
+        let missing = EMBEDDED_LIMITS_TOML.replace("min_key_bytes =", "# removed =");
         assert!(parse_limits_toml(&missing).is_err());
 
         let mut zero_q: LimitsConfig = good.clone();

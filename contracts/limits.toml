@@ -827,7 +827,6 @@ queue_capacity = 1024
 max_subscribers = 16
 discovery_interval_ms = 5000
 discovery_min_interval_ms = 10
-gap_report_cadence_ms = 1000
 max_config_bytes = 65536
 max_declaration_bytes = 65536
 max_sources = 16

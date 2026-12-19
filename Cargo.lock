@@ -3013,6 +3013,7 @@ dependencies = [
  "grdr-ports",
  "grdr-schema",
  "jiff 1.1.0",
+ "rustix",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

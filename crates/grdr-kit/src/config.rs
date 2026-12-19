@@ -71,8 +71,6 @@ pub struct KitConfig {
     pub local_endpoint: Option<String>,
     /// Optional bounded per-subscriber queue capacity (`1..=[kit].queue_capacity`).
     pub queue_capacity: Option<usize>,
-    /// Optional minimum gap-report cadence in milliseconds.
-    pub gap_report_cadence_ms: Option<u64>,
     /// Optional explicit host/device identifier before P8 pseudonymisation.
     pub device_id: Option<String>,
     /// Optional explicit OS user identifier before P8 pseudonymisation.
@@ -91,7 +89,6 @@ pub(crate) struct ValidatedKitConfig {
     pub(crate) default_discovery_interval_ms: u64,
     pub(crate) discovery_max_config_bytes: u64,
     pub(crate) discovery_json_max_depth: usize,
-    pub(crate) gap_report_cadence_ms: u64,
     pub(crate) device_id: String,
     pub(crate) user_id: Option<String>,
 }
@@ -119,7 +116,6 @@ impl KitConfig {
             expected_abi: None,
             local_endpoint: None,
             queue_capacity: None,
-            gap_report_cadence_ms: None,
             device_id: None,
             user_id: None,
             pseudonym_key: pseudonym_key.into(),
@@ -186,13 +182,6 @@ impl KitConfig {
         self
     }
 
-    /// Sets the gap-report cadence in milliseconds.
-    #[must_use]
-    pub fn with_gap_report_cadence_ms(mut self, gap_report_cadence_ms: u64) -> Self {
-        self.gap_report_cadence_ms = Some(gap_report_cadence_ms);
-        self
-    }
-
     /// Overrides the raw device and user identifiers prior to capture-filter pseudonymisation.
     #[must_use]
     pub fn with_identity_hints(
@@ -232,7 +221,6 @@ impl fmt::Debug for KitConfig {
             .field("expected_abi", &self.expected_abi)
             .field("local_endpoint", &self.local_endpoint)
             .field("queue_capacity", &self.queue_capacity)
-            .field("gap_report_cadence_ms", &self.gap_report_cadence_ms)
             .field("pseudonym_key_len", &self.pseudonym_key.len())
             .field("digest_key_len", &self.digest_key.len())
             .finish()
@@ -357,16 +345,6 @@ pub(crate) fn validate_kit_config(
         Some(cap) => cap,
     };
 
-    let gap_report_cadence_ms = match cfg.gap_report_cadence_ms {
-        None => kit_limits.gap_report_cadence_ms,
-        Some(0) => {
-            return Err(KitError::ConfigRejected {
-                detail: "gap_report_cadence_ms must be positive".to_owned(),
-            });
-        }
-        Some(ms) => ms,
-    };
-
     let mut trusted_key_ids = BTreeSet::new();
     for raw_key in cfg.trusted_declaration_keys.iter().flatten() {
         let key_id = public_key_id_b64(raw_key).map_err(|err| KitError::ConfigRejected {
@@ -398,7 +376,8 @@ pub(crate) fn validate_kit_config(
         .map(str::to_owned)
         .or_else(detect_device_name)
         .ok_or_else(|| KitError::ConfigRejected {
-            detail: "device_id is required when COMPUTERNAME and HOSTNAME are unset".to_owned(),
+            detail: "device_id is required when the operating system reports no host name"
+                .to_owned(),
         })?;
     let user_id = cfg
         .user_id
@@ -417,15 +396,21 @@ pub(crate) fn validate_kit_config(
         default_discovery_interval_ms: kit_limits.discovery_interval_ms,
         discovery_max_config_bytes: limits.endpoint.mcp.config_file_max_bytes,
         discovery_json_max_depth: limits.endpoint.mcp.json_max_depth,
-        gap_report_cadence_ms,
         device_id,
         user_id,
     })
 }
 
+#[cfg(unix)]
+fn detect_device_name() -> Option<String> {
+    let node = rustix::system::uname();
+    let name = node.nodename().to_string_lossy().trim().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(not(unix))]
 fn detect_device_name() -> Option<String> {
     std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())

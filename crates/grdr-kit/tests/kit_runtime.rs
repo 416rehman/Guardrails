@@ -26,7 +26,7 @@ use grdr_kit::{
     DiscoverySourceConfig, Kit, KitConfig, KitError, KitLifecycle, KitSourceSpec,
     SignedAgentDeclaration, abi_version, check_abi_version, kit_event, version,
 };
-use grdr_kit_schema::{KitEvent, KitHealthKind};
+use grdr_kit_schema::{AgentRemovalReason, KitEvent, KitHealthKind};
 use grdr_ports::{Clock, LocalFsPort, RegularEntryKind};
 use grdr_schema::limits::load_embedded_limits;
 use jiff::Timestamp;
@@ -664,8 +664,7 @@ fn slow_subscriber_bounds_queue_to_capacity_and_emits_monotonic_kit_health() {
     let cfg = fast_discovery_config(tmp.roots())
         .with_trusted_declaration_keys(vec![keypair.public_key_b64()])
         .with_host_declarations(decls)
-        .with_queue_capacity(capacity)
-        .with_gap_report_cadence_ms(1);
+        .with_queue_capacity(capacity);
 
     let kit = Kit::start_with_ports(cfg, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
         .expect("start kit");
@@ -737,9 +736,7 @@ fn multi_subscriber_isolation_keeps_healthy_subscriber_gap_free() {
         .collect();
     assert!(state_dirs.len() >= 5, "expected at least 5 distinct agents");
 
-    let cfg = fast_discovery_config(tmp.roots())
-        .with_queue_capacity(2)
-        .with_gap_report_cadence_ms(1);
+    let cfg = fast_discovery_config(tmp.roots()).with_queue_capacity(2);
     let kit = Kit::start_with_ports(cfg, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
         .expect("start kit");
 
@@ -969,7 +966,7 @@ fn config_and_declaration_pinning_boundaries_fail_closed() {
         CODE_ABI_MISMATCH
     );
 
-    // 3. Bounds: max_sources, discovery_min_interval_ms, gap_report_cadence_ms==0, queue_capacity,
+    // 3. Bounds: max_sources, discovery_min_interval_ms, queue_capacity,
     //    local_endpoint, control-char hook_command.
     let too_many_sources = KitConfig::new(p_key.clone(), d_key.clone()).with_sources(vec![
         KitSourceSpec::Discovery(DiscoverySourceConfig::default());
@@ -1004,15 +1001,6 @@ fn config_and_declaration_pinning_boundaries_fail_closed() {
         .err()
         .expect("below min interval")
         .code(),
-        CODE_CONFIG_REJECTED
-    );
-
-    let zero_gap = fast_discovery_config(tmp.roots()).with_gap_report_cadence_ms(0);
-    assert_eq!(
-        Kit::start_with_ports(zero_gap, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
-            .err()
-            .expect("zero gap cadence")
-            .code(),
         CODE_CONFIG_REJECTED
     );
 
@@ -1557,6 +1545,12 @@ fn program_identity_change_retires_old_instance_before_announcing_new_one() {
         "old instance must be retired before the new one is announced"
     );
     assert_eq!(instance_id(&removed), instance_id(&first));
+    match &removed.payload {
+        Some(kit_event::Payload::AgentRemoved(r)) => {
+            assert_eq!(r.reason, AgentRemovalReason::Superseded as i32);
+        }
+        other => panic!("expected AgentRemoved, got {other:?}"),
+    }
     let second = wait_for_event(&rx, Duration::from_secs(2), |ev| {
         is_agent_detected(ev, &slug)
     });

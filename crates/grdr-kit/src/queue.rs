@@ -8,31 +8,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use grdr_kit_schema::{
-    ChannelKind, ControlPoint, GapReason, KIT_SCHEMA_REV, KitEnvelope, KitEvent, KitHealth,
-    KitHealthKind, KitIdentity, KitSourceDegradationReason, KitSourceGap, KitSourceStatus,
-    ProtoTimestamp, ProvenanceKind, Source, kit_event,
-};
+use grdr_kit_schema::{KitEvent, kit_event};
 use grdr_ports::Clock;
 
 use crate::error::KitError;
 use crate::filter::CaptureFilter;
+use crate::queue_gaps::{GapTracker, HealthEnvelopeTemplate, build_kit_health_event};
 
-/// Metadata template stamped onto synthesized `KitHealth` gap events.
-#[derive(Debug, Clone)]
-pub(crate) struct HealthEnvelopeTemplate {
-    pub(crate) kit_version: String,
-    pub(crate) host_id: String,
-    pub(crate) user_id: Option<String>,
-}
-
-/// Bounded queue and cadence settings for [`SubscriberHub`].
+/// Bounded queue settings for [`SubscriberHub`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SubscriberHubConfig {
     pub(crate) capacity: usize,
     pub(crate) max_subscribers: usize,
     pub(crate) max_sources: usize,
-    pub(crate) gap_cadence_ms: u64,
 }
 
 /// Pulling receiver handle returned by [`crate::Kit::subscribe`].
@@ -42,33 +30,9 @@ pub struct KitReceiver {
     hub: Arc<SubscriberHubInner>,
 }
 
-#[derive(Debug, Clone, Default)]
-struct SourceGapAcc {
-    control_point: i32,
-    channel: i32,
-    component: String,
-    drop_count: u64,
-    first_dropped_seq: Option<u64>,
-    last_dropped_seq: Option<u64>,
-    window_start: Option<ProtoTimestamp>,
-    window_end: Option<ProtoTimestamp>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct GapTracker {
-    total_drop_count: u64,
-    first_dropped_seq: Option<u64>,
-    last_dropped_seq: Option<u64>,
-    window_start: Option<ProtoTimestamp>,
-    window_end: Option<ProtoTimestamp>,
-    by_source: BTreeMap<(i32, i32, String), SourceGapAcc>,
-}
-
 struct QueueState {
     capacity: usize,
     max_sources: usize,
-    gap_cadence_ms: u64,
-    last_gap_emitted_ms: Option<u64>,
     next_seq: u64,
     events: VecDeque<KitEvent>,
     gaps: GapTracker,
@@ -89,7 +53,6 @@ pub(crate) struct SubscriberHubInner {
     max_subscribers: usize,
     max_sources: usize,
     capacity: usize,
-    gap_cadence_ms: u64,
     filter: Arc<CaptureFilter>,
     clock: Arc<dyn Clock>,
     health_template: HealthEnvelopeTemplate,
@@ -106,111 +69,11 @@ struct HubState {
     closed: bool,
 }
 
-impl GapTracker {
-    fn record(&mut self, dropped: &KitEvent, max_sources: usize) {
-        self.total_drop_count = self.total_drop_count.saturating_add(1);
-        let env = dropped.envelope.as_ref();
-        let seq = env.map(|e| e.seq);
-        let ts = env.and_then(|e| e.observed_time);
-
-        if let Some(s) = seq {
-            self.first_dropped_seq = Some(match self.first_dropped_seq {
-                Some(prev) => prev.min(s),
-                None => s,
-            });
-            self.last_dropped_seq = Some(match self.last_dropped_seq {
-                Some(prev) => prev.max(s),
-                None => s,
-            });
-        }
-        if let Some(t) = ts {
-            if self.window_start.is_none() {
-                self.window_start = Some(t);
-            }
-            self.window_end = Some(t);
-        }
-
-        let (cp, ch, comp) = match env.and_then(|e| e.source.as_ref()) {
-            Some(src) => (src.control_point, src.channel, src.component.clone()),
-            None => (
-                ControlPoint::Sensor as i32,
-                ChannelKind::Other as i32,
-                "grdr-kit".to_owned(),
-            ),
-        };
-        let key = (cp, ch, comp.clone());
-        if self.by_source.contains_key(&key) || self.by_source.len() < max_sources {
-            let entry = self.by_source.entry(key).or_insert_with(|| SourceGapAcc {
-                control_point: cp,
-                channel: ch,
-                component: comp,
-                ..SourceGapAcc::default()
-            });
-            entry.drop_count = entry.drop_count.saturating_add(1);
-            if let Some(s) = seq {
-                entry.first_dropped_seq = Some(match entry.first_dropped_seq {
-                    Some(prev) => prev.min(s),
-                    None => s,
-                });
-                entry.last_dropped_seq = Some(match entry.last_dropped_seq {
-                    Some(prev) => prev.max(s),
-                    None => s,
-                });
-            }
-            if let Some(t) = ts {
-                if entry.window_start.is_none() {
-                    entry.window_start = Some(t);
-                }
-                entry.window_end = Some(t);
-            }
-        }
-    }
-
-    fn peek_health_payload(&self) -> Option<KitHealth> {
-        if self.total_drop_count == 0 {
-            return None;
-        }
-        let source_gaps = self
-            .by_source
-            .values()
-            .map(|acc| KitSourceGap {
-                control_point: acc.control_point,
-                channel: acc.channel,
-                channel_other: Some(acc.component.clone()),
-                status: KitSourceStatus::Degraded as i32,
-                status_reason: KitSourceDegradationReason::Unspecified as i32,
-                gap_reason: GapReason::SpoolShedding as i32,
-                gap_reason_other: None,
-                drop_count: acc.drop_count,
-                first_dropped_seq: acc.first_dropped_seq,
-                last_dropped_seq: acc.last_dropped_seq,
-                window_start: acc.window_start,
-                window_end: acc.window_end,
-            })
-            .collect();
-        Some(KitHealth {
-            kind: KitHealthKind::QueueOverflow as i32,
-            total_drop_count: self.total_drop_count,
-            first_dropped_seq: self.first_dropped_seq,
-            last_dropped_seq: self.last_dropped_seq,
-            window_start: self.window_start,
-            window_end: self.window_end,
-            source_gaps,
-        })
-    }
-
-    fn clear(&mut self) {
-        *self = Self::default();
-    }
-}
-
 impl QueueState {
-    fn new(capacity: usize, max_sources: usize, gap_cadence_ms: u64) -> Self {
+    fn new(capacity: usize, max_sources: usize) -> Self {
         Self {
             capacity,
             max_sources,
-            gap_cadence_ms,
-            last_gap_emitted_ms: None,
             next_seq: 1,
             events: VecDeque::with_capacity(capacity),
             gaps: GapTracker::default(),
@@ -232,18 +95,6 @@ impl QueueState {
         }
         self.events.push_back(event);
     }
-
-    fn should_emit_gap(&self, now_ms: u64) -> bool {
-        if self.gaps.total_drop_count == 0 {
-            return false;
-        }
-        match self.last_gap_emitted_ms {
-            None => true,
-            Some(prev) => {
-                now_ms.saturating_sub(prev) >= self.gap_cadence_ms || self.events.is_empty()
-            }
-        }
-    }
 }
 
 impl SubscriberHub {
@@ -258,17 +109,12 @@ impl SubscriberHub {
                 max_subscribers: cfg.max_subscribers,
                 max_sources: cfg.max_sources,
                 capacity: cfg.capacity,
-                gap_cadence_ms: cfg.gap_cadence_ms,
                 filter,
                 clock,
                 health_template,
                 next_id: AtomicU64::new(1),
                 state: Mutex::new(HubState {
-                    pre_subscribe: QueueState::new(
-                        cfg.capacity,
-                        cfg.max_sources,
-                        cfg.gap_cadence_ms,
-                    ),
+                    pre_subscribe: QueueState::new(cfg.capacity, cfg.max_sources),
                     pre_adopted: false,
                     inventory: BTreeMap::new(),
                     subscribers: BTreeMap::new(),
@@ -300,18 +146,10 @@ impl SubscriberHub {
             guard.pre_adopted = true;
             std::mem::replace(
                 &mut guard.pre_subscribe,
-                QueueState::new(
-                    self.inner.capacity,
-                    self.inner.max_sources,
-                    self.inner.gap_cadence_ms,
-                ),
+                QueueState::new(self.inner.capacity, self.inner.max_sources),
             )
         } else {
-            QueueState::new(
-                self.inner.capacity,
-                self.inner.max_sources,
-                self.inner.gap_cadence_ms,
-            )
+            QueueState::new(self.inner.capacity, self.inner.max_sources)
         };
         if replay {
             for event in guard.inventory.values() {
@@ -468,9 +306,7 @@ impl KitReceiver {
 
     fn pop_next_locked(&self, q: &mut QueueState) -> Result<Option<KitEvent>, KitError> {
         let now_ms = self.hub.clock.monotonic_ms();
-        if q.should_emit_gap(now_ms)
-            && let Some(health) = q.gaps.peek_health_payload()
-        {
+        if let Some(health) = q.gaps.peek_health_payload() {
             let delivery_seq = q.gaps.last_dropped_seq.unwrap_or(q.next_seq);
             let mono_ns = now_ms.saturating_mul(1_000_000);
             let event = build_kit_health_event(
@@ -482,7 +318,6 @@ impl KitReceiver {
             );
             let filtered = self.hub.filter.apply(event)?;
             q.gaps.clear();
-            q.last_gap_emitted_ms = Some(now_ms);
             return Ok(Some(filtered));
         }
         Ok(q.events.pop_front())
@@ -501,57 +336,13 @@ impl Drop for KitReceiver {
     }
 }
 
-pub(crate) fn build_kit_health_event(
-    tmpl: &HealthEnvelopeTemplate,
-    clock: &dyn Clock,
-    event_id: String,
-    seq: u64,
-    health: KitHealth,
-) -> KitEvent {
-    let ts = clock.now_timestamp();
-    let mono_ns = clock.monotonic_ms().saturating_mul(1_000_000);
-    KitEvent {
-        envelope: Some(KitEnvelope {
-            event_id,
-            schema_rev: KIT_SCHEMA_REV,
-            kit_version: tmpl.kit_version.clone(),
-            host_pseudonym: tmpl.host_id.clone(),
-            observed_time: Some(ProtoTimestamp {
-                seconds: ts.as_second(),
-                nanos: ts.subsec_nanosecond(),
-            }),
-            monotonic_ns: mono_ns,
-            seq,
-            source: Some(Source {
-                control_point: ControlPoint::Sensor as i32,
-                channel: ChannelKind::Other as i32,
-                channel_other: Some("kit-queue".to_owned()),
-                provenance: ProvenanceKind::Derived as i32,
-                component: "grdr-kit".to_owned(),
-                adapter: None,
-                agent_version: None,
-            }),
-            capture_level: 0,
-            redaction: None,
-        }),
-        identity: Some(KitIdentity {
-            agent_type_id: "agt_kit".to_owned(),
-            agent_instance_id: "agi_kit_health".to_owned(),
-            session_stack: Vec::new(),
-            tool_call_id: None,
-            pid: None,
-            parent_pid: None,
-            executable: None,
-            user_pseudonym: tmpl.user_id.clone(),
-        }),
-        payload: Some(kit_event::Payload::KitHealth(health)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grdr_kit_schema::{AgentDetected, AgentDiscoveryKind, CaptureLevel};
+    use grdr_kit_schema::{
+        AgentDetected, AgentDiscoveryKind, CaptureLevel, ChannelKind, ControlPoint, KIT_SCHEMA_REV,
+        KitEnvelope, KitIdentity, ProtoTimestamp, ProvenanceKind, Source,
+    };
     use jiff::Timestamp;
 
     struct FixedClock;
@@ -622,7 +413,6 @@ mod tests {
                 capacity: 2,
                 max_subscribers: 4,
                 max_sources: 4,
-                gap_cadence_ms: 10,
             },
             broken_filter,
             Arc::new(FixedClock),
@@ -646,7 +436,74 @@ mod tests {
         assert_eq!(guard.gaps.total_drop_count, 3);
         assert_eq!(guard.gaps.first_dropped_seq, Some(1));
         assert_eq!(guard.gaps.last_dropped_seq, Some(3));
-        assert_eq!(guard.last_gap_emitted_ms, None);
         assert_eq!(guard.next_seq, 6);
+    }
+
+    fn envelope_seq(event: &KitEvent) -> u64 {
+        event.envelope.as_ref().map_or(0, |e| e.seq)
+    }
+
+    #[test]
+    fn repeated_overflow_keeps_seq_monotonic_and_gap_ranges_exact() {
+        let hub = SubscriberHub::new(
+            SubscriberHubConfig {
+                capacity: 2,
+                max_subscribers: 4,
+                max_sources: 4,
+            },
+            Arc::new(
+                CaptureFilter::new(CaptureLevel::Metadata, &[0x11u8; 32], &[0x22u8; 32])
+                    .expect("filter"),
+            ),
+            Arc::new(FixedClock),
+            HealthEnvelopeTemplate {
+                kit_version: "0.1.0".to_owned(),
+                host_id: "host".to_owned(),
+                user_id: None,
+            },
+        );
+        let rx = hub.subscribe().expect("subscribe");
+        let mut delivered = Vec::new();
+        let drain = |delivered: &mut Vec<KitEvent>| {
+            while let Some(ev) = rx.try_recv().expect("try_recv") {
+                delivered.push(ev);
+            }
+        };
+
+        // Stream seq 1..=5: 1..=3 dropped. Read one event, then overflow again before draining.
+        for n in 1..=5 {
+            hub.publish_filtered(dummy_event(n)).expect("publish");
+        }
+        let first = rx.try_recv().expect("try_recv").expect("health first");
+        delivered.push(first);
+        for n in 6..=8 {
+            hub.publish_filtered(dummy_event(n)).expect("publish");
+        }
+        drain(&mut delivered);
+
+        let seqs: Vec<u64> = delivered.iter().map(envelope_seq).collect();
+        assert!(
+            seqs.windows(2).all(|w| w[0] < w[1]),
+            "seq must be strictly increasing: {seqs:?}"
+        );
+        let health_ranges: Vec<_> = delivered
+            .iter()
+            .filter_map(|ev| match &ev.payload {
+                Some(kit_event::Payload::KitHealth(h)) => {
+                    Some((h.first_dropped_seq, h.last_dropped_seq, h.total_drop_count))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            health_ranges,
+            vec![(Some(1), Some(3), 3), (Some(4), Some(6), 3)]
+        );
+        let detected: Vec<u64> = delivered
+            .iter()
+            .filter(|e| matches!(e.payload, Some(kit_event::Payload::AgentDetected(_))))
+            .map(envelope_seq)
+            .collect();
+        assert_eq!(detected, vec![7, 8]);
     }
 }

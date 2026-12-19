@@ -25,6 +25,7 @@ pub mod error;
 pub mod filter;
 mod os_fs;
 pub mod queue;
+mod queue_gaps;
 mod runtime;
 pub mod source;
 

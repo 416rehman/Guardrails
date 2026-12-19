@@ -435,6 +435,7 @@ components:
         - AGENT_REMOVAL_REASON_CONFIG_REMOVED
         - AGENT_REMOVAL_REASON_IDLE_TIMEOUT
         - AGENT_REMOVAL_REASON_KIT_STOPPED
+        - AGENT_REMOVAL_REASON_SUPERSEDED
       description: Reason an agent instance left the active inventory on the host (closed enum).
     grdr.kit.v1alpha1.AgentRemoved:
       type: object

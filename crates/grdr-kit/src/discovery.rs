@@ -222,11 +222,8 @@ impl DiscoverySource {
         agent_id: &str,
         program_id: &str,
         prev_meta: Option<&SnapshotMeta>,
+        reason: AgentRemovalReason,
     ) -> SourceObservation {
-        let reason = match prev_meta {
-            Some(m) if m.vendor_declared || m.is_config_only => AgentRemovalReason::ConfigRemoved,
-            _ => AgentRemovalReason::Uninstalled,
-        };
         let instance_id = self.instance_id(agent_id, program_id);
         SourceObservation {
             identity: KitIdentity {
@@ -314,6 +311,7 @@ impl TelemetrySource for DiscoverySource {
                             &entry.agent_id,
                             before,
                             prev,
+                            AgentRemovalReason::Superseded,
                         ));
                     }
                     observations.push(self.build_detected_observation(&entry.agent_id, pid, meta));
@@ -325,7 +323,18 @@ impl TelemetrySource for DiscoverySource {
                         .as_deref()
                         .or_else(|| prev.map(|m| m.program_id.as_str()))
                         .unwrap_or("");
-                    observations.push(self.build_removed_observation(&entry.agent_id, pid, prev));
+                    let reason = match prev {
+                        Some(m) if m.vendor_declared || m.is_config_only => {
+                            AgentRemovalReason::ConfigRemoved
+                        }
+                        _ => AgentRemovalReason::Uninstalled,
+                    };
+                    observations.push(self.build_removed_observation(
+                        &entry.agent_id,
+                        pid,
+                        prev,
+                        reason,
+                    ));
                 }
             }
         }

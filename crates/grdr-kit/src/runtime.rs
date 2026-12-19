@@ -20,9 +20,8 @@ use jiff::Timestamp;
 use crate::config::{KitConfig, validate_kit_config};
 use crate::error::KitError;
 use crate::filter::CaptureFilter;
-use crate::queue::{
-    HealthEnvelopeTemplate, SubscriberHub, SubscriberHubConfig, build_kit_health_event,
-};
+use crate::queue::{SubscriberHub, SubscriberHubConfig};
+use crate::queue_gaps::{HealthEnvelopeTemplate, build_kit_health_event};
 use crate::source::{TelemetrySource, build_sources};
 use crate::version;
 
@@ -113,7 +112,6 @@ pub(crate) fn spawn_runtime(
         capacity: validated.queue_capacity,
         max_subscribers: validated.max_subscribers,
         max_sources: limits.kit.max_sources,
-        gap_cadence_ms: validated.gap_report_cadence_ms,
     };
     let hub = SubscriberHub::new(
         hub_cfg,
@@ -476,7 +474,6 @@ mod tests {
                 capacity: 16,
                 max_subscribers: 4,
                 max_sources: 4,
-                gap_cadence_ms: 100,
             },
             Arc::clone(&filter),
             Arc::clone(&clock),

@@ -86,6 +86,7 @@ rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"
 regex = "1.13"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "charset"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+rustix = { version = "1.1", default-features = false, features = ["std", "system"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
 rustls-pki-types = { version = "1.16", default-features = false, features = ["std"] }
