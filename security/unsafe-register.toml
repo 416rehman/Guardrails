@@ -3067,7 +3067,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_registry.rs"
 symbol = "RegKeyGuard::drop"
-lines = "14-22"
+lines = "33-41"
 invariant = "Closes a non-null HKEY opened via RegOpenKeyExW at most once on drop via RegCloseKey."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
@@ -3075,9 +3075,9 @@ verification = ["cargo test -p grdr-peer-os"]
 [[entry]]
 crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/win_registry.rs"
-symbol = "read_hklm_update_authority"
-lines = "38-90"
-invariant = "Passes null-terminated UTF-16 subkey and value strings to RegOpenKeyExW and RegQueryValueExW into a stack 256-byte buffer bounded by buf_len while RegKeyGuard owns hkey."
+symbol = "read_hklm_values"
+lines = "103-159"
+invariant = "Passes a null-terminated UTF-16 subkey and one null-terminated UTF-16 value name per read to RegOpenKeyExW and RegQueryValueExW into a stack 256-byte buffer bounded by buf_len while RegKeyGuard owns hkey; only the buf_len bytes the call reports are decoded."
 owner = "endpoint"
 verification = ["cargo test -p grdr-peer-os"]
 
