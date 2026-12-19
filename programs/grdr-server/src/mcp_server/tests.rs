@@ -1128,88 +1128,21 @@ async fn mcp_inventory_and_coverage_isolate_tenants_and_exclude_unenrolled_devic
         );
     }
 
-    // 2. org-2 token sees only org-2's device, agent, MCP, artifact, never DEFAULT_TENANT or unenrolled.
-    let (_, _, org2_search) = mcp_rpc(
-        &app,
-        &tokens["tok-mcp-org2-inventory"],
-        "tools/call",
-        json!({ "name": "search_inventory", "arguments": {} }),
-    )
-    .await;
-    let org2_search_raw = serde_json::to_string(&org2_search).unwrap();
-    assert!(org2_search_raw.contains("org2-secret-host"));
-    assert!(!org2_search_raw.contains(&sample_default_id));
-    assert!(!org2_search_raw.contains("unenrolled-secret-host"));
-    assert_eq!(
-        org2_search["result"]["structuredContent"]["artifactCount"],
-        1
-    );
-
-    let (_, _, org2_cov) = mcp_rpc(
-        &app,
-        &tokens["tok-mcp-org2-inventory"],
-        "tools/call",
-        json!({ "name": "get_coverage", "arguments": {} }),
-    )
-    .await;
-    assert_eq!(org2_cov["result"]["structuredContent"]["totalDevices"], 1);
-    assert_eq!(org2_cov["result"]["structuredContent"]["totalAgents"], 1);
-    assert_eq!(
-        org2_cov["result"]["structuredContent"]["totalMcpServers"],
-        1
-    );
-
-    for method in [
-        "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
-        "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",
-        "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents",
-        "/grdr.api.inventory.v1alpha1.InventoryService/ListMcpServers",
-        "/grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts",
-    ] {
-        let (st, _, body) = mcp_rpc(
-            &app,
-            &tokens["tok-mcp-org2-inventory"],
-            "tools/call",
-            json!({ "name": "call_read_method", "arguments": { "method": method } }),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "{method}: {body}");
-        let raw = serde_json::to_string(&body).unwrap();
-        assert!(
-            !raw.contains(&sample_default_id),
-            "{method} leaked default org: {raw}"
-        );
-        assert!(
-            !raw.contains("unenrolled-marker"),
-            "{method} leaked unenrolled: {raw}"
-        );
-        assert!(
-            !raw.contains("unenrolled-secret-host"),
-            "{method} leaked unenrolled host: {raw}"
-        );
-    }
-
-    // 3. Tenant with zero enrolled devices (org-3) receives empty inventory and zero counts.
-    let (_, _, org3_cov) = mcp_rpc(
-        &app,
-        &tokens["tok-mcp-org3-inventory"],
-        "tools/call",
-        json!({ "name": "get_coverage", "arguments": {} }),
-    )
-    .await;
-    assert_eq!(org3_cov["result"]["structuredContent"]["totalDevices"], 0);
-    for method in inventory_methods {
-        let (_, _, body) = mcp_rpc(
-            &app,
-            &tokens["tok-mcp-org3-inventory"],
-            "tools/call",
-            json!({ "name": "call_read_method", "arguments": { "method": method } }),
-        )
-        .await;
-        let raw = serde_json::to_string(&body).unwrap();
-        assert!(!raw.contains(&sample_default_id), "{method}: {raw}");
-        assert!(!raw.contains("org2-marker"), "{method}: {raw}");
-        assert!(!raw.contains("unenrolled-marker"), "{method}: {raw}");
+    // 2. A token minted for another organisation, with or without devices, is refused by this
+    // organisation's endpoint and reveals nothing from it.
+    for alias in ["tok-mcp-org2-inventory", "tok-mcp-org3-inventory"] {
+        for params in [
+            json!({ "name": "search_inventory", "arguments": {} }),
+            json!({ "name": "get_coverage", "arguments": {} }),
+            json!({ "name": "call_read_method", "arguments": { "method": inventory_methods[0] } }),
+        ] {
+            let (st, _, body) = mcp_rpc(&app, &tokens[alias], "tools/call", params).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{alias}: {body}");
+            let raw = serde_json::to_string(&body).unwrap();
+            assert!(!raw.contains(&sample_default_id), "{alias}: {raw}");
+            assert!(!raw.contains("org2-secret-host"), "{alias}: {raw}");
+            assert!(!raw.contains("unenrolled-secret-host"), "{alias}: {raw}");
+        }
     }
 }
 

@@ -38,31 +38,31 @@ pub(crate) fn try_build_operator_router_with_security(
 
     let organisation_routes = Router::new()
         .route(
-            grdr_proto::api::operator_organisation::CREATE,
+            "/grdr.operator.v1alpha1.OrganisationService/CreateOrganisation",
             post(rpc::operator_organisation::create),
         )
         .route(
-            grdr_proto::api::operator_organisation::GET,
+            "/grdr.operator.v1alpha1.OrganisationService/GetOrganisation",
             get(rpc::operator_organisation::get).post(rpc::operator_organisation::get),
         )
         .route(
-            grdr_proto::api::operator_organisation::LIST,
+            "/grdr.operator.v1alpha1.OrganisationService/ListOrganisations",
             get(rpc::operator_organisation::list).post(rpc::operator_organisation::list),
         )
         .route(
-            grdr_proto::api::operator_organisation::SUSPEND,
+            "/grdr.operator.v1alpha1.OrganisationService/SuspendOrganisation",
             post(rpc::operator_organisation::suspend),
         )
         .route(
-            grdr_proto::api::operator_organisation::RESUME,
+            "/grdr.operator.v1alpha1.OrganisationService/ResumeOrganisation",
             post(rpc::operator_organisation::resume),
         )
         .route(
-            grdr_proto::api::operator_organisation::DELETE,
+            "/grdr.operator.v1alpha1.OrganisationService/DeleteOrganisation",
             post(rpc::operator_organisation::delete),
         )
         .route(
-            grdr_proto::api::operator_organisation::CANCEL_DELETION,
+            "/grdr.operator.v1alpha1.OrganisationService/CancelOrganisationDeletion",
             post(rpc::operator_organisation::cancel_deletion),
         )
         .layer(middleware::from_fn_with_state(
