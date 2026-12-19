@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+import { num } from "./normalize";
+
 const BFF_LIVE_PATH = "/bff/live";
 export const JSON_CONTENT_TYPE = "application/json";
 
@@ -344,7 +346,7 @@ export async function requestStepUpChallenge(): Promise<StepUpChallenge> {
   const expiresRaw = res.challenge?.expiresUnix ?? res.challenge?.expires_unix;
   return {
     challenge: nonce,
-    expires_unix: typeof expiresRaw === "number" ? expiresRaw : 0,
+    expires_unix: num(expiresRaw),
   };
 }
 

@@ -17,6 +17,7 @@ json-envelope = ["dep:serde_json"]
 
 [dependencies]
 base64 = { workspace = true }
+buffa = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-fastpath = { workspace = true }
 grdr-model = { workspace = true }

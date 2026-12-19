@@ -61,7 +61,8 @@ pub async fn get_operation(State(state): State<AppState>, request: Request<Body>
                 .ok_or_else(|| operation_not_found(id))?;
             Ok((
                 GetOperationResponse {
-                    operation: Some(to_operation(job)),
+                    operation: Some(to_operation(job)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -97,7 +98,9 @@ pub async fn list_operations(State(state): State<AppState>, request: Request<Bod
                         next_page_token,
                         has_more,
                         ..PageInfo::default()
-                    }),
+                    })
+                    .into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -121,7 +124,8 @@ pub async fn cancel_operation(State(state): State<AppState>, request: Request<Bo
             let job = state.cancel_operation(&auth, job_id(&req.name)?).await?;
             Ok((
                 CancelOperationResponse {
-                    operation: Some(to_operation(job)),
+                    operation: Some(to_operation(job)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -159,7 +163,8 @@ pub async fn wait_operation(State(state): State<AppState>, request: Request<Body
                 if is_terminal(&job.state) || now >= deadline {
                     return Ok((
                         WaitOperationResponse {
-                            operation: Some(to_operation(job)),
+                            operation: Some(to_operation(job)).into(),
+                            ..Default::default()
                         },
                         None,
                     ));
@@ -255,6 +260,7 @@ pub(crate) fn to_operation(job: JobRecord) -> Operation {
             Some(OperationError {
                 code: sanitize_untrusted_text(&error_code),
                 message: sanitize_untrusted_text(&message),
+                ..Default::default()
             }),
         ),
         JobState::Cancelled { finished_at_ms } => (OperationState::Cancelled, finished_at_ms, None),
@@ -263,11 +269,12 @@ pub(crate) fn to_operation(job: JobRecord) -> Operation {
         name: format!("{NAME_PREFIX}{}", job.id),
         kind: sanitize_untrusted_text(&job.kind),
         done: !matches!(state, OperationState::Queued | OperationState::Running),
-        state: state as i32,
-        error,
+        state: state.into(),
+        error: error.into(),
         not_before_ms: job.not_before_ms,
         finished_at_ms,
         attempts: job.attempts,
+        ..Default::default()
     }
 }
 

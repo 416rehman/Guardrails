@@ -1,19 +1,23 @@
 # grdr-proto
 
-The Rust types for every message that Guardrails sends over a network or between its own programs.
+The Rust protobuf types, descriptors, and canonical proto3 JSON helpers for every message Guardrails sends over a network or between its programs.
 
 ## Who uses it
 
-Contributors working on the server, the web console or the endpoint programs. If you only run Guardrails, you never touch this crate.
+Contributors working on the server, the web console, the SDK/wire layer, or the endpoint programs. If you only run Guardrails, you never touch this crate directly.
 
 ## What it holds
 
-- The API messages for each service the server offers: overview, inventory, verdicts, policy, sessions, response, tenancy, operator and surfaces (`src/api/`).
-- Shared enums, identifiers and resources used by all of them (`src/common/`).
-- Activity reads (`api::activity`): `Lens`, `ActivityEvent`, the `ActivityService` and `SavedViewService` messages, and `common::Coverage`, which every Activity answer carries. The field options `groupable`, `facet`, `bubbleup` and `rollup` (`common::Grouping`, `FacetVisibility`, `RollupGrain`) say how each `ActivityEvent` field may be used.
-- A compiled descriptor of the schema (`descriptors/proto.binpb`) and code to keep unknown fields intact when a message is read and written again.
+- Generated Buffa types (`src/gen/`, emitted by `protoc-gen-buffa` via `buf generate`), exposed as:
+  - `api`: the nine `grdr.api.<area>.v1alpha1` service packages (`overview`, `inventory`, `operations`, `policy`, `activity`, `response`, `surfaces`, `tenancy`, `verdict`).
+  - `operator`: the isolated `grdr.operator.v1alpha1` Operator Plane messages, kept separate from `api`.
+  - `common`: shared enums, `ErrorInfo`, `ErrorDetail`, `PageInfo`, `RevisionMeta`, method option descriptors (`MethodDescriptor`), and generated enum filter tables (`common::enum_tables`).
+- Canonical proto3 JSON validation and decoding (`proto3_json`): rejects unknown JSON keys, accepts both `lowerCamelCase` and `snake_case` field keys, validates against the embedded descriptor set, and supports strict enum checking alongside temporary pre-`#941` `(wire_name)` compatibility.
+- Dynamic `(wire_name)` enum resolution (`wire_lookup`) driven by descriptor metadata rather than hand-written match tables.
+- Committed schema descriptor set (`descriptors/proto.binpb`) and unknown binary field helpers (`unknown_fields`) so offline Cargo builds never invoke `buf` or `protoc`.
+- Transitional canonical and internal IPC structs (`canonical`), scoped to `#938`.
 
-The source of truth for the message shapes is the `.proto` files in [`contracts/proto/`](../../contracts/proto/). This crate follows them. A test (`tests/descriptor_parity.rs`) fails when the two drift apart.
+The source of truth for all message shapes is [`contracts/proto/`](../../contracts/proto/). Integration tests in [`tests/descriptor_parity.rs`](tests/descriptor_parity.rs) fail if committed code or `descriptors/proto.binpb` drift from the `.proto` sources.
 
 ## Use it
 
@@ -23,18 +27,25 @@ Inside the workspace:
 grdr-proto = { workspace = true }
 ```
 
-Run its tests:
+Run its tests and wasm32 check:
 
 ```sh
 cargo test -p grdr-proto --locked
+cargo check --target wasm32-unknown-unknown -p grdr-proto --locked
+```
+
+When editing `.proto` files under `contracts/proto/`, regenerate committed Rust sources and descriptors:
+
+```sh
+node scripts/dev/proto-gate.mjs
 ```
 
 ## Status
 
-Every service package is at version `v1alpha1`, so field names and shapes can still change before a stable release.
+Service packages are at version `v1alpha1`, so field names and shapes can still change before a stable release.
 
 ## Related
 
-- [`contracts/proto`](../../contracts/proto/): the message definitions.
-- [`grdr-model`](../grdr-model/): the plain data types the rest of the code uses, converted to and from these messages.
-- [`grdr-server`](../../programs/grdr-server/): serves these messages to the web console.
+- [`contracts/proto`](../../contracts/proto/): the `.proto` schema definitions and `buf.gen.yaml`.
+- [`grdr-model`](../grdr-model/): domain types and proto conversions.
+- [`grdr-server`](../../programs/grdr-server/): serves the `grdr.api` and `grdr.operator` Connect and REST APIs.

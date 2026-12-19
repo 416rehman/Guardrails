@@ -7,32 +7,9 @@ use super::methods_operations::OPERATIONS_METHODS;
 use super::methods_operator::OPERATOR_METHODS;
 use super::methods_support::SUPPORT_ACCESS_METHODS;
 use super::methods_surfaces::SURFACES_METHODS;
-use super::types::{AuditClass, ConfirmClass, RateClass};
+use crate::generated::grdr::common::v1alpha1::{AuditClass, ConfirmClass, RateClass};
 
 const ROLE_SVC: &str = "grdr.api.tenancy.v1alpha1.RoleService";
-
-const fn role_rpc(
-    method: &'static str,
-    path: &'static str,
-    idempotency: IdempotencyLevel,
-    permission: &'static str,
-    audit: AuditClass,
-    rate_class: RateClass,
-    confirm: ConfirmClass,
-) -> MethodDescriptor {
-    MethodDescriptor {
-        service: ROLE_SVC,
-        method,
-        path,
-        idempotency,
-        permission,
-        audit,
-        rate_class,
-        confirm,
-        mcp_exposed: false,
-        collection: None,
-    }
-}
 
 pub const ROLE_METHODS: &[MethodDescriptor] = &[
     role_rpc(
@@ -72,6 +49,29 @@ pub const ROLE_METHODS: &[MethodDescriptor] = &[
         ConfirmClass::Consequence,
     ),
 ];
+
+const fn role_rpc(
+    method: &'static str,
+    path: &'static str,
+    idempotency: IdempotencyLevel,
+    permission: &'static str,
+    audit: AuditClass,
+    rate_class: RateClass,
+    confirm: ConfirmClass,
+) -> MethodDescriptor {
+    MethodDescriptor {
+        service: ROLE_SVC,
+        method,
+        path,
+        idempotency,
+        permission,
+        audit,
+        rate_class,
+        confirm,
+        mcp_exposed: false,
+        collection: None,
+    }
+}
 
 /// Every RPC method the server serves, across the method tables.
 pub fn served_methods() -> impl Iterator<Item = &'static MethodDescriptor> {

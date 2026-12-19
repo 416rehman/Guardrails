@@ -239,7 +239,7 @@ impl StatelessEngine {
             format!("epoch-{}", bundle.epoch),
             next_packs,
             self.install_profile,
-            grdr_model::proto_conv::proto_to_approval_grade(bundle.device_max_grade)
+            grdr_model::proto_conv::proto_to_approval_grade(bundle.device_max_grade.into())
                 .unwrap_or(ApprovalGrade::G0),
         )?;
         let mut entropy = CryptoEntropy;

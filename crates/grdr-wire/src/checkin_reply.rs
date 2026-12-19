@@ -122,19 +122,25 @@ fn refuse(detail: &str) -> WireError {
 #[must_use]
 pub fn checkin_reply_to_proto(reply: &DeviceCheckinResponse) -> pb::DeviceCheckinResponse {
     pb::DeviceCheckinResponse {
-        device: Some(device_to_proto(&reply.device)),
+        device: device_to_proto(&reply.device).into(),
         packs: reply.packs.iter().map(pack_to_proto).collect(),
         grants: reply.grants.iter().map(grant_to_proto).collect(),
-        kill_switch: Some(kill_switch_to_proto(&reply.kill_switch)),
+        kill_switch: kill_switch_to_proto(&reply.kill_switch).into(),
         server_time: reply.server_time.to_string(),
         trusted_keys: reply.trusted_keys.iter().map(key_to_proto).collect(),
         tls_pins: reply.tls_pins.clone(),
-        enrolment: reply.enrolment.as_ref().map(|e| pb::DeviceEnrolment {
-            org_id: e.org_id.clone(),
-            admission: admission_name(e.admission).to_owned(),
-            readers: e.readers.clone(),
-            locked_rules: e.locked_rules.clone(),
-        }),
+        enrolment: reply
+            .enrolment
+            .as_ref()
+            .map(|e| pb::DeviceEnrolment {
+                org_id: e.org_id.clone(),
+                admission: admission_name(e.admission).to_owned(),
+                readers: e.readers.clone(),
+                locked_rules: e.locked_rules.clone(),
+                ..Default::default()
+            })
+            .into(),
+        ..Default::default()
     }
 }
 
@@ -170,14 +176,24 @@ fn decode_enrolment(raw: pb::DeviceEnrolment) -> Result<DeviceEnrolment, WireErr
 
 /// Decode the Connect JSON bytes of a check-in reply into the device-side model.
 pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse, WireError> {
-    let message: pb::DeviceCheckinResponse = serde_json::from_slice(reply_bytes)
-        .map_err(|e| WireError::Codec(format!("check-in reply is not Connect JSON: {e}")))?;
+    if reply_bytes.is_empty() {
+        return Err(WireError::Codec(
+            "check-in reply is empty Connect JSON".into(),
+        ));
+    }
+    let message: pb::DeviceCheckinResponse = grdr_proto::proto3_json::decode_proto3_json_slice(
+        reply_bytes,
+        grdr_proto::proto3_json::ProtoJsonOptions::client_tolerant(),
+    )
+    .map_err(|e| WireError::Codec(format!("check-in reply is not Connect JSON: {e}")))?;
     let codec = |e: String| WireError::Codec(format!("check-in reply field invalid: {e}"));
     let device = message
         .device
+        .into_option()
         .ok_or_else(|| WireError::Codec("check-in reply has no device".into()))?;
     let kill_switch = message
         .kill_switch
+        .into_option()
         .ok_or_else(|| WireError::Codec("check-in reply has no kill switch state".into()))?;
     let server_time = message
         .server_time
@@ -203,7 +219,11 @@ pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse,
             .map(|k| proto_to_key(k).map_err(codec))
             .collect::<Result<_, _>>()?,
         tls_pins: proto_to_spki_pins(message.tls_pins).map_err(codec)?,
-        enrolment: message.enrolment.map(decode_enrolment).transpose()?,
+        enrolment: message
+            .enrolment
+            .into_option()
+            .map(decode_enrolment)
+            .transpose()?,
     })
 }
 
@@ -280,6 +300,20 @@ mod tests {
     }
 
     #[test]
+    fn decode_tolerates_fields_a_newer_server_adds() {
+        let fleet = SigningKeypair::generate().expect("fleet");
+        let reply = sample_reply(&fleet);
+        let mut json: serde_json::Value =
+            serde_json::to_value(checkin_reply_to_proto(&reply)).expect("encode");
+        let root = json.as_object_mut().expect("object");
+        root.insert("fieldFromNewerServer".into(), serde_json::json!({"a": 1}));
+        let bytes = serde_json::to_vec(&json).expect("encode");
+        assert_eq!(decode_checkin_reply(&bytes).expect("decode"), reply);
+        let dup = br#"{"device":{},"device":{}}"#;
+        assert!(decode_checkin_reply(dup).is_err());
+    }
+
+    #[test]
     fn decode_refuses_missing_parts_and_malformed_input() {
         assert!(decode_checkin_reply(b"{}").is_err());
         assert!(decode_checkin_reply(b"not json").is_err());
@@ -293,10 +327,9 @@ b",
             ),
         ] {
             let mut proto = checkin_reply_to_proto(&sample_reply(&fleet));
-            if let Some(enrolment) = proto.enrolment.as_mut() {
-                enrolment.admission = admission.into();
-                enrolment.org_id = org.into();
-            }
+            let enrolment = proto.enrolment.get_or_insert_default();
+            enrolment.admission = admission.into();
+            enrolment.org_id = org.into();
             let bytes = serde_json::to_vec(&proto).expect("encode");
             assert!(decode_checkin_reply(&bytes).is_err(), "{admission} {org:?}");
         }

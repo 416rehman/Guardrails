@@ -526,7 +526,7 @@ mod tests {
     }
 
     async fn apply_works_council(state: &AppState) -> grdr_proto::common::RevisionMeta {
-        use grdr_proto::api::operator::StageConfigRevisionRequest;
+        use grdr_proto::operator::StageConfigRevisionRequest;
         let (staged, _) = state
             .stage_config_revision(
                 StageConfigRevisionRequest {
@@ -536,6 +536,7 @@ mod tests {
                     otlp_enabled: false,
                     release_channel: "stable".into(),
                     summary: "Works council ceiling".into(),
+                    ..Default::default()
                 },
                 &operator(),
                 None,
@@ -570,7 +571,7 @@ mod tests {
         otlp: bool,
         summary: &str,
     ) -> grdr_proto::common::RevisionMeta {
-        use grdr_proto::api::operator::StageConfigRevisionRequest;
+        use grdr_proto::operator::StageConfigRevisionRequest;
         let (staged, _) = state
             .stage_config_revision(
                 StageConfigRevisionRequest {
@@ -580,6 +581,7 @@ mod tests {
                     otlp_enabled: otlp,
                     release_channel: "stable".into(),
                     summary: summary.into(),
+                    ..Default::default()
                 },
                 &operator(),
                 None,
@@ -1129,7 +1131,7 @@ mod tests {
     async fn a_store_restored_and_advanced_to_the_same_version_is_enforced_as_divergence() {
         use crate::store::kv::Expect;
         use grdr_ports::operator_namespaces::OPERATOR_GOVERNANCE;
-        use grdr_proto::api::operator::StageConfigRevisionRequest;
+        use grdr_proto::operator::StageConfigRevisionRequest;
 
         let a = AppState::init(super::super::StorageBackend::Memory, false).unwrap();
         let (_, backup) = a
@@ -1145,6 +1147,7 @@ mod tests {
                     otlp_enabled: true,
                     release_channel: "stable".into(),
                     summary: "Wide ceiling".into(),
+                    ..Default::default()
                 },
                 &operator(),
                 None,
@@ -1231,6 +1234,7 @@ mod tests {
                         otlp_enabled: false,
                         release_channel: "stable".into(),
                         summary: "Local narrow ceiling after restore".into(),
+                        ..Default::default()
                     },
                     &operator(),
                     None,

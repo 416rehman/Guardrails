@@ -7,8 +7,9 @@ use std::future::Future;
 
 use axum::body::{Body, to_bytes};
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, Method, Uri};
 use axum::response::Response;
-use prost::Message;
+use buffa::{Message, MessageName};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -16,7 +17,10 @@ use grdr_proto::common::{AuditClass, IdempotencyLevel, MethodDescriptor, Revisio
 
 use crate::auth::{AuthContext, AuthPlane};
 use crate::confirm::{ConfirmRequestTarget, try_preview_rpc, verify_rpc_execution};
-use crate::connect_codec::{decode_connect_request, encode_connect_response};
+use crate::connect_codec::{
+    decode_connect_prost_request, decode_connect_request, encode_connect_prost_response,
+    encode_connect_response,
+};
 use crate::connect_error::{
     ApiError, CODE_API_BAD_REQUEST, WireEncoding, apply_common_headers, encode_connect_error,
 };
@@ -26,6 +30,38 @@ use crate::store::access_audit::AccessChannel;
 use super::AuditedResponse;
 use super::access;
 use super::contract::{self, Replay, RpcContract};
+
+pub(super) trait WireRequest: ConfirmRequestTarget + Sized + Send + 'static {
+    fn decode_connect(
+        desc: &MethodDescriptor,
+        http_method: &Method,
+        headers: &HeaderMap,
+        uri: &Uri,
+        body: &axum::body::Bytes,
+        max_json_depth: usize,
+    ) -> Result<(WireEncoding, Self), ApiError>;
+
+    fn encode_proto(&self) -> Vec<u8>;
+
+    fn audit_json(&self) -> serde_json::Value;
+}
+
+pub(super) trait WireResponse: Sized + Send + 'static {
+    fn encode_connect(
+        &self,
+        encoding: WireEncoding,
+        http_method: &Method,
+        headers: &HeaderMap,
+        request_id: &str,
+        etag: Option<&str>,
+    ) -> Response;
+
+    fn audit_json(&self) -> serde_json::Value;
+}
+
+pub(super) struct BuffaMsg<T>(pub(super) T);
+
+pub(super) struct ProstMsg<T>(pub(super) T);
 
 /// One call past authorisation and its quota.
 pub(super) struct Call {
@@ -49,6 +85,129 @@ struct Execution {
 enum ExecuteFailure {
     PreExecution(ApiError),
     Handler(ApiError),
+}
+
+impl<T: ConfirmRequestTarget> ConfirmRequestTarget for BuffaMsg<T> {
+    fn preview_summary(&self, desc: &MethodDescriptor) -> String {
+        self.0.preview_summary(desc)
+    }
+
+    fn expected_typed_name(&self) -> Option<String> {
+        self.0.expected_typed_name()
+    }
+}
+
+impl<T: ConfirmRequestTarget> ConfirmRequestTarget for ProstMsg<T> {
+    fn preview_summary(&self, desc: &MethodDescriptor) -> String {
+        self.0.preview_summary(desc)
+    }
+
+    fn expected_typed_name(&self) -> Option<String> {
+        self.0.expected_typed_name()
+    }
+}
+
+impl<T> WireRequest for BuffaMsg<T>
+where
+    T: Message
+        + MessageName
+        + DeserializeOwned
+        + Serialize
+        + ConfirmRequestTarget
+        + Default
+        + Send
+        + 'static,
+{
+    fn decode_connect(
+        desc: &MethodDescriptor,
+        http_method: &Method,
+        headers: &HeaderMap,
+        uri: &Uri,
+        body: &axum::body::Bytes,
+        max_json_depth: usize,
+    ) -> Result<(WireEncoding, Self), ApiError> {
+        decode_connect_request::<T>(desc, http_method, headers, uri, body, max_json_depth)
+            .map(|(enc, msg)| (enc, Self(msg)))
+    }
+
+    fn encode_proto(&self) -> Vec<u8> {
+        self.0.encode_to_vec()
+    }
+
+    fn audit_json(&self) -> serde_json::Value {
+        serde_json::to_value(&self.0).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+impl<T> WireResponse for BuffaMsg<T>
+where
+    T: Message + Serialize + Send + 'static,
+{
+    fn encode_connect(
+        &self,
+        encoding: WireEncoding,
+        http_method: &Method,
+        headers: &HeaderMap,
+        request_id: &str,
+        etag: Option<&str>,
+    ) -> Response {
+        encode_connect_response(encoding, http_method, headers, request_id, etag, &self.0)
+    }
+
+    fn audit_json(&self) -> serde_json::Value {
+        serde_json::to_value(&self.0).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+impl<T> WireRequest for ProstMsg<T>
+where
+    T: prost::Message
+        + DeserializeOwned
+        + Serialize
+        + ConfirmRequestTarget
+        + Default
+        + Send
+        + 'static,
+{
+    fn decode_connect(
+        desc: &MethodDescriptor,
+        http_method: &Method,
+        headers: &HeaderMap,
+        uri: &Uri,
+        body: &axum::body::Bytes,
+        max_json_depth: usize,
+    ) -> Result<(WireEncoding, Self), ApiError> {
+        decode_connect_prost_request::<T>(desc, http_method, headers, uri, body, max_json_depth)
+            .map(|(enc, msg)| (enc, Self(msg)))
+    }
+
+    fn encode_proto(&self) -> Vec<u8> {
+        self.0.encode_to_vec()
+    }
+
+    fn audit_json(&self) -> serde_json::Value {
+        serde_json::to_value(&self.0).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+impl<T> WireResponse for ProstMsg<T>
+where
+    T: prost::Message + Serialize + Send + 'static,
+{
+    fn encode_connect(
+        &self,
+        encoding: WireEncoding,
+        http_method: &Method,
+        headers: &HeaderMap,
+        request_id: &str,
+        etag: Option<&str>,
+    ) -> Response {
+        encode_connect_prost_response(encoding, http_method, headers, request_id, etag, &self.0)
+    }
+
+    fn audit_json(&self) -> serde_json::Value {
+        serde_json::to_value(&self.0).unwrap_or(serde_json::Value::Null)
+    }
 }
 
 impl ExecuteFailure {
@@ -75,14 +234,8 @@ impl Call {
         handler: F,
     ) -> Response
     where
-        Req: Message
-            + DeserializeOwned
-            + Serialize
-            + ConfirmRequestTarget
-            + Default
-            + Send
-            + 'static,
-        Resp: Message + Serialize + Default + Send + 'static,
+        Req: WireRequest,
+        Resp: WireResponse,
         F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
     {
@@ -100,18 +253,19 @@ impl Call {
             }
         };
 
-        let (enc, req_msg) = match decode_connect_request::<Req>(
+        let (enc, req_msg) = match Req::decode_connect(
             self.desc,
             &parts.method,
             &parts.headers,
             &parts.uri,
             &bytes,
+            state.limits.server.rest.json_max_depth,
         ) {
             Ok(pair) => pair,
             Err(err) => return fail(&err),
         };
 
-        let canonical_bytes = req_msg.encode_to_vec();
+        let canonical_bytes = req_msg.encode_proto();
         if let Some(preview_res) = try_preview_rpc(
             &state,
             &self.auth,
@@ -179,8 +333,8 @@ impl Call {
         handler: F,
     ) -> Result<(Resp, Option<RevisionMeta>), ExecuteFailure>
     where
-        Req: Message + Serialize + ConfirmRequestTarget,
-        Resp: Message + Serialize,
+        Req: WireRequest,
+        Resp: WireResponse,
         F: FnOnce(AppState, AuthContext, Req) -> Fut,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>>,
     {
@@ -212,8 +366,8 @@ impl Call {
             &req_msg,
         )
         .map_err(ExecuteFailure::PreExecution)?;
-        let audited_request = (desc.audit == AuditClass::SensitiveRead)
-            .then(|| serde_json::to_value(&req_msg).unwrap_or(serde_json::Value::Null));
+        let audited_request =
+            (desc.audit == AuditClass::SensitiveRead).then(|| req_msg.audit_json());
 
         let mut call_auth = self.auth.clone();
         if let Some(ev) = &confirm_evidence {
@@ -244,7 +398,7 @@ impl Call {
         }
 
         let audit_entry = if let Some(request) = audited_request {
-            let response = serde_json::to_value(&done.response).unwrap_or(serde_json::Value::Null);
+            let response = done.response.audit_json();
             let organisation = done
                 .accessed_organisation
                 .as_deref()
@@ -282,8 +436,8 @@ impl Call {
 impl Execution {
     async fn run<Req, Resp, F, Fut>(self, req_msg: Req, handler: F) -> Response
     where
-        Req: Message + Serialize + ConfirmRequestTarget,
-        Resp: Message + Serialize,
+        Req: WireRequest,
+        Resp: WireResponse,
         F: FnOnce(AppState, AuthContext, Req) -> Fut,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>>,
     {
@@ -302,13 +456,12 @@ impl Execution {
             .as_ref()
             .is_err_and(ExecuteFailure::should_abort_replay);
         let response = match outcome {
-            Ok((resp_msg, rev)) => encode_connect_response(
+            Ok((resp_msg, rev)) => resp_msg.encode_connect(
                 enc,
                 &parts.method,
                 &parts.headers,
                 &call.request_id,
                 rev.as_ref().map(|r| r.etag.as_str()),
-                &resp_msg,
             ),
             Err(failure) => encode_connect_error(enc, &call.request_id, &failure.into_error()),
         };

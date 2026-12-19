@@ -100,7 +100,9 @@ impl Fleet {
         leaving: bool,
     ) -> (StatusCode, Option<DeviceCheckinResponse>) {
         let mut report = device.report("laptop-7");
-        report["leaving"] = json!(leaving);
+        if token.is_none() || leaving {
+            report["leaving"] = json!(leaving);
+        }
         let path = if token.is_some() {
             ENROL_DEVICE_PATH
         } else {

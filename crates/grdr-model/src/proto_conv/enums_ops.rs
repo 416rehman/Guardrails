@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use buffa::EnumValue;
 use grdr_proto::common as pb;
 
 use crate::{
@@ -33,119 +34,139 @@ pub(crate) fn validate_other_label(
     Ok(Some(val))
 }
 
-pub fn finding_class_to_proto(val: FindingClass) -> i32 {
-    match val {
-        FindingClass::Threat => pb::FindingClass::Threat as i32,
-        FindingClass::PolicyViolation => pb::FindingClass::PolicyViolation as i32,
-        FindingClass::Overeager => pb::FindingClass::Overeager as i32,
-        FindingClass::Tamper => pb::FindingClass::Tamper as i32,
-        FindingClass::CoverageGap => pb::FindingClass::CoverageGap as i32,
-        FindingClass::Other => pb::FindingClass::Other as i32,
+pub fn finding_class_to_proto(val: FindingClass) -> EnumValue<pb::FindingClass> {
+    EnumValue::Known(match val {
+        FindingClass::Threat => pb::FindingClass::FINDING_CLASS_THREAT,
+        FindingClass::PolicyViolation => pb::FindingClass::FINDING_CLASS_POLICY_VIOLATION,
+        FindingClass::Overeager => pb::FindingClass::FINDING_CLASS_OVEREAGER,
+        FindingClass::Tamper => pb::FindingClass::FINDING_CLASS_TAMPER,
+        FindingClass::CoverageGap => pb::FindingClass::FINDING_CLASS_COVERAGE_GAP,
+        FindingClass::Other => pb::FindingClass::FINDING_CLASS_OTHER,
+    })
+}
+
+pub fn proto_to_finding_class(val: EnumValue<pb::FindingClass>) -> FindingClass {
+    match val.as_known() {
+        Some(
+            pb::FindingClass::FINDING_CLASS_THREAT | pb::FindingClass::FINDING_CLASS_UNSPECIFIED,
+        ) => FindingClass::Threat,
+        Some(pb::FindingClass::FINDING_CLASS_POLICY_VIOLATION) => FindingClass::PolicyViolation,
+        Some(pb::FindingClass::FINDING_CLASS_OVEREAGER) => FindingClass::Overeager,
+        Some(pb::FindingClass::FINDING_CLASS_TAMPER) => FindingClass::Tamper,
+        Some(pb::FindingClass::FINDING_CLASS_COVERAGE_GAP) => FindingClass::CoverageGap,
+        Some(pb::FindingClass::FINDING_CLASS_OTHER) | None => FindingClass::Other,
     }
 }
 
-pub fn proto_to_finding_class(val: i32) -> FindingClass {
-    match pb::FindingClass::try_from(val).ok() {
-        Some(pb::FindingClass::Threat | pb::FindingClass::Unspecified) => FindingClass::Threat,
-        Some(pb::FindingClass::PolicyViolation) => FindingClass::PolicyViolation,
-        Some(pb::FindingClass::Overeager) => FindingClass::Overeager,
-        Some(pb::FindingClass::Tamper) => FindingClass::Tamper,
-        Some(pb::FindingClass::CoverageGap) => FindingClass::CoverageGap,
-        Some(pb::FindingClass::Other) | None => FindingClass::Other,
-    }
+pub fn finding_severity_to_proto(val: FindingSeverity) -> EnumValue<pb::FindingSeverity> {
+    EnumValue::Known(match val {
+        FindingSeverity::Low => pb::FindingSeverity::FINDING_SEVERITY_LOW,
+        FindingSeverity::Medium => pb::FindingSeverity::FINDING_SEVERITY_MEDIUM,
+        FindingSeverity::High => pb::FindingSeverity::FINDING_SEVERITY_HIGH,
+        FindingSeverity::Critical => pb::FindingSeverity::FINDING_SEVERITY_CRITICAL,
+    })
 }
 
-pub fn finding_severity_to_proto(val: FindingSeverity) -> i32 {
-    match val {
-        FindingSeverity::Low => pb::FindingSeverity::Low as i32,
-        FindingSeverity::Medium => pb::FindingSeverity::Medium as i32,
-        FindingSeverity::High => pb::FindingSeverity::High as i32,
-        FindingSeverity::Critical => pb::FindingSeverity::Critical as i32,
-    }
-}
-
-pub fn proto_to_finding_severity(val: i32) -> FindingSeverity {
-    match pb::FindingSeverity::try_from(val).ok() {
-        Some(pb::FindingSeverity::Medium) => FindingSeverity::Medium,
-        Some(pb::FindingSeverity::High) => FindingSeverity::High,
-        Some(pb::FindingSeverity::Critical) => FindingSeverity::Critical,
+pub fn proto_to_finding_severity(val: EnumValue<pb::FindingSeverity>) -> FindingSeverity {
+    match val.as_known() {
+        Some(pb::FindingSeverity::FINDING_SEVERITY_MEDIUM) => FindingSeverity::Medium,
+        Some(pb::FindingSeverity::FINDING_SEVERITY_HIGH) => FindingSeverity::High,
+        Some(pb::FindingSeverity::FINDING_SEVERITY_CRITICAL) => FindingSeverity::Critical,
         _ => FindingSeverity::Low,
     }
 }
 
-pub fn finding_lifecycle_to_proto(val: FindingLifecycle) -> i32 {
-    match val {
-        FindingLifecycle::Open => pb::FindingLifecycle::Open as i32,
-        FindingLifecycle::Acknowledged => pb::FindingLifecycle::Acknowledged as i32,
-        FindingLifecycle::Contained => pb::FindingLifecycle::Contained as i32,
-        FindingLifecycle::Resolved => pb::FindingLifecycle::Resolved as i32,
+pub fn finding_lifecycle_to_proto(val: FindingLifecycle) -> EnumValue<pb::FindingLifecycle> {
+    EnumValue::Known(match val {
+        FindingLifecycle::Open => pb::FindingLifecycle::FINDING_LIFECYCLE_OPEN,
+        FindingLifecycle::Acknowledged => pb::FindingLifecycle::FINDING_LIFECYCLE_ACKNOWLEDGED,
+        FindingLifecycle::Contained => pb::FindingLifecycle::FINDING_LIFECYCLE_CONTAINED,
+        FindingLifecycle::Resolved => pb::FindingLifecycle::FINDING_LIFECYCLE_RESOLVED,
+    })
+}
+
+pub fn proto_to_finding_lifecycle(
+    val: EnumValue<pb::FindingLifecycle>,
+) -> Option<FindingLifecycle> {
+    match val.as_known()? {
+        pb::FindingLifecycle::FINDING_LIFECYCLE_OPEN => Some(FindingLifecycle::Open),
+        pb::FindingLifecycle::FINDING_LIFECYCLE_ACKNOWLEDGED => {
+            Some(FindingLifecycle::Acknowledged)
+        }
+        pb::FindingLifecycle::FINDING_LIFECYCLE_CONTAINED => Some(FindingLifecycle::Contained),
+        pb::FindingLifecycle::FINDING_LIFECYCLE_RESOLVED => Some(FindingLifecycle::Resolved),
+        pb::FindingLifecycle::FINDING_LIFECYCLE_UNSPECIFIED => None,
     }
 }
 
-pub fn proto_to_finding_lifecycle(val: i32) -> Option<FindingLifecycle> {
-    match pb::FindingLifecycle::try_from(val).ok()? {
-        pb::FindingLifecycle::Open => Some(FindingLifecycle::Open),
-        pb::FindingLifecycle::Acknowledged => Some(FindingLifecycle::Acknowledged),
-        pb::FindingLifecycle::Contained => Some(FindingLifecycle::Contained),
-        pb::FindingLifecycle::Resolved => Some(FindingLifecycle::Resolved),
-        pb::FindingLifecycle::Unspecified => None,
+pub fn artifact_kind_to_proto(val: ArtifactKind) -> EnumValue<pb::ArtifactKind> {
+    EnumValue::Known(match val {
+        ArtifactKind::Skill => pb::ArtifactKind::ARTIFACT_KIND_SKILL,
+        ArtifactKind::Rule => pb::ArtifactKind::ARTIFACT_KIND_RULE,
+        ArtifactKind::Plugin => pb::ArtifactKind::ARTIFACT_KIND_PLUGIN,
+        ArtifactKind::Command => pb::ArtifactKind::ARTIFACT_KIND_COMMAND,
+        ArtifactKind::Subagent => pb::ArtifactKind::ARTIFACT_KIND_SUBAGENT,
+        ArtifactKind::Other => pb::ArtifactKind::ARTIFACT_KIND_OTHER,
+    })
+}
+
+pub fn proto_to_artifact_kind(val: EnumValue<pb::ArtifactKind>) -> ArtifactKind {
+    match val.as_known() {
+        Some(
+            pb::ArtifactKind::ARTIFACT_KIND_SKILL | pb::ArtifactKind::ARTIFACT_KIND_UNSPECIFIED,
+        ) => ArtifactKind::Skill,
+        Some(pb::ArtifactKind::ARTIFACT_KIND_RULE) => ArtifactKind::Rule,
+        Some(pb::ArtifactKind::ARTIFACT_KIND_PLUGIN) => ArtifactKind::Plugin,
+        Some(pb::ArtifactKind::ARTIFACT_KIND_COMMAND) => ArtifactKind::Command,
+        Some(pb::ArtifactKind::ARTIFACT_KIND_SUBAGENT) => ArtifactKind::Subagent,
+        Some(pb::ArtifactKind::ARTIFACT_KIND_OTHER) | None => ArtifactKind::Other,
     }
 }
 
-pub fn artifact_kind_to_proto(val: ArtifactKind) -> i32 {
-    match val {
-        ArtifactKind::Skill => pb::ArtifactKind::Skill as i32,
-        ArtifactKind::Rule => pb::ArtifactKind::Rule as i32,
-        ArtifactKind::Plugin => pb::ArtifactKind::Plugin as i32,
-        ArtifactKind::Command => pb::ArtifactKind::Command as i32,
-        ArtifactKind::Subagent => pb::ArtifactKind::Subagent as i32,
-        ArtifactKind::Other => pb::ArtifactKind::Other as i32,
-    }
+pub fn artifact_scope_to_proto(val: ArtifactScope) -> EnumValue<pb::ArtifactScope> {
+    EnumValue::Known(match val {
+        ArtifactScope::User => pb::ArtifactScope::ARTIFACT_SCOPE_USER,
+        ArtifactScope::Workspace => pb::ArtifactScope::ARTIFACT_SCOPE_WORKSPACE,
+        ArtifactScope::Managed => pb::ArtifactScope::ARTIFACT_SCOPE_MANAGED,
+    })
 }
 
-pub fn proto_to_artifact_kind(val: i32) -> ArtifactKind {
-    match pb::ArtifactKind::try_from(val).ok() {
-        Some(pb::ArtifactKind::Skill | pb::ArtifactKind::Unspecified) => ArtifactKind::Skill,
-        Some(pb::ArtifactKind::Rule) => ArtifactKind::Rule,
-        Some(pb::ArtifactKind::Plugin) => ArtifactKind::Plugin,
-        Some(pb::ArtifactKind::Command) => ArtifactKind::Command,
-        Some(pb::ArtifactKind::Subagent) => ArtifactKind::Subagent,
-        Some(pb::ArtifactKind::Other) | None => ArtifactKind::Other,
-    }
-}
-
-pub fn artifact_scope_to_proto(val: ArtifactScope) -> i32 {
-    match val {
-        ArtifactScope::User => pb::ArtifactScope::User as i32,
-        ArtifactScope::Workspace => pb::ArtifactScope::Workspace as i32,
-        ArtifactScope::Managed => pb::ArtifactScope::Managed as i32,
-    }
-}
-
-pub fn proto_to_artifact_scope(val: i32) -> ArtifactScope {
-    match pb::ArtifactScope::try_from(val).ok() {
-        Some(pb::ArtifactScope::Workspace) => ArtifactScope::Workspace,
-        Some(pb::ArtifactScope::Managed) => ArtifactScope::Managed,
+pub fn proto_to_artifact_scope(val: EnumValue<pb::ArtifactScope>) -> ArtifactScope {
+    match val.as_known() {
+        Some(pb::ArtifactScope::ARTIFACT_SCOPE_WORKSPACE) => ArtifactScope::Workspace,
+        Some(pb::ArtifactScope::ARTIFACT_SCOPE_MANAGED) => ArtifactScope::Managed,
         _ => ArtifactScope::User,
     }
 }
 
-pub fn artifact_risk_to_proto(val: ArtifactRiskFlag) -> i32 {
-    match val {
-        ArtifactRiskFlag::HasScripts => pb::ArtifactRiskFlag::HasScripts as i32,
-        ArtifactRiskFlag::RequestsBroadTools => pb::ArtifactRiskFlag::RequestsBroadTools as i32,
-        ArtifactRiskFlag::BidiObfuscation => pb::ArtifactRiskFlag::BidiObfuscation as i32,
-        ArtifactRiskFlag::UnpinnedDigest => pb::ArtifactRiskFlag::UnpinnedDigest as i32,
-    }
+pub fn artifact_risk_to_proto(val: ArtifactRiskFlag) -> EnumValue<pb::ArtifactRiskFlag> {
+    EnumValue::Known(match val {
+        ArtifactRiskFlag::HasScripts => pb::ArtifactRiskFlag::ARTIFACT_RISK_FLAG_HAS_SCRIPTS,
+        ArtifactRiskFlag::RequestsBroadTools => {
+            pb::ArtifactRiskFlag::ARTIFACT_RISK_FLAG_REQUESTS_BROAD_TOOLS
+        }
+        ArtifactRiskFlag::BidiObfuscation => {
+            pb::ArtifactRiskFlag::ARTIFACT_RISK_FLAG_BIDI_OBFUSCATION
+        }
+        ArtifactRiskFlag::UnpinnedDigest => {
+            pb::ArtifactRiskFlag::ARTIFACT_RISK_FLAG_UNPINNED_DIGEST
+        }
+    })
 }
 
-pub fn proto_to_artifact_risk(val: i32) -> Option<ArtifactRiskFlag> {
-    match pb::ArtifactRiskFlag::try_from(val).ok()? {
-        pb::ArtifactRiskFlag::HasScripts => Some(ArtifactRiskFlag::HasScripts),
-        pb::ArtifactRiskFlag::RequestsBroadTools => Some(ArtifactRiskFlag::RequestsBroadTools),
-        pb::ArtifactRiskFlag::BidiObfuscation => Some(ArtifactRiskFlag::BidiObfuscation),
-        pb::ArtifactRiskFlag::UnpinnedDigest => Some(ArtifactRiskFlag::UnpinnedDigest),
-        pb::ArtifactRiskFlag::Unspecified => None,
+pub fn proto_to_artifact_risk(val: EnumValue<pb::ArtifactRiskFlag>) -> Option<ArtifactRiskFlag> {
+    match val.as_known()? {
+        pb::ArtifactRiskFlag::ARTIFACT_RISK_FLAG_HAS_SCRIPTS => Some(ArtifactRiskFlag::HasScripts),
+        pb::ArtifactRiskFlag::ARTIFACT_RISK_FLAG_REQUESTS_BROAD_TOOLS => {
+            Some(ArtifactRiskFlag::RequestsBroadTools)
+        }
+        pb::ArtifactRiskFlag::ARTIFACT_RISK_FLAG_BIDI_OBFUSCATION => {
+            Some(ArtifactRiskFlag::BidiObfuscation)
+        }
+        pb::ArtifactRiskFlag::ARTIFACT_RISK_FLAG_UNPINNED_DIGEST => {
+            Some(ArtifactRiskFlag::UnpinnedDigest)
+        }
+        pb::ArtifactRiskFlag::ARTIFACT_RISK_FLAG_UNSPECIFIED => None,
     }
 }
 
@@ -232,11 +253,11 @@ mod tests {
         use grdr_proto::common as pb;
 
         assert_eq!(
-            crate::proto_conv::proto_to_artifact_kind(9_999),
+            crate::proto_conv::proto_to_artifact_kind(9_999.into()),
             ArtifactKind::Other
         );
         assert_eq!(
-            crate::proto_conv::proto_to_finding_class(9_999),
+            crate::proto_conv::proto_to_finding_class(9_999.into()),
             FindingClass::Other
         );
 
@@ -264,7 +285,7 @@ mod tests {
         let cleared_art = proto_to_artifact(base_art.clone()).expect("non-Other clears stale");
         assert_eq!(cleared_art.kind_other, None);
 
-        base_art.kind = pb::ArtifactKind::Other as i32;
+        base_art.kind = pb::ArtifactKind::ARTIFACT_KIND_OTHER.into();
         base_art.kind_other = None;
         assert_eq!(
             proto_to_artifact(base_art.clone())
@@ -305,7 +326,7 @@ mod tests {
             proto_to_finding(base_finding.clone()).expect("non-Other finding clears stale");
         assert_eq!(cleared_finding.finding_class_other, None);
 
-        base_finding.finding_class = pb::FindingClass::Other as i32;
+        base_finding.finding_class = pb::FindingClass::FINDING_CLASS_OTHER.into();
         base_finding.finding_class_other = None;
         assert_eq!(
             proto_to_finding(base_finding.clone())

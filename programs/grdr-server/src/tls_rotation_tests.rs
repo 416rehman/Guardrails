@@ -16,7 +16,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
 use grdr_crypto::FipsStartupMode;
 use grdr_ports::operator_namespaces::SERVER_TLS_ROTATION;
-use grdr_proto::api::operator::{
+use grdr_proto::operator::{
     ApproveServerCertificateSwitchResponse, GetServerCertificateRotationResponse,
 };
 use grdr_wire::checkin_reply::decode_checkin_reply;

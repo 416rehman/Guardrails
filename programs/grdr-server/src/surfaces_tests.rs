@@ -12,14 +12,6 @@ use serde::de::DeserializeOwned;
 use tower::ServiceExt as _;
 
 use grdr_crypto::{SigningKeypair, sha256_digest, sha256_hex};
-use grdr_proto::api::operator::{
-    ApplyConfigRevisionRequest, ApplyConfigRevisionResponse, GetOperatorStateRequest,
-    GetOperatorStateResponse, ListDeploymentKeysRequest, ListDeploymentKeysResponse,
-    ResetTargetBreakerRequest, ResetTargetBreakerResponse, RollbackConfigRevisionRequest,
-    RollbackConfigRevisionResponse, RunBackupDrillRequest, RunBackupDrillResponse,
-    RunUpgradePreflightRequest, RunUpgradePreflightResponse, StageConfigRevisionRequest,
-    StageConfigRevisionResponse,
-};
 use grdr_proto::api::overview::{
     ExportAuditJsonlRequest, ExportAuditJsonlResponse, IssueLiveTicketRequest,
     IssueLiveTicketResponse,
@@ -37,6 +29,14 @@ use grdr_proto::api::surfaces::{
     SwitchProviderOrgRequest, SwitchProviderOrgResponse, UpdateCompliancePolicyRequest,
 };
 use grdr_proto::common::CompatOutcomeKind;
+use grdr_proto::operator::{
+    ApplyConfigRevisionRequest, ApplyConfigRevisionResponse, GetOperatorStateRequest,
+    GetOperatorStateResponse, ListDeploymentKeysRequest, ListDeploymentKeysResponse,
+    ResetTargetBreakerRequest, ResetTargetBreakerResponse, RollbackConfigRevisionRequest,
+    RollbackConfigRevisionResponse, RunBackupDrillRequest, RunBackupDrillResponse,
+    RunUpgradePreflightRequest, RunUpgradePreflightResponse, StageConfigRevisionRequest,
+    StageConfigRevisionResponse,
+};
 
 use crate::auth::{
     AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig, random_csprng_hex,
@@ -142,6 +142,7 @@ async fn narrow_operator_baseline(operator_app: &Router, token: &str) {
             otlp_enabled: false,
             release_channel: "stable".into(),
             summary: "Narrow the runtime profile".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -152,7 +153,12 @@ async fn narrow_operator_baseline(operator_app: &Router, token: &str) {
         token,
         true,
         &ApplyConfigRevisionRequest {
-            revision_id: staged.revision.expect("narrowing revision").revision_id,
+            revision_id: staged
+                .revision
+                .into_option()
+                .expect("narrowing revision")
+                .revision_id,
+            ..Default::default()
         },
     )
     .await;
@@ -299,11 +305,18 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         false,
         &ExplainReceiptRequest {
             reference: first_cluster.receipt_ref.clone(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(!why.explanation.expect("explanation").agent_told.is_empty());
+    assert!(
+        !why.explanation
+            .into_option()
+            .expect("explanation")
+            .agent_told
+            .is_empty()
+    );
 
     // Exact match only (Hardening 1): short suffix no longer matches.
     let (st_suffix, _) = post_raw_json(
@@ -321,6 +334,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
                 .chars()
                 .rev()
                 .collect(),
+            ..Default::default()
         },
     )
     .await;
@@ -337,11 +351,12 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             target_mode: None,
             note: Some("Expected dev test read".into()),
             actor: None,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(decided.cluster.is_some());
+    assert!(decided.cluster.is_set());
 
     // Framework titles scope EO 14434 strictly to US federal docs (international keeps AI).
     let (st, comp): (_, GetComplianceWorkspaceResponse) = post_json(
@@ -349,7 +364,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         CONSOLE_TOK,
         false,
-        &GetComplianceWorkspaceRequest {},
+        &GetComplianceWorkspaceRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -373,6 +388,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &ExportComplianceArtifactRequest {
             format: "oscal-component".into(),
             framework_id: None,
+            ..Default::default()
         },
     )
     .await;
@@ -386,6 +402,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &PushGrcEvidenceRequest {
             target: "ciso-assistant".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -402,11 +419,12 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             matter_ref: "MATTER-TEST-9".into(),
             reason: "Preservation check".into(),
             pseudonym_or_session: "prn_alice_01".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let hold = proposed_hold.hold.expect("hold");
+    let hold = proposed_hold.hold.into_option().expect("hold");
     assert_eq!(hold.lifecycle, "pending_quorum");
     assert_eq!(hold.created_by, "alice@acme.example");
 
@@ -418,6 +436,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &ApproveLegalHoldRequest {
             hold_id: hold.hold_id.clone(),
             note: None,
+            ..Default::default()
         },
     )
     .await;
@@ -431,12 +450,17 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &ApproveLegalHoldRequest {
             hold_id: hold.hold_id.clone(),
             note: None,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st_bob_hold, StatusCode::OK);
     assert_eq!(
-        pending_hold2.hold.expect("1/2 hold").lifecycle,
+        pending_hold2
+            .hold
+            .into_option()
+            .expect("1/2 hold")
+            .lifecycle,
         "pending_quorum"
     );
 
@@ -448,6 +472,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &ApproveLegalHoldRequest {
             hold_id: hold.hold_id.clone(),
             note: None,
+            ..Default::default()
         },
     )
     .await;
@@ -461,11 +486,19 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &ApproveLegalHoldRequest {
             hold_id: hold.hold_id,
             note: None,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st_cosign, StatusCode::OK);
-    assert_eq!(active_hold.hold.expect("active hold").lifecycle, "active");
+    assert_eq!(
+        active_hold
+            .hold
+            .into_option()
+            .expect("active hold")
+            .lifecycle,
+        "active"
+    );
 
     let (st_dpo_hold, dpo_hold): (_, CreateLegalHoldResponse) = post_json(
         &console_app,
@@ -476,6 +509,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             matter_ref: "MATTER-SELF-CHECK".into(),
             reason: "Creator self check".into(),
             pseudonym_or_session: "prn_alice_01".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -486,8 +520,9 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         Some(DPO_STEPUP_TOK),
         true,
         &ApproveLegalHoldRequest {
-            hold_id: dpo_hold.hold.expect("dpo hold").hold_id,
+            hold_id: dpo_hold.hold.into_option().expect("dpo hold").hold_id,
             note: None,
+            ..Default::default()
         },
     )
     .await;
@@ -503,11 +538,12 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             pseudonym_id: "prn_test_01".into(),
             reason: "Verify owner".into(),
             legal_basis: "Art. 6(1)(f)".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let reid_id = reid_req.request.expect("req").request_id;
+    let reid_id = reid_req.request.into_option().expect("req").request_id;
 
     let (st_unstepped_reid, _) = post_raw_json(
         &console_app,
@@ -517,6 +553,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &ApproveReidentificationRequest {
             request_id: reid_id.clone(),
             note: None,
+            ..Default::default()
         },
     )
     .await;
@@ -530,6 +567,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &ApproveReidentificationRequest {
             request_id: reid_id.clone(),
             note: None,
+            ..Default::default()
         },
     )
     .await;
@@ -543,6 +581,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &ApproveReidentificationRequest {
             request_id: reid_id,
             note: None,
+            ..Default::default()
         },
     )
     .await;
@@ -550,6 +589,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert!(
         approved_reid
             .request
+            .into_option()
             .expect("reid")
             .resolved_identity
             .is_some()
@@ -565,11 +605,12 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             profile: "protected".into(),
             confirm_protection: true,
             step_up_enabled: true,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(fr.first_run.expect("first_run").confirmed);
+    assert!(fr.first_run.as_option().expect("first_run").confirmed);
 
     let (st, switched): (_, SwitchProviderOrgResponse) = post_json(
         &console_app,
@@ -579,6 +620,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &SwitchProviderOrgRequest {
             org_id: Some("org-acme-core".into()),
             reason: Some("Review queue drill".into()),
+            ..Default::default()
         },
     )
     .await;
@@ -605,11 +647,15 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &AdvanceProviderRingRequest {
             ring: "canary".into(),
             target_version: "1.3.0".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(promoted_ring.ring.expect("ring").target_version, "1.3.0");
+    assert_eq!(
+        promoted_ring.ring.as_option().expect("ring").target_version,
+        "1.3.0"
+    );
 
     // Live stream ticket (never puts api_token in URL)
     let (st, ticket): (_, IssueLiveTicketResponse) = post_json(
@@ -617,7 +663,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
         CONSOLE_TOK,
         false,
-        &IssueLiveTicketRequest {},
+        &IssueLiveTicketRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -630,11 +676,15 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
         OP_TOK,
         false,
-        &GetOperatorStateRequest {},
+        &GetOperatorStateRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let baseline_otlp = op_state.runtime_config.expect("cfg").otlp_enabled;
+    let baseline_otlp = op_state
+        .runtime_config
+        .as_option()
+        .expect("cfg")
+        .otlp_enabled;
 
     let (st, staged): (_, StageConfigRevisionResponse) = post_json(
         &operator_app,
@@ -648,11 +698,12 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             otlp_enabled: baseline_otlp,
             release_channel: "canary".into(),
             summary: "Enable telemetry signals".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let rev_id = staged.revision.expect("staged").revision_id;
+    let rev_id = staged.revision.into_option().expect("staged").revision_id;
 
     let (st_no_stepup, _) = post_raw_json(
         &operator_app,
@@ -661,6 +712,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &ApplyConfigRevisionRequest {
             revision_id: rev_id.clone(),
+            ..Default::default()
         },
     )
     .await;
@@ -673,12 +725,17 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &ApplyConfigRevisionRequest {
             revision_id: rev_id,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
-        applied.runtime_config.expect("cfg").capture_level,
+        applied
+            .runtime_config
+            .into_option()
+            .expect("cfg")
+            .capture_level,
         "metadata-and-signals"
     );
 
@@ -690,12 +747,17 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &RollbackConfigRevisionRequest {
             target_revision_id: None,
             reason: "Revert baseline".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
-        rolled.runtime_config.expect("cfg").capture_level,
+        rolled
+            .runtime_config
+            .into_option()
+            .expect("cfg")
+            .capture_level,
         "metadata-only"
     );
 
@@ -711,11 +773,16 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             otlp_enabled: false,
             release_channel: "stable".into(),
             summary: "Disable OTLP telemetry export".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let otlp_off_id = otlp_off_staged.revision.expect("otlp off").revision_id;
+    let otlp_off_id = otlp_off_staged
+        .revision
+        .into_option()
+        .expect("otlp off")
+        .revision_id;
 
     // Standard privacy widens the works-council baseline, so this apply needs step-up.
     let (st, otlp_off_applied): (_, ApplyConfigRevisionResponse) = post_json(
@@ -725,11 +792,18 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &ApplyConfigRevisionRequest {
             revision_id: otlp_off_id.clone(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(!otlp_off_applied.runtime_config.expect("cfg").otlp_enabled);
+    assert!(
+        !otlp_off_applied
+            .runtime_config
+            .into_option()
+            .expect("cfg")
+            .otlp_enabled
+    );
 
     let (st, otlp_staged): (_, StageConfigRevisionResponse) = post_json(
         &operator_app,
@@ -743,11 +817,16 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             otlp_enabled: true,
             release_channel: "stable".into(),
             summary: "Enable OTLP telemetry export".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let otlp_rev_id = otlp_staged.revision.expect("otlp staged").revision_id;
+    let otlp_rev_id = otlp_staged
+        .revision
+        .into_option()
+        .expect("otlp staged")
+        .revision_id;
 
     let (st_no_stepup, _) = post_raw_json(
         &operator_app,
@@ -756,6 +835,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &ApplyConfigRevisionRequest {
             revision_id: otlp_rev_id.clone(),
+            ..Default::default()
         },
     )
     .await;
@@ -768,11 +848,18 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &ApplyConfigRevisionRequest {
             revision_id: otlp_rev_id.clone(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(otlp_applied.runtime_config.expect("cfg").otlp_enabled);
+    assert!(
+        otlp_applied
+            .runtime_config
+            .into_option()
+            .expect("cfg")
+            .otlp_enabled
+    );
 
     let (st, otlp_disabled): (_, RollbackConfigRevisionResponse) = post_json(
         &operator_app,
@@ -782,11 +869,18 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &RollbackConfigRevisionRequest {
             target_revision_id: Some(otlp_off_id.clone()),
             reason: "Disable OTLP export".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(!otlp_disabled.runtime_config.expect("cfg").otlp_enabled);
+    assert!(
+        !otlp_disabled
+            .runtime_config
+            .into_option()
+            .expect("cfg")
+            .otlp_enabled
+    );
 
     let (st_rb_no_stepup, _) = post_raw_json(
         &operator_app,
@@ -796,6 +890,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &RollbackConfigRevisionRequest {
             target_revision_id: Some(otlp_rev_id.clone()),
             reason: "Restore OTLP enabled revision without step-up".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -809,11 +904,18 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &RollbackConfigRevisionRequest {
             target_revision_id: Some(otlp_rev_id),
             reason: "Restore OTLP enabled revision with step-up".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(otlp_restored.runtime_config.expect("cfg").otlp_enabled);
+    assert!(
+        otlp_restored
+            .runtime_config
+            .into_option()
+            .expect("cfg")
+            .otlp_enabled
+    );
     let _ = (baseline_otlp, otlp_off_id);
 
     let (st, preflight): (_, RunUpgradePreflightResponse) = post_json(
@@ -823,6 +925,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &RunUpgradePreflightRequest {
             target_version: "0.3.0".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -833,15 +936,11 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             .preflight_matrix
             .iter()
             .any(|row| row.component == "upgrade-path"
-                && row.status == CompatOutcomeKind::Compatible as i32)
+                && row.status == CompatOutcomeKind::Compatible)
     );
-    assert!(
-        preflight
-            .preflight_matrix
-            .iter()
-            .any(|row| row.component == "manifest-compat"
-                && row.status == CompatOutcomeKind::Compatible as i32)
-    );
+    assert!(preflight.preflight_matrix.iter().any(
+        |row| row.component == "manifest-compat" && row.status == CompatOutcomeKind::Compatible
+    ));
 
     let (st, bad_jump): (_, RunUpgradePreflightResponse) = post_json(
         &operator_app,
@@ -850,6 +949,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &RunUpgradePreflightRequest {
             target_version: "0.4.0".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -860,7 +960,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         .iter()
         .find(|row| row.component == "upgrade-path")
         .expect("upgrade-path row present");
-    assert_eq!(jump_row.status, CompatOutcomeKind::Incompatible as i32);
+    assert_eq!(jump_row.status, CompatOutcomeKind::Incompatible);
     assert!(jump_row.remediation.contains("0.1.0 -> 0.3.0 -> 0.4.0"));
 
     let (st, beta_staged): (_, StageConfigRevisionResponse) = post_json(
@@ -875,6 +975,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             otlp_enabled: false,
             release_channel: "beta".into(),
             summary: "Stage canonical beta channel from lifecycle.toml".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -882,8 +983,10 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(
         beta_staged
             .revision
+            .into_option()
             .expect("staged")
             .config
+            .into_option()
             .expect("cfg")
             .release_channel,
         "beta"
@@ -896,11 +999,15 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &ResetTargetBreakerRequest {
             target_id: "target-relational".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(reset.target.expect("target").circuit_state, "closed");
+    assert_eq!(
+        reset.target.into_option().expect("target").circuit_state,
+        "closed"
+    );
 
     let (st, otlp_reset): (_, ResetTargetBreakerResponse) = post_json(
         &operator_app,
@@ -909,11 +1016,15 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &ResetTargetBreakerRequest {
             target_id: "target-otlp-fanout".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(otlp_reset.target.expect("otlp").circuit_state, "closed");
+    assert_eq!(
+        otlp_reset.target.into_option().expect("otlp").circuit_state,
+        "closed"
+    );
 
     let (st, disable_staged): (_, StageConfigRevisionResponse) = post_json(
         &operator_app,
@@ -927,11 +1038,16 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             otlp_enabled: false,
             release_channel: "stable".into(),
             summary: "Disable OTLP to verify probe half-open degradation".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let disable_id = disable_staged.revision.expect("disable staged").revision_id;
+    let disable_id = disable_staged
+        .revision
+        .into_option()
+        .expect("disable staged")
+        .revision_id;
     let (st, _): (_, ApplyConfigRevisionResponse) = post_json(
         &operator_app,
         "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
@@ -939,6 +1055,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &ApplyConfigRevisionRequest {
             revision_id: disable_id,
+            ..Default::default()
         },
     )
     .await;
@@ -951,12 +1068,17 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &ResetTargetBreakerRequest {
             target_id: "target-otlp-fanout".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
-        otlp_degraded.target.expect("otlp").circuit_state,
+        otlp_degraded
+            .target
+            .into_option()
+            .expect("otlp")
+            .circuit_state,
         "half_open"
     );
 
@@ -968,11 +1090,12 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         &RunBackupDrillRequest {
             kind: "backup".into(),
             note: Some("Pre-upgrade verification".into()),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(drill.drill.expect("drill").kind, "backup");
+    assert_eq!(drill.drill.into_option().expect("drill").kind, "backup");
 }
 
 #[tokio::test]
@@ -1106,6 +1229,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
                 otlp_enabled: false,
                 release_channel: legacy.into(),
                 summary: "Reject non-canonical release channel".into(),
+                ..Default::default()
             },
         )
         .await;
@@ -1121,6 +1245,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         &AdvanceProviderRingRequest {
             ring: "canary".into(),
             target_version: "0.0.1".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -1151,6 +1276,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
             target_mode: Some("watch".into()),
             note: None,
             actor: None,
+            ..Default::default()
         },
     )
     .await;
@@ -1167,6 +1293,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
             presets: vec!["default".into()],
             override_legal_basis: None,
             capture_level: None,
+            ..Default::default()
         },
     )
     .await;
@@ -1182,6 +1309,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
             presets: vec!["default".into()],
             override_legal_basis: None,
             capture_level: None,
+            ..Default::default()
         },
     )
     .await;
@@ -1199,6 +1327,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
             presets: vec!["default".into()],
             override_legal_basis: Some("Legal Art. 6(1)(c)".into()),
             capture_level: None,
+            ..Default::default()
         },
     )
     .await;
@@ -1215,6 +1344,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
             presets: vec!["default".into()],
             override_legal_basis: Some("Legal Art. 6(1)(c)".into()),
             capture_level: None,
+            ..Default::default()
         },
     )
     .await;
@@ -1231,6 +1361,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
             presets: vec!["default".into()],
             override_legal_basis: Some("DPO approved review".into()),
             capture_level: None,
+            ..Default::default()
         },
     )
     .await;
@@ -1246,11 +1377,12 @@ async fn security_planes_fail_closed_and_block_downgrades() {
             pseudonym_id: "prn_iso_a".into(),
             reason: "Tenant A incident".into(),
             legal_basis: "Art. 6(1)(f)".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let reid_a_id = reid_a.request.expect("reid_a").request_id;
+    let reid_a_id = reid_a.request.into_option().expect("reid_a").request_id;
 
     let (st_cross_reid, _) = post_raw_json(
         &console_app,
@@ -1260,6 +1392,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         &ApproveReidentificationRequest {
             request_id: reid_a_id.clone(),
             note: None,
+            ..Default::default()
         },
     )
     .await;
@@ -1270,7 +1403,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         TENANT_B_TOK,
         false,
-        &GetComplianceWorkspaceRequest {},
+        &GetComplianceWorkspaceRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -1298,6 +1431,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
             target_mode: None,
             note: Some("Tenant A note".into()),
             actor: None,
+            ..Default::default()
         },
     )
     .await;
@@ -1328,6 +1462,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
             target_mode: None,
             note: Some("Cross-tenant override attempt".into()),
             actor: None,
+            ..Default::default()
         },
     )
     .await;
@@ -1355,7 +1490,7 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         CONSOLE_TOK,
         false,
-        &GetComplianceWorkspaceRequest {},
+        &GetComplianceWorkspaceRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -1374,6 +1509,7 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
         true,
         &PushGrcEvidenceRequest {
             target: "ciso-assistant".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -1385,7 +1521,7 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
         "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
         CONSOLE_TOK,
         false,
-        &IssueLiveTicketRequest {},
+        &IssueLiveTicketRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -1394,7 +1530,7 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
         "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
         CONSOLE_TOK,
         false,
-        &IssueLiveTicketRequest {},
+        &IssueLiveTicketRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -1428,11 +1564,12 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
                 matter_ref: "MATTER-DISK-01".into(),
                 reason: "Disk persistence test".into(),
                 pseudonym_or_session: "prn_disk_01".into(),
+                ..Default::default()
             },
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        hold_id = proposed.hold.expect("hold").hold_id;
+        hold_id = proposed.hold.into_option().expect("hold").hold_id;
 
         let (st, staged): (_, StageConfigRevisionResponse) = post_json(
             &operator_app,
@@ -1446,11 +1583,12 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
                 otlp_enabled: false,
                 release_channel: "canary".into(),
                 summary: "Disk persisted revision".into(),
+                ..Default::default()
             },
         )
         .await;
         assert_eq!(st, StatusCode::OK);
-        rev_id = staged.revision.expect("rev").revision_id;
+        rev_id = staged.revision.into_option().expect("rev").revision_id;
     }
 
     {
@@ -1464,7 +1602,7 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
             "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
             CONSOLE_TOK,
             false,
-            &GetComplianceWorkspaceRequest {},
+            &GetComplianceWorkspaceRequest::default(),
         )
         .await;
         assert_eq!(st, StatusCode::OK);
@@ -1475,7 +1613,7 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
             "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
             OP_TOK,
             false,
-            &GetOperatorStateRequest {},
+            &GetOperatorStateRequest::default(),
         )
         .await;
         assert_eq!(st, StatusCode::OK);
@@ -1517,7 +1655,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
         CONSOLE_TOK,
         false,
-        &ExportAuditJsonlRequest {},
+        &ExportAuditJsonlRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -1534,7 +1672,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         "/grdr.operator.v1alpha1.OperatorService/ListDeploymentKeys",
         OP_TOK,
         false,
-        &ListDeploymentKeysRequest {},
+        &ListDeploymentKeysRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -1552,11 +1690,16 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
             otlp_enabled: true,
             release_channel: "canary".into(),
             summary: "Stage operator works-council and OTLP config".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let rev_wc_id = staged_wc.revision.expect("wc revision").revision_id;
+    let rev_wc_id = staged_wc
+        .revision
+        .into_option()
+        .expect("wc revision")
+        .revision_id;
 
     let (st, applied_wc): (_, ApplyConfigRevisionResponse) = post_json(
         &operator_app,
@@ -1565,12 +1708,17 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         true,
         &ApplyConfigRevisionRequest {
             revision_id: rev_wc_id,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
-        applied_wc.runtime_config.expect("cfg").privacy_profile,
+        applied_wc
+            .runtime_config
+            .into_option()
+            .expect("cfg")
+            .privacy_profile,
         "works-council"
     );
     {
@@ -1618,11 +1766,16 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
             otlp_enabled: false,
             release_channel: "stable".into(),
             summary: "Stage operator standard config".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let rev_std_id = staged_std.revision.expect("std revision").revision_id;
+    let rev_std_id = staged_std
+        .revision
+        .into_option()
+        .expect("std revision")
+        .revision_id;
 
     let (st, _): (_, ApplyConfigRevisionResponse) = post_json(
         &operator_app,
@@ -1631,6 +1784,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         true,
         &ApplyConfigRevisionRequest {
             revision_id: rev_std_id,
+            ..Default::default()
         },
     )
     .await;
@@ -1644,6 +1798,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         &RollbackConfigRevisionRequest {
             target_revision_id: None,
             reason: "Verify isolated rollback".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -1657,11 +1812,12 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         &RunBackupDrillRequest {
             kind: "backup".into(),
             note: Some("Operator metadata drill".into()),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(drill.drill.expect("drill").record_count > 0);
+    assert!(drill.drill.into_option().expect("drill").record_count > 0);
 
     let (st, restore): (_, serde_json::Value) = post_json(
         &operator_app,
@@ -1671,6 +1827,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         &RunBackupDrillRequest {
             kind: "restore".into(),
             note: None,
+            ..Default::default()
         },
     )
     .await;
@@ -1707,7 +1864,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
         CONSOLE_TOK,
         false,
-        &ExportAuditJsonlRequest {},
+        &ExportAuditJsonlRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -1725,17 +1882,15 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
     );
     assert!(op_audit.iter().any(|e| e.kind == "operator.drill.backup"));
 
-    let (st, listed): (
-        _,
-        grdr_proto::canonical::operator::ListOperatorAuditResponse,
-    ) = post_json(
+    let (st, listed): (_, grdr_proto::operator::ListOperatorAuditResponse) = post_json(
         &operator_app,
         "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
         OP_TOK,
         false,
-        &grdr_proto::canonical::operator::ListOperatorAuditRequest {
+        &grdr_proto::operator::ListOperatorAuditRequest {
             page_size: 2,
             page_token: String::new(),
+            ..Default::default()
         },
     )
     .await;
@@ -1747,16 +1902,21 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         "newest entry first"
     );
     assert!(!listed.entries[0].chain_digest.is_empty());
-    let next = listed.page_info.expect("page info").next_page_token;
+    let next = listed
+        .page_info
+        .into_option()
+        .expect("page info")
+        .next_page_token;
     assert!(!next.is_empty(), "the ledger has more than one page");
     let (st, _) = post_raw_json(
         &console_app,
         "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
         Some(CONSOLE_TOK),
         false,
-        &grdr_proto::canonical::operator::ListOperatorAuditRequest {
+        &grdr_proto::operator::ListOperatorAuditRequest {
             page_size: 2,
             page_token: String::new(),
+            ..Default::default()
         },
     )
     .await;
@@ -1770,9 +1930,10 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
         Some(CONSOLE_TOK),
         false,
-        &grdr_proto::canonical::operator::ListOperatorAuditRequest {
+        &grdr_proto::operator::ListOperatorAuditRequest {
             page_size: 2,
             page_token: String::new(),
+            ..Default::default()
         },
     )
     .await;
@@ -1794,11 +1955,12 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         &RunBackupDrillRequest {
             kind: "backup".into(),
             note: Some("Clean operator drill".into()),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(clean_drill.drill.expect("drill").record_count > 0);
+    assert!(clean_drill.drill.into_option().expect("drill").record_count > 0);
     assert!(
         clean_state
             .inner
@@ -2139,13 +2301,15 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
             otlp_enabled: true,
             release_channel: "stable".into(),
             summary: "Test operator step-up".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let rev_id = staged.revision.expect("rev").revision_id;
+    let rev_id = staged.revision.into_option().expect("rev").revision_id;
     let apply_req = ApplyConfigRevisionRequest {
         revision_id: rev_id,
+        ..Default::default()
     };
     let apply_path = "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision";
     let rollback_path = "/grdr.operator.v1alpha1.OperatorService/RollbackConfigRevision";
@@ -2216,11 +2380,15 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
         op_tok,
         false,
-        &GetOperatorStateRequest {},
+        &GetOperatorStateRequest::default(),
     )
     .await;
     assert_eq!(st_cur, StatusCode::OK);
-    let current_op_etag = cur_op_state.revision.expect("current op rev").etag;
+    let current_op_etag = cur_op_state
+        .revision
+        .into_option()
+        .expect("current op rev")
+        .etag;
 
     // Tampered request binding (method, path, body, If-Match) fails closed.
     for tamper in [
@@ -2374,11 +2542,16 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
             otlp_enabled: false,
             release_channel: "stable".into(),
             summary: "Widen telemetry via pci-dss-4".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let pci_id = pci_staged.revision.expect("pci rev").revision_id;
+    let pci_id = pci_staged
+        .revision
+        .into_option()
+        .expect("pci rev")
+        .revision_id;
     let (st_pci_no_su, _) = post_raw_json(
         &operator_app,
         apply_path,
@@ -2386,6 +2559,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         true,
         &ApplyConfigRevisionRequest {
             revision_id: pci_id.clone(),
+            ..Default::default()
         },
     )
     .await;
@@ -2400,6 +2574,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
             &op_key,
             &ApplyConfigRevisionRequest {
                 revision_id: pci_id,
+                ..Default::default()
             },
         )
         .await,
@@ -2418,11 +2593,16 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
             otlp_enabled: false,
             release_channel: "stable".into(),
             summary: "Extend audit floor to sox-itgc".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let sox_id = sox_staged.revision.expect("sox rev").revision_id;
+    let sox_id = sox_staged
+        .revision
+        .into_option()
+        .expect("sox rev")
+        .revision_id;
     let sox_nonce = issue_operator_step_up_challenge(&operator_app, op_tok).await;
     assert_eq!(
         post_signed_operator_apply(
@@ -2433,6 +2613,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
             &op_key,
             &ApplyConfigRevisionRequest {
                 revision_id: sox_id.clone(),
+                ..Default::default()
             },
         )
         .await,
@@ -2448,6 +2629,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         &RollbackConfigRevisionRequest {
             target_revision_id: None,
             reason: "Attempt audit reduction without step-up".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -2471,6 +2653,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         &RollbackConfigRevisionRequest {
             target_revision_id: None,
             reason: "Cross-plane probe".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -2489,11 +2672,16 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
             otlp_enabled: false,
             release_channel: "stable".into(),
             summary: "Never applied candidate".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let unapplied_id = unapplied_staged.revision.expect("unapplied").revision_id;
+    let unapplied_id = unapplied_staged
+        .revision
+        .into_option()
+        .expect("unapplied")
+        .revision_id;
     for bad_target in [unapplied_id, sox_id] {
         let su = issue_operator_step_up_challenge(&operator_app, op_tok).await;
         let (st_bad_rb, _) = post_signed_operator_raw(
@@ -2513,6 +2701,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
             &RollbackConfigRevisionRequest {
                 target_revision_id: Some(bad_target),
                 reason: "Invalid target state".into(),
+                ..Default::default()
             },
         )
         .await;
@@ -2538,6 +2727,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
             &RollbackConfigRevisionRequest {
                 target_revision_id: None,
                 reason: "Authorized rollback".into(),
+                ..Default::default()
             },
         )
         .await
@@ -2555,6 +2745,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         &RunBackupDrillRequest {
             kind: "backup".into(),
             note: None,
+            ..Default::default()
         },
     )
     .await;
@@ -2567,6 +2758,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         &RunBackupDrillRequest {
             kind: "backup".into(),
             note: None,
+            ..Default::default()
         },
     )
     .await;
@@ -2585,6 +2777,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
             otlp_enabled: false,
             release_channel: "stable".into(),
             summary: too_long.clone(),
+            ..Default::default()
         },
     )
     .await;
@@ -2597,6 +2790,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         &RollbackConfigRevisionRequest {
             target_revision_id: None,
             reason: too_long.clone(),
+            ..Default::default()
         },
     )
     .await;
@@ -2609,6 +2803,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         &RunBackupDrillRequest {
             kind: "backup".into(),
             note: Some(too_long),
+            ..Default::default()
         },
     )
     .await;
@@ -2621,6 +2816,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         true,
         &ResetTargetBreakerRequest {
             target_id: "   ".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -2667,11 +2863,12 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
             otlp_enabled: false,
             release_channel: "stable".into(),
             summary: "Applied rev 1".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let rev1_id = s1.revision.expect("rev1").revision_id;
+    let rev1_id = s1.revision.into_option().expect("rev1").revision_id;
     let (st, _): (_, ApplyConfigRevisionResponse) = post_json(
         &operator_app,
         "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
@@ -2679,6 +2876,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         true,
         &ApplyConfigRevisionRequest {
             revision_id: rev1_id.clone(),
+            ..Default::default()
         },
     )
     .await;
@@ -2696,11 +2894,12 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
             otlp_enabled: false,
             release_channel: "stable".into(),
             summary: "Applied rev 2".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let rev2_id = s2.revision.expect("rev2").revision_id;
+    let rev2_id = s2.revision.into_option().expect("rev2").revision_id;
     let (st, _): (_, ApplyConfigRevisionResponse) = post_json(
         &operator_app,
         "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
@@ -2708,6 +2907,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         true,
         &ApplyConfigRevisionRequest {
             revision_id: rev2_id.clone(),
+            ..Default::default()
         },
     )
     .await;
@@ -2726,6 +2926,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
                 otlp_enabled: false,
                 release_channel: "stable".into(),
                 summary: format!("Pruned stage {i}"),
+                ..Default::default()
             },
         )
         .await;
@@ -2740,6 +2941,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
             &RunBackupDrillRequest {
                 kind: "backup".into(),
                 note: Some(format!("Pruned drill {i}")),
+                ..Default::default()
             },
         )
         .await;
@@ -2751,7 +2953,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
         OP_TOK,
         false,
-        &GetOperatorStateRequest {},
+        &GetOperatorStateRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -2784,6 +2986,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
                 otlp_enabled: false,
                 release_channel: "stable".into(),
                 summary: format!("Audit rotation {i}"),
+                ..Default::default()
             },
         )
         .await;
@@ -2835,6 +3038,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
             matter_ref: "MATTER-SQLITE-ISO".into(),
             reason: "SQLite isolation test".into(),
             pseudonym_or_session: "prn_iso_01".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -2876,11 +3080,11 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
         OP_TOK,
         false,
-        &GetOperatorStateRequest {},
+        &GetOperatorStateRequest::default(),
     )
     .await;
     assert_eq!(st_a1, StatusCode::OK);
-    let etag_a1 = state_a1.revision.expect("etag_a1").etag;
+    let etag_a1 = state_a1.revision.into_option().expect("etag_a1").etag;
 
     let (st_stage_a, _): (_, StageConfigRevisionResponse) = post_json(
         &operator_app,
@@ -2894,6 +3098,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
             otlp_enabled: false,
             release_channel: "canary".into(),
             summary: "Restart propagation check".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -2916,11 +3121,11 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         "/grdr.operator.v1alpha1.OperatorService/GetOperatorState",
         OP_TOK,
         false,
-        &GetOperatorStateRequest {},
+        &GetOperatorStateRequest::default(),
     )
     .await;
     assert_eq!(st_b2, StatusCode::OK);
-    let etag_b2 = state_b2.revision.expect("etag_b2").etag;
+    let etag_b2 = state_b2.revision.into_option().expect("etag_b2").etag;
     assert_ne!(etag_b2, etag_a1);
     assert!(
         state_b2
@@ -2936,6 +3141,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         otlp_enabled: false,
         release_channel: "stable".into(),
         summary: "Stale replica ETag".into(),
+        ..Default::default()
     })
     .unwrap();
     let op_src = crate::confirm::test_support::pair_headers(&[
@@ -2972,6 +3178,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
     let drill_req_bytes = serde_json::to_vec(&RunBackupDrillRequest {
         kind: "backup".into(),
         note: Some("HA replica drill".into()),
+        ..Default::default()
     })
     .unwrap();
     let drill_confirm = crate::confirm::test_support::preview_confirm_headers(
@@ -3099,21 +3306,24 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
                     pack_id: Some(pack_id),
                     title: format!("Review auth test {marker}"),
                     description: format!("Matches {marker}"),
-                    mode: mode as i32,
+                    mode: mode.into(),
                     min_grade: None,
                     matcher: Some(RuleMatch {
-                        action_classes: vec![ProtoActionClass::FileRead as i32],
+                        action_classes: vec![ProtoActionClass::FileRead.into()],
                         target_prefixes: vec![],
                         target_contains: vec![marker],
                         agents: vec![],
-                    }),
+                        ..Default::default()
+                    })
+                    .into(),
                     reason_template: "Review queue promotion test".into(),
                     cedar: None,
+                    ..Default::default()
                 },
             )
             .await;
             assert_eq!(st, StatusCode::OK);
-            resp.rule.expect("created rule").id
+            resp.rule.into_option().expect("created rule").id
         }
     };
 
@@ -3170,6 +3380,7 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             target_mode: Some("ask".into()),
             note: None,
             actor: Some("someone-else@acme.example".into()),
+            ..Default::default()
         },
     )
     .await;
@@ -3191,6 +3402,7 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             target_mode: Some("ask".into()),
             note: None,
             actor: None,
+            ..Default::default()
         },
     )
     .await;
@@ -3208,13 +3420,18 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             target_mode: Some("ask".into()),
             note: Some("Peer verified".into()),
             actor: None,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st_ok, StatusCode::OK);
     assert_eq!(
-        promoted_tech.cluster.expect("decided cluster").status,
-        grdr_proto::common::ReviewClusterStatus::Promoted as i32
+        promoted_tech
+            .cluster
+            .into_option()
+            .expect("decided cluster")
+            .status,
+        grdr_proto::common::ReviewClusterStatus::Promoted
     );
     {
         let guard = state.inner.read().await;
@@ -3240,9 +3457,10 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             description: None,
             mode: None,
             min_grade: None,
-            matcher: None,
+            matcher: None.into(),
             reason_template: None,
             cedar: None,
+            ..Default::default()
         },
     )
     .await;
@@ -3259,6 +3477,7 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             target_mode: Some("ask".into()),
             note: None,
             actor: Some("other@acme.example".into()),
+            ..Default::default()
         },
     )
     .await;
@@ -3278,6 +3497,7 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             target_mode: Some("ask".into()),
             note: None,
             actor: None,
+            ..Default::default()
         },
     )
     .await;
@@ -3292,8 +3512,9 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
         true,
         &UpdateRuleModeRequest {
             id: rule_mode.clone(),
-            mode: ProtoMode::Watch as i32,
+            mode: ProtoMode::Watch.into(),
             replay_confirmed: None,
+            ..Default::default()
         },
     )
     .await;
@@ -3327,6 +3548,7 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             target_mode: Some("block".into()),
             note: None,
             actor: None,
+            ..Default::default()
         },
     )
     .await;
@@ -3346,6 +3568,7 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             target_mode: Some("block".into()),
             note: None,
             actor: None,
+            ..Default::default()
         },
     )
     .await;
@@ -3391,6 +3614,7 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             target_mode: Some("ask".into()),
             note: None,
             actor: None,
+            ..Default::default()
         },
     )
     .await;
@@ -3410,6 +3634,7 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             target_mode: Some("ask".into()),
             note: None,
             actor: None,
+            ..Default::default()
         },
     )
     .await;
@@ -3436,6 +3661,7 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             target_mode: Some("ask".into()),
             note: None,
             actor: None,
+            ..Default::default()
         },
     )
     .await;
@@ -3465,7 +3691,7 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
         "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
         ALICE_TOK,
         false,
-        &ListBrowserPoliciesRequest {},
+        &ListBrowserPoliciesRequest::default(),
     )
     .await;
     assert_eq!(st_a0, StatusCode::OK);
@@ -3487,15 +3713,16 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
         true,
         &UpdateBrowserPolicyRequest {
             id: first.id.clone(),
-            mode: Some(Mode::Block as i32),
+            mode: Some(Mode::Block.into()),
             block_file_uploads: Some(true),
             block_secret_paste: Some(true),
             managed_extension_only: None,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st_upd_a, StatusCode::OK);
-    assert_eq!(upd_a.policy.as_ref().unwrap().mode, Mode::Block as i32);
+    assert_eq!(upd_a.policy.as_option().unwrap().mode, Mode::Block);
 
     // Org B's view over both Connect RPC and REST remains untouched.
     let (st_b0, list_b0): (_, ListBrowserPoliciesResponse) = post_json(
@@ -3503,7 +3730,7 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
         "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
         TENANT_B_TOK,
         false,
-        &ListBrowserPoliciesRequest {},
+        &ListBrowserPoliciesRequest::default(),
     )
     .await;
     assert_eq!(st_b0, StatusCode::OK);
@@ -3603,18 +3830,16 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
         .iter()
         .find(|p| p["id"] == first.id)
         .unwrap();
-    assert_eq!(
-        rest_b_policy["blockFileUploads"],
-        serde_json::Value::Bool(false)
-    );
+    assert!(!rest_b_policy["blockFileUploads"].as_bool().unwrap_or(false));
 
     // EvaluateBrowser uses caller tenant policy and only increments caller audit/counters.
     let eval_req = EvaluateBrowserRequest {
         app_id: first.id.clone(),
         domain,
-        dlp_class: BrowserDlpClass::FileUpload as i32,
+        dlp_class: BrowserDlpClass::FileUpload.into(),
         file_extension: Some("txt".into()),
         has_secret_match: true,
+        ..Default::default()
     };
     let (st_eval_a, eval_a): (_, EvaluateBrowserResponse) = post_json(
         &console_app,
@@ -3625,7 +3850,7 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
     )
     .await;
     assert_eq!(st_eval_a, StatusCode::OK);
-    assert_eq!(eval_a.verdict, Verdict::Deny as i32);
+    assert_eq!(eval_a.verdict, Verdict::Deny);
 
     let (st_eval_b, eval_b): (_, EvaluateBrowserResponse) = post_json(
         &console_app,
@@ -3636,7 +3861,7 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
     )
     .await;
     assert_eq!(st_eval_b, StatusCode::OK);
-    assert_ne!(eval_b.verdict, Verdict::Deny as i32);
+    assert_ne!(eval_b.verdict, Verdict::Deny);
 
     let guard = state.inner.read().await;
     let policies_a = guard.browser_policies_for("org-default");
@@ -3842,22 +4067,29 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
             presets: vec!["default".into()],
             override_legal_basis: None,
             capture_level: None,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(upd_wc_a.retention.unwrap().privacy_profile, "works-council");
+    assert_eq!(
+        upd_wc_a.retention.into_option().unwrap().privacy_profile,
+        "works-council"
+    );
 
     let (st, ws_b_init): (_, GetComplianceWorkspaceResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         TENANT_B_TOK,
         false,
-        &GetComplianceWorkspaceRequest {},
+        &GetComplianceWorkspaceRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(ws_b_init.retention.unwrap().privacy_profile, "standard");
+    assert_eq!(
+        ws_b_init.retention.into_option().unwrap().privacy_profile,
+        "standard"
+    );
 
     let (st, _): (_, UpdateCompliancePolicyResponse) = post_json(
         &console_app,
@@ -3869,6 +4101,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
             presets: vec!["default".into()],
             override_legal_basis: None,
             capture_level: None,
+            ..Default::default()
         },
     )
     .await;
@@ -3885,11 +4118,15 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
             presets: vec!["default".into()],
             override_legal_basis: Some("Legal basis A".into()),
             capture_level: None,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(a_staged.retention.unwrap().privacy_profile, "works-council");
+    assert_eq!(
+        a_staged.retention.into_option().unwrap().privacy_profile,
+        "works-council"
+    );
 
     let (st, b_only_stages): (_, UpdateCompliancePolicyResponse) = post_json(
         &console_app,
@@ -3901,12 +4138,17 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
             presets: vec!["default".into()],
             override_legal_basis: Some("Legal basis B".into()),
             capture_level: None,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
-        b_only_stages.retention.unwrap().privacy_profile,
+        b_only_stages
+            .retention
+            .into_option()
+            .unwrap()
+            .privacy_profile,
         "works-council"
     );
 
@@ -3920,23 +4162,31 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
             presets: vec!["default".into()],
             override_legal_basis: Some("Legal basis A".into()),
             capture_level: None,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(a_completed.retention.unwrap().privacy_profile, "standard");
+    assert_eq!(
+        a_completed.retention.into_option().unwrap().privacy_profile,
+        "standard"
+    );
 
     let (st, ws_b_still_wc): (_, GetComplianceWorkspaceResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         TENANT_B_TOK,
         false,
-        &GetComplianceWorkspaceRequest {},
+        &GetComplianceWorkspaceRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
-        ws_b_still_wc.retention.unwrap().privacy_profile,
+        ws_b_still_wc
+            .retention
+            .into_option()
+            .unwrap()
+            .privacy_profile,
         "works-council"
     );
 
@@ -3950,22 +4200,29 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
             profile: "protected".into(),
             confirm_protection: true,
             step_up_enabled: true,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(fr_a.first_run.expect("first run a").confirmed);
+    assert!(fr_a.first_run.as_option().expect("first run a").confirmed);
 
     let (st, ws_b_fr): (_, GetComplianceWorkspaceResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         TENANT_B_TOK,
         false,
-        &GetComplianceWorkspaceRequest {},
+        &GetComplianceWorkspaceRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(!ws_b_fr.first_run.expect("first run b").confirmed);
+    assert!(
+        !ws_b_fr
+            .first_run
+            .as_option()
+            .expect("first run b")
+            .confirmed
+    );
     {
         let g = state.inner.read().await;
         assert_eq!(
@@ -3995,6 +4252,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         &ExportComplianceArtifactRequest {
             format: "oscal-component".into(),
             framework_id: None,
+            ..Default::default()
         },
     )
     .await;
@@ -4007,6 +4265,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         true,
         &PushGrcEvidenceRequest {
             target: "ciso-assistant".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -4017,7 +4276,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         ALICE_TOK,
         false,
-        &GetComplianceWorkspaceRequest {},
+        &GetComplianceWorkspaceRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -4033,7 +4292,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         TENANT_B_TOK,
         false,
-        &GetComplianceWorkspaceRequest {},
+        &GetComplianceWorkspaceRequest::default(),
     )
     .await;
     assert_eq!(st, StatusCode::OK);
@@ -4060,11 +4319,12 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
             matter_ref: "M-ISO-A".into(),
             reason: "Tenant A hold".into(),
             pseudonym_or_session: "prn_alpha_iso".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let hold_a_id = hold_a_resp.hold.expect("hold a").hold_id;
+    let hold_a_id = hold_a_resp.hold.into_option().expect("hold a").hold_id;
 
     let (st_cross_hold, _) = post_raw_json(
         &console_app,
@@ -4074,6 +4334,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         &ApproveLegalHoldRequest {
             hold_id: hold_a_id.clone(),
             note: None,
+            ..Default::default()
         },
     )
     .await;
@@ -4089,11 +4350,16 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
             pseudonym_id: "prn_alpha_iso".into(),
             reason: "Cross-org probe".into(),
             legal_basis: "Art. 6(1)(f)".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let reid_b_id = reid_b_resp.request.expect("reid b").request_id;
+    let reid_b_id = reid_b_resp
+        .request
+        .into_option()
+        .expect("reid b")
+        .request_id;
     let (st, _): (_, ApproveReidentificationResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
@@ -4102,6 +4368,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         &ApproveReidentificationRequest {
             request_id: reid_b_id.clone(),
             note: None,
+            ..Default::default()
         },
     )
     .await;
@@ -4114,12 +4381,14 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         &ApproveReidentificationRequest {
             request_id: reid_b_id,
             note: None,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     let resolved_b = reid_b_done
         .request
+        .into_option()
         .expect("resolved b")
         .resolved_identity
         .unwrap_or_default();
@@ -4135,6 +4404,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         &SwitchProviderOrgRequest {
             org_id: Some("org-acme-core".into()),
             reason: Some("Tenant A delegation".into()),
+            ..Default::default()
         },
     )
     .await;
@@ -4181,11 +4451,19 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         &AdvanceProviderRingRequest {
             ring: "canary".into(),
             target_version: "1.3.0".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(promoted_a.ring.expect("ring a").target_version, "1.3.0");
+    assert_eq!(
+        promoted_a
+            .ring
+            .into_option()
+            .expect("ring a")
+            .target_version,
+        "1.3.0"
+    );
 
     let (st, prov_b_after_ring): (_, GetProviderWorkspaceResponse) = post_json(
         &console_app,

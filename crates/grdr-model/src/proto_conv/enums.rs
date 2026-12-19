@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use buffa::EnumValue;
 use grdr_proto::common as pb;
 
 use crate::{
@@ -13,437 +14,465 @@ use crate::{
 
 pub use super::enums_ops::*;
 
-pub fn proto_to_mode(val: i32) -> Option<Mode> {
-    match pb::Mode::try_from(val).ok()? {
-        pb::Mode::Off => Some(Mode::Off),
-        pb::Mode::Watch => Some(Mode::Watch),
-        pb::Mode::Ask => Some(Mode::Ask),
-        pb::Mode::Block => Some(Mode::Block),
-        pb::Mode::Unspecified => None,
+pub fn proto_to_mode(val: EnumValue<pb::Mode>) -> Option<Mode> {
+    match val.as_known()? {
+        pb::Mode::MODE_OFF => Some(Mode::Off),
+        pb::Mode::MODE_WATCH => Some(Mode::Watch),
+        pb::Mode::MODE_ASK => Some(Mode::Ask),
+        pb::Mode::MODE_BLOCK => Some(Mode::Block),
+        pb::Mode::MODE_UNSPECIFIED => None,
     }
 }
 
-pub fn mode_to_proto(val: Mode) -> i32 {
-    match val {
-        Mode::Off => pb::Mode::Off as i32,
-        Mode::Watch => pb::Mode::Watch as i32,
-        Mode::Ask => pb::Mode::Ask as i32,
-        Mode::Block => pb::Mode::Block as i32,
+pub fn mode_to_proto(val: Mode) -> EnumValue<pb::Mode> {
+    EnumValue::Known(match val {
+        Mode::Off => pb::Mode::MODE_OFF,
+        Mode::Watch => pb::Mode::MODE_WATCH,
+        Mode::Ask => pb::Mode::MODE_ASK,
+        Mode::Block => pb::Mode::MODE_BLOCK,
+    })
+}
+
+pub fn verdict_to_proto(val: Verdict) -> EnumValue<pb::Verdict> {
+    EnumValue::Known(match val {
+        Verdict::Allow => pb::Verdict::VERDICT_ALLOW,
+        Verdict::Modify => pb::Verdict::VERDICT_MODIFY,
+        Verdict::StepUp => pb::Verdict::VERDICT_STEP_UP,
+        Verdict::Defer => pb::Verdict::VERDICT_DEFER,
+        Verdict::Deny => pb::Verdict::VERDICT_DENY,
+    })
+}
+
+pub fn proto_to_verdict(val: EnumValue<pb::Verdict>) -> Option<Verdict> {
+    match val.as_known()? {
+        pb::Verdict::VERDICT_ALLOW => Some(Verdict::Allow),
+        pb::Verdict::VERDICT_MODIFY => Some(Verdict::Modify),
+        pb::Verdict::VERDICT_STEP_UP => Some(Verdict::StepUp),
+        pb::Verdict::VERDICT_DEFER => Some(Verdict::Defer),
+        pb::Verdict::VERDICT_DENY => Some(Verdict::Deny),
+        pb::Verdict::VERDICT_UNSPECIFIED => None,
     }
 }
 
-pub fn verdict_to_proto(val: Verdict) -> i32 {
-    match val {
-        Verdict::Allow => pb::Verdict::Allow as i32,
-        Verdict::Modify => pb::Verdict::Modify as i32,
-        Verdict::StepUp => pb::Verdict::StepUp as i32,
-        Verdict::Defer => pb::Verdict::Defer as i32,
-        Verdict::Deny => pb::Verdict::Deny as i32,
+pub fn action_class_to_proto(val: ActionClass) -> EnumValue<pb::ActionClass> {
+    EnumValue::Known(match val {
+        ActionClass::Exec => pb::ActionClass::ACTION_CLASS_EXEC,
+        ActionClass::FileRead => pb::ActionClass::ACTION_CLASS_FILE_READ,
+        ActionClass::FileWrite => pb::ActionClass::ACTION_CLASS_FILE_WRITE,
+        ActionClass::FileDelete => pb::ActionClass::ACTION_CLASS_FILE_DELETE,
+        ActionClass::NetConnect => pb::ActionClass::ACTION_CLASS_NET_CONNECT,
+        ActionClass::NetRequest => pb::ActionClass::ACTION_CLASS_NET_REQUEST,
+        ActionClass::LlmRequest => pb::ActionClass::ACTION_CLASS_LLM_REQUEST,
+        ActionClass::McpConnect => pb::ActionClass::ACTION_CLASS_MCP_CONNECT,
+        ActionClass::McpCall => pb::ActionClass::ACTION_CLASS_MCP_CALL,
+        ActionClass::CredUse => pb::ActionClass::ACTION_CLASS_CRED_USE,
+        ActionClass::AgentSpawn => pb::ActionClass::ACTION_CLASS_AGENT_SPAWN,
+        ActionClass::ConfigChange => pb::ActionClass::ACTION_CLASS_CONFIG_CHANGE,
+        ActionClass::Elevate => pb::ActionClass::ACTION_CLASS_ELEVATE,
+        ActionClass::UiAct => pb::ActionClass::ACTION_CLASS_UI_ACT,
+        ActionClass::DataFlow => pb::ActionClass::ACTION_CLASS_DATA_FLOW,
+    })
+}
+
+pub fn proto_to_action_class(val: EnumValue<pb::ActionClass>) -> Option<ActionClass> {
+    match val.as_known()? {
+        pb::ActionClass::ACTION_CLASS_EXEC => Some(ActionClass::Exec),
+        pb::ActionClass::ACTION_CLASS_FILE_READ => Some(ActionClass::FileRead),
+        pb::ActionClass::ACTION_CLASS_FILE_WRITE => Some(ActionClass::FileWrite),
+        pb::ActionClass::ACTION_CLASS_FILE_DELETE => Some(ActionClass::FileDelete),
+        pb::ActionClass::ACTION_CLASS_NET_CONNECT => Some(ActionClass::NetConnect),
+        pb::ActionClass::ACTION_CLASS_NET_REQUEST => Some(ActionClass::NetRequest),
+        pb::ActionClass::ACTION_CLASS_LLM_REQUEST => Some(ActionClass::LlmRequest),
+        pb::ActionClass::ACTION_CLASS_MCP_CONNECT => Some(ActionClass::McpConnect),
+        pb::ActionClass::ACTION_CLASS_MCP_CALL => Some(ActionClass::McpCall),
+        pb::ActionClass::ACTION_CLASS_CRED_USE => Some(ActionClass::CredUse),
+        pb::ActionClass::ACTION_CLASS_AGENT_SPAWN => Some(ActionClass::AgentSpawn),
+        pb::ActionClass::ACTION_CLASS_CONFIG_CHANGE => Some(ActionClass::ConfigChange),
+        pb::ActionClass::ACTION_CLASS_ELEVATE => Some(ActionClass::Elevate),
+        pb::ActionClass::ACTION_CLASS_UI_ACT => Some(ActionClass::UiAct),
+        pb::ActionClass::ACTION_CLASS_DATA_FLOW => Some(ActionClass::DataFlow),
+        pb::ActionClass::ACTION_CLASS_UNSPECIFIED => None,
     }
 }
 
-pub fn proto_to_verdict(val: i32) -> Option<Verdict> {
-    match pb::Verdict::try_from(val).ok()? {
-        pb::Verdict::Allow => Some(Verdict::Allow),
-        pb::Verdict::Modify => Some(Verdict::Modify),
-        pb::Verdict::StepUp => Some(Verdict::StepUp),
-        pb::Verdict::Defer => Some(Verdict::Defer),
-        pb::Verdict::Deny => Some(Verdict::Deny),
-        pb::Verdict::Unspecified => None,
+pub fn control_point_to_proto(val: ControlPoint) -> EnumValue<pb::ControlPoint> {
+    EnumValue::Known(match val {
+        ControlPoint::Hook => pb::ControlPoint::CONTROL_POINT_HOOK,
+        ControlPoint::McpBroker => pb::ControlPoint::CONTROL_POINT_MCP_BROKER,
+        ControlPoint::Proxy => pb::ControlPoint::CONTROL_POINT_PROXY,
+        ControlPoint::Sandbox => pb::ControlPoint::CONTROL_POINT_SANDBOX,
+        ControlPoint::Sensor => pb::ControlPoint::CONTROL_POINT_SENSOR,
+        ControlPoint::Browser => pb::ControlPoint::CONTROL_POINT_BROWSER,
+        ControlPoint::Gateway => pb::ControlPoint::CONTROL_POINT_GATEWAY,
+        ControlPoint::Connector => pb::ControlPoint::CONTROL_POINT_CONNECTOR,
+    })
+}
+
+pub fn proto_to_control_point(val: EnumValue<pb::ControlPoint>) -> Option<ControlPoint> {
+    match val.as_known()? {
+        pb::ControlPoint::CONTROL_POINT_HOOK => Some(ControlPoint::Hook),
+        pb::ControlPoint::CONTROL_POINT_MCP_BROKER => Some(ControlPoint::McpBroker),
+        pb::ControlPoint::CONTROL_POINT_PROXY => Some(ControlPoint::Proxy),
+        pb::ControlPoint::CONTROL_POINT_SANDBOX => Some(ControlPoint::Sandbox),
+        pb::ControlPoint::CONTROL_POINT_SENSOR => Some(ControlPoint::Sensor),
+        pb::ControlPoint::CONTROL_POINT_BROWSER => Some(ControlPoint::Browser),
+        pb::ControlPoint::CONTROL_POINT_GATEWAY => Some(ControlPoint::Gateway),
+        pb::ControlPoint::CONTROL_POINT_CONNECTOR => Some(ControlPoint::Connector),
+        pb::ControlPoint::CONTROL_POINT_UNSPECIFIED => None,
     }
 }
 
-pub fn action_class_to_proto(val: ActionClass) -> i32 {
-    match val {
-        ActionClass::Exec => pb::ActionClass::Exec as i32,
-        ActionClass::FileRead => pb::ActionClass::FileRead as i32,
-        ActionClass::FileWrite => pb::ActionClass::FileWrite as i32,
-        ActionClass::FileDelete => pb::ActionClass::FileDelete as i32,
-        ActionClass::NetConnect => pb::ActionClass::NetConnect as i32,
-        ActionClass::NetRequest => pb::ActionClass::NetRequest as i32,
-        ActionClass::LlmRequest => pb::ActionClass::LlmRequest as i32,
-        ActionClass::McpConnect => pb::ActionClass::McpConnect as i32,
-        ActionClass::McpCall => pb::ActionClass::McpCall as i32,
-        ActionClass::CredUse => pb::ActionClass::CredUse as i32,
-        ActionClass::AgentSpawn => pb::ActionClass::AgentSpawn as i32,
-        ActionClass::ConfigChange => pb::ActionClass::ConfigChange as i32,
-        ActionClass::Elevate => pb::ActionClass::Elevate as i32,
-        ActionClass::UiAct => pb::ActionClass::UiAct as i32,
-        ActionClass::DataFlow => pb::ActionClass::DataFlow as i32,
-    }
+pub fn visibility_to_proto(val: Visibility) -> EnumValue<pb::Visibility> {
+    EnumValue::Known(match val {
+        Visibility::None => pb::Visibility::VISIBILITY_NONE,
+        Visibility::Claimed => pb::Visibility::VISIBILITY_CLAIMED,
+        Visibility::Observed => pb::Visibility::VISIBILITY_OBSERVED,
+        Visibility::CrossChecked => pb::Visibility::VISIBILITY_CROSS_CHECKED,
+    })
 }
 
-pub fn proto_to_action_class(val: i32) -> Option<ActionClass> {
-    match pb::ActionClass::try_from(val).ok()? {
-        pb::ActionClass::Exec => Some(ActionClass::Exec),
-        pb::ActionClass::FileRead => Some(ActionClass::FileRead),
-        pb::ActionClass::FileWrite => Some(ActionClass::FileWrite),
-        pb::ActionClass::FileDelete => Some(ActionClass::FileDelete),
-        pb::ActionClass::NetConnect => Some(ActionClass::NetConnect),
-        pb::ActionClass::NetRequest => Some(ActionClass::NetRequest),
-        pb::ActionClass::LlmRequest => Some(ActionClass::LlmRequest),
-        pb::ActionClass::McpConnect => Some(ActionClass::McpConnect),
-        pb::ActionClass::McpCall => Some(ActionClass::McpCall),
-        pb::ActionClass::CredUse => Some(ActionClass::CredUse),
-        pb::ActionClass::AgentSpawn => Some(ActionClass::AgentSpawn),
-        pb::ActionClass::ConfigChange => Some(ActionClass::ConfigChange),
-        pb::ActionClass::Elevate => Some(ActionClass::Elevate),
-        pb::ActionClass::UiAct => Some(ActionClass::UiAct),
-        pb::ActionClass::DataFlow => Some(ActionClass::DataFlow),
-        pb::ActionClass::Unspecified => None,
-    }
-}
-
-pub fn control_point_to_proto(val: ControlPoint) -> i32 {
-    match val {
-        ControlPoint::Hook => pb::ControlPoint::Hook as i32,
-        ControlPoint::McpBroker => pb::ControlPoint::McpBroker as i32,
-        ControlPoint::Proxy => pb::ControlPoint::Proxy as i32,
-        ControlPoint::Sandbox => pb::ControlPoint::Sandbox as i32,
-        ControlPoint::Sensor => pb::ControlPoint::Sensor as i32,
-        ControlPoint::Browser => pb::ControlPoint::Browser as i32,
-        ControlPoint::Gateway => pb::ControlPoint::Gateway as i32,
-        ControlPoint::Connector => pb::ControlPoint::Connector as i32,
-    }
-}
-
-pub fn proto_to_control_point(val: i32) -> Option<ControlPoint> {
-    match pb::ControlPoint::try_from(val).ok()? {
-        pb::ControlPoint::Hook => Some(ControlPoint::Hook),
-        pb::ControlPoint::McpBroker => Some(ControlPoint::McpBroker),
-        pb::ControlPoint::Proxy => Some(ControlPoint::Proxy),
-        pb::ControlPoint::Sandbox => Some(ControlPoint::Sandbox),
-        pb::ControlPoint::Sensor => Some(ControlPoint::Sensor),
-        pb::ControlPoint::Browser => Some(ControlPoint::Browser),
-        pb::ControlPoint::Gateway => Some(ControlPoint::Gateway),
-        pb::ControlPoint::Connector => Some(ControlPoint::Connector),
-        pb::ControlPoint::Unspecified => None,
-    }
-}
-
-pub fn visibility_to_proto(val: Visibility) -> i32 {
-    match val {
-        Visibility::None => pb::Visibility::None as i32,
-        Visibility::Claimed => pb::Visibility::Claimed as i32,
-        Visibility::Observed => pb::Visibility::Observed as i32,
-        Visibility::CrossChecked => pb::Visibility::CrossChecked as i32,
-    }
-}
-
-pub fn proto_to_visibility(val: i32) -> Visibility {
-    match pb::Visibility::try_from(val).ok() {
-        Some(pb::Visibility::Claimed) => Visibility::Claimed,
-        Some(pb::Visibility::Observed) => Visibility::Observed,
-        Some(pb::Visibility::CrossChecked) => Visibility::CrossChecked,
+pub fn proto_to_visibility(val: EnumValue<pb::Visibility>) -> Visibility {
+    match val.as_known() {
+        Some(pb::Visibility::VISIBILITY_CLAIMED) => Visibility::Claimed,
+        Some(pb::Visibility::VISIBILITY_OBSERVED) => Visibility::Observed,
+        Some(pb::Visibility::VISIBILITY_CROSS_CHECKED) => Visibility::CrossChecked,
         _ => Visibility::None,
     }
 }
 
-pub fn control_strength_to_proto(val: ControlStrength) -> i32 {
-    match val {
-        ControlStrength::None => pb::ControlStrength::None as i32,
-        ControlStrength::Request => pb::ControlStrength::Request as i32,
-        ControlStrength::ScopedBoundary => pb::ControlStrength::ScopedBoundary as i32,
-        ControlStrength::MandatoryBoundary => pb::ControlStrength::MandatoryBoundary as i32,
-    }
+pub fn control_strength_to_proto(val: ControlStrength) -> EnumValue<pb::ControlStrength> {
+    EnumValue::Known(match val {
+        ControlStrength::None => pb::ControlStrength::CONTROL_STRENGTH_NONE,
+        ControlStrength::Request => pb::ControlStrength::CONTROL_STRENGTH_REQUEST,
+        ControlStrength::ScopedBoundary => pb::ControlStrength::CONTROL_STRENGTH_SCOPED_BOUNDARY,
+        ControlStrength::MandatoryBoundary => {
+            pb::ControlStrength::CONTROL_STRENGTH_MANDATORY_BOUNDARY
+        }
+    })
 }
 
-pub fn proto_to_control_strength(val: i32) -> ControlStrength {
-    match pb::ControlStrength::try_from(val).ok() {
-        Some(pb::ControlStrength::Request) => ControlStrength::Request,
-        Some(pb::ControlStrength::ScopedBoundary) => ControlStrength::ScopedBoundary,
-        Some(pb::ControlStrength::MandatoryBoundary) => ControlStrength::MandatoryBoundary,
+pub fn proto_to_control_strength(val: EnumValue<pb::ControlStrength>) -> ControlStrength {
+    match val.as_known() {
+        Some(pb::ControlStrength::CONTROL_STRENGTH_REQUEST) => ControlStrength::Request,
+        Some(pb::ControlStrength::CONTROL_STRENGTH_SCOPED_BOUNDARY) => {
+            ControlStrength::ScopedBoundary
+        }
+        Some(pb::ControlStrength::CONTROL_STRENGTH_MANDATORY_BOUNDARY) => {
+            ControlStrength::MandatoryBoundary
+        }
         _ => ControlStrength::None,
     }
 }
 
-pub fn on_failure_to_proto(val: OnFailure) -> i32 {
-    match val {
-        OnFailure::Open => pb::OnFailure::Open as i32,
-        OnFailure::Closed => pb::OnFailure::Closed as i32,
-    }
+pub fn on_failure_to_proto(val: OnFailure) -> EnumValue<pb::OnFailure> {
+    EnumValue::Known(match val {
+        OnFailure::Open => pb::OnFailure::ON_FAILURE_OPEN,
+        OnFailure::Closed => pb::OnFailure::ON_FAILURE_CLOSED,
+    })
 }
 
-pub fn proto_to_on_failure(val: i32) -> OnFailure {
-    match pb::OnFailure::try_from(val).ok() {
-        Some(pb::OnFailure::Closed) => OnFailure::Closed,
+pub fn proto_to_on_failure(val: EnumValue<pb::OnFailure>) -> OnFailure {
+    match val.as_known() {
+        Some(pb::OnFailure::ON_FAILURE_CLOSED) => OnFailure::Closed,
         _ => OnFailure::Open,
     }
 }
 
-pub fn tamper_grade_to_proto(val: TamperGrade) -> i32 {
-    match val {
-        TamperGrade::User => pb::TamperGrade::User as i32,
-        TamperGrade::Admin => pb::TamperGrade::Admin as i32,
-        TamperGrade::Platform => pb::TamperGrade::Platform as i32,
-    }
+pub fn tamper_grade_to_proto(val: TamperGrade) -> EnumValue<pb::TamperGrade> {
+    EnumValue::Known(match val {
+        TamperGrade::User => pb::TamperGrade::TAMPER_GRADE_USER,
+        TamperGrade::Admin => pb::TamperGrade::TAMPER_GRADE_ADMIN,
+        TamperGrade::Platform => pb::TamperGrade::TAMPER_GRADE_PLATFORM,
+    })
 }
 
-pub fn proto_to_tamper_grade(val: i32) -> TamperGrade {
-    match pb::TamperGrade::try_from(val).ok() {
-        Some(pb::TamperGrade::Admin) => TamperGrade::Admin,
-        Some(pb::TamperGrade::Platform) => TamperGrade::Platform,
+pub fn proto_to_tamper_grade(val: EnumValue<pb::TamperGrade>) -> TamperGrade {
+    match val.as_known() {
+        Some(pb::TamperGrade::TAMPER_GRADE_ADMIN) => TamperGrade::Admin,
+        Some(pb::TamperGrade::TAMPER_GRADE_PLATFORM) => TamperGrade::Platform,
         _ => TamperGrade::User,
     }
 }
 
-pub fn assurance_to_proto(val: AssuranceLevel) -> i32 {
-    match val {
-        AssuranceLevel::Al0Inventoried => pb::AssuranceLevel::Al0 as i32,
-        AssuranceLevel::Al1Observed => pb::AssuranceLevel::Al1 as i32,
-        AssuranceLevel::Al2Guided => pb::AssuranceLevel::Al2 as i32,
-        AssuranceLevel::Al3Contained => pb::AssuranceLevel::Al3 as i32,
-        AssuranceLevel::Al4Enforced => pb::AssuranceLevel::Al4 as i32,
-    }
+pub fn assurance_to_proto(val: AssuranceLevel) -> EnumValue<pb::AssuranceLevel> {
+    EnumValue::Known(match val {
+        AssuranceLevel::Al0Inventoried => pb::AssuranceLevel::ASSURANCE_LEVEL_AL0,
+        AssuranceLevel::Al1Observed => pb::AssuranceLevel::ASSURANCE_LEVEL_AL1,
+        AssuranceLevel::Al2Guided => pb::AssuranceLevel::ASSURANCE_LEVEL_AL2,
+        AssuranceLevel::Al3Contained => pb::AssuranceLevel::ASSURANCE_LEVEL_AL3,
+        AssuranceLevel::Al4Enforced => pb::AssuranceLevel::ASSURANCE_LEVEL_AL4,
+    })
 }
 
-pub fn proto_to_assurance(val: i32) -> AssuranceLevel {
-    match pb::AssuranceLevel::try_from(val).ok() {
-        Some(pb::AssuranceLevel::Al1) => AssuranceLevel::Al1Observed,
-        Some(pb::AssuranceLevel::Al2) => AssuranceLevel::Al2Guided,
-        Some(pb::AssuranceLevel::Al3) => AssuranceLevel::Al3Contained,
-        Some(pb::AssuranceLevel::Al4) => AssuranceLevel::Al4Enforced,
+pub fn proto_to_assurance(val: EnumValue<pb::AssuranceLevel>) -> AssuranceLevel {
+    match val.as_known() {
+        Some(pb::AssuranceLevel::ASSURANCE_LEVEL_AL1) => AssuranceLevel::Al1Observed,
+        Some(pb::AssuranceLevel::ASSURANCE_LEVEL_AL2) => AssuranceLevel::Al2Guided,
+        Some(pb::AssuranceLevel::ASSURANCE_LEVEL_AL3) => AssuranceLevel::Al3Contained,
+        Some(pb::AssuranceLevel::ASSURANCE_LEVEL_AL4) => AssuranceLevel::Al4Enforced,
         _ => AssuranceLevel::Al0Inventoried,
     }
 }
 
-pub fn install_profile_to_proto(val: InstallProfile) -> i32 {
-    match val {
-        InstallProfile::User => pb::InstallProfile::User as i32,
-        InstallProfile::Protected => pb::InstallProfile::Protected as i32,
-    }
+pub fn install_profile_to_proto(val: InstallProfile) -> EnumValue<pb::InstallProfile> {
+    EnumValue::Known(match val {
+        InstallProfile::User => pb::InstallProfile::INSTALL_PROFILE_USER,
+        InstallProfile::Protected => pb::InstallProfile::INSTALL_PROFILE_PROTECTED,
+    })
 }
 
-pub fn proto_to_install_profile(val: i32) -> InstallProfile {
-    match pb::InstallProfile::try_from(val).ok() {
-        Some(pb::InstallProfile::Protected) => InstallProfile::Protected,
+pub fn proto_to_install_profile(val: EnumValue<pb::InstallProfile>) -> InstallProfile {
+    match val.as_known() {
+        Some(pb::InstallProfile::INSTALL_PROFILE_PROTECTED) => InstallProfile::Protected,
         _ => InstallProfile::User,
     }
 }
 
-pub fn approval_grade_to_proto(val: ApprovalGrade) -> i32 {
-    match val {
-        ApprovalGrade::G0 => pb::ApprovalGrade::G0 as i32,
-        ApprovalGrade::G1 => pb::ApprovalGrade::G1 as i32,
-        ApprovalGrade::G2 => pb::ApprovalGrade::G2 as i32,
-        ApprovalGrade::G3 => pb::ApprovalGrade::G3 as i32,
+pub fn approval_grade_to_proto(val: ApprovalGrade) -> EnumValue<pb::ApprovalGrade> {
+    EnumValue::Known(match val {
+        ApprovalGrade::G0 => pb::ApprovalGrade::APPROVAL_GRADE_G0,
+        ApprovalGrade::G1 => pb::ApprovalGrade::APPROVAL_GRADE_G1,
+        ApprovalGrade::G2 => pb::ApprovalGrade::APPROVAL_GRADE_G2,
+        ApprovalGrade::G3 => pb::ApprovalGrade::APPROVAL_GRADE_G3,
+    })
+}
+
+pub fn proto_to_approval_grade(val: EnumValue<pb::ApprovalGrade>) -> Option<ApprovalGrade> {
+    match val.as_known()? {
+        pb::ApprovalGrade::APPROVAL_GRADE_G0 => Some(ApprovalGrade::G0),
+        pb::ApprovalGrade::APPROVAL_GRADE_G1 => Some(ApprovalGrade::G1),
+        pb::ApprovalGrade::APPROVAL_GRADE_G2 => Some(ApprovalGrade::G2),
+        pb::ApprovalGrade::APPROVAL_GRADE_G3 => Some(ApprovalGrade::G3),
+        pb::ApprovalGrade::APPROVAL_GRADE_UNSPECIFIED => None,
     }
 }
 
-pub fn proto_to_approval_grade(val: i32) -> Option<ApprovalGrade> {
-    match pb::ApprovalGrade::try_from(val).ok()? {
-        pb::ApprovalGrade::G0 => Some(ApprovalGrade::G0),
-        pb::ApprovalGrade::G1 => Some(ApprovalGrade::G1),
-        pb::ApprovalGrade::G2 => Some(ApprovalGrade::G2),
-        pb::ApprovalGrade::G3 => Some(ApprovalGrade::G3),
-        pb::ApprovalGrade::Unspecified => None,
+pub fn grant_scope_to_proto(val: GrantScope) -> EnumValue<pb::GrantScope> {
+    EnumValue::Known(match val {
+        GrantScope::Once => pb::GrantScope::GRANT_SCOPE_ONCE,
+        GrantScope::Session => pb::GrantScope::GRANT_SCOPE_SESSION,
+        GrantScope::OneHour => pb::GrantScope::GRANT_SCOPE_ONE_HOUR,
+    })
+}
+
+pub fn proto_to_grant_scope(val: EnumValue<pb::GrantScope>) -> Option<GrantScope> {
+    match val.as_known()? {
+        pb::GrantScope::GRANT_SCOPE_ONCE => Some(GrantScope::Once),
+        pb::GrantScope::GRANT_SCOPE_SESSION => Some(GrantScope::Session),
+        pb::GrantScope::GRANT_SCOPE_ONE_HOUR => Some(GrantScope::OneHour),
+        pb::GrantScope::GRANT_SCOPE_UNSPECIFIED => None,
     }
 }
 
-pub fn grant_scope_to_proto(val: GrantScope) -> i32 {
-    match val {
-        GrantScope::Once => pb::GrantScope::Once as i32,
-        GrantScope::Session => pb::GrantScope::Session as i32,
-        GrantScope::OneHour => pb::GrantScope::OneHour as i32,
+pub fn kill_scope_to_proto(val: KillScope) -> EnumValue<pb::KillScope> {
+    EnumValue::Known(match val {
+        KillScope::Session => pb::KillScope::KILL_SCOPE_SESSION,
+        KillScope::Device => pb::KillScope::KILL_SCOPE_DEVICE,
+        KillScope::Organisation => pb::KillScope::KILL_SCOPE_ORGANISATION,
+    })
+}
+
+pub fn proto_to_kill_scope(val: EnumValue<pb::KillScope>) -> Option<KillScope> {
+    match val.as_known()? {
+        pb::KillScope::KILL_SCOPE_SESSION => Some(KillScope::Session),
+        pb::KillScope::KILL_SCOPE_DEVICE => Some(KillScope::Device),
+        pb::KillScope::KILL_SCOPE_ORGANISATION => Some(KillScope::Organisation),
+        pb::KillScope::KILL_SCOPE_UNSPECIFIED => None,
     }
 }
 
-pub fn proto_to_grant_scope(val: i32) -> Option<GrantScope> {
-    match pb::GrantScope::try_from(val).ok()? {
-        pb::GrantScope::Once => Some(GrantScope::Once),
-        pb::GrantScope::Session => Some(GrantScope::Session),
-        pb::GrantScope::OneHour => Some(GrantScope::OneHour),
-        pb::GrantScope::Unspecified => None,
+pub fn proto_to_kill_action(val: EnumValue<pb::KillAction>) -> Option<KillAction> {
+    match val.as_known()? {
+        pb::KillAction::KILL_ACTION_FREEZE => Some(KillAction::Freeze),
+        pb::KillAction::KILL_ACTION_KILL => Some(KillAction::Kill),
+        pb::KillAction::KILL_ACTION_RELEASE => Some(KillAction::Release),
+        pb::KillAction::KILL_ACTION_UNSPECIFIED => None,
     }
 }
 
-pub fn kill_scope_to_proto(val: KillScope) -> i32 {
-    match val {
-        KillScope::Session => pb::KillScope::Session as i32,
-        KillScope::Device => pb::KillScope::Device as i32,
-        KillScope::Organisation => pb::KillScope::Organisation as i32,
-    }
+pub fn span_kind_to_proto(val: SpanKind) -> EnumValue<pb::SpanKind> {
+    EnumValue::Known(match val {
+        SpanKind::InvokeAgent => pb::SpanKind::SPAN_KIND_INVOKE_AGENT,
+        SpanKind::Chat => pb::SpanKind::SPAN_KIND_CHAT,
+        SpanKind::ExecuteTool => pb::SpanKind::SPAN_KIND_EXECUTE_TOOL,
+        SpanKind::McpCall => pb::SpanKind::SPAN_KIND_MCP_CALL,
+        SpanKind::OsEffect => pb::SpanKind::SPAN_KIND_OS_EFFECT,
+        SpanKind::SubagentSpawn => pb::SpanKind::SPAN_KIND_SUBAGENT_SPAWN,
+        SpanKind::Compaction => pb::SpanKind::SPAN_KIND_COMPACTION,
+    })
 }
 
-pub fn proto_to_kill_scope(val: i32) -> Option<KillScope> {
-    match pb::KillScope::try_from(val).ok()? {
-        pb::KillScope::Session => Some(KillScope::Session),
-        pb::KillScope::Device => Some(KillScope::Device),
-        pb::KillScope::Organisation => Some(KillScope::Organisation),
-        pb::KillScope::Unspecified => None,
-    }
-}
-
-pub fn proto_to_kill_action(val: i32) -> Option<KillAction> {
-    match pb::KillAction::try_from(val).ok()? {
-        pb::KillAction::Freeze => Some(KillAction::Freeze),
-        pb::KillAction::Kill => Some(KillAction::Kill),
-        pb::KillAction::Release => Some(KillAction::Release),
-        pb::KillAction::Unspecified => None,
-    }
-}
-
-pub fn span_kind_to_proto(val: SpanKind) -> i32 {
-    match val {
-        SpanKind::InvokeAgent => pb::SpanKind::InvokeAgent as i32,
-        SpanKind::Chat => pb::SpanKind::Chat as i32,
-        SpanKind::ExecuteTool => pb::SpanKind::ExecuteTool as i32,
-        SpanKind::McpCall => pb::SpanKind::McpCall as i32,
-        SpanKind::OsEffect => pb::SpanKind::OsEffect as i32,
-        SpanKind::SubagentSpawn => pb::SpanKind::SubagentSpawn as i32,
-        SpanKind::Compaction => pb::SpanKind::Compaction as i32,
-    }
-}
-
-pub fn proto_to_span_kind(val: i32) -> SpanKind {
-    match pb::SpanKind::try_from(val).ok() {
-        Some(pb::SpanKind::InvokeAgent) => SpanKind::InvokeAgent,
-        Some(pb::SpanKind::Chat) => SpanKind::Chat,
-        Some(pb::SpanKind::McpCall) => SpanKind::McpCall,
-        Some(pb::SpanKind::OsEffect) => SpanKind::OsEffect,
-        Some(pb::SpanKind::SubagentSpawn) => SpanKind::SubagentSpawn,
-        Some(pb::SpanKind::Compaction) => SpanKind::Compaction,
+pub fn proto_to_span_kind(val: EnumValue<pb::SpanKind>) -> SpanKind {
+    match val.as_known() {
+        Some(pb::SpanKind::SPAN_KIND_INVOKE_AGENT) => SpanKind::InvokeAgent,
+        Some(pb::SpanKind::SPAN_KIND_CHAT) => SpanKind::Chat,
+        Some(pb::SpanKind::SPAN_KIND_MCP_CALL) => SpanKind::McpCall,
+        Some(pb::SpanKind::SPAN_KIND_OS_EFFECT) => SpanKind::OsEffect,
+        Some(pb::SpanKind::SPAN_KIND_SUBAGENT_SPAWN) => SpanKind::SubagentSpawn,
+        Some(pb::SpanKind::SPAN_KIND_COMPACTION) => SpanKind::Compaction,
         _ => SpanKind::ExecuteTool,
     }
 }
 
-pub fn provenance_to_proto(val: ProvenanceSource) -> i32 {
-    match val {
-        ProvenanceSource::Unverified => pb::ProvenanceSource::Unspecified as i32,
-        ProvenanceSource::Claimed => pb::ProvenanceSource::Claimed as i32,
-        ProvenanceSource::Observed => pb::ProvenanceSource::Observed as i32,
-        ProvenanceSource::Mediated => pb::ProvenanceSource::Mediated as i32,
-        ProvenanceSource::Reconciled => pb::ProvenanceSource::Reconciled as i32,
+pub fn provenance_to_proto(val: ProvenanceSource) -> EnumValue<pb::ProvenanceSource> {
+    EnumValue::Known(match val {
+        ProvenanceSource::Unverified => pb::ProvenanceSource::PROVENANCE_SOURCE_UNSPECIFIED,
+        ProvenanceSource::Claimed => pb::ProvenanceSource::PROVENANCE_SOURCE_CLAIMED,
+        ProvenanceSource::Observed => pb::ProvenanceSource::PROVENANCE_SOURCE_OBSERVED,
+        ProvenanceSource::Mediated => pb::ProvenanceSource::PROVENANCE_SOURCE_MEDIATED,
+        ProvenanceSource::Reconciled => pb::ProvenanceSource::PROVENANCE_SOURCE_RECONCILED,
+    })
+}
+
+pub fn proto_to_provenance(val: EnumValue<pb::ProvenanceSource>) -> ProvenanceSource {
+    match val.as_known() {
+        Some(pb::ProvenanceSource::PROVENANCE_SOURCE_CLAIMED) => ProvenanceSource::Claimed,
+        Some(pb::ProvenanceSource::PROVENANCE_SOURCE_OBSERVED) => ProvenanceSource::Observed,
+        Some(pb::ProvenanceSource::PROVENANCE_SOURCE_MEDIATED) => ProvenanceSource::Mediated,
+        Some(pb::ProvenanceSource::PROVENANCE_SOURCE_RECONCILED) => ProvenanceSource::Reconciled,
+        Some(pb::ProvenanceSource::PROVENANCE_SOURCE_UNSPECIFIED) | None => {
+            ProvenanceSource::Unverified
+        }
     }
 }
 
-pub fn proto_to_provenance(val: i32) -> ProvenanceSource {
-    match pb::ProvenanceSource::try_from(val).ok() {
-        Some(pb::ProvenanceSource::Claimed) => ProvenanceSource::Claimed,
-        Some(pb::ProvenanceSource::Observed) => ProvenanceSource::Observed,
-        Some(pb::ProvenanceSource::Mediated) => ProvenanceSource::Mediated,
-        Some(pb::ProvenanceSource::Reconciled) => ProvenanceSource::Reconciled,
-        Some(pb::ProvenanceSource::Unspecified) | None => ProvenanceSource::Unverified,
+pub fn session_label_to_proto(val: SessionLabel) -> EnumValue<pb::SessionLabel> {
+    EnumValue::Known(match val {
+        SessionLabel::CredentialAccessed => pb::SessionLabel::SESSION_LABEL_CREDENTIAL_ACCESSED,
+        SessionLabel::UntrustedWebFetched => pb::SessionLabel::SESSION_LABEL_UNTRUSTED_WEB_FETCHED,
+        SessionLabel::RepeatedDenials => pb::SessionLabel::SESSION_LABEL_REPEATED_DENIALS,
+        SessionLabel::TaintedExfilRisk => pb::SessionLabel::SESSION_LABEL_TAINTED_EXFIL_RISK,
+    })
+}
+
+pub fn identity_mode_to_proto(val: IdentityMode) -> EnumValue<pb::IdentityMode> {
+    EnumValue::Known(match val {
+        IdentityMode::Named => pb::IdentityMode::IDENTITY_MODE_NAMED,
+        IdentityMode::Pseudonymous => pb::IdentityMode::IDENTITY_MODE_PSEUDONYMOUS,
+    })
+}
+
+pub fn proto_to_identity_mode(val: EnumValue<pb::IdentityMode>) -> Option<IdentityMode> {
+    match val.as_known()? {
+        pb::IdentityMode::IDENTITY_MODE_NAMED => Some(IdentityMode::Named),
+        pb::IdentityMode::IDENTITY_MODE_PSEUDONYMOUS => Some(IdentityMode::Pseudonymous),
+        pb::IdentityMode::IDENTITY_MODE_UNSPECIFIED => None,
     }
 }
 
-pub fn session_label_to_proto(val: SessionLabel) -> i32 {
-    match val {
-        SessionLabel::CredentialAccessed => pb::SessionLabel::CredentialAccessed as i32,
-        SessionLabel::UntrustedWebFetched => pb::SessionLabel::UntrustedWebFetched as i32,
-        SessionLabel::RepeatedDenials => pb::SessionLabel::RepeatedDenials as i32,
-        SessionLabel::TaintedExfilRisk => pb::SessionLabel::TaintedExfilRisk as i32,
+pub fn risk_tier_to_proto(val: RiskTier) -> EnumValue<pb::RiskTier> {
+    EnumValue::Known(match val {
+        RiskTier::Low => pb::RiskTier::RISK_TIER_LOW,
+        RiskTier::Elevated => pb::RiskTier::RISK_TIER_ELEVATED,
+        RiskTier::High => pb::RiskTier::RISK_TIER_HIGH,
+        RiskTier::Critical => pb::RiskTier::RISK_TIER_CRITICAL,
+    })
+}
+
+pub fn deployment_key_status_to_proto(
+    val: DeploymentKeyStatus,
+) -> EnumValue<pb::DeploymentKeyStatus> {
+    EnumValue::Known(match val {
+        DeploymentKeyStatus::Active => pb::DeploymentKeyStatus::DEPLOYMENT_KEY_STATUS_ACTIVE,
+        DeploymentKeyStatus::Exhausted => pb::DeploymentKeyStatus::DEPLOYMENT_KEY_STATUS_EXHAUSTED,
+        DeploymentKeyStatus::Expired => pb::DeploymentKeyStatus::DEPLOYMENT_KEY_STATUS_EXPIRED,
+        DeploymentKeyStatus::Revoked => pb::DeploymentKeyStatus::DEPLOYMENT_KEY_STATUS_REVOKED,
+    })
+}
+
+pub fn mdm_format_to_proto(val: MdmFormat) -> EnumValue<pb::MdmFormat> {
+    EnumValue::Known(match val {
+        MdmFormat::IntuneWin32 => pb::MdmFormat::MDM_FORMAT_INTUNE_WIN32,
+        MdmFormat::JamfMobileconfig => pb::MdmFormat::MDM_FORMAT_JAMF_MOBILECONFIG,
+        MdmFormat::Hexnode => pb::MdmFormat::MDM_FORMAT_HEXNODE,
+        MdmFormat::Tanium => pb::MdmFormat::MDM_FORMAT_TANIUM,
+        MdmFormat::ChromeEnterprise => pb::MdmFormat::MDM_FORMAT_CHROME_ENTERPRISE,
+        MdmFormat::FirefoxGpo => pb::MdmFormat::MDM_FORMAT_FIREFOX_GPO,
+        MdmFormat::LinuxRepo => pb::MdmFormat::MDM_FORMAT_LINUX_REPO,
+    })
+}
+
+pub fn proto_to_mdm_format(val: EnumValue<pb::MdmFormat>) -> Option<MdmFormat> {
+    match val.as_known()? {
+        pb::MdmFormat::MDM_FORMAT_INTUNE_WIN32 => Some(MdmFormat::IntuneWin32),
+        pb::MdmFormat::MDM_FORMAT_JAMF_MOBILECONFIG => Some(MdmFormat::JamfMobileconfig),
+        pb::MdmFormat::MDM_FORMAT_HEXNODE => Some(MdmFormat::Hexnode),
+        pb::MdmFormat::MDM_FORMAT_TANIUM => Some(MdmFormat::Tanium),
+        pb::MdmFormat::MDM_FORMAT_CHROME_ENTERPRISE => Some(MdmFormat::ChromeEnterprise),
+        pb::MdmFormat::MDM_FORMAT_FIREFOX_GPO => Some(MdmFormat::FirefoxGpo),
+        pb::MdmFormat::MDM_FORMAT_LINUX_REPO => Some(MdmFormat::LinuxRepo),
+        pb::MdmFormat::MDM_FORMAT_UNSPECIFIED => None,
     }
 }
 
-pub fn identity_mode_to_proto(val: IdentityMode) -> i32 {
-    match val {
-        IdentityMode::Named => pb::IdentityMode::Named as i32,
-        IdentityMode::Pseudonymous => pb::IdentityMode::Pseudonymous as i32,
+pub fn integration_category_to_proto(
+    val: IntegrationCategory,
+) -> EnumValue<pb::IntegrationCategory> {
+    EnumValue::Known(match val {
+        IntegrationCategory::DirectorySync => {
+            pb::IntegrationCategory::INTEGRATION_CATEGORY_DIRECTORY_SYNC
+        }
+        IntegrationCategory::SaasConnector => {
+            pb::IntegrationCategory::INTEGRATION_CATEGORY_SAAS_CONNECTOR
+        }
+        IntegrationCategory::ExportSink => {
+            pb::IntegrationCategory::INTEGRATION_CATEGORY_EXPORT_SINK
+        }
+    })
+}
+
+pub fn integration_health_to_proto(
+    val: IntegrationHealthState,
+) -> EnumValue<pb::IntegrationHealthState> {
+    EnumValue::Known(match val {
+        IntegrationHealthState::Connected => {
+            pb::IntegrationHealthState::INTEGRATION_HEALTH_STATE_CONNECTED
+        }
+        IntegrationHealthState::AtRisk => {
+            pb::IntegrationHealthState::INTEGRATION_HEALTH_STATE_AT_RISK
+        }
+        IntegrationHealthState::Degraded => {
+            pb::IntegrationHealthState::INTEGRATION_HEALTH_STATE_DEGRADED
+        }
+        IntegrationHealthState::NotConfigured => {
+            pb::IntegrationHealthState::INTEGRATION_HEALTH_STATE_NOT_CONFIGURED
+        }
+    })
+}
+
+pub fn browser_dlp_to_proto(val: BrowserDlpClass) -> EnumValue<pb::BrowserDlpClass> {
+    EnumValue::Known(match val {
+        BrowserDlpClass::FileUpload => pb::BrowserDlpClass::BROWSER_DLP_CLASS_FILE_UPLOAD,
+        BrowserDlpClass::PasteSecret => pb::BrowserDlpClass::BROWSER_DLP_CLASS_PASTE_SECRET,
+        BrowserDlpClass::SourceCode => pb::BrowserDlpClass::BROWSER_DLP_CLASS_SOURCE_CODE,
+        BrowserDlpClass::CustomerPii => pb::BrowserDlpClass::BROWSER_DLP_CLASS_CUSTOMER_PII,
+    })
+}
+
+pub fn proto_to_browser_dlp(val: EnumValue<pb::BrowserDlpClass>) -> Option<BrowserDlpClass> {
+    match val.as_known()? {
+        pb::BrowserDlpClass::BROWSER_DLP_CLASS_FILE_UPLOAD => Some(BrowserDlpClass::FileUpload),
+        pb::BrowserDlpClass::BROWSER_DLP_CLASS_PASTE_SECRET => Some(BrowserDlpClass::PasteSecret),
+        pb::BrowserDlpClass::BROWSER_DLP_CLASS_SOURCE_CODE => Some(BrowserDlpClass::SourceCode),
+        pb::BrowserDlpClass::BROWSER_DLP_CLASS_CUSTOMER_PII => Some(BrowserDlpClass::CustomerPii),
+        pb::BrowserDlpClass::BROWSER_DLP_CLASS_UNSPECIFIED => None,
     }
 }
 
-pub fn proto_to_identity_mode(val: i32) -> Option<IdentityMode> {
-    match pb::IdentityMode::try_from(val).ok()? {
-        pb::IdentityMode::Named => Some(IdentityMode::Named),
-        pb::IdentityMode::Pseudonymous => Some(IdentityMode::Pseudonymous),
-        pb::IdentityMode::Unspecified => None,
-    }
+pub fn schema_data_class_to_proto(val: SchemaDataClass) -> EnumValue<pb::SchemaDataClass> {
+    EnumValue::Known(match val {
+        SchemaDataClass::Metadata => pb::SchemaDataClass::SCHEMA_DATA_CLASS_METADATA,
+        SchemaDataClass::NamedIdentity => pb::SchemaDataClass::SCHEMA_DATA_CLASS_NAMED_IDENTITY,
+        SchemaDataClass::Content => pb::SchemaDataClass::SCHEMA_DATA_CLASS_CONTENT,
+        SchemaDataClass::Secret => pb::SchemaDataClass::SCHEMA_DATA_CLASS_SECRET,
+    })
 }
 
-pub fn risk_tier_to_proto(val: RiskTier) -> i32 {
-    match val {
-        RiskTier::Low => pb::RiskTier::Low as i32,
-        RiskTier::Elevated => pb::RiskTier::Elevated as i32,
-        RiskTier::High => pb::RiskTier::High as i32,
-        RiskTier::Critical => pb::RiskTier::Critical as i32,
-    }
-}
-
-pub fn deployment_key_status_to_proto(val: DeploymentKeyStatus) -> i32 {
-    match val {
-        DeploymentKeyStatus::Active => pb::DeploymentKeyStatus::Active as i32,
-        DeploymentKeyStatus::Exhausted => pb::DeploymentKeyStatus::Exhausted as i32,
-        DeploymentKeyStatus::Expired => pb::DeploymentKeyStatus::Expired as i32,
-        DeploymentKeyStatus::Revoked => pb::DeploymentKeyStatus::Revoked as i32,
-    }
-}
-
-pub fn mdm_format_to_proto(val: MdmFormat) -> i32 {
-    match val {
-        MdmFormat::IntuneWin32 => pb::MdmFormat::IntuneWin32 as i32,
-        MdmFormat::JamfMobileconfig => pb::MdmFormat::JamfMobileconfig as i32,
-        MdmFormat::Hexnode => pb::MdmFormat::Hexnode as i32,
-        MdmFormat::Tanium => pb::MdmFormat::Tanium as i32,
-        MdmFormat::ChromeEnterprise => pb::MdmFormat::ChromeEnterprise as i32,
-        MdmFormat::FirefoxGpo => pb::MdmFormat::FirefoxGpo as i32,
-        MdmFormat::LinuxRepo => pb::MdmFormat::LinuxRepo as i32,
-    }
-}
-
-pub fn proto_to_mdm_format(val: i32) -> Option<MdmFormat> {
-    match pb::MdmFormat::try_from(val).ok()? {
-        pb::MdmFormat::IntuneWin32 => Some(MdmFormat::IntuneWin32),
-        pb::MdmFormat::JamfMobileconfig => Some(MdmFormat::JamfMobileconfig),
-        pb::MdmFormat::Hexnode => Some(MdmFormat::Hexnode),
-        pb::MdmFormat::Tanium => Some(MdmFormat::Tanium),
-        pb::MdmFormat::ChromeEnterprise => Some(MdmFormat::ChromeEnterprise),
-        pb::MdmFormat::FirefoxGpo => Some(MdmFormat::FirefoxGpo),
-        pb::MdmFormat::LinuxRepo => Some(MdmFormat::LinuxRepo),
-        pb::MdmFormat::Unspecified => None,
-    }
-}
-
-pub fn integration_category_to_proto(val: IntegrationCategory) -> i32 {
-    match val {
-        IntegrationCategory::DirectorySync => pb::IntegrationCategory::DirectorySync as i32,
-        IntegrationCategory::SaasConnector => pb::IntegrationCategory::SaasConnector as i32,
-        IntegrationCategory::ExportSink => pb::IntegrationCategory::ExportSink as i32,
-    }
-}
-
-pub fn integration_health_to_proto(val: IntegrationHealthState) -> i32 {
-    match val {
-        IntegrationHealthState::Connected => pb::IntegrationHealthState::Connected as i32,
-        IntegrationHealthState::AtRisk => pb::IntegrationHealthState::AtRisk as i32,
-        IntegrationHealthState::Degraded => pb::IntegrationHealthState::Degraded as i32,
-        IntegrationHealthState::NotConfigured => pb::IntegrationHealthState::NotConfigured as i32,
-    }
-}
-
-pub fn browser_dlp_to_proto(val: BrowserDlpClass) -> i32 {
-    match val {
-        BrowserDlpClass::FileUpload => pb::BrowserDlpClass::FileUpload as i32,
-        BrowserDlpClass::PasteSecret => pb::BrowserDlpClass::PasteSecret as i32,
-        BrowserDlpClass::SourceCode => pb::BrowserDlpClass::SourceCode as i32,
-        BrowserDlpClass::CustomerPii => pb::BrowserDlpClass::CustomerPii as i32,
-    }
-}
-
-pub fn proto_to_browser_dlp(val: i32) -> Option<BrowserDlpClass> {
-    match pb::BrowserDlpClass::try_from(val).ok()? {
-        pb::BrowserDlpClass::FileUpload => Some(BrowserDlpClass::FileUpload),
-        pb::BrowserDlpClass::PasteSecret => Some(BrowserDlpClass::PasteSecret),
-        pb::BrowserDlpClass::SourceCode => Some(BrowserDlpClass::SourceCode),
-        pb::BrowserDlpClass::CustomerPii => Some(BrowserDlpClass::CustomerPii),
-        pb::BrowserDlpClass::Unspecified => None,
-    }
-}
-
-pub fn schema_data_class_to_proto(val: SchemaDataClass) -> i32 {
-    match val {
-        SchemaDataClass::Metadata => pb::SchemaDataClass::Metadata as i32,
-        SchemaDataClass::NamedIdentity => pb::SchemaDataClass::NamedIdentity as i32,
-        SchemaDataClass::Content => pb::SchemaDataClass::Content as i32,
-        SchemaDataClass::Secret => pb::SchemaDataClass::Secret as i32,
-    }
-}
-
-pub fn server_health_to_proto(val: ServerHealth) -> i32 {
-    match val {
-        ServerHealth::Ok => pb::ServerHealth::Ok as i32,
-        ServerHealth::Healthy => pb::ServerHealth::Healthy as i32,
-        ServerHealth::Degraded => pb::ServerHealth::Degraded as i32,
-        ServerHealth::Unavailable => pb::ServerHealth::Unavailable as i32,
-    }
+pub fn server_health_to_proto(val: ServerHealth) -> EnumValue<pb::ServerHealth> {
+    EnumValue::Known(match val {
+        ServerHealth::Ok => pb::ServerHealth::SERVER_HEALTH_OK,
+        ServerHealth::Healthy => pb::ServerHealth::SERVER_HEALTH_HEALTHY,
+        ServerHealth::Degraded => pb::ServerHealth::SERVER_HEALTH_DEGRADED,
+        ServerHealth::Unavailable => pb::ServerHealth::SERVER_HEALTH_UNAVAILABLE,
+    })
 }

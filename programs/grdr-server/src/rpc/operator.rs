@@ -7,7 +7,8 @@ use axum::http::{HeaderMap, Request, header};
 use axum::response::Response;
 
 use grdr_model::proto_conv::key_to_proto;
-use grdr_proto::api::operator::{
+use grdr_proto::common::CollectionKind;
+use grdr_proto::operator::{
     ApplyConfigRevisionRequest, ApplyConfigRevisionResponse, ApproveServerCertificateSwitchRequest,
     ApproveServerCertificateSwitchResponse, GetDeploymentHealthRequest,
     GetDeploymentHealthResponse, GetOperatorStateRequest, GetServerCertificateRotationRequest,
@@ -17,7 +18,6 @@ use grdr_proto::api::operator::{
     RunUpgradePreflightRequest, ServerCertificateRotation, StageConfigRevisionRequest,
     StageConfigRevisionResponse, UnconfirmedDevice,
 };
-use grdr_proto::common::CollectionKind;
 
 use crate::aip::pagination::OrderSpec;
 use crate::bff::OperatorBrowser;
@@ -54,7 +54,8 @@ pub async fn get_deployment_health(
         |state, _req: GetDeploymentHealthRequest| async move {
             Ok((
                 GetDeploymentHealthResponse {
-                    health: Some(super::overview::deployment_health(&state)),
+                    health: Some(super::overview::deployment_health(&state)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -82,7 +83,8 @@ pub async fn list_deployment_keys(
             Ok((
                 ListDeploymentKeysResponse {
                     keys,
-                    revision: Some(rev.clone()),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -125,7 +127,8 @@ pub async fn stage_config_revision(
                 .await?;
             Ok((
                 StageConfigRevisionResponse {
-                    revision: Some(revision),
+                    revision: Some(revision).into(),
+                    ..Default::default()
                 },
                 Some(etag),
             ))
@@ -150,8 +153,9 @@ pub async fn apply_config_revision(
                 .await?;
             Ok((
                 ApplyConfigRevisionResponse {
-                    runtime_config: Some(cfg),
-                    applied_revision: Some(rev),
+                    runtime_config: Some(cfg).into(),
+                    applied_revision: Some(rev).into(),
+                    ..Default::default()
                 },
                 Some(etag),
             ))
@@ -181,8 +185,9 @@ pub async fn rollback_config_revision(
                 .await?;
             Ok((
                 RollbackConfigRevisionResponse {
-                    runtime_config: Some(cfg),
-                    rolled_back_revision: Some(rev),
+                    runtime_config: Some(cfg).into(),
+                    rolled_back_revision: Some(rev).into(),
+                    ..Default::default()
                 },
                 Some(etag),
             ))
@@ -227,7 +232,8 @@ pub async fn reset_target_breaker(
                 .await?;
             Ok((
                 ResetTargetBreakerResponse {
-                    target: Some(target),
+                    target: Some(target).into(),
+                    ..Default::default()
                 },
                 Some(etag),
             ))
@@ -247,7 +253,13 @@ pub async fn run_backup_drill(State(state): State<AppState>, request: Request<Bo
             let (drill, etag) = state
                 .run_backup_drill(&req.kind, req.note.as_deref(), &auth, if_match.as_deref())
                 .await?;
-            Ok((RunBackupDrillResponse { drill: Some(drill) }, Some(etag)))
+            Ok((
+                RunBackupDrillResponse {
+                    drill: Some(drill).into(),
+                    ..Default::default()
+                },
+                Some(etag),
+            ))
         },
     )
     .await
@@ -285,7 +297,7 @@ pub async fn get_server_certificate_rotation(
             )?;
             Ok((
                 GetServerCertificateRotationResponse {
-                    rotation: Some(rotation),
+                    rotation: Some(rotation).into(),
                     unconfirmed_devices: page
                         .items
                         .into_iter()
@@ -295,9 +307,11 @@ pub async fn get_server_certificate_rotation(
                                 .reported_at
                                 .map(|at| at.to_string())
                                 .unwrap_or_default(),
+                            ..Default::default()
                         })
                         .collect(),
-                    page_info: Some(page.page_info),
+                    page_info: Some(page.page_info).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -322,7 +336,8 @@ pub async fn approve_server_certificate_switch(
                 .await?;
             Ok((
                 ApproveServerCertificateSwitchResponse {
-                    rotation: Some(rotation_to_proto(&progress)),
+                    rotation: Some(rotation_to_proto(&progress)).into(),
+                    ..Default::default()
                 },
                 Some(revision),
             ))
@@ -340,5 +355,6 @@ fn rotation_to_proto(progress: &RotationProgress) -> ServerCertificateRotation {
         required_devices: progress.required_devices,
         switch_approved: progress.switch_approved,
         unreported_devices: progress.unreported_devices,
+        ..Default::default()
     }
 }

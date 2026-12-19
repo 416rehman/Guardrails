@@ -14,7 +14,7 @@ use grdr_ports::operator_namespaces::{
     OPERATOR_ACCESS_AUDIT, OPERATOR_AUDIT, OPERATOR_AUDIT_HWM, SUPPORT_GRANTS,
     SUPPORT_PENDING_AUDIT, SUPPORT_QUOTAS, SUPPORT_READS, SUPPORT_SETTINGS,
 };
-use grdr_proto::api::operator_support::RequestSupportAccessRequest;
+use grdr_proto::operator::RequestSupportAccessRequest;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
@@ -514,7 +514,11 @@ async fn narrowing_changes_always_land_and_reads_refuse_when_chain_or_org_log_br
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{settings_body}");
-    assert_eq!(settings_body["breakGlassAllowed"], false);
+    assert!(
+        !settings_body["breakGlassAllowed"]
+            .as_bool()
+            .unwrap_or(false)
+    );
     let bg_after = find_grant(&planes.state.operator_kv, &active_bg).unwrap();
     assert!(matches!(
         bg_after.record.lifecycle,
@@ -723,6 +727,7 @@ async fn concurrent_requests_cannot_exceed_open_or_daily_caps() {
         ticket_ref: "SUP-555".into(),
         reason: "Investigating concurrent quota".into(),
         duration_hours: 4,
+        ..Default::default()
     };
     let fire = |count: usize| {
         let futs = (0..count).map(|_| {
@@ -983,7 +988,7 @@ async fn turning_break_glass_off_immediately_forbids_reads_and_approvals() {
     let _ = racer.await;
 
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["breakGlassAllowed"], false);
+    assert!(!body["breakGlassAllowed"].as_bool().unwrap_or(false));
     assert_eq!(
         read_overview(&planes, "alice", &bg_raced).await,
         StatusCode::FORBIDDEN,
@@ -1582,6 +1587,7 @@ async fn concurrent_break_glass_request_and_disable_never_leaves_pending_grant_o
             ticket_ref: format!("INC-RACE-{round}"),
             reason: "Concurrent request vs disable".into(),
             duration_hours: 0,
+            ..Default::default()
         };
 
         let req_fut = async move {

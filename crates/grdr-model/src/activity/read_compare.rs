@@ -3,12 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use buffa::Message;
 use grdr_proto::api::activity::{
     CompareEventsRequest, CompareEventsResponse, DimensionComparison, EventPattern,
     ListEventPatternsRequest, ListEventPatternsResponse, ValueShare, VerdictCount,
 };
-use grdr_proto::common::{Coverage, CoverageSource, CoverageState, Grouping};
-use prost::Message;
+use grdr_proto::common::{Coverage, CoverageSource, Grouping, coverage};
 
 use super::error::ActivityError;
 use super::lens::{ResolvedLens, resolve_lens};
@@ -66,12 +66,12 @@ fn read(
 }
 
 fn exactness(c: &Coverage) -> u8 {
-    match c.state {
-        Some(CoverageState::CouldNotLook(_)) => 4,
-        Some(CoverageState::Partial(_)) => 3,
-        Some(CoverageState::Sampled(_)) => 2,
-        Some(CoverageState::LaggingAfter(_)) => 1,
-        Some(CoverageState::Complete(_)) | None => 0,
+    match c.state.as_ref() {
+        Some(coverage::State::CouldNotLook(_)) => 4,
+        Some(coverage::State::Partial(_)) => 3,
+        Some(coverage::State::Sampled(_)) => 2,
+        Some(coverage::State::LaggingAfter(_)) => 1,
+        Some(coverage::State::Complete(_)) | None => 0,
     }
 }
 
@@ -182,8 +182,8 @@ pub fn compare_events(
     if !ctx.source.supports(Capability::Compare) {
         return Err(ActivityError::unavailable("CompareEvents"));
     }
-    let selection = resolve_lens(req.selection.as_ref(), ctx)?;
-    let baseline = resolve_lens(req.baseline.as_ref(), ctx)?;
+    let selection = resolve_lens(req.selection.as_option(), ctx)?;
+    let baseline = resolve_lens(req.baseline.as_option(), ctx)?;
     let (sel_rows, sel_rate) = read(ctx, &selection)?;
     let (base_rows, base_rate) = read(ctx, &baseline)?;
     let (sel_raw, base_raw) = (
@@ -248,6 +248,7 @@ pub fn compare_events(
                     selection_ppm: if hidden { 0 } else { sp },
                     baseline_ppm: if hidden { 0 } else { bp },
                     suppressed: hidden,
+                    ..Default::default()
                 });
             }
         }
@@ -258,6 +259,7 @@ pub fn compare_events(
             field: field.name.clone(),
             divergence_ppm: u32::try_from(divergence.unwrap_or(0)).unwrap_or(u32::MAX),
             values: shares,
+            ..Default::default()
         });
     }
     out.sort_by(|a, b| {
@@ -269,11 +271,13 @@ pub fn compare_events(
         dimensions: out,
         selection_total: suppress_total(ctx, pins_person, sel_raw, sel_total),
         baseline_total: suppress_total(ctx, pins_person, base_raw, base_total),
-        coverage: Some(least_exact(
+        coverage: least_exact(
             coverage(ctx, &selection, sel_rate, CoverageSource::Raw)?,
             coverage(ctx, &baseline, base_rate, CoverageSource::Raw)?,
-        )),
-        revision: Some(revision(ctx, "CompareEvents", &req.encode_to_vec())),
+        )
+        .into(),
+        revision: revision(ctx, "CompareEvents", &req.encode_to_vec()).into(),
+        ..Default::default()
     })
 }
 
@@ -309,7 +313,11 @@ fn shown_pattern(
         .into_iter()
         .zip(hidden_parts(ctx, person_linked, &verdict_raws))
         .filter(|(_, hidden)| !hidden)
-        .map(|((verdict, (count, _)), _)| VerdictCount { verdict, count })
+        .map(|((verdict, (count, _)), _)| VerdictCount {
+            verdict: verdict.into(),
+            count,
+            ..Default::default()
+        })
         .collect();
     let (hits, hits_raw) = acc.watch_hits;
     let watch_hidden = hidden_parts(
@@ -337,6 +345,7 @@ fn shown_pattern(
         last_seen: acc.last.map(|l| l.1).unwrap_or_default(),
         sparkline,
         suppressed: false,
+        ..Default::default()
     }
 }
 
@@ -348,7 +357,7 @@ pub fn list_event_patterns(
     if !ctx.source.supports(Capability::Patterns) {
         return Err(ActivityError::unavailable("ListEventPatterns"));
     }
-    let lens = resolve_lens(req.lens.as_ref(), ctx)?;
+    let lens = resolve_lens(req.lens.as_option(), ctx)?;
     let (rows, rate) = read(ctx, &lens)?;
     let points = usize::try_from(ctx.limits.sparkline_points)
         .unwrap_or(1)
@@ -369,7 +378,10 @@ pub fn list_event_patterns(
             });
         acc.count = acc.count.saturating_add(*weight);
         acc.raw = acc.raw.saturating_add(1);
-        add(acc.verdicts.entry(row.event.verdict).or_default(), *weight);
+        add(
+            acc.verdicts.entry(row.event.verdict.to_i32()).or_default(),
+            *weight,
+        );
         if row.event.watch_hit {
             add(&mut acc.watch_hits, *weight);
         }
@@ -421,7 +433,8 @@ pub fn list_event_patterns(
                 }
             })
             .collect(),
-        coverage: Some(coverage(ctx, &lens, rate, CoverageSource::Raw)?),
-        revision: Some(revision(ctx, "ListEventPatterns", &req.encode_to_vec())),
+        coverage: coverage(ctx, &lens, rate, CoverageSource::Raw)?.into(),
+        revision: revision(ctx, "ListEventPatterns", &req.encode_to_vec()).into(),
+        ..Default::default()
     })
 }

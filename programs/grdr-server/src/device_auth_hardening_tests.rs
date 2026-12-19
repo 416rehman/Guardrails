@@ -565,3 +565,63 @@ async fn unenrolled_signed_checkin_returns_signed_404_that_verifies_for_enrolmen
         })
     );
 }
+
+#[tokio::test]
+async fn enrol_preauth_rejects_excess_json_depth_without_consuming_token() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let app = routes::build_router_with_security(state.clone(), None, security_with_proxy());
+    let candidate = TestEndpoint::named(&state, "deep-enrol-candidate");
+    let key = deployment_key(&state, 1).await;
+    let max_depth = state.limits.server.rest.json_max_depth;
+    let over_depth = format!(
+        "{{\"deviceId\":\"{}\",\"devicePublicKey\":{}\"x\":1{}}}",
+        candidate.id,
+        "{".repeat(max_depth),
+        "}".repeat(max_depth)
+    )
+    .into_bytes();
+
+    let bad_hdrs = candidate
+        .signer
+        .sign_enrolment(
+            &format!("https://{HOST}{ENROL_DEVICE_PATH}"),
+            &over_depth,
+            Timestamp::now().as_second(),
+            &grdr_wire::generate_nonce().unwrap(),
+            &key.plaintext_token,
+        )
+        .unwrap();
+    let (bad_status, bad_body) = post(
+        &app,
+        routed_from_ip(
+            request_with_proof(
+                ENROL_DEVICE_PATH,
+                over_depth,
+                &bad_hdrs,
+                Some(&key.plaintext_token),
+            ),
+            "198.51.100.91",
+        ),
+    )
+    .await;
+    assert_eq!(bad_status, StatusCode::BAD_REQUEST, "{bad_body}");
+    assert_eq!(bad_body["code"], "invalid_argument");
+    assert_eq!(
+        bad_body["details"][0]["debug"]["reason"],
+        "INVALID_JSON_PAYLOAD"
+    );
+
+    let (ok_status, ok_body) = post(
+        &app,
+        routed_from_ip(
+            candidate.request(
+                ENROL_DEVICE_PATH,
+                &candidate.report("deep-enrol-host"),
+                Some(&key.plaintext_token),
+            ),
+            "198.51.100.92",
+        ),
+    )
+    .await;
+    assert_eq!(ok_status, StatusCode::OK, "{ok_body}");
+}

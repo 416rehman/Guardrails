@@ -161,6 +161,7 @@ async fn openapi_etag_conditional_get_guard_and_idempotency() {
     )
     .unwrap();
     assert_eq!(guard_json["receipt"]["verdict"], "block");
+    assert_eq!(guard_json["receipt"]["verdictProto"], "VERDICT_DENY");
 
     // Missing Idempotency-Key fails on /v1/rules
     let missing = app

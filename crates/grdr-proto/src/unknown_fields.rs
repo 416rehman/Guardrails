@@ -9,7 +9,6 @@ use prost::bytes::Buf;
 use prost::encoding::decode_key;
 
 use crate::ProtoError;
-use crate::api::operator as operator_rpc;
 use crate::canonical::{
     bootstrap,
     common_types::{
@@ -39,11 +38,7 @@ use crate::canonical::{
         AgentBom, AgentDeclaration, BomComponent, BomEdge, DeclaredSourceRow, DeclaredToolSpec,
         DiscoveryEvidence, InventoryChange,
     },
-    local, operator, provider,
-};
-use crate::common::{
-    ConfigOption, ConfigSchemaOptions, ErrorDetail, ErrorInfo, PageInfo, RevisionMeta,
-    SettingValueSource,
+    local, provider,
 };
 use crate::descriptor_wire::skip_other_field;
 
@@ -83,13 +78,6 @@ macro_rules! impl_known_field_tags {
 }
 
 impl_known_field_tags!(
-    RevisionMeta => [1, 2],
-    ConfigOption => [1, 2],
-    SettingValueSource => [1, 2, 3],
-    ConfigSchemaOptions => [1, 2, 3, 4, 5, 6, 7, 8],
-    ErrorInfo => [1, 2, 3],
-    ErrorDetail => [1, 2, 3, 4, 5, 6, 7, 8, 9],
-    PageInfo => [1, 2, 3, 4],
     ProtoTimestamp => [1, 2],
     ProtoDuration => [1, 2],
     Digest => [1, 2, 3],
@@ -234,51 +222,6 @@ impl_known_field_tags!(
     embed::StepResponse => [1],
     embed::GetEngineHealthRequest => [],
     embed::GetEngineHealthResponse => [1, 2],
-    operator::RuntimeSettingEntry => [1, 2, 3, 4],
-    operator::RuntimeConfigRevision => [1, 2, 3, 4, 5, 6],
-    operator::OperatorTargetHealth => [1, 2, 3, 4],
-    operator::OrganisationSummary => [1, 2, 3],
-    operator::OperatorAuditEntry => [1, 2, 3, 4, 5, 6],
-    operator::ListRuntimeRevisionsRequest => [1, 2],
-    operator::ListRuntimeRevisionsResponse => [1, 2],
-    operator::StageRuntimeRevisionRequest => [1, 2],
-    operator::StageRuntimeRevisionResponse => [1],
-    operator::ApplyRuntimeRevisionRequest => [1, 2],
-    operator::ApplyRuntimeRevisionResponse => [1],
-    operator::ListTargetHealthRequest => [],
-    operator::ListTargetHealthResponse => [1],
-    operator::ListOperatorAuditRequest => [1, 2],
-    operator::ListOperatorAuditResponse => [1, 2],
-    operator_rpc::GetDeploymentHealthRequest => [],
-    operator_rpc::GetDeploymentHealthResponse => [1],
-    operator_rpc::ListDeploymentKeysRequest => [],
-    operator_rpc::ListDeploymentKeysResponse => [1, 2],
-    operator_rpc::OperatorRuntimeConfig => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
-    operator_rpc::ConfigDiffEntry => [1, 2, 3],
-    operator_rpc::ConfigRevisionEntry => [1, 2, 3, 4, 5, 6, 7, 8, 9],
-    operator_rpc::CompatCheckEntry => [1, 2, 3, 4, 5, 6, 7, 8],
-    operator_rpc::TargetHealthEntry => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-    operator_rpc::BackupDrillRecord => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-    operator_rpc::GetOperatorStateRequest => [],
-    operator_rpc::GetOperatorStateResponse => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
-    operator_rpc::StageConfigRevisionRequest => [1, 2, 3, 4, 5, 6],
-    operator_rpc::StageConfigRevisionResponse => [1],
-    operator_rpc::ApplyConfigRevisionRequest => [1],
-    operator_rpc::ApplyConfigRevisionResponse => [1, 2],
-    operator_rpc::RollbackConfigRevisionRequest => [1, 2],
-    operator_rpc::RollbackConfigRevisionResponse => [1, 2],
-    operator_rpc::RunUpgradePreflightRequest => [1],
-    operator_rpc::RunUpgradePreflightResponse => [1, 2, 3],
-    operator_rpc::ResetTargetBreakerRequest => [1],
-    operator_rpc::ResetTargetBreakerResponse => [1],
-    operator_rpc::RunBackupDrillRequest => [1, 2],
-    operator_rpc::RunBackupDrillResponse => [1],
-    operator_rpc::ServerCertificateRotation => [1, 2, 3, 4, 5, 6, 7],
-    operator_rpc::UnconfirmedDevice => [1, 2],
-    operator_rpc::GetServerCertificateRotationRequest => [1, 2],
-    operator_rpc::GetServerCertificateRotationResponse => [1, 2, 3],
-    operator_rpc::ApproveServerCertificateSwitchRequest => [1],
-    operator_rpc::ApproveServerCertificateSwitchResponse => [1],
 );
 
 impl UnknownFields {

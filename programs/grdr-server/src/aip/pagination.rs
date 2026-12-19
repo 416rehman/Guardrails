@@ -265,6 +265,7 @@ pub fn paginate_keyset<T: KeysetItem + Clone>(
             prev_page_token,
             total_size_estimate,
             has_more: has_next,
+            ..Default::default()
         },
     })
 }

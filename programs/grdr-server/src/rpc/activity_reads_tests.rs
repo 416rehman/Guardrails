@@ -144,7 +144,7 @@ async fn person_and_content_group_bys_are_refused_with_their_codes() {
 #[tokio::test]
 async fn reads_answer_with_coverage_and_never_return_captured_content() {
     let (_, app) = seeded().await;
-    let window = json!({ "window": { "relativeWindow": { "seconds": 3600 } } });
+    let window = json!({ "relativeWindow": { "seconds": 3600 } });
     let reads = [
         ("SearchEvents", json!({ "lens": window })),
         (
@@ -196,7 +196,12 @@ async fn reads_answer_with_coverage_and_never_return_captured_content() {
         .iter()
         .find(|r| r["key"][0] == "deny")
         .unwrap();
-    assert_eq!(deny["values"][0]["value"].as_u64(), Some(4), "{totals}");
+    let deny_val = deny["values"][0]["value"].as_u64().or_else(|| {
+        deny["values"][0]["value"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+    });
+    assert_eq!(deny_val, Some(4), "{totals}");
 }
 
 #[tokio::test]
@@ -233,7 +238,9 @@ async fn list_sessions_with_a_lens_keeps_matching_sessions_and_counts_them() {
         .map(|c| {
             c["matchCount"]
                 .as_u64()
-                .or(c["match_count"].as_u64())
+                .or_else(|| c["matchCount"].as_str().and_then(|s| s.parse().ok()))
+                .or_else(|| c["match_count"].as_u64())
+                .or_else(|| c["match_count"].as_str().and_then(|s| s.parse().ok()))
                 .unwrap_or(0)
         })
         .sum();

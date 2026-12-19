@@ -4,12 +4,12 @@
 //! Activity reads over protobuf bytes, for transports that carry a method name and an encoded
 //! request, such as the daemon's local API.
 
+use buffa::Message;
 use grdr_proto::api::activity::{
     AggregateEventsRequest, CompareEventsRequest, GetActivitySchemaRequest, GetEventRequest,
     GetFacetCountsRequest, GetSessionSummaryRequest, ListEventPatternsRequest,
     ListSessionEventsRequest, SearchEventsRequest, SuggestValuesRequest, TailEventsRequest,
 };
-use prost::Message;
 
 use super::error::{ActivityError, ActivityErrorKind, CODE_ACTIVITY_INVALID_LENS};
 use super::source::ActivityContext;
@@ -20,7 +20,7 @@ use super::{
 };
 
 fn decode<T: Message + Default>(bytes: &[u8]) -> Result<T, ActivityError> {
-    T::decode(bytes).map_err(|_| {
+    T::decode_from_slice(bytes).map_err(|_| {
         ActivityError::invalid(
             CODE_ACTIVITY_INVALID_LENS,
             "The Activity request could not be decoded.",

@@ -42,7 +42,8 @@ pub async fn list_packs(State(state): State<AppState>, request: Request<Body>) -
             Ok((
                 ListPacksResponse {
                     packs,
-                    revision: Some(rev.clone()),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -68,6 +69,7 @@ pub async fn create_rule(State(state): State<AppState>, request: Request<Body>) 
             })?;
             let matcher = req
                 .matcher
+                .into_option()
                 .map(proto_to_rule_match)
                 .transpose()
                 .map_err(|msg| {
@@ -103,7 +105,8 @@ pub async fn create_rule(State(state): State<AppState>, request: Request<Body>) 
                 .await?;
             Ok((
                 CreateRuleResponse {
-                    rule: Some(rule_to_proto(&rule)),
+                    rule: Some(rule_to_proto(&rule)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -121,6 +124,7 @@ pub async fn update_rule(State(state): State<AppState>, request: Request<Body>) 
             let writer = PolicyWriter::new(&auth, PolicyAuditSource::Console)?;
             let matcher = req
                 .matcher
+                .into_option()
                 .map(proto_to_rule_match)
                 .transpose()
                 .map_err(|msg| {
@@ -148,7 +152,8 @@ pub async fn update_rule(State(state): State<AppState>, request: Request<Body>) 
                 .await?;
             Ok((
                 UpdateRuleResponse {
-                    rule: Some(rule_to_proto(&rule)),
+                    rule: Some(rule_to_proto(&rule)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -165,7 +170,7 @@ pub async fn delete_rule(State(state): State<AppState>, request: Request<Body>) 
         |state, auth, req: DeleteRuleRequest| async move {
             let writer = PolicyWriter::new(&auth, PolicyAuditSource::Console)?;
             state.delete_rule(writer, &req.id).await?;
-            Ok((DeleteRuleResponse {}, None))
+            Ok((DeleteRuleResponse::default(), None))
         },
     )
     .await
@@ -198,7 +203,8 @@ pub async fn update_rule_mode(State(state): State<AppState>, request: Request<Bo
                 .await?;
             Ok((
                 UpdateRuleModeResponse {
-                    rule: Some(rule_to_proto(&rule)),
+                    rule: Some(rule_to_proto(&rule)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -226,7 +232,8 @@ pub async fn replay_rule(State(state): State<AppState>, request: Request<Body>) 
                 .await?;
             Ok((
                 ReplayRuleResponse {
-                    summary: Some(replay_to_proto(&summary)),
+                    summary: Some(replay_to_proto(&summary)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -259,7 +266,8 @@ pub async fn list_browser_policies(
             Ok((
                 ListBrowserPoliciesResponse {
                     policies,
-                    revision: Some(rev.clone()),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -294,7 +302,8 @@ pub async fn update_browser_policy(
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 UpdateBrowserPolicyResponse {
-                    policy: Some(browser_policy_to_proto(&updated)),
+                    policy: Some(browser_policy_to_proto(&updated)).into(),
+                    ..Default::default()
                 },
                 None,
             ))

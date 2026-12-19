@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+use buffa::Enumeration as _;
 use grdr_proto::api::activity::{ActivityField, FieldValueType, GetActivitySchemaResponse};
 use grdr_proto::common::{
     FacetVisibility, Grouping, RollupGrain, SchemaDataClass, find_common_enum_table,
@@ -103,21 +104,23 @@ pub fn activity_schema(
     Ok(GetActivitySchemaResponse {
         fields,
         retention_seconds: retention_secs,
+        ..Default::default()
     })
 }
 
 fn field_to_proto(f: &RegistryField) -> ActivityField {
     ActivityField {
         name: f.name.clone(),
-        value_type: f.value_type as i32,
+        value_type: f.value_type.into(),
         values: f.enum_values.values().cloned().collect(),
         filterable: f.supports(FieldCapability::Filterable),
         sortable: f.supports(FieldCapability::Sortable),
-        groupable: f.grouping as i32,
-        facet: f.facet as i32,
+        groupable: f.grouping.into(),
+        facet: f.facet.into(),
         bubbleup: f.supports(FieldCapability::Bubbleup),
-        rollup: f.rollup as i32,
-        data_class: f.data_class as i32,
+        rollup: f.rollup.into(),
+        data_class: f.data_class.into(),
+        ..Default::default()
     }
 }
 
@@ -207,11 +210,11 @@ fn registry_field(
         enum_table,
         data_class,
         capabilities,
-        grouping: Grouping::try_from(as_i32(flag(field, ext.field_groupable_tag)?))
+        grouping: Grouping::from_i32(as_i32(flag(field, ext.field_groupable_tag)?))
             .unwrap_or(Grouping::Unspecified),
-        facet: FacetVisibility::try_from(as_i32(flag(field, ext.field_facet_tag)?))
+        facet: FacetVisibility::from_i32(as_i32(flag(field, ext.field_facet_tag)?))
             .unwrap_or(FacetVisibility::Unspecified),
-        rollup: RollupGrain::try_from(as_i32(flag(field, ext.field_rollup_tag)?))
+        rollup: RollupGrain::from_i32(as_i32(flag(field, ext.field_rollup_tag)?))
             .unwrap_or(RollupGrain::Unspecified),
     })
 }

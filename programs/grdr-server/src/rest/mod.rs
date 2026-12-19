@@ -60,6 +60,32 @@ use rate_limit::{TenantRateLimiter, attach_rate_limit_headers, rate_limited_resp
 pub use openapi::BrandInfo;
 pub use webhooks::WebhookStore;
 
+/// Decodes REST JSON request bodies using the shared descriptor-backed proto3 JSON
+/// validator (`server_pre_941_compat`), supporting canonical and `(wire_name)` enums while
+/// rejecting unknown fields. Invoked after authorization and lock checks.
+#[allow(clippy::result_large_err)]
+pub fn decode_rest_proto_json<M>(bytes: &[u8], max_json_depth: usize) -> Result<M, Response>
+where
+    M: grdr_proto::buffa::Message
+        + grdr_proto::buffa::MessageName
+        + serde::de::DeserializeOwned
+        + Default,
+{
+    grdr_proto::proto3_json::decode_proto3_json_slice::<M>(
+        bytes,
+        grdr_proto::proto3_json::ProtoJsonOptions::server_pre_941_compat()
+            .with_max_depth(max_json_depth),
+    )
+    .map_err(|err| {
+        super::gitops::api_error_json_response(&crate::connect_error::ApiError::invalid_argument(
+            crate::connect_error::CODE_API_BAD_REQUEST,
+            "INVALID_JSON_PAYLOAD",
+            format!("Invalid REST JSON payload: {err}"),
+            "Verify request JSON fields against the service schema.",
+        ))
+    })
+}
+
 pub fn public_v1_router() -> Router<AppState> {
     Router::new().nest("/v1", route_table::mount_plane(EndpointPlane::Public))
 }

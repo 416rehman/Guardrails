@@ -17,11 +17,11 @@ use grdr_model::{
     GrantScope, IdentityMode, InstallProfile, ProvenanceSource, SpanKind, Verdict,
 };
 use grdr_ports::LakeQueryIr;
-use grdr_proto::api::operator::StageConfigRevisionRequest;
 use grdr_proto::api::surfaces::{
     ApproveLegalHoldRequest, ApproveReidentificationRequest, CreateLegalHoldRequest,
     RequestReidentificationRequest, UpdateCompliancePolicyRequest,
 };
+use grdr_proto::operator::StageConfigRevisionRequest;
 
 use super::super::AppState;
 use super::super::StorageBackend;
@@ -63,7 +63,9 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
     assert!(ws.connectors.iter().all(|c| c.delivered_items == 0));
     assert!(ws.evidence_items.iter().all(|e| e.result == "not-met"));
     assert_eq!(
-        ws.disclosure_metrics.as_ref().map(|m| m.quarter.as_str()),
+        ws.disclosure_metrics
+            .as_option()
+            .map(|m| m.quarter.as_str()),
         Some(format_utc_quarter(Timestamp::now()).as_str())
     );
 
@@ -114,6 +116,7 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
                 presets: vec!["default".into()],
                 override_legal_basis: None,
                 capture_level: Some("metadata-and-signals".into()),
+                ..Default::default()
             },
             &auth,
         )
@@ -607,6 +610,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                 presets: vec!["default".into()],
                 override_legal_basis: None,
                 capture_level: Some("metadata-and-signals".into()),
+                ..Default::default()
             },
             &dpo_a,
         )
@@ -639,6 +643,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                     presets: vec!["eu-ai-act-deployer".into()],
                     override_legal_basis: None,
                     capture_level: None,
+                    ..Default::default()
                 },
                 &dpo_a,
             )
@@ -655,6 +660,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                 presets: vec!["eu-ai-act-deployer".into()],
                 override_legal_basis: Some("EU AI Act Art. 26 deployer mandate".into()),
                 capture_level: None,
+                ..Default::default()
             },
             &dpo_a,
         )
@@ -669,6 +675,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                 presets: vec!["default".into()],
                 override_legal_basis: None,
                 capture_level: Some("metadata-only".into()),
+                ..Default::default()
             },
             &dpo_a,
         )
@@ -688,6 +695,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                 matter_ref: "M-WC-1".into(),
                 reason: "WC hold".into(),
                 pseudonym_or_session: "prn_wc_1".into(),
+                ..Default::default()
             },
             &dpo_a,
         )
@@ -698,6 +706,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
             ApproveLegalHoldRequest {
                 hold_id: pending_hold.hold_id.clone(),
                 note: None,
+                ..Default::default()
             },
             &dpo_c,
         )
@@ -710,6 +719,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                 ApproveLegalHoldRequest {
                     hold_id: pending_hold.hold_id.clone(),
                     note: None,
+                    ..Default::default()
                 },
                 &non_group,
             )
@@ -721,6 +731,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
             ApproveLegalHoldRequest {
                 hold_id: pending_hold.hold_id,
                 note: None,
+                ..Default::default()
             },
             &rep_b,
         )
@@ -734,6 +745,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                 pseudonym_id: "prn_wc_1".into(),
                 reason: "Incident escalation".into(),
                 legal_basis: "Art. 6(1)(f)".into(),
+                ..Default::default()
             },
             &dpo_a,
         )
@@ -745,6 +757,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                 ApproveReidentificationRequest {
                     request_id: reid_req.request_id.clone(),
                     note: None,
+                    ..Default::default()
                 },
                 &non_group,
             )
@@ -759,6 +772,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                 ApproveReidentificationRequest {
                     request_id: reid_req.request_id.clone(),
                     note: None,
+                    ..Default::default()
                 },
                 &outsider2,
             )
@@ -770,6 +784,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
             ApproveReidentificationRequest {
                 request_id: reid_req.request_id,
                 note: None,
+                ..Default::default()
             },
             &rep_b,
         )
@@ -785,6 +800,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                 presets: vec!["default".into()],
                 override_legal_basis: Some("DPO approved".into()),
                 capture_level: None,
+                ..Default::default()
             },
             &dpo_a,
         )
@@ -809,6 +825,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                     presets: vec!["default".into()],
                     override_legal_basis: Some("Outsider attempt".into()),
                     capture_level: None,
+                    ..Default::default()
                 },
                 &non_group,
             )
@@ -824,6 +841,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                     presets: vec!["default".into()],
                     override_legal_basis: Some("Substituted basis".into()),
                     capture_level: None,
+                    ..Default::default()
                 },
                 &rep_b,
             )
@@ -837,6 +855,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                 presets: vec!["default".into()],
                 override_legal_basis: Some("DPO approved".into()),
                 capture_level: None,
+                ..Default::default()
             },
             &rep_b,
         )
@@ -933,6 +952,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
                 matter_ref: "M-SESS-1".into(),
                 reason: "Session hold".into(),
                 pseudonym_or_session: "sess-bob-hold".into(),
+                ..Default::default()
             },
             &dpo_a,
         )
@@ -944,6 +964,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             ApproveLegalHoldRequest {
                 hold_id: proposed.hold_id.clone(),
                 note: None,
+                ..Default::default()
             },
             &counsel_c,
         )
@@ -954,6 +975,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             ApproveLegalHoldRequest {
                 hold_id: proposed.hold_id,
                 note: None,
+                ..Default::default()
             },
             &rep_b,
         )
@@ -1000,6 +1022,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
                 presets: vec!["default".into()],
                 override_legal_basis: None,
                 capture_level: Some("metadata-and-signals".into()),
+                ..Default::default()
             },
             &dpo_a,
         )
@@ -1023,6 +1046,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
                 presets: vec!["default".into()],
                 override_legal_basis: None,
                 capture_level: None,
+                ..Default::default()
             },
             &dpo_a,
         )
@@ -1062,6 +1086,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
                 otlp_enabled: false,
                 release_channel: "stable".into(),
                 summary: "Operator metadata preset independent of tenant Compliance".into(),
+                ..Default::default()
             },
             &dpo_a,
             None,
@@ -1069,7 +1094,10 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         .await
         .unwrap()
         .0;
-    assert_eq!(op_rev_eu.config.unwrap().privacy_profile, "standard");
+    assert_eq!(
+        op_rev_eu.config.into_option().unwrap().privacy_profile,
+        "standard"
+    );
 
     let wc_rev = state
         .stage_config_revision(
@@ -1080,6 +1108,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
                 otlp_enabled: false,
                 release_channel: "stable".into(),
                 summary: "Operator works-council profile".into(),
+                ..Default::default()
             },
             &dpo_a,
             None,
@@ -1111,6 +1140,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
                 presets: vec!["default".into()],
                 override_legal_basis: Some("Works council agreement".into()),
                 capture_level: None,
+                ..Default::default()
             },
             &dpo_a,
         )
@@ -1123,6 +1153,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
                 presets: vec!["default".into()],
                 override_legal_basis: Some("Quorum basis".into()),
                 capture_level: None,
+                ..Default::default()
             },
             &dpo_a,
         )
@@ -1146,6 +1177,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
                 presets: vec!["default".into()],
                 override_legal_basis: Some("Quorum basis".into()),
                 capture_level: None,
+                ..Default::default()
             },
             &rep_b,
         )
@@ -1193,6 +1225,7 @@ async fn apply_operator_profile(
                 otlp_enabled: false,
                 release_channel: "stable".into(),
                 summary: format!("Operator {privacy_profile}"),
+                ..Default::default()
             },
             auth,
             None,
@@ -1404,7 +1437,10 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
             },
         });
         drop(g);
-        let queue = state.list_review_queue(other_org, "all", "").await;
+        let queue = state
+            .list_review_queue(other_org, "all", "")
+            .await
+            .expect("review queue");
         queue.clusters[0].id.clone()
     };
 
@@ -1420,6 +1456,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
                 matter_ref: "MATTER-OTHER-1".into(),
                 reason: "Isolate audit entries".into(),
                 pseudonym_or_session: "prn_other_01".into(),
+                ..Default::default()
             },
             &auth_1,
         )
@@ -1430,6 +1467,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
             ApproveLegalHoldRequest {
                 hold_id: hold.hold_id.clone(),
                 note: Some("Co-signed".into()),
+                ..Default::default()
             },
             &auth_2,
         )
@@ -1440,6 +1478,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
             ApproveLegalHoldRequest {
                 hold_id: hold.hold_id,
                 note: Some("Second co-sign".into()),
+                ..Default::default()
             },
             &auth_3,
         )
@@ -1452,6 +1491,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
                 pseudonym_id: "prn_other_01".into(),
                 reason: "Compliance review".into(),
                 legal_basis: "Art. 6(1)(f)".into(),
+                ..Default::default()
             },
             &auth_3,
         )
@@ -1462,6 +1502,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
             ApproveReidentificationRequest {
                 request_id: reid.request_id,
                 note: Some("First co-approval".into()),
+                ..Default::default()
             },
             &auth_4,
         )
@@ -1483,6 +1524,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
                 presets: vec!["default".into()],
                 override_legal_basis: None,
                 capture_level: Some("metadata-and-signals".into()),
+                ..Default::default()
             },
             &auth_1,
         )
@@ -1506,6 +1548,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
                 target_mode: None,
                 note: Some("Reviewed".into()),
                 actor: None,
+                ..Default::default()
             },
             &auth_5,
         )

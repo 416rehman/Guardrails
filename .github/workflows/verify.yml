@@ -597,6 +597,8 @@ jobs:
         run: |
           python3 -I .github/actions/install-tool/install_tool.py buf --check-release
           python3 -I .github/actions/install-tool/install_tool.py protoc-gen-connect-openapi --check-release
+          python3 -I .github/actions/install-tool/install_tool.py protoc-gen-buffa --check-release
+          python3 -I .github/actions/install-tool/install_tool.py protoc-gen-buffa-packaging --check-release
           python3 -I .github/actions/install-tool/install_tool.py bpf-linker --check-release
       - name: Installer, signature, proxy-name and no-build-fetch tests
         run: |
@@ -616,6 +618,14 @@ jobs:
         uses: $/.github/actions/install-tool
         with:
           tool: protoc-gen-connect-openapi
+      - id: buffa
+        uses: $/.github/actions/install-tool
+        with:
+          tool: protoc-gen-buffa
+      - id: buffa_packaging
+        uses: $/.github/actions/install-tool
+        with:
+          tool: protoc-gen-buffa-packaging
 
   proto:
     needs: plan
@@ -653,6 +663,14 @@ jobs:
         uses: $/.github/actions/install-tool
         with:
           tool: protoc-gen-connect-openapi
+      - id: buffa
+        uses: $/.github/actions/install-tool
+        with:
+          tool: protoc-gen-buffa
+      - id: buffa_packaging
+        uses: $/.github/actions/install-tool
+        with:
+          tool: protoc-gen-buffa-packaging
       - id: breaking_label
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
@@ -668,6 +686,8 @@ jobs:
         env:
           BUF_FOLDER: ${{ steps.buf.outputs.path }}
           OPENAPI_FOLDER: ${{ steps.openapi.outputs.path }}
+          BUFFA_FOLDER: ${{ steps.buffa.outputs.path }}
+          BUFFA_PACKAGING_FOLDER: ${{ steps.buffa_packaging.outputs.path }}
           BASE_REF: ${{ github.base_ref }}
           GRDR_PROTO_BREAKING_LABEL: ${{ steps.breaking_label.outputs.active == 'true' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'contract:breaking')) }}
         run: |
@@ -678,6 +698,8 @@ jobs:
           mkdir -p target/tools/bin
           ln -sf "$BUF_FOLDER/buf" target/tools/bin/buf
           ln -sf "$OPENAPI_FOLDER/protoc-gen-connect-openapi" target/tools/bin/protoc-gen-connect-openapi
+          ln -sf "$BUFFA_FOLDER/protoc-gen-buffa" target/tools/bin/protoc-gen-buffa
+          ln -sf "$BUFFA_PACKAGING_FOLDER/protoc-gen-buffa-packaging" target/tools/bin/protoc-gen-buffa-packaging
           node --test scripts/dev/proto-gate.test.mjs
           node scripts/dev/proto-gate.mjs
 

@@ -102,8 +102,8 @@ fn signed_command_envelope_verifies_key_ttl_and_blocks_replay() {
     let env = make_signed_envelope(
         &kp,
         "cmd-upd-1",
-        KillAction::Unspecified as i32,
-        KillScope::Device as i32,
+        KillAction::Unspecified.to_i32(),
+        KillScope::Device.to_i32(),
         now.as_second() + 60,
         payload,
     );
@@ -138,8 +138,8 @@ fn signed_command_envelope_verifies_key_ttl_and_blocks_replay() {
         let expired = make_signed_envelope(
             &kp,
             "cmd-upd-2",
-            KillAction::Unspecified as i32,
-            KillScope::Device as i32,
+            KillAction::Unspecified.to_i32(),
+            KillScope::Device.to_i32(),
             now.as_second() - 1,
             env.payload.clone(),
         );
@@ -213,8 +213,8 @@ fn executed_command_ledger_prunes_expired_and_fails_closed_at_unexpired_capacity
         let short_env = make_signed_envelope(
             &kp,
             "cmd-short-0",
-            KillAction::Unspecified as i32,
-            KillScope::Device as i32,
+            KillAction::Unspecified.to_i32(),
+            KillScope::Device.to_i32(),
             now.as_second() + 10,
             payload.clone(),
         );
@@ -224,8 +224,8 @@ fn executed_command_ledger_prunes_expired_and_fails_closed_at_unexpired_capacity
             let env = make_signed_envelope(
                 &kp,
                 &format!("cmd-long-{i}"),
-                KillAction::Unspecified as i32,
-                KillScope::Device as i32,
+                KillAction::Unspecified.to_i32(),
+                KillScope::Device.to_i32(),
                 now.as_second() + 300,
                 payload.clone(),
             );
@@ -236,8 +236,8 @@ fn executed_command_ledger_prunes_expired_and_fails_closed_at_unexpired_capacity
         let overflow = make_signed_envelope(
             &kp,
             "cmd-overflow",
-            KillAction::Unspecified as i32,
-            KillScope::Device as i32,
+            KillAction::Unspecified.to_i32(),
+            KillScope::Device.to_i32(),
             now.as_second() + 300,
             payload.clone(),
         );
@@ -255,8 +255,8 @@ fn executed_command_ledger_prunes_expired_and_fails_closed_at_unexpired_capacity
         let after_prune = make_signed_envelope(
             &kp,
             "cmd-after-prune",
-            KillAction::Unspecified as i32,
-            KillScope::Device as i32,
+            KillAction::Unspecified.to_i32(),
+            KillScope::Device.to_i32(),
             later.as_second() + 300,
             payload.clone(),
         );
@@ -280,8 +280,8 @@ fn executed_command_ledger_prunes_expired_and_fails_closed_at_unexpired_capacity
         let replay_long = make_signed_envelope(
             &kp,
             "cmd-long-1",
-            KillAction::Unspecified as i32,
-            KillScope::Device as i32,
+            KillAction::Unspecified.to_i32(),
+            KillScope::Device.to_i32(),
             now.as_second() + 300,
             payload,
         );
@@ -386,8 +386,8 @@ fn executed_command_ledger_rejects_corrupt_non_regular_and_symlink_files() {
         let env = make_signed_envelope(
             &kp,
             "cmd-dir-fail",
-            KillAction::Unspecified as i32,
-            KillScope::Device as i32,
+            KillAction::Unspecified.to_i32(),
+            KillScope::Device.to_i32(),
             now.as_second() + 60,
             payload,
         );
@@ -473,16 +473,16 @@ fn signed_command_envelope_enforces_scope_target_action_and_enrollment() {
     let unenrolled_dev = make_signed_envelope(
         &kp,
         "cmd-unenrolled-dev",
-        KillAction::Unspecified as i32,
-        KillScope::Device as i32,
+        KillAction::Unspecified.to_i32(),
+        KillScope::Device.to_i32(),
         now.as_second() + 60,
         dev_payload.clone(),
     );
     let unenrolled_org = make_signed_envelope(
         &kp,
         "cmd-unenrolled-org",
-        KillAction::Unspecified as i32,
-        KillScope::Organisation as i32,
+        KillAction::Unspecified.to_i32(),
+        KillScope::Organisation.to_i32(),
         now.as_second() + 60,
         org_payload.clone(),
     );
@@ -503,8 +503,8 @@ fn signed_command_envelope_enforces_scope_target_action_and_enrollment() {
     let dev_no_org = make_signed_envelope(
         &kp,
         "cmd-dev-no-org",
-        KillAction::Unspecified as i32,
-        KillScope::Device as i32,
+        KillAction::Unspecified.to_i32(),
+        KillScope::Device.to_i32(),
         now.as_second() + 60,
         serde_json::to_vec(&make_directive(
             "check",
@@ -520,11 +520,15 @@ fn signed_command_envelope_enforces_scope_target_action_and_enrollment() {
     set_enrolled(&mut guard, Some("dep-1"), Some("org-1"));
 
     // Reject Unspecified and Session scopes.
-    for bad_scope in [KillScope::Unspecified as i32, KillScope::Session as i32, 99] {
+    for bad_scope in [
+        KillScope::Unspecified.to_i32(),
+        KillScope::Session.to_i32(),
+        99,
+    ] {
         let env = make_signed_envelope(
             &kp,
             "cmd-bad-scope",
-            KillAction::Unspecified as i32,
+            KillAction::Unspecified.to_i32(),
             bad_scope,
             now.as_second() + 60,
             dev_payload.clone(),
@@ -537,15 +541,15 @@ fn signed_command_envelope_enforces_scope_target_action_and_enrollment() {
 
     // Reject non-zero KillAction values.
     for bad_action in [
-        KillAction::Freeze as i32,
-        KillAction::Kill as i32,
-        KillAction::Release as i32,
+        KillAction::Freeze.to_i32(),
+        KillAction::Kill.to_i32(),
+        KillAction::Release.to_i32(),
     ] {
         let env = make_signed_envelope(
             &kp,
             "cmd-bad-kill-action",
             bad_action,
-            KillScope::Device as i32,
+            KillScope::Device.to_i32(),
             now.as_second() + 60,
             dev_payload.clone(),
         );
@@ -581,8 +585,8 @@ fn signed_command_envelope_enforces_scope_target_action_and_enrollment() {
         let env = make_signed_envelope(
             &kp,
             "cmd-reuse-after-fail",
-            KillAction::Unspecified as i32,
-            KillScope::Device as i32,
+            KillAction::Unspecified.to_i32(),
+            KillScope::Device.to_i32(),
             now.as_second() + 60,
             serde_json::to_vec(&dir).expect("dir"),
         );
@@ -618,8 +622,8 @@ fn signed_command_envelope_enforces_scope_target_action_and_enrollment() {
         let env = make_signed_envelope(
             &kp,
             "cmd-reuse-after-fail",
-            KillAction::Unspecified as i32,
-            KillScope::Organisation as i32,
+            KillAction::Unspecified.to_i32(),
+            KillScope::Organisation.to_i32(),
             now.as_second() + 60,
             serde_json::to_vec(&dir).expect("dir"),
         );
@@ -633,8 +637,8 @@ fn signed_command_envelope_enforces_scope_target_action_and_enrollment() {
     let invalid_json_env = make_signed_envelope(
         &kp,
         "cmd-reuse-after-fail",
-        KillAction::Unspecified as i32,
-        KillScope::Device as i32,
+        KillAction::Unspecified.to_i32(),
+        KillScope::Device.to_i32(),
         now.as_second() + 60,
         b"not json".to_vec(),
     );
@@ -643,8 +647,8 @@ fn signed_command_envelope_enforces_scope_target_action_and_enrollment() {
     let bad_dir_action_env = make_signed_envelope(
         &kp,
         "cmd-reuse-after-fail",
-        KillAction::Unspecified as i32,
-        KillScope::Device as i32,
+        KillAction::Unspecified.to_i32(),
+        KillScope::Device.to_i32(),
         now.as_second() + 60,
         serde_json::to_vec(&make_directive(
             "shell_exec",
@@ -666,8 +670,8 @@ fn signed_command_envelope_enforces_scope_target_action_and_enrollment() {
     let valid_org_env = make_signed_envelope(
         &kp,
         "cmd-reuse-after-fail",
-        KillAction::Unspecified as i32,
-        KillScope::Organisation as i32,
+        KillAction::Unspecified.to_i32(),
+        KillScope::Organisation.to_i32(),
         now.as_second() + 60,
         org_payload,
     );
@@ -683,8 +687,8 @@ fn signed_command_envelope_enforces_scope_target_action_and_enrollment() {
         let env = make_signed_envelope(
             &kp,
             &format!("cmd-act-{action}"),
-            KillAction::Unspecified as i32,
-            KillScope::Device as i32,
+            KillAction::Unspecified.to_i32(),
+            KillScope::Device.to_i32(),
             now.as_second() + 60,
             serde_json::to_vec(&make_directive(
                 action,
@@ -755,8 +759,8 @@ fn uplink_launcher_syncs_enrolled_deployment_and_org_ids_onto_daemon_data() {
     let org_env = make_signed_envelope(
         &kp,
         "cmd-org-live",
-        KillAction::Unspecified as i32,
-        KillScope::Organisation as i32,
+        KillAction::Unspecified.to_i32(),
+        KillScope::Organisation.to_i32(),
         now.as_second() + 60,
         serde_json::to_vec(&make_directive(
             "apply",

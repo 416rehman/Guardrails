@@ -19,6 +19,8 @@ demo-seed = []
 [dependencies]
 axum = { workspace = true, features = ["http2"] }
 base64 = { workspace = true }
+buffa = { workspace = true }
+buffa-types = { workspace = true }
 cedar-policy = { workspace = true }
 clap = { workspace = true }
 futures-util = { workspace = true }

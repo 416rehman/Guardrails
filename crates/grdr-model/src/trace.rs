@@ -212,8 +212,11 @@ mod tests {
                 .provenance,
             ProvenanceSource::Unverified
         );
-        assert_eq!(proto_to_provenance(0), ProvenanceSource::Unverified);
-        assert_eq!(proto_to_provenance(i32::MAX), ProvenanceSource::Unverified);
+        assert_eq!(proto_to_provenance(0.into()), ProvenanceSource::Unverified);
+        assert_eq!(
+            proto_to_provenance(i32::MAX.into()),
+            ProvenanceSource::Unverified
+        );
         assert_eq!(
             proto_to_provenance(provenance_to_proto(ProvenanceSource::Observed)),
             ProvenanceSource::Observed

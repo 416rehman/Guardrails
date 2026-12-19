@@ -155,8 +155,9 @@ impl ActivitySource for LocalActivitySource<'_> {
             .map(|g| CoverageGap {
                 start_time: time(g.first_dropped_ts),
                 end_time: time(g.last_dropped_ts.saturating_add(1)),
-                reason: CouldNotLookReason::DeviceGap as i32,
+                reason: CouldNotLookReason::DeviceGap.into(),
                 missing_events: 0,
+                ..Default::default()
             })
             .collect())
     }

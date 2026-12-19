@@ -49,6 +49,8 @@ import type {
   Verdict,
 } from "./types";
 
+const CANONICAL_INT_STR_RE = /^(?:0|-?[1-9]\d*)$/;
+
 export type RawRecord = Record<string, unknown>;
 
 export function rec(v: unknown): RawRecord {
@@ -72,7 +74,21 @@ export function strArr(v: unknown): string[] {
 }
 
 export function num(v: unknown, fallback = 0): number {
-  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
+  if (typeof v === "number") {
+    return Number.isFinite(v) ? v : fallback;
+  }
+  if (typeof v === "string" && CANONICAL_INT_STR_RE.test(v)) {
+    const parsed = Number(v);
+    if (Number.isSafeInteger(parsed)) {
+      return parsed === 0 ? 0 : parsed;
+    }
+  }
+  return fallback;
+}
+
+export function optNum(v: unknown): number | null {
+  const parsed = num(v, Number.NaN);
+  return Number.isNaN(parsed) ? null : parsed;
 }
 
 export function boolOpt(v: unknown): boolean | null {

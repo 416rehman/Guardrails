@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (748 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (755 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -577,6 +577,13 @@ Generated automatically from `contracts/codes/registry.toml` (748 registered cod
 | `GRDR-PROTO-0002` | `grdr-proto` | `crates/grdr-proto/src/lib.rs` |
 | `GRDR-PROTO-0003` | `grdr-proto` | `crates/grdr-proto/src/lib.rs` |
 | `GRDR-PROTO-0004` | `grdr-proto` | `crates/grdr-proto/src/lib.rs` |
+| `GRDR-PROTO-0005` | `grdr-proto` | `crates/grdr-proto/src/proto3_json.rs` |
+| `GRDR-PROTO-0006` | `grdr-proto` | `crates/grdr-proto/src/proto3_json.rs` |
+| `GRDR-PROTO-0007` | `grdr-proto` | `crates/grdr-proto/src/proto3_json.rs` |
+| `GRDR-PROTO-0008` | `grdr-proto` | `crates/grdr-proto/src/proto3_json.rs` |
+| `GRDR-PROTO-0009` | `grdr-proto` | `crates/grdr-proto/src/proto3_json.rs` |
+| `GRDR-PROTO-0010` | `grdr-proto` | `crates/grdr-proto/src/proto3_json.rs` |
+| `GRDR-PROTO-0011` | `grdr-proto` | `crates/grdr-proto/src/proto3_json.rs` |
 | `GRDR-PROXY-0001` | `grdr-proxy` | `programs/grdr-proxy/src/lib.rs` |
 | `GRDR-PROXY-0002` | `grdr-proxy` | `programs/grdr-proxy/src/lib.rs` |
 | `GRDR-PROXY-0003` | `grdr-proxy` | `programs/grdr-proxy/src/lib.rs` |

@@ -8,11 +8,10 @@
 
 use grdr_proto::api::activity::{
     AggregateEventsRequest, CompareEventsRequest, GetEventRequest, GetFacetCountsRequest,
-    GetSessionSummaryRequest, Lens, LensWindow, ListEventPatternsRequest,
-    ListEventPatternsResponse, ListSessionEventsRequest, SearchEventsRequest, TailEventsRequest,
-    TimeRange, ValueShare,
+    GetSessionSummaryRequest, Lens, ListEventPatternsRequest, ListSessionEventsRequest,
+    SearchEventsRequest, TailEventsRequest, TimeRange, ValueShare, lens,
 };
-use grdr_proto::common::{CouldNotLookReason, CoverageState};
+use grdr_proto::common::{CouldNotLookReason, coverage};
 use jiff::Timestamp;
 
 use super::tests::{MemSource, NOW_MS, hour_lens, limits, org_ctx, receipt, seeded};
@@ -50,19 +49,21 @@ fn pseudonymous_organisations_never_see_or_filter_a_person_identifier() {
     assert!(named.fields.iter().any(|f| f.name == "user_id"));
 
     let filtered = SearchEventsRequest {
-        lens: Some(Lens {
+        lens: Lens {
             filter: "user_id = \"usr_x\"".into(),
             ..hour_lens()
-        }),
+        }
+        .into(),
         ..Default::default()
     };
     let err = search_events(&ctx, &filtered).unwrap_err();
     assert_eq!(err.coded.code, CODE_ACTIVITY_PERSON_REFUSED);
     let nested = SearchEventsRequest {
-        lens: Some(Lens {
+        lens: Lens {
             filter: "verdict = deny OR NOT (user_id = \"usr_x\")".into(),
             ..hour_lens()
-        }),
+        }
+        .into(),
         ..Default::default()
     };
     assert_eq!(
@@ -71,10 +72,11 @@ fn pseudonymous_organisations_never_see_or_filter_a_person_identifier() {
     );
     let in_session = ListSessionEventsRequest {
         id: "ses_1".into(),
-        lens: Some(Lens {
+        lens: Lens {
             filter: "user_id = \"usr_x\"".into(),
             ..Lens::default()
-        }),
+        }
+        .into(),
         ..Default::default()
     };
     assert_eq!(
@@ -89,7 +91,7 @@ fn pseudonymous_organisations_never_see_or_filter_a_person_identifier() {
     let page = search_events(
         &ctx,
         &SearchEventsRequest {
-            lens: Some(hour_lens()),
+            lens: hour_lens().into(),
             ..Default::default()
         },
     )
@@ -106,7 +108,7 @@ fn pseudonymous_organisations_never_see_or_filter_a_person_identifier() {
         false,
     )
     .unwrap();
-    assert!(event.event.unwrap().user_id.is_empty());
+    assert!(event.event.into_option().unwrap().user_id.is_empty());
     let session = list_session_events(
         &ctx,
         &ListSessionEventsRequest {
@@ -116,15 +118,21 @@ fn pseudonymous_organisations_never_see_or_filter_a_person_identifier() {
     )
     .unwrap();
     assert!(session.events.iter().all(|e| e.user_id.is_empty()));
-    let summary =
-        get_session_summary(&ctx, &GetSessionSummaryRequest { id: "ses_1".into() }).unwrap();
-    assert_eq!(summary.session.unwrap().user_id, None);
+    let summary = get_session_summary(
+        &ctx,
+        &GetSessionSummaryRequest {
+            id: "ses_1".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(summary.session.into_option().unwrap().user_id, None);
 
     let named_ctx = org_ctx(&src, &lim);
     let named_page = search_events(
         &named_ctx,
         &SearchEventsRequest {
-            lens: Some(hour_lens()),
+            lens: hour_lens().into(),
             ..Default::default()
         },
     )
@@ -156,7 +164,7 @@ fn suppression_tests_the_events_read_not_their_sampled_weight() {
     let resp = get_facet_counts(
         &ctx,
         &GetFacetCountsRequest {
-            lens: Some(hour_lens()),
+            lens: hour_lens().into(),
             facets: vec!["device_id".into()],
             top_k: 10,
             ..Default::default()
@@ -164,8 +172,8 @@ fn suppression_tests_the_events_read_not_their_sampled_weight() {
     )
     .unwrap();
     assert!(matches!(
-        resp.coverage.unwrap().state,
-        Some(CoverageState::Sampled(s)) if s.rate == rate
+        resp.coverage.into_option().unwrap().state,
+        Some(coverage::State::Sampled(s)) if s.rate == rate
     ));
     let rare = resp.facets[0]
         .values
@@ -191,7 +199,7 @@ fn a_suppressed_facet_value_cannot_be_recovered_by_differencing() {
     let resp = get_facet_counts(
         &ctx,
         &GetFacetCountsRequest {
-            lens: Some(hour_lens()),
+            lens: hour_lens().into(),
             facets: vec!["device_id".into()],
             ..Default::default()
         },
@@ -208,7 +216,7 @@ fn a_suppressed_facet_value_cannot_be_recovered_by_differencing() {
     let total = aggregate_events(
         &ctx,
         &AggregateEventsRequest {
-            lens: Some(hour_lens()),
+            lens: hour_lens().into(),
             ..Default::default()
         },
     )
@@ -240,7 +248,7 @@ fn values_beyond_the_top_k_cannot_be_recovered_from_the_remainder() {
     let facets = get_facet_counts(
         &ctx,
         &GetFacetCountsRequest {
-            lens: Some(hour_lens()),
+            lens: hour_lens().into(),
             facets: vec!["device_id".into()],
             top_k: 2,
             ..Default::default()
@@ -253,7 +261,7 @@ fn values_beyond_the_top_k_cannot_be_recovered_from_the_remainder() {
     let grouped = aggregate_events(
         &ctx,
         &AggregateEventsRequest {
-            lens: Some(hour_lens()),
+            lens: hour_lens().into(),
             group_by: vec!["device_id".into()],
             top_k: 2,
             ..Default::default()
@@ -292,11 +300,12 @@ fn compare_divergence_treats_hidden_values_as_one() {
     let resp = compare_events(
         &org_ctx(&src, &lim),
         &CompareEventsRequest {
-            selection: Some(Lens {
+            selection: Lens {
                 filter: "verdict = deny".into(),
                 ..hour_lens()
-            }),
-            baseline: Some(hour_lens()),
+            }
+            .into(),
+            baseline: hour_lens().into(),
             dimensions: vec!["device_id".into()],
             ..Default::default()
         },
@@ -340,14 +349,15 @@ fn patterns_under_a_pinned_lens_hide_small_groups_except_from_their_owner() {
     let src = MemSource::new(rows);
     let lim = limits();
     let req = ListEventPatternsRequest {
-        lens: Some(Lens {
+        lens: Lens {
             filter: "device_id = dev_p".into(),
             ..hour_lens()
-        }),
+        }
+        .into(),
         ..Default::default()
     };
     let org = list_event_patterns(&org_ctx(&src, &lim), &req).unwrap();
-    let pattern = |resp: &ListEventPatternsResponse, t: &str| {
+    let pattern = |resp: &grdr_proto::api::activity::ListEventPatternsResponse, t: &str| {
         resp.patterns
             .iter()
             .find(|p| p.template == t)
@@ -392,10 +402,11 @@ fn a_lens_pinned_to_a_session_suppresses_small_counts_except_for_their_owner() {
     let src = MemSource::new(seeded(30, 2, 1, 0));
     let lim = limits();
     let req = GetFacetCountsRequest {
-        lens: Some(Lens {
+        lens: Lens {
             filter: "session_id = ses_2".into(),
             ..hour_lens()
-        }),
+        }
+        .into(),
         facets: vec!["verdict".into()],
         ..Default::default()
     };
@@ -441,7 +452,7 @@ fn exact_reads_are_refused_above_the_interactive_scan_budget() {
     let search = search_events(
         &ctx,
         &SearchEventsRequest {
-            lens: Some(hour_lens()),
+            lens: hour_lens().into(),
             ..Default::default()
         },
     )
@@ -450,7 +461,7 @@ fn exact_reads_are_refused_above_the_interactive_scan_budget() {
     let tail = tail_events(
         &ctx,
         &TailEventsRequest {
-            lens: Some(hour_lens()),
+            lens: hour_lens().into(),
             ..Default::default()
         },
     )
@@ -462,7 +473,16 @@ fn exact_reads_are_refused_above_the_interactive_scan_budget() {
 
     // Session reads estimate rows within that one session, so they still work when the fleet
     // exceeds the interactive budget, while an oversized session itself is refused before scan.
-    assert!(get_session_summary(&ctx, &GetSessionSummaryRequest { id: "ses_0".into() }).is_ok());
+    assert!(
+        get_session_summary(
+            &ctx,
+            &GetSessionSummaryRequest {
+                id: "ses_0".into(),
+                ..Default::default()
+            }
+        )
+        .is_ok()
+    );
     assert!(
         list_session_events(
             &ctx,
@@ -491,8 +511,14 @@ fn exact_reads_are_refused_above_the_interactive_scan_budget() {
     }
     let big_src = MemSource::new(oversized);
     let big_ctx = org_ctx(&big_src, &lim);
-    let err = get_session_summary(&big_ctx, &GetSessionSummaryRequest { id: "ses_0".into() })
-        .unwrap_err();
+    let err = get_session_summary(
+        &big_ctx,
+        &GetSessionSummaryRequest {
+            id: "ses_0".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
     assert_eq!(err.coded.code, CODE_ACTIVITY_TOO_LARGE);
     let err = list_session_events(
         &big_ctx,
@@ -529,10 +555,11 @@ fn hostile_lens_filters_are_refused_before_any_read() {
         let err = search_events(
             &ctx,
             &SearchEventsRequest {
-                lens: Some(Lens {
+                lens: Lens {
                     filter,
                     ..hour_lens()
-                }),
+                }
+                .into(),
                 ..Default::default()
             },
         )
@@ -562,43 +589,45 @@ fn a_store_that_dropped_events_never_reports_the_window_complete() {
         .map(|i| receipt(i, Verdict::Allow, None, "dev_0"))
         .collect();
     let lim = limits();
-    let read = |source: &SnapshotSource, lens: Lens| {
+    let read = |source: &SnapshotSource, l: Lens| {
         search_events(
             &org_ctx(source, &lim),
             &SearchEventsRequest {
-                lens: Some(lens),
+                lens: l.into(),
                 ..Default::default()
             },
         )
         .unwrap()
         .coverage
+        .into_option()
         .unwrap()
     };
     let whole = snapshot(&receipts, None);
     assert!(matches!(
         read(&whole, hour_lens()).state,
-        Some(CoverageState::Complete(_))
+        Some(coverage::State::Complete(_))
     ));
 
     let through = receipts[4].decided_at;
     let trimmed = snapshot(&receipts[5..], Some(through));
     let cov = read(&trimmed, hour_lens());
-    assert!(matches!(cov.state, Some(CoverageState::Partial(_))));
+    assert!(matches!(cov.state, Some(coverage::State::Partial(_))));
     let gap = cov.gaps.first().unwrap();
-    assert_eq!(gap.reason, CouldNotLookReason::Retention as i32);
+    assert_eq!(gap.reason, CouldNotLookReason::Retention);
     assert!(gap.end_time.parse::<Timestamp>().unwrap() > through);
 
     let ts = |t: Timestamp| t.to_string();
     let before = Lens {
-        window: Some(LensWindow::TimeRange(TimeRange {
+        window: Some(lens::Window::from(TimeRange {
             start_time: ts(receipts[0].decided_at),
             end_time: ts(through),
+            ..Default::default()
         })),
         ..Lens::default()
     };
     assert!(matches!(
         read(&trimmed, before).state,
-        Some(CoverageState::CouldNotLook(_))
+        Some(coverage::State::CouldNotLook(_))
     ));
 }
 
@@ -618,24 +647,26 @@ fn window_straddling_retention_floor_reports_partial_coverage() {
     let resp = search_events(
         &ctx,
         &SearchEventsRequest {
-            lens: Some(Lens {
-                window: Some(LensWindow::TimeRange(TimeRange {
+            lens: Lens {
+                window: Some(lens::Window::from(TimeRange {
                     start_time: start,
                     end_time: end,
+                    ..Default::default()
                 })),
                 ..Lens::default()
-            }),
+            }
+            .into(),
             ..Default::default()
         },
     )
     .unwrap();
-    let cov = resp.coverage.unwrap();
+    let cov = resp.coverage.into_option().unwrap();
     assert!(
-        matches!(cov.state, Some(CoverageState::Partial(_))),
+        matches!(cov.state, Some(coverage::State::Partial(_))),
         "{cov:?}"
     );
     assert_eq!(cov.gaps.len(), 1, "{cov:?}");
-    assert_eq!(cov.gaps[0].reason, CouldNotLookReason::Retention as i32);
+    assert_eq!(cov.gaps[0].reason, CouldNotLookReason::Retention);
 }
 
 #[test]
@@ -643,11 +674,12 @@ fn compare_suppresses_small_person_linked_totals() {
     let src = MemSource::new(seeded(10, 0, 0, 0));
     let lim = limits();
     let req = CompareEventsRequest {
-        selection: Some(Lens {
+        selection: Lens {
             filter: "device_id = dev_0".into(),
             ..hour_lens()
-        }),
-        baseline: Some(hour_lens()),
+        }
+        .into(),
+        baseline: hour_lens().into(),
         dimensions: vec!["action_class".into()],
         ..Default::default()
     };
@@ -685,8 +717,8 @@ fn get_session_summary_before_retention_floor_reports_retention_coverage() {
     let cov =
         super::plan::coverage(&ctx, &lens, 1, grdr_proto::common::CoverageSource::Raw).unwrap();
     assert!(
-        matches!(cov.state, Some(CoverageState::CouldNotLook(_))),
+        matches!(cov.state, Some(coverage::State::CouldNotLook(_))),
         "{cov:?}"
     );
-    assert_eq!(cov.gaps[0].reason, CouldNotLookReason::Retention as i32);
+    assert_eq!(cov.gaps[0].reason, CouldNotLookReason::Retention);
 }

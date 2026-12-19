@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+//! Canonical proto3 JSON validation and decoding driven by `descriptors/proto.binpb`.
+
+use buffa::{Message, MessageName};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::ProtoError;
+use crate::descriptor::FieldType;
+use crate::descriptor_schema::{
+    DescriptorSchema, FieldSchema, embedded_schema, is_well_known_freeform_object,
+    is_well_known_non_object, strip_leading_dot,
+};
+use crate::proto3_json_scan::scan_json_bytes;
+
+pub const DEFAULT_MAX_JSON_DEPTH: usize = 64;
+
+/// Controls proto3 JSON strictness during request decoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProtoJsonOptions {
+    pub reject_unknown_fields: bool,
+    pub reject_legacy_wire_enums: bool,
+    /// Decode an enum name this build does not know as the field default (repeated entries are
+    /// dropped) instead of failing, so an older client survives an additive server enum value.
+    pub ignore_unknown_enum_values: bool,
+    pub max_depth: usize,
+}
+
+/// Error returned when a JSON payload violates proto3 JSON mapping rules.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProtoJsonError {
+    #[error("GRDR-PROTO-0005: unknown JSON field `{field}` in `{message}`")]
+    UnknownField { message: String, field: String },
+    #[error("GRDR-PROTO-0006: duplicate JSON key `{key}`")]
+    DuplicateKey { key: String },
+    #[error(
+        "GRDR-PROTO-0007: non-canonical enum value `{value}` for `{enum_type}` on field `{field}`; use canonical protobuf enum names"
+    )]
+    NonCanonicalEnum {
+        enum_type: String,
+        field: String,
+        value: String,
+    },
+    #[error("GRDR-PROTO-0008: invalid JSON shape for `{context}`: {detail}")]
+    InvalidShape { context: String, detail: String },
+    #[error("GRDR-PROTO-0009: JSON nesting depth exceeded {0}")]
+    DepthExceeded(usize),
+    #[error("GRDR-PROTO-0010: malformed JSON payload: {0}")]
+    MalformedJson(String),
+    #[error("GRDR-PROTO-0011: embedded descriptor schema unavailable: {0}")]
+    SchemaUnavailable(#[from] ProtoError),
+}
+
+impl ProtoJsonOptions {
+    /// Full canonical proto3 JSON enforcement: rejects unknown keys and `(wire_name)` enum
+    /// spellings.
+    pub const fn strict() -> Self {
+        Self {
+            reject_unknown_fields: true,
+            reject_legacy_wire_enums: true,
+            ignore_unknown_enum_values: false,
+            max_depth: DEFAULT_MAX_JSON_DEPTH,
+        }
+    }
+
+    /// Server-side setting while `#941` console migration is open: enforces strict unknown-key
+    /// rejection while translating legacy lowercase `(wire_name)` enum values to canonical names.
+    /// Exit: follow-up issue #1200 switches the server to `strict()` once the console sends
+    /// canonical names.
+    pub const fn server_pre_941_compat() -> Self {
+        Self {
+            reject_unknown_fields: true,
+            reject_legacy_wire_enums: false,
+            ignore_unknown_enum_values: false,
+            max_depth: DEFAULT_MAX_JSON_DEPTH,
+        }
+    }
+
+    /// First-party client decoding of server replies. Keeps the empty-body, duplicate-key and
+    /// depth checks but tolerates unknown fields and enum names, so an older device keeps working
+    /// after an additive server change (docs/design/23: first-party clients tolerate unknown
+    /// fields and enum values). Strict rejection (ADR-0058) applies to server input only.
+    pub const fn client_tolerant() -> Self {
+        Self {
+            reject_unknown_fields: false,
+            reject_legacy_wire_enums: false,
+            ignore_unknown_enum_values: true,
+            max_depth: DEFAULT_MAX_JSON_DEPTH,
+        }
+    }
+
+    /// Overrides the JSON container nesting depth limit.
+    pub const fn with_max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+}
+
+impl Default for ProtoJsonOptions {
+    fn default() -> Self {
+        Self::strict()
+    }
+}
+
+/// Validates JSON syntax, rejects empty payloads and duplicate keys, and enforces `max_depth`.
+pub fn validate_json_bytes(bytes: &[u8], max_depth: usize) -> Result<(), ProtoJsonError> {
+    scan_json_bytes(bytes, max_depth)
+}
+
+/// Validates and decodes a generated `buffa` message from canonical proto3 JSON bytes.
+pub fn decode_proto3_json_slice<M>(
+    bytes: &[u8],
+    opts: ProtoJsonOptions,
+) -> Result<M, ProtoJsonError>
+where
+    M: Message + MessageName + DeserializeOwned,
+{
+    scan_json_bytes(bytes, opts.max_depth)?;
+    let schema = embedded_schema()?;
+    let mut val: Value =
+        serde_json::from_slice(bytes).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))?;
+
+    let msg_fqn = strip_leading_dot(M::FULL_NAME);
+    validate_message_value(schema, msg_fqn, &mut val, opts, 1)?;
+
+    serde_json::from_value(val).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))
+}
+
+/// Encodes a generated `buffa` message as canonical proto3 JSON bytes (lowerCamelCase fields,
+/// canonical enum names).
+pub fn encode_proto3_json_vec<M: Serialize>(msg: &M) -> Result<Vec<u8>, ProtoJsonError> {
+    serde_json::to_vec(msg).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))
+}
+
+fn validate_freeform_depth(
+    root: &Value,
+    max_depth: usize,
+    start_depth: usize,
+) -> Result<(), ProtoJsonError> {
+    let mut stack = vec![(start_depth, root)];
+    while let Some((depth, val)) = stack.pop() {
+        match val {
+            Value::Object(map) => {
+                if depth > max_depth {
+                    return Err(ProtoJsonError::DepthExceeded(max_depth));
+                }
+                let next_depth = depth.saturating_add(1);
+                for child in map.values() {
+                    stack.push((next_depth, child));
+                }
+            }
+            Value::Array(items) => {
+                if depth > max_depth {
+                    return Err(ProtoJsonError::DepthExceeded(max_depth));
+                }
+                let next_depth = depth.saturating_add(1);
+                for child in items {
+                    stack.push((next_depth, child));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_message_value(
+    schema: &DescriptorSchema,
+    msg_fqn: &str,
+    val: &mut Value,
+    opts: ProtoJsonOptions,
+    depth: usize,
+) -> Result<bool, ProtoJsonError> {
+    if depth > opts.max_depth {
+        return Err(ProtoJsonError::DepthExceeded(opts.max_depth));
+    }
+    if val.is_null() {
+        return Ok(false);
+    }
+    if is_well_known_freeform_object(msg_fqn) || is_well_known_non_object(msg_fqn) {
+        validate_freeform_depth(val, opts.max_depth, depth)?;
+        return Ok(false);
+    }
+
+    let obj = val
+        .as_object_mut()
+        .ok_or_else(|| ProtoJsonError::InvalidShape {
+            context: msg_fqn.to_owned(),
+            detail: "expected JSON object".to_owned(),
+        })?;
+
+    let msg_schema = schema.messages.get(msg_fqn).ok_or_else(|| {
+        ProtoJsonError::SchemaUnavailable(ProtoError::ConstraintViolation(format!(
+            "message `{msg_fqn}` missing from descriptor schema"
+        )))
+    })?;
+
+    let next_depth = depth.saturating_add(1);
+    let mut mutated = false;
+
+    for (key, field_val) in obj.iter_mut() {
+        let Some(field) = msg_schema.fields_by_key.get(key.as_str()) else {
+            if opts.reject_unknown_fields {
+                return Err(ProtoJsonError::UnknownField {
+                    message: msg_fqn.to_owned(),
+                    field: key.clone(),
+                });
+            }
+            continue;
+        };
+
+        if validate_field_value(schema, key, field, field_val, opts, next_depth)? {
+            mutated = true;
+        }
+    }
+
+    Ok(mutated)
+}
+
+fn validate_field_value(
+    schema: &DescriptorSchema,
+    field_key: &str,
+    field: &FieldSchema,
+    val: &mut Value,
+    opts: ProtoJsonOptions,
+    depth: usize,
+) -> Result<bool, ProtoJsonError> {
+    if val.is_null() {
+        return Ok(false);
+    }
+
+    if field.is_map {
+        if depth > opts.max_depth {
+            return Err(ProtoJsonError::DepthExceeded(opts.max_depth));
+        }
+        let map_obj = val
+            .as_object_mut()
+            .ok_or_else(|| ProtoJsonError::InvalidShape {
+                context: field_key.to_owned(),
+                detail: "expected JSON object for map field".to_owned(),
+            })?;
+        let map_entry = schema.messages.get(&field.type_name).ok_or_else(|| {
+            ProtoJsonError::SchemaUnavailable(ProtoError::ConstraintViolation(format!(
+                "map entry `{}` missing from descriptor schema",
+                field.type_name
+            )))
+        })?;
+        let Some(val_schema) = &map_entry.map_value_field else {
+            return Ok(false);
+        };
+        let next_depth = depth.saturating_add(1);
+        let mut mutated = false;
+        for (_, item) in map_obj.iter_mut() {
+            if validate_singular_value(schema, field_key, val_schema, item, opts, next_depth)? {
+                mutated = true;
+            }
+        }
+        return Ok(mutated);
+    }
+
+    if field.is_repeated {
+        if depth > opts.max_depth {
+            return Err(ProtoJsonError::DepthExceeded(opts.max_depth));
+        }
+        let arr = val
+            .as_array_mut()
+            .ok_or_else(|| ProtoJsonError::InvalidShape {
+                context: field_key.to_owned(),
+                detail: "expected JSON array for repeated field".to_owned(),
+            })?;
+        let next_depth = depth.saturating_add(1);
+        let mut mutated = false;
+        if field.kind == FieldType::Enum && opts.ignore_unknown_enum_values {
+            let before = arr.len();
+            arr.retain(|item| !is_unknown_enum_name(schema, &field.type_name, item));
+            mutated = arr.len() != before;
+        }
+        for item in arr.iter_mut() {
+            if validate_singular_value(schema, field_key, field, item, opts, next_depth)? {
+                mutated = true;
+            }
+        }
+        return Ok(mutated);
+    }
+
+    validate_singular_value(schema, field_key, field, val, opts, depth)
+}
+
+fn validate_singular_value(
+    schema: &DescriptorSchema,
+    field_key: &str,
+    field: &FieldSchema,
+    val: &mut Value,
+    opts: ProtoJsonOptions,
+    depth: usize,
+) -> Result<bool, ProtoJsonError> {
+    if val.is_null() {
+        return Ok(false);
+    }
+    match field.kind {
+        FieldType::Message => validate_message_value(schema, &field.type_name, val, opts, depth),
+        FieldType::Enum => validate_enum_value(schema, field_key, &field.type_name, val, opts),
+        _ => Ok(false),
+    }
+}
+
+fn validate_enum_value(
+    schema: &DescriptorSchema,
+    field_key: &str,
+    enum_fqn: &str,
+    val: &mut Value,
+    opts: ProtoJsonOptions,
+) -> Result<bool, ProtoJsonError> {
+    let Some(raw_str) = val.as_str() else {
+        return Ok(false);
+    };
+    let Some(enum_schema) = schema.enums.get(enum_fqn) else {
+        return Ok(false);
+    };
+    if enum_schema.canonical_to_number.contains_key(raw_str) {
+        return Ok(false);
+    }
+    if !enum_schema.wire_to_canonical.contains_key(raw_str) {
+        if opts.ignore_unknown_enum_values {
+            *val = Value::from(0);
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    if let Some(canonical) = enum_schema.wire_to_canonical.get(raw_str) {
+        if opts.reject_legacy_wire_enums {
+            return Err(ProtoJsonError::NonCanonicalEnum {
+                enum_type: enum_fqn.to_owned(),
+                field: field_key.to_owned(),
+                value: raw_str.to_owned(),
+            });
+        }
+        *val = Value::String(canonical.clone());
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn is_unknown_enum_name(schema: &DescriptorSchema, enum_fqn: &str, val: &Value) -> bool {
+    let (Some(name), Some(enum_schema)) = (val.as_str(), schema.enums.get(enum_fqn)) else {
+        return false;
+    };
+    !enum_schema.canonical_to_number.contains_key(name)
+        && !enum_schema.wire_to_canonical.contains_key(name)
+}

@@ -17,7 +17,10 @@ use grdr_model::{
 };
 use grdr_proto::api::inventory::CreateDeploymentKeyRequest;
 use grdr_proto::api::response::{DecideApprovalRequest, UpdateFindingRequest};
-use grdr_proto::common::CollectionKind;
+use grdr_proto::common::{
+    CollectionKind, KillAction as ProtoKillAction, KillScope as ProtoKillScope,
+};
+use grdr_proto::wire_lookup::parse_enum_json;
 
 use crate::auth::AuthContext;
 use crate::store::AppState;
@@ -104,11 +107,16 @@ pub async fn update_finding(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
-    Json(req): Json<UpdateFindingRequest>,
+    body: axum::body::Bytes,
 ) -> Response {
     if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::None)) {
         return api_error_json_response(&err);
     }
+    let req: UpdateFindingRequest =
+        match super::decode_rest_proto_json(&body, state.limits.server.rest.json_max_depth) {
+            Ok(req) => req,
+            Err(resp) => return resp,
+        };
     let Some(lifecycle) = proto_to_finding_lifecycle(req.lifecycle) else {
         return bad_arg("Invalid finding lifecycle");
     };
@@ -135,7 +143,7 @@ pub async fn decide_approval(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(action_path): Path<String>,
-    Json(req): Json<DecideApprovalRequest>,
+    body: axum::body::Bytes,
 ) -> Response {
     let Some((id, action)) = action_path.split_once(':') else {
         return (StatusCode::NOT_FOUND, Json(json!({ "code": "not_found" }))).into_response();
@@ -149,6 +157,11 @@ pub async fn decide_approval(
     if let Err(err) = state.require_approval_decider(&auth, id).await {
         return api_error_json_response(&err);
     }
+    let req: DecideApprovalRequest =
+        match super::decode_rest_proto_json(&body, state.limits.server.rest.json_max_depth) {
+            Ok(req) => req,
+            Err(resp) => return resp,
+        };
     let actor = auth.principal_id.clone();
     match state
         .decide_approval_as(
@@ -231,11 +244,16 @@ pub async fn get_deployment_key(
 pub async fn create_deployment_key(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(req): Json<CreateDeploymentKeyRequest>,
+    body: axum::body::Bytes,
 ) -> Response {
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
+    let req: CreateDeploymentKeyRequest =
+        match super::decode_rest_proto_json(&body, state.limits.server.rest.json_max_depth) {
+            Ok(req) => req,
+            Err(resp) => return resp,
+        };
     match state
         .create_deployment_key_as(
             &auth,
@@ -320,27 +338,13 @@ pub async fn operation_action(
 }
 
 pub(crate) fn parse_kill_action(val: &Value) -> Option<KillAction> {
-    if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
-        return proto_to_kill_action(n);
-    }
-    match val.as_str()?.trim().to_ascii_lowercase().as_str() {
-        "freeze" | "kill_action_freeze" => Some(KillAction::Freeze),
-        "kill" | "kill_action_kill" => Some(KillAction::Kill),
-        "release" | "kill_action_release" => Some(KillAction::Release),
-        _ => None,
-    }
+    parse_enum_json::<ProtoKillAction>(val)
+        .filter(|&v| v != ProtoKillAction::Unspecified)
+        .and_then(|v| proto_to_kill_action(v.into()))
 }
 
 fn parse_kill_scope(val: &Value) -> Option<KillScope> {
-    if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
-        return proto_to_kill_scope(n);
-    }
-    match val.as_str()?.trim().to_ascii_lowercase().as_str() {
-        "session" | "kill_scope_session" => Some(KillScope::Session),
-        "device" | "kill_scope_device" => Some(KillScope::Device),
-        "organisation" | "organization" | "kill_scope_organisation" => {
-            Some(KillScope::Organisation)
-        }
-        _ => None,
-    }
+    parse_enum_json::<ProtoKillScope>(val)
+        .filter(|&v| v != ProtoKillScope::Unspecified)
+        .and_then(|v| proto_to_kill_scope(v.into()))
 }

@@ -16,11 +16,6 @@ use grdr_crypto::{SigningKeypair, sha256_digest, sha256_hex};
 use grdr_proto::api::inventory::{
     CreateDeploymentKeyRequest, RevokeDeploymentKeyRequest, RevokeDeviceRequest,
 };
-use grdr_proto::api::operator::ResetTargetBreakerRequest;
-use grdr_proto::api::operator_support::{
-    ApproveBreakGlassRequest, EndSupportAccessRequest, RequestSupportAccessRequest,
-    RevokeBreakGlassRequest,
-};
 use grdr_proto::api::policy::DeleteRuleRequest;
 use grdr_proto::api::response::{DecideApprovalRequest, SetKillSwitchRequest};
 use grdr_proto::api::surfaces::{
@@ -29,6 +24,10 @@ use grdr_proto::api::surfaces::{
 };
 use grdr_proto::api::tenancy::UpdatePrivacyConfigRequest;
 use grdr_proto::common::{ConfirmClass, IdentityMode, KillAction, KillScope, served_methods};
+use grdr_proto::operator::{
+    ApproveBreakGlassRequest, EndSupportAccessRequest, RequestSupportAccessRequest,
+    ResetTargetBreakerRequest, RevokeBreakGlassRequest,
+};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -417,6 +416,7 @@ async fn bare_confirm_header_is_refused_for_every_non_none_class_with_specific_g
                 ttl_days: 7,
                 requires_approval: false,
                 readers: Vec::new(),
+                ..Default::default()
             })
             .unwrap(),
             CODE_CONFIRM_CONSEQUENCE_REQUIRED,
@@ -428,6 +428,7 @@ async fn bare_confirm_header_is_refused_for_every_non_none_class_with_specific_g
             DELETE_RULE,
             serde_json::to_value(DeleteRuleRequest {
                 id: "rule-1".into(),
+                ..Default::default()
             })
             .unwrap(),
             CODE_CONFIRM_TYPED_REQUIRED,
@@ -441,6 +442,7 @@ async fn bare_confirm_header_is_refused_for_every_non_none_class_with_specific_g
                 pseudonym_id: "prn_1".into(),
                 reason: "audit".into(),
                 legal_basis: "Art. 6(1)(f)".into(),
+                ..Default::default()
             })
             .unwrap(),
             CODE_CONFIRM_PROPOSE_REQUIRED,
@@ -453,6 +455,7 @@ async fn bare_confirm_header_is_refused_for_every_non_none_class_with_specific_g
             serde_json::to_value(ApproveLegalHoldRequest {
                 hold_id: "hold_1".into(),
                 note: None,
+                ..Default::default()
             })
             .unwrap(),
             CODE_CONFIRM_QUORUM_REQUIRED,
@@ -502,6 +505,7 @@ async fn consequence_and_propose_nonces_enforce_single_use_digest_principal_and_
         ttl_days: 7,
         requires_approval: false,
         readers: Vec::new(),
+        ..Default::default()
     };
     let key_bytes = serde_json::to_vec(&key_req).unwrap();
     let preview = rpc_preview(&console, ADMIN_TOK, CREATE_KEY, &key_bytes).await;
@@ -606,6 +610,7 @@ async fn consequence_and_propose_nonces_enforce_single_use_digest_principal_and_
         pseudonym_id: "prn_alice_01".into(),
         reason: "Escalation".into(),
         legal_basis: "Art. 6(1)(f)".into(),
+        ..Default::default()
     })
     .unwrap();
     let reid_preview = rpc_preview(&console, ADMIN_TOK, REQ_REID, &reid_bytes).await;
@@ -634,10 +639,11 @@ async fn consequence_and_propose_nonces_enforce_single_use_digest_principal_and_
         ConfirmClass::Propose,
         confirm_requirement(ConfirmClass::Propose),
         "RequestReidentification",
-        &prost::Message::encode_to_vec(&RequestReidentificationRequest {
+        &grdr_proto::buffa::Message::encode_to_vec(&RequestReidentificationRequest {
             pseudonym_id: "prn_alice_01".into(),
             reason: "Escalation".into(),
             legal_basis: "Art. 6(1)(f)".into(),
+            ..Default::default()
         }),
         None,
         future_sec,
@@ -713,11 +719,12 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
     // 1. SetKillSwitch Kill -> server expects "fleet-kill"; wrong phrase refused without mutating.
     let responder_auth = format!("Bearer {RESPONDER_TOK}");
     let kill_bytes = serde_json::to_vec(&SetKillSwitchRequest {
-        action: KillAction::Kill as i32,
-        scope: KillScope::Organisation as i32,
+        action: KillAction::Kill.into(),
+        scope: KillScope::Organisation.into(),
         target_id: "*".into(),
         reason: "Containment drill".into(),
         duration_minutes: Some(15),
+        ..Default::default()
     })
     .unwrap();
     let preview = rpc_preview(&console, RESPONDER_TOK, SET_KILL_SWITCH, &kill_bytes).await;
@@ -823,6 +830,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
     // 3. DeleteRule and RevokeDeploymentKey enforce exact target id on Connect.
     let del_bytes = serde_json::to_vec(&DeleteRuleRequest {
         id: rule_id.clone(),
+        ..Default::default()
     })
     .unwrap();
     let del_pre = rpc_preview(&console, ADMIN_TOK, DELETE_RULE, &del_bytes).await;
@@ -867,7 +875,11 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
     assert_eq!(st_del_ok, StatusCode::PRECONDITION_FAILED, "{body_del_ok}");
     assert_eq!(error_code(&body_del_ok), grdr_model::CODE_CONFLICT);
 
-    let rev_bytes = serde_json::to_vec(&RevokeDeploymentKeyRequest { id: key.id.clone() }).unwrap();
+    let rev_bytes = serde_json::to_vec(&RevokeDeploymentKeyRequest {
+        id: key.id.clone(),
+        ..Default::default()
+    })
+    .unwrap();
     let rev_pre = rpc_preview(&console, ADMIN_TOK, REVOKE_KEY, &rev_bytes).await;
     assert_eq!(
         rev_pre.expected_typed_name.as_deref(),
@@ -924,6 +936,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
     // Unrelated device id still fails cleanly after typed confirmation passes.
     let dev_bytes = serde_json::to_vec(&RevokeDeviceRequest {
         device_id: "dev_missing_1".into(),
+        ..Default::default()
     })
     .unwrap();
     let dev_pre = rpc_preview(&console, ADMIN_TOK, REVOKE_DEVICE, &dev_bytes).await;
@@ -956,6 +969,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
         presets: vec!["default".into()],
         override_legal_basis: None,
         capture_level: Some("metadata-only".into()),
+        ..Default::default()
     })
     .unwrap();
     let policy_pre = rpc_preview(&app, STEPUP_B_TOK, UPDATE_COMPLY, &update_bytes).await;
@@ -996,6 +1010,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
         matter_ref: "MATTER-QUORUM-582".into(),
         reason: "Preservation".into(),
         pseudonym_or_session: "prn_alice_01".into(),
+        ..Default::default()
     })
     .unwrap();
     let hold_pre = rpc_preview(&app, ADMIN_TOK, CREATE_HOLD, &hold_bytes).await;
@@ -1057,6 +1072,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
     let approve_bytes = serde_json::to_vec(&ApproveLegalHoldRequest {
         hold_id: hold_id.clone(),
         note: Some("Verified passkey approval".into()),
+        ..Default::default()
     })
     .unwrap();
 
@@ -1172,6 +1188,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
         pseudonym_id: "prn_alice_01".into(),
         reason: "Forensic attribution".into(),
         legal_basis: "Art. 6(1)(c)".into(),
+        ..Default::default()
     })
     .unwrap();
     let reid_pre = rpc_preview(&app, ADMIN_TOK, REQ_REID, &reid_bytes).await;
@@ -1203,6 +1220,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
     let app_reid_bytes = serde_json::to_vec(&ApproveReidentificationRequest {
         request_id: reid_id,
         note: None,
+        ..Default::default()
     })
     .unwrap();
     let (chal_r1, sig_r1) = cli_step_up_headers(
@@ -1363,9 +1381,10 @@ async fn loopback_server_without_step_up_secret_uses_per_principal_passkeys() {
 
     // Relaxing privacy identity mode requires preview nonce + per-principal passkey assertion.
     let priv_bytes = serde_json::to_vec(&UpdatePrivacyConfigRequest {
-        identity_mode: Some(IdentityMode::Named as i32),
+        identity_mode: Some(IdentityMode::Named.into()),
         user_risk_scoring: None,
         actor: None,
+        ..Default::default()
     })
     .unwrap();
     let pre: ConfirmPreviewOut = client
@@ -1534,6 +1553,7 @@ async fn quorum_preview_cross_plane_and_cross_tenant_nonces_enforce_isolation() 
     let approve_body = serde_json::to_vec(&ApproveLegalHoldRequest {
         hold_id: "hold-preview-1".into(),
         note: None,
+        ..Default::default()
     })
     .unwrap();
     let hold_preview = rpc_preview(&console, ADMIN_TOK, APPROVE_HOLD, &approve_body).await;
@@ -1550,14 +1570,16 @@ async fn quorum_preview_cross_plane_and_cross_tenant_nonces_enforce_isolation() 
         ttl_days: 7,
         requires_approval: false,
         readers: Vec::new(),
+        ..Default::default()
     })
     .unwrap();
     let console_preview = rpc_preview(&console, ADMIN_TOK, CREATE_KEY, &create_key_bytes).await;
     let console_nonce = console_preview.nonce.unwrap();
 
     let stage_bytes = serde_json::to_vec(&json!({
-        "maxBodyBytes": 2097152,
-        "note": "iso"
+        "captureLevel": "metadata-only",
+        "privacyProfile": "standard",
+        "summary": "iso"
     }))
     .unwrap();
     let (st_c_on_op, _, body_c_on_op) = send_raw(
@@ -1627,6 +1649,7 @@ async fn connect_idempotency_aborts_confirmation_failures_and_replays_success() 
         ttl_days: 7,
         requires_approval: false,
         readers: Vec::new(),
+        ..Default::default()
     })
     .unwrap();
     let (st_bad_nonce, _, body_bad_nonce) = send_raw(
@@ -1685,6 +1708,7 @@ async fn connect_idempotency_aborts_confirmation_failures_and_replays_success() 
     // 2. Mistyped typed confirmation (GRDR-AUTH-0012) must abort Idempotency-Key so corrected retry runs.
     let del_bytes = serde_json::to_vec(&DeleteRuleRequest {
         id: "rule-not-found-typed".into(),
+        ..Default::default()
     })
     .unwrap();
     let del_preview = rpc_preview(&console, ADMIN_TOK, DELETE_RULE, &del_bytes).await;
@@ -1767,6 +1791,7 @@ async fn operator_support_and_breaker_rpcs_record_confirmation_evidence() {
     // 1. ResetTargetBreaker via Operator bearer + preview nonce.
     let breaker_body = serde_json::to_vec(&ResetTargetBreakerRequest {
         target_id: "target-relational".into(),
+        ..Default::default()
     })
     .unwrap();
     let breaker_pre = rpc_preview(
@@ -1919,6 +1944,7 @@ async fn operator_support_and_breaker_rpcs_record_confirmation_evidence() {
         ticket_ref: "INC-582-A".into(),
         reason: "Audit check".into(),
         duration_hours: 0,
+        ..Default::default()
     })
     .unwrap();
     let req_out = op_bff_confirmed(
@@ -1934,6 +1960,7 @@ async fn operator_support_and_breaker_rpcs_record_confirmation_evidence() {
 
     let approve_bg = serde_json::to_vec(&ApproveBreakGlassRequest {
         grant_id: grant_id.clone(),
+        ..Default::default()
     })
     .unwrap();
     op_bff_confirmed(
@@ -1948,6 +1975,7 @@ async fn operator_support_and_breaker_rpcs_record_confirmation_evidence() {
 
     let end_bg = serde_json::to_vec(&EndSupportAccessRequest {
         grant_id: grant_id.clone(),
+        ..Default::default()
     })
     .unwrap();
     op_bff_confirmed(
@@ -1966,6 +1994,7 @@ async fn operator_support_and_breaker_rpcs_record_confirmation_evidence() {
         ticket_ref: "INC-582-B".into(),
         reason: "Revoke audit check".into(),
         duration_hours: 0,
+        ..Default::default()
     })
     .unwrap();
     let req_out2 = op_bff_confirmed(
@@ -1986,6 +2015,7 @@ async fn operator_support_and_breaker_rpcs_record_confirmation_evidence() {
         "/grdr.operator.v1alpha1.OperatorService/ApproveBreakGlass",
         &serde_json::to_vec(&ApproveBreakGlassRequest {
             grant_id: grant_id2.clone(),
+            ..Default::default()
         })
         .unwrap(),
     )
@@ -1998,6 +2028,7 @@ async fn operator_support_and_breaker_rpcs_record_confirmation_evidence() {
         "/grdr.operator.v1alpha1.OperatorService/RevokeBreakGlass",
         &serde_json::to_vec(&RevokeBreakGlassRequest {
             grant_id: grant_id2,
+            ..Default::default()
         })
         .unwrap(),
     )
@@ -2093,6 +2124,7 @@ async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_au
         scope: None,
         note: Some("verified principal".into()),
         actor: Some("spoofed-principal@evil.example".into()),
+        ..Default::default()
     })
     .unwrap();
     let preview = rpc_preview(&console, ADMIN_TOK, decide_path, &decide_bytes).await;

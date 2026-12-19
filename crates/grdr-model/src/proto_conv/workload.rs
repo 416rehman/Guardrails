@@ -25,6 +25,7 @@ pub fn workload_to_proto(w: &Workload) -> pb::Workload {
         runtime_class: w.runtime_class.clone(),
         spiffe_id: w.spiffe_id.clone(),
         exec_id: w.exec_id.clone(),
+        ..Default::default()
     }
 }
 

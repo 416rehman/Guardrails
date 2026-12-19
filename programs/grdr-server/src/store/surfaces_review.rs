@@ -6,12 +6,16 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 
 use grdr_crypto::sha256_hex;
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
+use grdr_model::error::{
+    CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED, CODE_STORE_CORRUPT,
+};
+use grdr_model::proto_conv::{mode_to_proto, proto_to_mode};
 use grdr_model::{AuditEntry, CodedError, Mode, UpdateRuleModeInput, Verdict};
 use grdr_proto::api::surfaces::{
     DecideReviewClusterRequest, ListReviewQueueResponse, ReviewCluster,
 };
-use grdr_proto::common::ReviewClusterStatus;
+use grdr_proto::common::{Mode as ProtoMode, ReviewClusterStatus};
+use grdr_proto::wire_lookup::{parse_enum, wire_name_of};
 use grdr_review::{ChangeRisk, diff_policy_packs};
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
@@ -48,10 +52,10 @@ impl AppState {
         tenant_id: &str,
         bucket_filter: &str,
         search: &str,
-    ) -> ListReviewQueueResponse {
+    ) -> Result<ListReviewQueueResponse, CodedError> {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
-        let clusters = build_review_clusters(&guard, tenant_id, local);
+        let clusters = build_review_clusters(&guard, tenant_id, local)?;
 
         let mut worth_a_look_count: u32 = 0;
         let mut routine_count: u32 = 0;
@@ -82,13 +86,14 @@ impl AppState {
             })
             .collect();
 
-        ListReviewQueueResponse {
+        Ok(ListReviewQueueResponse {
             clusters: filtered,
             worth_a_look_count,
             routine_count,
             noise_count,
-            revision: None,
-        }
+            revision: None.into(),
+            ..Default::default()
+        })
     }
 
     pub async fn decide_review_cluster(
@@ -123,7 +128,7 @@ impl AppState {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let (existing, rule_record, rule_author, author_sponsor) = {
             let guard = self.inner.read().await;
-            let cluster = build_review_clusters(&guard, &auth.tenant_id, local)
+            let cluster = build_review_clusters(&guard, &auth.tenant_id, local)?
                 .into_iter()
                 .find(|c| c.id == cluster_id)
                 .ok_or_else(|| {
@@ -278,7 +283,7 @@ impl AppState {
         self.persist_store(&guard)?;
         auth.mark_confirm_audit_recorded();
 
-        let updated = build_review_clusters(&guard, &auth.tenant_id, local)
+        let updated = build_review_clusters(&guard, &auth.tenant_id, local)?
             .into_iter()
             .find(|c| c.id == cluster_id)
             .unwrap_or(existing);
@@ -308,7 +313,11 @@ fn review_override_key(tenant_id: &str, cluster_id: &str) -> String {
     format!("{tenant_id}::{cluster_id}")
 }
 
-fn build_review_clusters(data: &StoreData, tenant_id: &str, local: bool) -> Vec<ReviewCluster> {
+fn build_review_clusters(
+    data: &StoreData,
+    tenant_id: &str,
+    local: bool,
+) -> Result<Vec<ReviewCluster>, CodedError> {
     let org_packs = data.packs_for(tenant_id);
     let mut rules_by_id = BTreeMap::new();
     for pack in org_packs {
@@ -408,7 +417,7 @@ fn build_review_clusters(data: &StoreData, tenant_id: &str, local: bool) -> Vec<
                 })
                 .unwrap_or(ReviewClusterStatus::Open);
 
-            ReviewCluster {
+            Ok(ReviewCluster {
                 id: acc.id,
                 bucket: acc.bucket.to_owned(),
                 score: acc.score,
@@ -423,22 +432,23 @@ fn build_review_clusters(data: &StoreData, tenant_id: &str, local: bool) -> Vec<
                 occurrence_count: acc.occurrence_count,
                 latest_timestamp: acc.latest_timestamp.to_string(),
                 target_preview: acc.target_preview,
-                current_mode: mode_str(acc.current_mode).to_owned(),
-                suggested_mode: mode_str(acc.suggested_mode).to_owned(),
+                current_mode: mode_str(acc.current_mode)?.to_owned(),
+                suggested_mode: mode_str(acc.suggested_mode)?.to_owned(),
                 risk_label,
-                status: status_enum as i32,
+                status: status_enum.into(),
                 reason: acc.reason,
                 note: override_entry.map(|o| o.note.clone()).unwrap_or_default(),
-            }
+                ..Default::default()
+            })
         })
-        .collect();
+        .collect::<Result<_, CodedError>>()?;
 
     out.sort_by(|a, b| {
         b.score
             .cmp(&a.score)
             .then_with(|| b.occurrence_count.cmp(&a.occurrence_count))
     });
-    out
+    Ok(out)
 }
 
 fn assess_suggestion_risk(
@@ -467,26 +477,29 @@ fn assess_suggestion_risk(
 }
 
 fn parse_mode(raw: &str) -> Result<Mode, CodedError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "off" => Ok(Mode::Off),
-        "watch" => Ok(Mode::Watch),
-        "ask" => Ok(Mode::Ask),
-        "block" => Ok(Mode::Block),
-        _ => Err(CodedError::new(
-            CODE_INVALID_INPUT,
-            format!("Invalid target mode `{raw}`."),
-            "Use off, watch, ask, or block.",
-        )),
-    }
+    parse_enum::<ProtoMode>(raw)
+        .filter(|&v| v != ProtoMode::Unspecified)
+        .and_then(|v| proto_to_mode(v.into()))
+        .ok_or_else(|| {
+            CodedError::new(
+                CODE_INVALID_INPUT,
+                format!("Invalid target mode `{raw}`."),
+                "Use off, watch, ask, or block.",
+            )
+        })
 }
 
-fn mode_str(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Off => "off",
-        Mode::Watch => "watch",
-        Mode::Ask => "ask",
-        Mode::Block => "block",
-    }
+fn mode_str(mode: Mode) -> Result<&'static str, CodedError> {
+    mode_to_proto(mode)
+        .as_known()
+        .and_then(wire_name_of)
+        .ok_or_else(|| {
+            CodedError::new(
+                CODE_STORE_CORRUPT,
+                format!("Mode {mode:?} has no wire name in the contract."),
+                "Rebuild from a consistent contract.",
+            )
+        })
 }
 
 fn sha256_prefix(seed: &str) -> String {

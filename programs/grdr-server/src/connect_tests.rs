@@ -4,7 +4,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use prost::Message as _;
+use grdr_proto::buffa::Message as _;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tower::ServiceExt as _;
@@ -212,6 +212,7 @@ async fn connect_unary_json_proto_get_etag_and_error_envelope() {
         page_token: String::new(),
         filter: String::new(),
         order_by: "hostname asc".into(),
+        ..Default::default()
     };
     let proto_resp = app
         .clone()
@@ -238,9 +239,9 @@ async fn connect_unary_json_proto_get_etag_and_error_envelope() {
     let proto_bytes = axum::body::to_bytes(proto_resp.into_body(), usize::MAX)
         .await
         .unwrap();
-    let decoded = ListDevicesResponse::decode(proto_bytes.as_ref()).unwrap();
+    let decoded = ListDevicesResponse::decode_from_slice(proto_bytes.as_ref()).unwrap();
     assert_eq!(decoded.devices.len(), 2);
-    assert!(decoded.page_info.unwrap().total_size_estimate >= 2);
+    assert!(decoded.page_info.into_option().unwrap().total_size_estimate >= 2);
 }
 
 #[tokio::test]
@@ -268,11 +269,11 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
     let now = jiff::Timestamp::now();
     for (id, declared) in [
         ("missing", None),
-        ("unknown", Some("PROVENANCE_SOURCE_FUTURE")),
-        ("claimed", Some("PROVENANCE_SOURCE_CLAIMED")),
-        ("unsigned", Some("PROVENANCE_SOURCE_OBSERVED")),
-        ("signed", Some("PROVENANCE_SOURCE_OBSERVED")),
-        ("late", Some("PROVENANCE_SOURCE_OBSERVED")),
+        ("unknown", Some(json!(99))),
+        ("claimed", Some(json!("PROVENANCE_SOURCE_CLAIMED"))),
+        ("unsigned", Some(json!("PROVENANCE_SOURCE_OBSERVED"))),
+        ("signed", Some(json!("PROVENANCE_SOURCE_OBSERVED"))),
+        ("late", Some(json!("PROVENANCE_SOURCE_OBSERVED"))),
     ] {
         let attempt = ActionAttempt {
             id: id.into(),
@@ -329,6 +330,7 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
 
     let lookup = GetSessionRequest {
         id: "sess-trace-origin".into(),
+        ..Default::default()
     };
     let (status, detail): (_, GetSessionResponse) = rpc_post_json(
         &app,
@@ -344,7 +346,7 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
             "claimed" => ProvenanceSource::Claimed,
             _ => ProvenanceSource::Unspecified,
         };
-        assert_eq!(step.provenance, expected as i32, "{}", step.id);
+        assert_eq!(step.provenance, expected, "{}", step.id);
     }
 
     let (status, value) = crate::device_auth_tests::post(
@@ -365,7 +367,7 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
         .iter()
         .find(|attempt| attempt.id == "late")
         .unwrap();
-    assert_eq!(late.provenance, ProvenanceSource::Observed as i32);
+    assert_eq!(late.provenance, ProvenanceSource::Observed);
 }
 
 #[tokio::test]
@@ -400,12 +402,13 @@ async fn aip158_sealed_pagination_and_aip160_filtering() {
             page_token: String::new(),
             filter: "os = macos".into(),
             order_by: "hostname asc".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st1, StatusCode::OK);
     assert_eq!(p1.devices.len(), 2);
-    let info1 = p1.page_info.unwrap();
+    let info1 = p1.page_info.into_option().unwrap();
     assert!(info1.has_more);
     assert!(info1.total_size_estimate >= 3);
     assert!(!info1.next_page_token.is_empty());
@@ -418,6 +421,7 @@ async fn aip158_sealed_pagination_and_aip160_filtering() {
             page_token: info1.next_page_token.clone(),
             filter: "os = macos".into(),
             order_by: "hostname asc".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -434,6 +438,7 @@ async fn aip158_sealed_pagination_and_aip160_filtering() {
             page_token: info1.next_page_token.clone(),
             filter: "os = linux".into(),
             order_by: "hostname asc".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -460,6 +465,7 @@ async fn aip158_sealed_pagination_and_aip160_filtering() {
             page_token: "tampered_token_xyz".into(),
             filter: String::new(),
             order_by: String::new(),
+            ..Default::default()
         },
     )
     .await;
@@ -478,7 +484,8 @@ async fn aip158_sealed_pagination_and_aip160_filtering() {
             page_token: String::new(),
             filter: "target = secret".into(),
             order_by: String::new(),
-            lens: None,
+            lens: None.into(),
+            ..Default::default()
         },
     )
     .await;
@@ -506,12 +513,13 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
             control_point: None,
             target: "/home/ci/.ssh/id_rsa".into(),
             summary: None,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let receipt = eval_resp.receipt.unwrap();
-    assert_eq!(receipt.verdict, Verdict::StepUp as i32);
+    let receipt = eval_resp.receipt.into_option().unwrap();
+    assert_eq!(receipt.verdict, Verdict::StepUp);
 
     let (st, approvals_resp): (_, ListApprovalsResponse) = rpc_post_json(
         &app,
@@ -524,7 +532,7 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
     .await;
     assert_eq!(st, StatusCode::OK);
     let pending = approvals_resp.approvals.into_iter().next().unwrap();
-    assert_eq!(pending.status, ApprovalStatus::Pending as i32);
+    assert_eq!(pending.status, ApprovalStatus::Pending);
 
     let (st, decided): (_, DecideApprovalResponse) = rpc_post_json(
         &app,
@@ -535,13 +543,14 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
             scope: Some(grant_scope_to_proto(GrantScope::Session)),
             note: Some("Verified CI key read".into()),
             actor: Some("tester".into()),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
-        decided.approval.unwrap().status,
-        ApprovalStatus::Approved as i32
+        decided.approval.into_option().unwrap().status,
+        ApprovalStatus::Approved
     );
 
     let (st, granted_resp): (_, EvaluateResponse) = rpc_post_json(
@@ -556,12 +565,13 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
             control_point: None,
             target: "/home/ci/.ssh/id_rsa".into(),
             summary: None,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let granted = granted_resp.receipt.unwrap();
-    assert_eq!(granted.verdict, Verdict::Allow as i32);
+    let granted = granted_resp.receipt.into_option().unwrap();
+    assert_eq!(granted.verdict, Verdict::Allow);
     assert!(granted.grant_id.is_some());
 
     let (st, replay_resp): (_, ReplayRuleResponse) = rpc_post_json(
@@ -570,26 +580,31 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
         &ReplayRuleRequest {
             id: "essentials.secret-exfil-egress".into(),
             candidate_mode: mode_to_proto(Mode::Block),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(replay_resp.summary.unwrap().total_scanned >= 1);
+    assert!(replay_resp.summary.into_option().unwrap().total_scanned >= 1);
 
     let (st, ks_resp): (_, SetKillSwitchResponse) = rpc_post_json(
         &app,
         "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
         &SetKillSwitchRequest {
-            action: KillAction::Freeze as i32,
-            scope: KillScope::Organisation as i32,
+            action: KillAction::Freeze.into(),
+            scope: KillScope::Organisation.into(),
             target_id: "org-default".into(),
             reason: "Drill".into(),
             duration_minutes: Some(15),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(ks_resp.kill_switch.unwrap().state, KillState::Frozen as i32);
+    assert_eq!(
+        ks_resp.kill_switch.into_option().unwrap().state,
+        KillState::Frozen
+    );
 }
 
 #[tokio::test]
@@ -661,10 +676,22 @@ async fn public_storage_health_does_not_share_console_and_operator_access() {
     let operator_health = "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth";
     for (app, uri, token, status) in [
         (
-            console,
+            console.clone(),
             inventory,
             "operator-health-test-token",
             StatusCode::UNAUTHORIZED,
+        ),
+        (
+            console.clone(),
+            operator_state,
+            "console-health-test-token",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            console,
+            operator_health,
+            "console-health-test-token",
+            StatusCode::NOT_FOUND,
         ),
         (
             operator.clone(),
@@ -832,11 +859,12 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
             ttl_days: 30,
             requires_approval: false,
             readers: Vec::new(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let key = created.key.unwrap();
+    let key = created.key.into_option().unwrap();
     let (st, mdm): (_, RenderMdmConfigResponse) = rpc_post_json(
         &app,
         "/grdr.api.inventory.v1alpha1.InventoryService/RenderMdmConfig",
@@ -846,6 +874,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
             include_browser_extension: true,
             update_authority: "managed".into(),
             enrolment_key: String::new(),
+            ..Default::default()
         },
     )
     .await;
@@ -861,6 +890,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
             include_browser_extension: false,
             update_authority: "managed".into(),
             enrolment_key: "grdr_wk_not_this_key".into(),
+            ..Default::default()
         },
     )
     .await;
@@ -873,13 +903,16 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     let (st, revoked): (_, RevokeDeploymentKeyResponse) = rpc_post_json(
         &app,
         "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDeploymentKey",
-        &RevokeDeploymentKeyRequest { id: key.id },
+        &RevokeDeploymentKeyRequest {
+            id: key.id,
+            ..Default::default()
+        },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
-        revoked.key.unwrap().status,
-        DeploymentKeyStatus::Revoked as i32
+        revoked.key.into_option().unwrap().status,
+        DeploymentKeyStatus::Revoked
     );
 
     let (st, ready): (_, CheckIntegrationReadinessResponse) = rpc_post_json(
@@ -887,11 +920,19 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
         "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
         &CheckIntegrationReadinessRequest {
             id: cfg.integrations[0].id.clone(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(!ready.integration.unwrap().readiness_checks.is_empty());
+    assert!(
+        !ready
+            .integration
+            .into_option()
+            .unwrap()
+            .readiness_checks
+            .is_empty()
+    );
 
     // Progressive query + users + privacy
     let (st, schema): (_, GetQuerySchemaResponse) = rpc_post_json(
@@ -927,12 +968,13 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
             columns: vec!["id".into(), "agent_name".into()],
             limit: Some(50),
             filter_text: None,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
-        sample.plan.unwrap().effective_limit,
+        sample.plan.into_option().unwrap().effective_limit,
         grdr_model::MAX_SAMPLE_LIMIT
     );
 
@@ -947,18 +989,21 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
             mode: mode_to_proto(Mode::Watch),
             min_grade: None,
             matcher: Some(RuleMatch {
-                action_classes: vec![ActionClass::NetRequest as i32],
+                action_classes: vec![ActionClass::NetRequest.into()],
                 target_prefixes: vec!["http://".into()],
                 target_contains: vec![],
                 agents: vec![],
-            }),
+                ..Default::default()
+            })
+            .into(),
             reason_template: "Blocked plaintext HTTP".into(),
             cedar: None,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let rule_id = created_rule.rule.unwrap().id;
+    let rule_id = created_rule.rule.into_option().unwrap().id;
     let (st, _): (_, UpdateRuleModeResponse) = rpc_post_json(
         &app,
         "/grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode",
@@ -966,6 +1011,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
             id: rule_id.clone(),
             mode: mode_to_proto(Mode::Ask),
             replay_confirmed: Some(true),
+            ..Default::default()
         },
     )
     .await;
@@ -984,7 +1030,10 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     let (st, _): (_, serde_json::Value) = rpc_post_json(
         &app,
         "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
-        &DeleteRuleRequest { id: rule_id },
+        &DeleteRuleRequest {
+            id: rule_id,
+            ..Default::default()
+        },
     )
     .await;
     assert_eq!(st, StatusCode::PRECONDITION_FAILED);
@@ -1009,11 +1058,14 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     let (st, udetail): (_, GetUserResponse) = rpc_post_json(
         &app,
         "/grdr.api.tenancy.v1alpha1.UserService/GetUser",
-        &GetUserRequest { id: first_uid },
+        &GetUserRequest {
+            id: first_uid,
+            ..Default::default()
+        },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(udetail.user.is_some());
+    assert!(udetail.user.is_set());
 
     let (st, _): (_, serde_json::Value) = rpc_post_json(
         &app,
@@ -1022,6 +1074,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
             identity_mode: Some(identity_mode_to_proto(IdentityMode::Pseudonymous)),
             user_risk_scoring: Some(false),
             actor: Some("admin".into()),
+            ..Default::default()
         },
     )
     .await;
@@ -1045,11 +1098,15 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
             block_file_uploads: Some(true),
             block_secret_paste: None,
             managed_extension_only: Some(true),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(bp_upd.policy.unwrap().mode, mode_to_proto(Mode::Ask));
+    assert_eq!(
+        bp_upd.policy.into_option().unwrap().mode,
+        mode_to_proto(Mode::Ask)
+    );
     let (st, bp_eval): (_, EvaluateBrowserResponse) = rpc_post_json(
         &app,
         "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
@@ -1059,11 +1116,12 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
             dlp_class: browser_dlp_to_proto(BrowserDlpClass::FileUpload),
             file_extension: Some(".env".into()),
             has_secret_match: true,
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(bp_eval.verdict, Verdict::Deny as i32);
+    assert_eq!(bp_eval.verdict, Verdict::Deny);
 
     let (st, inc_list): (_, ListIncidentsResponse) = rpc_post_json(
         &app,
@@ -1079,11 +1137,12 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
         "/grdr.api.activity.v1alpha1.SessionService/GetSession",
         &GetSessionRequest {
             id: "sess-demo-refactor".into(),
+            ..Default::default()
         },
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(sess_det.session.is_some());
+    assert!(sess_det.session.is_set());
 
     // Embedded storage reopen check
     let dir = std::env::temp_dir().join(format!(
@@ -1188,10 +1247,11 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             device_id: Some("dev-lake-1".into()),
             device_name: Some("lake-host".into()),
             agent_name: "claude-code".into(),
-            action_class: ActionClass::FileRead as i32,
+            action_class: ActionClass::FileRead.into(),
             target: "~/.ssh/id_rsa".into(),
             summary: Some("Read ssh key".into()),
-            control_point: Some(grdr_proto::common::ControlPoint::Hook as i32),
+            control_point: Some(grdr_proto::common::ControlPoint::Hook.into()),
+            ..Default::default()
         },
     )
     .await;
@@ -1509,9 +1569,11 @@ async fn connect_rejects_over_limit_repeated_lists() {
             matcher: Some(RuleMatch {
                 target_prefixes: vec!["/p".into(); to_len(caps.rule_match_items) + 1],
                 ..Default::default()
-            }),
+            })
+            .into(),
             reason_template: "Blocked".into(),
             cedar: None,
+            ..Default::default()
         },
     )
     .await;
@@ -1526,6 +1588,7 @@ async fn connect_rejects_over_limit_repeated_lists() {
             ..Default::default()
         }],
         receipts: Vec::new(),
+        ..Default::default()
     })
     .unwrap();
     let (status, body) = crate::device_auth_tests::post(
@@ -1539,6 +1602,202 @@ async fn connect_rejects_over_limit_repeated_lists() {
             .contains(grdr_model::error::CODE_INVALID_INPUT),
         "expected coded model error in {body}"
     );
+}
+
+#[tokio::test]
+async fn connect_json_rejects_unknown_fields_with_invalid_argument_and_accepts_snake_case() {
+    use grdr_proto::api::policy::CreateRuleRequest;
+    use grdr_proto::proto3_json::ProtoJsonOptions;
+
+    use crate::connect_codec::decode_payload_with_options;
+    use crate::connect_error::WireEncoding;
+
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let max_depth = state.limits.server.rest.json_max_depth;
+    let app = routes::build_router(state, None);
+
+    let bad_raw = r#"{"id":"sess-1","bogusUnknownKey":123}"#;
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::post("/grdr.api.activity.v1alpha1.SessionService/GetSession")
+                .header(header::AUTHORIZATION, "Bearer test-console-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("connect-protocol-version", "1")
+                .body(Body::from(bad_raw))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let err_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let err_json: serde_json::Value = serde_json::from_slice(&err_bytes).unwrap();
+    assert_eq!(err_json["code"], "invalid_argument");
+    assert_eq!(
+        err_json["details"][0]["debug"]["reason"],
+        "INVALID_JSON_PAYLOAD"
+    );
+
+    let over_depth = format!(
+        "{{\"lens\":{}\"filter\":\"x\"{} }}",
+        "{".repeat(max_depth),
+        "}".repeat(max_depth)
+    );
+    for (path, payload, label) in [
+        (
+            "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+            String::new(),
+            "empty POST body",
+        ),
+        (
+            "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+            r#"{"id":"a","id":"b"}"#.to_owned(),
+            "duplicate JSON keys",
+        ),
+        (
+            "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+            over_depth,
+            "excess JSON nesting depth",
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post(path)
+                    .header(header::AUTHORIZATION, "Bearer test-console-token")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("connect-protocol-version", "1")
+                    .body(Body::from(payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{label}");
+        let body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let err: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(
+            err["details"][0]["debug"]["reason"], "INVALID_JSON_PAYLOAD",
+            "{label}"
+        );
+    }
+    assert!(
+        err_json["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("bogusUnknownKey"),
+        "{err_json}"
+    );
+    assert!(
+        decode_payload_with_options::<GetSessionRequest>(
+            WireEncoding::Json,
+            bad_raw.as_bytes(),
+            ProtoJsonOptions::client_tolerant(),
+        )
+        .is_ok()
+    );
+
+    let legacy_enum = br#"{"title":"t","description":"d","mode":"block","reasonTemplate":"r"}"#;
+    let strict_err = decode_payload_with_options::<CreateRuleRequest>(
+        WireEncoding::Json,
+        legacy_enum,
+        ProtoJsonOptions::strict(),
+    )
+    .expect_err("strict mode must reject lowercase (wire_name) enum");
+    let strict_err_json = serde_json::to_value(format!("{strict_err:?}")).unwrap_or_default();
+    assert!(
+        strict_err_json
+            .as_str()
+            .unwrap_or_default()
+            .contains("INVALID_JSON_PAYLOAD"),
+        "{strict_err_json}"
+    );
+    assert!(
+        decode_payload_with_options::<CreateRuleRequest>(
+            WireEncoding::Json,
+            legacy_enum,
+            ProtoJsonOptions::server_pre_941_compat(),
+        )
+        .is_ok()
+    );
+
+    let camel_req = br#"{"pageSize":2,"orderBy":"hostname asc"}"#;
+    let snake_req = br#"{"page_size":2,"order_by":"hostname asc"}"#;
+    let decoded_camel =
+        decode_payload_with_options::<grdr_proto::api::inventory::ListDevicesRequest>(
+            WireEncoding::Json,
+            camel_req,
+            ProtoJsonOptions::server_pre_941_compat(),
+        )
+        .unwrap();
+    let decoded_snake =
+        decode_payload_with_options::<grdr_proto::api::inventory::ListDevicesRequest>(
+            WireEncoding::Json,
+            snake_req,
+            ProtoJsonOptions::server_pre_941_compat(),
+        )
+        .unwrap();
+    assert_eq!(decoded_camel, decoded_snake);
+
+    let post_raw = |payload: &'static [u8]| {
+        let router = app.clone();
+        async move {
+            let r = router
+                .oneshot(
+                    Request::post("/grdr.api.inventory.v1alpha1.InventoryService/ListDevices")
+                        .header(header::AUTHORIZATION, "Bearer test-console-token")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header("connect-protocol-version", "1")
+                        .body(Body::from(payload))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = r.status();
+            let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            (status, body)
+        }
+    };
+    let (st_camel, camel_body) = post_raw(camel_req).await;
+    let (st_snake, snake_body) = post_raw(snake_req).await;
+    assert_eq!(st_camel, StatusCode::OK);
+    assert_eq!(st_snake, StatusCode::OK);
+    assert_eq!(
+        camel_body["pageInfo"]["totalSizeEstimate"],
+        snake_body["pageInfo"]["totalSizeEstimate"]
+    );
+    assert_eq!(
+        camel_body["pageInfo"]["hasMore"],
+        snake_body["pageInfo"]["hasMore"]
+    );
+    assert!(
+        camel_body["pageInfo"]["nextPageToken"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        snake_body["pageInfo"]["nextPageToken"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert_eq!(camel_body["revision"], snake_body["revision"]);
+    fn device_ids(body: &serde_json::Value) -> Vec<&str> {
+        body["devices"]
+            .as_array()
+            .expect("devices array")
+            .iter()
+            .map(|d| d["id"].as_str().expect("device id"))
+            .collect()
+    }
+    let camel_ids = device_ids(&camel_body);
+    assert_eq!(camel_ids.len(), 2);
+    assert_eq!(camel_ids, device_ids(&snake_body));
 }
 
 async fn assert_bad_request_model_code<Req: Serialize>(app: &Router, path: &str, req: &Req) {

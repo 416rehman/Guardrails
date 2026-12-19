@@ -6,3 +6,48 @@ plugins:
     opt:
       - features=connectrpc
       - allow-get
+  - local: protoc-gen-buffa
+    out: ../../crates/grdr-proto/src/gen
+    strategy: all
+    opt:
+      - views=false
+      - json=true
+      - unknown_fields=true
+      - exclude_package=grdr.assurance
+      - exclude_package=grdr.bootstrap
+      - exclude_package=grdr.decide
+      - exclude_package=grdr.decision
+      - exclude_package=grdr.embed
+      - exclude_package=grdr.entity
+      - exclude_package=grdr.event
+      - exclude_package=grdr.export
+      - exclude_package=grdr.feed
+      - exclude_package=grdr.finding
+      - exclude_package=grdr.fleet
+      - exclude_package=grdr.identity
+      - exclude_package=grdr.ingest
+      - exclude_package=grdr.inventory
+      - exclude_package=grdr.kit
+      - exclude_package=grdr.local
+      - exclude_package=grdr.provider
+  - local: protoc-gen-buffa-packaging
+    out: ../../crates/grdr-proto/src/gen
+    strategy: all
+    opt:
+      - exclude_package=grdr.assurance
+      - exclude_package=grdr.bootstrap
+      - exclude_package=grdr.decide
+      - exclude_package=grdr.decision
+      - exclude_package=grdr.embed
+      - exclude_package=grdr.entity
+      - exclude_package=grdr.event
+      - exclude_package=grdr.export
+      - exclude_package=grdr.feed
+      - exclude_package=grdr.finding
+      - exclude_package=grdr.fleet
+      - exclude_package=grdr.identity
+      - exclude_package=grdr.ingest
+      - exclude_package=grdr.inventory
+      - exclude_package=grdr.kit
+      - exclude_package=grdr.local
+      - exclude_package=grdr.provider

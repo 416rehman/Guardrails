@@ -12,11 +12,11 @@ use grdr_crypto::{domain_sha256_hex, sha256_hex};
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
 use grdr_ports::operator_namespaces::OPERATOR_HEALTH;
-use grdr_proto::api::operator::{
-    BackupDrillRecord, CompatCheckEntry, RunUpgradePreflightResponse, TargetHealthEntry,
-};
 use grdr_proto::common::{
     BackupDrillStatus, CompatOutcomeKind, ErrorClass, RevisionMeta, TargetHealthStatus,
+};
+use grdr_proto::operator::{
+    BackupDrillRecord, CompatCheckEntry, RunUpgradePreflightResponse, TargetHealthEntry,
 };
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
@@ -96,6 +96,7 @@ impl AppState {
                 target_version: trimmed,
                 overall_compatible: overall,
                 preflight_matrix: matrix,
+                ..Default::default()
             },
             operator_state_revision(&auth.tenant_id, mutated.version),
         ))
@@ -418,15 +419,16 @@ pub(crate) fn compute_compat_matrix(
             target_version: row.target_version.to_string(),
             supported_range: row.supported_range,
             status: match row.status {
-                UpgradePreflightStatus::Compatible => CompatOutcomeKind::Compatible as i32,
+                UpgradePreflightStatus::Compatible => CompatOutcomeKind::Compatible.into(),
                 UpgradePreflightStatus::CompatibleWithWarnings => {
-                    CompatOutcomeKind::CompatibleWithWarnings as i32
+                    CompatOutcomeKind::CompatibleWithWarnings.into()
                 }
-                UpgradePreflightStatus::Incompatible => CompatOutcomeKind::Incompatible as i32,
+                UpgradePreflightStatus::Incompatible => CompatOutcomeKind::Incompatible.into(),
             },
             agreed_capabilities: row.agreed_capabilities,
             warnings: row.warnings,
             remediation: row.remediation,
+            ..Default::default()
         })
         .collect();
     Ok((entries, eval.overall_compatible))
@@ -439,16 +441,17 @@ pub(crate) fn target_to_proto(t: &TargetHealthRecord) -> TargetHealthEntry {
         tier: t.tier,
         kind: t.kind.clone(),
         status: match t.status {
-            TargetHealthLifecycle::Unchecked => TargetHealthStatus::Unspecified as i32,
-            TargetHealthLifecycle::Healthy => TargetHealthStatus::Healthy as i32,
-            TargetHealthLifecycle::Degraded => TargetHealthStatus::Degraded as i32,
-            TargetHealthLifecycle::OpenCircuit => TargetHealthStatus::OpenCircuit as i32,
+            TargetHealthLifecycle::Unchecked => TargetHealthStatus::Unspecified.into(),
+            TargetHealthLifecycle::Healthy => TargetHealthStatus::Healthy.into(),
+            TargetHealthLifecycle::Degraded => TargetHealthStatus::Degraded.into(),
+            TargetHealthLifecycle::OpenCircuit => TargetHealthStatus::OpenCircuit.into(),
         },
         circuit_state: t.circuit_state.clone(),
         failure_count: t.failure_count,
         latency_ms: t.latency_ms,
         detail: t.detail.clone(),
         last_checked_at: t.last_checked_at.clone(),
+        ..Default::default()
     }
 }
 
@@ -457,9 +460,9 @@ pub(crate) fn drill_to_proto(d: &BackupDrillStateRecord) -> BackupDrillRecord {
         drill_id: d.drill_id.clone(),
         kind: d.kind.clone(),
         status: match d.status {
-            DrillLifecycle::Passed => BackupDrillStatus::Passed as i32,
-            DrillLifecycle::Running => BackupDrillStatus::Running as i32,
-            DrillLifecycle::Failed => BackupDrillStatus::Failed as i32,
+            DrillLifecycle::Passed => BackupDrillStatus::Passed.into(),
+            DrillLifecycle::Running => BackupDrillStatus::Running.into(),
+            DrillLifecycle::Failed => BackupDrillStatus::Failed.into(),
         },
         snapshot_digest: d.snapshot_digest.clone(),
         record_count: d.record_count,
@@ -468,5 +471,6 @@ pub(crate) fn drill_to_proto(d: &BackupDrillStateRecord) -> BackupDrillRecord {
         executed_at: d.executed_at.clone(),
         actor: d.actor.clone(),
         note: d.note.clone(),
+        ..Default::default()
     }
 }

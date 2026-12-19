@@ -17,7 +17,7 @@ use jiff::Timestamp;
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::device_auth::{EndpointRequest, audit_denial};
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
-use crate::rpc::run_rpc_descriptor;
+use crate::rpc::run_rpc_descriptor_prost;
 use crate::store::AppState;
 
 static REPORT_UPDATE_DESC: MethodDescriptor = MethodDescriptor {
@@ -54,7 +54,7 @@ pub async fn report_update(
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
     let signing_state = state.clone();
     let server_time = Timestamp::now();
-    let reply = run_rpc_descriptor(
+    let reply = run_rpc_descriptor_prost(
         &REPORT_UPDATE_DESC,
         state,
         request,
@@ -91,7 +91,7 @@ pub async fn pending_commands(
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
     let signing_state = state.clone();
     let server_time = Timestamp::now();
-    let reply = run_rpc_descriptor(
+    let reply = run_rpc_descriptor_prost(
         &PENDING_COMMANDS_DESC,
         state,
         request,

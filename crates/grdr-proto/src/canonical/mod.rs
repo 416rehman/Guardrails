@@ -9,11 +9,12 @@ mod fleet_extra;
 pub mod fleet_ops;
 pub mod governance;
 pub mod governance_rpc;
+mod prost_enums;
 mod serde_time;
 pub mod telemetry;
 pub mod telemetry_action;
 
-pub use fleet_ops::{bootstrap, embed, fleet, identity, ingest, local, operator};
+pub use fleet_ops::{bootstrap, embed, fleet, identity, ingest, local};
 pub use governance::{assurance, decision, finding, inventory};
 pub use governance_rpc::{decide, provider};
 pub use telemetry::{entity, event, export, feed};

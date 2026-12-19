@@ -272,7 +272,7 @@ impl EndpointSpec {
         }
         self.method_descriptor()
             .map(|d| d.confirm)
-            .filter(|c| !matches!(c, ConfirmClass::Unspecified))
+            .filter(|c| !matches!(*c, ConfirmClass::Unspecified))
             .unwrap_or(ConfirmClass::None)
     }
 

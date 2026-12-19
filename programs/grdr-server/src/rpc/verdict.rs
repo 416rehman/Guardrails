@@ -60,7 +60,8 @@ pub async fn evaluate(State(state): State<AppState>, request: Request<Body>) -> 
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 EvaluateResponse {
-                    receipt: Some(receipt_to_proto(&receipt)),
+                    receipt: Some(receipt_to_proto(&receipt)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -166,6 +167,7 @@ pub async fn ingest_batch(
                 IngestBatchResponse {
                     accepted: u64::try_from(res.accepted).unwrap_or(u64::MAX),
                     findings_created: u64::try_from(res.findings_created).unwrap_or(u64::MAX),
+                    ..Default::default()
                 },
                 None,
             ))

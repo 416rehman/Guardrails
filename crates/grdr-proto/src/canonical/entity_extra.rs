@@ -13,7 +13,7 @@ pub mod entity_defs {
         #[prost(string, tag = "1")]
         pub org_id: String,
         #[prost(int32, tag = "2")]
-        #[serde(with = "crate::common::enums_ext::identity_mode_serde")]
+        #[serde(with = "crate::canonical::prost_enums::identity_mode_serde")]
         pub identity_mode: i32,
         #[prost(int32, tag = "3")]
         #[serde(with = "crate::canonical::common_types::capture_level_serde")]
@@ -34,13 +34,13 @@ pub mod entity_defs {
         #[prost(string, tag = "5")]
         pub arch: String,
         #[prost(int32, tag = "6")]
-        #[serde(with = "crate::common::enums::install_profile_serde")]
+        #[serde(with = "crate::canonical::prost_enums::install_profile_serde")]
         pub install_profile: i32,
         #[prost(int32, tag = "7")]
-        #[serde(with = "crate::common::enums::tamper_grade_serde")]
+        #[serde(with = "crate::canonical::prost_enums::tamper_grade_serde")]
         pub tamper: i32,
         #[prost(int32, tag = "8")]
-        #[serde(with = "crate::common::enums::assurance_level_serde")]
+        #[serde(with = "crate::canonical::prost_enums::assurance_level_serde")]
         pub assurance_level: i32,
         #[prost(string, tag = "9")]
         pub sensor_version: String,
@@ -95,12 +95,12 @@ pub mod entity_defs {
         #[prost(string, tag = "1")]
         pub artifact_id: String,
         #[prost(int32, tag = "2")]
-        #[serde(with = "crate::common::enums_ext::artifact_kind_serde")]
+        #[serde(with = "crate::canonical::prost_enums::artifact_kind_serde")]
         pub kind: i32,
         #[prost(string, optional, tag = "3")]
         pub kind_other: Option<String>,
         #[prost(int32, tag = "4")]
-        #[serde(with = "crate::common::enums_ext::artifact_scope_serde")]
+        #[serde(with = "crate::canonical::prost_enums::artifact_scope_serde")]
         pub scope: i32,
         #[prost(string, tag = "5")]
         pub content_digest: String,
@@ -126,15 +126,15 @@ pub mod decision_defs {
         #[prost(string, tag = "4")]
         pub device_id: String,
         #[prost(int32, tag = "5")]
-        #[serde(with = "crate::common::enums::action_class_serde")]
+        #[serde(with = "crate::canonical::prost_enums::action_class_serde")]
         pub action_class: i32,
         #[prost(string, tag = "6")]
         pub target_digest: String,
         #[prost(int32, tag = "7")]
-        #[serde(with = "crate::common::enums::grant_scope_serde")]
+        #[serde(with = "crate::canonical::prost_enums::grant_scope_serde")]
         pub scope: i32,
         #[prost(int32, tag = "8")]
-        #[serde(with = "crate::common::enums::approval_grade_serde")]
+        #[serde(with = "crate::canonical::prost_enums::approval_grade_serde")]
         pub grade: i32,
         #[prost(message, optional, tag = "9")]
         pub issued_at: Option<ProtoTimestamp>,
@@ -161,7 +161,7 @@ pub mod inventory_defs {
         #[prost(string, tag = "1")]
         pub name: String,
         #[prost(int32, tag = "2")]
-        #[serde(with = "crate::common::enums::action_class_serde")]
+        #[serde(with = "crate::canonical::prost_enums::action_class_serde")]
         pub action_class: i32,
     }
 

@@ -635,14 +635,41 @@ async fn sensitive_reads_append_audit_access_naming_the_principal() {
 
 #[tokio::test]
 async fn configured_body_limit_governs_connect_requests() {
-    let padded = json!({ "pad": "x".repeat(40 * 1024) });
+    let padded = format!("{{{}}}", " ".repeat(40 * 1024));
     let list = "/grdr.api.tenancy.v1alpha1.UserService/ListUsers";
+    let send_raw = |app: Router| {
+        let body = padded.clone();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::post(list)
+                        .header(header::AUTHORIZATION, format!("Bearer {ALPHA_TOK}"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header("connect-protocol-version", "1")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let headers = resp.headers().clone();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            Reply {
+                status,
+                headers,
+                body,
+            }
+        }
+    };
 
     let small = app_with(
         AppState::init(StorageBackend::Memory, false).unwrap(),
         32 * 1024,
     );
-    let refused = call(&small, ALPHA_TOK, list, padded.clone(), &[]).await;
+    let refused = send_raw(small).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     assert_eq!(reason(&refused), "BODY_TOO_LARGE");
 
@@ -650,7 +677,7 @@ async fn configured_body_limit_governs_connect_requests() {
         AppState::init(StorageBackend::Memory, false).unwrap(),
         64 * 1024,
     );
-    let accepted = call(&large, ALPHA_TOK, list, padded, &[]).await;
+    let accepted = send_raw(large).await;
     assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
 }
 
@@ -711,7 +738,7 @@ async fn operations_service_lists_inspects_waits_on_and_cancels_jobs() {
     )
     .await;
     assert_eq!(got.body["operation"]["state"], "OPERATION_STATE_QUEUED");
-    assert_eq!(got.body["operation"]["done"], false);
+    assert!(!got.body["operation"]["done"].as_bool().unwrap_or(false));
     assert_eq!(got.body["operation"]["kind"], CANCELLABLE);
     let hidden = call(
         &app,
@@ -732,8 +759,8 @@ async fn operations_service_lists_inspects_waits_on_and_cancels_jobs() {
     )
     .await;
     assert_eq!(waited.status, StatusCode::OK);
-    assert_eq!(
-        waited.body["operation"]["done"], false,
+    assert!(
+        !waited.body["operation"]["done"].as_bool().unwrap_or(false),
         "the wait ends at its timeout"
     );
 
@@ -946,7 +973,11 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         &app,
         ALPHA_TOK,
         "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
-        serde_json::to_value(CheckIntegrationReadinessRequest { id: integration_id }).unwrap(),
+        serde_json::to_value(CheckIntegrationReadinessRequest {
+            id: integration_id,
+            ..Default::default()
+        })
+        .unwrap(),
         &[],
     )
     .await;
@@ -967,9 +998,12 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
                 target_prefixes: vec!["http://".into()],
                 target_contains: vec![],
                 agents: vec![],
-            }),
+                ..Default::default()
+            })
+            .into(),
             reason_template: "Blocked HTTP".into(),
             cedar: None,
+            ..Default::default()
         })
         .unwrap(),
         &[],
@@ -989,6 +1023,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             id: rule_id.clone(),
             mode: mode_to_proto(Mode::Ask),
             replay_confirmed: Some(true),
+            ..Default::default()
         })
         .unwrap(),
         &[],
@@ -1017,6 +1052,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
             serde_json::to_value(CheckIntegrationReadinessRequest {
                 id: private_integration_id.clone(),
+                ..Default::default()
             })
             .unwrap(),
         ),
@@ -1028,6 +1064,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
                 scope: Some(grant_scope_to_proto(GrantScope::Once)),
                 note: Some("cross-tenant hijack".into()),
                 actor: None,
+                ..Default::default()
             })
             .unwrap(),
         ),
@@ -1037,17 +1074,19 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
                 id: "fnd-alpha-neg-1".into(),
                 lifecycle: finding_lifecycle_to_proto(FindingLifecycle::Resolved),
                 note: Some("cross-tenant close".into()),
+                ..Default::default()
             })
             .unwrap(),
         ),
         (
             "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
             serde_json::to_value(SetKillSwitchRequest {
-                action: KillAction::Freeze as i32,
-                scope: KillScope::Device as i32,
+                action: KillAction::Freeze.into(),
+                scope: KillScope::Device.into(),
                 target_id: "dev-alpha-neg-1".into(),
                 reason: "cross-tenant freeze".into(),
                 duration_minutes: Some(15),
+                ..Default::default()
             })
             .unwrap(),
         ),
@@ -1057,6 +1096,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
                 id: rule_id.clone(),
                 mode: mode_to_proto(Mode::Block),
                 replay_confirmed: Some(true),
+                ..Default::default()
             })
             .unwrap(),
         ),
@@ -1073,6 +1113,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
             serde_json::to_value(DeleteRuleRequest {
                 id: rule_id.clone(),
+                ..Default::default()
             })
             .unwrap(),
         ),
@@ -1081,6 +1122,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             serde_json::to_value(ReplayRuleRequest {
                 id: rule_id.clone(),
                 candidate_mode: mode_to_proto(Mode::Block),
+                ..Default::default()
             })
             .unwrap(),
         ),
@@ -1258,9 +1300,12 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     )
     .await;
     assert_eq!(beta_overview.status, StatusCode::OK);
-    assert_eq!(beta_overview.body["openFindings"].as_u64(), Some(0));
-    assert_eq!(beta_overview.body["pendingApprovals"].as_u64(), Some(0));
-    assert_eq!(beta_overview.body["openIncidents"].as_u64(), Some(0));
+    assert_eq!(beta_overview.body["openFindings"].as_u64().unwrap_or(0), 0);
+    assert_eq!(
+        beta_overview.body["pendingApprovals"].as_u64().unwrap_or(0),
+        0
+    );
+    assert_eq!(beta_overview.body["openIncidents"].as_u64().unwrap_or(0), 0);
 
     let beta_rest_findings = call_rest(
         &app,
@@ -1303,6 +1348,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             scope: Some(grant_scope_to_proto(GrantScope::Once)),
             note: Some("alpha approved".into()),
             actor: None,
+            ..Default::default()
         })
         .unwrap(),
         &[],
@@ -1318,6 +1364,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             id: "fnd-alpha-neg-1".into(),
             lifecycle: finding_lifecycle_to_proto(FindingLifecycle::Acknowledged),
             note: Some("alpha triaged".into()),
+            ..Default::default()
         })
         .unwrap(),
         &[],
@@ -1335,11 +1382,12 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         ALPHA_RESPONDER_TOK,
         "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
         serde_json::to_value(SetKillSwitchRequest {
-            action: KillAction::Freeze as i32,
-            scope: KillScope::Session as i32,
+            action: KillAction::Freeze.into(),
+            scope: KillScope::Session.into(),
             target_id: "sess-alpha-neg-1".into(),
             reason: "isolate alpha session".into(),
             duration_minutes: Some(15),
+            ..Default::default()
         })
         .unwrap(),
         &[],
@@ -1353,11 +1401,12 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         BETA_RESPONDER_TOK,
         "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
         serde_json::to_value(SetKillSwitchRequest {
-            action: KillAction::Release as i32,
-            scope: KillScope::Organisation as i32,
+            action: KillAction::Release.into(),
+            scope: KillScope::Organisation.into(),
             target_id: "org-beta".into(),
             reason: "release beta only".into(),
             duration_minutes: None,
+            ..Default::default()
         })
         .unwrap(),
         &[],
@@ -1396,11 +1445,12 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         BETA_RESPONDER_TOK,
         "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
         serde_json::to_value(SetKillSwitchRequest {
-            action: KillAction::Freeze as i32,
-            scope: KillScope::Organisation as i32,
+            action: KillAction::Freeze.into(),
+            scope: KillScope::Organisation.into(),
             target_id: "*".into(),
             reason: "fleet-wide org-beta containment".into(),
             duration_minutes: None,
+            ..Default::default()
         })
         .unwrap(),
         &[],
@@ -1426,11 +1476,12 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         BETA_RESPONDER_TOK,
         "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
         serde_json::to_value(SetKillSwitchRequest {
-            action: KillAction::Freeze as i32,
-            scope: KillScope::Organisation as i32,
+            action: KillAction::Freeze.into(),
+            scope: KillScope::Organisation.into(),
             target_id: ALPHA_TENANT.into(),
             reason: "foreign org probe".into(),
             duration_minutes: None,
+            ..Default::default()
         })
         .unwrap(),
         &[],
@@ -1532,6 +1583,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
         serde_json::to_value(DeleteRuleRequest {
             id: rule_id.clone(),
+            ..Default::default()
         })
         .unwrap(),
         &[],

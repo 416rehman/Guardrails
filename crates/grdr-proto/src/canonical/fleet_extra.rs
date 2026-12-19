@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! Extended canonical message definitions re-exported into `fleet`, `identity`, and `operator`.
+//! Extended canonical message definitions re-exported into `fleet` and `identity`.
 
 pub mod fleet_defs {
     use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ pub mod fleet_defs {
         #[prost(message, repeated, tag = "2")]
         pub contracts: Vec<CompatRange>,
         #[prost(int32, tag = "3")]
-        #[serde(with = "crate::common::enums::install_profile_serde")]
+        #[serde(with = "crate::canonical::prost_enums::install_profile_serde")]
         pub install_profile: i32,
     }
 
@@ -26,10 +26,10 @@ pub mod fleet_defs {
         #[prost(string, tag = "1")]
         pub command_id: String,
         #[prost(int32, tag = "2")]
-        #[serde(with = "crate::common::enums::kill_action_serde")]
+        #[serde(with = "crate::canonical::prost_enums::kill_action_serde")]
         pub action: i32,
         #[prost(int32, tag = "3")]
-        #[serde(with = "crate::common::enums::kill_scope_serde")]
+        #[serde(with = "crate::canonical::prost_enums::kill_scope_serde")]
         pub scope: i32,
         #[prost(message, optional, tag = "4")]
         pub not_after: Option<ProtoTimestamp>,
@@ -185,7 +185,7 @@ pub mod identity_defs {
         #[prost(string, tag = "2")]
         pub agent_instance_id: String,
         #[prost(int32, repeated, tag = "3")]
-        #[serde(with = "crate::common::enums_open::attribution_evidence_kind_serde::vec")]
+        #[serde(with = "crate::canonical::prost_enums::attribution_evidence_kind_serde::vec")]
         pub evidence: Vec<i32>,
         #[prost(int32, tag = "4")]
         #[serde(with = "crate::canonical::common_types::identity_proof_serde")]
@@ -224,135 +224,5 @@ pub mod identity_defs {
         pub external_object_id: String,
         #[prost(string, tag = "4")]
         pub delegator_pseudonym: String,
-    }
-}
-
-pub mod operator_defs {
-    use serde::{Deserialize, Serialize};
-
-    use crate::canonical::common_types::ProtoTimestamp;
-    use crate::canonical::fleet_ops::operator::{RuntimeConfigRevision, RuntimeSettingEntry};
-    use crate::common::PageInfo;
-
-    // grdr:allow-s4 proto wire contract operator.proto encodes status as string
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct OperatorTargetHealth {
-        #[prost(string, tag = "1")]
-        pub target_id: String,
-        #[prost(string, tag = "2")]
-        pub status: String,
-        #[prost(uint32, tag = "3")]
-        pub open_breakers: u32,
-        #[prost(message, optional, tag = "4")]
-        pub checked_at: Option<ProtoTimestamp>,
-    }
-
-    // grdr:allow-s4 proto wire contract operator.proto encodes status as string
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct OrganisationSummary {
-        #[prost(string, tag = "1")]
-        pub org_id: String,
-        #[prost(string, tag = "2")]
-        pub status: String,
-        #[prost(string, tag = "3")]
-        pub home_cell: String,
-    }
-
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct OperatorAuditEntry {
-        #[prost(string, tag = "1")]
-        pub entry_id: String,
-        #[prost(string, tag = "2")]
-        pub operator_id: String,
-        #[prost(string, tag = "3")]
-        pub action: String,
-        #[prost(string, tag = "4")]
-        pub target: String,
-        #[prost(string, tag = "5")]
-        pub chain_digest: String,
-        #[prost(message, optional, tag = "6")]
-        pub recorded_at: Option<ProtoTimestamp>,
-    }
-
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct ListRuntimeRevisionsRequest {
-        #[prost(uint32, tag = "1")]
-        pub page_size: u32,
-        #[prost(string, tag = "2")]
-        pub page_token: String,
-    }
-
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct ListRuntimeRevisionsResponse {
-        #[prost(message, repeated, tag = "1")]
-        pub revisions: Vec<RuntimeConfigRevision>,
-        #[prost(message, optional, tag = "2")]
-        pub page_info: Option<PageInfo>,
-    }
-
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct StageRuntimeRevisionRequest {
-        #[prost(message, repeated, tag = "1")]
-        pub settings: Vec<RuntimeSettingEntry>,
-        #[prost(bool, tag = "2")]
-        pub validate_only: bool,
-    }
-
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct StageRuntimeRevisionResponse {
-        #[prost(message, optional, tag = "1")]
-        pub revision: Option<RuntimeConfigRevision>,
-    }
-
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct ApplyRuntimeRevisionRequest {
-        #[prost(string, tag = "1")]
-        pub revision_id: String,
-        #[prost(string, tag = "2")]
-        pub etag: String,
-    }
-
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct ApplyRuntimeRevisionResponse {
-        #[prost(message, optional, tag = "1")]
-        pub revision: Option<RuntimeConfigRevision>,
-    }
-
-    #[derive(Clone, Copy, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct ListTargetHealthRequest {}
-
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct ListTargetHealthResponse {
-        #[prost(message, repeated, tag = "1")]
-        pub targets: Vec<OperatorTargetHealth>,
-    }
-
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct ListOperatorAuditRequest {
-        #[prost(uint32, tag = "1")]
-        pub page_size: u32,
-        #[prost(string, tag = "2")]
-        pub page_token: String,
-    }
-
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct ListOperatorAuditResponse {
-        #[prost(message, repeated, tag = "1")]
-        pub entries: Vec<OperatorAuditEntry>,
-        #[prost(message, optional, tag = "2")]
-        pub page_info: Option<PageInfo>,
     }
 }

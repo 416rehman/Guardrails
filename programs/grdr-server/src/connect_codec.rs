@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use axum::body::Bytes;
@@ -8,12 +9,13 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD_NO_PAD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
-use prost::Message;
+use buffa::{Message, MessageName};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use grdr_proto::common::{ErrorClass, IdempotencyLevel, MethodDescriptor};
+use grdr_proto::proto3_json::{ProtoJsonOptions, decode_proto3_json_slice, validate_json_bytes};
 
 use crate::aip::revision::etag_matches;
 use crate::connect_error::{
@@ -21,6 +23,8 @@ use crate::connect_error::{
     ConnectCode, REQUEST_ID_HEADER, WireEncoding, apply_common_headers, encode_connect_error,
     wrap_connect_frame,
 };
+
+type ExtractedPayload<'a> = (WireEncoding, Option<Cow<'a, [u8]>>);
 
 pub fn extract_request_id(headers: &HeaderMap) -> String {
     if let Some(raw) = headers.get(REQUEST_ID_HEADER).and_then(|v| v.to_str().ok()) {
@@ -95,10 +99,49 @@ pub fn decode_connect_request<M>(
     headers: &HeaderMap,
     uri: &Uri,
     body: &Bytes,
+    max_json_depth: usize,
 ) -> Result<(WireEncoding, M), ApiError>
 where
-    M: Message + DeserializeOwned + Default,
+    M: Message + MessageName + DeserializeOwned + Default,
 {
+    let (encoding, payload) =
+        extract_connect_request_payload(desc, http_method, headers, uri, body)?;
+    let parsed = match payload {
+        None => M::default(),
+        Some(bytes) => decode_payload::<M>(encoding, bytes.as_ref(), max_json_depth)?,
+    };
+    Ok((encoding, parsed))
+}
+
+/// Transitional `#938` decoder for canonical `prost::Message` fleet RPCs (`ReportUpdate`,
+/// `PendingCommands`) until canonical packages migrate to Buffa codegen.
+pub(crate) fn decode_connect_prost_request<M>(
+    desc: &MethodDescriptor,
+    http_method: &Method,
+    headers: &HeaderMap,
+    uri: &Uri,
+    body: &Bytes,
+    max_json_depth: usize,
+) -> Result<(WireEncoding, M), ApiError>
+where
+    M: prost::Message + DeserializeOwned + Default,
+{
+    let (encoding, payload) =
+        extract_connect_request_payload(desc, http_method, headers, uri, body)?;
+    let parsed = match payload {
+        None => M::default(),
+        Some(bytes) => decode_prost_payload::<M>(encoding, bytes.as_ref(), max_json_depth)?,
+    };
+    Ok((encoding, parsed))
+}
+
+fn extract_connect_request_payload<'a>(
+    desc: &MethodDescriptor,
+    http_method: &Method,
+    headers: &HeaderMap,
+    uri: &Uri,
+    body: &'a Bytes,
+) -> Result<ExtractedPayload<'a>, ApiError> {
     let encoding = negotiate_encoding(http_method, headers, uri)?;
 
     if http_method == Method::GET {
@@ -113,7 +156,7 @@ where
         let query = uri.query().unwrap_or("");
         let msg_raw = query_param(query, "message").unwrap_or_default();
         if msg_raw.trim().is_empty() {
-            return Ok((encoding, M::default()));
+            return Ok((encoding, None));
         }
         let is_b64 = query_param(query, "base64").as_deref() == Some("1");
         let payload = if is_b64 {
@@ -131,8 +174,7 @@ where
         } else {
             msg_raw.into_bytes()
         };
-        let parsed = decode_payload::<M>(encoding, &payload)?;
-        return Ok((encoding, parsed));
+        return Ok((encoding, Some(Cow::Owned(payload))));
     }
 
     if http_method != Method::POST {
@@ -149,8 +191,7 @@ where
     } else {
         body.as_ref()
     };
-    let parsed = decode_payload::<M>(encoding, payload)?;
-    Ok((encoding, parsed))
+    Ok((encoding, Some(Cow::Borrowed(payload))))
 }
 
 pub fn encode_connect_response<M: Message + Serialize>(
@@ -160,6 +201,45 @@ pub fn encode_connect_response<M: Message + Serialize>(
     request_id: &str,
     etag: Option<&str>,
     msg: &M,
+) -> Response {
+    finish_connect_response(
+        encoding,
+        http_method,
+        headers,
+        request_id,
+        etag,
+        || msg.encode_to_vec(),
+        || serde_json::to_vec(msg),
+    )
+}
+
+pub(crate) fn encode_connect_prost_response<M: prost::Message + Serialize>(
+    encoding: WireEncoding,
+    http_method: &Method,
+    headers: &HeaderMap,
+    request_id: &str,
+    etag: Option<&str>,
+    msg: &M,
+) -> Response {
+    finish_connect_response(
+        encoding,
+        http_method,
+        headers,
+        request_id,
+        etag,
+        || msg.encode_to_vec(),
+        || serde_json::to_vec(msg),
+    )
+}
+
+fn finish_connect_response(
+    encoding: WireEncoding,
+    http_method: &Method,
+    headers: &HeaderMap,
+    request_id: &str,
+    etag: Option<&str>,
+    encode_proto: impl FnOnce() -> Vec<u8>,
+    serialize_json: impl FnOnce() -> Result<Vec<u8>, serde_json::Error>,
 ) -> Response {
     if http_method == Method::GET
         && let Some(tag) = etag
@@ -176,7 +256,7 @@ pub fn encode_connect_response<M: Message + Serialize>(
     }
 
     let payload = match encoding {
-        WireEncoding::Json | WireEncoding::ConnectJson => match serde_json::to_vec(msg) {
+        WireEncoding::Json | WireEncoding::ConnectJson => match serialize_json() {
             Ok(v) => v,
             Err(e) => {
                 return encode_connect_error(
@@ -194,7 +274,7 @@ pub fn encode_connect_response<M: Message + Serialize>(
                 );
             }
         },
-        WireEncoding::Proto | WireEncoding::ConnectProto => msg.encode_to_vec(),
+        WireEncoding::Proto | WireEncoding::ConnectProto => encode_proto(),
     };
 
     let wire_bytes = if encoding.is_framed() {
@@ -211,15 +291,21 @@ pub fn encode_connect_response<M: Message + Serialize>(
     resp
 }
 
-fn decode_payload<M: Message + DeserializeOwned + Default>(
+fn decode_prost_payload<M: prost::Message + DeserializeOwned + Default>(
     encoding: WireEncoding,
     payload: &[u8],
+    max_json_depth: usize,
 ) -> Result<M, ApiError> {
     match encoding {
         WireEncoding::Json | WireEncoding::ConnectJson => {
-            if payload.is_empty() {
-                return Ok(M::default());
-            }
+            validate_json_bytes(payload, max_json_depth).map_err(|e| {
+                ApiError::invalid_argument(
+                    CODE_API_BAD_REQUEST,
+                    "INVALID_JSON_PAYLOAD",
+                    format!("Invalid Connect JSON request payload: {e}"),
+                    "Verify request JSON fields against the service schema.",
+                )
+            })?;
             serde_json::from_slice(payload).map_err(|e| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -237,6 +323,47 @@ fn decode_payload<M: Message + DeserializeOwned + Default>(
                 "Verify request binary payload against the .proto schema.",
             )
         }),
+    }
+}
+
+fn decode_payload<M: Message + MessageName + DeserializeOwned + Default>(
+    encoding: WireEncoding,
+    payload: &[u8],
+    max_json_depth: usize,
+) -> Result<M, ApiError> {
+    decode_payload_with_options(
+        encoding,
+        payload,
+        ProtoJsonOptions::server_pre_941_compat().with_max_depth(max_json_depth),
+    )
+}
+
+pub(crate) fn decode_payload_with_options<M: Message + MessageName + DeserializeOwned + Default>(
+    encoding: WireEncoding,
+    payload: &[u8],
+    json_opts: ProtoJsonOptions,
+) -> Result<M, ApiError> {
+    match encoding {
+        WireEncoding::Json | WireEncoding::ConnectJson => {
+            decode_proto3_json_slice(payload, json_opts).map_err(|e| {
+                ApiError::invalid_argument(
+                    CODE_API_BAD_REQUEST,
+                    "INVALID_JSON_PAYLOAD",
+                    format!("Invalid Connect JSON request payload: {e}"),
+                    "Verify request JSON fields against the service schema.",
+                )
+            })
+        }
+        WireEncoding::Proto | WireEncoding::ConnectProto => {
+            M::decode_from_slice(payload).map_err(|e| {
+                ApiError::invalid_argument(
+                    CODE_API_BAD_REQUEST,
+                    "INVALID_PROTO_PAYLOAD",
+                    format!("Invalid Protobuf wire payload: {e}"),
+                    "Verify request binary payload against the .proto schema.",
+                )
+            })
+        }
     }
 }
 
