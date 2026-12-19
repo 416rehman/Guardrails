@@ -20,7 +20,7 @@ const LINUX_BIN_DIR: &str = "/usr/bin";
 const MACOS_SUPPORT_DIR: &str = "/Library/Application Support";
 const PACKAGE_BIN_DIR: &str = "bin";
 /// The name every script gives the enrolment file inside its private temporary folder.
-const ENROL_FILE_NAME: &str = "enrol.toml";
+pub(super) const ENROL_FILE_NAME: &str = "enrol.toml";
 /// MSI exit codes that mean the install succeeded (3010: a restart is required).
 const MSI_SUCCESS_CODES: &str = "0, 3010";
 
@@ -33,10 +33,10 @@ pub(crate) struct ScriptMaterial<'a> {
 }
 
 /// The installed CLI and filename slug, named from the brand.
-struct InstalledCli {
-    linux: String,
-    macos: String,
-    windows: String,
+pub(super) struct InstalledCli {
+    pub(super) linux: String,
+    pub(super) macos: String,
+    pub(super) windows: String,
     slug: String,
 }
 
@@ -50,7 +50,7 @@ enum PosixKeySource {
 }
 
 impl InstalledCli {
-    fn from_brand() -> Result<Self, CodedError> {
+    pub(super) fn from_brand() -> Result<Self, CodedError> {
         let brand = grdr_schema::brand::embedded().map_err(|e| {
             CodedError::new(
                 CODE_CONNECT_INVALID,

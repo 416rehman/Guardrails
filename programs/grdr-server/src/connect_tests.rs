@@ -819,7 +819,10 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(cfg.installers.len(), 3);
+    assert!(
+        cfg.installers.is_empty(),
+        "no release manifest is configured"
+    );
 
     let (st, created): (_, CreateDeploymentKeyResponse) = rpc_post_json(
         &app,
