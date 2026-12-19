@@ -10,7 +10,9 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Write as _;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
 use grdr_agents::{
     AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, FORBIDDEN_OBSERVE_TOKENS, HookDialectTable,
@@ -23,10 +25,31 @@ fn normalized(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
+/// The repository's `cargo fmt --check` formats the generated file too, so the expected text is
+/// the rendered table run through the repository's rustfmt.
+fn rustfmt(code: &str) -> String {
+    let mut child = Command::new("rustfmt")
+        .args(["--edition", "2024"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start rustfmt");
+    child
+        .stdin
+        .take()
+        .expect("rustfmt stdin")
+        .write_all(code.as_bytes())
+        .expect("feed rustfmt");
+    let out = child.wait_with_output().expect("rustfmt output");
+    assert!(out.status.success(), "rustfmt failed on the rendered table");
+    normalized(&String::from_utf8(out.stdout).expect("rustfmt output is UTF-8"))
+}
+
 #[test]
 fn checked_in_table_matches_the_catalogue() {
     let table = HookDialectTable::embedded().expect("embedded hook table");
-    let expected = render(table).expect("render table");
+    let expected = rustfmt(&render(table).expect("render table"));
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(GENERATED_REL);
     if std::env::var_os("GRDR_BLESS_HOOK_TABLE").is_some() {
         fs::write(&path, &expected).expect("write generated table");
