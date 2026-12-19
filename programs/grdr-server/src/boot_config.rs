@@ -28,6 +28,10 @@ pub struct BootFlags {
     #[arg(long)]
     public_url: Option<String>,
 
+    /// `server.api.allowed_origins`: a browser origin that may call the API; repeat for more.
+    #[arg(long = "allowed-origin", value_name = "ORIGIN")]
+    allowed_origins: Vec<String>,
+
     /// Operator Plane listen address, in host:port form.
     #[arg(long)]
     operator_bind: Option<String>,
@@ -122,6 +126,12 @@ impl BootFlags {
             if let Some(value) = value {
                 settings.set(key, &value)?;
             }
+        }
+        if !self.allowed_origins.is_empty() {
+            settings.set(
+                "server.api.allowed_origins",
+                &self.allowed_origins.join(","),
+            )?;
         }
         Ok(settings)
     }

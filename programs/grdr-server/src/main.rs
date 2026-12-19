@@ -24,6 +24,7 @@ mod connect_error;
 #[cfg(test)]
 mod connect_tests;
 mod console_launch;
+mod cors;
 #[cfg(any(test, feature = "demo-seed"))]
 mod demo;
 #[cfg(any(test, feature = "demo-seed"))]
@@ -73,6 +74,7 @@ mod tls_rotation_tests;
 mod tls_tests;
 mod tls_verify;
 mod vpa;
+mod wire_headers;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -248,7 +250,6 @@ async fn main() -> ExitCode {
         &boot,
         tokens,
         startup::SecurityOptions {
-            cors_origins: args.cors_origins,
             operator_cors_origins: args.operator_cors_origins,
             trusted_proxies: args.trusted_proxies,
             max_body_bytes: args.max_body_bytes,

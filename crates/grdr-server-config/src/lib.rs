@@ -5,6 +5,7 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
+mod allowed_origin;
 pub mod dir_lock;
 pub mod identity;
 mod io;
@@ -26,6 +27,7 @@ use std::sync::OnceLock;
 use grdr_model::CodedError;
 use io::{max_bytes_for_kind, merge_tables, parse_table, read_bounded_into};
 
+pub use allowed_origin::{AllowedOrigin, CODE_BOOT_ALLOWED_ORIGIN, parse_allowed_origins};
 pub use io::{
     BootFileKind, BootFileTrust, BootReferences, BootTokens, read_trusted_file, valid_bearer_token,
 };

@@ -24,6 +24,9 @@ or `capture`) stops the start with `GRDR-CFG-0031`, which says the key is a runt
 setting to change in the Operator app. Any other unknown key fails the same way and
 says it is unknown.
 
+`allowed_origin` checks the browser origins in `server.api.allowed_origins`: an exact
+scheme, host and optional port, or startup stops with `GRDR-BOOT-0002`.
+
 The boot file holds paths to credentials. Keep credential values in protected
 files or use the documented environment overrides.
 
