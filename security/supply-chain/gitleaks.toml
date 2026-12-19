@@ -17,13 +17,17 @@ paths = ['''^docs/''']
 # Buf's minisign_key in build-tools.toml is the release-signing public key Buf publishes, not a
 # credential, but generic-api-key matches it. The entry is scoped to that rule, with AND, because a
 # global entry's paths would skip the whole file in dir mode and an OR entry would allow any value.
+# The file lived at supply-chain/ until #104, and history keeps that path.
 [[allowlists]]
 description = "minisign public keys in the build-tool pins"
 targetRules = ["generic-api-key"]
 condition = "AND"
 regexTarget = "secret"
 regexes = ['''^RW[QRST][A-Za-z0-9+/]{53}$''']
-paths = ['''^security/supply-chain/build-tools\.toml$''']
+paths = [
+  '''^security/supply-chain/build-tools\.toml$''',
+  '''^supply-chain/build-tools\.toml$''',
+]
 
 # Demo seed and Vitest fixtures use synthetic grdr_wk_* wave deployment key previews/stubs.
 [[allowlists]]
@@ -49,6 +53,7 @@ regexes = ['''^whsec_dGhpcy1pcy1hLWRldGVybWluaXN0aWMtdGVzdC1rZXk=$''']
 paths = ['''^sdk/conformance/webhooks-vectors\.json$''']
 
 # Secret redaction pattern pack lists PEM header prefixes for P8/P14 detection (not key material).
+# The list lived in crates/grdr-export/patterns/ until #890, and history keeps that path.
 [[allowlists]]
 description = "PEM private key header marker prefixes in secret-markers pattern pack"
 targetRules = ["private-key"]
@@ -57,6 +62,7 @@ regexTarget = "secret"
 regexes = ['''-----BEGIN (?:RSA |OPENSSH |EC |PGP )?PRIVATE KEY(?: BLOCK)?-----''']
 paths = [
   '''^packs/credential-locator/lists/secret-markers\.yaml$''',
+  '''^crates/grdr-export/patterns/secret-markers\.yaml$''',
 ]
 
 [[allowlists]]
