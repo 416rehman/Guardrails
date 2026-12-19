@@ -20,12 +20,12 @@ fn backend_for(case: &BackendTransportCase, dsn: String, dir: PathBuf) -> Storag
         (ProfileKind::Distributed, Some(nats_url)) => StorageBackend::Distributed {
             postgres_dsn,
             nats_url: nats_url.to_owned(),
-            object_store_dir,
+            lake: grdr_server_config::ClusterLake::Dir(object_store_dir),
             state_dir,
         },
         (ProfileKind::Ha, None) => StorageBackend::Ha {
             postgres_dsn,
-            object_store_dir,
+            lake: grdr_server_config::ClusterLake::Dir(object_store_dir),
             state_dir,
         },
         _ => panic!("unsupported transport case {case:?}"),

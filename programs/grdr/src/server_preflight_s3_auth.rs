@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_crypto::{encode_lower_hex, hmac_sha256, sha256_hex};
+use grdr_server_config::ObjectStoreCredentials;
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -41,28 +42,38 @@ impl Drop for S3Credentials {
 
 impl S3Credentials {
     pub fn from_env_with_region(configured_region: Option<&str>) -> Result<Option<Self>, String> {
-        let access_key =
-            read_first_non_empty(&["GRDR_OBJECT_STORE_ACCESS_KEY", "AWS_ACCESS_KEY_ID"]);
-        let secret_key =
-            read_first_non_empty(&["GRDR_OBJECT_STORE_SECRET_KEY", "AWS_SECRET_ACCESS_KEY"]);
-        let session_token =
-            read_first_non_empty(&["GRDR_OBJECT_STORE_SESSION_TOKEN", "AWS_SESSION_TOKEN"]);
+        let from_env = ObjectStoreCredentials::from_env(&|name| std::env::var(name).ok())
+            .map_err(|err| err.message)?;
+        Ok(from_env.map(|credentials| Self::from_credentials(&credentials, configured_region)))
+    }
+
+    /// The credentials a boot configuration names, or the environment's when it names none.
+    pub fn for_options(
+        credentials: Option<&ObjectStoreCredentials>,
+        configured_region: Option<&str>,
+    ) -> Result<Option<Self>, String> {
+        match credentials {
+            Some(credentials) => Ok(Some(Self::from_credentials(credentials, configured_region))),
+            None => Self::from_env_with_region(configured_region),
+        }
+    }
+
+    fn from_credentials(
+        credentials: &ObjectStoreCredentials,
+        configured_region: Option<&str>,
+    ) -> Self {
         let region = configured_region
             .map(str::to_owned)
             .or_else(|| read_first_non_empty(&["AWS_REGION", "AWS_DEFAULT_REGION"]))
             .unwrap_or_else(|| "us-east-1".to_string());
-
-        match (access_key, secret_key) {
-            (Some(ak), Some(sk)) => Ok(Some(Self {
-                access_key: ak,
-                secret_key: sk,
-                session_token,
-                region,
-            })),
-            (None, None) => Ok(None),
-            _ => Err(
-                "Partial S3 credentials configured; provide both access key and secret key.".into(),
-            ),
+        Self {
+            access_key: credentials.access_key_id.clone(),
+            secret_key: credentials.secret_access_key.as_str().to_owned(),
+            session_token: credentials
+                .session_token
+                .as_ref()
+                .map(|token| token.as_str().to_owned()),
+            region,
         }
     }
 }

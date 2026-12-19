@@ -18,6 +18,8 @@ creates the deployment id in it. The server adopts its id there and
 `grdr server keys` binds the online deployment keys to the same id, so the two
 never disagree.
 
+`object_store` reads the S3 lake settings (`storage.object_store.bucket`, `prefix`, `credentials_file`) into `S3Lake`, which the server, `grdr server preflight` and `grdr server migrate` all open the same way; a lake is a directory or a bucket, never both.
+
 `allowed_origin` checks the browser origins in `server.api.allowed_origins`: an exact
 scheme, host and optional port, or startup stops with `GRDR-BOOT-0002`.
 

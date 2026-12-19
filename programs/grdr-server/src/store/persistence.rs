@@ -4,7 +4,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use grdr_blob::FilesystemBlobStore;
 use grdr_crypto::load_or_create_keypair;
 use grdr_lake::LakeStore;
 use grdr_model::CodedError;
@@ -18,6 +17,7 @@ use grdr_rel_postgres::PostgresRelationalStore;
 use grdr_server_config::dir_lock::DirLock;
 
 use super::adapters::{ServerBus, ServerRelational};
+use super::lake_blobs::LakeBlobs;
 
 #[path = "lake_ops.rs"]
 mod lake_ops;
@@ -48,7 +48,7 @@ pub(crate) struct EmbeddedStorage {
     pub(super) relational: ServerRelational,
     bus: Arc<ServerBus>,
     jobs: Arc<dyn JobPort + Send + Sync>,
-    lake: LakeStore<FilesystemBlobStore>,
+    lake: LakeStore<LakeBlobs>,
     lease: Arc<WriterLease>,
     /// Keeps a second process off the same data or state directory.
     _dir_lock: DirLock,
@@ -124,7 +124,7 @@ impl EmbeddedStorage {
     fn open_with_adapters(
         dir_lock: DirLock,
         state_dir: &Path,
-        blobs_dir: &Path,
+        lake_blobs: LakeBlobs,
         adapters: StoreAdapters,
         lease: LeaseConfig,
     ) -> Result<Self, CodedError> {
@@ -147,7 +147,6 @@ impl EmbeddedStorage {
             )
         })?
         .derive_aead_key("lake.kek.v1");
-        let lake_blobs = FilesystemBlobStore::open(blobs_dir)?;
         let lake = LakeStore::open(
             &state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE),
             lake_blobs,

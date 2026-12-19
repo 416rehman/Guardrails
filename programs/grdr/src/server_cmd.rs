@@ -55,7 +55,8 @@ struct MigrateFlags {
     #[arg(long, required_unless_present = "schema", conflicts_with = "schema")]
     from_data_dir: Option<PathBuf>,
 
-    /// The cluster's object-store directory (`storage.object_store.dir`).
+    /// The cluster's object-store directory (`storage.object_store.dir`). A cluster whose lake is a
+    /// bucket takes it from --config.
     #[arg(long, conflicts_with = "schema")]
     target_object_store_dir: Option<PathBuf>,
 
@@ -253,6 +254,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             from_data_dir: &from_data_dir,
                             target_data_dir: target.data_dir.as_deref(),
                             target_object_store_dir: target.object_store_dir.as_deref(),
+                            target_s3_lake: target.s3_lake.as_ref(),
                             postgres_dsn: target.postgres_dsn.as_deref().map(String::as_str),
                             nats_url: target.bus_url.as_deref(),
                             nats_credentials: target.bus_credentials.as_deref().map(String::as_str),

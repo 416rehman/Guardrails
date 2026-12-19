@@ -7,6 +7,10 @@ mod bus;
 mod copy;
 #[path = "server_migrate_jobs.rs"]
 mod jobs;
+#[path = "server_migrate_lake.rs"]
+mod lake;
+#[path = "server_migrate_objects.rs"]
+mod objects;
 #[path = "server_migrate_outbox.rs"]
 mod outbox;
 #[path = "server_migrate_outbox_stream.rs"]
@@ -38,10 +42,12 @@ use grdr_ports::{
 };
 use grdr_rel_postgres::{OutboxSeal, SealedOutboxImport};
 use grdr_rel_sqlite::SqliteRelationalStore;
+use grdr_server_config::S3Lake;
 use grdr_server_config::state_layout::{
-    BUS_FILE, ClusterDirs, ClusterHome, Migration, RELATIONAL_FILE, dirs_overlap,
-    resolve_cluster_dirs,
+    BLOBS_DIR, BUS_FILE, ClusterHome, Migration, RELATIONAL_FILE, dirs_overlap,
 };
+pub use lake::LakeReport;
+use lake::{ClusterLayout, LakeTarget};
 pub use report::{DeliverySigningReport, MigrationReport};
 use source::SourceInventory;
 use stage::StagedPair;
@@ -67,8 +73,10 @@ pub struct MigrateOptions<'a> {
     pub from_data_dir: &'a Path,
     /// The cluster's `server.data_dir`.
     pub target_data_dir: Option<&'a Path>,
-    /// The cluster's `storage.object_store.dir`.
+    /// The cluster's `storage.object_store.dir`; never together with `target_s3_lake`.
     pub target_object_store_dir: Option<&'a Path>,
+    /// The cluster's lake bucket (`storage.object_store.bucket` and its settings).
+    pub target_s3_lake: Option<&'a S3Lake>,
     pub postgres_dsn: Option<&'a str>,
     pub nats_url: Option<&'a str>,
     pub nats_credentials: Option<&'a str>,
@@ -88,7 +96,8 @@ struct Plan {
     /// Read when `outbox_import` is set, and handed to the outbox import when the run
     /// connects.
     outbox_key: Option<AeadKey>,
-    dirs: ClusterDirs,
+    layout: ClusterLayout,
+    resume: bool,
     chunk_bytes: usize,
     bus_batch: usize,
     key_bounds: state::KeyFileBounds,
@@ -121,11 +130,11 @@ pub fn run_migrate_command(opts: &MigrateOptions<'_>, json: bool) -> ExitCode {
 /// verifies.
 pub fn migrate_embedded(opts: &MigrateOptions<'_>) -> Result<MigrationReport, CodedError> {
     let mut plan = plan(opts)?;
-    target::preflight_gate(plan.profile, opts, &plan.dirs.object_store_dir)?;
+    target::preflight_gate(plan.profile, opts, &plan.layout)?;
     if opts.dry_run {
         return execute(&plan, opts, None);
     }
-    let mut targets = target::connect(plan.profile, opts)?;
+    let mut targets = target::connect(plan.profile, opts, &plan.layout)?;
     targets.outbox = plan.outbox_key.take().map(|key| {
         Arc::new(SealedOutboxImport::new(
             Arc::clone(&targets.relational),
@@ -146,13 +155,8 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
     let profile = target::parse_target_profile(to)?;
     target::required_targets(profile, opts)?;
     let inventory = source::inspect_source(opts.from_data_dir)?;
-    let dirs = resolve_cluster_dirs(
-        opts.target_data_dir.map(Path::to_path_buf),
-        opts.target_object_store_dir.map(Path::to_path_buf),
-        profile.as_str(),
-        CODE_MIGRATE_INVALID_TARGET,
-    )?;
-    for dir in [&dirs.object_store_dir, &dirs.state_dir] {
+    let layout = ClusterLayout::resolve(profile.as_str(), opts)?;
+    for (dir, _) in layout.local_dirs() {
         if dirs_overlap(opts.from_data_dir, dir) {
             return Err(CodedError::new(
                 CODE_MIGRATE_INVALID_TARGET,
@@ -166,13 +170,9 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
         }
     }
     let fingerprint = &inventory.fingerprint;
-    stage::target_dir_state(
-        &dirs.object_store_dir,
-        "object-store directory",
-        opts.resume,
-        fingerprint,
-    )?;
-    stage::target_dir_state(&dirs.state_dir, "state directory", opts.resume, fingerprint)?;
+    for (dir, label) in layout.local_dirs() {
+        stage::target_dir_state(dir, label, opts.resume, fingerprint)?;
+    }
     let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
         CodedError::new(
             CODE_MIGRATE_SOURCE_INVALID,
@@ -196,7 +196,8 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
         outbox,
         outbox_import,
         outbox_key,
-        dirs,
+        layout,
+        resume: opts.resume,
         chunk_bytes: limits.server.relational.migration_copy_chunk_bytes,
         bus_batch: limits.server.relational.migration_bus_batch,
         key_bounds: state::KeyFileBounds {
@@ -240,8 +241,8 @@ fn execute(
         target_profile: plan.profile.as_str().to_string(),
         dry_run: targets.is_none(),
         organisations_migrated: orgs.len(),
-        state_dir: plan.dirs.state_dir.display().to_string(),
-        object_store_dir: plan.dirs.object_store_dir.display().to_string(),
+        state_dir: plan.layout.state_dir.display().to_string(),
+        lake: plan.layout.report(),
         verification,
         delivery_signing,
         internal_egress: plan.outbox.internal_egress(),
@@ -278,12 +279,8 @@ fn write_targets(
         )
         .map_err(incomplete)?;
     }
-    let staged = StagedPair::create(
-        &plan.dirs.object_store_dir,
-        &plan.dirs.state_dir,
-        fingerprint,
-    )
-    .map_err(incomplete)?;
+    let staged = StagedPair::create(plan.layout.lake_dir(), &plan.layout.state_dir, fingerprint)
+        .map_err(incomplete)?;
     let copied = copy_everything(plan, orgs, Some(t), Some(&staged)).and_then(|v| {
         t.leases
             .raise_fence_floor(jobs::fence_floor(&plan.inventory)?)
@@ -325,8 +322,9 @@ fn write_targets(
         .map_err(incomplete)?;
     }
     target::release_import_lease(t.leases.as_ref(), &lease).map_err(incomplete)?;
-    stage::clear_stamp(&plan.dirs.object_store_dir);
-    stage::clear_stamp(&plan.dirs.state_dir);
+    for (dir, _) in plan.layout.local_dirs() {
+        stage::clear_stamp(dir);
+    }
     Ok((verification, signer))
 }
 
@@ -380,6 +378,13 @@ fn admit(
         let partitions = bus::source_partitions(plan.source(BUS_FILE)?)?;
         bus::ensure_target_empty(nats, &partitions)?;
     }
+    if let (Some(bucket), Some(blobs), false) = (
+        t.lake_bucket.as_deref(),
+        plan.inventory.path_of(BLOBS_DIR),
+        opts.resume,
+    ) {
+        objects::ensure_bucket_empty(blobs, bucket)?;
+    }
     Ok(())
 }
 
@@ -398,16 +403,23 @@ fn copy_everything(
     }
     copy::copy_operator(&src_rel, dst_rel, rel_path, &mut ledger)?;
     let mut verification = ledger.records(dst_rel.is_some());
-    let objects = staged.map(|s| s.objects.staging.as_path());
+    let lake_dir = staged.and_then(StagedPair::lake_staging);
     let state = staged.map(|s| s.state.staging.as_path());
     let home = |h: ClusterHome| match h {
         ClusterHome::StateDir => state,
-        ClusterHome::ObjectStoreDir => objects,
+        ClusterHome::ObjectStoreDir => lake_dir.or(state),
     };
     for (entry, path) in &plan.inventory.entries {
         let dst = match (entry.migration, plan.profile) {
             (Migration::Copy(h), _) => home(h).map(|d| d.join(entry.name)),
-            (Migration::Objects, _) => objects.map(Path::to_path_buf),
+            (Migration::Objects, _) => match &plan.layout.lake {
+                LakeTarget::Directory(_) => lake_dir.map(Path::to_path_buf),
+                LakeTarget::Bucket(_) => {
+                    let bucket = targets.and_then(|t| t.lake_bucket.as_deref());
+                    verification.push(objects::copy_into_bucket(path, bucket, plan.resume)?);
+                    continue;
+                }
+            },
             (Migration::Bus, ProfileKind::Ha) => state.map(|d| d.join(entry.name)),
             (Migration::Bus, _) => {
                 verification.push(replay_bus(plan, path, targets)?);
@@ -505,6 +517,7 @@ fn offline_targets(
         bus,
         outbox,
         outbox_rows,
+        lake_bucket: None,
     }
 }
 

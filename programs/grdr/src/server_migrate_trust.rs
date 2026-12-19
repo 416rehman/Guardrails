@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use grdr_model::CodedError;
 use grdr_ports::ProfileKind;
-use grdr_server_config::BootSettings;
 use grdr_server_config::state_layout::same_dir;
+use grdr_server_config::{BootSettings, S3Lake};
 use zeroize::Zeroizing;
 
 use crate::server_migrate::CODE_MIGRATE_INVALID_TARGET;
@@ -33,6 +33,8 @@ pub(crate) struct TargetSettings {
     pub(crate) bus_credentials: Option<Zeroizing<String>>,
     pub(crate) ca_pem: Option<String>,
     pub(crate) outbox_key_file: Option<PathBuf>,
+    /// The cluster's lake bucket, when its boot configuration names one.
+    pub(crate) s3_lake: Option<S3Lake>,
 }
 
 pub(crate) fn resolve_target(
@@ -50,12 +52,14 @@ pub(crate) fn resolve_target(
             bus_credentials: None,
             ca_pem: None,
             outbox_key_file: flags.outbox_key_file,
+            s3_lake: None,
         });
     };
     let env = |name: &str| std::env::var(name).ok();
     let boot =
         BootSettings::load_installed(Some(config), &env, &verify_boot_file_trust)?.resolve()?;
     let refs = boot.resolve_references(dsn, None, None, None, &verify_boot_file_trust)?;
+    let s3_lake = boot.resolve_s3_lake(&env, refs.ca_pem.as_deref(), &verify_boot_file_trust)?;
     if boot.profile == ProfileKind::Embedded {
         return Err(CodedError::new(
             CODE_MIGRATE_INVALID_TARGET,
@@ -105,6 +109,7 @@ pub(crate) fn resolve_target(
         bus_credentials: refs.bus_credentials,
         ca_pem: refs.ca_pem,
         outbox_key_file,
+        s3_lake,
     })
 }
 

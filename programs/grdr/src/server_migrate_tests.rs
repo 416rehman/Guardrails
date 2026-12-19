@@ -28,6 +28,8 @@ use jiff::Timestamp;
 
 use super::*;
 
+#[path = "server_migrate_lake_tests.rs"]
+mod lake_tests;
 #[path = "server_migrate_outbox_tests.rs"]
 mod outbox_tests;
 
@@ -73,6 +75,7 @@ impl Fixture {
             from_data_dir: &self.src,
             target_data_dir: None,
             target_object_store_dir: Some(&self.bucket),
+            target_s3_lake: None,
             postgres_dsn: Some("postgres://grdr@127.0.0.1:1/grdr?sslmode=verify-full"),
             nats_url: Some("tls://127.0.0.1:1"),
             nats_credentials: None,
@@ -817,8 +820,8 @@ fn staged_pair_rolls_back_the_object_store_when_the_state_dir_cannot_move() {
     let earlier = fx.bucket.join("earlier.json");
     std::fs::create_dir_all(&fx.bucket).unwrap();
     std::fs::write(&earlier, b"kept").unwrap();
-    let pair = StagedPair::create(&fx.bucket, &fx.state(), "fp").unwrap();
-    std::fs::write(pair.objects.staging.join("new.json"), b"new").unwrap();
+    let pair = StagedPair::create(Some(&fx.bucket), &fx.state(), "fp").unwrap();
+    std::fs::write(pair.lake_staging().unwrap().join("new.json"), b"new").unwrap();
     std::fs::remove_dir_all(&pair.state.staging).unwrap();
     assert!(pair.commit().is_err());
     assert_eq!(std::fs::read(&earlier).unwrap(), b"kept");
@@ -830,7 +833,7 @@ fn staged_pair_rolls_back_the_object_store_when_the_state_dir_cannot_move() {
 #[test]
 fn staged_target_dirs_are_reused_only_by_the_same_resumed_migration() {
     let fx = Fixture::new("stamps");
-    let pair = StagedPair::create(&fx.bucket, &fx.state(), "fp-a").unwrap();
+    let pair = StagedPair::create(Some(&fx.bucket), &fx.state(), "fp-a").unwrap();
     pair.commit().unwrap();
     for (resume, fp, ok) in [
         (false, "fp-a", false),
@@ -929,6 +932,7 @@ fn migrate_into_live_postgres_fences_the_cluster_until_it_completes() {
         relational: pg,
         bus: None,
         outbox: None,
+        lake_bucket: None,
     };
     let fx = Fixture::new("live");
     let catalogue = fx.src.join("lake-catalogue.sqlite3");

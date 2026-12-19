@@ -31,6 +31,7 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+mod lake_blobs;
 pub(crate) mod operations;
 pub(crate) mod operator_ceiling;
 mod operator_realm;
@@ -332,11 +333,11 @@ impl AppState {
             StorageBackend::Memory => None,
             StorageBackend::Ha {
                 postgres_dsn,
-                object_store_dir,
+                lake,
                 state_dir,
             } => Some(Arc::new(EmbeddedStorage::open_ha(
                 state_dir,
-                object_store_dir,
+                lake,
                 postgres_dsn,
                 policy,
                 trust,
@@ -344,11 +345,11 @@ impl AppState {
             StorageBackend::Distributed {
                 postgres_dsn,
                 nats_url,
-                object_store_dir,
+                lake,
                 state_dir,
             } => Some(Arc::new(EmbeddedStorage::open_distributed(
                 state_dir,
-                object_store_dir,
+                lake,
                 postgres_dsn,
                 nats_url,
                 policy,

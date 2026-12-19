@@ -189,6 +189,14 @@ pub fn run_preflight_command(args: &PreflightArgs) -> ExitCode {
     {
         return run_boot_config_failure(&err, args.json);
     }
+    let lake = match resolved.boot.resolve_s3_lake(
+        &env,
+        resolved.boot_ca_pem.as_deref(),
+        &verify_boot_file_trust,
+    ) {
+        Ok(lake) => lake,
+        Err(err) => return run_boot_config_failure(&err, args.json),
+    };
     let mut opts = PreflightOptions::for_profile(resolved.boot.profile.as_str());
     opts.data_dir = resolved.boot.data_dir.as_deref();
     opts.backup_dir = args.backup_dir.as_deref();
@@ -206,6 +214,8 @@ pub fn run_preflight_command(args: &PreflightArgs) -> ExitCode {
     } else {
         S3AddressingStyle::VirtualHosted
     };
+    opts.object_store_prefix = resolved.boot.object_store.prefix.as_deref();
+    opts.object_store_credentials = lake.as_ref().map(|lake| &lake.credentials);
     opts.cert_files = &args.cert_files;
     opts.ssl_cert_file = resolved.ssl_cert_file.as_deref();
     opts.pg_clock_probe = if args.check_pg_clock {
@@ -344,7 +354,7 @@ mod tests {
         let path = write_boot_file(
             "layers",
             &format!(
-                "[server]\nprofile = \"ha\"\npublic_url = \"https://grdr.example.internal\"\ndata_dir = \"/var/lib/grdr\"\n\n[storage.object_store]\ndir = \"/var/lib/grdr-objects\"\nbucket = \"lake\"\nregion = \"eu-west-1\"\n\n[tls]\nca_file = {:?}\n",
+                "[server]\nprofile = \"ha\"\npublic_url = \"https://grdr.example.internal\"\ndata_dir = \"/var/lib/grdr\"\n\n[storage.object_store]\nendpoint = \"https://s3.example.invalid\"\nbucket = \"lake\"\nregion = \"eu-west-1\"\n\n[tls]\nca_file = {:?}\n",
                 ca_file.to_str().unwrap()
             ),
         );

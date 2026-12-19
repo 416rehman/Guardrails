@@ -15,8 +15,9 @@ use grdr_ports::{JobPort, SchemaApply};
 use grdr_rel_postgres::{CODE_PG_CONFIG, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
-use super::{EmbeddedStorage, LeaseConfig, ServerBus, ServerRelational, StoreAdapters};
+use super::{EmbeddedStorage, LakeBlobs, LeaseConfig, ServerBus, ServerRelational, StoreAdapters};
 use crate::store::{BackendTrust, StorageBackend};
+use grdr_server_config::ClusterLake;
 use grdr_server_config::dir_lock::DirLock;
 
 impl StorageBackend {
@@ -86,7 +87,7 @@ impl EmbeddedStorage {
         Self::open_with_adapters(
             dir_lock,
             dir,
-            &dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            LakeBlobs::open_directory(&dir.join(grdr_server_config::state_layout::BLOBS_DIR))?,
             StoreAdapters {
                 relational,
                 bus,
@@ -98,7 +99,7 @@ impl EmbeddedStorage {
 
     pub(crate) fn open_ha(
         state_dir: &Path,
-        object_store_dir: &Path,
+        lake: &ClusterLake,
         postgres_dsn: &str,
         policy: BackendTransportPolicy,
         trust: BackendTrust<'_>,
@@ -111,7 +112,7 @@ impl EmbeddedStorage {
         Self::open_with_adapters(
             dir_lock,
             state_dir,
-            object_store_dir,
+            LakeBlobs::open(lake)?,
             StoreAdapters {
                 relational,
                 bus,
@@ -123,7 +124,7 @@ impl EmbeddedStorage {
 
     pub(crate) fn open_distributed(
         state_dir: &Path,
-        object_store_dir: &Path,
+        lake: &ClusterLake,
         postgres_dsn: &str,
         nats_url: &str,
         policy: BackendTransportPolicy,
@@ -137,7 +138,7 @@ impl EmbeddedStorage {
         Self::open_with_adapters(
             dir_lock,
             state_dir,
-            object_store_dir,
+            LakeBlobs::open(lake)?,
             StoreAdapters {
                 relational,
                 bus,
@@ -164,7 +165,9 @@ impl EmbeddedStorage {
         Self::open_with_adapters(
             dir_lock,
             state_dir,
-            &state_dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            LakeBlobs::open_directory(
+                &state_dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            )?,
             StoreAdapters {
                 relational,
                 bus,

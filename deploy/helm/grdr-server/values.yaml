@@ -126,7 +126,10 @@ storage:
   objectStore:
     dir: "/var/lib/grdr-objects"
     endpoint: ""
+    # A bucket makes the lake an S3 bucket instead of `dir`; set `region` too, and keep the
+    # credentials in `existingSecret` (keys `access-key` and `secret-key`).
     bucket: ""
+    prefix: ""
     backupBucket: ""
     region: ""
     pathStyle: false

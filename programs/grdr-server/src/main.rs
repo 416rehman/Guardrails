@@ -80,7 +80,7 @@ use std::sync::Arc;
 
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_ports::ProfileKind;
-use grdr_server_config::BootReferences;
+use grdr_server_config::{BootReferences, ClusterLake};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -162,13 +162,25 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let profile = boot.profile;
+    let lake = match boot.resolve_s3_lake(
+        &env,
+        ca_pem.as_deref(),
+        &crate::boot_config::verify_boot_file_trust,
+    ) {
+        Ok(Some(s3)) => Some(ClusterLake::S3(s3)),
+        Ok(None) => boot.object_store.dir.take().map(ClusterLake::Dir),
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid object-store configuration");
+            return ExitCode::FAILURE;
+        }
+    };
     let backend = match StorageBackend::from_profile_flags(
         profile,
         args.memory,
         boot.data_dir.take(),
         database_dsn,
         boot.bus_url.take(),
-        boot.object_store.dir.take(),
+        lake,
     ) {
         Ok(b) => b,
         Err(err) => {

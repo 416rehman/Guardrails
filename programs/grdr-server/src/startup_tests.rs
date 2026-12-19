@@ -129,7 +129,7 @@ fn a_shared_server_reads_its_outbox_key_before_any_port_opens() {
     let mut state = AppState::init(StorageBackend::Memory, false).unwrap();
     state.backend = StorageBackend::Ha {
         postgres_dsn: Zeroizing::new(String::new()),
-        object_store_dir: dir.clone(),
+        lake: grdr_server_config::ClusterLake::Dir(dir.clone()),
         state_dir: dir.clone(),
     };
     let key_file = dir.join("outbox.key");
@@ -580,7 +580,7 @@ fn a_replica_with_another_shared_outbox_key_is_refused_before_bind() {
         let mut state = AppState::init(StorageBackend::Memory, false).unwrap();
         state.backend = StorageBackend::Ha {
             postgres_dsn: Zeroizing::new(String::new()),
-            object_store_dir: dir.clone(),
+            lake: grdr_server_config::ClusterLake::Dir(dir.clone()),
             state_dir: dir.clone(),
         };
         let key_file = dir.join(format!("{stem}.key"));
@@ -687,7 +687,7 @@ fn a_refused_integration_check_leaves_vpa_and_chat_hooks_unloaded() {
     let mut ha_state = AppState::init(StorageBackend::Memory, false).unwrap();
     ha_state.backend = StorageBackend::Ha {
         postgres_dsn: Zeroizing::new(String::new()),
-        object_store_dir: dir.clone(),
+        lake: grdr_server_config::ClusterLake::Dir(dir.clone()),
         state_dir: dir.clone(),
     };
     ha_state.outbox_key_file = Some(dir.join("missing.key"));

@@ -7,14 +7,15 @@ use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
 use grdr_model::CodedError;
 use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{
-    FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, OutboxImportPort,
-    OutboxRowCount, ProfileKind, SingleCtx, TenantCtx,
+    BlobPort, FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState,
+    OutboxImportPort, OutboxRowCount, ProfileKind, SingleCtx, TenantCtx,
 };
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_server_config::state_layout::{EVENT_STORE_LEASE, IMPORT_LEASE};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::server_migrate::lake::ClusterLayout;
 use crate::server_migrate::{
     CODE_MIGRATE_INVALID_TARGET, CODE_MIGRATE_TARGET_NOT_EMPTY, CODE_MIGRATE_TARGET_UNREADY,
     MigrateOptions,
@@ -57,6 +58,8 @@ pub(super) struct Targets {
     /// The shared outbox's row count, which needs no key, so a populated target is refused
     /// even when nothing moves into it.
     pub(super) outbox_rows: Arc<dyn OutboxRowCount>,
+    /// The lake bucket, when the cluster keeps its lake in one rather than a directory.
+    pub(super) lake_bucket: Option<Box<dyn BlobPort>>,
 }
 
 /// The deployment-scoped lease this run holds while it writes.
@@ -107,14 +110,14 @@ pub(super) fn required_targets(
 pub(super) fn preflight_gate(
     profile: ProfileKind,
     opts: &MigrateOptions<'_>,
-    object_store_dir: &std::path::Path,
+    layout: &ClusterLayout,
 ) -> Result<(), CodedError> {
     let mut pf = PreflightOptions::for_profile(profile.as_str());
     pf.postgres_dsn = opts.postgres_dsn;
     pf.boot_ca_pem = opts.ca_pem;
     pf.nats_url = opts.nats_url;
     pf.nats_credentials = opts.nats_credentials;
-    pf.object_store_dir = Some(object_store_dir);
+    layout.apply_to_preflight(&mut pf);
     let report = build_preflight_report_with_probes(&pf, true);
     let failed: Vec<String> = report
         .checks
@@ -142,6 +145,7 @@ pub(super) fn preflight_gate(
 pub(super) fn connect(
     profile: ProfileKind,
     opts: &MigrateOptions<'_>,
+    layout: &ClusterLayout,
 ) -> Result<Targets, CodedError> {
     let policy = BackendTransportPolicy::for_profile(profile)?;
     let dsn = opts.postgres_dsn.unwrap_or_default();
@@ -162,6 +166,7 @@ pub(super) fn connect(
         relational,
         bus,
         outbox: None,
+        lake_bucket: layout.open_bucket()?,
     })
 }
 
