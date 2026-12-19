@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+//! Strict parser for `grdr.schedule-windows.v1` lists (`packs/lists/schedule-windows.yaml`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use grdr_discover::yaml::{YamlValue, parse_yaml};
+use jiff::Timestamp;
+use jiff::tz::{Offset, TimeZone};
+
+use super::PolicyError;
+use super::schedule::{
+    MaintenanceRange, ScheduleWindow, ScheduleWindowCatalog, WeeklyHours, WindowShape,
+};
+use crate::analyze::pack_io::pack_list_max_bytes;
+
+const SCHEDULE_FORMAT: &str = "grdr.schedule-windows.v1";
+const CATALOG_LABEL: &str = "schedule-windows";
+const KIND_RECURRING: &str = "recurring";
+const KIND_MAINTENANCE: &str = "maintenance";
+const DEFAULT_ZONE: &str = "UTC";
+const WEEKLY_KEYS: &[&str] = &["name", "kind", "timezone", "days", "start", "end"];
+const MAINTENANCE_KEYS: &[&str] = &["name", "kind", "ranges"];
+const RANGE_KEYS: &[&str] = &["from", "to"];
+const DAY_NAMES: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const MINUTES_PER_HOUR: u16 = 60;
+const HOURS_PER_DAY: u16 = 24;
+const MINUTES_PER_DAY: u16 = 1_440;
+const SECONDS_PER_MINUTE: i32 = 60;
+const SECONDS_PER_HOUR: i32 = 3_600;
+
+pub(super) fn parse_catalog(yaml: &str) -> Result<ScheduleWindowCatalog, PolicyError> {
+    let max_bytes = pack_list_max_bytes().map_err(|detail| invalid(CATALOG_LABEL, detail))?;
+    if u64::try_from(yaml.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(invalid(
+            CATALOG_LABEL,
+            "list exceeds the pack list byte limit",
+        ));
+    }
+    let doc = parse_yaml(yaml).map_err(|err| invalid(CATALOG_LABEL, err.to_string()))?;
+    if doc.get("format").and_then(YamlValue::as_str) != Some(SCHEDULE_FORMAT) {
+        return Err(invalid(
+            CATALOG_LABEL,
+            format!("`format` must be `{SCHEDULE_FORMAT}`"),
+        ));
+    }
+    let entries = doc
+        .get("windows")
+        .and_then(YamlValue::as_seq)
+        .ok_or_else(|| invalid(CATALOG_LABEL, "`windows` must be a list"))?;
+    let windows = entries
+        .iter()
+        .map(parse_window)
+        .collect::<Result<Vec<_>, _>>()?;
+    ScheduleWindowCatalog::from_windows(windows)
+}
+
+fn invalid(window: &str, detail: impl Into<String>) -> PolicyError {
+    PolicyError::ScheduleInvalid {
+        window: window.into(),
+        detail: detail.into(),
+    }
+}
+
+fn parse_window(entry: &YamlValue) -> Result<ScheduleWindow, PolicyError> {
+    let fields = entry
+        .as_map()
+        .ok_or_else(|| invalid(CATALOG_LABEL, "each window must be a mapping"))?;
+    let name = fields
+        .get("name")
+        .and_then(YamlValue::as_str)
+        .filter(|name| is_window_name(name))
+        .ok_or_else(|| {
+            invalid(
+                CATALOG_LABEL,
+                "`name` must be lower-case letters, digits, `.`, `_` or `-`",
+            )
+        })?;
+    let kind = text_field(name, fields, "kind")?.unwrap_or(KIND_RECURRING);
+    let shape = match kind {
+        KIND_RECURRING => {
+            reject_unknown_keys(name, fields, WEEKLY_KEYS)?;
+            WindowShape::Weekly(parse_weekly(name, fields)?)
+        }
+        KIND_MAINTENANCE => {
+            reject_unknown_keys(name, fields, MAINTENANCE_KEYS)?;
+            WindowShape::Maintenance(parse_ranges(name, fields)?)
+        }
+        other => {
+            return Err(invalid(
+                name,
+                format!("`kind` must be `{KIND_RECURRING}` or `{KIND_MAINTENANCE}`, not `{other}`"),
+            ));
+        }
+    };
+    Ok(ScheduleWindow::new(name.into(), shape))
+}
+
+fn is_window_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+        && chars
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+}
+
+fn reject_unknown_keys(
+    window: &str,
+    fields: &BTreeMap<String, YamlValue>,
+    allowed: &[&str],
+) -> Result<(), PolicyError> {
+    match fields.keys().find(|key| !allowed.contains(&key.as_str())) {
+        Some(key) => Err(invalid(window, format!("unknown key `{key}`"))),
+        None => Ok(()),
+    }
+}
+
+fn text_field<'a>(
+    window: &str,
+    fields: &'a BTreeMap<String, YamlValue>,
+    key: &str,
+) -> Result<Option<&'a str>, PolicyError> {
+    fields
+        .get(key)
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| invalid(window, format!("`{key}` must be a string")))
+        })
+        .transpose()
+}
+
+fn required_text<'a>(
+    window: &str,
+    fields: &'a BTreeMap<String, YamlValue>,
+    key: &str,
+) -> Result<&'a str, PolicyError> {
+    text_field(window, fields, key)?.ok_or_else(|| invalid(window, format!("`{key}` is required")))
+}
+
+fn parse_weekly(
+    window: &str,
+    fields: &BTreeMap<String, YamlValue>,
+) -> Result<WeeklyHours, PolicyError> {
+    let zone_label = text_field(window, fields, "timezone")?.unwrap_or(DEFAULT_ZONE);
+    let zone = parse_zone(zone_label)
+        .map_err(|detail| invalid(window, format!("timezone `{zone_label}`: {detail}")))?;
+    let day_names = fields
+        .get("days")
+        .ok_or_else(|| invalid(window, "`days` is required"))?
+        .try_to_string_list()
+        .map_err(|detail| invalid(window, format!("`days`: {detail}")))?;
+    let days = day_names
+        .iter()
+        .map(|day| parse_day(day).ok_or_else(|| invalid(window, format!("unknown day `{day}`"))))
+        .collect::<Result<BTreeSet<u8>, _>>()?;
+    if days.is_empty() {
+        return Err(invalid(window, "`days` must name at least one day"));
+    }
+    let start_minute = parse_time(required_text(window, fields, "start")?)
+        .filter(|minute| *minute < MINUTES_PER_DAY)
+        .ok_or_else(|| invalid(window, "`start` must be `HH:MM` before 24:00"))?;
+    let end_minute = parse_time(required_text(window, fields, "end")?)
+        .ok_or_else(|| invalid(window, "`end` must be `HH:MM` up to 24:00"))?;
+    if start_minute == end_minute {
+        return Err(invalid(window, "`start` and `end` must differ"));
+    }
+    Ok(WeeklyHours {
+        zone,
+        zone_label: zone_label.into(),
+        days,
+        start_minute,
+        end_minute,
+    })
+}
+
+fn parse_day(name: &str) -> Option<u8> {
+    let position = DAY_NAMES
+        .iter()
+        .position(|day| day.eq_ignore_ascii_case(name))?;
+    u8::try_from(position).ok()?.checked_add(1)
+}
+
+fn parse_time(text: &str) -> Option<u16> {
+    let (hours, minutes) = text.split_once(':')?;
+    let hours = two_digits(hours)?;
+    let minutes = two_digits(minutes)?;
+    let total = hours.checked_mul(MINUTES_PER_HOUR)?.checked_add(minutes)?;
+    (minutes < MINUTES_PER_HOUR && total <= MINUTES_PER_DAY).then_some(total)
+}
+
+fn two_digits(text: &str) -> Option<u16> {
+    (text.len() == 2 && text.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| text.parse().ok())
+        .flatten()
+}
+
+fn parse_zone(label: &str) -> Result<TimeZone, String> {
+    if label.eq_ignore_ascii_case(DEFAULT_ZONE) {
+        return Ok(TimeZone::UTC);
+    }
+    if label.starts_with(['+', '-']) {
+        let seconds = parse_fixed_offset(label)
+            .ok_or("a fixed offset is `+HH:MM` or `-HH:MM` below 24:00")?;
+        return Offset::from_seconds(seconds)
+            .map(TimeZone::fixed)
+            .map_err(|err| err.to_string());
+    }
+    TimeZone::get(label).map_err(|err| err.to_string())
+}
+
+/// `+HH:MM` or `-HH:MM`, in seconds east of UTC.
+fn parse_fixed_offset(label: &str) -> Option<i32> {
+    let (sign, rest) = match label.split_at_checked(1)? {
+        ("+", rest) => (1_i32, rest),
+        ("-", rest) => (-1_i32, rest),
+        _ => return None,
+    };
+    let (hours, minutes) = rest.split_once(':')?;
+    let hours = i32::from(two_digits(hours).filter(|hours| *hours < HOURS_PER_DAY)?);
+    let minutes = i32::from(two_digits(minutes).filter(|minutes| *minutes < MINUTES_PER_HOUR)?);
+    let magnitude = hours
+        .checked_mul(SECONDS_PER_HOUR)?
+        .checked_add(minutes.checked_mul(SECONDS_PER_MINUTE)?)?;
+    sign.checked_mul(magnitude)
+}
+
+fn parse_ranges(
+    window: &str,
+    fields: &BTreeMap<String, YamlValue>,
+) -> Result<Vec<MaintenanceRange>, PolicyError> {
+    let entries = fields
+        .get("ranges")
+        .and_then(YamlValue::as_seq)
+        .ok_or_else(|| invalid(window, "`ranges` must be a list"))?;
+    entries
+        .iter()
+        .map(|entry| {
+            let range = entry
+                .as_map()
+                .ok_or_else(|| invalid(window, "each range must be a mapping"))?;
+            reject_unknown_keys(window, range, RANGE_KEYS)?;
+            let from = parse_instant(window, range, "from")?;
+            let to = parse_instant(window, range, "to")?;
+            if from >= to {
+                return Err(invalid(window, "a range must end after it starts"));
+            }
+            Ok(MaintenanceRange { from, to })
+        })
+        .collect()
+}
+
+fn parse_instant(
+    window: &str,
+    range: &BTreeMap<String, YamlValue>,
+    key: &str,
+) -> Result<Timestamp, PolicyError> {
+    required_text(window, range, key)?
+        .parse()
+        .map_err(|_| invalid(window, format!("`{key}` must be an RFC 3339 timestamp")))
+}

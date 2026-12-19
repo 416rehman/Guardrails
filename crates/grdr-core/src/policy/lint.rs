@@ -197,6 +197,7 @@ pub fn compute_cedar_reads(cedar_source: &str) -> BTreeSet<ContextField> {
         (&["context.child"], ContextField::ChildAgentMeta),
         (&["context.change_classes"], ContextField::ConfigClasses),
         (&["Grdr::User"], ContextField::UserIdentity),
+        (&["context.schedule"], ContextField::Schedule),
         (
             &["resource.classes", "resource.write_capable"],
             ContextField::TargetClasses,
@@ -285,6 +286,7 @@ fn read_field_names(reads: &BTreeSet<ContextField>) -> Vec<&'static str> {
             ContextField::ConfigClasses => "config.change_classes",
             ContextField::UserIdentity => "user.identity",
             ContextField::TargetClasses => "resource.classes",
+            ContextField::Schedule => "context.schedule",
         })
         .collect()
 }

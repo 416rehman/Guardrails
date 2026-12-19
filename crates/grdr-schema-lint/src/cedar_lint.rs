@@ -15,6 +15,15 @@ use crate::{
     is_symlink_or_reparse, read_bounded_regular_file, reject_symlinks_under,
 };
 
+const RUNTIME_SCHEMA_FILE: &str = "v1alpha2.cedarschema";
+
+const REQUIRED_SCHEDULE_FIELDS: &[&str] = &[
+    "window_tags: Set<String>",
+    "utc_hour: Long",
+    "utc_weekday: Long",
+    "in_maintenance: Bool",
+];
+
 const REQUIRED_RUNTIME_ENTITIES: &[&str] = &[
     "Organisation",
     "Group",
@@ -128,7 +137,7 @@ pub fn lint_cedar_schema_file(file_label: &str, source: &str, findings: &mut Vec
         }
     };
 
-    if file_label == "v1alpha1.cedarschema" {
+    if file_label == RUNTIME_SCHEMA_FILE {
         let action_names: BTreeSet<String> = schema
             .actions()
             .map(|a| a.id().escaped().to_string())
@@ -170,16 +179,32 @@ pub fn lint_cedar_schema_file(file_label: &str, source: &str, findings: &mut Vec
                 });
             }
         }
-        if !source.contains("type ScheduleContext = {};") {
+        for field in missing_schedule_fields(source) {
             findings.push(LintFinding {
                 code: "GRDR-LINT-0003".into(),
                 domain: LintDomain::Cedar,
                 severity: LintSeverity::Error,
                 target: file_label.into(),
-                message: "v1alpha1 runtime schema must keep `type ScheduleContext = {};`".into(),
+                message: format!("runtime schema `ScheduleContext` must declare `{field}`"),
             });
         }
     }
+}
+
+fn missing_schedule_fields(source: &str) -> Vec<&'static str> {
+    let block: String = source
+        .split_once("type ScheduleContext = {")
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .map(|(body, _)| body.chars().filter(|c| !c.is_whitespace()).collect())
+        .unwrap_or_default();
+    REQUIRED_SCHEDULE_FIELDS
+        .iter()
+        .copied()
+        .filter(|field| {
+            let compact: String = field.chars().filter(|c| !c.is_whitespace()).collect();
+            !block.split(',').any(|declared| declared == compact)
+        })
+        .collect()
 }
 
 pub fn lint_cedar_policy_in_mode(
@@ -234,4 +259,44 @@ fn policy_references_user_entity(policy: &cedar_policy::Policy) -> bool {
     let canonical = policy.to_string();
     let stripped: String = canonical.chars().filter(|c| !c.is_whitespace()).collect();
     stripped.contains("Grdr::User")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RUNTIME_SCHEMA: &str = include_str!("../../../contracts/cedar/v1alpha2.cedarschema");
+
+    fn findings_for(file: &str, source: &str) -> Vec<LintFinding> {
+        let mut findings = Vec::new();
+        lint_cedar_schema_file(file, source, &mut findings);
+        findings
+    }
+
+    #[test]
+    fn the_shipped_runtime_schema_declares_every_schedule_field() {
+        assert!(missing_schedule_fields(RUNTIME_SCHEMA).is_empty());
+        assert!(findings_for(RUNTIME_SCHEMA_FILE, RUNTIME_SCHEMA).is_empty());
+    }
+
+    #[test]
+    fn an_empty_schedule_context_is_reported_field_by_field() {
+        let reserved = RUNTIME_SCHEMA.replacen(
+            "type ScheduleContext = {\n    window_tags: Set<String>,\n    utc_hour: Long,\n    utc_weekday: Long,\n    in_maintenance: Bool,\n  };",
+            "type ScheduleContext = {};",
+            1,
+        );
+        assert_ne!(reserved, RUNTIME_SCHEMA);
+        assert_eq!(missing_schedule_fields(&reserved), REQUIRED_SCHEDULE_FIELDS);
+        assert_eq!(
+            findings_for(RUNTIME_SCHEMA_FILE, &reserved).len(),
+            REQUIRED_SCHEDULE_FIELDS.len()
+        );
+    }
+
+    #[test]
+    fn a_schedule_field_with_the_wrong_type_is_reported() {
+        let wrong = RUNTIME_SCHEMA.replacen("utc_hour: Long", "utc_hour: String", 1);
+        assert_eq!(missing_schedule_fields(&wrong), ["utc_hour: Long"]);
+    }
 }

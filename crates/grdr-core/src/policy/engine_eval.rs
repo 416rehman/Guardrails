@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Evaluation loop, bounded MODIFY retries, caching, and grant consumption for `Engine`.
 
+use std::sync::Arc;
+
 use grdr_model::eval::{CacheScope, ObligationKind};
 use grdr_model::{ActionAttempt, Grant, GrantScope, Verdict};
 use jiff::Timestamp;
@@ -58,6 +60,7 @@ impl Engine {
             .copied()
             .unwrap_or(0);
         options.label_epoch = label_epoch;
+        options.schedule_windows = Some(Arc::clone(&self.schedule_windows));
         // Include event_seq in cache keys only when a rule reads label_epoch dynamically.
         let session_event_seq = if self.compiled.reads_label_epoch {
             self.sessions.get(&state_key).map_or(0, |s| s.event_seq)
