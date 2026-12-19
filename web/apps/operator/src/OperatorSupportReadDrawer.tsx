@@ -2,20 +2,20 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api, type OverviewResponse, type SupportGrant } from "@grdr/api";
-import { formatTimestamp } from "@grdr/i18n";
-import { Quoted } from "@grdr/kit";
-import { Banner, Button, EmptyState, GrdrIcon, Heading, Text, UiSdkDrawer, VStack } from "@grdr/ui";
+import { formatTimestamp, t, type MessageKey } from "@grdr/i18n";
+import { Quoted, ViewStateFrame } from "@grdr/kit";
+import { Button, Heading, Text, UiSdkDrawer, VStack } from "@grdr/ui";
 import { OPERATOR_SCOPE } from "./queries";
 
-const COUNTS: { label: string; value: (o: OverviewResponse) => number | undefined }[] = [
-  { label: "Devices", value: (o) => o.total_devices },
-  { label: "Devices online", value: (o) => o.online_devices },
-  { label: "Agents", value: (o) => o.total_agents },
-  { label: "MCP servers", value: (o) => o.total_mcp_servers },
-  { label: "Active sessions", value: (o) => o.active_sessions },
-  { label: "Waiting approvals", value: (o) => o.pending_approvals },
-  { label: "Open findings", value: (o) => o.open_findings },
-  { label: "Open incidents", value: (o) => o.open_incidents },
+const COUNTS: { label: MessageKey; value: (o: OverviewResponse) => number | undefined }[] = [
+  { label: "operator.support.count_devices", value: (o) => o.total_devices },
+  { label: "operator.support.count_devices_online", value: (o) => o.online_devices },
+  { label: "operator.support.count_agents", value: (o) => o.total_agents },
+  { label: "operator.support.count_mcp_servers", value: (o) => o.total_mcp_servers },
+  { label: "operator.support.count_active_sessions", value: (o) => o.active_sessions },
+  { label: "operator.support.count_waiting_approvals", value: (o) => o.pending_approvals },
+  { label: "operator.support.count_open_findings", value: (o) => o.open_findings },
+  { label: "operator.support.count_open_incidents", value: (o) => o.open_incidents },
 ];
 
 function OverviewCounts({ grant }: { grant: SupportGrant }) {
@@ -23,15 +23,24 @@ function OverviewCounts({ grant }: { grant: SupportGrant }) {
     queryKey: [OPERATOR_SCOPE, "support", "overview", grant.grant_id],
     queryFn: () => api.getOrganisationOverview(grant.grant_id),
   });
+  if (overview.isPending) {
+    return <ViewStateFrame state="loading" title={t("operator.support.overview_loading")} />;
+  }
   if (overview.isError) {
-    return <Banner status="error" title="The organisation overview could not be read." collapsible={false} />;
+    return (
+      <ViewStateFrame
+        state="error"
+        title={t("operator.support.overview_error")}
+        actions={<Button size="sm" label={t("kit.view_state.retry")} onClick={() => void overview.refetch()} />}
+      />
+    );
   }
   return (
     <VStack gap={0}>
       {COUNTS.map(({ label, value }) => (
         <div key={label} className="kv-row">
-          <Text color="secondary">{label}</Text>
-          <Text weight="semibold">{overview.data ? String(value(overview.data) ?? 0) : "…"}</Text>
+          <Text color="secondary">{t(label)}</Text>
+          <Text weight="semibold">{String(value(overview.data) ?? 0)}</Text>
         </div>
       ))}
     </VStack>
@@ -46,15 +55,24 @@ function AuditLog({ grant }: { grant: SupportGrant }) {
     getNextPageParam: (last) => (last.page_info.has_more ? last.page_info.next_page_token : undefined),
   });
   const entries = audit.data?.pages.flatMap((page) => page.items) ?? [];
-  if (audit.isError) {
-    return <Banner status="error" title="The organisation audit log could not be read." collapsible={false} />;
+  if (audit.isPending) {
+    return <ViewStateFrame state="loading" title={t("operator.support.audit_loading")} />;
   }
-  if (audit.isSuccess && entries.length === 0) {
+  if (audit.isError) {
     return (
-      <EmptyState
-        title="No audit entries"
-        description="This organisation has no audit entries yet."
-        icon={<GrdrIcon name="file-text" size={20} />}
+      <ViewStateFrame
+        state="error"
+        title={t("operator.support.audit_error")}
+        actions={<Button size="sm" label={t("kit.view_state.retry")} onClick={() => void audit.refetch()} />}
+      />
+    );
+  }
+  if (entries.length === 0) {
+    return (
+      <ViewStateFrame
+        state="empty"
+        title={t("operator.support.audit_empty_title")}
+        description={t("operator.support.audit_empty_description")}
       />
     );
   }
@@ -64,17 +82,17 @@ function AuditLog({ grant }: { grant: SupportGrant }) {
         <table className="table responsive-table">
           <thead>
             <tr>
-              <th>Time</th>
-              <th>Actor</th>
-              <th>Summary</th>
+              <th>{t("common.support.col_time")}</th>
+              <th>{t("common.support.col_actor")}</th>
+              <th>{t("common.support.col_summary")}</th>
             </tr>
           </thead>
           <tbody>
             {entries.map((entry) => (
               <tr key={entry.id}>
-                <td data-label="Time">{formatTimestamp(entry.timestamp)}</td>
-                <td data-label="Actor">{entry.actor}</td>
-                <td data-label="Summary">
+                <td data-label={t("common.support.col_time")}>{formatTimestamp(entry.timestamp)}</td>
+                <td data-label={t("common.support.col_actor")}>{entry.actor}</td>
+                <td data-label={t("common.support.col_summary")}>
                   <Quoted text={entry.summary} />
                 </td>
               </tr>
@@ -85,7 +103,7 @@ function AuditLog({ grant }: { grant: SupportGrant }) {
       {audit.hasNextPage && (
         <Button
           size="sm"
-          label="Load older entries"
+          label={t("operator.support.audit_older")}
           isDisabled={audit.isFetchingNextPage}
           onClick={() => void audit.fetchNextPage()}
         />
@@ -100,21 +118,21 @@ export function OperatorSupportReadDrawer({ grant, onClose }: { grant: SupportGr
     <UiSdkDrawer
       open={grant !== null}
       onClose={onClose}
-      title={grant ? `Organisation ${grant.org_id}` : "Organisation"}
+      title={grant ? t("operator.support.read_title", { org: grant.org_id }) : t("operator.support.read_title_fallback")}
       description={
         grant
-          ? `Read under ticket ${grant.ticket_ref} until ${formatTimestamp(grant.expires_at)}. The organisation sees each kind of read in its audit log.`
+          ? t("operator.support.read_description", { ticket: grant.ticket_ref, until: formatTimestamp(grant.expires_at) })
           : undefined
       }
     >
       {grant && (
         <VStack gap={4}>
           <VStack gap={1}>
-            <Heading level={3}>Overview</Heading>
+            <Heading level={3}>{t("operator.support.read_overview")}</Heading>
             <OverviewCounts grant={grant} />
           </VStack>
           <VStack gap={1}>
-            <Heading level={3}>Audit log</Heading>
+            <Heading level={3}>{t("operator.support.read_audit")}</Heading>
             <AuditLog grant={grant} />
           </VStack>
         </VStack>
