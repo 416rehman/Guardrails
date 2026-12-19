@@ -104,9 +104,12 @@ fn secret_key_names_serve_headers_assignments_and_structured_names() {
     }
     assert!(!pack.is_secret_key_name("service.name"));
     assert_eq!(pack.key_separators.len(), pack.secret_key_names.len());
-    for name in &pack.secret_key_names {
-        assert!(pack.key_separators.contains(&format!("{name}=")), "{name}");
-    }
+    assert!(
+        pack.secret_key_names
+            .iter()
+            .all(|name| pack.key_separators.contains(&format!("{name}="))),
+        "every secret key name must have a matching key separator"
+    );
     assert_eq!(
         pack.scrub("id_token=abc and master_key=xyz"),
         format!("id_token={0} and master_key={0}", pack.replacement)
