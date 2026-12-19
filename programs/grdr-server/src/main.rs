@@ -62,6 +62,8 @@ mod startup;
 mod step_up;
 mod store;
 #[cfg(test)]
+mod surfaces_operator_preflight_tests;
+#[cfg(test)]
 mod surfaces_tests;
 mod tls_identity;
 mod tls_listener;

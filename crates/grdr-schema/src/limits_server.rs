@@ -117,6 +117,8 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             bootstrap_holder_lease_s: req_u64(sections, o, "bootstrap_holder_lease_s")?,
             max_config_revisions: req_usize(sections, o, "max_config_revisions")?,
             max_backup_drills: req_usize(sections, o, "max_backup_drills")?,
+            max_release_manifests: req_usize(sections, o, "max_release_manifests")?,
+            max_release_manifest_bytes: req_u64(sections, o, "max_release_manifest_bytes")?,
             max_operator_note_chars: req_usize(sections, o, "max_operator_note_chars")?,
             max_audit_entries: req_usize(sections, o, "max_audit_entries")?,
             audit_archive_segment_entries: req_usize(sections, o, "audit_archive_segment_entries")?,

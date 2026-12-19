@@ -19,6 +19,7 @@ use crate::store::surfaces_types::{
 pub(crate) enum TargetProbe {
     OperatorStore,
     OperatorAudit,
+    ObjectStore,
     EventLake,
     TelemetryExporter,
 }
@@ -46,6 +47,13 @@ pub(crate) const OPERATOR_TARGETS: &[TargetSpec] = &[
         tier: 0,
         kind: "Tier 0 core",
         probe: TargetProbe::OperatorAudit,
+    },
+    TargetSpec {
+        id: "target-object-store",
+        name: "Object store",
+        tier: 1,
+        kind: "Tier 1 storage",
+        probe: TargetProbe::ObjectStore,
     },
     TargetSpec {
         id: "target-lake-blob",
@@ -133,7 +141,7 @@ pub(crate) fn seeded_operator_governance(
             diff_lines: Vec::new(),
             config: baseline,
         }],
-        target_upgrade_version: env!("CARGO_PKG_VERSION").to_owned(),
+        target_upgrade_version: String::new(),
         targets: OPERATOR_TARGETS.iter().map(unchecked_target).collect(),
         drills: Vec::new(),
     })

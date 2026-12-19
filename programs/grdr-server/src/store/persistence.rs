@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use grdr_blob::FilesystemBlobStore;
@@ -49,6 +49,7 @@ pub(crate) struct EmbeddedStorage {
     bus: Arc<ServerBus>,
     jobs: Arc<dyn JobPort + Send + Sync>,
     lake: LakeStore<FilesystemBlobStore>,
+    blobs_dir: PathBuf,
     lease: Arc<WriterLease>,
     /// Keeps a second process off the same data or state directory.
     _dir_lock: DirLock,
@@ -117,6 +118,11 @@ impl EmbeddedStorage {
         }
     }
 
+    /// The folder event lake blobs live in.
+    pub(crate) fn blobs_dir(&self) -> &Path {
+        &self.blobs_dir
+    }
+
     pub(crate) fn jobs_port(&self) -> Arc<dyn JobPort + Send + Sync> {
         Arc::clone(&self.jobs)
     }
@@ -162,6 +168,7 @@ impl EmbeddedStorage {
             bus,
             jobs,
             lake,
+            blobs_dir: blobs_dir.to_path_buf(),
             lease,
             _dir_lock: dir_lock,
         })

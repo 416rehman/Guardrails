@@ -86,6 +86,8 @@ The S3 endpoint, bucket, region and path-style settings drive preflight checks. 
 
 The server also accepts `--memory`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset; a value below `server.rest.min_body_bytes` stops the server at startup).
 
+The operator console's upgrade check lists no target until you choose a release the server knows. The server reads releases from `grdr.release-manifest.v1` files in `releases/` under its state directory (an imported offline bundle or a mirror sync puts them there), and refuses a version that is not listed. The check judges the path from the running version, any schema or wire change, and the daemon version every enrolled machine reported; each blocker names its fix. A server run with `--memory` has no state directory and knows no releases. Operator health probes write and remove a scratch file in the object store folder, so a missing folder shows as degraded. A folder holds at most `server.operator.max_release_manifests` manifests of `max_release_manifest_bytes` each ([limits](../../contracts/limits.toml)).
+
 For containers and Kubernetes see [`deploy/`](../../deploy/).
 
 ## Token issuer and workload trust
