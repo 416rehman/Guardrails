@@ -8,6 +8,7 @@
 //! After a catalogue change, run `GRDR_BLESS_HOOK_TABLE=1 cargo test -p grdr-hook-capture --test
 //! table_drift_tests` to rewrite the file.
 
+use std::error::Error;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
@@ -27,39 +28,42 @@ fn normalized(text: &str) -> String {
 
 /// The repository's `cargo fmt --check` formats the generated file too, so the expected text is
 /// the rendered table run through the repository's rustfmt.
-fn rustfmt(code: &str) -> String {
+fn rustfmt(code: &str) -> Result<String, Box<dyn Error>> {
     let mut child = Command::new("rustfmt")
         .args(["--edition", "2024"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .spawn()
-        .expect("start rustfmt");
+        .spawn()?;
     child
         .stdin
         .take()
-        .expect("rustfmt stdin")
-        .write_all(code.as_bytes())
-        .expect("feed rustfmt");
-    let out = child.wait_with_output().expect("rustfmt output");
-    assert!(out.status.success(), "rustfmt failed on the rendered table");
-    normalized(&String::from_utf8(out.stdout).expect("rustfmt output is UTF-8"))
+        .ok_or("rustfmt stdin is not piped")?
+        .write_all(code.as_bytes())?;
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err("rustfmt failed on the rendered table".into());
+    }
+    Ok(normalized(&String::from_utf8(out.stdout)?))
 }
 
 #[test]
-fn checked_in_table_matches_the_catalogue() {
-    let table = HookDialectTable::embedded().expect("embedded hook table");
-    let expected = rustfmt(&render(table).expect("render table"));
+fn checked_in_table_matches_the_catalogue() -> Result<(), Box<dyn Error>> {
+    let table = HookDialectTable::embedded().map_err(|e| format!("{}: {}", e.code, e.message))?;
+    let expected = rustfmt(&render(table)?)?;
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(GENERATED_REL);
     if std::env::var_os("GRDR_BLESS_HOOK_TABLE").is_some() {
-        fs::write(&path, &expected).expect("write generated table");
-        return;
+        fs::write(&path, &expected)?;
+        return Ok(());
     }
-    let actual = fs::read_to_string(&path).expect("read generated table");
-    assert!(
-        normalized(&actual) == expected,
-        "{GENERATED_REL} is stale: run `GRDR_BLESS_HOOK_TABLE=1 cargo test -p grdr-hook-capture --test table_drift_tests`"
-    );
+    let actual = fs::read_to_string(&path)?;
+    if normalized(&actual) != expected {
+        return Err(format!(
+            "{GENERATED_REL} is stale: run `GRDR_BLESS_HOOK_TABLE=1 cargo test -p grdr-hook-capture --test table_drift_tests`"
+        )
+        .into());
+    }
+    Ok(())
 }
 
 fn render(table: &HookDialectTable) -> Result<String, std::fmt::Error> {
