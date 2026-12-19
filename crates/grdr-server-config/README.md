@@ -18,6 +18,9 @@ creates the deployment id in it. The server adopts its id there and
 `grdr server keys` binds the online deployment keys to the same id, so the two
 never disagree.
 
+`allowed_origin` checks the browser origins in `server.api.allowed_origins`: an exact
+scheme, host and optional port, or startup stops with `GRDR-BOOT-0002`.
+
 The boot file holds paths to credentials. Keep credential values in protected
 files or use the documented environment overrides.
 

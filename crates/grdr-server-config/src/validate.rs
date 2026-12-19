@@ -9,6 +9,7 @@ use grdr_model::CodedError;
 use grdr_ports::ProfileKind;
 use rustls_pki_types::ServerName;
 
+use crate::allowed_origin::{API_ALLOWED_ORIGINS_KEY, parse_allowed_origins};
 use crate::invalid;
 use crate::schema::{
     ApiKeys, BootConfig, BootFile, KeysBackendKind, KeysConfig, KeysKeys, ListenerConfig,
@@ -285,6 +286,7 @@ fn resolve_api(
         listen,
         web_dir: clean_optional_path("server.api.web_dir", keys.web_dir, web_base)?,
         token_file: clean_optional_path("server.api.token_file", keys.token_file, token_base)?,
+        allowed_origins: parse_allowed_origins(API_ALLOWED_ORIGINS_KEY, &keys.allowed_origins)?,
     })
 }
 
