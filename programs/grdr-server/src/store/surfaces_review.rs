@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 
 use grdr_crypto::sha256_hex;
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED, CODE_STORE_CORRUPT};
+use grdr_model::error::{
+    CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED, CODE_STORE_CORRUPT,
+};
 use grdr_model::proto_conv::{mode_to_proto, proto_to_mode};
 use grdr_model::{AuditEntry, CodedError, Mode, UpdateRuleModeInput, Verdict};
 use grdr_proto::api::surfaces::{
@@ -488,13 +490,16 @@ fn parse_mode(raw: &str) -> Result<Mode, CodedError> {
 }
 
 fn mode_str(mode: Mode) -> Result<&'static str, CodedError> {
-    mode_to_proto(mode).as_known().and_then(wire_name_of).ok_or_else(|| {
-        CodedError::new(
-            CODE_STORE_CORRUPT,
-            format!("Mode {mode:?} has no wire name in the contract."),
-            "Rebuild from a consistent contract.",
-        )
-    })
+    mode_to_proto(mode)
+        .as_known()
+        .and_then(wire_name_of)
+        .ok_or_else(|| {
+            CodedError::new(
+                CODE_STORE_CORRUPT,
+                format!("Mode {mode:?} has no wire name in the contract."),
+                "Rebuild from a consistent contract.",
+            )
+        })
 }
 
 fn sha256_prefix(seed: &str) -> String {

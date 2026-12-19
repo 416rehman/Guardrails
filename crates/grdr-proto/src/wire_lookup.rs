@@ -73,7 +73,15 @@ macro_rules! bind_proto_enums {
     )*};
 }
 
-bind_proto_enums!(ActionClass, ApprovalGrade, ControlPoint, KillAction, KillScope, Mode, Verdict);
+bind_proto_enums!(
+    ActionClass,
+    ApprovalGrade,
+    ControlPoint,
+    KillAction,
+    KillScope,
+    Mode,
+    Verdict
+);
 
 /// Parses a canonical proto name or `(wire_name)` string into the generated enum.
 pub fn parse_enum<E: ProtoEnum>(raw: &str) -> Option<E> {
@@ -97,7 +105,9 @@ pub fn wire_name_of<E: ProtoEnum>(value: E) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::{ActionClass, ApprovalGrade, ControlPoint, KillAction, KillScope, Mode, Verdict};
+    use crate::common::{
+        ActionClass, ApprovalGrade, ControlPoint, KillAction, KillScope, Mode, Verdict,
+    };
 
     fn check<E: ProtoEnum + 'static>() {
         let schema = embedded_schema().expect("schema");

@@ -1303,13 +1303,11 @@ fn proto3_json_strict_rejects_wire_name_enums_while_pre_941_compat_translates_th
         Some("block")
     );
     assert_eq!(
-        parse_enum_json::<Verdict>(&serde_json::json!("allow"),
-        ),
+        parse_enum_json::<Verdict>(&serde_json::json!("allow"),),
         Some(Verdict::Allow)
     );
     assert_eq!(
-        parse_enum_json::<Verdict>(&serde_json::json!(1),
-        ),
+        parse_enum_json::<Verdict>(&serde_json::json!(1),),
         Some(Verdict::Allow)
     );
 }
