@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::api::inventory::{DeploymentKey, InstallerSpec, IntegrationEntry, OtlpFanoutConfig};
-use crate::common::{ConfigOption, RevisionMeta, mdm_format_serde};
+use crate::common::{ConfigOption, RevisionMeta, install_profile_serde, mdm_format_serde};
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -51,9 +51,6 @@ pub struct CreateDeploymentKeyRequest {
     pub label: String,
     #[prost(string, tag = "2")]
     pub wave: String,
-    #[prost(string, tag = "3")]
-    #[serde(alias = "install_profile")]
-    pub install_profile: String,
     #[prost(uint32, tag = "4")]
     #[serde(alias = "max_uses")]
     pub max_uses: u32,
@@ -65,6 +62,9 @@ pub struct CreateDeploymentKeyRequest {
     pub requires_approval: bool,
     #[prost(string, repeated, tag = "7")]
     pub readers: Vec<String>,
+    #[prost(enumeration = "crate::common::InstallProfile", tag = "8")]
+    #[serde(with = "install_profile_serde", alias = "install_profile")]
+    pub install_profile: i32,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

@@ -8,7 +8,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use grdr_identity::attest::BootKeyCertificate;
 use grdr_identity::jwt_keys::MAX_FEDERATION_TOKEN_TTL_SECS;
 use grdr_model::enrolment::DeviceAdmission;
-use grdr_model::{AuditEntry, CodedError, DeploymentKey, Device, InstallProfile};
+use grdr_model::{AuditEntry, DeploymentKey, Device, InstallProfile};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -144,14 +144,12 @@ pub async fn admit_deployment_key(
                 api_internal(&err.message)
             }
         })?;
-    let profile = deployment_profile_from_str(&deployment_key.install_profile)
-        .map_err(|err| api_bad_request(&err.message))?;
+    let profile = deployment_key.install_profile;
     let essentials_locked = profile == InstallProfile::Protected;
-    let initial_state =
-        match boot_key_admission(&deployment_key).map_err(|err| api_bad_request(&err.message))? {
-            DeviceAdmission::Admitted => ServerEnrolmentState::Admitted,
-            DeviceAdmission::Pending | DeviceAdmission::Released => ServerEnrolmentState::Pending,
-        };
+    let initial_state = match boot_key_admission(&deployment_key) {
+        DeviceAdmission::Admitted => ServerEnrolmentState::Admitted,
+        DeviceAdmission::Pending | DeviceAdmission::Released => ServerEnrolmentState::Pending,
+    };
     let cert = (initial_state == ServerEnrolmentState::Admitted).then(|| BootKeyCertificate {
         device_id: req.device_id.clone(),
         boot_id: req.boot_id.clone(),
@@ -388,11 +386,11 @@ pub async fn enrol_attested_hardware(
 /// The key's approval policy decides, as for every join, except that a machine on a User-profile
 /// key always waits: a boot key certificate vouches for the Essentials floor only a Protected
 /// install holds.
-pub(super) fn boot_key_admission(key: &DeploymentKey) -> Result<DeviceAdmission, CodedError> {
-    Ok(match deployment_profile_from_str(&key.install_profile)? {
+pub(super) fn boot_key_admission(key: &DeploymentKey) -> DeviceAdmission {
+    match key.install_profile {
         InstallProfile::Protected => initial_admission(key),
         InstallProfile::User => DeviceAdmission::Pending,
-    })
+    }
 }
 
 fn verify_pinned_hardware_signature(
@@ -423,18 +421,6 @@ fn verify_pinned_hardware_signature(
         ));
     }
     Ok(())
-}
-
-fn deployment_profile_from_str(raw: &str) -> Result<InstallProfile, CodedError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "user" | "watch" => Ok(InstallProfile::User),
-        "protected" | "enforced" | "standard" => Ok(InstallProfile::Protected),
-        other => Err(CodedError::new(
-            grdr_model::error::CODE_INVALID_INPUT,
-            format!("unsupported deployment key install_profile `{other}`"),
-            "Use user or protected in deployment key install_profile.",
-        )),
-    }
 }
 
 fn revert_admitted_store(

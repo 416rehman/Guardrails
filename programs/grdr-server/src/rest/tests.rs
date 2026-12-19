@@ -177,8 +177,8 @@ async fn openapi_etag_conditional_get_guard_and_idempotency() {
     assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
 
     // Same key + same payload replays; different payload -> 422 IDEMPOTENCY_KEY_REUSED
-    let payload_a = serde_json::to_vec(&json!({ "label": "eng-sec", "wave": "w1", "installProfile": "standard", "maxUses": 5, "ttlDays": 7 })).unwrap();
-    let payload_b = serde_json::to_vec(&json!({ "label": "other-team", "wave": "w1", "installProfile": "standard", "maxUses": 5, "ttlDays": 7 })).unwrap();
+    let payload_a = serde_json::to_vec(&json!({ "label": "eng-sec", "wave": "w1", "installProfile": "protected", "maxUses": 5, "ttlDays": 7 })).unwrap();
+    let payload_b = serde_json::to_vec(&json!({ "label": "other-team", "wave": "w1", "installProfile": "protected", "maxUses": 5, "ttlDays": 7 })).unwrap();
     let r1 = oneshot_confirmed(
         &app,
         axum::http::Method::POST,

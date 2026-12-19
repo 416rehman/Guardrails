@@ -412,7 +412,7 @@ async fn bare_confirm_header_is_refused_for_every_non_none_class_with_specific_g
             serde_json::to_value(CreateDeploymentKeyRequest {
                 label: "bare".into(),
                 wave: "w1".into(),
-                install_profile: "standard".into(),
+                install_profile: grdr_proto::common::InstallProfile::Protected as i32,
                 max_uses: 5,
                 ttl_days: 7,
                 requires_approval: false,
@@ -497,7 +497,7 @@ async fn consequence_and_propose_nonces_enforce_single_use_digest_principal_and_
     let key_req = CreateDeploymentKeyRequest {
         label: "Pilot SingleUse".into(),
         wave: "wave-1".into(),
-        install_profile: "standard".into(),
+        install_profile: grdr_proto::common::InstallProfile::Protected as i32,
         max_uses: 5,
         ttl_days: 7,
         requires_approval: false,
@@ -698,7 +698,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
             grdr_model::CreateDeploymentKeyRequest {
                 label: "Typed key".into(),
                 wave: String::new(),
-                install_profile: "standard".into(),
+                install_profile: Some(grdr_model::InstallProfile::Protected),
                 max_uses: 1,
                 ttl_days: 1,
                 requires_approval: false,
@@ -1545,7 +1545,7 @@ async fn quorum_preview_cross_plane_and_cross_tenant_nonces_enforce_isolation() 
     let create_key_bytes = serde_json::to_vec(&CreateDeploymentKeyRequest {
         label: "iso-test".into(),
         wave: "w1".into(),
-        install_profile: "standard".into(),
+        install_profile: grdr_proto::common::InstallProfile::Protected as i32,
         max_uses: 2,
         ttl_days: 7,
         requires_approval: false,
@@ -1622,7 +1622,7 @@ async fn connect_idempotency_aborts_confirmation_failures_and_replays_success() 
     let key_bytes = serde_json::to_vec(&CreateDeploymentKeyRequest {
         label: "idem-key-abort".into(),
         wave: "w1".into(),
-        install_profile: "standard".into(),
+        install_profile: grdr_proto::common::InstallProfile::Protected as i32,
         max_uses: 3,
         ttl_days: 7,
         requires_approval: false,

@@ -16,7 +16,7 @@ use grdr_identity::standards_adapters::{
 };
 use grdr_identity::token_exchange::{DpopPayload, sign_dpop_proof};
 use grdr_model::error::CODE_STORE_CORRUPT;
-use grdr_model::{CreateDeploymentKeyRequest, IdentityMode};
+use grdr_model::{CreateDeploymentKeyRequest, IdentityMode, InstallProfile};
 use grdr_server_config::BootSettings;
 use jiff::Timestamp;
 use tower::ServiceExt as _;
@@ -1651,7 +1651,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
             CreateDeploymentKeyRequest {
                 label: "UserProfile".into(),
                 wave: "w1".into(),
-                install_profile: "user".into(),
+                install_profile: Some(InstallProfile::User),
                 max_uses: 2,
                 ttl_days: 7,
                 requires_approval: false,
@@ -1721,7 +1721,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
             CreateDeploymentKeyRequest {
                 label: "Protected-1".into(),
                 wave: "w1".into(),
-                install_profile: "protected".into(),
+                install_profile: Some(InstallProfile::Protected),
                 max_uses: 1,
                 ttl_days: 7,
                 requires_approval: false,
@@ -2525,7 +2525,7 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
             CreateDeploymentKeyRequest {
                 label: "Fed-Auth".into(),
                 wave: "w1".into(),
-                install_profile: "protected".into(),
+                install_profile: Some(InstallProfile::Protected),
                 max_uses: 2,
                 ttl_days: 7,
                 requires_approval: false,
@@ -2643,32 +2643,30 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
 #[test]
 fn a_console_admitted_boot_key_follows_the_key_policy_and_a_user_profile_key_always_waits() {
     use grdr_model::enrolment::DeviceAdmission;
-    let key = |install_profile: &str, requires_approval: bool| grdr_model::DeploymentKey {
-        id: "key-1".into(),
-        label: "Wave".into(),
-        token_preview: "grdr_wk_x".into(),
-        install_profile: install_profile.into(),
-        wave: String::new(),
-        max_uses: 1,
-        used_count: 0,
-        status: grdr_model::DeploymentKeyStatus::Active,
-        created_at: String::new(),
-        expires_at: String::new(),
-        created_by: String::new(),
-        requires_approval,
-        readers: Vec::new(),
-    };
+    let key =
+        |install_profile: InstallProfile, requires_approval: bool| grdr_model::DeploymentKey {
+            id: "key-1".into(),
+            label: "Wave".into(),
+            token_preview: "grdr_wk_x".into(),
+            install_profile,
+            wave: String::new(),
+            max_uses: 1,
+            used_count: 0,
+            status: grdr_model::DeploymentKeyStatus::Active,
+            created_at: String::new(),
+            expires_at: String::new(),
+            created_by: String::new(),
+            requires_approval,
+            readers: Vec::new(),
+        };
     for (profile, approval, expected) in [
-        ("protected", false, DeviceAdmission::Admitted),
-        ("protected", true, DeviceAdmission::Pending),
-        ("user", false, DeviceAdmission::Pending),
+        (InstallProfile::Protected, false, DeviceAdmission::Admitted),
+        (InstallProfile::Protected, true, DeviceAdmission::Pending),
+        (InstallProfile::User, false, DeviceAdmission::Pending),
     ] {
         let key = key(profile, approval);
-        assert_eq!(
-            super::enrol::boot_key_admission(&key).expect("profile"),
-            expected
-        );
-        if profile == "protected" {
+        assert_eq!(super::enrol::boot_key_admission(&key), expected);
+        if profile == InstallProfile::Protected {
             assert_eq!(
                 crate::store::device_credentials::initial_admission(&key),
                 expected,
@@ -2702,7 +2700,7 @@ async fn admit_deployment_key_rejects_cross_tenant_and_operator_realm() {
             grdr_model::CreateDeploymentKeyRequest {
                 label: "FedIso".into(),
                 wave: String::new(),
-                install_profile: "protected".into(),
+                install_profile: Some(InstallProfile::Protected),
                 max_uses: 2,
                 ttl_days: 1,
                 requires_approval: false,

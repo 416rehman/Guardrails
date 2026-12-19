@@ -3,6 +3,7 @@
 
 use grdr_proto::common as pb;
 
+use crate::error::CodedError;
 use crate::{
     ActionClass, ApprovalGrade, AssuranceLevel, BrowserDlpClass, ControlPoint, ControlStrength,
     DeploymentKeyStatus, GrantScope, IdentityMode, InstallProfile, IntegrationCategory,
@@ -218,6 +219,20 @@ pub fn proto_to_install_profile(val: i32) -> InstallProfile {
     match pb::InstallProfile::try_from(val).ok() {
         Some(pb::InstallProfile::Protected) => InstallProfile::Protected,
         _ => InstallProfile::User,
+    }
+}
+
+/// The profile a request names; `None` when it names none, so the server default applies.
+pub fn proto_to_requested_install_profile(val: i32) -> Result<Option<InstallProfile>, CodedError> {
+    match pb::InstallProfile::try_from(val) {
+        Ok(pb::InstallProfile::Unspecified) => Ok(None),
+        Ok(pb::InstallProfile::User) => Ok(Some(InstallProfile::User)),
+        Ok(pb::InstallProfile::Protected) => Ok(Some(InstallProfile::Protected)),
+        Err(_) => Err(CodedError::new(
+            crate::error::CODE_INVALID_INPUT,
+            format!("Unknown install profile value {val}."),
+            "Use user or protected.",
+        )),
     }
 }
 

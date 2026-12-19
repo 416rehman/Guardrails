@@ -255,9 +255,6 @@ pub struct ConfigSchemaOptions {
     #[prost(message, repeated, tag = "7")]
     #[serde(alias = "residency_zones")]
     pub residency_zones: Vec<ConfigOption>,
-    #[prost(message, repeated, tag = "8")]
-    #[serde(alias = "deployment_key_profiles")]
-    pub deployment_key_profiles: Vec<ConfigOption>,
 }
 
 pub use crate::canonical::common_types::ClockReading;

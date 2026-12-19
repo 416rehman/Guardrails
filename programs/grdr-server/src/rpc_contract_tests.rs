@@ -322,7 +322,7 @@ async fn rate_class_quota_refuses_one_organisation_with_retry_metadata() {
 #[tokio::test]
 async fn idempotency_key_replays_the_first_response_and_refuses_a_different_payload() {
     let (_state, app) = app();
-    let create = json!({"label": "Pilot", "wave": "wave-1", "installProfile": "enforced", "maxUses": 5, "ttlDays": 7});
+    let create = json!({"label": "Pilot", "wave": "wave-1", "installProfile": "protected", "maxUses": 5, "ttlDays": 7});
     let keyed = [("idempotency-key", "create-pilot-key")];
 
     let first = call(&app, CONSOLE_TOK, CREATE_KEY, create.clone(), &keyed).await;
@@ -342,7 +342,7 @@ async fn idempotency_key_replays_the_first_response_and_refuses_a_different_payl
         .count();
     assert_eq!(copies, 1, "the retry created no second key ({created_id})");
 
-    let changed = json!({"label": "Other", "wave": "wave-1", "installProfile": "enforced", "maxUses": 5, "ttlDays": 7});
+    let changed = json!({"label": "Other", "wave": "wave-1", "installProfile": "protected", "maxUses": 5, "ttlDays": 7});
     let reused = call(&app, CONSOLE_TOK, CREATE_KEY, changed, &keyed).await;
     assert_eq!(reused.status, StatusCode::BAD_REQUEST);
     assert_eq!(reason(&reused), "IDEMPOTENCY_KEY_REUSED");

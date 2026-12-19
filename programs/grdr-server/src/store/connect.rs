@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 use grdr_model::{
     AuditEntry, CREDENTIAL_EXPIRY_WARNING_DAYS, CodedError, ConnectConfigResponse,
     CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, DeploymentKey, DeploymentKeyStatus,
-    IntegrationEntry, IntegrationHealthState, MdmRenderRequest, MdmRenderResponse,
+    InstallProfile, IntegrationEntry, IntegrationHealthState, MdmRenderRequest, MdmRenderResponse,
 };
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_wire::enrolment_file::{ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIdentity};
@@ -46,6 +46,18 @@ fn normalized_readers(readers: &[String]) -> Result<Vec<String>, CodedError> {
 }
 
 impl AppState {
+    /// The profile a new key takes when its request names none.
+    pub(super) fn default_install_profile(&self) -> Result<InstallProfile, CodedError> {
+        let name = &self.defaults.config.deployment_key.default_profile;
+        name.parse().map_err(|_| {
+            CodedError::new(
+                CODE_CONNECT_INVALID,
+                format!("The default deployment key profile `{name}` is not an install profile."),
+                "Set deployment_key.default_profile to user or protected.",
+            )
+        })
+    }
+
     pub async fn connect_config(&self, org_id: &str) -> Result<ConnectConfigResponse, CodedError> {
         let deployment_keys = self.deployment_keys(org_id)?;
         let guard = self.inner.read().await;
@@ -70,12 +82,7 @@ impl AppState {
                 otlp
             },
             integrations,
-            deployment_key_profile_options: self
-                .defaults
-                .config
-                .options
-                .deployment_key_profiles
-                .clone(),
+            deployment_key_profile_options: self.defaults.config.options.install_profiles.clone(),
             default_key_profile: self.defaults.config.deployment_key.default_profile.clone(),
             default_key_wave: self.defaults.config.deployment_key.default_wave.clone(),
             default_key_max_uses: self.defaults.config.deployment_key.default_max_uses,
@@ -89,7 +96,7 @@ impl AppState {
         org_id: &str,
         req: CreateDeploymentKeyRequest,
     ) -> Result<CreateDeploymentKeyResponse, CodedError> {
-        self.create_deployment_key_with_auth(org_id, None, req)
+        self.create_deployment_key_as(&test_administrator(org_id), req)
             .await
     }
 
@@ -98,16 +105,7 @@ impl AppState {
         auth: &AuthContext,
         req: CreateDeploymentKeyRequest,
     ) -> Result<CreateDeploymentKeyResponse, CodedError> {
-        self.create_deployment_key_with_auth(&auth.tenant_id, Some(auth), req)
-            .await
-    }
-
-    async fn create_deployment_key_with_auth(
-        &self,
-        org_id: &str,
-        auth: Option<&AuthContext>,
-        req: CreateDeploymentKeyRequest,
-    ) -> Result<CreateDeploymentKeyResponse, CodedError> {
+        let org_id = auth.tenant_id.as_str();
         let key_defaults = &self.defaults.config.deployment_key;
         let label = req.label.trim();
         let readers = normalized_readers(&req.readers)?;
@@ -160,18 +158,16 @@ impl AppState {
         let mut plaintext_token = Zeroizing::new(format!("grdr_wk_{}", suffix.as_str()));
         let key_id = format!("key-{}", Uuid::now_v7().simple());
 
-        let actor = auth
-            .map(|a| a.principal_id.clone())
-            .unwrap_or_else(|| "console-operator".into());
+        let install_profile = match req.install_profile {
+            Some(profile) => profile,
+            None => self.default_install_profile()?,
+        };
+        let actor = auth.principal_id.clone();
         let key = DeploymentKey {
             id: key_id,
             label: label.to_string(),
             token_preview: format!("grdr_wk_{preview_part}"),
-            install_profile: if req.install_profile.trim().is_empty() {
-                key_defaults.default_profile.clone()
-            } else {
-                req.install_profile.trim().to_string()
-            },
+            install_profile,
             wave: if req.wave.trim().is_empty() {
                 key_defaults.default_wave.clone()
             } else {
@@ -191,10 +187,7 @@ impl AppState {
             "Issued deployment key `{}` (quota {})",
             key.label, key.max_uses
         );
-        let summary = match auth {
-            Some(ctx) => ctx.with_confirm_note(base_summary),
-            None => base_summary,
-        };
+        let summary = auth.with_confirm_note(base_summary);
         let mut guard = self.inner.write().await;
         self.issue_deployment_credential(org_id, &key, &plaintext_token)?;
         let entry = AuditEntry {
@@ -211,9 +204,7 @@ impl AppState {
             let _ = self.remove_deployment_credential(&key.id);
             return Err(err);
         }
-        if let Some(ctx) = auth {
-            ctx.mark_confirm_audit_recorded();
-        }
+        auth.mark_confirm_audit_recorded();
 
         Ok(CreateDeploymentKeyResponse {
             key,
@@ -227,7 +218,8 @@ impl AppState {
         org_id: &str,
         id: &str,
     ) -> Result<DeploymentKey, CodedError> {
-        self.revoke_deployment_key_with_auth(org_id, None, id).await
+        self.revoke_deployment_key_as(&test_administrator(org_id), id)
+            .await
     }
 
     pub(crate) async fn revoke_deployment_key_as(
@@ -235,28 +227,14 @@ impl AppState {
         auth: &AuthContext,
         id: &str,
     ) -> Result<DeploymentKey, CodedError> {
-        self.revoke_deployment_key_with_auth(&auth.tenant_id, Some(auth), id)
-            .await
-    }
-
-    async fn revoke_deployment_key_with_auth(
-        &self,
-        org_id: &str,
-        auth: Option<&AuthContext>,
-        id: &str,
-    ) -> Result<DeploymentKey, CodedError> {
+        let org_id = auth.tenant_id.as_str();
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
         let (updated, previous_status) = self.revoke_deployment_credential(org_id, id)?;
 
-        let actor = auth
-            .map(|ctx| ctx.principal_id.clone())
-            .unwrap_or_else(|| "console-operator".into());
+        let actor = auth.principal_id.clone();
         let base_summary = format!("Revoked deployment key `{}`", updated.label);
-        let summary = match auth {
-            Some(ctx) => ctx.with_confirm_note(base_summary),
-            None => base_summary,
-        };
+        let summary = auth.with_confirm_note(base_summary);
         let entry = AuditEntry {
             id: format!("aud-{}", Uuid::now_v7().simple()),
             kind: "connect.key.revoked".into(),
@@ -271,9 +249,7 @@ impl AppState {
             let _ = self.restore_deployment_status(&updated.id, previous_status);
             return Err(err);
         }
-        if let Some(ctx) = auth {
-            ctx.mark_confirm_audit_recorded();
-        }
+        auth.mark_confirm_audit_recorded();
         Ok(updated)
     }
 
@@ -401,6 +377,7 @@ impl AppState {
         &self,
         org_id: &str,
         id: &str,
+        actor: &str,
     ) -> Result<IntegrationEntry, CodedError> {
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
@@ -443,7 +420,7 @@ impl AppState {
                 policy_change: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: "integration.readiness.checked".into(),
-                actor: "console-operator".into(),
+                actor: actor.to_owned(),
                 summary: format!("Checked readiness for `{}`", updated.name),
                 target: updated.id.clone(),
                 timestamp: now,
@@ -452,5 +429,19 @@ impl AppState {
         );
         self.persist_store(&guard)?;
         Ok(updated)
+    }
+}
+
+#[cfg(test)]
+fn test_administrator(org_id: &str) -> AuthContext {
+    AuthContext {
+        principal_id: "acc_test_administrator".into(),
+        tenant_id: org_id.into(),
+        plane: crate::auth::AuthPlane::Console,
+        kind: crate::auth::PrincipalKind::Person,
+        roles: Vec::new(),
+        token_scopes: None,
+        sponsor: None,
+        confirmation: crate::auth::ConfirmAssertion::None,
     }
 }

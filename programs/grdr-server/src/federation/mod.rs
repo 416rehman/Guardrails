@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 mod authzen_resources;
+#[cfg(test)]
+mod deployment_key_tests;
 mod enrol;
 mod enrol_json;
 mod enrol_validate;

@@ -368,24 +368,17 @@ tone = "block"
 
 [[entry]]
 enum = "InstallProfile"
-value = "standard"
-label = "install_profile.standard"
-icon = "security.shield"
-tone = "neutral"
-
-[[entry]]
-enum = "InstallProfile"
-value = "enforced"
-label = "install_profile.enforced"
+value = "protected"
+label = "install_profile.protected"
 icon = "assurance.al4"
 tone = "success"
 
 [[entry]]
 enum = "InstallProfile"
-value = "watch"
-label = "install_profile.watch"
-icon = "mode.watch"
-tone = "info"
+value = "user"
+label = "install_profile.user"
+icon = "security.shield"
+tone = "neutral"
 
 [[entry]]
 enum = "BrowserDlpClass"
