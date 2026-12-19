@@ -65,6 +65,37 @@ fn migration_stdin_config_err() -> CodedError {
 }
 
 impl EmbeddedStorage {
+    /// Opens the storage a backend names. The memory backend has none.
+    pub(crate) fn open_backend(
+        backend: &StorageBackend,
+        policy: BackendTransportPolicy,
+        trust: BackendTrust<'_>,
+    ) -> Result<Option<Self>, CodedError> {
+        match backend {
+            StorageBackend::Memory => Ok(None),
+            StorageBackend::Disk(dir) => Self::open(dir).map(Some),
+            StorageBackend::Ha {
+                postgres_dsn,
+                object_store_dir,
+                state_dir,
+            } => Self::open_ha(state_dir, object_store_dir, postgres_dsn, policy, trust).map(Some),
+            StorageBackend::Distributed {
+                postgres_dsn,
+                nats_url,
+                object_store_dir,
+                state_dir,
+            } => Self::open_distributed(
+                state_dir,
+                object_store_dir,
+                postgres_dsn,
+                nats_url,
+                policy,
+                trust,
+            )
+            .map(Some),
+        }
+    }
+
     pub(crate) fn open(dir: &Path) -> Result<Self, CodedError> {
         let lease = LeaseConfig::exclusive(&limits()?);
         Self::open_embedded(dir, lease)

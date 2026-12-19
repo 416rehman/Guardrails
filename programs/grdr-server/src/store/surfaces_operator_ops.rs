@@ -147,22 +147,7 @@ impl AppState {
                         CodedError::new(CODE_NOT_FOUND, "Target missing.", "Reload.").into(),
                     );
                 };
-                match &probe {
-                    Ok(detail) => {
-                        slot.status = TargetHealthLifecycle::Healthy;
-                        slot.circuit_state = "closed".to_owned();
-                        slot.failure_count = 0;
-                        slot.detail = detail.clone();
-                    }
-                    Err(reason) => {
-                        slot.status = TargetHealthLifecycle::Degraded;
-                        slot.circuit_state = "half_open".to_owned();
-                        slot.failure_count = slot.failure_count.saturating_add(1);
-                        slot.detail = reason.clone();
-                    }
-                }
-                slot.latency_ms = elapsed_ms;
-                slot.last_checked_at = now.to_string();
+                record_probe(slot, &probe, elapsed_ms, now);
                 let audit = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
                     kind: "operator.target.probe".to_owned(),
@@ -184,7 +169,7 @@ impl AppState {
     }
 
     /// Runs one live probe. `Ok` says what was checked; `Err` says why the target is degraded.
-    async fn probe_target(&self, probe: TargetProbe) -> Result<String, String> {
+    pub(super) async fn probe_target(&self, probe: TargetProbe) -> Result<String, String> {
         match probe {
             TargetProbe::OperatorStore => self.probe_operator_store(),
             TargetProbe::OperatorAudit => self
@@ -430,6 +415,31 @@ pub(crate) fn compute_compat_matrix(
         })
         .collect();
     Ok((entries, eval.overall_compatible))
+}
+
+/// Stores what one probe found on the target's health record.
+pub(super) fn record_probe(
+    slot: &mut TargetHealthRecord,
+    probe: &Result<String, String>,
+    elapsed_ms: u32,
+    now: Timestamp,
+) {
+    match probe {
+        Ok(detail) => {
+            slot.status = TargetHealthLifecycle::Healthy;
+            slot.circuit_state = "closed".to_owned();
+            slot.failure_count = 0;
+            slot.detail.clone_from(detail);
+        }
+        Err(reason) => {
+            slot.status = TargetHealthLifecycle::Degraded;
+            slot.circuit_state = "half_open".to_owned();
+            slot.failure_count = slot.failure_count.saturating_add(1);
+            slot.detail.clone_from(reason);
+        }
+    }
+    slot.latency_ms = elapsed_ms;
+    slot.last_checked_at = now.to_string();
 }
 
 pub(crate) fn target_to_proto(t: &TargetHealthRecord) -> TargetHealthEntry {

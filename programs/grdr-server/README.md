@@ -86,7 +86,15 @@ The S3 endpoint, bucket, region and path-style settings drive preflight checks. 
 
 The server also accepts `--memory`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset; a value below `server.rest.min_body_bytes` stops the server at startup).
 
+A boot file holds only what the server needs before its database answers. A setting the operator plane changes, such as `[retention]`, `[privacy]` or `[capture]`, is a runtime setting: putting one in the boot file stops the start with `GRDR-CFG-0031`, names the key and says it is a runtime setting. Change it in the Operator app instead.
+
 For containers and Kubernetes see [`deploy/`](../../deploy/).
+
+### Runtime settings
+
+The Operator app stages a revision, shows its diff and applies it. An apply takes effect as `applying`, then each target that decides the outcome (the relational store, the operator audit ledger and the event lake) reports its health within `server.operator.settings_apply_timeout_s`. If all are healthy the revision becomes `applied`. If one reports a problem or stays silent, the server puts the previous revision back, marks the new one `rolled_back`, answers the apply with `GRDR-OPERATOR-0004` naming the target and its reason, and writes `operator.config.auto_rolled_back` to the operator audit log. A rolled-back revision is final: fix the target, then stage and apply again. The OTLP exporter only reports; switching it off is a choice, not a failure.
+
+The `ha` and `distributed` profiles keep the applied revision in `runtime-settings.json` in the state directory, signed under a key derived from the server's own key and replaced atomically. If the relational store cannot be reached when the server starts, the server loads that revision, answers `/livez` and refuses `/readyz` on the management listener, retries the store every `server.relational.schema_health_interval_ms`, and starts normally in the same process once the store answers. While it waits it cannot change settings (`GRDR-OPERATOR-0005`). A server that never saved a revision, or whose file was edited or came from another server, does not start on it and exits with the store's own error. Do not copy the file between servers.
 
 ## Token issuer and workload trust
 

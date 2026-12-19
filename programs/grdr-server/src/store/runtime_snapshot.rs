@@ -1,0 +1,409 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! The last applied runtime settings revision, kept on local disk (`20-O-3`, `D-56`). A server
+//! that restarts while the relational store is unreachable starts on it instead of refusing to
+//! start. The file is replaced atomically and signed under a key derived from the server key, so
+//! a torn, edited or foreign file is refused rather than trusted.
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use grdr_crypto::{SigningKeypair, domain_sha256_digest, verify_bytes};
+use grdr_model::CodedError;
+use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
+use grdr_peer_os::PeerError;
+use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
+use grdr_peer_os::local_fs::atomic_write_private_in_verified_dir;
+use grdr_rel_postgres::{CODE_PG_IO, CODE_PG_WIRE};
+use serde::{Deserialize, Serialize};
+
+use super::operator_realm::RealmSource;
+use super::surfaces_types::{ConfigRevLifecycle, OperatorConfigSnapshot, OperatorGovernanceState};
+use super::{AppState, StorageBackend};
+
+pub(crate) const RUNTIME_SETTINGS_FILE: &str = "runtime-settings.json";
+const SIGNING_KEY_DOMAIN: &str = "grdr.operator.runtime-settings-key.v1";
+const SIGNATURE_DOMAIN: &str = "grdr.operator.runtime-settings.v1";
+const FORMAT_VERSION: u8 = 1;
+
+/// The revision an operator last applied: what a restart without the relational store runs on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AppliedRuntimeSettings {
+    pub revision_id: String,
+    pub version: u64,
+    pub applied_at: String,
+    pub config: OperatorConfigSnapshot,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Envelope {
+    format: u8,
+    key_id: String,
+    payload: String,
+    signature: String,
+}
+
+/// The snapshot file of one state directory, and the revision it holds, so that recording the
+/// revision already on disk writes nothing.
+pub(crate) struct RuntimeSnapshotFile {
+    path: PathBuf,
+    key: SigningKeypair,
+    max_bytes: u64,
+    written: Mutex<Option<AppliedRuntimeSettings>>,
+}
+
+/// The revision a server runs on after it started without the relational store, and why.
+pub(crate) struct ResumedFromSnapshot {
+    pub settings: AppliedRuntimeSettings,
+    pub store_error: CodedError,
+}
+
+/// Where a server records its applied revision. Only the cluster profiles keep one: the
+/// embedded profile has no relational store to lose.
+#[derive(Clone)]
+pub(crate) enum RuntimeSnapshots {
+    Off,
+    Local(Arc<RuntimeSnapshotFile>),
+}
+
+impl AppState {
+    /// The revision this server runs on while it has no relational store.
+    pub(crate) fn snapshot_only_revision(&self) -> Option<&str> {
+        match self.operator_realm.source() {
+            RealmSource::SharedStore => None,
+            RealmSource::LocalSnapshot { revision_id } => Some(revision_id),
+        }
+    }
+}
+
+impl AppliedRuntimeSettings {
+    /// The applied revision of a governance record, if it has one.
+    pub(crate) fn of(governance: &OperatorGovernanceState) -> Option<Self> {
+        let applied = governance
+            .revisions
+            .iter()
+            .find(|revision| revision.state == ConfigRevLifecycle::Applied)?;
+        Some(Self {
+            revision_id: applied.revision_id.clone(),
+            version: applied.version,
+            applied_at: applied.applied_at.clone().unwrap_or_default(),
+            config: applied.config.clone(),
+        })
+    }
+}
+
+impl RuntimeSnapshots {
+    pub(crate) fn for_backend(
+        backend: &StorageBackend,
+        server_key: &SigningKeypair,
+        max_bytes: u64,
+    ) -> Self {
+        match backend {
+            StorageBackend::Ha { state_dir, .. }
+            | StorageBackend::Distributed { state_dir, .. } => Self::Local(Arc::new(
+                RuntimeSnapshotFile::new(state_dir, server_key, max_bytes),
+            )),
+            StorageBackend::Memory | StorageBackend::Disk(_) => Self::Off,
+        }
+    }
+
+    pub(crate) fn load(&self) -> Result<Option<AppliedRuntimeSettings>, CodedError> {
+        match self {
+            Self::Off => Ok(None),
+            Self::Local(file) => file.load(),
+        }
+    }
+
+    /// What a start does when the relational store cannot be reached: it runs on the saved
+    /// revision. Any other failure, an unreadable snapshot and a server that never saved one
+    /// included, stops the start with the store's own error.
+    pub(crate) fn resume_without_store(
+        &self,
+        store_error: CodedError,
+    ) -> Result<ResumedFromSnapshot, CodedError> {
+        if !matches!(store_error.code.as_str(), CODE_PG_IO | CODE_PG_WIRE) {
+            return Err(store_error);
+        }
+        match self.load() {
+            Ok(Some(settings)) => {
+                tracing::warn!(
+                    code = %store_error.code,
+                    revision = %settings.revision_id,
+                    "the relational store is unreachable; running on the last applied runtime settings revision"
+                );
+                Ok(ResumedFromSnapshot {
+                    settings,
+                    store_error,
+                })
+            }
+            Ok(None) => Err(store_error),
+            Err(snapshot_error) => {
+                tracing::error!(
+                    code = %snapshot_error.code,
+                    "the local runtime settings snapshot cannot be used"
+                );
+                Err(store_error)
+            }
+        }
+    }
+
+    /// Keeps the applied revision of `governance` on disk. A write that fails leaves the previous
+    /// snapshot in place and is logged: the revision is applied either way, and a restart
+    /// without the store would then run on the older one.
+    pub(crate) fn record(&self, governance: &OperatorGovernanceState) {
+        let Self::Local(file) = self else {
+            return;
+        };
+        let Some(applied) = AppliedRuntimeSettings::of(governance) else {
+            return;
+        };
+        if let Err(err) = file.record(&applied) {
+            tracing::error!(
+                code = %err.code,
+                revision = %applied.revision_id,
+                "the applied runtime settings revision could not be saved locally"
+            );
+        }
+    }
+}
+
+impl RuntimeSnapshotFile {
+    fn new(state_dir: &Path, server_key: &SigningKeypair, max_bytes: u64) -> Self {
+        Self {
+            path: state_dir.join(RUNTIME_SETTINGS_FILE),
+            key: SigningKeypair::from_seed(domain_sha256_digest(
+                SIGNING_KEY_DOMAIN,
+                server_key.seed_b64().as_bytes(),
+            )),
+            max_bytes,
+            written: Mutex::new(None),
+        }
+    }
+
+    fn load(&self) -> Result<Option<AppliedRuntimeSettings>, CodedError> {
+        let Some(raw) = self.read_bounded()? else {
+            return Ok(None);
+        };
+        let envelope: Envelope = serde_json::from_slice(&raw).map_err(|_| self.corrupt())?;
+        if envelope.format != FORMAT_VERSION || envelope.key_id != self.key.key_id() {
+            return Err(self.corrupt());
+        }
+        verify_bytes(
+            &self.key.public_key_b64(),
+            SIGNATURE_DOMAIN,
+            envelope.payload.as_bytes(),
+            &envelope.signature,
+        )
+        .map_err(|_| self.corrupt())?;
+        serde_json::from_str(&envelope.payload)
+            .map(Some)
+            .map_err(|_| self.corrupt())
+    }
+
+    fn record(&self, applied: &AppliedRuntimeSettings) -> Result<(), CodedError> {
+        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        if written.as_ref() == Some(applied) {
+            return Ok(());
+        }
+        let payload = serde_json::to_string(applied).map_err(|err| self.io(&err.to_string()))?;
+        let envelope = Envelope {
+            format: FORMAT_VERSION,
+            key_id: self.key.key_id().to_owned(),
+            signature: self.key.sign_bytes(SIGNATURE_DOMAIN, payload.as_bytes()),
+            payload,
+        };
+        let bytes = serde_json::to_vec(&envelope).map_err(|err| self.io(&err.to_string()))?;
+        atomic_write_private_in_verified_dir(&self.path, &bytes).map_err(|err| self.io(&err))?;
+        *written = Some(applied.clone());
+        Ok(())
+    }
+
+    fn read_bounded(&self) -> Result<Option<Vec<u8>>, CodedError> {
+        let file = match open_nofollow_file(&self.path, OpenNofollowAccess::ReadOnly, 0) {
+            Ok(file) => file,
+            Err(PeerError::PathNotFound(_)) => return Ok(None),
+            Err(err) => return Err(self.io(&err.to_string())),
+        };
+        let mut raw = Vec::new();
+        file.take(self.max_bytes.saturating_add(1))
+            .read_to_end(&mut raw)
+            .map_err(|err| self.io(&err.to_string()))?;
+        if u64::try_from(raw.len()).is_ok_and(|len| len > self.max_bytes) {
+            return Err(self.corrupt());
+        }
+        Ok(Some(raw))
+    }
+
+    fn io(&self, detail: &str) -> CodedError {
+        CodedError::new(
+            CODE_STORE_IO,
+            format!(
+                "The runtime settings snapshot {} could not be used: {detail}",
+                self.path.display()
+            ),
+            "Check that the state directory is writable by the server account.",
+        )
+    }
+
+    fn corrupt(&self) -> CodedError {
+        CodedError::new(
+            CODE_STORE_CORRUPT,
+            format!(
+                "The runtime settings snapshot {} is damaged, edited or from another server.",
+                self.path.display()
+            ),
+            "Delete the file; the server writes a new one from the relational store.",
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::surfaces_types::OperatorRevisionRecord;
+
+    fn config(version: u64) -> OperatorConfigSnapshot {
+        OperatorConfigSnapshot {
+            revision_id: format!("cfg-rev-{version}"),
+            version,
+            capture_level: "metadata-only".to_owned(),
+            privacy_profile: "standard".to_owned(),
+            retention_preset: "default".to_owned(),
+            hot_days: 30,
+            activity_days: 90,
+            decision_days: 365,
+            audit_days: 365,
+            otlp_enabled: false,
+            release_channel: "stable".to_owned(),
+            summary: "test".to_owned(),
+        }
+    }
+
+    fn governance(applied_version: u64) -> OperatorGovernanceState {
+        let revision = |version: u64, state| OperatorRevisionRecord {
+            revision_id: format!("cfg-rev-{version}"),
+            version,
+            state,
+            author: "op".to_owned(),
+            summary: "test".to_owned(),
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            applied_at: Some("2026-01-02T00:00:00Z".to_owned()),
+            diff_lines: Vec::new(),
+            config: config(version),
+        };
+        OperatorGovernanceState {
+            current: config(applied_version),
+            revisions: vec![
+                revision(
+                    applied_version.saturating_add(1),
+                    ConfigRevLifecycle::Validated,
+                ),
+                revision(applied_version, ConfigRevLifecycle::Applied),
+                revision(1, ConfigRevLifecycle::Superseded),
+            ],
+            target_upgrade_version: "0.1.0".to_owned(),
+            targets: Vec::new(),
+            drills: Vec::new(),
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = crate::boot_config::private_test_base_dir().join(format!(
+            "grdr-runtime-snapshot-{name}-{}",
+            std::process::id()
+        ));
+        crate::boot_config::create_private_scratch_dir(&dir);
+        dir
+    }
+
+    fn file(dir: &Path, seed: u8) -> RuntimeSnapshotFile {
+        RuntimeSnapshotFile::new(dir, &SigningKeypair::from_seed([seed; 32]), 65_536)
+    }
+
+    #[test]
+    fn the_applied_revision_round_trips_and_other_states_are_not_saved() {
+        let dir = scratch("round-trip");
+        let snapshot = file(&dir, 1);
+        assert_eq!(snapshot.load().unwrap(), None);
+        let applied = AppliedRuntimeSettings::of(&governance(2)).unwrap();
+        assert_eq!(applied.revision_id, "cfg-rev-2");
+        snapshot.record(&applied).unwrap();
+        assert_eq!(snapshot.load().unwrap(), Some(applied));
+        let mut no_applied = governance(2);
+        no_applied
+            .revisions
+            .retain(|r| r.state != ConfigRevLifecycle::Applied);
+        assert_eq!(AppliedRuntimeSettings::of(&no_applied), None);
+    }
+
+    #[test]
+    fn an_edited_file_is_refused() {
+        let dir = scratch("edited");
+        let snapshot = file(&dir, 1);
+        snapshot
+            .record(&AppliedRuntimeSettings::of(&governance(2)).unwrap())
+            .unwrap();
+        let text = std::fs::read_to_string(dir.join(RUNTIME_SETTINGS_FILE)).unwrap();
+        let widened = text.replace("metadata-only", "metadata-and-signals");
+        assert_ne!(text, widened);
+        std::fs::write(dir.join(RUNTIME_SETTINGS_FILE), widened).unwrap();
+        assert_eq!(file(&dir, 1).load().unwrap_err().code, CODE_STORE_CORRUPT);
+    }
+
+    #[test]
+    fn a_file_signed_by_another_server_is_refused() {
+        let dir = scratch("foreign");
+        file(&dir, 1)
+            .record(&AppliedRuntimeSettings::of(&governance(2)).unwrap())
+            .unwrap();
+        assert_eq!(file(&dir, 2).load().unwrap_err().code, CODE_STORE_CORRUPT);
+    }
+
+    #[test]
+    fn a_truncated_or_oversized_file_is_refused() {
+        let dir = scratch("truncated");
+        let snapshot = file(&dir, 1);
+        snapshot
+            .record(&AppliedRuntimeSettings::of(&governance(2)).unwrap())
+            .unwrap();
+        let bytes = std::fs::read(dir.join(RUNTIME_SETTINGS_FILE)).unwrap();
+        let half = bytes.len() / 2;
+        std::fs::write(dir.join(RUNTIME_SETTINGS_FILE), &bytes[..half]).unwrap();
+        assert_eq!(snapshot.load().unwrap_err().code, CODE_STORE_CORRUPT);
+        std::fs::write(dir.join(RUNTIME_SETTINGS_FILE), &bytes).unwrap();
+        let small = RuntimeSnapshotFile::new(&dir, &SigningKeypair::from_seed([1; 32]), 16);
+        assert_eq!(small.load().unwrap_err().code, CODE_STORE_CORRUPT);
+    }
+
+    #[test]
+    fn recording_the_revision_already_on_disk_writes_nothing() {
+        let dir = scratch("idempotent");
+        let snapshot = file(&dir, 1);
+        let applied = AppliedRuntimeSettings::of(&governance(2)).unwrap();
+        snapshot.record(&applied).unwrap();
+        std::fs::remove_file(dir.join(RUNTIME_SETTINGS_FILE)).unwrap();
+        snapshot.record(&applied).unwrap();
+        assert!(!dir.join(RUNTIME_SETTINGS_FILE).exists());
+        let next = AppliedRuntimeSettings::of(&governance(3)).unwrap();
+        snapshot.record(&next).unwrap();
+        assert_eq!(snapshot.load().unwrap(), Some(next));
+    }
+
+    #[test]
+    fn only_the_cluster_profiles_keep_a_snapshot() {
+        let key = SigningKeypair::from_seed([1; 32]);
+        let off = RuntimeSnapshots::for_backend(&StorageBackend::Memory, &key, 65_536);
+        assert!(matches!(off, RuntimeSnapshots::Off));
+        let ha = StorageBackend::Ha {
+            postgres_dsn: grdr_crypto::Zeroizing::new(String::new()),
+            object_store_dir: PathBuf::from("objects"),
+            state_dir: PathBuf::from("state"),
+        };
+        assert!(matches!(
+            RuntimeSnapshots::for_backend(&ha, &key, 65_536),
+            RuntimeSnapshots::Local(_)
+        ));
+    }
+}

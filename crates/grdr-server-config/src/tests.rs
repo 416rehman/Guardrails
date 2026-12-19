@@ -178,6 +178,44 @@ fn environment_overrides_file_and_flags_override_environment() {
 }
 
 #[test]
+fn a_runtime_setting_in_the_boot_file_is_refused_by_name_and_tier() {
+    for (name, text, key) in [
+        (
+            "section",
+            "[retention]\npreset = \"default\"\n",
+            "retention",
+        ),
+        (
+            "nested",
+            "[server.api]\nprivacy = \"standard\"\n",
+            "privacy",
+        ),
+        (
+            "capture",
+            "[capture]\nlevel = \"metadata-only\"\n",
+            "capture",
+        ),
+    ] {
+        let path = write_file(name, text);
+        let err = BootSettings::load_unchecked(Some(&path), &no_env).unwrap_err();
+        assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID, "{name}");
+        assert!(err.message.contains(&format!("`{key}`")), "{}", err.message);
+        assert!(err.message.contains("runtime setting"), "{}", err.message);
+        assert!(err.next_step.contains("Operator app"), "{}", err.next_step);
+    }
+}
+
+#[test]
+fn only_the_default_tables_are_runtime_settings() {
+    assert!(is_runtime_setting("retention"));
+    assert!(is_runtime_setting("deployment_key"));
+    assert!(!is_runtime_setting("options"));
+    assert!(!is_runtime_setting("schema"));
+    assert!(!is_runtime_setting("server"));
+    assert!(!is_runtime_setting("smtp"));
+}
+
+#[test]
 fn unknown_key_fails_with_coded_error_naming_it() {
     let path = write_file(
         "unknown",

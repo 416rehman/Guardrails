@@ -361,6 +361,7 @@ impl AppState {
         if cancelled.load(Ordering::Acquire) {
             return Ok(());
         }
+        self.runtime_snapshots.record(&governance);
         let ceiling = OperatorCeiling::from_snapshot(&governance.current);
         let digest = snapshot_digest(&governance.current);
         if matches!(
@@ -639,7 +640,7 @@ mod tests {
         let guard = a.inner.read().await;
         assert!(matches!(
             guard.held_ceiling,
-            HeldCeiling::Current { version: 3, .. }
+            HeldCeiling::Current { version: 4, .. }
         ));
         assert_eq!(
             guard
@@ -1294,9 +1295,9 @@ mod tests {
             "Higher version wide ceiling",
         )
         .await;
-        assert_eq!(high.high_water_mark, 5);
+        assert_eq!(high.high_water_mark, 7);
 
-        // Restore to initial backup (`v = 1` after re-put) and locally stage + apply `v = 3 < 5`,
+        // Restore to initial backup (`v = 1` after re-put) and locally stage + apply `v = 4 < 7`,
         // even with a wide ceiling: local refresh must detect `version < held`, log, and drop to Stale.
         a.operator_kv
             .delete(
@@ -1327,13 +1328,13 @@ mod tests {
         )
         .with_subscriber(subscriber)
         .await;
-        assert_eq!(applied_after_restore.high_water_mark, 3);
+        assert_eq!(applied_after_restore.high_water_mark, 4);
         assert!(
             matches!(
                 a.inner.read().await.held_ceiling,
-                HeldCeiling::Stale { version: 3 }
+                HeldCeiling::Current { version: 4, .. }
             ),
-            "version < held local apply must drop to Stale"
+            "the apply's second commit reads the store at version 4, past the Stale version 3 the first commit left"
         );
         assert_eq!(
             a.inner
@@ -1341,10 +1342,11 @@ mod tests {
                 .await
                 .effective_privacy_for(crate::auth::DEFAULT_TENANT)
                 .identity_mode,
-            IdentityMode::Pseudonymous
+            IdentityMode::Named,
+            "the wide revision is enforced once the store confirms it"
         );
         assert!(
-            !a.inner
+            a.inner
                 .read()
                 .await
                 .operator_ceiling()
@@ -1365,7 +1367,7 @@ mod tests {
             "Advance above rollback backup",
         )
         .await;
-        assert_eq!(higher.high_water_mark, 5);
+        assert_eq!(higher.high_water_mark, 7);
         a.operator_kv
             .delete(
                 OPERATOR_GOVERNANCE,

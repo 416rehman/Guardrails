@@ -36,13 +36,17 @@ use crate::connect_error::ApiError;
 
 use super::AppState;
 use super::kv::{DurableKv, Expect, KvError, Versioned};
-use super::surfaces_types::OperatorGovernanceState;
+use super::runtime_snapshot::AppliedRuntimeSettings;
+use super::surfaces_types::{ConfigRevLifecycle, OperatorGovernanceState, OperatorRevisionRecord};
 
 pub(crate) use history::AuditHistory;
 pub(crate) use ledger::{OperatorAuditRecord, OperatorAuditSpec};
 pub(crate) use ledger_ops::CODE_OPERATOR_AUDIT_TAMPERED;
 
 pub(super) const KEY_OPERATOR_STATE: &str = "state";
+/// Operator changes need the relational store, which a server started on its local snapshot
+/// does not have.
+pub(crate) const CODE_OPERATOR_STORE_UNAVAILABLE: &str = "GRDR-OPERATOR-0005";
 /// The actor recorded for changes and maintenance the server makes on its own.
 pub(crate) const SERVER_ACTOR: &str = "server";
 
@@ -52,7 +56,16 @@ pub(crate) struct OperatorPrecondition<'a> {
     pub if_match: Option<&'a str>,
 }
 
+/// Whether the realm's governance lives in the shared store or was rebuilt from the local
+/// snapshot of a server that started without it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RealmSource {
+    SharedStore,
+    LocalSnapshot { revision_id: String },
+}
+
 pub(crate) struct OperatorRealmStore {
+    source: RealmSource,
     audit_key: SigningKeypair,
     max_audit_entries: usize,
     audit_segment_entries: usize,
@@ -89,18 +102,83 @@ impl OperatorRealmStore {
                 Err(err) => return Err(ledger_ops::kv_io_error(err)),
             }
         }
-        let store = Self {
+        let store = Self::new(RealmSource::SharedStore, server_key, limits);
+        if let Err(err) = store.verified_history(kv) {
+            tracing::error!(code = %err.code, "operator audit ledger failed verification at start");
+        }
+        Ok(store)
+    }
+
+    fn new(
+        source: RealmSource,
+        server_key: &SigningKeypair,
+        limits: &ServerOperatorLimits,
+    ) -> Self {
+        Self {
+            source,
             audit_key: ledger::derive_audit_key(server_key),
             max_audit_entries: limits.max_audit_entries.max(1),
             audit_segment_entries: limits.audit_archive_segment_entries.max(1),
             cas_attempts: limits.cas_attempts.max(1),
             archive: archive::VerifiedArchive::default(),
             gate: Mutex::new(()),
-        };
-        if let Err(err) = store.verified_history(kv) {
-            tracing::error!(code = %err.code, "operator audit ledger failed verification at start");
         }
-        Ok(store)
+    }
+
+    /// A realm for a server that started without the relational store. `kv` is process-local:
+    /// the applied revision of the local snapshot is its whole governance, and every change is
+    /// refused until a restart finds the store again.
+    pub(crate) fn from_snapshot(
+        kv: &DurableKv,
+        server_key: &SigningKeypair,
+        limits: &ServerOperatorLimits,
+        defaults: &grdr_wire::defaults::ResolvedDefaults,
+        applied: &AppliedRuntimeSettings,
+    ) -> Result<Self, CodedError> {
+        let mut governance = seed::seeded_operator_governance(Timestamp::now(), &defaults.config)?;
+        governance.current = applied.config.clone();
+        governance.revisions = vec![OperatorRevisionRecord {
+            revision_id: applied.revision_id.clone(),
+            version: applied.version,
+            state: ConfigRevLifecycle::Applied,
+            author: SERVER_ACTOR.to_owned(),
+            summary: applied.config.summary.clone(),
+            created_at: applied.applied_at.clone(),
+            applied_at: Some(applied.applied_at.clone()),
+            diff_lines: Vec::new(),
+            config: applied.config.clone(),
+        }];
+        kv.put(
+            OPERATOR_GOVERNANCE,
+            KEY_OPERATOR_STATE,
+            Expect::Absent,
+            &governance,
+        )
+        .map_err(ledger_ops::kv_io_error)?;
+        Ok(Self::new(
+            RealmSource::LocalSnapshot {
+                revision_id: applied.revision_id.clone(),
+            },
+            server_key,
+            limits,
+        ))
+    }
+
+    pub(crate) fn source(&self) -> &RealmSource {
+        &self.source
+    }
+
+    fn require_shared_store(&self) -> Result<(), CodedError> {
+        match &self.source {
+            RealmSource::SharedStore => Ok(()),
+            RealmSource::LocalSnapshot { revision_id } => Err(CodedError::new(
+                CODE_OPERATOR_STORE_UNAVAILABLE,
+                format!(
+                    "The relational store is unreachable, so this server runs on settings revision {revision_id} and cannot change them."
+                ),
+                "Restore the relational store; the server loads it again on its own.",
+            )),
+        }
     }
 
     pub(crate) fn snapshot_governance(
@@ -150,6 +228,7 @@ impl OperatorRealmStore {
         H: FnMut(T, &Mutated<R>) -> HFut,
         HFut: std::future::Future<Output = ()>,
     {
+        self.require_shared_store()?;
         let _gate = self.gate.lock().await;
         for attempt in 0..self.cas_attempts {
             let loaded = load_governance(kv)?.ok_or_else(missing_governance_err)?;
@@ -202,6 +281,7 @@ impl OperatorRealmStore {
         kv: &DurableKv,
         spec: &OperatorAuditSpec,
     ) -> Result<OperatorAuditRecord, CodedError> {
+        self.require_shared_store()?;
         let _gate = self.gate.lock().await;
         let spec = spec.clone();
         self.off_runtime(kv, move |store, kv| store.append(kv, &spec))

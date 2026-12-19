@@ -18,6 +18,12 @@ creates the deployment id in it. The server adopts its id there and
 `grdr server keys` binds the online deployment keys to the same id, so the two
 never disagree.
 
+A boot file holds only boot keys. A key that names a runtime setting (a table of
+[`contracts/defaults.toml`](../../contracts/defaults.toml) such as `retention`, `privacy`
+or `capture`) stops the start with `GRDR-CFG-0031`, which says the key is a runtime
+setting to change in the Operator app. Any other unknown key fails the same way and
+says it is unknown.
+
 The boot file holds paths to credentials. Keep credential values in protected
 files or use the documented environment overrides.
 

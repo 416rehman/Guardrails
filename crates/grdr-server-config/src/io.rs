@@ -305,6 +305,7 @@ pub(super) fn schema_error(err: toml::de::Error) -> CodedError {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
         });
     match unknown {
+        Some(key) if crate::is_runtime_setting(key) => crate::runtime_setting_in_boot(key),
         Some(key) => invalid(format!("unknown boot configuration key `{key}`")),
         None => invalid("boot configuration contains a value or key of the wrong type".into()),
     }

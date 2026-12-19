@@ -21,6 +21,7 @@ mod validate_fields;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use grdr_model::CodedError;
 use io::{max_bytes_for_kind, merge_tables, parse_table, read_bounded_into};
@@ -43,6 +44,9 @@ pub const CODE_BOOT_CONFIG_INVALID: &str = "GRDR-CFG-0031";
 pub const BOOT_CONFIG_PATH_ENV: &str = "GRDR_CONFIG";
 const BOOT_DEFAULTS_TOML: &str = include_str!("../../../contracts/server-boot.toml");
 const BOOT_DEFAULTS_NAME: &str = "contracts/server-boot.toml";
+/// Every top-level table of the starting defaults except `options` is a runtime setting.
+const RUNTIME_SETTINGS_TOML: &str = include_str!("../../../contracts/defaults.toml");
+const RUNTIME_SETTINGS_CATALOGUE_TABLE: &str = "options";
 #[cfg(target_os = "linux")]
 const PACKAGE_BOOT_PATH: &str = "/etc/grdr-server/server.toml";
 
@@ -182,6 +186,36 @@ impl BootSettings {
         }
         Ok(())
     }
+}
+
+/// Whether `key` names a runtime setting, which the operator plane changes and a boot file never
+/// holds (`20` section 16.1).
+pub(crate) fn is_runtime_setting(key: &str) -> bool {
+    static SECTIONS: OnceLock<BTreeSet<String>> = OnceLock::new();
+    SECTIONS
+        .get_or_init(|| {
+            RUNTIME_SETTINGS_TOML
+                .parse::<toml::Table>()
+                .map(|table| {
+                    table
+                        .into_iter()
+                        .filter(|(name, value)| {
+                            value.is_table() && name != RUNTIME_SETTINGS_CATALOGUE_TABLE
+                        })
+                        .map(|(name, _)| name)
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .contains(key)
+}
+
+pub(crate) fn runtime_setting_in_boot(key: &str) -> CodedError {
+    CodedError::new(
+        CODE_BOOT_CONFIG_INVALID,
+        format!("boot configuration key `{key}` is a runtime setting, not a boot key"),
+        "Remove it from the boot configuration and change it in the Operator app; boot keys are listed in contracts/server-boot.toml.",
+    )
 }
 
 fn collect_leaf_keys(table: &toml::Table, prefix: &str, out: &mut BTreeSet<String>) {
