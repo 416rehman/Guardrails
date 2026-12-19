@@ -10,6 +10,7 @@ The server. It writes events as they arrive and reads them back for the Sessions
 
 - Writes batches of events into encrypted Parquet segments with a manifest that is checked on read (`LakeStore`).
 - Rebuilds its catalogue from the stored objects (`LakeRebuildResult`).
+- Repairs segments: splits those above the size bound and rebuilds one whose file is missing or damaged from the archive of raw batches (`LakeStore::rebuild_oversized_segments`). A rebuild that the archive cannot fully cover fails and changes nothing.
 - Runs queries over segments, skipping those that cannot match through a small per-segment filter.
 - Merges small segments (compaction) and deletes data when its retention period ends.
 - Honours legal holds and gives an erasure receipt when data is erased on request.
