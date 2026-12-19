@@ -73,6 +73,7 @@ pub enum MessageKey {
     ApproveButtonSend,
     ApproveButtonShowFull,
     ApproveButtonSwitch,
+    ApproveCliDecision,
     ApproveDialogTitle,
     ApproveEffectException,
     ApproveEffectFreeze,
@@ -96,6 +97,11 @@ pub enum MessageKey {
     ApproveModeWatch,
     ApproveNoticeHighRisk,
     ApproveNoticeTimeLock,
+    ApproveOutcomeAllowHour,
+    ApproveOutcomeAllowOnce,
+    ApproveOutcomeAllowSession,
+    ApproveOutcomeDeny,
+    ApproveOutcomeProposalSubmitted,
     ApproveRowAction,
     ApproveRowAgent,
     ApproveRowEffect,
@@ -115,6 +121,9 @@ pub enum MessageKey {
     ApproveTimeLockTitle,
     ApproveWarningStripped,
     ApproveWhyModeChange,
+    ApprovalGradeG1,
+    ApprovalGradeG2,
+    ApprovalGradeG3,
     CommonModeProtected,
     CommonModeUser,
     CommonProfileLabel,
@@ -1727,6 +1736,7 @@ impl MessageKey {
             Self::ApproveButtonSend => "approve.button.send",
             Self::ApproveButtonShowFull => "approve.button.show_full",
             Self::ApproveButtonSwitch => "approve.button.switch",
+            Self::ApproveCliDecision => "approve.cli.decision",
             Self::ApproveDialogTitle => "approve.dialog.title",
             Self::ApproveEffectException => "approve.effect.exception",
             Self::ApproveEffectFreeze => "approve.effect.freeze",
@@ -1750,6 +1760,11 @@ impl MessageKey {
             Self::ApproveModeWatch => "approve.mode.watch",
             Self::ApproveNoticeHighRisk => "approve.notice.high_risk",
             Self::ApproveNoticeTimeLock => "approve.notice.time_lock",
+            Self::ApproveOutcomeAllowHour => "approve.outcome.allow_hour",
+            Self::ApproveOutcomeAllowOnce => "approve.outcome.allow_once",
+            Self::ApproveOutcomeAllowSession => "approve.outcome.allow_session",
+            Self::ApproveOutcomeDeny => "approve.outcome.deny",
+            Self::ApproveOutcomeProposalSubmitted => "approve.outcome.proposal_submitted",
             Self::ApproveRowAction => "approve.row.action",
             Self::ApproveRowAgent => "approve.row.agent",
             Self::ApproveRowEffect => "approve.row.effect",
@@ -1769,6 +1784,9 @@ impl MessageKey {
             Self::ApproveTimeLockTitle => "approve.timelock.title",
             Self::ApproveWarningStripped => "approve.warning.stripped",
             Self::ApproveWhyModeChange => "approve.why.mode_change",
+            Self::ApprovalGradeG1 => "approval.grade.g1",
+            Self::ApprovalGradeG2 => "approval.grade.g2",
+            Self::ApprovalGradeG3 => "approval.grade.g3",
             Self::CommonModeProtected => "common.mode.protected",
             Self::CommonModeUser => "common.mode.user",
             Self::CommonProfileLabel => "common.profile.label",
@@ -2188,6 +2206,7 @@ impl MessageKey {
             Self::ApproveButtonSend => "Send the request",
             Self::ApproveButtonShowFull => "Show full text",
             Self::ApproveButtonSwitch => ".input {$mode :string}\n{{Switch to {$mode}}}",
+            Self::ApproveCliDecision => ".input {$outcome :string}\n{{Decision: {$outcome}}}",
             Self::ApproveDialogTitle => ".input {$brand :string}\n{{{$brand} approval}}",
             Self::ApproveEffectException => {
                 ".input {$agent :string}\n.input {$action :string}\n{{Asks a reviewer to allow {$agent}: {$action}.}}"
@@ -2225,6 +2244,11 @@ impl MessageKey {
             Self::ApproveNoticeTimeLock => {
                 ".input {$duration :string}\n{{Applies in {$duration}. You can cancel.}}"
             }
+            Self::ApproveOutcomeAllowHour => "Allowed for one hour",
+            Self::ApproveOutcomeAllowOnce => "Allowed once",
+            Self::ApproveOutcomeAllowSession => "Allowed until the session ends",
+            Self::ApproveOutcomeDeny => "Denied",
+            Self::ApproveOutcomeProposalSubmitted => "Proposal submitted",
             Self::ApproveRowAction => "Action",
             Self::ApproveRowAgent => "Agent",
             Self::ApproveRowEffect => "If you allow",
@@ -2246,6 +2270,9 @@ impl MessageKey {
             Self::ApproveWhyModeChange => {
                 ".input {$rule :string}\n{{Lowering this rule weakens what Guardrails checks for {$rule}.}}"
             }
+            Self::ApprovalGradeG1 => "Approval required",
+            Self::ApprovalGradeG2 => "Admin approval",
+            Self::ApprovalGradeG3 => "Two approvers",
             Self::CommonModeProtected => "Protected",
             Self::CommonModeUser => "User mode",
             Self::CommonProfileLabel => "Protection profile",
@@ -2788,6 +2815,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "approve.button.send" => Some("Send the request"),
         "approve.button.show_full" => Some("Show full text"),
         "approve.button.switch" => Some(".input {$mode :string}\n{{Switch to {$mode}}}"),
+        "approve.cli.decision" => Some(".input {$outcome :string}\n{{Decision: {$outcome}}}"),
         "approve.dialog.title" => Some(".input {$brand :string}\n{{{$brand} approval}}"),
         "approve.effect.exception" => Some(
             ".input {$agent :string}\n.input {$action :string}\n{{Asks a reviewer to allow {$agent}: {$action}.}}",
@@ -2825,6 +2853,11 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "approve.notice.time_lock" => {
             Some(".input {$duration :string}\n{{Applies in {$duration}. You can cancel.}}")
         }
+        "approve.outcome.allow_hour" => Some("Allowed for one hour"),
+        "approve.outcome.allow_once" => Some("Allowed once"),
+        "approve.outcome.allow_session" => Some("Allowed until the session ends"),
+        "approve.outcome.deny" => Some("Denied"),
+        "approve.outcome.proposal_submitted" => Some("Proposal submitted"),
         "approve.row.action" => Some("Action"),
         "approve.row.agent" => Some("Agent"),
         "approve.row.effect" => Some("If you allow"),

@@ -61,6 +61,7 @@ data_dir = "/var/lib/grdr-server"     # GRDR_DATA_DIR, --data-dir; unset keeps s
 [server.api]
 listen = "127.0.0.1:8787"             # GRDR_SERVER_BIND, --bind
 web_dir = "/usr/share/grdr/web"       # GRDR_WEB_DIR, --web-dir
+allowed_origins = ["https://docs.example.com"]  # GRDR_API_ALLOWED_ORIGINS (comma-separated), --allowed-origin (repeatable); empty by default
 
 [server.operator]
 listen = "127.0.0.1:44444"            # GRDR_OPERATOR_BIND, --operator-bind
@@ -86,7 +87,15 @@ Terminate external edge TLS at a reverse proxy or load balancer only on private/
 
 The S3 endpoint, bucket, region and path-style settings drive preflight checks. The running server uses the configured local object store directory.
 
-The server also accepts `--memory`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset; a value below `server.rest.min_body_bytes` stops the server at startup).
+The server also accepts `--memory`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset; a value below `server.rest.min_body_bytes` stops the server at startup).
+
+### Browser clients of the API
+
+List the web pages that may call the API from a browser in `server.api.allowed_origins`, for example an API playground or an internal tool. Those pages authenticate with an API token or a service-account token. The list is empty by default, and a page that is not on it gets no cross-origin access.
+
+Write each entry as an exact origin, such as `https://docs.example.com` or `https://tools.example.com:8443`: no path, trailing slash, wildcard or credentials, and `https` unless the host is `localhost` or a loopback address. The server refuses to start on any other entry, including `*`, and `GRDR-BOOT-0002` names the entry and the form it expects.
+
+A listed page can call with `Authorization: Bearer`. It can never use a console session cookie, because the API does not allow credentials. A request from any other origin gets `403` (`GRDR-API-0024`) before authentication, and requests without an `Origin` header, such as the CLI and SDKs, are unaffected. `/mcp` accepts the same browser origins. The Operator Plane has its own `--operator-cors-origins` list and never reads this one. Browsers cache a preflight answer for `server.rest.cors_preflight_max_age_secs` in [`contracts/limits.toml`](../../contracts/limits.toml).
 
 For containers and Kubernetes see [`deploy/`](../../deploy/).
 
@@ -108,7 +117,7 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 - Serves Activity reads (`ActivityService`: search, histograms, facets, comparisons, patterns, session summaries, tail) with Coverage on every answer, and saved views (`SavedViewService`). Reads per organisation are bounded by `[activity] concurrent_reads_per_org` and tail polls per person by `tail_min_interval_ms`; captured content (`target`, `reason`) is never returned without a content grant. Reads of events and sessions are audited as `audit.access`. Coverage reports the stretch the in-process store no longer holds as a retention gap. Saved views need `session.saved_view.write`.
 - Storage profiles: `embedded` (SQLite and local files), `ha` (PostgreSQL 18 and an object store) and `distributed` (PostgreSQL, NATS JetStream (a message-queue system) and an object store). See [Server profiles](../../docs/product/operate/server-profiles.md).
 - On Embedded servers, sends subscribed Findings, Ask escalations, decisions, and audit records through the local outbox. See [Configure an integration destination](../../docs/extending/adding-an-integration-destination.md).
-- Identity federation endpoints: OpenID Connect (OIDC) signing keys, OAuth 2.0 token exchange, SCIM v2 (the standard for provisioning users and agents from an identity provider) and Shared Signals events.
+- Identity federation endpoints: OpenID Connect (OIDC) signing keys, OAuth 2.0 token exchange, SCIM v2 (the standard for provisioning users and agents from an identity provider) and Shared Signals events. SCIM serves users, groups and agents with `filter` lookups (`eq`, `co`, `sw`, `pr`, joined by `and`), `PUT`, `PATCH` and `DELETE`, and `/ServiceProviderConfig`, `/ResourceTypes` and `/Schemas` discovery that Okta and Microsoft Entra ID read, and reports every failure in the SCIM error schema. The one definition behind discovery, filters and routes is [`contracts/scim/schema.json`](../../contracts/scim/schema.json).
 - Registers endpoint keys using expiring, usage-limited deployment keys. Check-ins and uploads prove possession of the registered device key.
 - Publishes reviewed policy packs to endpoints and signs decision receipts when it creates them. On startup, the server checks stored signatures, sets aside records it cannot verify, and reports a Finding. Policy edits that weaken protections go through a PolicyChange approval.
 - Console and Operator credentials must be distinct. A network listener requires a configured credential for its own realm. The server checks listen addresses, credentials, TLS settings, browser sign-in, the console URL, the stored federation state, the stored Operator bootstrap record, the stored device credentials when `--enroll-token` is set, and the outbox destinations, vendor hook, chat callback and poller source files, draws the Console launch link, loads the vendor hooks and chat callbacks, and opens the outbox delivery store and loads its queue, before it opens any port, so a start refused for configuration never listens. An embedded delivery store serves one organisation, so destinations and poller sources that together name more than one, or one other than the organisation the store already serves, are refused there too. Opening the delivery store also checks that a shared replica's outbox key opens the cluster's signing seed; the first replica to start stores that seed. A browser sign-in origin set in the browser auth file must name a real port: an explicit port 0, such as `http://127.0.0.1:0`, is refused. A listen hostname must resolve to only loopback or only network addresses; the checks cover every one, and the server binds the first that accepts. The server binds the Operator and management listeners before the Console, so a start refused at bind never opens the Console port.
