@@ -3,8 +3,8 @@
 schema = "grdr.lifecycle.v1alpha1"
 support_contract = "contracts/support.toml"
 upgrade_path_contract = "contracts/upgrade-path.json"
-deprecations_manifest = "docs/lifecycle/deprecations.toml"
-known_issues_manifest = "docs/lifecycle/known-issues.toml"
+deprecations_manifest = "contracts/lifecycle/deprecations.toml"
+known_issues_manifest = "contracts/lifecycle/known-issues.toml"
 
 [current]
 release_line = "0.1"
