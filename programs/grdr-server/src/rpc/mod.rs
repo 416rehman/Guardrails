@@ -22,6 +22,7 @@ pub(crate) mod quota;
 pub mod response;
 pub mod roles;
 pub mod saved_views;
+pub mod service_accounts;
 pub mod support_access;
 #[cfg(test)]
 mod support_access_store_tests;
