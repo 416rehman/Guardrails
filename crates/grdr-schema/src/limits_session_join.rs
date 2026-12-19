@@ -15,6 +15,9 @@ pub(crate) const SESSION_JOIN_KEYS: &[&str] = &[
     "default_child_max_depth",
     "lineage_walk_max_hops",
     "max_graph_edges",
+    "min_attribution_grade_session_exclusive",
+    "min_attribution_grade_shared_host",
+    "min_attribution_grade_multiplexer",
 ];
 
 /// Operational bounds for session correlation, lifecycle tracking, and bounded lineage walks.
@@ -28,6 +31,13 @@ pub struct EndpointSessionJoinLimits {
     pub lineage_walk_max_hops: usize,
     /// Maximum retained edges in an in-memory session lineage graph.
     pub max_graph_edges: usize,
+    /// Default evidence grade an agent needs for `agent` attribution when its catalogue entry
+    /// sets no `min_attribution_grade` and its host is session-exclusive.
+    pub min_attribution_grade_session_exclusive: u8,
+    /// Same default for an agent that runs in a shared host.
+    pub min_attribution_grade_shared_host: u8,
+    /// Same default for an agent the catalogue marks `multiplexer`.
+    pub min_attribution_grade_multiplexer: u8,
 }
 
 pub(crate) fn parse_session_join(
@@ -39,6 +49,21 @@ pub(crate) fn parse_session_join(
         default_child_max_depth: req_u8(sections, s, "default_child_max_depth")?,
         lineage_walk_max_hops: req_usize(sections, s, "lineage_walk_max_hops")?,
         max_graph_edges: req_usize(sections, s, "max_graph_edges")?,
+        min_attribution_grade_session_exclusive: req_u8(
+            sections,
+            s,
+            "min_attribution_grade_session_exclusive",
+        )?,
+        min_attribution_grade_shared_host: req_u8(
+            sections,
+            s,
+            "min_attribution_grade_shared_host",
+        )?,
+        min_attribution_grade_multiplexer: req_u8(
+            sections,
+            s,
+            "min_attribution_grade_multiplexer",
+        )?,
     })
 }
 
@@ -68,6 +93,24 @@ pub(crate) fn validate_session_join(limits: &EndpointSessionJoinLimits) -> Resul
             as_u64(limits.max_graph_edges),
             1,
             1_048_576,
+        ),
+        (
+            "min_attribution_grade_session_exclusive",
+            u64::from(limits.min_attribution_grade_session_exclusive),
+            1,
+            4,
+        ),
+        (
+            "min_attribution_grade_shared_host",
+            u64::from(limits.min_attribution_grade_shared_host),
+            1,
+            4,
+        ),
+        (
+            "min_attribution_grade_multiplexer",
+            u64::from(limits.min_attribution_grade_multiplexer),
+            1,
+            4,
         ),
     ] {
         if !(min..=max).contains(&value) {
@@ -106,5 +149,14 @@ mod tests {
             .session_join;
         limits.max_tracked_sessions = 0;
         assert!(validate_session_join(&limits).is_err());
+
+        for floor in [0u8, 5] {
+            let mut limits = load_embedded_limits()
+                .expect("embedded limits")
+                .endpoint
+                .session_join;
+            limits.min_attribution_grade_multiplexer = floor;
+            assert!(validate_session_join(&limits).is_err());
+        }
     }
 }

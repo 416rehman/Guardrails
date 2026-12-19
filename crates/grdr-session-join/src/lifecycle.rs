@@ -5,8 +5,8 @@
 
 use std::collections::BTreeMap;
 
-use grdr_model::{CodedError, SessionFreezeState};
-use grdr_schema::limits::{EndpointSessionJoinLimits, load_embedded_limits};
+use grdr_model::{CodedError, SessionFreezeState, session_join_limits};
+use grdr_schema::limits::EndpointSessionJoinLimits;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -92,7 +92,7 @@ impl LineageDepthConstraints {
     }
 
     pub fn try_from_embedded() -> Result<Self, CodedError> {
-        let limits = load_session_join_limits()?;
+        let limits = session_join_limits()?;
         Ok(Self::from_limits(&limits))
     }
 
@@ -133,7 +133,7 @@ impl SessionRecord {
 
 impl SessionRegistry {
     pub fn new(boot_id: impl Into<String>) -> Result<Self, CodedError> {
-        Ok(Self::with_limits(boot_id, load_session_join_limits()?))
+        Ok(Self::with_limits(boot_id, session_join_limits()?))
     }
 
     #[must_use]
@@ -404,17 +404,6 @@ impl SessionRegistry {
         let sid = record.session_id.clone();
         Ok(self.sessions.entry(sid).or_insert(record))
     }
-}
-
-pub(crate) fn load_session_join_limits() -> Result<EndpointSessionJoinLimits, CodedError> {
-    let cfg = load_embedded_limits().map_err(|err| {
-        CodedError::new(
-            "GRDR-SESS-0001",
-            format!("failed to load embedded [endpoint.session_join] limits: {err}"),
-            "Verify contracts/limits.toml passes grdr-schema validation.",
-        )
-    })?;
-    Ok(cfg.endpoint.session_join)
 }
 
 #[cfg(test)]

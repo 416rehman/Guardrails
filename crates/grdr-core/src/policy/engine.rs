@@ -499,7 +499,5 @@ impl Engine {
 }
 
 fn load_session_join_limits() -> Result<EndpointSessionJoinLimits, PolicyError> {
-    grdr_schema::limits::load_embedded_limits()
-        .map(|cfg| cfg.endpoint.session_join)
-        .map_err(|source| PolicyError::LimitsUnavailable { source })
+    Ok(super::caps::cached_limits()?.endpoint.session_join.clone())
 }

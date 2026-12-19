@@ -61,6 +61,7 @@ fn doc06_k1_k6_join_tie_breaks_provenance_floors_and_supersession() {
         provenance: ProvenanceKind::ObservedKernel,
         host_sharing: HostSharingMode::IsolatedAgentTree,
         process_role: ProcessRoleHint::AgentOrSubprocess,
+        min_attribution_grade: EvidenceGrade::Grade1,
     };
     let candidates = vec![
         JoinCandidate {

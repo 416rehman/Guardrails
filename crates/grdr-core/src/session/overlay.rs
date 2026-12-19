@@ -6,8 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use grdr_model::{ActionClass, CodedError, Mode};
-use grdr_schema::limits::load_embedded_limits;
+use grdr_model::{ActionClass, CodedError, Mode, session_join_limits};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -68,15 +67,8 @@ impl SessionEnforcementConstraints {
 
 impl SessionEnforcementOverlay {
     pub fn new() -> Result<Self, CodedError> {
-        let cfg = load_embedded_limits().map_err(|err| {
-            CodedError::new(
-                "GRDR-SESS-0001",
-                format!("failed to load embedded [endpoint.session_join] limits: {err}"),
-                "Verify contracts/limits.toml passes grdr-schema validation.",
-            )
-        })?;
         Ok(Self::with_max_tracked_sessions(
-            cfg.endpoint.session_join.max_tracked_sessions,
+            session_join_limits()?.max_tracked_sessions,
         ))
     }
 

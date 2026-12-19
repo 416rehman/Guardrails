@@ -10,7 +10,7 @@ use grdr_model::{ApprovalGrade, CodedError, IdentityMode, sanitize_log_fragment}
 use grdr_schema::limits::EndpointSessionJoinLimits;
 use serde::{Deserialize, Serialize};
 
-use super::lifecycle::{LineageDepthConstraints, load_session_join_limits};
+use super::lifecycle::LineageDepthConstraints;
 use super::outward::MIN_OUTWARD_HMAC_KEY_LEN;
 
 const OUTWARD_PSEUDONYM_DOMAIN: &str = "grdr.session.outward.v1";
@@ -81,7 +81,7 @@ pub struct ChildSpawnRequest<'a> {
     pub observed_at_ms: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct LineageGraph {
     limits: EndpointSessionJoinLimits,
     edges: Vec<LineageEdge>,
@@ -89,7 +89,7 @@ pub struct LineageGraph {
 
 impl LineageGraph {
     pub fn new() -> Result<Self, CodedError> {
-        Ok(Self::with_limits(load_session_join_limits()?))
+        Ok(Self::with_limits(grdr_model::session_join_limits()?))
     }
 
     #[must_use]

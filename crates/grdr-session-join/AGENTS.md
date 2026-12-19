@@ -23,7 +23,7 @@ Layer 0 (`grdr-schema`), plus same-layer edges in `contracts/architecture.toml`:
 Reads: session/process/hook correlation inputs and embedded packs (`attribution-hops.yaml`, `limits.toml`). Writes: correlation outcomes and HMAC outward pseudonyms. Logs: LogSafe only.
 
 ## Limits
-Bounds in `contracts/limits.toml` `[endpoint.session_join]`: `max_tracked_sessions`, `default_child_max_depth`, `lineage_walk_max_hops`, `max_graph_edges`.
+Bounds in `contracts/limits.toml` `[endpoint.session_join]`: `max_tracked_sessions`, `default_child_max_depth`, `lineage_walk_max_hops`, `max_graph_edges`, and the default agent grade floors `min_attribution_grade_session_exclusive`, `_shared_host`, `_multiplexer` (design 06 section 9). A caller fills `JoinContext::min_attribution_grade` from the catalogue entry, else from these defaults; the crate holds no grade table. `LineageGraph` is serialize-only: its limits are never read from a payload.
 
 ## Do not
 - Do not add `grdr-core`, `grdr-fastpath`, or `cedar-policy` as dependencies.

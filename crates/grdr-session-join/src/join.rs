@@ -93,6 +93,9 @@ pub struct JoinContext {
     pub provenance: ProvenanceKind,
     pub host_sharing: HostSharingMode,
     pub process_role: ProcessRoleHint,
+    /// Lowest grade at which a match counts as `agent`: the catalogue entry's
+    /// `min_attribution_grade`, else the `[endpoint.session_join]` default for its host kind.
+    pub min_attribution_grade: EvidenceGrade,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +134,18 @@ impl EvidenceGrade {
     #[must_use]
     pub const fn as_u8(self) -> u8 {
         self as u8
+    }
+
+    #[must_use]
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Grade0),
+            1 => Some(Self::Grade1),
+            2 => Some(Self::Grade2),
+            3 => Some(Self::Grade3),
+            4 => Some(Self::Grade4),
+            _ => None,
+        }
     }
 
     #[must_use]
@@ -297,7 +312,7 @@ pub fn resolve_correlation_join(candidates: &[JoinCandidate], ctx: &JoinContext)
     }
 
     let grade = grade_for_evidence(ctx.provenance, best.key_kind, best.k4_strength, true);
-    let actor_kind = if grade < min_agent_grade_for_host(ctx.host_sharing)
+    let actor_kind = if grade < ctx.min_attribution_grade
         || best.key_kind == CorrelationKeyKind::K6HeuristicFallback
     {
         SessionActorKind::Undetermined
@@ -365,13 +380,6 @@ fn same_rank(a: &JoinCandidate, b: &JoinCandidate) -> bool {
     compare_candidates(a, b) == std::cmp::Ordering::Equal
 }
 
-const fn min_agent_grade_for_host(host_sharing: HostSharingMode) -> EvidenceGrade {
-    match host_sharing {
-        HostSharingMode::IsolatedAgentTree => EvidenceGrade::Grade1,
-        HostSharingMode::SharedHostProcess => EvidenceGrade::Grade2,
-    }
-}
-
 const fn consumption_rank(c: JoinConsumptionState) -> u8 {
     match c {
         JoinConsumptionState::Unconsumed => 0,
@@ -390,6 +398,7 @@ mod tests {
             provenance: ProvenanceKind::ObservedKernel,
             host_sharing: HostSharingMode::SharedHostProcess,
             process_role: ProcessRoleHint::AgentOrSubprocess,
+            min_attribution_grade: EvidenceGrade::Grade2,
         }
     }
 
@@ -440,6 +449,36 @@ mod tests {
                 grade: EvidenceGrade::Grade0,
                 actor_kind: SessionActorKind::Undetermined,
             }
+        );
+    }
+
+    #[test]
+    fn floor_comes_from_the_context_not_the_host_kind() {
+        let candidates = [candidate("sess-k4", CorrelationKeyKind::K4ProcessLineage)];
+        let classify = |provenance, min_attribution_grade| {
+            let ctx = JoinContext {
+                provenance,
+                min_attribution_grade,
+                ..shared_host_ctx()
+            };
+            match resolve_correlation_join(&candidates, &ctx) {
+                JoinResult::Matched { actor_kind, .. } => actor_kind,
+                other => panic!("expected a match, got {other:?}"),
+            }
+        };
+        // Pattern-only K4 on an observed kernel process is grade 3: it meets a multiplexer floor.
+        assert_eq!(
+            classify(ProvenanceKind::ObservedKernel, EvidenceGrade::Grade3),
+            SessionActorKind::Agent
+        );
+        // Observed-user evidence caps at grade 2: it clears a shared-host floor, not a multiplexer's.
+        assert_eq!(
+            classify(ProvenanceKind::ObservedUser, EvidenceGrade::Grade2),
+            SessionActorKind::Agent
+        );
+        assert_eq!(
+            classify(ProvenanceKind::ObservedUser, EvidenceGrade::Grade3),
+            SessionActorKind::Undetermined
         );
     }
 
@@ -495,6 +534,7 @@ mod tests {
         let isolated_reported = JoinContext {
             host_sharing: HostSharingMode::IsolatedAgentTree,
             provenance: ProvenanceKind::Reported,
+            min_attribution_grade: EvidenceGrade::Grade1,
             ..shared_host_ctx()
         };
         assert!(matches!(
@@ -512,6 +552,7 @@ mod tests {
         let isolated_claimed = JoinContext {
             host_sharing: HostSharingMode::IsolatedAgentTree,
             provenance: ProvenanceKind::Claimed,
+            min_attribution_grade: EvidenceGrade::Grade1,
             ..shared_host_ctx()
         };
         assert!(matches!(
