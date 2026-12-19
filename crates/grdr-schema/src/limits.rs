@@ -19,6 +19,8 @@ use crate::limits_parse::{
 pub use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 use crate::limits_proxy_mitm::parse_proxy_mitm;
 use crate::limits_server::parse_server;
+pub use crate::limits_session_join::EndpointSessionJoinLimits;
+use crate::limits_session_join::parse_session_join;
 pub use crate::limits_types::*;
 use crate::limits_updater::parse_updater;
 pub use crate::limits_validate::validate_limits;
@@ -164,6 +166,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             helper_exec_wait_ms: req_u32(sections, sb, "helper_exec_wait_ms")?,
         },
         local_identity: crate::limits_local_identity::parse_local_identity(sections)?,
+        session_join: parse_session_join(sections)?,
         hook: crate::limits_hook::parse_hook(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,
         mcp: parse_mcp(sections)?,

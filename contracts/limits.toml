@@ -657,6 +657,18 @@ admin_sids_retry_s = 30
 # "allow_signature_only" trusts the signature alone and reports each downgrade in health.
 tcb_revocation_offline = "deny"
 
+[endpoint.session_join]
+# Tracked session capacity, child depth bounds, and bounded lineage walks (grdr-session-join).
+max_tracked_sessions = 4096
+default_child_max_depth = 4
+lineage_walk_max_hops = 32
+max_graph_edges = 8192
+# Evidence grade (1..4) an agent needs to be attributed as `agent` when its catalogue entry sets no
+# `min_attribution_grade` (docs/design/06 section 9): by host kind.
+min_attribution_grade_session_exclusive = 1
+min_attribution_grade_shared_host = 2
+min_attribution_grade_multiplexer = 3
+
 [endpoint.sandbox]
 floor_pubkey_max_bytes = 512
 seccomp_denied_rules_max = 64

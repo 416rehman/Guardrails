@@ -633,10 +633,10 @@ Generated automatically from `contracts/codes/registry.toml` (746 registered cod
 | `GRDR-SENSOR-0004` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
 | `GRDR-SENSOR-0005` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
 | `GRDR-SENSOR-0006` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
-| `GRDR-SESS-0001` | `grdr-core` | `crates/grdr-core/src/session/lifecycle.rs` |
-| `GRDR-SESS-0002` | `grdr-core` | `crates/grdr-core/src/session/lifecycle.rs` |
-| `GRDR-SESS-0003` | `grdr-core` | `crates/grdr-core/src/session/graph.rs` |
-| `GRDR-SESS-0004` | `grdr-core` | `crates/grdr-core/src/session/reconcile.rs` |
+| `GRDR-SESS-0001` | `grdr-session-join` | `crates/grdr-session-join/src/lifecycle.rs` |
+| `GRDR-SESS-0002` | `grdr-session-join` | `crates/grdr-session-join/src/lifecycle.rs` |
+| `GRDR-SESS-0003` | `grdr-session-join` | `crates/grdr-session-join/src/graph.rs` |
+| `GRDR-SESS-0004` | `grdr-session-join` | `crates/grdr-session-join/src/reconcile.rs` |
 | `GRDR-STORE-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0003` | `grdr-server` | `programs/grdr-server/src/store/profile.rs` |
