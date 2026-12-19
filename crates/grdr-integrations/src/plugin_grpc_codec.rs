@@ -123,7 +123,7 @@ pub(crate) fn check_grpc_status(
 }
 
 fn map_grpc_status_error(method: &str, code: i32, msg: &str) -> IntegrationError {
-    if matches!(code, 4 | 14) {
+    if matches!(code, 4 | 8 | 10 | 14) {
         IntegrationError::Transient(format!("plugin RPC {method} grpc-status={code}: {msg}"))
     } else {
         IntegrationError::PluginRpc(format!("plugin RPC {method} grpc-status={code}: {msg}"))

@@ -223,7 +223,7 @@ impl IntegrationAdapter for GrpcPluginHost {
                             self.record_remote_health(resp.state, status.clone()).await;
                             Ok(status)
                         }
-                        Err(err) => Ok(self.handle_health_error(&err).await),
+                        Err(err) => Ok(self.handle_health_error(&err, false).await),
                     }
                 }
                 _ => {

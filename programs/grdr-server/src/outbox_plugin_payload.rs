@@ -9,9 +9,11 @@ use std::collections::BTreeMap;
 use grdr_crypto::sha256_hex;
 use grdr_egress::EgressPolicy;
 use grdr_export::codecs::StreamExportEnvelope;
-use grdr_export::redaction::{RedactionPolicy, redact_untrusted_text, strip_control_and_bidi};
+use grdr_export::redaction::{
+    RedactionPolicy, export_field_max_chars, redact_untrusted_text, strip_control_and_bidi,
+};
 use grdr_integrations::adapter::AdapterDeliveryItem;
-use grdr_integrations::manifest::SecretRef;
+use grdr_integrations::manifest::{CaptureCeiling, SecretRef};
 use grdr_integrations::plugin_grpc::sanitize_plugin_text;
 use grdr_proto::canonical::common_types::ProtoTimestamp;
 use grdr_proto::canonical::governance::{
@@ -29,6 +31,12 @@ use super::deliver::DispatchError;
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
 
 const METADATA_ONLY_SENSITIVE_KEYS: &[&str] = &[
+    "text",
+    "message",
+    "input",
+    "output",
+    "url",
+    "path",
     "body",
     "prompt",
     "payload",
@@ -64,6 +72,18 @@ const BODY_ONLY_SENSITIVE_KEYS: &[&str] = &[
 ];
 
 const ARGUMENT_KEYS: &[&str] = &["arguments", "args", "command", "cmd", "target_detail"];
+
+pub(super) fn parse_capture_ceiling(raw: &str) -> Option<CaptureCeiling> {
+    serde_json::from_value(Value::String(raw.to_owned())).ok()
+}
+
+fn ceiling_name(ceiling: CaptureCeiling) -> &'static str {
+    match ceiling {
+        CaptureCeiling::Metadata => "metadata",
+        CaptureCeiling::RedactedArguments => "redacted_arguments",
+        CaptureCeiling::Content => "content",
+    }
+}
 
 pub(super) fn sanitize_error_text(raw: &str) -> String {
     let max_chars = load_embedded_limits()
@@ -115,12 +135,12 @@ pub(super) fn build_delivery_items(
     let ceiling = match &dest.sink_kind {
         OutboxSinkKind::GrpcPlugin {
             capture_ceiling, ..
-        } => capture_ceiling.as_str(),
-        _ => "metadata",
+        } => parse_capture_ceiling(capture_ceiling).ok_or_else(|| {
+            DispatchError::Permanent(format!("invalid capture_ceiling `{capture_ceiling}`"))
+        })?,
+        _ => CaptureCeiling::Metadata,
     };
-    let max_chars = load_embedded_limits()
-        .map(|l| l.server.integrations.deny_reason_max_chars)
-        .unwrap_or(500);
+    let max_chars = export_field_max_chars();
     match dispatch {
         OutboxDispatchPayload::ExportEnvelopes { envelopes } => envelopes
             .iter()
@@ -149,7 +169,7 @@ pub(super) fn build_delivery_items(
 fn build_envelope_item(
     env: &StreamExportEnvelope,
     dest_id: &str,
-    ceiling: &str,
+    ceiling: CaptureCeiling,
     max_chars: usize,
     now: Timestamp,
 ) -> Result<AdapterDeliveryItem, DispatchError> {
@@ -177,7 +197,7 @@ fn build_envelope_item(
 fn build_proto_export_record(
     env: &StreamExportEnvelope,
     dest_id: &str,
-    ceiling: &str,
+    ceiling: CaptureCeiling,
     emitted_at: Timestamp,
 ) -> ExportRecord {
     let ts = ProtoTimestamp {
@@ -208,7 +228,7 @@ fn build_proto_export_record(
         dialect,
         dialect_other,
         emitted_at: Some(ts),
-        capture_ceiling: ceiling.to_owned(),
+        capture_ceiling: ceiling_name(ceiling).to_owned(),
         item,
     }
 }
@@ -235,20 +255,20 @@ fn parse_typed_export_item(stream: &str, record: &Value) -> Option<export_record
     }
 }
 
-fn clamp_value_to_ceiling(val: &mut Value, ceiling: &str, max_chars: usize) {
+fn clamp_value_to_ceiling(val: &mut Value, ceiling: CaptureCeiling, max_chars: usize) {
     match val {
         Value::Object(map) => {
             let keys: Vec<String> = map.keys().cloned().collect();
             for key in keys {
                 let lower = key.to_ascii_lowercase();
                 if let Some(entry) = map.get_mut(&key) {
-                    if (ceiling == "metadata"
+                    if (ceiling == CaptureCeiling::Metadata
                         && METADATA_ONLY_SENSITIVE_KEYS.contains(&lower.as_str()))
-                        || (ceiling == "redacted_arguments"
+                        || (ceiling == CaptureCeiling::RedactedArguments
                             && BODY_ONLY_SENSITIVE_KEYS.contains(&lower.as_str()))
                     {
                         *entry = redact_entry(entry, RedactionPolicy::MetadataOnly);
-                    } else if ceiling == "redacted_arguments"
+                    } else if ceiling == CaptureCeiling::RedactedArguments
                         && ARGUMENT_KEYS.contains(&lower.as_str())
                     {
                         *entry = redact_entry(entry, RedactionPolicy::StrictP8);

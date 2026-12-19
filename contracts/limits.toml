@@ -550,7 +550,6 @@ plugin_error_max_chars = 256
 plugin_max_concurrent_streams = 16
 plugin_restart_jitter_pct = 20
 plugin_rlimit_as_bytes = 2147483648
-plugin_rlimit_cpu_secs = 60
 plugin_rlimit_nofile = 256
 plugin_rlimit_nproc = 512
 

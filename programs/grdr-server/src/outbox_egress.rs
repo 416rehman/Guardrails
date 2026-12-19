@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use grdr_egress::{EgressPolicy, OrgEgressSettings};
+use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{AuditEntry, CodedError};
 use grdr_ports::OrgId;
 use jiff::Timestamp;
@@ -23,6 +24,21 @@ use crate::store::AppState;
 
 const AUDIT_KIND: &str = "egress.settings.changed";
 pub(crate) const DESTINATIONS_FILE_ACTOR: &str = "destinations-file";
+
+pub(crate) fn egress_policy_for_hosts(
+    settings: &OrgEgressSettings,
+    host_constraints: &[String],
+) -> Result<EgressPolicy, CodedError> {
+    egress_policy_for(settings)?
+        .try_narrow_host_constraints(host_constraints)
+        .map_err(|err| {
+            CodedError::new(
+                CODE_INVALID_INPUT,
+                err.to_string(),
+                "Fix conflicting organisation and destination host_constraints.",
+            )
+        })
+}
 
 /// One change of an organisation's egress settings, waiting to be audited and saved.
 #[derive(Debug, Clone, PartialEq, Eq)]

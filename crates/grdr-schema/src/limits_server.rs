@@ -244,7 +244,6 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             )?,
             plugin_restart_jitter_pct: req_u64(sections, ig, "plugin_restart_jitter_pct")?,
             plugin_rlimit_as_bytes: req_u64(sections, ig, "plugin_rlimit_as_bytes")?,
-            plugin_rlimit_cpu_secs: req_u64(sections, ig, "plugin_rlimit_cpu_secs")?,
             plugin_rlimit_nofile: req_u64(sections, ig, "plugin_rlimit_nofile")?,
             plugin_rlimit_nproc: req_u64(sections, ig, "plugin_rlimit_nproc")?,
         },

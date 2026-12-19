@@ -26,8 +26,10 @@ pub enum PluginLifecycleState {
         next_retry_at: Instant,
         reason: String,
     },
+    /// Restart budget spent. The host retries once `next_retry_at` passes, at the maximum backoff.
     Failing {
         reason: String,
+        next_retry_at: Instant,
     },
     Misconfigured {
         reason: String,
@@ -139,8 +141,12 @@ pub(crate) fn transition_to_restart(
             "plugin exceeded max restart attempts ({}): {reason}",
             limits.plugin_restart_max_attempts
         );
+        let cooldown_ms = limits.plugin_restart_max_backoff_ms.max(1);
         inner.state = PluginLifecycleState::Failing {
             reason: msg.clone(),
+            next_retry_at: now
+                .checked_add(Duration::from_millis(cooldown_ms))
+                .unwrap_or(now),
         };
         inner.last_detail = msg;
         return;
@@ -185,4 +191,15 @@ pub(crate) fn apply_backoff_jitter(base_ms: u64, jitter_pct: u64, max_backoff_ms
         .saturating_sub(delta)
         .saturating_add(offset)
         .clamp(1, max_backoff_ms)
+}
+
+/// A failed launch is retried on the restart schedule, so only an untrusted or misconfigured
+/// plugin is a final answer. Everything else reaches the outbox as a retry, not a dead letter.
+pub(crate) fn retryable_startup_error(err: IntegrationError) -> IntegrationError {
+    match err {
+        IntegrationError::PluginRpc(msg) | IntegrationError::PluginSupervisor(msg) => {
+            IntegrationError::Transient(msg)
+        }
+        other => other,
+    }
 }

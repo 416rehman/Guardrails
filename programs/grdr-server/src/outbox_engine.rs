@@ -70,20 +70,7 @@ pub(crate) fn egress_policy_for(settings: &OrgEgressSettings) -> Result<EgressPo
     })
 }
 
-pub(crate) fn egress_policy_for_hosts(
-    settings: &OrgEgressSettings,
-    host_constraints: &[String],
-) -> Result<EgressPolicy, CodedError> {
-    egress_policy_for(settings)?
-        .try_narrow_host_constraints(host_constraints)
-        .map_err(|err| {
-            CodedError::new(
-                CODE_INVALID_INPUT,
-                err.to_string(),
-                "Fix conflicting organisation and destination host_constraints.",
-            )
-        })
-}
+pub(crate) use super::egress::egress_policy_for_hosts;
 
 pub(crate) fn queue_key_for(dest_id: &str, dedup_key: &str, epoch: u32) -> String {
     format!("{dest_id}:{dedup_key}:e{epoch}")

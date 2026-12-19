@@ -40,7 +40,8 @@ use tower::ServiceExt as _;
 
 use super::OutboxWorker;
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
-use super::plugin::GrpcPluginCredentialSpec;
+use super::plugin::{GrpcPluginCredentialSpec, GrpcPluginManager, ManagedPluginEntry};
+use super::plugin_creds::DeclaredPluginEntry;
 use super::plugin_platform::ServerOsPluginPlatform;
 use crate::auth::{
     AuthContext, AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig,
@@ -1126,7 +1127,7 @@ fn pgp_keyring_path_validation_and_platform_attested_binary_check() {
         }
     }
 
-    let _ = super::plugin_platform::plan_plugin_linux_landlock(&dir.join("plug"), &ep)
+    let _ = super::plugin_sandbox::plan_plugin_linux_landlock(&dir.join("plug"), &ep)
         .expect("landlock planner succeeds cleanly");
     drop(worker);
     drop(state);
@@ -1162,7 +1163,7 @@ fn linux_server_plugin_sandbox_allows_unix_socket_bind_in_ipc_dir() {
     let outside_sock = dir.join("outside.sock");
     let current_exe = std::env::current_exe().expect("current_exe");
 
-    let (abi, entries) = super::plugin_platform::plan_plugin_linux_landlock(
+    let (abi, entries) = super::plugin_sandbox::plan_plugin_linux_landlock(
         &current_exe,
         &sock_path.display().to_string(),
     )
@@ -1191,7 +1192,7 @@ fn linux_server_plugin_sandbox_allows_unix_socket_bind_in_ipc_dir() {
     if abi.is_some() {
         cmd.env("GRDR_TEST_PLUGIN_OUTSIDE_SOCK", &outside_sock);
     }
-    super::plugin_platform::install_linux_sandbox_pre_exec(
+    super::plugin_sandbox::install_linux_sandbox_pre_exec(
         &mut cmd,
         &current_exe,
         &sock_path.display().to_string(),
@@ -1597,6 +1598,7 @@ fn plugin_dispatch_error_mapping_and_windows_pipe_diagnostics() {
 
 #[test]
 fn build_pinned_command_rejects_unpinned_or_swapped_binary_handle() {
+    #[cfg(not(target_os = "linux"))]
     use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
 
     let dir = crate::boot_config::private_test_base_dir()
@@ -1626,4 +1628,77 @@ fn build_pinned_command_rejects_unpinned_or_swapped_binary_handle() {
         ));
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn supervisor_failures_are_retried_not_dead_lettered() {
+    use super::deliver::DispatchError;
+    use super::plugin_creds::map_plugin_dispatch_err;
+    assert!(matches!(
+        map_plugin_dispatch_err(IntegrationError::PluginSupervisor("crash loop".into())),
+        DispatchError::Transient(_)
+    ));
+    assert!(matches!(
+        map_plugin_dispatch_err(IntegrationError::PluginBinaryUntrusted("bad".into())),
+        DispatchError::Permanent(_)
+    ));
+}
+
+#[test]
+fn capture_ceiling_names_parse_to_the_typed_ceiling() {
+    use super::plugin_payload::parse_capture_ceiling;
+    use grdr_integrations::manifest::CaptureCeiling;
+    assert_eq!(
+        parse_capture_ceiling("metadata"),
+        Some(CaptureCeiling::Metadata)
+    );
+    assert_eq!(
+        parse_capture_ceiling("redacted_arguments"),
+        Some(CaptureCeiling::RedactedArguments)
+    );
+    assert_eq!(
+        parse_capture_ceiling("content"),
+        Some(CaptureCeiling::Content)
+    );
+    assert_eq!(parse_capture_ceiling("everything"), None);
+}
+
+impl GrpcPluginManager {
+    pub(crate) fn insert_test_host(
+        &self,
+        org_id: &OrgId,
+        spec: &OutboxDestinationSpec,
+        plugin_id: &str,
+        host: Arc<GrpcPluginHost>,
+    ) {
+        let key = (org_id.clone(), spec.destination_id.clone());
+        let fp = spec.route_fingerprint();
+        if let Ok(mut declared) = self.declared.lock() {
+            declared.insert(
+                key.clone(),
+                DeclaredPluginEntry {
+                    route_fingerprint: fp.clone(),
+                    plugin_id: plugin_id.to_owned(),
+                    spec: spec.clone(),
+                    probe_error: None,
+                },
+            );
+        }
+        let mut stopped_old = None;
+        if let Ok(mut guard) = self.entries.lock() {
+            stopped_old = guard.insert(
+                key,
+                ManagedPluginEntry {
+                    cache_digest: fp.clone(),
+                    route_fingerprint: fp,
+                    plugin_id: plugin_id.to_owned(),
+                    host,
+                    test_override: true,
+                },
+            );
+        }
+        if let Some(old) = stopped_old {
+            let _ = old.host.stop_sync();
+        }
+    }
 }

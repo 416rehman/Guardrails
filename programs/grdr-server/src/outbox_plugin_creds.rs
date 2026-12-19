@@ -233,9 +233,9 @@ pub(super) fn undeclared_host_status(entry: &DeclaredPluginEntry) -> AdapterHeal
 pub(super) fn map_plugin_dispatch_err(err: IntegrationError) -> DispatchError {
     let msg = sanitize_error_text(&err.to_string());
     match err {
-        IntegrationError::Transient(_) | IntegrationError::PluginTransport(_) => {
-            DispatchError::Transient(msg)
-        }
+        IntegrationError::Transient(_)
+        | IntegrationError::PluginTransport(_)
+        | IntegrationError::PluginSupervisor(_) => DispatchError::Transient(msg),
         _ => DispatchError::Permanent(msg),
     }
 }

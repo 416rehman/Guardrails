@@ -340,12 +340,6 @@ pub(crate) fn validate_integrations(g: &ServerIntegrationsLimits) -> Result<(), 
             17_179_869_184,
         ),
         (
-            "server.integrations.plugin_rlimit_cpu_secs",
-            g.plugin_rlimit_cpu_secs,
-            5,
-            86_400,
-        ),
-        (
             "server.integrations.plugin_rlimit_nofile",
             g.plugin_rlimit_nofile,
             32,

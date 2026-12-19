@@ -26,6 +26,7 @@ pub mod plugin_host;
 mod plugin_host_adapter;
 mod plugin_host_launch;
 mod plugin_host_state;
+mod plugin_host_supervise;
 mod plugin_oauth;
 mod plugin_sts;
 pub mod pollers;

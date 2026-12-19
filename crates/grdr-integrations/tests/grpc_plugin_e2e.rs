@@ -69,6 +69,7 @@ use grdr_proto::canonical::common_types::ProtoTimestamp;
 use grdr_proto::canonical::telemetry::export::{ExportCursor, ExportRecord};
 use grdr_proto::common::ExportDialect;
 use grdr_schema::limits::{ServerIntegrationsLimits, load_embedded_limits};
+#[cfg(windows)]
 use grdr_wire::peer_auth::Profile;
 use jiff::Timestamp;
 use serde_json::json;
@@ -403,10 +404,7 @@ impl PluginPlatform for TestOsPlatform {
             install_child_containment(
                 &mut cmd,
                 ChildProcessLimits {
-                    memory_bytes: limits.plugin_rlimit_as_bytes,
-                    cpu_secs: limits.plugin_rlimit_cpu_secs,
                     nofile: limits.plugin_rlimit_nofile,
-                    nproc: limits.plugin_rlimit_nproc,
                     unshare_network: false,
                 },
             )

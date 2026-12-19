@@ -220,7 +220,6 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "plugin_max_concurrent_streams",
             "plugin_restart_jitter_pct",
             "plugin_rlimit_as_bytes",
-            "plugin_rlimit_cpu_secs",
             "plugin_rlimit_nofile",
             "plugin_rlimit_nproc",
         ],

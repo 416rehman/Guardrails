@@ -248,6 +248,14 @@ impl MockPlatform {
         })
     }
 
+    fn crash_last_child(&self) {
+        if let Ok(guard) = self.last_running.lock()
+            && let Some(flag) = guard.as_ref()
+        {
+            flag.store(false, Ordering::Release);
+        }
+    }
+
     fn last_child_running(&self) -> Option<bool> {
         self.last_running
             .lock()
@@ -530,6 +538,16 @@ async fn startup_serialization_cancel_raii_kill_and_restart_attempt_budget() {
         ),
         "exceeding max attempts without healthy work must reach Failing"
     );
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    host3
+        .start_or_recover()
+        .await
+        .expect("Failing is a long backoff, not a final state");
+    assert_eq!(
+        host3.lifecycle_state().await,
+        PluginLifecycleState::Healthy,
+        "a retry after the cooldown must bring the plugin back"
+    );
 
     // 4. Health RPC failure degrades both inner.state and status_snapshot AND kills live child immediately.
     let plat4 = MockPlatform::new(
@@ -545,18 +563,14 @@ async fn startup_serialization_cancel_raii_kill_and_restart_attempt_budget() {
     let health = host4.health().await.expect("degraded status returned");
     assert_eq!(health.state, ConnectorHealth::Degraded);
     assert_eq!(host4.snapshot_health().state, ConnectorHealth::Degraded);
-    assert!(matches!(
-        host4.lifecycle_state().await,
-        PluginLifecycleState::DegradedRestarting { .. }
-    ));
     assert_eq!(
         plat4.last_child_running(),
-        Some(false),
-        "DegradedRestarting transition from health RPC error must kill live runtime immediately"
+        Some(true),
+        "a failed Health RPC on a live transport degrades the report and must not kill the plugin"
     );
 
     // 5. Recovery transition into Misconfigured must leave no live child behind.
-    tokio::time::sleep(Duration::from_millis(25)).await;
+    host4.stop().await.expect("stop host4");
     if let Ok(mut b) = plat4.handler.behavior.lock() {
         b.reject_configure = true;
     }
@@ -1516,5 +1530,45 @@ fn plugin_grpc_codec_rejects_malformed_frames_and_maps_transient_statuses() {
     assert!(matches!(
         check_grpc_status("Health", 7, "denied", 64),
         Err(IntegrationError::PluginRpc(_))
+    ));
+}
+
+#[tokio::test]
+async fn supervise_tick_notices_an_idle_crash_and_restarts_after_backoff() {
+    let plat = MockPlatform::new("siem-plug", MockBehavior::default());
+    let host = host_with_fast_limits(base_host_config(loopback_policy()), Arc::clone(&plat), 5);
+    host.start_or_recover().await.expect("start");
+    assert_eq!(host.snapshot_health().state, ConnectorHealth::Healthy);
+
+    plat.crash_last_child();
+    host.supervise_tick().await;
+    assert_eq!(
+        host.snapshot_health().state,
+        ConnectorHealth::Degraded,
+        "an idle crash must show as degraded without any traffic"
+    );
+
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    host.supervise_tick().await;
+    assert_eq!(host.snapshot_health().state, ConnectorHealth::Healthy);
+    assert_eq!(plat.last_child_running(), Some(true));
+}
+
+#[tokio::test]
+async fn startup_rpc_and_supervisor_failures_reach_the_outbox_as_retries() {
+    for err in [
+        IntegrationError::PluginRpc("describe failed".into()),
+        IntegrationError::PluginSupervisor("spawn failed".into()),
+    ] {
+        assert!(matches!(
+            super::plugin_host_state::retryable_startup_error(err),
+            IntegrationError::Transient(_)
+        ));
+    }
+    assert!(matches!(
+        super::plugin_host_state::retryable_startup_error(IntegrationError::PluginBinaryUntrusted(
+            "bad".into()
+        )),
+        IntegrationError::PluginBinaryUntrusted(_)
     ));
 }

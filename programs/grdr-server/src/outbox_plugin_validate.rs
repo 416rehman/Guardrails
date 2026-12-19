@@ -136,10 +136,7 @@ pub(crate) fn validate_grpc_plugin_spec(spec: &OutboxDestinationSpec) -> Result<
             spec.destination_id
         ))
     })?;
-    if !matches!(
-        capture_ceiling.as_str(),
-        "metadata" | "redacted_arguments" | "content"
-    ) {
+    if super::plugin_payload::parse_capture_ceiling(capture_ceiling).is_none() {
         return Err(invalid(format!(
             "Destination `{}` invalid capture_ceiling `{capture_ceiling}`.",
             spec.destination_id

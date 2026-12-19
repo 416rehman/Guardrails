@@ -7,13 +7,13 @@
 use std::io;
 use std::process::Command;
 
-/// Kernel resource caps applied inside a supervised plugin child before `exec`.
+/// Kernel caps applied inside a supervised plugin child before `exec`. Total CPU time, address
+/// space and per-user process count are left uncapped: they kill healthy long-lived connectors
+/// (`RLIMIT_CPU` is lifetime CPU, `RLIMIT_NPROC` counts every task of the server's user, and
+/// `RLIMIT_AS` stops runtimes that reserve large address ranges).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChildProcessLimits {
-    pub memory_bytes: u64,
-    pub cpu_secs: u64,
     pub nofile: u64,
-    pub nproc: u64,
     pub unshare_network: bool,
 }
 
@@ -36,7 +36,7 @@ pub fn install_parent_death_signal(cmd: &mut Command) -> io::Result<()> {
     }
 }
 
-/// Arms Unix resource caps (`RLIMIT_AS`, `RLIMIT_CPU`, `RLIMIT_NOFILE`, `RLIMIT_NPROC`) and Linux
+/// Arms the Unix open-file cap (`RLIMIT_NOFILE`) and Linux
 /// `PR_SET_PDEATHSIG(SIGKILL)` plus optional network-namespace isolation in a supervised child.
 pub fn install_child_containment(cmd: &mut Command, limits: ChildProcessLimits) -> io::Result<()> {
     #[cfg(unix)]
@@ -128,10 +128,7 @@ fn apply_unix_child_containment(
     #[cfg(not(target_os = "linux"))]
     let _ = expected_parent_pid;
 
-    set_rlimit_clamped(libc::RLIMIT_AS, limits.memory_bytes)?;
-    set_rlimit_clamped(libc::RLIMIT_CPU, limits.cpu_secs)?;
     set_rlimit_clamped(libc::RLIMIT_NOFILE, limits.nofile)?;
-    set_rlimit_clamped(libc::RLIMIT_NPROC, limits.nproc)?;
     Ok(())
 }
 
@@ -223,10 +220,7 @@ mod tests {
         install_child_containment(
             &mut cmd,
             ChildProcessLimits {
-                memory_bytes: 536_870_912,
-                cpu_secs: 60,
                 nofile: 256,
-                nproc: 256,
                 unshare_network: true,
             },
         )
@@ -269,10 +263,7 @@ mod tests {
         install_child_containment(
             &mut cmd,
             ChildProcessLimits {
-                memory_bytes: 536_870_912,
-                cpu_secs: 60,
                 nofile: 256,
-                nproc: 256,
                 unshare_network: false,
             },
         )

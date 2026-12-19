@@ -23,14 +23,14 @@ pub use crate::plugin_binary::{
     parse_binary_policy, verify_plugin_binary_file,
 };
 use crate::plugin_creds::{PluginRegistration, PluginRootCredential};
-use crate::plugin_grpc::GrpcPluginClient;
+use crate::plugin_grpc::{GrpcPluginClient, sanitize_plugin_text};
 pub use crate::plugin_host_adapter::lifecycle_to_connector_health;
 pub use crate::plugin_host_state::PluginLifecycleState;
 #[cfg(test)]
 pub(crate) use crate::plugin_host_state::apply_backoff_jitter;
 use crate::plugin_host_state::{
     HostInner, StartingCancelGuard, build_status_snapshot, kill_runtime, record_error_locked,
-    transition_to_restart,
+    retryable_startup_error, transition_to_restart,
 };
 
 pub trait AsyncReadWrite: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -138,7 +138,9 @@ impl GrpcPluginHost {
         self.inner.lock().map(|g| g.restart_attempts).unwrap_or(0)
     }
 
-    fn lock_inner(&self) -> Result<std::sync::MutexGuard<'_, HostInner>, IntegrationError> {
+    pub(crate) fn lock_inner(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, HostInner>, IntegrationError> {
         self.inner
             .lock()
             .map_err(|_| IntegrationError::PluginSupervisor("plugin host lock poisoned".into()))
@@ -231,49 +233,11 @@ impl GrpcPluginHost {
         }
     }
 
-    pub(crate) async fn inspect_runtime_health(
-        &self,
-        now: Instant,
-    ) -> (
-        Option<Arc<GrpcPluginClient>>,
-        PluginLifecycleState,
-        String,
-        u64,
-        u64,
-        u64,
-    ) {
-        let Ok(mut inner) = self.lock_inner() else {
-            return (
-                None,
-                PluginLifecycleState::Failing {
-                    reason: "plugin host lock poisoned".into(),
-                },
-                "plugin host lock poisoned".into(),
-                0,
-                1,
-                0,
-            );
-        };
-        if let Some(rt) = inner.runtime.as_mut() {
-            let alive = rt.process.is_running().unwrap_or(false) && rt.client.is_alive();
-            if !alive {
-                inner.error_total = inner.error_total.saturating_add(1);
-                transition_to_restart(&mut inner, &self.limits, "plugin process crashed", now);
-            }
-        }
-        self.sync_snapshot_from_inner(&inner);
-        let uptime = inner.started_at.map_or(0, |s| s.elapsed().as_secs());
-        (
-            inner.runtime.as_ref().map(|rt| Arc::clone(&rt.client)),
-            inner.state.clone(),
-            inner.last_detail.clone(),
-            inner.delivered_total,
-            inner.error_total,
-            uptime,
-        )
+    fn clean_text(&self, text: &str) -> String {
+        sanitize_plugin_text(text, self.limits.plugin_error_max_chars.max(32))
     }
 
-    fn sync_snapshot_from_inner(&self, inner: &HostInner) {
+    pub(crate) fn sync_snapshot_from_inner(&self, inner: &HostInner) {
         self.update_status_snapshot(build_status_snapshot(inner));
     }
 
@@ -282,6 +246,7 @@ impl GrpcPluginHost {
             .map(|g| g.state.clone())
             .unwrap_or_else(|e| PluginLifecycleState::Failing {
                 reason: e.to_string(),
+                next_retry_at: Instant::now(),
             })
     }
 
@@ -336,10 +301,13 @@ impl GrpcPluginHost {
                     kill_runtime(&mut inner);
                     return Err(IntegrationError::PluginBinaryUntrusted(msg));
                 }
-                PluginLifecycleState::Failing { reason } => {
-                    let msg = reason.clone();
-                    kill_runtime(&mut inner);
-                    return Err(IntegrationError::PluginSupervisor(msg));
+                PluginLifecycleState::Failing {
+                    reason,
+                    next_retry_at,
+                } => {
+                    if now_inst < *next_retry_at {
+                        return Err(IntegrationError::Transient(reason.clone()));
+                    }
                 }
                 PluginLifecycleState::DegradedRestarting {
                     next_retry_at,
@@ -404,7 +372,7 @@ impl GrpcPluginHost {
                             | IntegrationError::InvalidManifest(_)
                     ) {
                         kill_runtime(&mut inner);
-                        let msg = err.to_string();
+                        let msg = self.clean_text(&err.to_string());
                         inner.state = PluginLifecycleState::Misconfigured {
                             reason: msg.clone(),
                         };
@@ -413,13 +381,13 @@ impl GrpcPluginHost {
                         transition_to_restart(
                             &mut inner,
                             &self.limits,
-                            &err.to_string(),
+                            &self.clean_text(&err.to_string()),
                             Instant::now(),
                         );
                     }
                     self.sync_snapshot_from_inner(&inner);
                 }
-                Err(err)
+                Err(retryable_startup_error(err))
             }
         }
     }
@@ -461,7 +429,7 @@ impl GrpcPluginHost {
             let minted = match self.mint_and_push_credential(&client).await {
                 Ok(minted) => minted,
                 Err(err) => {
-                    let _ = self.handle_health_error(&err).await;
+                    let _ = self.handle_health_error(&err, true).await;
                     return Err(err);
                 }
             };
@@ -482,7 +450,13 @@ impl GrpcPluginHost {
         }
     }
 
-    pub(crate) async fn handle_health_error(&self, err: &IntegrationError) -> AdapterHealthStatus {
+    /// Records a health failure. A live plugin is restarted only when `restart` is set; a failed
+    /// Health RPC alone reports degraded and keeps the process.
+    pub(crate) async fn handle_health_error(
+        &self,
+        err: &IntegrationError,
+        restart: bool,
+    ) -> AdapterHealthStatus {
         let Ok(mut inner) = self.lock_inner() else {
             return AdapterHealthStatus {
                 state: ConnectorHealth::Degraded,
@@ -492,8 +466,12 @@ impl GrpcPluginHost {
                 error_total: 1,
             };
         };
-        record_error_locked(&mut inner, &self.limits, err, true);
-        self.sync_snapshot_from_inner(&inner);
-        self.snapshot_health()
+        record_error_locked(&mut inner, &self.limits, err, restart);
+        let mut status = build_status_snapshot(&inner);
+        if inner.state == PluginLifecycleState::Healthy {
+            status.state = ConnectorHealth::Degraded;
+        }
+        self.update_status_snapshot(status.clone());
+        status
     }
 }

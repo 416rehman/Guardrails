@@ -37,7 +37,7 @@ pub(super) struct ManagedPluginEntry {
 
 #[derive(Default)]
 pub struct GrpcPluginManager {
-    declared: Mutex<BTreeMap<(OrgId, String), DeclaredPluginEntry>>,
+    pub(super) declared: Mutex<BTreeMap<(OrgId, String), DeclaredPluginEntry>>,
     pub(super) entries: Mutex<BTreeMap<(OrgId, String), ManagedPluginEntry>>,
 }
 
@@ -172,6 +172,18 @@ impl GrpcPluginManager {
         }
     }
 
+    /// Runs one supervision step on every host so idle crashed plugins are noticed and restarted.
+    pub(crate) async fn supervise(&self) {
+        let hosts: Vec<Arc<GrpcPluginHost>> = self
+            .entries
+            .lock()
+            .map(|g| g.values().map(|e| Arc::clone(&e.host)).collect())
+            .unwrap_or_default();
+        for host in hosts {
+            host.supervise_tick().await;
+        }
+    }
+
     pub(crate) fn apply_snapshot_health(
         &self,
         org_id: &OrgId,
@@ -247,45 +259,6 @@ impl GrpcPluginManager {
             .into_iter()
             .map(|(dest_id, (plugin_id, status))| (dest_id, plugin_id, status))
             .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn insert_test_host(
-        &self,
-        org_id: &OrgId,
-        spec: &OutboxDestinationSpec,
-        plugin_id: &str,
-        host: Arc<GrpcPluginHost>,
-    ) {
-        let key = (org_id.clone(), spec.destination_id.clone());
-        let fp = spec.route_fingerprint();
-        if let Ok(mut declared) = self.declared.lock() {
-            declared.insert(
-                key.clone(),
-                DeclaredPluginEntry {
-                    route_fingerprint: fp.clone(),
-                    plugin_id: plugin_id.to_owned(),
-                    spec: spec.clone(),
-                    probe_error: None,
-                },
-            );
-        }
-        let mut stopped_old = None;
-        if let Ok(mut guard) = self.entries.lock() {
-            stopped_old = guard.insert(
-                key,
-                ManagedPluginEntry {
-                    cache_digest: fp.clone(),
-                    route_fingerprint: fp,
-                    plugin_id: plugin_id.to_owned(),
-                    host,
-                    test_override: true,
-                },
-            );
-        }
-        if let Some(old) = stopped_old {
-            let _ = old.host.stop_sync();
-        }
     }
 
     pub(crate) fn get_or_build_host(

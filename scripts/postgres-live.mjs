@@ -31,7 +31,7 @@ export const SUITES = [
   },
   {
     database: "live_server_reads_import",
-    cargo: ["-p", "grdr-server", "--bin", "grdr-server", "--", "--ignored", "imported_destinations_and_dead_letters_open_as_a_cluster_server_reads_them"],
+    cargo: ["-p", "grdr-server", "--lib", "--", "--ignored", "imported_destinations_and_dead_letters_open_as_a_cluster_server_reads_them"],
   },
   {
     database: "live_migrate_outbox",

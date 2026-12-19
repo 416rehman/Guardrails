@@ -6,15 +6,12 @@ use jiff::Timestamp;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use grdr_integrations::manifest::ConnectorHealth;
 use grdr_model::{
     AuditEntry, CREDENTIAL_EXPIRY_WARNING_DAYS, CodedError, ConnectConfigResponse,
     CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, DeploymentKey, DeploymentKeyStatus,
-    IntegrationCategory, IntegrationEntry, IntegrationHealthState, MdmRenderRequest,
-    MdmRenderResponse, ReadinessCheck,
+    IntegrationEntry, IntegrationHealthState, MdmRenderRequest, MdmRenderResponse,
 };
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
-use grdr_ports::OrgId;
 use grdr_wire::enrolment_file::{ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIdentity};
 
 use crate::auth::AuthContext;
@@ -400,17 +397,7 @@ impl AppState {
                 })
                 .collect()
         };
-        if let Some(worker) = crate::store::outbox::OutboxWorker::existing_for_state(self)
-            && let Ok(parsed_org) = OrgId::new(org_id)
-        {
-            let _ = worker.sync_shared_destinations();
-            for (dest_id, plugin_id, health) in worker
-                .plugin_hosts
-                .integration_snapshots_for_org(&parsed_org)
-            {
-                entries.push(plugin_integration_entry(&dest_id, &plugin_id, health));
-            }
-        }
+        entries.extend(self.plugin_integration_entries(org_id));
         entries
     }
 
@@ -466,42 +453,8 @@ impl AppState {
             }
         }
 
-        if let Some(worker) = crate::store::outbox::OutboxWorker::existing_for_state(self)
-            && let Ok(parsed_org) = OrgId::new(org_id)
-            && {
-                let _ = worker.sync_shared_destinations();
-                true
-            }
-            && let Some(plugin_id) = worker
-                .plugin_hosts
-                .integration_snapshots_for_org(&parsed_org)
-                .into_iter()
-                .find(|(dest_id, _, _)| dest_id == id)
-                .map(|(_, pid, _)| pid)
-        {
-            let health = worker
-                .probe_plugin_health(&parsed_org, id)
-                .await
-                .ok_or_else(|| {
-                    CodedError::new(CODE_CONNECT_NOT_FOUND, "Plugin host missing", "Retry")
-                })?;
-            let entry = plugin_integration_entry(id, &plugin_id, health);
-            let mut guard = self.inner.write().await;
-            guard.audit.insert(
-                0,
-                AuditEntry {
-                    policy_change: None,
-                    id: format!("aud-{}", Uuid::now_v7().simple()),
-                    kind: "integration.readiness.checked".into(),
-                    actor: "console-operator".into(),
-                    summary: format!("Checked readiness for `{}`", entry.name),
-                    target: entry.id.clone(),
-                    timestamp: now,
-                    org_id: Some(org_id.to_owned()),
-                },
-            );
-            self.persist_store(&guard)?;
-            return Ok(entry);
+        if let Some(checked) = self.check_plugin_readiness(org_id, id, now).await {
+            return checked;
         }
 
         Err(CodedError::new(
@@ -509,38 +462,5 @@ impl AppState {
             format!("Integration `{id}` was not found."),
             "Return to Connect & Integrations to pick a configured provider.",
         ))
-    }
-}
-
-fn plugin_integration_entry(
-    dest_id: &str,
-    plugin_id: &str,
-    health: grdr_integrations::adapter::AdapterHealthStatus,
-) -> IntegrationEntry {
-    let state = match health.state {
-        ConnectorHealth::Healthy => IntegrationHealthState::Connected,
-        ConnectorHealth::AtRisk => IntegrationHealthState::AtRisk,
-        ConnectorHealth::Paused => IntegrationHealthState::NotConfigured,
-        ConnectorHealth::Degraded
-        | ConnectorHealth::Lagging
-        | ConnectorHealth::Failing
-        | ConnectorHealth::Misconfigured => IntegrationHealthState::Degraded,
-    };
-    let ok = health.state == ConnectorHealth::Healthy;
-    IntegrationEntry {
-        id: dest_id.to_owned(),
-        name: format!("gRPC Plugin ({plugin_id})"),
-        provider: plugin_id.to_owned(),
-        category: IntegrationCategory::ExportSink,
-        state,
-        synced_users: u32::try_from(health.delivered_total).unwrap_or(u32::MAX),
-        last_sync_at: None,
-        credential_expires_in_days: None,
-        detail: health.detail.clone(),
-        readiness_checks: vec![ReadinessCheck {
-            name: "Out-of-process gRPC plugin".into(),
-            passed: ok,
-            detail: health.detail,
-        }],
     }
 }

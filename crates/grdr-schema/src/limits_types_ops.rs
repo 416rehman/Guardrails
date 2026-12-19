@@ -100,7 +100,6 @@ pub struct ServerIntegrationsLimits {
     pub plugin_max_concurrent_streams: usize,
     pub plugin_restart_jitter_pct: u64,
     pub plugin_rlimit_as_bytes: u64,
-    pub plugin_rlimit_cpu_secs: u64,
     pub plugin_rlimit_nofile: u64,
     pub plugin_rlimit_nproc: u64,
 }

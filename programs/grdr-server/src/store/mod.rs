@@ -12,6 +12,7 @@ mod connect;
 pub(crate) mod connect_demo;
 mod connect_mdm;
 pub(crate) mod connect_mdm_scripts;
+mod connect_plugin;
 mod connector_ingest;
 mod decision_state;
 #[cfg(test)]
