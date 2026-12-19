@@ -7,7 +7,7 @@ use grdr_crypto::sha256_hex;
 use grdr_export::codecs::StreamExportEnvelope;
 use grdr_integrations::grc::GrcPushEnvelope;
 use grdr_integrations::mailer::{MailMessage, SmtpSmartHostConfig};
-use grdr_integrations::manifest::SecretRef;
+use grdr_integrations::manifest::{ConnectorHealth, SecretRef};
 use grdr_integrations::notifications::{
     ChatButtonPolicy, NotificationAlert, NotificationChannelKind, NotificationSigningKeys,
     QuietHoursPolicy,
@@ -20,6 +20,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::plugin::GrpcPluginCredentialSpec;
 use super::tuning::tuning;
 use crate::feed::{FEED_STREAMS, FeedSubscription};
 
@@ -59,45 +60,22 @@ pub enum OutboxSinkKind {
         secret_access_key: SecretRef,
         region: String,
     },
-}
-
-impl OutboxSinkKind {
-    pub const fn label(&self) -> &'static str {
-        match self {
-            Self::WebhookEd25519 => "webhook_ed25519",
-            Self::SplunkHec { .. } => "splunk_hec",
-            Self::OtlpHttpJson => "otlp_http_json",
-            Self::OtlpHttpProtobuf => "otlp_http_protobuf",
-            Self::ChronicleUdm { .. } => "chronicle_udm",
-            Self::ElasticBulk { .. } => "elastic_bulk",
-            Self::SyslogRfc5425 { .. } => "syslog_rfc5425",
-            Self::Notification { .. } => "notification",
-            Self::SmtpSmartHost { .. } => "smtp_smart_host",
-            Self::ObjectStorage { .. } => "object_storage",
-        }
-    }
-
-    /// Whether the sink can carry records of this stream. Bulk and UDM sinks map decision
-    /// receipts only; alert sinks take findings and Ask escalations; mail has no feed producer.
-    pub fn accepts_stream(&self, stream: ExportStream) -> bool {
-        match self {
-            Self::ChronicleUdm { .. } | Self::ElasticBulk { .. } => {
-                stream == ExportStream::Decision
-            }
-            Self::Notification { .. } => {
-                matches!(stream, ExportStream::Finding | ExportStream::Approval)
-            }
-            Self::SmtpSmartHost { .. } => {
-                matches!(stream, ExportStream::Finding | ExportStream::Approval)
-            }
-            Self::WebhookEd25519
-            | Self::SplunkHec { .. }
-            | Self::OtlpHttpJson
-            | Self::OtlpHttpProtobuf
-            | Self::SyslogRfc5425 { .. }
-            | Self::ObjectStorage { .. } => FEED_STREAMS.contains(&stream),
-        }
-    }
+    /// Out-of-process gRPC integration plugin hosted over peer-checked local IPC.
+    GrpcPlugin {
+        plugin_id: String,
+        binary_path: String,
+        binary_sha256: String,
+        signing_identity: String,
+        ipc_endpoint: String,
+        #[serde(default)]
+        pgp_keyring_path: Option<String>,
+        #[serde(default)]
+        credential_flow: Option<Box<GrpcPluginCredentialSpec>>,
+        #[serde(default)]
+        settings: BTreeMap<String, String>,
+        #[serde(default = "default_capture_ceiling")]
+        capture_ceiling: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,30 +87,6 @@ pub struct OutboxDestinationSpec {
     pub paused: bool,
     #[serde(default)]
     pub feed: FeedSubscription,
-}
-
-impl OutboxDestinationSpec {
-    /// Digest of where and how items are sent. Items queued for one route must never follow a
-    /// change of route, because they were created for the old recipient. The digest keeps the
-    /// endpoint, which is a secret, out of stored dead letters.
-    #[must_use]
-    pub fn route_fingerprint(&self) -> String {
-        let sink = match &self.sink_kind {
-            OutboxSinkKind::Notification {
-                channel,
-                routing_key_secret: Some(secret),
-                ..
-            } => {
-                json!({ "kind": "notification", "channel": channel, "routing_key_secret": secret })
-            }
-            OutboxSinkKind::Notification { channel, .. } => {
-                json!({ "kind": "notification", "channel": channel })
-            }
-            other => json!(other),
-        };
-        let route = json!([self.endpoint_url, sink, self.host_constraints]);
-        sha256_hex(route.to_string().as_bytes())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +185,73 @@ pub struct DestinationRuntimeSnapshot {
     pub last_delivery_at: Option<Timestamp>,
     pub dead_letter_count: usize,
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_health: Option<ConnectorHealth>,
+}
+
+impl OutboxSinkKind {
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::WebhookEd25519 => "webhook_ed25519",
+            Self::SplunkHec { .. } => "splunk_hec",
+            Self::OtlpHttpJson => "otlp_http_json",
+            Self::OtlpHttpProtobuf => "otlp_http_protobuf",
+            Self::ChronicleUdm { .. } => "chronicle_udm",
+            Self::ElasticBulk { .. } => "elastic_bulk",
+            Self::SyslogRfc5425 { .. } => "syslog_rfc5425",
+            Self::Notification { .. } => "notification",
+            Self::SmtpSmartHost { .. } => "smtp_smart_host",
+            Self::ObjectStorage { .. } => "object_storage",
+            Self::GrpcPlugin { .. } => "grpc_plugin",
+        }
+    }
+
+    /// Whether the sink can carry records of this stream. Bulk and UDM sinks map decision
+    /// receipts only; alert sinks take findings and Ask escalations; mail has no feed producer.
+    pub fn accepts_stream(&self, stream: ExportStream) -> bool {
+        match self {
+            Self::ChronicleUdm { .. } | Self::ElasticBulk { .. } => {
+                stream == ExportStream::Decision
+            }
+            Self::Notification { .. } => {
+                matches!(stream, ExportStream::Finding | ExportStream::Approval)
+            }
+            Self::SmtpSmartHost { .. } => {
+                matches!(stream, ExportStream::Finding | ExportStream::Approval)
+            }
+            Self::WebhookEd25519
+            | Self::SplunkHec { .. }
+            | Self::OtlpHttpJson
+            | Self::OtlpHttpProtobuf
+            | Self::SyslogRfc5425 { .. }
+            | Self::ObjectStorage { .. }
+            | Self::GrpcPlugin { .. } => FEED_STREAMS.contains(&stream),
+        }
+    }
+}
+
+impl OutboxDestinationSpec {
+    /// Digest of where and how items are sent. Items queued for one route must never follow a
+    /// change of route, because they were created for the old recipient. The digest keeps the
+    /// endpoint, which is a secret, out of stored dead letters.
+    #[must_use]
+    pub fn route_fingerprint(&self) -> String {
+        let sink = match &self.sink_kind {
+            OutboxSinkKind::Notification {
+                channel,
+                routing_key_secret: Some(secret),
+                ..
+            } => {
+                json!({ "kind": "notification", "channel": channel, "routing_key_secret": secret })
+            }
+            OutboxSinkKind::Notification { channel, .. } => {
+                json!({ "kind": "notification", "channel": channel })
+            }
+            other => json!(other),
+        };
+        let route = json!([self.endpoint_url, sink, self.host_constraints]);
+        sha256_hex(route.to_string().as_bytes())
+    }
 }
 
 impl OutboxDispatchPayload {
@@ -292,6 +313,7 @@ pub fn empty_snapshot(dest_id: &str) -> DestinationRuntimeSnapshot {
         last_delivery_at: None,
         dead_letter_count: 0,
         last_error: None,
+        plugin_health: None,
     }
 }
 
@@ -354,4 +376,8 @@ pub fn journal_fail_delivery(
         journal.fail(ctx, &c.id, fence, code, reason, now.as_millisecond())?;
     }
     Ok(())
+}
+
+fn default_capture_ceiling() -> String {
+    "metadata".to_owned()
 }

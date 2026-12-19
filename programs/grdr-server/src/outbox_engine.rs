@@ -70,6 +70,8 @@ pub(crate) fn egress_policy_for(settings: &OrgEgressSettings) -> Result<EgressPo
     })
 }
 
+pub(crate) use super::egress::egress_policy_for_hosts;
+
 pub(crate) fn queue_key_for(dest_id: &str, dedup_key: &str, epoch: u32) -> String {
     format!("{dest_id}:{dedup_key}:e{epoch}")
 }
@@ -101,6 +103,16 @@ pub(crate) fn ensure_queue_item(
 }
 
 impl OutboxEngineState {
+    pub(crate) fn all_destinations(&self) -> Vec<(OrgId, OutboxDestinationSpec)> {
+        let mut out = Vec::new();
+        for (org_id, state) in &self.orgs {
+            for spec in state.destinations.values() {
+                out.push((org_id.clone(), spec.clone()));
+            }
+        }
+        out
+    }
+
     pub(crate) fn refresh_destinations(
         &mut self,
         destinations: Vec<(OrgId, OutboxDestinationSpec)>,
@@ -367,7 +379,7 @@ impl OutboxEngineState {
             .get(org_id)
             .map(|org| org.egress.clone())
             .unwrap_or_default();
-        Ok(egress_policy_for(&settings)?.with_host_constraints(dest.host_constraints.clone()))
+        egress_policy_for_hosts(&settings, &dest.host_constraints)
     }
 
     pub(crate) fn route_fingerprint(&self, org_id: &OrgId, dest_id: &str) -> String {
@@ -476,6 +488,7 @@ impl OutboxEngineState {
             last_delivery_at: None,
             dead_letter_count,
             last_error: org_state.last_errors.get(dest_id).cloned(),
+            plugin_health: None,
         }
     }
 }

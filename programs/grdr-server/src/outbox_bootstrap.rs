@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,9 +19,10 @@ use jiff::Timestamp;
 use serde::Deserialize;
 
 use super::OutboxWorker;
-use super::dispatch::OutboxDestinationSpec;
+use super::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
 use super::egress::DESTINATIONS_FILE_ACTOR;
 use super::engine::{OutboxEngineState, egress_policy_for};
+use super::plugin_validate::{normalize_plugin_ipc_endpoint, validate_grpc_plugin_spec};
 use super::secrets::{open_openbao, validate_secret_refs};
 use super::store::{OutboxStore, SharedMetadata};
 use super::tuning::tuning;
@@ -374,13 +376,33 @@ pub(crate) fn parse_declared_outbox(text: &str) -> Result<DeclaredOutbox, CodedE
             Ok((resolve_org_id(&o.organisation_id)?, o.egress))
         })
         .collect::<Result<_, CodedError>>()?;
+    let mut seen_endpoints: BTreeMap<String, (OrgId, String)> = BTreeMap::new();
     let destinations = declared
         .destinations
         .into_iter()
         .map(|d| {
+            let org = resolve_org_id(&d.organisation_id)?;
             validate_secret_refs(&d.destination)?;
             d.destination.feed.validate(&d.destination.sink_kind)?;
-            Ok((resolve_org_id(&d.organisation_id)?, d.destination))
+            validate_grpc_plugin_spec(&d.destination)?;
+            if let OutboxSinkKind::GrpcPlugin { ipc_endpoint, .. } = &d.destination.sink_kind {
+                let norm = normalize_plugin_ipc_endpoint(ipc_endpoint);
+                if let Some((other_org, other_dest)) = seen_endpoints.get(&norm)
+                    && (other_org != &org || other_dest != &d.destination.destination_id)
+                {
+                    return Err(CodedError::new(
+                        CODE_INVALID_INPUT,
+                        format!(
+                            "Duplicate gRPC plugin ipc_endpoint `{ipc_endpoint}` shared with `{}/{}`.",
+                            other_org.as_str(),
+                            other_dest
+                        ),
+                        "Assign a distinct ipc_endpoint to each organisation and destination.",
+                    ));
+                }
+                seen_endpoints.insert(norm, (org.clone(), d.destination.destination_id.clone()));
+            }
+            Ok((org, d.destination))
         })
         .collect::<Result<_, CodedError>>()?;
     Ok(DeclaredOutbox {

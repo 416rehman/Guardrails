@@ -12,6 +12,7 @@ use crate::dist_parse::parse_dist_manifest_toml;
 use crate::dist_toml::parse_support_bus_map_strict;
 pub use crate::dist_trust::{
     is_valid_apple_team_id, is_valid_macos_signing_id_prefix, is_valid_sha256_lower_hex,
+    matches_macos_signing_id_prefix,
 };
 use crate::tenant::ProfileKind;
 

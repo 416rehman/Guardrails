@@ -531,6 +531,27 @@ callout_max_response_bytes = 65536
 jwks_max_keys = 64
 deny_reason_max_chars = 500
 identifier_max_chars = 64
+plugin_credential_min_ttl_secs = 60
+plugin_credential_max_ttl_secs = 900
+plugin_rpc_timeout_ms = 5000
+plugin_startup_timeout_ms = 5000
+plugin_max_message_bytes = 1048576
+plugin_restart_initial_backoff_ms = 250
+plugin_restart_max_backoff_ms = 30000
+plugin_restart_max_attempts = 5
+plugin_credential_refresh_divisor = 4
+plugin_ipc_poll_interval_ms = 15
+plugin_ipc_connect_attempt_timeout_ms = 2000
+plugin_ipc_io_chunk_bytes = 16384
+plugin_ipc_duplex_buffer_bytes = 65536
+plugin_ipc_pipe_write_timeout_ms = 5000
+plugin_sig_file_max_bytes = 512
+plugin_error_max_chars = 256
+plugin_max_concurrent_streams = 16
+plugin_restart_jitter_pct = 20
+plugin_rlimit_as_bytes = 2147483648
+plugin_rlimit_nofile = 256
+plugin_rlimit_nproc = 512
 
 [server.connector_wasm]
 max_memory_bytes = 67108864

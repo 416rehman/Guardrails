@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (746 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (751 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -416,6 +416,11 @@ Generated automatically from `contracts/codes/registry.toml` (746 registered cod
 | `GRDR-INT-0020` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0021` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INTEG-0001` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INTEG-0002` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INTEG-0003` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INTEG-0004` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INTEG-0005` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
+| `GRDR-INTEG-0006` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INTEL-0001` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
 | `GRDR-INTEL-0002` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |
 | `GRDR-INTEL-0003` | `grdr-intel` | `crates/grdr-intel/src/lib.rs` |

@@ -12,6 +12,7 @@ renders = "none"
 
 [dependencies]
 base64 = { workspace = true }
+bytes = { workspace = true }
 grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-discover = { workspace = true }
@@ -19,8 +20,12 @@ grdr-egress = { workspace = true }
 grdr-export = { workspace = true }
 grdr-model = { workspace = true }
 grdr-ports = { workspace = true }
+grdr-proto = { workspace = true }
 grdr-schema = { workspace = true }
+h2 = { workspace = true }
+http = { workspace = true }
 jiff = { workspace = true }
+prost = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -32,10 +37,19 @@ wasmtime = { version = "51.0.2", default-features = false, features = ["async", 
 zeroize = { workspace = true }
 
 [dev-dependencies]
-grdr-model = { workspace = true, features = ["testkit"] }
 axum = { workspace = true }
+grdr-ipc-os = { workspace = true }
+grdr-model = { workspace = true, features = ["testkit"] }
+grdr-os-clock = { workspace = true }
+grdr-os-service = { workspace = true }
+grdr-peer-os = { workspace = true }
+grdr-wire = { workspace = true }
 reqwest = { workspace = true }
 wat = "1.264.0"
+
+[[test]]
+name = "grpc_plugin_e2e"
+harness = false
 
 [lints]
 workspace = true

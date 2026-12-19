@@ -225,6 +225,132 @@ pub(crate) fn validate_integrations(g: &ServerIntegrationsLimits) -> Result<(), 
             1,
             1_048_576,
         ),
+        (
+            "server.integrations.plugin_credential_min_ttl_secs",
+            u64::try_from(g.plugin_credential_min_ttl_secs).unwrap_or(0),
+            1,
+            900,
+        ),
+        (
+            "server.integrations.plugin_credential_max_ttl_secs",
+            u64::try_from(g.plugin_credential_max_ttl_secs).unwrap_or(0),
+            60,
+            3_600,
+        ),
+        (
+            "server.integrations.plugin_rpc_timeout_ms",
+            g.plugin_rpc_timeout_ms,
+            100,
+            60_000,
+        ),
+        (
+            "server.integrations.plugin_startup_timeout_ms",
+            g.plugin_startup_timeout_ms,
+            100,
+            60_000,
+        ),
+        (
+            "server.integrations.plugin_max_message_bytes",
+            u64::try_from(g.plugin_max_message_bytes).unwrap_or(u64::MAX),
+            1_024,
+            16_777_216,
+        ),
+        (
+            "server.integrations.plugin_restart_initial_backoff_ms",
+            g.plugin_restart_initial_backoff_ms,
+            1,
+            60_000,
+        ),
+        (
+            "server.integrations.plugin_restart_max_backoff_ms",
+            g.plugin_restart_max_backoff_ms,
+            10,
+            300_000,
+        ),
+        (
+            "server.integrations.plugin_restart_max_attempts",
+            u64::from(g.plugin_restart_max_attempts),
+            1,
+            100,
+        ),
+        (
+            "server.integrations.plugin_credential_refresh_divisor",
+            u64::try_from(g.plugin_credential_refresh_divisor).unwrap_or(0),
+            2,
+            16,
+        ),
+        (
+            "server.integrations.plugin_ipc_poll_interval_ms",
+            g.plugin_ipc_poll_interval_ms,
+            1,
+            1_000,
+        ),
+        (
+            "server.integrations.plugin_ipc_connect_attempt_timeout_ms",
+            g.plugin_ipc_connect_attempt_timeout_ms,
+            100,
+            60_000,
+        ),
+        (
+            "server.integrations.plugin_ipc_io_chunk_bytes",
+            u64::try_from(g.plugin_ipc_io_chunk_bytes).unwrap_or(u64::MAX),
+            1_024,
+            1_048_576,
+        ),
+        (
+            "server.integrations.plugin_ipc_duplex_buffer_bytes",
+            u64::try_from(g.plugin_ipc_duplex_buffer_bytes).unwrap_or(u64::MAX),
+            4_096,
+            1_048_576,
+        ),
+        (
+            "server.integrations.plugin_ipc_pipe_write_timeout_ms",
+            g.plugin_ipc_pipe_write_timeout_ms,
+            100,
+            60_000,
+        ),
+        (
+            "server.integrations.plugin_sig_file_max_bytes",
+            u64::try_from(g.plugin_sig_file_max_bytes).unwrap_or(u64::MAX),
+            64,
+            16_384,
+        ),
+        (
+            "server.integrations.plugin_error_max_chars",
+            u64::try_from(g.plugin_error_max_chars).unwrap_or(u64::MAX),
+            32,
+            4_096,
+        ),
+        (
+            "server.integrations.plugin_max_concurrent_streams",
+            u64::try_from(g.plugin_max_concurrent_streams).unwrap_or(u64::MAX),
+            1,
+            256,
+        ),
+        (
+            "server.integrations.plugin_restart_jitter_pct",
+            g.plugin_restart_jitter_pct,
+            0,
+            50,
+        ),
+        (
+            "server.integrations.plugin_rlimit_as_bytes",
+            g.plugin_rlimit_as_bytes,
+            16_777_216,
+            17_179_869_184,
+        ),
+        (
+            "server.integrations.plugin_rlimit_nofile",
+            g.plugin_rlimit_nofile,
+            32,
+            65_536,
+        ),
+        (
+            "server.integrations.plugin_rlimit_nproc",
+            g.plugin_rlimit_nproc,
+            1,
+            4_096,
+        ),
     ] {
         if !(min..=max).contains(&value) {
             return Err(bound(key, &format!("must be in {min}..={max}")));
@@ -240,6 +366,18 @@ pub(crate) fn validate_integrations(g: &ServerIntegrationsLimits) -> Result<(), 
         return Err(bound(
             "server.integrations.poller_min_interval_secs",
             "must not exceed poller_max_interval_secs",
+        ));
+    }
+    if g.plugin_credential_min_ttl_secs > g.plugin_credential_max_ttl_secs {
+        return Err(bound(
+            "server.integrations.plugin_credential_min_ttl_secs",
+            "must not exceed plugin_credential_max_ttl_secs",
+        ));
+    }
+    if g.plugin_restart_initial_backoff_ms > g.plugin_restart_max_backoff_ms {
+        return Err(bound(
+            "server.integrations.plugin_restart_initial_backoff_ms",
+            "must not exceed plugin_restart_max_backoff_ms",
         ));
     }
     Ok(())
@@ -285,6 +423,24 @@ mod tests {
                 l.server.integrations.poller_min_interval_secs = 600;
                 l.server.integrations.poller_max_interval_secs = 60;
             },
+            |l: &mut LimitsConfig| l.server.integrations.plugin_credential_max_ttl_secs = 0,
+            |l: &mut LimitsConfig| {
+                l.server.integrations.plugin_credential_min_ttl_secs = 1200;
+                l.server.integrations.plugin_credential_max_ttl_secs = 900;
+            },
+            |l: &mut LimitsConfig| l.server.integrations.plugin_rpc_timeout_ms = 0,
+            |l: &mut LimitsConfig| l.server.integrations.plugin_max_message_bytes = 512,
+            |l: &mut LimitsConfig| l.server.integrations.plugin_restart_max_attempts = 0,
+            |l: &mut LimitsConfig| {
+                l.server.integrations.plugin_restart_initial_backoff_ms = 5_000;
+                l.server.integrations.plugin_restart_max_backoff_ms = 500;
+            },
+            |l: &mut LimitsConfig| l.server.integrations.plugin_credential_refresh_divisor = 1,
+            |l: &mut LimitsConfig| l.server.integrations.plugin_ipc_poll_interval_ms = 0,
+            |l: &mut LimitsConfig| l.server.integrations.plugin_ipc_io_chunk_bytes = 64,
+            |l: &mut LimitsConfig| l.server.integrations.plugin_max_concurrent_streams = 0,
+            |l: &mut LimitsConfig| l.server.integrations.plugin_restart_jitter_pct = 90,
+            |l: &mut LimitsConfig| l.server.integrations.plugin_rlimit_as_bytes = 1_024,
         ] {
             let mut bad = good.clone();
             mutate(&mut bad);

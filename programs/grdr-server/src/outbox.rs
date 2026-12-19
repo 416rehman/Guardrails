@@ -44,6 +44,25 @@ mod outbox_tests;
 #[cfg(test)]
 #[path = "outbox_trust_tests.rs"]
 mod outbox_trust_tests;
+#[path = "outbox_plugin.rs"]
+pub(crate) mod plugin;
+#[path = "outbox_plugin_creds.rs"]
+mod plugin_creds;
+#[path = "outbox_plugin_ipc.rs"]
+pub(crate) mod plugin_ipc;
+#[path = "outbox_plugin_payload.rs"]
+pub(crate) mod plugin_payload;
+#[path = "outbox_plugin_platform.rs"]
+pub(crate) mod plugin_platform;
+#[path = "outbox_plugin_probe.rs"]
+mod plugin_probe;
+#[path = "outbox_plugin_sandbox.rs"]
+pub(crate) mod plugin_sandbox;
+#[cfg(test)]
+#[path = "outbox_plugin_tests.rs"]
+mod plugin_tests;
+#[path = "outbox_plugin_validate.rs"]
+pub(crate) mod plugin_validate;
 #[cfg(test)]
 #[path = "outbox_reliability_tests.rs"]
 mod reliability_tests;
@@ -55,6 +74,8 @@ pub(crate) mod secret_api;
 mod secrets;
 #[path = "outbox_settlement.rs"]
 mod settlement;
+#[path = "outbox_snapshot.rs"]
+mod snapshot;
 #[path = "outbox_store.rs"]
 pub mod store;
 #[path = "outbox_tuning.rs"]
@@ -80,9 +101,7 @@ use tokio::time::Instant;
 use self::bootstrap::{
     DeclaredOutbox, OpenedOutbox, OutboxInputs, declared_outbox, storage_key_for_state,
 };
-use self::dispatch::{
-    DestinationRuntimeSnapshot, OutboxDestinationSpec, OutboxDrainSummary, empty_snapshot,
-};
+use self::dispatch::{OutboxDestinationSpec, OutboxDrainSummary};
 use self::engine::OutboxEngineState;
 use self::store::OutboxStore;
 use self::tuning::tuning;
@@ -98,7 +117,7 @@ pub struct OutboxWorker {
     pub(crate) journal: Arc<dyn JobPort + Send + Sync>,
     pub(crate) store: Arc<OutboxStore>,
     pub(crate) signing_key: SigningKeypair,
-    engine: Arc<Mutex<OutboxEngineState>>,
+    pub(super) engine: Arc<Mutex<OutboxEngineState>>,
     drain_lock: AsyncMutex<()>,
     pub(crate) mail_ledger: Arc<AddressSuppressionLedger>,
     keystore: Option<Arc<OsKeystore>>,
@@ -108,6 +127,7 @@ pub struct OutboxWorker {
     keystore_usable: AtomicBool,
     secret_cache: Mutex<secret_api::SecretCache>,
     declared_egress: Vec<(OrgId, OrgEgressSettings)>,
+    pub(crate) plugin_hosts: Arc<plugin::GrpcPluginManager>,
 }
 
 impl OutboxWorker {
@@ -219,6 +239,8 @@ impl OutboxWorker {
         store.bind_existing_organisation()?;
         store.prune_local_dead_letters(cutoff)?;
         store.compact_finished_jobs(now)?;
+        let plugin_hosts = Arc::new(plugin::GrpcPluginManager::default());
+        plugin_hosts.sync_all_destinations(&loaded.all_destinations());
         Ok(Self {
             storage_key,
             journal,
@@ -234,6 +256,7 @@ impl OutboxWorker {
             keystore_usable: AtomicBool::new(true),
             secret_cache: Mutex::new(secret_api::SecretCache::default()),
             declared_egress: Vec::new(),
+            plugin_hosts,
         })
     }
 
@@ -268,6 +291,7 @@ impl OutboxWorker {
                 if let Err(err) = worker.drain_once().await {
                     tracing::error!(code = %err.code, "outbox background drain failed");
                 }
+                worker.plugin_hosts.supervise().await;
                 if app_state.outbox_mode().supports_live_feed() {
                     app_state.feed.flush(&app_state).await;
                 }
@@ -282,6 +306,7 @@ impl OutboxWorker {
     ) -> Result<(), CodedError> {
         secrets::validate_secret_refs(&spec)?;
         spec.feed.validate(&spec.sink_kind)?;
+        plugin_validate::validate_grpc_plugin_spec(&spec)?;
         if self.store.postgres().is_some() && !spec.feed.streams.is_empty() {
             return Err(CodedError::new(
                 grdr_model::error::CODE_INVALID_INPUT,
@@ -289,7 +314,15 @@ impl OutboxWorker {
                 "Use an Embedded server for live event subscriptions or remove the destination's feed declaration.",
             ));
         }
+        if self.store.postgres().is_some() {
+            self.sync_shared_destinations()?;
+        }
+        {
+            let engine = self.lock_engine()?;
+            plugin_validate::check_unique_plugin_endpoint(&engine.orgs, org_id, &spec)?;
+        }
         self.store.save_destination(org_id, &spec)?;
+        self.plugin_hosts.sync_destination(org_id, &spec);
         let destination_id = spec.destination_id.clone();
         let replaced = self
             .lock_engine()?
@@ -348,8 +381,7 @@ impl OutboxWorker {
         self.store.prune_dead_letters(now, retention)?;
         self.store.compact_finished_jobs(now)?;
         if self.store.postgres().is_some() {
-            let destinations = self.store.load_destinations()?;
-            self.lock_engine()?.refresh_destinations(destinations);
+            self.sync_shared_destinations()?;
         }
         let (active_targets, awaiting_endpoint) =
             self.lock_engine()?.collect_active_targets(cutoff);
@@ -433,52 +465,6 @@ impl OutboxWorker {
             Timestamp::now().as_millisecond(),
             ttl,
         )
-    }
-
-    #[must_use]
-    pub fn snapshot_destination(
-        &self,
-        org_id: &OrgId,
-        dest_id: &str,
-    ) -> DestinationRuntimeSnapshot {
-        let mut snapshot = self
-            .engine
-            .lock()
-            .map(|g| g.snapshot_for(org_id, dest_id))
-            .unwrap_or_else(|_| empty_snapshot(dest_id));
-        if let Some(pg) = self.store.postgres() {
-            let ctx = SingleCtx::new(org_id.clone());
-            match self.shared_circuit_state(&ctx, dest_id) {
-                Ok(state) => snapshot.circuit_state = state,
-                Err(err) => {
-                    tracing::error!(code = %err.code, "Could not read shared delivery circuit")
-                }
-            }
-            match pg.outbox_destination_status(
-                &ctx,
-                dest_id,
-                &format!("{OUTBOX_JOB_KIND}.{dest_id}"),
-            ) {
-                Ok(Some(status)) => {
-                    snapshot.configured = status.configured;
-                    snapshot.paused = status.paused;
-                    snapshot.queued_count = status.queued;
-                    snapshot.delivered_count = status.delivered;
-                    snapshot.last_delivery_at = status
-                        .last_delivery_at_ms
-                        .and_then(|ms| Timestamp::from_millisecond(ms).ok());
-                    snapshot.dead_letter_count = status.dead_lettered;
-                    snapshot.last_error = status.last_error;
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    tracing::error!(code = %err.code, "Could not read shared delivery status")
-                }
-            }
-        } else if let Ok(last_delivery) = self.store.local_last_delivery_at(org_id, dest_id) {
-            snapshot.last_delivery_at = last_delivery;
-        }
-        snapshot
     }
 
     pub(crate) fn lock_engine(

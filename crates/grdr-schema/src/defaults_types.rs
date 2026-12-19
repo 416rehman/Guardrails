@@ -20,51 +20,11 @@ pub enum ValueSource {
     Install,
 }
 
-impl ValueSource {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Shipped => "shipped",
-            Self::Distribution => "distribution",
-            Self::Organisation => "organisation",
-            Self::Install => "install",
-        }
-    }
-
-    #[must_use]
-    pub fn parse_str(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "shipped" => Some(Self::Shipped),
-            "distribution" => Some(Self::Distribution),
-            "organisation" | "organization" => Some(Self::Organisation),
-            "install" => Some(Self::Install),
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for ValueSource {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DefaultLayerKind {
     Distribution,
     Organisation,
     Install,
-}
-
-impl DefaultLayerKind {
-    #[must_use]
-    pub const fn source(self) -> ValueSource {
-        match self {
-            Self::Distribution => ValueSource::Distribution,
-            Self::Organisation => ValueSource::Organisation,
-            Self::Install => ValueSource::Install,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -118,9 +78,11 @@ pub struct PrivacyDefaults {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkDefaults {
+    // grdr:allow-s4 distribution schema string network mode validated in defaults.rs
     pub mode: String,
     pub updates_enabled: bool,
     pub update_authority: String,
+    pub entra_authority_url: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +134,64 @@ pub struct ResolvedDefaults {
     pub sources: BTreeMap<String, ValueSource>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DefaultsError {
+    #[error("{CODE_DEFAULTS_INVALID}: defaults parse error in {origin} line {line}: {message}")]
+    Parse {
+        origin: String,
+        line: usize,
+        message: String,
+    },
+    #[error(
+        "{CODE_DEFAULTS_INVALID}: invalid defaults schema `{found}`; expected `{DEFAULTS_SCHEMA_V1ALPHA1}`"
+    )]
+    UnsupportedSchema { found: String },
+    #[error("{CODE_DEFAULTS_INVALID}: missing required defaults key `{key}`")]
+    MissingKey { key: String },
+    #[error("{CODE_DEFAULTS_INVALID}: invalid defaults value for `{key}`: {reason}")]
+    InvalidValue { key: String, reason: String },
+}
+
+impl ValueSource {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Shipped => "shipped",
+            Self::Distribution => "distribution",
+            Self::Organisation => "organisation",
+            Self::Install => "install",
+        }
+    }
+
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "shipped" => Some(Self::Shipped),
+            "distribution" => Some(Self::Distribution),
+            "organisation" | "organization" => Some(Self::Organisation),
+            "install" => Some(Self::Install),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for ValueSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl DefaultLayerKind {
+    #[must_use]
+    pub const fn source(self) -> ValueSource {
+        match self {
+            Self::Distribution => ValueSource::Distribution,
+            Self::Organisation => ValueSource::Organisation,
+            Self::Install => ValueSource::Install,
+        }
+    }
+}
+
 impl ResolvedDefaults {
     #[must_use]
     pub fn source_of(&self, key: &str) -> ValueSource {
@@ -196,22 +216,4 @@ impl ResolvedDefaults {
         }
         best
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum DefaultsError {
-    #[error("{CODE_DEFAULTS_INVALID}: defaults parse error in {origin} line {line}: {message}")]
-    Parse {
-        origin: String,
-        line: usize,
-        message: String,
-    },
-    #[error(
-        "{CODE_DEFAULTS_INVALID}: invalid defaults schema `{found}`; expected `{DEFAULTS_SCHEMA_V1ALPHA1}`"
-    )]
-    UnsupportedSchema { found: String },
-    #[error("{CODE_DEFAULTS_INVALID}: missing required defaults key `{key}`")]
-    MissingKey { key: String },
-    #[error("{CODE_DEFAULTS_INVALID}: invalid defaults value for `{key}`: {reason}")]
-    InvalidValue { key: String, reason: String },
 }

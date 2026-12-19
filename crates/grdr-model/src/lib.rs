@@ -26,6 +26,7 @@ pub mod error;
 pub mod eval;
 mod eval_rules;
 mod huffman;
+pub mod id_mint;
 pub mod identity;
 pub mod install_profile;
 pub mod key_purpose;
@@ -65,6 +66,7 @@ pub use capture_filter::{
 pub use connect::*;
 pub use domain::*;
 pub use error::*;
+pub use id_mint::{mint_prefixed_id, mint_uuid_v7_from_entropy};
 pub use identity::*;
 pub use install_profile::UnknownInstallProfile;
 pub use key_purpose::*;

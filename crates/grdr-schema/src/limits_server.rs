@@ -181,6 +181,71 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             jwks_max_keys: req_usize(sections, ig, "jwks_max_keys")?,
             deny_reason_max_chars: req_usize(sections, ig, "deny_reason_max_chars")?,
             identifier_max_chars: req_usize(sections, ig, "identifier_max_chars")?,
+            plugin_credential_min_ttl_secs: i64::try_from(req_u64(
+                sections,
+                ig,
+                "plugin_credential_min_ttl_secs",
+            )?)
+            .map_err(|_| LimitsError::InvalidBound {
+                key: "server.integrations.plugin_credential_min_ttl_secs".to_owned(),
+                reason: "overflows i64".to_owned(),
+            })?,
+            plugin_credential_max_ttl_secs: i64::try_from(req_u64(
+                sections,
+                ig,
+                "plugin_credential_max_ttl_secs",
+            )?)
+            .map_err(|_| LimitsError::InvalidBound {
+                key: "server.integrations.plugin_credential_max_ttl_secs".to_owned(),
+                reason: "overflows i64".to_owned(),
+            })?,
+            plugin_rpc_timeout_ms: req_u64(sections, ig, "plugin_rpc_timeout_ms")?,
+            plugin_startup_timeout_ms: req_u64(sections, ig, "plugin_startup_timeout_ms")?,
+            plugin_max_message_bytes: req_usize(sections, ig, "plugin_max_message_bytes")?,
+            plugin_restart_initial_backoff_ms: req_u64(
+                sections,
+                ig,
+                "plugin_restart_initial_backoff_ms",
+            )?,
+            plugin_restart_max_backoff_ms: req_u64(sections, ig, "plugin_restart_max_backoff_ms")?,
+            plugin_restart_max_attempts: req_u32(sections, ig, "plugin_restart_max_attempts")?,
+            plugin_credential_refresh_divisor: i64::try_from(req_u64(
+                sections,
+                ig,
+                "plugin_credential_refresh_divisor",
+            )?)
+            .map_err(|_| LimitsError::InvalidBound {
+                key: "server.integrations.plugin_credential_refresh_divisor".to_owned(),
+                reason: "overflows i64".to_owned(),
+            })?,
+            plugin_ipc_poll_interval_ms: req_u64(sections, ig, "plugin_ipc_poll_interval_ms")?,
+            plugin_ipc_connect_attempt_timeout_ms: req_u64(
+                sections,
+                ig,
+                "plugin_ipc_connect_attempt_timeout_ms",
+            )?,
+            plugin_ipc_io_chunk_bytes: req_usize(sections, ig, "plugin_ipc_io_chunk_bytes")?,
+            plugin_ipc_duplex_buffer_bytes: req_usize(
+                sections,
+                ig,
+                "plugin_ipc_duplex_buffer_bytes",
+            )?,
+            plugin_ipc_pipe_write_timeout_ms: req_u64(
+                sections,
+                ig,
+                "plugin_ipc_pipe_write_timeout_ms",
+            )?,
+            plugin_sig_file_max_bytes: req_usize(sections, ig, "plugin_sig_file_max_bytes")?,
+            plugin_error_max_chars: req_usize(sections, ig, "plugin_error_max_chars")?,
+            plugin_max_concurrent_streams: req_usize(
+                sections,
+                ig,
+                "plugin_max_concurrent_streams",
+            )?,
+            plugin_restart_jitter_pct: req_u64(sections, ig, "plugin_restart_jitter_pct")?,
+            plugin_rlimit_as_bytes: req_u64(sections, ig, "plugin_rlimit_as_bytes")?,
+            plugin_rlimit_nofile: req_u64(sections, ig, "plugin_rlimit_nofile")?,
+            plugin_rlimit_nproc: req_u64(sections, ig, "plugin_rlimit_nproc")?,
         },
     })
 }

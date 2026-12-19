@@ -385,16 +385,20 @@ impl AppState {
     }
 
     pub async fn list_integrations(&self, org_id: &str) -> Vec<IntegrationEntry> {
-        let guard = self.inner.read().await;
-        guard
-            .integrations_for(org_id)
-            .iter()
-            .cloned()
-            .map(|mut item| {
-                item.state = item.evaluate_health();
-                item
-            })
-            .collect()
+        let mut entries: Vec<IntegrationEntry> = {
+            let guard = self.inner.read().await;
+            guard
+                .integrations_for(org_id)
+                .iter()
+                .cloned()
+                .map(|mut item| {
+                    item.state = item.evaluate_health();
+                    item
+                })
+                .collect()
+        };
+        entries.extend(self.plugin_integration_entries(org_id));
+        entries
     }
 
     pub async fn check_integration_readiness(
@@ -403,54 +407,60 @@ impl AppState {
         id: &str,
     ) -> Result<IntegrationEntry, CodedError> {
         let now = Timestamp::now();
-        let mut guard = self.inner.write().await;
-        let idx = guard
-            .integrations_for(org_id)
-            .iter()
-            .position(|item| item.id == id)
-            .ok_or_else(|| {
-                CodedError::new(
-                    CODE_CONNECT_NOT_FOUND,
-                    format!("Integration `{id}` was not found."),
-                    "Return to Connect & Integrations to pick a configured provider.",
-                )
-            })?;
+        {
+            let mut guard = self.inner.write().await;
+            if let Some(idx) = guard
+                .integrations_for(org_id)
+                .iter()
+                .position(|item| item.id == id)
+            {
+                let updated = {
+                    let entries = guard.org_integrations_mut(org_id);
+                    let entry = entries.get_mut(idx).ok_or_else(|| {
+                        CodedError::new(CODE_CONNECT_NOT_FOUND, "Missing entry", "Retry")
+                    })?;
+                    if entry.state != IntegrationHealthState::NotConfigured {
+                        entry.last_sync_at = Some(now.to_string());
+                        if let Some(days) = entry.credential_expires_in_days
+                            && days <= CREDENTIAL_EXPIRY_WARNING_DAYS
+                            && let Some(check) = entry.readiness_checks.first_mut()
+                        {
+                            check.passed = true;
+                            check.detail = format!(
+                                "Secret expires in {days} days (below {CREDENTIAL_EXPIRY_WARNING_DAYS}d threshold)"
+                            );
+                        }
+                    }
+                    entry.state = entry.evaluate_health();
+                    entry.clone()
+                };
 
-        let updated = {
-            let entries = guard.org_integrations_mut(org_id);
-            let entry = entries
-                .get_mut(idx)
-                .ok_or_else(|| CodedError::new(CODE_CONNECT_NOT_FOUND, "Missing entry", "Retry"))?;
-            if entry.state != IntegrationHealthState::NotConfigured {
-                entry.last_sync_at = Some(now.to_string());
-                if let Some(days) = entry.credential_expires_in_days
-                    && days <= CREDENTIAL_EXPIRY_WARNING_DAYS
-                    && let Some(check) = entry.readiness_checks.first_mut()
-                {
-                    check.passed = true;
-                    check.detail = format!(
-                        "Secret expires in {days} days (below {CREDENTIAL_EXPIRY_WARNING_DAYS}d threshold)"
-                    );
-                }
+                guard.audit.insert(
+                    0,
+                    AuditEntry {
+                        policy_change: None,
+                        id: format!("aud-{}", Uuid::now_v7().simple()),
+                        kind: "integration.readiness.checked".into(),
+                        actor: "console-operator".into(),
+                        summary: format!("Checked readiness for `{}`", updated.name),
+                        target: updated.id.clone(),
+                        timestamp: now,
+                        org_id: Some(org_id.to_owned()),
+                    },
+                );
+                self.persist_store(&guard)?;
+                return Ok(updated);
             }
-            entry.state = entry.evaluate_health();
-            entry.clone()
-        };
+        }
 
-        guard.audit.insert(
-            0,
-            AuditEntry {
-                policy_change: None,
-                id: format!("aud-{}", Uuid::now_v7().simple()),
-                kind: "integration.readiness.checked".into(),
-                actor: "console-operator".into(),
-                summary: format!("Checked readiness for `{}`", updated.name),
-                target: updated.id.clone(),
-                timestamp: now,
-                org_id: Some(org_id.to_owned()),
-            },
-        );
-        self.persist_store(&guard)?;
-        Ok(updated)
+        if let Some(checked) = self.check_plugin_readiness(org_id, id, now).await {
+            return checked;
+        }
+
+        Err(CodedError::new(
+            CODE_CONNECT_NOT_FOUND,
+            format!("Integration `{id}` was not found."),
+            "Return to Connect & Integrations to pick a configured provider.",
+        ))
     }
 }

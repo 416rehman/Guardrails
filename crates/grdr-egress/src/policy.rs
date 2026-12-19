@@ -12,7 +12,9 @@ use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 
 use crate::EgressError;
-use crate::address::{is_internal_ip, is_metadata_ip, overlaps_ipv4_carrying_v6};
+use crate::address::{
+    is_internal_ip, is_metadata_ip, matches_dns_suffix, overlaps_ipv4_carrying_v6,
+};
 use crate::tls::{parse_pem_ca_roots, tls_client_config_with_roots};
 
 static EMBEDDED_LIMITS: LazyLock<Result<LimitsConfig, String>> =
@@ -38,6 +40,7 @@ pub struct OrgEgressSettings {
 pub struct EgressPolicy {
     allowed_internal_ranges: Vec<IpNet>,
     host_constraints: Vec<String>,
+    host_constraints_blocked: bool,
     request_timeout: Duration,
     smtp_timeout: Duration,
     max_response_bytes: usize,
@@ -51,6 +54,7 @@ impl EgressPolicy {
         Self {
             allowed_internal_ranges: Vec::new(),
             host_constraints: Vec::new(),
+            host_constraints_blocked: false,
             request_timeout: Duration::from_millis(limits.request_timeout_ms),
             smtp_timeout: Duration::from_millis(limits.smtp_timeout_ms),
             max_response_bytes: limits.max_response_bytes,
@@ -85,11 +89,54 @@ impl EgressPolicy {
         Ok(self)
     }
 
-    /// Restricts destinations to these DNS suffixes (a connector manifest's host constraints).
+    /// Intersects existing host constraints with additional suffixes, never widening the policy.
     #[must_use]
     pub fn with_host_constraints(mut self, host_constraints: Vec<String>) -> Self {
-        self.host_constraints = host_constraints;
+        if self.host_constraints_blocked {
+            return self;
+        }
+        if self.host_constraints.is_empty() {
+            self.host_constraints = host_constraints;
+            return self;
+        }
+        if host_constraints.is_empty() {
+            return self;
+        }
+        let narrowed = intersect_host_suffixes(&self.host_constraints, &host_constraints);
+        if narrowed.is_empty() {
+            self.host_constraints.clear();
+            self.host_constraints_blocked = true;
+        } else {
+            self.host_constraints = narrowed;
+        }
         self
+    }
+
+    /// Narrows existing host constraints with `additional`, failing closed if the sets are disjoint.
+    pub fn try_narrow_host_constraints(
+        mut self,
+        additional: &[String],
+    ) -> Result<Self, EgressError> {
+        if self.host_constraints_blocked {
+            return Err(EgressError::Denied(
+                "host constraint intersection left no permitted hosts".to_owned(),
+            ));
+        }
+        if additional.is_empty() {
+            return Ok(self);
+        }
+        if self.host_constraints.is_empty() {
+            self.host_constraints = additional.to_vec();
+            return Ok(self);
+        }
+        let narrowed = intersect_host_suffixes(&self.host_constraints, additional);
+        if narrowed.is_empty() {
+            return Err(EgressError::Denied(
+                "host constraints do not intersect existing egress policy".to_owned(),
+            ));
+        }
+        self.host_constraints = narrowed;
+        Ok(self)
     }
 
     /// Shortens the request timeout to at most `cap`, for callers with a tighter budget.
@@ -124,6 +171,21 @@ impl EgressPolicy {
     #[must_use]
     pub fn host_constraints(&self) -> &[String] {
         &self.host_constraints
+    }
+
+    #[must_use]
+    pub fn host_constraints_blocked(&self) -> bool {
+        self.host_constraints_blocked
+    }
+
+    #[must_use]
+    pub fn allowed_internal_ranges(&self) -> &[IpNet] {
+        &self.allowed_internal_ranges
+    }
+
+    #[must_use]
+    pub fn has_custom_tls_roots(&self) -> bool {
+        !self.custom_tls_roots.is_empty()
     }
 
     #[must_use]
@@ -223,5 +285,35 @@ fn bounded_timeout(
             "{key} must lie in {}..={}",
             limits.min_timeout_ms, limits.max_timeout_ms
         )))
+    }
+}
+
+fn intersect_host_suffixes(base: &[String], extra: &[String]) -> Vec<String> {
+    let mut narrowed = Vec::new();
+    for candidate in extra {
+        if base
+            .iter()
+            .any(|allowed| matches_dns_suffix(candidate, allowed))
+        {
+            push_unique_ci(&mut narrowed, candidate);
+        }
+    }
+    for candidate in base {
+        if extra
+            .iter()
+            .any(|allowed| matches_dns_suffix(candidate, allowed))
+        {
+            push_unique_ci(&mut narrowed, candidate);
+        }
+    }
+    narrowed
+}
+
+fn push_unique_ci(out: &mut Vec<String>, value: &str) {
+    if !out
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(value))
+    {
+        out.push(value.to_owned());
     }
 }

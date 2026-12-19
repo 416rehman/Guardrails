@@ -95,6 +95,11 @@ mod win_srv {
         pub fn borrowed_handle(&self) -> BorrowedHandle<'_> {
             self.link.borrowed_handle()
         }
+
+        #[must_use]
+        pub fn into_link(self) -> WindowsNamedPipeLink {
+            self.link
+        }
     }
 
     impl AsHandle for WindowsServerPipeStream {

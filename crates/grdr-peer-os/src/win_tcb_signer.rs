@@ -369,5 +369,6 @@ mod tests {
             "Microsoft Corporation",
             &["1.3.6.1.5.5.7.3.3"]
         ));
+        assert!(read_wvt_leaf_signer(null_mut(), 65_536).is_none());
     }
 }

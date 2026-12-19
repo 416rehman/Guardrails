@@ -30,6 +30,13 @@ const PROBE_KEY_PREFIX: &str = "outbox-probe-";
 const PROBE_SUFFIX_BYTES: usize = 8;
 const PROBE_VALUE: &[u8] = b"probe";
 
+/// The stores a `SecretRef` can name, as far as this server has them configured.
+#[derive(Clone, Copy)]
+pub(crate) struct SecretStores<'a> {
+    pub(crate) keystore: Option<&'a OsKeystore>,
+    pub(crate) openbao: Option<&'a OpenBaoSecretStore>,
+}
+
 pub(crate) fn open_keystore(backend: &StorageBackend) -> Option<Arc<OsKeystore>> {
     let root = match backend {
         StorageBackend::Memory => return None,
@@ -186,6 +193,14 @@ pub(crate) fn secret_refs(spec: &OutboxDestinationSpec) -> Vec<&SecretRef> {
             secret_access_key,
             ..
         } => vec![access_key_id, secret_access_key],
+        OutboxSinkKind::GrpcPlugin {
+            credential_flow: Some(flow),
+            ..
+        } => {
+            let mut refs = Vec::new();
+            flow.push_secret_refs(&mut refs);
+            refs
+        }
         _ => Vec::new(),
     }
 }
@@ -197,13 +212,6 @@ pub(crate) async fn resolve_destination_secrets(
     preset: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     resolve_refs(stores, org, &secret_refs(spec), preset).await
-}
-
-/// The stores a `SecretRef` can name, as far as this server has them configured.
-#[derive(Clone, Copy)]
-pub(crate) struct SecretStores<'a> {
-    pub(crate) keystore: Option<&'a OsKeystore>,
-    pub(crate) openbao: Option<&'a OpenBaoSecretStore>,
 }
 
 pub(crate) async fn resolve_refs(
