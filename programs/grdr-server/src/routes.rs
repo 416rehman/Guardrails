@@ -421,6 +421,9 @@ pub(crate) fn try_build_console_router_with_federation(
         )?)
         .with_state(state)
         .merge(crate::federation::try_public_routes(fed_state.clone())?)
+        .merge(crate::federation::device_enrolment_routes(
+            fed_state.clone(),
+        ))
         .merge(fed_protected)
         .layer(Extension(fed_state))
         .layer(Extension(gitops_store))

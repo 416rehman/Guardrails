@@ -166,13 +166,24 @@
       "permission": "device.enrol"
     },
     {
-      "method": "post",
-      "path": "/grdr.api.connect.v1alpha1.ConnectService/EnrolWorkloadOidc",
-      "permission": "idp.manage"
+      "method": "get",
+      "path": "/grdr.api.connect.v1alpha1.ConnectService/ListEnrolmentRules",
+      "permission": "inventory.read"
     },
     {
       "method": "post",
-      "path": "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
+      "path": "/grdr.api.connect.v1alpha1.ConnectService/ListEnrolmentRules",
+      "permission": "inventory.read",
+      "read_only": true
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.connect.v1alpha1.ConnectService/CreateEnrolmentRule",
+      "permission": "device.enrol"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.connect.v1alpha1.ConnectService/DeleteEnrolmentRule",
       "permission": "device.enrol"
     },
     {

@@ -234,7 +234,7 @@ impl TokenUseLedger {
         let kind = TokenUseKind::HardwareNonce;
         let record = OneTimeUse::new(org_id, principal, kind, key, exp_secs);
         self.consume_key(record, now_secs, || {
-            api_denied("hardware attestation nonce replay rejected")
+            super::enrol_gate::challenge_refused("the enrolment challenge was already answered")
         })
         .await
     }

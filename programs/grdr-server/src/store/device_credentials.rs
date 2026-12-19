@@ -40,12 +40,20 @@ pub(super) struct DeploymentCredential {
 pub(super) struct DeviceCredential {
     pub(super) key: TrustedKeyInfo,
     pub(super) previous_keys: Vec<TrustedKeyInfo>,
-    pub(super) deployment_key_id: String,
+    pub(super) issuer: CredentialIssuer,
     pub(super) status: CredentialStatus,
-    /// The organisation the device joined, from its deployment key.
+    /// The organisation the device joined, from its deployment key or enrolment rule.
     pub(super) org_id: String,
     /// Whether organisation packs and grants reach the device.
     pub(super) admission: DeviceAdmission,
+}
+
+/// What vouched for a device when it joined: an enrolment key an administrator issued, or an
+/// organisation enrolment rule that matched the machine's own proof.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum CredentialIssuer {
+    DeploymentKey(String),
+    EnrolmentRule(String),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -58,7 +66,7 @@ pub(super) enum CredentialStatus {
 #[derive(Clone)]
 pub(crate) struct EnrolRollback {
     prior_device: Option<DeviceCredential>,
-    deployment_key_id: String,
+    used_deployment_key_id: Option<String>,
 }
 
 /// The admission a deployment key gives a machine that joins with it.
@@ -127,6 +135,15 @@ pub(super) fn valid_key(key: &TrustedKeyInfo) -> Result<(), CodedError> {
     validate_public_key_b64(&key.public_key_b64).map_err(|_| invalid_proof())
 }
 
+impl CredentialIssuer {
+    pub(super) fn deployment_key_id(&self) -> Option<&str> {
+        match self {
+            Self::DeploymentKey(id) => Some(id),
+            Self::EnrolmentRule(_) => None,
+        }
+    }
+}
+
 impl DeviceCredential {
     pub(super) fn authenticate(&self, proof: &DeviceRequestProof) -> Result<(), CodedError> {
         match self.status {
@@ -171,7 +188,7 @@ impl AppState {
                 DeviceCredential {
                     key: key.clone(),
                     previous_keys: Vec::new(),
-                    deployment_key_id: format!("dk-{org_id}"),
+                    issuer: CredentialIssuer::DeploymentKey(format!("dk-{org_id}")),
                     status: CredentialStatus::Active,
                     org_id: org_id.to_owned(),
                     admission: DeviceAdmission::Admitted,
@@ -288,7 +305,7 @@ impl AppState {
                 DeviceCredential {
                     key: normalized,
                     previous_keys: Vec::new(),
-                    deployment_key_id: deployment_key.id.clone(),
+                    issuer: CredentialIssuer::DeploymentKey(deployment_key.id.clone()),
                     status: CredentialStatus::Active,
                     org_id,
                     admission,
@@ -296,9 +313,52 @@ impl AppState {
             );
             let rollback = EnrolRollback {
                 prior_device: None,
-                deployment_key_id: deployment_key.id.clone(),
+                used_deployment_key_id: Some(deployment_key.id.clone()),
             };
             Ok((deployment_key, rollback))
+        })
+    }
+
+    /// Registers a machine an enrolment rule admitted on the strength of its own proof; the
+    /// device starts admitted and no deployment key is used.
+    pub(crate) fn admit_rule_endpoint(
+        &self,
+        org_id: &str,
+        rule_id: &str,
+        device_id: &str,
+        key: &TrustedKeyInfo,
+    ) -> Result<EnrolRollback, CodedError> {
+        ensure_tenant_realm(org_id)?;
+        valid_key(key)?;
+        if !grdr_wire::fleet_response::is_valid_rfc9421_token(device_id) {
+            return Err(invalid_proof());
+        }
+        let max_devices = self.limits.server.enrolment.max_devices_default as usize;
+        self.update_credentials(|credentials| {
+            if credentials.devices.contains_key(device_id) {
+                return Err(forbidden("Device ID is unavailable for enrollment."));
+            }
+            if credentials.devices.len() >= max_devices {
+                return Err(forbidden("Organisation device limit reached."));
+            }
+            if used_key(credentials, device_id, key) {
+                return Err(forbidden("The proposed device key is already registered."));
+            }
+            credentials.devices.insert(
+                device_id.to_owned(),
+                DeviceCredential {
+                    key: TrustedKeyInfo::device_key(key.key_id.clone(), key.public_key_b64.clone()),
+                    previous_keys: Vec::new(),
+                    issuer: CredentialIssuer::EnrolmentRule(rule_id.to_owned()),
+                    status: CredentialStatus::Active,
+                    org_id: org_id.to_owned(),
+                    admission: DeviceAdmission::Admitted,
+                },
+            );
+            Ok(EnrolRollback {
+                prior_device: None,
+                used_deployment_key_id: None,
+            })
         })
     }
 
@@ -358,7 +418,7 @@ impl AppState {
                 DeviceCredential {
                     key: normalized.clone(),
                     previous_keys,
-                    deployment_key_id: deployment_key.id.clone(),
+                    issuer: CredentialIssuer::DeploymentKey(deployment_key.id.clone()),
                     status: CredentialStatus::Active,
                     org_id,
                     admission: initial_admission(&deployment_key),
@@ -368,7 +428,7 @@ impl AppState {
                 normalized,
                 EnrolRollback {
                     prior_device: previous,
-                    deployment_key_id: deployment_key.id,
+                    used_deployment_key_id: Some(deployment_key.id),
                 },
             ))
         })
@@ -390,9 +450,10 @@ impl AppState {
                     credentials.devices.remove(device_id);
                 }
             }
-            if let Some(entry) = credentials
-                .deployment_keys
-                .get_mut(&rollback.deployment_key_id)
+            if let Some(entry) = rollback
+                .used_deployment_key_id
+                .as_ref()
+                .and_then(|id| credentials.deployment_keys.get_mut(id))
             {
                 entry.key.used_count = entry.key.used_count.saturating_sub(1);
             }
