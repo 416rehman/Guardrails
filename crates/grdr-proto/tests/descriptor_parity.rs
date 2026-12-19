@@ -1468,12 +1468,40 @@ fn generated_api_and_operator_messages_preserve_unknown_binary_wire_fields() {
     assert_eq!(op_decoded.encode_to_vec(), op_wire);
 }
 
-/// Cross-realm field types that exist today; #1202 removes them and empties this list.
-const CROSS_REALM_FIELD_EXCEPTIONS: &[&str] = &[
-    "grdr.api.tenancy.v1alpha1.SupportGrant",
-    "grdr.api.overview.v1alpha1.InsightTile",
-    "grdr.api.overview.v1alpha1.SetupStep",
-    "grdr.api.overview.v1alpha1.GetHealthResponse",
+/// Cross-realm fields that exist today as (owning field, target type); #1202 removes them and empties this list.
+const CROSS_REALM_FIELD_EXCEPTIONS: &[(&str, &str)] = &[
+    (
+        "grdr.operator.v1alpha1.RequestSupportAccessResponse.grant",
+        "grdr.api.tenancy.v1alpha1.SupportGrant",
+    ),
+    (
+        "grdr.operator.v1alpha1.ApproveBreakGlassResponse.grant",
+        "grdr.api.tenancy.v1alpha1.SupportGrant",
+    ),
+    (
+        "grdr.operator.v1alpha1.EndSupportAccessResponse.grant",
+        "grdr.api.tenancy.v1alpha1.SupportGrant",
+    ),
+    (
+        "grdr.operator.v1alpha1.RevokeBreakGlassResponse.grant",
+        "grdr.api.tenancy.v1alpha1.SupportGrant",
+    ),
+    (
+        "grdr.operator.v1alpha1.ListSupportGrantsResponse.grants",
+        "grdr.api.tenancy.v1alpha1.SupportGrant",
+    ),
+    (
+        "grdr.operator.v1alpha1.GetOrganisationOverviewResponse.tiles",
+        "grdr.api.overview.v1alpha1.InsightTile",
+    ),
+    (
+        "grdr.operator.v1alpha1.GetOrganisationOverviewResponse.setup_steps",
+        "grdr.api.overview.v1alpha1.SetupStep",
+    ),
+    (
+        "grdr.operator.v1alpha1.GetDeploymentHealthResponse.health",
+        "grdr.api.overview.v1alpha1.GetHealthResponse",
+    ),
 ];
 
 fn realm_of(full_name: &str) -> Option<&'static str> {
@@ -1516,16 +1544,18 @@ fn no_message_field_crosses_realms_beyond_the_tracked_exceptions() {
     }
     let unexpected: Vec<_> = found
         .iter()
-        .filter(|(_, target)| !CROSS_REALM_FIELD_EXCEPTIONS.contains(&target.as_str()))
+        .filter(|(field, target)| {
+            !CROSS_REALM_FIELD_EXCEPTIONS.contains(&(field.as_str(), target.as_str()))
+        })
         .collect();
     assert!(
         unexpected.is_empty(),
         "fields embed a message of the other realm: {unexpected:?}"
     );
-    for exception in CROSS_REALM_FIELD_EXCEPTIONS {
+    for (field, target) in CROSS_REALM_FIELD_EXCEPTIONS {
         assert!(
-            found.iter().any(|(_, target)| target == exception),
-            "stale exception `{exception}`: remove it from CROSS_REALM_FIELD_EXCEPTIONS"
+            found.iter().any(|(f, t)| f == field && t == target),
+            "stale exception `{field} -> {target}`: remove it from CROSS_REALM_FIELD_EXCEPTIONS"
         );
     }
 }

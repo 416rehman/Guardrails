@@ -263,8 +263,8 @@ pub fn kill_switch_to_proto(k: &KillSwitchState) -> pb::KillSwitchState {
 }
 
 pub fn proto_to_kill_switch(k: pb::KillSwitchState) -> Result<KillSwitchState, String> {
-    match k.state.as_known().unwrap_or(pb::KillState::Inactive) {
-        pb::KillState::KILL_STATE_FROZEN => Ok(KillSwitchState::Frozen {
+    match k.state.as_known() {
+        Some(pb::KillState::KILL_STATE_FROZEN) => Ok(KillSwitchState::Frozen {
             scope: k
                 .scope
                 .and_then(super::enums::proto_to_kill_scope)
@@ -274,7 +274,7 @@ pub fn proto_to_kill_switch(k: pb::KillSwitchState) -> Result<KillSwitchState, S
             issued_at: parse_ts(k.issued_at.as_deref().unwrap_or_default())?,
             expires_at: parse_ts(k.expires_at.as_deref().unwrap_or_default())?,
         }),
-        pb::KillState::KILL_STATE_KILLED => Ok(KillSwitchState::Killed {
+        Some(pb::KillState::KILL_STATE_KILLED) => Ok(KillSwitchState::Killed {
             scope: k
                 .scope
                 .and_then(super::enums::proto_to_kill_scope)
@@ -283,7 +283,8 @@ pub fn proto_to_kill_switch(k: pb::KillSwitchState) -> Result<KillSwitchState, S
             reason: k.reason.unwrap_or_default(),
             issued_at: parse_ts(k.issued_at.as_deref().unwrap_or_default())?,
         }),
-        _ => Ok(KillSwitchState::Inactive),
+        Some(pb::KillState::KILL_STATE_INACTIVE) => Ok(KillSwitchState::Inactive),
+        _ => Err("kill switch state is unspecified or unknown".to_owned()),
     }
 }
 

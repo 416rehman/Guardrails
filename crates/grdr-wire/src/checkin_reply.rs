@@ -314,6 +314,31 @@ mod tests {
     }
 
     #[test]
+    fn decode_refuses_a_kill_switch_state_it_does_not_know() {
+        let fleet = SigningKeypair::generate().expect("fleet");
+        let reply = sample_reply(&fleet);
+        for state in [
+            serde_json::json!("KILL_STATE_FROM_NEWER_SERVER"),
+            serde_json::json!(99),
+            serde_json::json!("KILL_STATE_UNSPECIFIED"),
+        ] {
+            let mut json: serde_json::Value =
+                serde_json::to_value(checkin_reply_to_proto(&reply)).expect("encode");
+            json["killSwitch"]["state"] = state.clone();
+            let bytes = serde_json::to_vec(&json).expect("encode");
+            assert!(decode_checkin_reply(&bytes).is_err(), "{state}");
+        }
+        let mut json: serde_json::Value =
+            serde_json::to_value(checkin_reply_to_proto(&reply)).expect("encode");
+        json["killSwitch"]
+            .as_object_mut()
+            .expect("kill switch")
+            .remove("state");
+        let bytes = serde_json::to_vec(&json).expect("encode");
+        assert!(decode_checkin_reply(&bytes).is_err());
+    }
+
+    #[test]
     fn decode_refuses_missing_parts_and_malformed_input() {
         assert!(decode_checkin_reply(b"{}").is_err());
         assert!(decode_checkin_reply(b"not json").is_err());
