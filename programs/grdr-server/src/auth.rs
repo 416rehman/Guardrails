@@ -9,14 +9,11 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderMap, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use grdr_crypto::{AeadKey, sha256_hex};
-use grdr_server_config::valid_bearer_token;
-use grdr_wire::device_request::ENROL_TOKEN_HEADER;
-use grdr_wire::enrolment_file::ENROLMENT_CREDENTIAL_HEADER;
-use tower_http::cors::CorsLayer;
+use grdr_server_config::{AllowedOrigin, valid_bearer_token};
 use zeroize::Zeroizing;
 
 use crate::connect_codec::extract_request_id;
@@ -106,8 +103,8 @@ pub struct ServerSecurityConfig {
     pub bff: Option<Arc<crate::bff::Bff>>,
     pub console_launch: Option<Arc<crate::console_launch::ConsoleLaunch>>,
     pub enroll_token: Option<SecretToken>,
-    pub cors_origins: Vec<String>,
-    pub operator_cors_origins: Vec<String>,
+    pub allowed_origins: Vec<AllowedOrigin>,
+    pub operator_cors_origins: Vec<AllowedOrigin>,
     pub trusted_proxies: Vec<String>,
     pub max_body_bytes: usize,
     pub principal_tokens: BTreeMap<String, PrincipalIdentity>,
@@ -240,7 +237,7 @@ impl Default for ServerSecurityConfig {
             bff: None,
             console_launch: None,
             enroll_token: None,
-            cors_origins: Vec::new(),
+            allowed_origins: Vec::new(),
             operator_cors_origins: Vec::new(),
             trusted_proxies: Vec::new(),
             max_body_bytes: grdr_schema::limits::load_embedded_limits()
@@ -293,56 +290,6 @@ pub fn random_csprng_hex(domain: &str, context: &[u8]) -> Option<String> {
     let nonce_id = uuid::Uuid::now_v7();
     let sealed = grdr_crypto::seal_token(&derived, domain, context, nonce_id.as_bytes()).ok()?;
     Some(sha256_hex(sealed.as_bytes()))
-}
-
-pub fn build_cors_layer(security: &ServerSecurityConfig) -> CorsLayer {
-    build_cors_from_origins(&security.cors_origins)
-}
-
-pub fn build_operator_cors_layer(security: &ServerSecurityConfig) -> CorsLayer {
-    build_cors_from_origins(&security.operator_cors_origins)
-}
-
-fn build_cors_from_origins(configured: &[String]) -> CorsLayer {
-    let origins: Vec<HeaderValue> = configured
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| {
-            url::Url::parse(s).is_ok_and(|url| {
-                matches!(url.scheme(), "http" | "https") && url.origin().ascii_serialization() == *s
-            })
-        })
-        .filter_map(|s| HeaderValue::from_str(s).ok())
-        .collect();
-
-    CorsLayer::new()
-        .allow_methods([
-            axum::http::Method::GET,
-            axum::http::Method::POST,
-            axum::http::Method::OPTIONS,
-        ])
-        .allow_headers([
-            header::AUTHORIZATION,
-            header::CONTENT_TYPE,
-            header::IF_NONE_MATCH,
-            header::HeaderName::from_static(ENROLMENT_CREDENTIAL_HEADER),
-            header::HeaderName::from_static(ENROL_TOKEN_HEADER),
-            header::HeaderName::from_static("connect-protocol-version"),
-            header::HeaderName::from_static("connect-timeout-ms"),
-            header::HeaderName::from_static("grdr-request-id"),
-            header::HeaderName::from_static(crate::confirm::CONFIRM_HEADER),
-            header::HeaderName::from_static(crate::confirm::PREVIEW_HEADER),
-            header::HeaderName::from_static(crate::confirm::NONCE_HEADER),
-            header::HeaderName::from_static(crate::confirm::TYPED_HEADER),
-            header::HeaderName::from_static("x-grdr-passkey-proof"),
-            header::HeaderName::from_static(crate::step_up::CHALLENGE_HEADER),
-            header::HeaderName::from_static(crate::step_up::PROOF_HEADER),
-        ])
-        .expose_headers([
-            header::ETAG,
-            header::HeaderName::from_static("grdr-request-id"),
-        ])
-        .allow_origin(origins)
 }
 
 pub async fn require_console_auth(
