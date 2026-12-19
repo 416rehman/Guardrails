@@ -15,6 +15,7 @@ Contributors changing behaviour, integrators reading the API, and operators who 
 | [`cedar/`](cedar/) | The Cedar schemas that policies are written against |
 | [`interface/`](interface/) | Words, icons, colours, routes, shortcuts and brand for every screen |
 | [`codes/`](codes/) | The register of every `GRDR-<AREA>-<NNNN>` error code |
+| `detect-facts.toml` | How the server turns an ingested action into the fields detection rules read: log source, target fields, actor lineage and analyser tag classes |
 | `http-routes.toml` | Standards-fixed, browser BFF, vendor callback, and probe HTTP routes outside Connect RPC |
 | [`openapi/`](openapi/) | Hand-kept OpenAPI 3.1 specifications for SCIM 2.0 and OAuth 2.0 / OIDC standards routes |
 | [`ops/`](ops/) | Hosted status feed JSON schema |

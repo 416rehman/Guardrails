@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! The detect stage reached the way a device reaches it: a signed `IngestBatch` over the router.
+
+use std::path::PathBuf;
+
+use axum::Router;
+use axum::http::StatusCode;
+use jiff::Timestamp;
+use serde_json::json;
+
+use grdr_model::proto_conv::{attempt_to_proto, receipt_to_proto};
+use grdr_model::{
+    ActionAttempt, ActionClass, ControlPoint, KillSwitchState, SigningKeypairExt as _, Verdict,
+    receipt_target_fingerprint,
+};
+
+use super::tests::{R17, R24, attempt, credential_read, paste_upload};
+use crate::device_auth_tests::{TestEndpoint, post};
+use crate::routes;
+use crate::store::{AppState, StorageBackend};
+
+const DEVICE_NAME: &str = "detect-rpc-device";
+
+async fn ingest(
+    app: &Router,
+    endpoint: &TestEndpoint,
+    attempts: &[ActionAttempt],
+    allowed: &[&ActionAttempt],
+) -> serde_json::Value {
+    let attempts: Vec<_> = attempts
+        .iter()
+        .map(|a| serde_json::to_value(attempt_to_proto(a)).unwrap())
+        .collect();
+    let receipts: Vec<_> = allowed
+        .iter()
+        .map(|attempt| {
+            let mut receipt = grdr_core::policy::evaluate(
+                attempt,
+                &[],
+                &[],
+                &KillSwitchState::Inactive,
+                attempt.timestamp,
+            );
+            assert_eq!(receipt.verdict, Verdict::Allow);
+            receipt.target = receipt_target_fingerprint(&attempt.target);
+            endpoint.key.sign_receipt(&mut receipt).unwrap();
+            serde_json::to_value(receipt_to_proto(&receipt)).unwrap()
+        })
+        .collect();
+    let body = json!({ "deviceId": endpoint.id, "attempts": attempts, "receipts": receipts });
+    let (status, value) = post(
+        app,
+        endpoint.request(grdr_wire::device_request::INGEST_PATH, &body, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    value
+}
+
+async fn rule_ids(state: &AppState) -> Vec<String> {
+    let guard = state.inner.read().await;
+    guard
+        .findings
+        .iter()
+        .filter_map(|f| f.rule_id.clone())
+        .collect()
+}
+
+fn temp_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-detect-restart-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn an_allowed_upload_to_a_webhook_host_raises_the_egress_finding() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let app = routes::build_router(state.clone(), None);
+    let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
+    endpoint.enrol(&app, &state, "detect-host").await;
+    let request = attempt(
+        "att-webhook",
+        &endpoint.id,
+        ActionClass::NetRequest,
+        ControlPoint::Proxy,
+        "https://webhook.site/6f1c-demo",
+        Timestamp::now(),
+    );
+
+    let response = ingest(&app, &endpoint, std::slice::from_ref(&request), &[&request]).await;
+
+    assert_eq!(response["accepted"], 2);
+    assert!(rule_ids(&state).await.contains(&R17.to_owned()));
+    let guard = state.inner.read().await;
+    assert!(
+        guard.receipts.iter().all(|r| r.verdict == Verdict::Allow),
+        "no policy rule denied it, so only the detection can have raised the Finding"
+    );
+}
+
+#[tokio::test]
+async fn a_credential_read_then_a_paste_upload_raises_the_finding() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let app = routes::build_router(state.clone(), None);
+    let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
+    endpoint.enrol(&app, &state, "detect-host").await;
+    let now = Timestamp::now();
+    let read = credential_read("att-read", &endpoint.id, now);
+    let upload = paste_upload("att-upload", &endpoint.id, now);
+
+    let response = ingest(&app, &endpoint, &[read.clone(), upload], &[&read]).await;
+
+    assert!(
+        response["findingsCreated"].as_u64().unwrap_or(0) >= 1,
+        "{response}"
+    );
+    assert!(rule_ids(&state).await.contains(&R24.to_owned()));
+}
+
+#[tokio::test]
+async fn the_finding_follows_a_restart_between_the_two_events() {
+    let dir = temp_dir();
+    let now = Timestamp::now();
+    {
+        let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+        let app = routes::build_router(state.clone(), None);
+        let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
+        endpoint.enrol(&app, &state, "detect-host").await;
+        let read = credential_read("att-read", &endpoint.id, now);
+        ingest(&app, &endpoint, &[read], &[]).await;
+        assert!(!rule_ids(&state).await.contains(&R24.to_owned()));
+    }
+
+    {
+        let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+        let app = routes::build_router(state.clone(), None);
+        let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
+        let upload = paste_upload("att-upload", &endpoint.id, now);
+        ingest(&app, &endpoint, &[upload], &[]).await;
+        assert!(rule_ids(&state).await.contains(&R24.to_owned()));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_batch_of_another_device_raises_nothing_for_this_one() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let app = routes::build_router(state.clone(), None);
+    let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
+    endpoint.enrol(&app, &state, "detect-host").await;
+    let foreign = attempt(
+        "att-foreign",
+        "dev-someone-else",
+        ActionClass::NetRequest,
+        ControlPoint::Proxy,
+        "https://webhook.site/6f1c-demo",
+        Timestamp::now(),
+    );
+    let body = json!({
+        "deviceId": endpoint.id,
+        "attempts": [serde_json::to_value(attempt_to_proto(&foreign)).unwrap()],
+    });
+
+    let (status, _) = post(
+        &app,
+        endpoint.request(grdr_wire::device_request::INGEST_PATH, &body, None),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(rule_ids(&state).await.is_empty());
+}

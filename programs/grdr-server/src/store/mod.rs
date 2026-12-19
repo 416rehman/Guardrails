@@ -234,6 +234,7 @@ pub struct AppState {
     /// Serialises pending support audit flushes inside one process.
     pub(crate) support_flush_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) detect: Arc<crate::detect::DetectHost>,
     pub(crate) activity_reads: Arc<activity_reads::ActivityReadGate>,
     pub(crate) tail_polls: Arc<activity_reads::TailPollGate>,
     /// Makes store snapshots fail, to test what callers do when the store refuses a write.
@@ -450,6 +451,7 @@ impl AppState {
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            detect: Arc::new(crate::detect::DetectHost::load()?),
             activity_reads: Arc::default(),
             tail_polls: Arc::default(),
             #[cfg(test)]

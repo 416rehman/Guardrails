@@ -1,0 +1,96 @@
+# What the server tells the detection engine about each action it ingests.
+#
+# The detection pack selects events by log source (`category`, `service`) and by fields such
+# as `target.classes`. This file says how the server fills them from an action's class, control
+# point and analyser tags. `grdr-server` embeds it and refuses to start when it is malformed.
+# Add a row here to feed a field to the rules; no code changes.
+
+format = "grdr.detect-facts.v1"
+
+# Log source category, by action class.
+[category]
+exec = "process"
+"agent.spawn" = "process"
+elevate = "process"
+"file.read" = "file"
+"file.write" = "file"
+"file.delete" = "file"
+"config.change" = "config"
+"net.connect" = "net"
+"net.request" = "net"
+"llm.request" = "llm"
+"mcp.connect" = "mcp"
+"mcp.call" = "mcp"
+"data.flow" = "dataflow"
+"cred.use" = "credential"
+"ui.act" = "ui"
+
+# Log source service, by control point.
+[service]
+hook = "hook"
+mcp-broker = "broker"
+proxy = "proxy"
+sandbox = "sandbox"
+sensor = "sensor"
+browser = "browser"
+gateway = "gateway"
+connector = "connector"
+
+# Action classes whose service is the same whatever control point reported them.
+[service_by_action]
+"data.flow" = "core"
+
+# Fields that carry an action's target, by action class.
+[target_fields]
+exec = ["CommandLine", "exec.argv"]
+elevate = ["CommandLine", "exec.argv"]
+"file.read" = ["TargetFilename", "file.path"]
+"file.write" = ["TargetFilename", "file.path"]
+"file.delete" = ["TargetFilename", "file.path"]
+"config.change" = ["TargetFilename", "file.path"]
+"net.connect" = ["net.url"]
+"net.request" = ["net.url"]
+"llm.request" = ["net.url"]
+"mcp.connect" = ["net.url"]
+"mcp.call" = ["net.url"]
+
+# Value of `actor.lineage`: an action by a named agent or by anyone else.
+[actor_lineage]
+agent = "agent"
+other = "non-agent"
+
+# Analyser risk tag to the field value the rules read.
+[[class]]
+tag = "sensitive-credential"
+field = "target.classes"
+value = "credential-store"
+
+[[class]]
+tag = "agent-control-file"
+field = "target.classes"
+value = "agent-control"
+
+[[class]]
+tag = "host.signup"
+field = "target.classes"
+value = "signup"
+
+[[class]]
+tag = "host.paste-capture"
+field = "endpoint.classes"
+value = "paste-capture"
+
+[[class]]
+tag = "host.cloud-metadata"
+field = "endpoint.classes"
+value = "cloud-metadata"
+
+[[class]]
+tag = "ip.cloud-metadata"
+field = "endpoint.classes"
+value = "cloud-metadata"
+
+[[class]]
+tag = "host.tunnel-service"
+field = "command.classes"
+value = "tunnel"
