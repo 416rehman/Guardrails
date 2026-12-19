@@ -33,6 +33,8 @@ pub(crate) struct TargetSettings {
     pub(crate) bus_credentials: Option<Zeroizing<String>>,
     pub(crate) ca_pem: Option<String>,
     pub(crate) outbox_key_file: Option<PathBuf>,
+    /// The target's Keys back end settings, which only its boot configuration can name.
+    pub(crate) keys_config: Option<String>,
 }
 
 pub(crate) fn resolve_target(
@@ -50,6 +52,7 @@ pub(crate) fn resolve_target(
             bus_credentials: None,
             ca_pem: None,
             outbox_key_file: flags.outbox_key_file,
+            keys_config: None,
         });
     };
     let env = |name: &str| std::env::var(name).ok();
@@ -105,6 +108,7 @@ pub(crate) fn resolve_target(
         bus_credentials: refs.bus_credentials,
         ca_pem: refs.ca_pem,
         outbox_key_file,
+        keys_config: boot.read_keys_config(&verify_boot_file_trust)?,
     })
 }
 

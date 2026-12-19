@@ -3534,6 +3534,7 @@ dependencies = [
  "grdr-identity",
  "grdr-integrations",
  "grdr-jobs",
+ "grdr-keys",
  "grdr-lake",
  "grdr-messages",
  "grdr-model",

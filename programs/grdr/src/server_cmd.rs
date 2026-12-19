@@ -257,6 +257,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             nats_url: target.bus_url.as_deref(),
                             nats_credentials: target.bus_credentials.as_deref().map(String::as_str),
                             ca_pem: target.ca_pem.as_deref(),
+                            keys_config: target.keys_config.as_deref(),
                             outbox_key_file: target.outbox_key_file.as_deref(),
                             dry_run,
                             resume,
