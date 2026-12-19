@@ -119,6 +119,8 @@ pub enum DaemonProbeResult {
         #[serde(skip_serializing_if = "Option::is_none")]
         daemon_version: Option<String>,
         sensor_gaps: Vec<String>,
+        /// Every gap in `sensor_gaps` is marked baseline in the daemon's status.
+        sensor_gaps_all_baseline: bool,
     },
     Unreachable {
         detail: String,

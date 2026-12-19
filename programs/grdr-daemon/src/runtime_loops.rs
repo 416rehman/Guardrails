@@ -160,6 +160,27 @@ impl SchedulerCadence {
     }
 
     pub(crate) fn tick(&mut self, seq: u64, state: &DaemonState, state_dir: &std::path::Path) {
+        self.tick_inner(seq, state, state_dir, None);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tick_with_ingest_budget(
+        &mut self,
+        seq: u64,
+        state: &DaemonState,
+        state_dir: &std::path::Path,
+        budget: hook_spool_ingest::IngestBudget,
+    ) {
+        self.tick_inner(seq, state, state_dir, Some(budget));
+    }
+
+    fn tick_inner(
+        &mut self,
+        seq: u64,
+        state: &DaemonState,
+        state_dir: &std::path::Path,
+        ingest_budget: Option<hook_spool_ingest::IngestBudget>,
+    ) {
         if self.handover_flag.load(Ordering::Acquire) {
             self.handover_requested = true;
         }
@@ -192,8 +213,9 @@ impl SchedulerCadence {
                 let state = state.clone();
                 let dir = state_dir.to_path_buf();
                 let cursor = std::mem::take(&mut self.hook_spool_cursor);
-                self.hook_spool_worker
-                    .spawn_if_idle(move || run_hook_spool_ingest(&state, &dir, cursor));
+                self.hook_spool_worker.spawn_if_idle(move || {
+                    run_hook_spool_ingest(&state, &dir, cursor, ingest_budget)
+                });
             }
         }
         if seq >= self.next_updater_tick {
@@ -241,8 +263,20 @@ fn run_hook_spool_ingest(
     state: &DaemonState,
     state_dir: &std::path::Path,
     mut cursor: hook_spool_ingest::DropboxScanCursor,
+    budget: Option<hook_spool_ingest::IngestBudget>,
 ) -> hook_spool_ingest::DropboxScanCursor {
-    match hook_spool_ingest::ingest_hook_offline_sweep_with_cursor(state, state_dir, &mut cursor) {
+    let result = match budget {
+        Some(budget) => hook_spool_ingest::ingest_hook_offline_sweep_with_budget_and_cursor(
+            state,
+            state_dir,
+            budget,
+            &mut cursor,
+        ),
+        None => {
+            hook_spool_ingest::ingest_hook_offline_sweep_with_cursor(state, state_dir, &mut cursor)
+        }
+    };
+    match result {
         Ok(report) if report.is_quiet() => {}
         Ok(report) => {
             tracing::info!(

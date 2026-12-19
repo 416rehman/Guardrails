@@ -244,6 +244,8 @@ class DeployManifestTests(unittest.TestCase):
         )
         self.assertIn("decide", launchd_daemon["Sockets"])
         self.assertIn("local", launchd_daemon["Sockets"])
+        self.assertEqual(launchd_daemon["Sockets"]["decide"]["SockPathMode"], 0o666)
+        self.assertEqual(launchd_daemon["Sockets"]["local"]["SockPathMode"], 0o666)
 
         win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
         brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
@@ -372,6 +374,7 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn('Id="StateDir"', wxs_text)
         for inc in (
             "grdr-services.wxi",
+            "core-installdir-aces.wxi",
             "core-datadir-aces.wxi",
             "core-statedir-aces.wxi",
             "proxy-datadir-aces.wxi",
@@ -480,6 +483,29 @@ class DeployManifestTests(unittest.TestCase):
                 self.assertEqual(flat_defines[f"{p}Account"], expected_account)
                 self.assertEqual(flat_defines[f"{p}StartType"], svc["start_type"])
                 self.assertEqual(flat_defines[f"{p}SidType"], svc["sid_type"])
+                self.assertNotIn("--data-dir", flat_defines[f"{p}MsiArgs"])
+                self.assertNotIn("[DataDir].", flat_defines[f"{p}MsiArgs"])
+            self.assertEqual(flat_defines["DaemonMsiArgs"], "--service --profile protected")
+            self.assertEqual(
+                flat_defines["EngineMsiArgs"],
+                "--service --profile protected --device-id local-endpoint",
+            )
+
+            install_aces = ET.parse(pathlib.Path(tmpdir) / "core-installdir-aces.wxi").findall("util:PermissionEx", ns)
+            self.assertEqual(
+                {(el.get("Domain"), el.get("User")) for el in install_aces},
+                {
+                    ("NT SERVICE", os_id["windows_daemon_service"]),
+                    ("NT SERVICE", os_id["windows_engine_service"]),
+                    ("NT SERVICE", os_id["windows_uplink_service"]),
+                    ("NT SERVICE", os_id["windows_proxy_service"]),
+                    (None, "ALL APPLICATION PACKAGES"),
+                },
+            )
+            for ace in install_aces:
+                self.assertEqual(ace.get("Read"), "yes")
+                self.assertEqual(ace.get("GenericExecute"), "yes")
+                self.assertEqual(ace.get("Traverse"), "yes")
 
             data_aces = ET.parse(pathlib.Path(tmpdir) / "core-datadir-aces.wxi").findall("util:PermissionEx", ns)
             self.assertEqual(
@@ -584,6 +610,9 @@ class DeployManifestTests(unittest.TestCase):
                 self.assertIn("|| true", pre_txt)
         macos_ep_post = (ROOT / "deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
         self.assertIn("/Library/Application Support/grdr/project-root.json", macos_ep_post)
+        pkg_tools_txt = (ROOT / "deploy/packaging/package_tools.py").read_text("utf-8")
+        self.assertIn("project-root.json", pkg_tools_txt)
+        self.assertIn("1.root.json", pkg_tools_txt)
 
     def test_wix_generator_handles_dollar_sid_types_order_and_service_dacls(self) -> None:
         import subprocess
@@ -1590,6 +1619,189 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                     expected_ne,
                     f"{ent_path} must declare -systemextension NetworkExtension capabilities",
                 )
+
+    def test_package_tools_versions_and_distribution_xml(self) -> None:
+        pkg_dir = str(ROOT / "deploy" / "packaging")
+        if pkg_dir not in sys.path:
+            sys.path.insert(0, pkg_dir)
+        import package_tools as pt
+
+        manifest = json.loads((ROOT / "deploy" / "release" / ".release-please-manifest.json").read_text("utf-8"))
+        base = manifest["programs/grdr"]
+        v_old, v_new = pt.compute_smoke_versions(ROOT)
+        self.assertEqual(v_old, base)
+        major, minor, patch = (int(x) for x in base.split("."))
+        self.assertEqual(v_new, f"{major}.{minor}.{patch + 1}")
+
+        xml_text, pkg_ids = pt._stamp_distribution_xml(
+            ROOT / "deploy" / "packaging" / "macos-pkg" / "distribution.xml",
+            "9.8.7",
+        )
+        self.assertIn("grdr-core.pkg", pkg_ids)
+        self.assertIn("grdr-desktop.pkg", pkg_ids)
+        parsed = ET.fromstring(xml_text)
+        versions = [el.attrib.get("version") for el in parsed.findall("pkg-ref")]
+        self.assertTrue(versions and all(v == "9.8.7" for v in versions))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            rendered = pt._render_nfpm_manifest(
+                ROOT / "deploy" / "packaging" / "deb" / "nfpm.yaml",
+                {"NFPM_ARCH": "amd64", "GRDR_VERSION": "0.1.0", "GRDR_BIN_DIR": "/staged/bin"},
+                tmp_path / "nfpm.rendered.yaml",
+                root=ROOT,
+            )
+            rendered_text = rendered.read_text("utf-8")
+            self.assertIn('arch: "amd64"', rendered_text)
+            self.assertIn('version: "0.1.0"', rendered_text)
+            self.assertIn('src: "/staged/bin/grdr"', rendered_text)
+            self.assertIn("maintainer: \"Guardrails ADR Packagers <packaging@localhost>\"", rendered_text)
+            self.assertNotIn("${GRDR_BIN_DIR}", rendered_text)
+            with self.assertRaises(ValueError):
+                pt._render_nfpm_manifest(
+                    ROOT / "deploy" / "packaging" / "deb" / "nfpm.yaml",
+                    {"NFPM_ARCH": "amd64", "GRDR_VERSION": "0.1.0"},
+                    tmp_path / "nfpm.bad.yaml",
+                    root=ROOT,
+                )
+            with self.assertRaises(FileNotFoundError):
+                pt.build_nfpm_package(
+                    fmt="deb",
+                    version="0.1.0",
+                    arch="amd64",
+                    target_triple="x86_64-unknown-linux-musl",
+                    out_dir=tmp_path / "out",
+                    bin_dirs=[tmp_path / "empty-bins"],
+                    nfpm_bin=tmp_path / "missing-nfpm",
+                )
+
+    def test_daemon_unit_memory_follows_the_endpoint_budget(self) -> None:
+        # The unit's cgroup holds the daemon and the engine it starts; the ceiling is the whole
+        # endpoint target, so both come from contracts/limits.toml.
+        budget = tomllib.loads((ROOT / "contracts/limits.toml").read_text("utf-8"))["endpoint"]["memory_mb"]
+        unit = (ROOT / "deploy/packaging/systemd/grdr-daemon.service").read_text("utf-8")
+        high = re.search(r"^MemoryHigh=(\d+)M$", unit, re.MULTILINE)
+        ceiling = re.search(r"^MemoryMax=(\d+)M$", unit, re.MULTILINE)
+        self.assertIsNotNone(high)
+        self.assertIsNotNone(ceiling)
+        self.assertEqual(int(high.group(1)), budget["daemon"] + budget["engine"])
+        self.assertEqual(int(ceiling.group(1)), budget["total_resident_target"])
+
+    def test_package_smoke_doctor_payload_and_linux_scripts(self) -> None:
+        qa_dir = str(ROOT / "deploy" / "qa")
+        if qa_dir not in sys.path:
+            sys.path.insert(0, qa_dir)
+        import package_smoke as ps
+
+        for verdict, daemon_state in (("ready", "pass"), ("degraded", "advisory")):
+            payload = json.dumps({
+                "data": {
+                    "verdict": verdict,
+                    "sections": [
+                        {"id": "service", "state": "pass", "details": {}},
+                        {"id": "profile", "state": "pass", "details": {"detected_profile": "protected"}},
+                        {
+                            "id": "daemon",
+                            "state": daemon_state,
+                            "details": {"kind": "reachable", "engine": "running"},
+                        },
+                    ],
+                }
+            })
+            parsed = ps._check_doctor_payload(payload, "protected")
+            self.assertEqual(parsed["verdict"], verdict)
+
+        bad_payload = json.dumps({
+            "data": {
+                "verdict": "not_protected",
+                "sections": [
+                    {"id": "service", "state": "pass", "details": {}},
+                    {"id": "profile", "state": "pass", "details": {"detected_profile": "protected"}},
+                    {"id": "daemon", "state": "fail", "details": {"kind": "reachable", "engine": "stopped"}},
+                ],
+            }
+        })
+        with self.assertRaises(AssertionError):
+            ps._check_doctor_payload(bad_payload, "protected")
+
+        with tempfile.TemporaryDirectory(prefix="grdr-env-test-") as tmp:
+            clean_home = pathlib.Path(tmp) / "doctor-home"
+            isolated_env = ps._isolated_doctor_env(clean_home)
+            for key in (
+                "HOME",
+                "USERPROFILE",
+                "APPDATA",
+                "LOCALAPPDATA",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+            ):
+                self.assertIn(str(clean_home), isolated_env[key])
+                self.assertTrue(pathlib.Path(isolated_env[key]).is_dir())
+
+        meta = ps._load_meta()
+        deb_sh = ps._linux_smoke_script(meta, "deb", "0.1.0", "0.1.1")
+        rpm_sh = ps._linux_smoke_script(meta, "rpm", "0.1.0", "0.1.1")
+        self.assertIn("doctor --profile protected", deb_sh)
+        self.assertIn("dpkg --purge grdr", deb_sh)
+        self.assertIn("systemctl restart grdr-daemon.service", deb_sh)
+        self.assertIn("rpm -Uvh /work/new.rpm", rpm_sh)
+        self.assertIn("rpm -e grdr", rpm_sh)
+
+        md = ps.render_summary_markdown([
+            {
+                "target": "linux-debian-deb",
+                "package_new": "grdr_0.1.1_amd64.deb",
+                "version_old": "0.1.0",
+                "version_new": "0.1.1",
+                "checks": ["fresh-install", "upgrade", "remove-and-purge"],
+                "status": "pass",
+            }
+        ])
+        self.assertIn("| `linux-debian-deb` | `grdr_0.1.1_amd64.deb` | `0.1.0 -> 0.1.1` | fresh-install, upgrade, remove-and-purge | **PASS** |", md)
+
+        attempts = 0
+
+        def transient_then_ready(bin_path: pathlib.Path, wd: pathlib.Path, profile: str) -> dict:
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise RuntimeError("daemon GRDR-DOC-0022 transient startup")
+            return {"verdict": "ready", "profile": profile, "bin": str(bin_path), "wd": str(wd)}
+
+        converged = ps._wait_doctor_protected(
+            pathlib.Path("grdr"),
+            pathlib.Path("."),
+            "protected",
+            timeout_s=5.0,
+            doctor_fn=transient_then_ready,
+        )
+        self.assertEqual(converged["verdict"], "ready")
+        self.assertEqual(attempts, 3)
+
+        def always_fail(*_args) -> dict:
+            raise RuntimeError("GRDR-WIRE-0024")
+
+        with self.assertRaises(RuntimeError) as ctx:
+            ps._wait_doctor_protected(
+                pathlib.Path("grdr"),
+                pathlib.Path("."),
+                "protected",
+                timeout_s=0.05,
+                diagnostic_fn=lambda: "daemon.err.log tail here",
+                doctor_fn=always_fail,
+            )
+        self.assertIn("daemon.err.log tail here", str(ctx.exception))
+
+        with self.assertRaises(RuntimeError) as wait_ctx:
+            ps._wait_until(
+                lambda: False,
+                0,
+                "service timed out",
+                diagnostic_fn=lambda: "launchctl print details",
+            )
+        self.assertIn("launchctl print details", str(wait_ctx.exception))
+        ps_src = (ROOT / "deploy/qa/smoke_windows.py").read_text("utf-8")
+        self.assertIn("ConvertTo-Json -Compress -InputObject @(", ps_src)
 
     def test_homebrew_formula_template_release_tap_and_smoke_cell(self) -> None:
         qa_dir = str(ROOT / "deploy" / "qa")

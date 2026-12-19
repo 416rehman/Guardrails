@@ -276,6 +276,7 @@ pub(crate) fn query_local_command(
         &addr,
         profile,
         ack_dl,
+        verdict_dl,
         limits.max_frame_bytes,
     )?;
     let req_id = format!("cli-local-{}", Uuid::now_v7().simple());
@@ -309,7 +310,8 @@ pub(crate) fn connect_and_open(
     service: EndpointServiceKind,
     addr: &LocalEndpointAddress,
     profile: Profile,
-    ack_deadline: Instant,
+    connect_deadline: Instant,
+    open_deadline: Instant,
     max_frame_bytes: usize,
 ) -> Result<
     AuthenticatedChannel<ProtoIpcStream<<SystemConnector as Connector>::ConnectedLink>>,
@@ -318,7 +320,7 @@ pub(crate) fn connect_and_open(
     let (_, cap_ms) = ipc_budget_ms().map_err(IpcCallError::FailClosed)?;
     let policy = client_identity_policy(profile).map_err(IpcCallError::FailClosed)?;
     let pre_facts = verify_unix_server_path_pre(addr)?;
-    let rem_ms = remaining_dur(ack_deadline)
+    let rem_ms = remaining_dur(connect_deadline)
         .and_then(|d| u64::try_from(d.as_millis()).ok())
         .ok_or_else(|| IpcCallError::Unreachable("ack deadline".to_owned()))?
         .max(1);
@@ -360,7 +362,7 @@ pub(crate) fn connect_and_open(
         pid: std::process::id(),
         capabilities: vec![cap.to_owned()],
     };
-    let io_open = remaining_dur(ack_deadline)
+    let io_open = remaining_dur(open_deadline)
         .ok_or_else(|| IpcCallError::Unreachable("open timeout".to_owned()))?;
     let (chan, _ready) = open(
         ProtoIpcStream::with_timeouts(link, io_open, io_open),
@@ -449,6 +451,7 @@ pub(crate) fn call_decide_ipc(
         &addr,
         profile,
         ack_dl,
+        ack_dl,
         max_frame,
     )?;
     chan.send_frame(frame)
@@ -527,5 +530,19 @@ mod tests {
         assert_eq!(extract_key_custody_tier(&fallback), "software-fallback");
 
         assert_eq!(extract_key_custody_tier(&serde_json::json!({})), "unknown");
+    }
+
+    #[test]
+    fn local_command_budget_exceeds_connect_ack_window() {
+        let (ack_cap, total_ms) = ipc_budget_ms().expect("limits.toml loads");
+        assert!(
+            total_ms > ack_cap,
+            "local command budget ({total_ms} ms) must exceed initial connect/ack cap ({ack_cap} ms)"
+        );
+        let (ack_dl, verdict_dl) = compute_deadlines(total_ms).expect("deadlines compute");
+        assert!(
+            verdict_dl > ack_dl,
+            "open handshake deadline must exceed the initial connect deadline for Local/Doctor probes"
+        );
     }
 }

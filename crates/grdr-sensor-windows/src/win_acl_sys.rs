@@ -33,6 +33,8 @@ use crate::containment::DenyAcePlan;
 use crate::win_containment::AclJournalEntry;
 use crate::win_containment_sys::encode_utf16_nul;
 
+pub(crate) const SDDL_REVISION_1: u32 = 1;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct DenyKey {
     path: String,
@@ -48,8 +50,13 @@ struct DenyKey {
 /// package SIDs.
 static ACTIVE_DENIES: Mutex<BTreeMap<DenyKey, usize>> = Mutex::new(BTreeMap::new());
 
-struct LocalMemGuard {
-    ptr: *mut core::ffi::c_void,
+pub(crate) struct LocalMemGuard {
+    pub(crate) ptr: *mut core::ffi::c_void,
+}
+
+pub(crate) struct SidGuard {
+    pub(crate) ptr: PSID,
+    _free: LocalMemGuard,
 }
 
 impl Drop for LocalMemGuard {
@@ -122,7 +129,8 @@ fn apply_single_deny_ace(
         return Ok(());
     }
 
-    let (handle_guard, is_dir) = open_non_reparse_acl_handle(&plan.target_path)?;
+    let (handle_guard, is_dir) =
+        open_non_reparse_acl_handle(&plan.target_path, READ_CONTROL | WRITE_DAC)?;
     let obj_handle = handle_guard.as_raw_handle() as HANDLE;
     let target_sid = convert_sid(&plan.sandbox_sid)?;
 
@@ -232,7 +240,15 @@ fn release_deny_ace(
 
 /// Deletes only the Deny ACE this session added, leaving every other entry untouched.
 fn remove_session_deny_ace(entry: &AclJournalEntry) -> Result<(), WindowsSensorError> {
-    let (handle_guard, _) = open_non_reparse_acl_handle(&entry.target_path)?;
+    remove_session_ace(entry, ACCESS_DENIED_ACE_TYPE)
+}
+
+pub(crate) fn remove_session_ace(
+    entry: &AclJournalEntry,
+    expected_ace_type: u32,
+) -> Result<(), WindowsSensorError> {
+    let (handle_guard, _) =
+        open_non_reparse_acl_handle(&entry.target_path, READ_CONTROL | WRITE_DAC)?;
     let obj_handle = handle_guard.as_raw_handle() as HANDLE;
     let sid = convert_sid(&entry.sandbox_sid)?;
 
@@ -240,7 +256,7 @@ fn remove_session_deny_ace(entry: &AclJournalEntry) -> Result<(), WindowsSensorE
     let mut sd: PSECURITY_DESCRIPTOR = null_mut();
     #[allow(
         unsafe_code,
-        reason = "Read current DACL so only this session's Deny ACE is removed."
+        reason = "Read current DACL so only this session's ACE is removed."
     )]
     // SAFETY: obj_handle is open and sd receives a LocalAlloc descriptor freed by LocalMemGuard.
     let get_rc = unsafe {
@@ -265,12 +281,12 @@ fn remove_session_deny_ace(entry: &AclJournalEntry) -> Result<(), WindowsSensorE
     if dacl.is_null() {
         return Ok(());
     }
-    let Some(index) = find_deny_ace_index(dacl, sid.ptr, entry.access_mask) else {
+    let Some(index) = find_ace_index(dacl, sid.ptr, expected_ace_type, entry.access_mask) else {
         return Ok(());
     };
     #[allow(
         unsafe_code,
-        reason = "Delete the session Deny ACE from the private DACL copy returned by GetSecurityInfo."
+        reason = "Delete the session ACE from the private DACL copy returned by GetSecurityInfo."
     )]
     // SAFETY: dacl points into the live descriptor owned by _sd_guard and index is a valid ACE slot.
     let deleted = unsafe { DeleteAce(dacl, index) };
@@ -284,7 +300,7 @@ fn remove_session_deny_ace(entry: &AclJournalEntry) -> Result<(), WindowsSensorE
     write_dacl(obj_handle, dacl, &entry.target_path)
 }
 
-fn write_dacl(
+pub(crate) fn write_dacl(
     obj_handle: HANDLE,
     dacl: *mut ACL,
     target_path: &str,
@@ -313,7 +329,7 @@ fn write_dacl(
     Ok(())
 }
 
-fn convert_sid(sid_text: &str) -> Result<SidGuard, WindowsSensorError> {
+pub(crate) fn convert_sid(sid_text: &str) -> Result<SidGuard, WindowsSensorError> {
     let wide = encode_utf16_nul(sid_text)?;
     let mut sid: PSID = null_mut();
     #[allow(
@@ -333,12 +349,13 @@ fn convert_sid(sid_text: &str) -> Result<SidGuard, WindowsSensorError> {
     })
 }
 
-struct SidGuard {
-    ptr: PSID,
-    _free: LocalMemGuard,
-}
-
-fn deny_ace_matches(dacl: *const ACL, index: u32, sid: PSID, mask: u32) -> bool {
+pub(crate) fn ace_matches(
+    dacl: *const ACL,
+    index: u32,
+    sid: PSID,
+    expected_ace_type: u32,
+    mask: u32,
+) -> bool {
     let mut ace_ptr: *mut core::ffi::c_void = null_mut();
     #[allow(unsafe_code, reason = "Fetch one ACE from a live DACL by index.")]
     // SAFETY: dacl is a valid ACL and index is below its ACE count.
@@ -355,7 +372,7 @@ fn deny_ace_matches(dacl: *const ACL, index: u32, sid: PSID, mask: u32) -> bool 
     let Some(ace) = ace else {
         return false;
     };
-    if u32::from(ace.Header.AceType) != ACCESS_DENIED_ACE_TYPE || ace.Mask != mask {
+    if u32::from(ace.Header.AceType) != expected_ace_type || ace.Mask != mask {
         return false;
     }
     let ace_sid = (&ace.SidStart as *const u32)
@@ -368,7 +385,12 @@ fn deny_ace_matches(dacl: *const ACL, index: u32, sid: PSID, mask: u32) -> bool 
     }
 }
 
-fn find_deny_ace_index(dacl: *const ACL, sid: PSID, mask: u32) -> Option<u32> {
+pub(crate) fn find_ace_index(
+    dacl: *const ACL,
+    sid: PSID,
+    expected_ace_type: u32,
+    mask: u32,
+) -> Option<u32> {
     let mut info = ACL_SIZE_INFORMATION::default();
     #[allow(unsafe_code, reason = "Read ACE count of a live DACL.")]
     // SAFETY: dacl is a valid ACL and info is a correctly sized stack struct.
@@ -383,11 +405,12 @@ fn find_deny_ace_index(dacl: *const ACL, sid: PSID, mask: u32) -> Option<u32> {
     if ok == 0 {
         return None;
     }
-    (0..info.AceCount).find(|&index| deny_ace_matches(dacl, index, sid, mask))
+    (0..info.AceCount).find(|&index| ace_matches(dacl, index, sid, expected_ace_type, mask))
 }
 
-fn open_non_reparse_acl_handle(
+pub(crate) fn open_non_reparse_acl_handle(
     target_path: &str,
+    desired_access: u32,
 ) -> Result<(OwnedHandle, bool), WindowsSensorError> {
     let link_meta = fs::symlink_metadata(target_path).map_err(|e| {
         WindowsSensorError::Containment(format!("cannot stat `{target_path}`: {e}"))
@@ -415,7 +438,7 @@ fn open_non_reparse_acl_handle(
     let raw = unsafe {
         CreateFileW(
             wide_path.as_ptr(),
-            READ_CONTROL | WRITE_DAC,
+            desired_access,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             null_mut(),
             OPEN_EXISTING,
@@ -464,7 +487,7 @@ pub(crate) fn count_deny_aces(
     sandbox_sid: &str,
     mask: u32,
 ) -> Result<usize, WindowsSensorError> {
-    let (handle_guard, _) = open_non_reparse_acl_handle(target_path)?;
+    let (handle_guard, _) = open_non_reparse_acl_handle(target_path, READ_CONTROL)?;
     let sid = convert_sid(sandbox_sid)?;
     let mut dacl: *mut ACL = null_mut();
     let mut sd: PSECURITY_DESCRIPTOR = null_mut();
@@ -505,6 +528,6 @@ pub(crate) fn count_deny_aces(
         ));
     }
     Ok((0..info.AceCount)
-        .filter(|&index| deny_ace_matches(dacl, index, sid.ptr, mask))
+        .filter(|&index| ace_matches(dacl, index, sid.ptr, ACCESS_DENIED_ACE_TYPE, mask))
         .count())
 }

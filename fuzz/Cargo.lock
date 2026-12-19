@@ -1357,6 +1357,7 @@ dependencies = [
 name = "grdr-sandbox-engine"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.4",
  "grdr-model",
  "grdr-schema",
  "grdr-sensor-macos",

@@ -30,6 +30,8 @@ mod wsl_tokens;
 #[cfg(windows)]
 mod win_acl_sys;
 #[cfg(windows)]
+mod win_acl_worker;
+#[cfg(windows)]
 mod win_amsi_lineage;
 #[cfg(windows)]
 mod win_amsi_sys;
@@ -75,6 +77,8 @@ mod win_thread_sys;
 mod win_wfp_bfe;
 #[cfg(windows)]
 mod win_wfp_filters;
+#[cfg(windows)]
+mod win_wfp_purge;
 #[cfg(windows)]
 mod win_wfp_sys;
 #[cfg(windows)]
@@ -150,8 +154,9 @@ pub use win_amsi_host::{AmsiLineageWriter, AmsiPipeServer};
 pub use win_amsi_sys::{AmsiAccept, AmsiClientOutcome};
 pub use win_containment::{
     AclJournalEntry, AppContainerProvisioned, WinJobObjectHandle, WinRestrictedTokenHandle,
-    WinSecurityCapabilitiesHandle, apply_deny_aces, provision_app_container, remove_app_container,
-    restore_deny_aces, resume_suspended_process,
+    WinSecurityCapabilitiesHandle, apply_deny_aces, apply_engine_process_mitigations,
+    apply_worker_dir_acls, lower_current_process_integrity_to_low, provision_app_container,
+    remove_app_container, restore_deny_aces, restore_worker_dir_acls, resume_suspended_process,
 };
 pub use win_dev_drive::{EnumeratedVolume, WindowsDriveKind, enumerate_windows_volumes};
 pub use win_etw::{
@@ -175,6 +180,7 @@ pub use win_process::{
 pub use win_wfp::{
     AppliedWfpRules, WfpCoexistenceReport, WfpEngineAccess, WfpProviderInfo,
     apply_wfp_sublayer_plan, probe_wfp_coexistence, remove_applied_wfp_filters,
+    remove_persistent_wfp_objects,
 };
 #[cfg(windows)]
 pub use win_wfp_bfe::{BfeWfpEngine, WfpBfeWatch};

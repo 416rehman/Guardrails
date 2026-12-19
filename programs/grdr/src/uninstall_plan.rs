@@ -75,6 +75,8 @@ pub(crate) enum Step {
         timeout_ms: u64,
         poll_ms: u64,
     },
+    /// Delete the persistent network filters, sublayer and provider the services installed.
+    RemoveNetworkFences,
     RemoveTree(PathBuf),
     RemoveFile(PathBuf),
     /// Run the first `remove` whose `query` succeeds.
@@ -224,6 +226,7 @@ impl Manifest {
                 poll_ms: w.service_stop_poll_ms,
             });
         }
+        steps.push(Step::RemoveNetworkFences);
         if !opts.keep_data {
             steps.extend(trees(opts.data_dirs.iter()));
         }
@@ -402,6 +405,23 @@ mod tests {
             if !package_removal {
                 assert!(matches!(steps.last(), Some(Step::RemoveMsi { .. })));
             }
+        }
+    }
+
+    #[test]
+    fn windows_removal_deletes_the_network_fences_even_when_data_is_kept() {
+        let m = manifest().expect("manifest");
+        for keep_data in [false, true] {
+            let steps = m.plan(PlatformKind::Windows, &opts(keep_data, false));
+            let fences = steps
+                .iter()
+                .position(|s| matches!(s, Step::RemoveNetworkFences))
+                .expect("network fence removal step");
+            let last_wait = steps
+                .iter()
+                .rposition(|s| matches!(s, Step::WaitServiceStopped { .. }))
+                .expect("service wait");
+            assert!(last_wait < fences);
         }
     }
 

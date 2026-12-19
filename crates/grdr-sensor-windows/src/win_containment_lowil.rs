@@ -17,7 +17,11 @@ use windows_sys::Win32::Security::{
     TokenElevationTypeFull, TokenIntegrityLevel, WinLowLabelSid,
 };
 use windows_sys::Win32::System::SystemServices::{SE_GROUP_INTEGRITY, SE_GROUP_INTEGRITY_ENABLED};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcessToken, ProcessChildProcessPolicy, ProcessDynamicCodePolicy,
+    ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, ProcessSystemCallDisablePolicy,
+    SetProcessMitigationPolicy,
+};
 
 use crate::WindowsSensorError;
 use crate::win_containment::AppContainerProvisioned;
@@ -113,6 +117,90 @@ pub(crate) fn apply_win_low_integrity_label(
             "SetTokenInformation(TokenIntegrityLevel) failed ({})",
             std::io::Error::last_os_error()
         )));
+    }
+    Ok(())
+}
+
+pub(crate) fn lower_current_win_process_integrity_to_low() -> Result<(), WindowsSensorError> {
+    let mut raw_current: HANDLE = null_mut();
+    #[allow(
+        unsafe_code,
+        reason = "Open current process token with TOKEN_ADJUST_DEFAULT to lower integrity to Low IL."
+    )]
+    // SAFETY: GetCurrentProcess returns a valid pseudo-handle and raw_current receives the token handle.
+    let open_ok = unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_DEFAULT | TOKEN_QUERY,
+            &mut raw_current,
+        )
+    };
+    if open_ok == 0 || raw_current.is_null() {
+        return Err(WindowsSensorError::Containment(format!(
+            "OpenProcessToken(TOKEN_ADJUST_DEFAULT) failed ({})",
+            std::io::Error::last_os_error()
+        )));
+    }
+    #[allow(
+        unsafe_code,
+        reason = "Wrap current process token HANDLE in OwnedHandle."
+    )]
+    // SAFETY: raw_current was verified non-null immediately above.
+    let current = unsafe { OwnedHandle::from_raw_handle(raw_current as RawHandle) };
+    apply_win_low_integrity_label(current.as_raw_handle() as HANDLE)
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn engine_mitigation_specs(allow_child_processes: bool) -> Vec<(i32, u32, &'static str)> {
+    let mut specs = vec![
+        (
+            ProcessSystemCallDisablePolicy,
+            0x0000_0001u32,
+            "ProcessSystemCallDisablePolicy",
+        ),
+        (
+            ProcessExtensionPointDisablePolicy,
+            0x0000_0001u32,
+            "ProcessExtensionPointDisablePolicy",
+        ),
+        (
+            ProcessDynamicCodePolicy,
+            0x0000_0001u32,
+            "ProcessDynamicCodePolicy",
+        ),
+        (
+            ProcessImageLoadPolicy,
+            0x0000_0007u32,
+            "ProcessImageLoadPolicy",
+        ),
+    ];
+    if !allow_child_processes {
+        specs.push((
+            ProcessChildProcessPolicy,
+            0x0000_0001u32,
+            "ProcessChildProcessPolicy",
+        ));
+    }
+    specs
+}
+
+pub(crate) fn apply_win_engine_process_mitigations(
+    allow_child_processes: bool,
+) -> Result<(), WindowsSensorError> {
+    let len = std::mem::size_of::<u32>();
+    for (policy, flags, label) in engine_mitigation_specs(allow_child_processes) {
+        #[allow(
+            unsafe_code,
+            reason = "Apply Win32 process exploit mitigation flags via SetProcessMitigationPolicy."
+        )]
+        // SAFETY: `flags` is stack-local 4-byte bitfield struct matching Win32 PROCESS_MITIGATION_* layout.
+        let ok = unsafe { SetProcessMitigationPolicy(policy, (&raw const flags).cast(), len) };
+        if ok == 0 {
+            return Err(WindowsSensorError::Containment(format!(
+                "SetProcessMitigationPolicy({label}) failed ({})",
+                std::io::Error::last_os_error()
+            )));
+        }
     }
     Ok(())
 }
@@ -306,4 +394,28 @@ fn sid_to_string(sid: PSID) -> Result<String, WindowsSensorError> {
     // SAFETY: Verified NUL-terminated slice of len UTF-16 units inside live _guard.
     let formatted = unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(raw_str, len)) };
     Ok(formatted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_mitigation_specs_lock_child_processes_unless_helper_is_configured() {
+        let locked = engine_mitigation_specs(false);
+        assert_eq!(locked.len(), 5);
+        assert!(
+            locked
+                .iter()
+                .any(|(_, _, n)| *n == "ProcessChildProcessPolicy")
+        );
+
+        let helper_allowed = engine_mitigation_specs(true);
+        assert_eq!(helper_allowed.len(), 4);
+        assert!(
+            helper_allowed
+                .iter()
+                .all(|(_, _, n)| *n != "ProcessChildProcessPolicy")
+        );
+    }
 }

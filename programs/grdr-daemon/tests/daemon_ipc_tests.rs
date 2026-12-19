@@ -2214,7 +2214,7 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
         grant_signer.key_id(),
         grant_signer.public_key_b64()
     );
-    std::fs::create_dir_all(&root)?;
+    grdr_peer_os::fs_open::create_private_dir_all(&root)?;
     let daemon_stderr_log = root.join("daemon-e2e.stderr");
     let mut cmd = Command::new(&daemon_exe);
     cmd.args(["--profile", "user", "--data-dir"])

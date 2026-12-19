@@ -63,10 +63,23 @@ pub enum SensorReasonCode {
     AdoptedListenerPathMismatch,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SensorReason {
     pub code: SensorReasonCode,
     pub detail: String,
+}
+
+/// Status carries `baseline` beside the code, so a reader decides from the field and never from
+/// the code's name.
+impl Serialize for SensorReason {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let mut out = serializer.serialize_struct("SensorReason", 3)?;
+        out.serialize_field("code", &self.code)?;
+        out.serialize_field("detail", &self.detail)?;
+        out.serialize_field("baseline", &self.code.is_baseline_gap())?;
+        out.end()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -84,6 +97,43 @@ pub struct SensorReport {
 }
 
 impl SensorReasonCode {
+    /// Whether this gap is expected on a healthy machine without the optional tier-1 sensor
+    /// path, so `grdr doctor` reports it as an advisory instead of a failure. Every code is
+    /// classified here, so adding one is a compile error until it is.
+    #[must_use]
+    pub const fn is_baseline_gap(self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::RingBufferNotAttached | Self::ProcfsPollOnly => true,
+            #[cfg(target_os = "macos")]
+            Self::EndpointSecurityNotAttached => true,
+            #[cfg(target_os = "windows")]
+            Self::EtwSessionDegraded => true,
+            #[cfg(target_os = "linux")]
+            Self::LimitsUnavailable
+            | Self::KernelObjectFailed
+            | Self::KernelProgramsSkipped
+            | Self::BpfLsmInactive
+            | Self::RingBufferDrops
+            | Self::SelfProtectionUnavailable
+            | Self::FanotifyFailed
+            | Self::FanotifyPidsUnmapped
+            | Self::DnsFrontFailed
+            | Self::CriListingFailed
+            | Self::SessionCgroupMarkFailed
+            | Self::SeccheckFrontFailed
+            | Self::SeccheckDrops
+            | Self::SeccheckUnattributed
+            | Self::SeccheckUnconnected
+            | Self::NotStartedObserveMode => false,
+            #[cfg(target_os = "windows")]
+            Self::EtwProvidersFailed | Self::EtwSessionNotRunning | Self::EtwStartFailed => false,
+            Self::PollFailed | Self::DispatchFailed => false,
+            #[cfg(unix)]
+            Self::AdoptedListenerPathMismatch => false,
+        }
+    }
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -298,5 +348,19 @@ mod tests {
         );
         assert!(!first.same_condition(&gap("kernel-events", SensorReasonCode::DispatchFailed)));
         assert!(!first.same_condition(&reduced("kernel-events", SensorReasonCode::PollFailed)));
+    }
+
+    #[test]
+    fn status_marks_baseline_gaps_by_field() {
+        let reason = SensorReason::new(SensorReasonCode::PollFailed);
+        let json = serde_json::to_value(&reason).expect("serialize");
+        assert_eq!(json["baseline"], false);
+        assert!(!SensorReasonCode::DispatchFailed.is_baseline_gap());
+        #[cfg(target_os = "linux")]
+        assert!(SensorReasonCode::RingBufferNotAttached.is_baseline_gap());
+        #[cfg(target_os = "macos")]
+        assert!(SensorReasonCode::EndpointSecurityNotAttached.is_baseline_gap());
+        #[cfg(target_os = "windows")]
+        assert!(SensorReasonCode::EtwSessionDegraded.is_baseline_gap());
     }
 }

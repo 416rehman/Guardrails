@@ -302,6 +302,13 @@ fn run_step(
                 ),
             ));
         }
+        Step::RemoveNetworkFences => match host.remove_network_fences() {
+            Ok(0) => {}
+            Ok(count) => report
+                .removed
+                .push(format!("{count} persistent network filters")),
+            Err(err) => return Err(step_failed("network filters", &err)),
+        },
         Step::RemoveTree(dir) => {
             if remove_dir_tree_nofollow_status(dir)
                 .map_err(|err| step_failed(&dir.display().to_string(), &err.to_string()))?

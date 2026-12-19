@@ -58,6 +58,9 @@ pub(crate) trait Host {
     #[cfg(any(windows, test))]
     fn sleep(&self, duration: Duration);
 
+    /// Deletes the persistent network filters, sublayer and provider; returns the filters removed.
+    fn remove_network_fences(&self) -> Result<usize, String>;
+
     /// The installer's product code recorded under a registry value, when there is one.
     fn registry_value(&self, key: &str, value: &str) -> Option<String>;
 
@@ -183,6 +186,17 @@ impl Host for OsHost {
             .output()
             .ok()?;
         product_code(&String::from_utf8_lossy(&output.stdout))
+    }
+
+    fn remove_network_fences(&self) -> Result<usize, String> {
+        #[cfg(windows)]
+        {
+            grdr_sensor_windows::remove_persistent_wfp_objects().map_err(|err| err.to_string())
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(0)
+        }
     }
 
     fn device_key_id(&self, data_dir: &Path) -> Result<String, String> {

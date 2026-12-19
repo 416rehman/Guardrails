@@ -5,6 +5,7 @@ PartOf=grdr-daemon.service
 
 [Socket]
 ListenStream=/run/guardrails/local.sock
+FileDescriptorName=local
 SocketUser=root
 SocketGroup=grdr
 SocketMode=0660

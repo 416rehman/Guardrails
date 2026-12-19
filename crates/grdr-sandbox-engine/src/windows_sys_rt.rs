@@ -19,8 +19,8 @@ use grdr_sensor_windows::{
 };
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{
-    CloseHandle, FALSE, GetHandleInformation, GetLastError, HANDLE, HANDLE_FLAG_INHERIT,
-    INVALID_HANDLE_VALUE, STILL_ACTIVE, TRUE, WAIT_OBJECT_0,
+    FALSE, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, STILL_ACTIVE,
+    TRUE, WAIT_OBJECT_0,
 };
 #[cfg(windows)]
 use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
@@ -31,12 +31,9 @@ use windows_sys::Win32::System::Console::{
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST,
     PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    WaitForSingleObject,
 };
 #[cfg(windows)]
 use windows_sys::Win32::System::WindowsProgramming::{
@@ -49,19 +46,23 @@ use windows_sys::Win32::System::WindowsProgramming::{
 use crate::SandboxError;
 #[cfg(windows)]
 use crate::policy::{EnforcedMechanism, PrivilegePolicy, WindowsTokenMode};
+#[cfg(windows)]
+pub(crate) use crate::windows_proc_attr::{
+    ScopedWinHandle, create_process_attr_list, last_win32_error,
+};
 
 #[cfg(windows)]
-const MITIGATION_WIN32K_SYSCALL_DISABLE: u64 = 1u64 << 28;
+pub(crate) const MITIGATION_WIN32K_SYSCALL_DISABLE: u64 = 1u64 << 28;
 #[cfg(windows)]
-const MITIGATION_EXTENSION_POINT_DISABLE: u64 = 1u64 << 32;
+pub(crate) const MITIGATION_EXTENSION_POINT_DISABLE: u64 = 1u64 << 32;
 #[cfg(windows)]
-const MITIGATION_PROHIBIT_DYNAMIC_CODE: u64 = 1u64 << 36;
+pub(crate) const MITIGATION_PROHIBIT_DYNAMIC_CODE: u64 = 1u64 << 36;
 #[cfg(windows)]
-const MITIGATION_IMAGE_LOAD_NO_REMOTE: u64 = 1u64 << 52;
+pub(crate) const MITIGATION_IMAGE_LOAD_NO_REMOTE: u64 = 1u64 << 52;
 #[cfg(windows)]
-const MITIGATION_IMAGE_LOAD_NO_LOW_LABEL: u64 = 1u64 << 56;
+pub(crate) const MITIGATION_IMAGE_LOAD_NO_LOW_LABEL: u64 = 1u64 << 56;
 #[cfg(windows)]
-const MITIGATION_IMAGE_LOAD_PREFER_SYSTEM32: u64 = 1u64 << 60;
+pub(crate) const MITIGATION_IMAGE_LOAD_PREFER_SYSTEM32: u64 = 1u64 << 60;
 
 #[cfg(windows)]
 static JOB_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -93,159 +94,6 @@ pub(crate) struct WinLaunchRequest {
     pub(crate) privilege: PrivilegePolicy,
     pub(crate) integrity: WinIntegrityTarget,
     pub(crate) mitigations: WinMitigationProfile,
-}
-
-#[cfg(windows)]
-struct ScopedWinHandle(HANDLE);
-
-#[cfg(windows)]
-struct ScopedAttrList(Vec<u64>);
-
-#[cfg(windows)]
-impl Drop for ScopedWinHandle {
-    #[allow(unsafe_code, reason = "close owned Win32 HANDLE on drop")]
-    fn drop(&mut self) {
-        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
-            // SAFETY: self.0 is a valid Win32 handle owned exclusively by this guard.
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for ScopedAttrList {
-    #[allow(
-        unsafe_code,
-        reason = "release initialized Win32 proc thread attribute list"
-    )]
-    fn drop(&mut self) {
-        if !self.0.is_empty() {
-            // SAFETY: buffer was initialized via InitializeProcThreadAttributeList.
-            unsafe {
-                DeleteProcThreadAttributeList(self.0.as_mut_ptr().cast());
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-#[allow(unsafe_code, reason = "read thread-local Win32 last error code")]
-fn last_win32_error() -> u32 {
-    // SAFETY: GetLastError has no pointer arguments or aliasing constraints.
-    unsafe { GetLastError() }
-}
-
-#[cfg(windows)]
-#[allow(unsafe_code, reason = "update single PROC_THREAD_ATTRIBUTE_LIST entry")]
-// SAFETY: list_ptr must be initialized and value_ptr must outlive CreateProcess*.
-unsafe fn update_attr(
-    list_ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
-    attr_id: u32,
-    value_ptr: *mut c_void,
-    byte_len: usize,
-    label: &str,
-) -> Result<(), SandboxError> {
-    // SAFETY: Caller guarantees value_ptr remains valid across CreateProcess*.
-    let ok = unsafe {
-        UpdateProcThreadAttribute(
-            list_ptr,
-            0,
-            attr_id as usize,
-            value_ptr,
-            byte_len,
-            null_mut(),
-            null(),
-        )
-    };
-    if ok == FALSE {
-        return Err(SandboxError::ContainmentSetup(format!(
-            "UpdateProcThreadAttribute({label}) failed: win32 error {}",
-            last_win32_error()
-        )));
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-#[allow(
-    unsafe_code,
-    reason = "initialize PROC_THREAD_ATTRIBUTE_LIST with mitigations and optional isolation attributes"
-)]
-fn create_process_attr_list(
-    mitigation_flags: &mut u64,
-    handle_list: &mut [HANDLE],
-    sec_caps: Option<&mut SECURITY_CAPABILITIES>,
-    child_policy: Option<&mut u32>,
-) -> Result<(ScopedAttrList, LPPROC_THREAD_ATTRIBUTE_LIST), SandboxError> {
-    let count = 1u32
-        .saturating_add(u32::from(!handle_list.is_empty()))
-        .saturating_add(u32::from(sec_caps.is_some()))
-        .saturating_add(u32::from(child_policy.is_some()));
-
-    let mut size: usize = 0;
-    // SAFETY: queries required attribute list size with null pointer.
-    unsafe {
-        InitializeProcThreadAttributeList(null_mut(), count, 0, &raw mut size);
-    }
-    if size == 0 {
-        return Err(SandboxError::ContainmentSetup(
-            "InitializeProcThreadAttributeList returned zero size".into(),
-        ));
-    }
-    let mut buffer = vec![0u64; size.div_ceil(size_of::<u64>()).max(1)];
-    // SAFETY: buffer matches queried byte capacity with 8-byte alignment.
-    let ok_init = unsafe {
-        InitializeProcThreadAttributeList(buffer.as_mut_ptr().cast(), count, 0, &raw mut size)
-    };
-    if ok_init == FALSE {
-        return Err(SandboxError::ContainmentSetup(format!(
-            "InitializeProcThreadAttributeList failed: win32 error {}",
-            last_win32_error()
-        )));
-    }
-    let mut guard = ScopedAttrList(buffer);
-    let list_ptr: LPPROC_THREAD_ATTRIBUTE_LIST = guard.0.as_mut_ptr().cast();
-
-    // SAFETY: pointed values stay live on caller stack until CreateProcess* finishes.
-    unsafe {
-        update_attr(
-            list_ptr,
-            PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-            (mitigation_flags as *mut u64).cast::<c_void>(),
-            size_of::<u64>(),
-            "MITIGATION",
-        )?;
-        if let Some(policy_val) = child_policy {
-            update_attr(
-                list_ptr,
-                PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
-                (policy_val as *mut u32).cast::<c_void>(),
-                size_of::<u32>(),
-                "CHILD_PROCESS_POLICY",
-            )?;
-        }
-        if let Some(caps) = sec_caps {
-            update_attr(
-                list_ptr,
-                PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-                (caps as *mut SECURITY_CAPABILITIES).cast::<c_void>(),
-                size_of::<SECURITY_CAPABILITIES>(),
-                "SECURITY_CAPABILITIES",
-            )?;
-        }
-        if !handle_list.is_empty() {
-            update_attr(
-                list_ptr,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                handle_list.as_mut_ptr().cast::<c_void>(),
-                handle_list.len().saturating_mul(size_of::<HANDLE>()),
-                "HANDLE_LIST",
-            )?;
-        }
-    }
-    Ok((guard, list_ptr))
 }
 
 #[cfg(windows)]
@@ -374,7 +222,7 @@ pub(crate) fn launch_and_wait_windows_contained(
                 | MITIGATION_IMAGE_LOAD_NO_REMOTE
                 | MITIGATION_IMAGE_LOAD_NO_LOW_LABEL
                 | MITIGATION_IMAGE_LOAD_PREFER_SYSTEM32;
-            Some(&mut child_policy_val)
+            (!is_ac).then_some(&mut child_policy_val)
         }
         WinMitigationProfile::Baseline => None,
     };
@@ -447,6 +295,37 @@ fn spawn_suspended_process(
     stdio: (HANDLE, HANDLE, HANDLE),
     restricted_token: Option<&WinRestrictedTokenHandle>,
 ) -> Result<(ScopedWinHandle, ScopedWinHandle), SandboxError> {
+    spawn_suspended_process_with_pid(
+        app_utf16,
+        cmd_utf16,
+        env_utf16,
+        workdir_utf16,
+        attr_list,
+        handle_list,
+        stdio,
+        restricted_token,
+        0,
+    )
+    .map(|(handles, _pid)| handles)
+}
+
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "spawn suspended Win32 child with extended attributes and return PID"
+)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_suspended_process_with_pid(
+    app_utf16: &[u16],
+    cmd_utf16: &mut [u16],
+    env_utf16: &[u16],
+    workdir_utf16: Option<&[u16]>,
+    attr_list: LPPROC_THREAD_ATTRIBUTE_LIST,
+    handle_list: &[HANDLE],
+    stdio: (HANDLE, HANDLE, HANDLE),
+    restricted_token: Option<&WinRestrictedTokenHandle>,
+    extra_creation_flags: u32,
+) -> Result<((ScopedWinHandle, ScopedWinHandle), u32), SandboxError> {
     let mut si = STARTUPINFOEXW::default();
     si.StartupInfo.cb = u32::try_from(size_of::<STARTUPINFOEXW>()).unwrap_or(0);
     si.lpAttributeList = attr_list;
@@ -460,7 +339,10 @@ fn spawn_suspended_process(
         TRUE
     };
     let mut pi = PROCESS_INFORMATION::default();
-    let flags = CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT;
+    let flags = CREATE_SUSPENDED
+        | EXTENDED_STARTUPINFO_PRESENT
+        | CREATE_UNICODE_ENVIRONMENT
+        | extra_creation_flags;
     let cwd = workdir_utf16.map_or(null(), |w| w.as_ptr());
     // SAFETY: buffers are NUL-terminated UTF-16 and si.lpAttributeList points to live ScopedAttrList.
     let ok = unsafe {
@@ -499,7 +381,10 @@ fn spawn_suspended_process(
             last_win32_error()
         )));
     }
-    Ok((ScopedWinHandle(pi.hProcess), ScopedWinHandle(pi.hThread)))
+    Ok((
+        (ScopedWinHandle(pi.hProcess), ScopedWinHandle(pi.hThread)),
+        pi.dwProcessId,
+    ))
 }
 
 #[cfg(windows)]

@@ -283,6 +283,33 @@ pub fn remove_app_container(profile_name: &str) -> Result<(), WindowsSensorError
     }
 }
 
+pub fn lower_current_process_integrity_to_low() -> Result<(), WindowsSensorError> {
+    #[cfg(windows)]
+    {
+        crate::win_containment_lowil::lower_current_win_process_integrity_to_low()
+    }
+    #[cfg(not(windows))]
+    {
+        Err(WindowsSensorError::Containment(
+            "Win32 integrity lowering unavailable on non-Windows host".to_string(),
+        ))
+    }
+}
+
+pub fn apply_engine_process_mitigations(
+    allow_child_processes: bool,
+) -> Result<(), WindowsSensorError> {
+    #[cfg(windows)]
+    {
+        crate::win_containment_lowil::apply_win_engine_process_mitigations(allow_child_processes)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = allow_child_processes;
+        Ok(())
+    }
+}
+
 pub fn apply_deny_aces(plans: &[DenyAcePlan]) -> Result<Vec<AclJournalEntry>, WindowsSensorError> {
     #[cfg(windows)]
     {
@@ -301,6 +328,35 @@ pub fn restore_deny_aces(entries: &[AclJournalEntry]) -> Result<usize, WindowsSe
     #[cfg(windows)]
     {
         crate::win_acl_sys::restore_win_deny_aces(entries)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = entries;
+        Ok(0)
+    }
+}
+
+pub fn apply_worker_dir_acls(
+    workdir: Option<&std::path::Path>,
+    writable: &[std::path::PathBuf],
+    read_only: &[std::path::PathBuf],
+    package_sid: &str,
+) -> Result<Vec<AclJournalEntry>, WindowsSensorError> {
+    #[cfg(windows)]
+    {
+        crate::win_acl_worker::apply_win_worker_dir_acls(workdir, writable, read_only, package_sid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (workdir, writable, read_only, package_sid);
+        Ok(Vec::new())
+    }
+}
+
+pub fn restore_worker_dir_acls(entries: &[AclJournalEntry]) -> Result<usize, WindowsSensorError> {
+    #[cfg(windows)]
+    {
+        crate::win_acl_worker::restore_win_allow_aces(entries)
     }
     #[cfg(not(windows))]
     {

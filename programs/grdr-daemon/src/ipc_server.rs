@@ -27,6 +27,20 @@ const MAX_CONCURRENT_IPC_CLIENTS: usize = 32;
 struct ActiveWorkerPermit(Arc<AtomicUsize>);
 
 #[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AdoptedListenerOrigin {
+    Systemd,
+    #[cfg(target_os = "macos")]
+    Launchd,
+}
+
+#[cfg(unix)]
+pub(crate) struct AdoptedListener {
+    pub(crate) listener: std::os::unix::net::UnixListener,
+    pub(crate) origin: AdoptedListenerOrigin,
+}
+
+#[cfg(unix)]
 pub(crate) type PreservedUnixListeners =
     Vec<(EndpointServiceKind, std::os::unix::net::UnixListener)>;
 
@@ -196,7 +210,7 @@ fn resolve_service_endpoint(
 #[cfg(unix)]
 pub(crate) fn adopt_service_listener(
     service: EndpointServiceKind,
-) -> Result<Option<std::os::unix::net::UnixListener>, IpcServerError> {
+) -> Result<Option<AdoptedListener>, IpcServerError> {
     let (name, optional_if_absent) = match service {
         EndpointServiceKind::Decide => ("decide", false),
         EndpointServiceKind::Local => ("local", false),
@@ -204,15 +218,36 @@ pub(crate) fn adopt_service_listener(
         _ => return Ok(None),
     };
     if let Some(listener) = try_adopt_systemd_listener(name, optional_if_absent)? {
-        return Ok(Some(listener));
+        return Ok(Some(AdoptedListener {
+            listener,
+            origin: AdoptedListenerOrigin::Systemd,
+        }));
     }
-    let Some(fd) = grdr_os_service::unix_control::activate_macos_sockets(name)
-        .ok()
-        .and_then(|fds| fds.into_iter().next())
-    else {
-        return Ok(None);
-    };
-    Ok(Some(std::os::unix::net::UnixListener::from(fd)))
+    #[cfg(target_os = "macos")]
+    {
+        match grdr_os_service::unix_control::activate_macos_sockets(name) {
+            Ok(fds) => {
+                if let Some(fd) = fds.into_iter().next() {
+                    return Ok(Some(AdoptedListener {
+                        listener: std::os::unix::net::UnixListener::from(fd),
+                        origin: AdoptedListenerOrigin::Launchd,
+                    }));
+                }
+            }
+            Err(err) => {
+                let detail = err.to_string();
+                // ENOENT / ESRCH occur normally outside launchd or for unconfigured sockets.
+                if !detail.contains("errno 2") && !detail.contains("errno 3") {
+                    tracing::warn!(
+                        socket = name,
+                        error = %detail,
+                        "launchd socket adoption failed; falling back to direct bind"
+                    );
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(unix)]

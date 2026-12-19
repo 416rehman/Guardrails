@@ -43,6 +43,9 @@ tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+grdr-sensor-windows = { workspace = true }
+
 [lints]
 workspace = true
 

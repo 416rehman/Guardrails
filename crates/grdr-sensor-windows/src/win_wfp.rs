@@ -86,6 +86,19 @@ pub fn remove_applied_wfp_filters(applied: &AppliedWfpRules) -> Result<usize, Wi
     }
 }
 
+/// Removes every persistent Guardrails filter, then its sublayer and provider, so an
+/// uninstall leaves nothing in the Base Filtering Engine. Returns the filters removed.
+pub fn remove_persistent_wfp_objects() -> Result<usize, WindowsSensorError> {
+    #[cfg(windows)]
+    {
+        crate::win_wfp_purge::remove_win_persistent_wfp()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

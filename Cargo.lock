@@ -2407,6 +2407,7 @@ dependencies = [
  "grdr-rel-sqlite",
  "grdr-sandbox-engine",
  "grdr-schema",
+ "grdr-sensor-windows",
  "grdr-server-config",
  "grdr-store-local",
  "grdr-strings",
@@ -2706,6 +2707,7 @@ dependencies = [
  "grdr-schema",
  "grdr-sensor-host",
  "grdr-sensor-linux",
+ "grdr-sensor-windows",
  "grdr-store-local",
  "grdr-update",
  "grdr-wire",
@@ -2766,6 +2768,7 @@ dependencies = [
  "grdr-os-service",
  "grdr-peer-os",
  "grdr-ports",
+ "grdr-sensor-windows",
  "grdr-wire",
  "jiff 1.1.0",
  "serde",
@@ -3394,6 +3397,7 @@ dependencies = [
 name = "grdr-sandbox-engine"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.3",
  "grdr-model",
  "grdr-schema",
  "grdr-sensor-macos",

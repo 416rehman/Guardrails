@@ -10,12 +10,42 @@ use std::process::Command;
 
 use crate::SandboxError;
 use crate::policy::{EnforcedMechanism, OsContainmentSpec};
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::{ContainmentMode, policy::PrivilegePolicy};
+
+/// The underlying launcher backend selected by [`contain_for_platform`].
+pub(crate) enum SpawnBackend {
+    Std(Command),
+    #[cfg(windows)]
+    Win32(Box<crate::windows_spawn::WinSpawnPlan>),
+}
+
+impl SpawnBackend {
+    pub(crate) fn set_workdir(&mut self, dir: &std::path::Path) {
+        match self {
+            Self::Std(command) => {
+                command.current_dir(dir);
+            }
+            #[cfg(windows)]
+            Self::Win32(_) => {}
+        }
+    }
+
+    pub(crate) fn set_filtered_env(&mut self, env_pairs: &[(String, String)]) {
+        match self {
+            Self::Std(command) => {
+                command.env_clear();
+                command.envs(env_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+            }
+            #[cfg(windows)]
+            Self::Win32(_) => {}
+        }
+    }
+}
 
 /// What the platform step enforced, what it could not, and the OS objects the launch keeps.
 pub(crate) struct PlatformOutcome {
-    pub command: Command,
+    pub backend: SpawnBackend,
     pub mechanisms: Vec<EnforcedMechanism>,
     pub missing: Vec<String>,
     pub keep: PlatformKeep,
@@ -27,7 +57,7 @@ pub(crate) struct PlatformKeep {
     #[cfg(target_os = "macos")]
     pub _profile_file: Option<crate::macos_profile_file::SeatbeltProfileFile>,
     #[cfg(windows)]
-    pub job: Option<grdr_sensor_windows::WinJobObjectHandle>,
+    pub win: crate::windows_spawn::WinSpawnKeep,
 }
 
 /// The spec fields no spawned worker gets on Linux or macOS: they need a cgroup or a launcher
@@ -38,6 +68,11 @@ fn unix_unenforced(spec: &OsContainmentSpec, missing: &mut Vec<String>) {
         missing.push("memory and process limits are not applied to a spawned worker".into());
     }
 }
+
+/// Why an AppContainer engine worker without a job process cap is reported as partial.
+#[cfg(windows)]
+pub(crate) const CHILD_PROCESS_UNLIMITED: &str =
+    "an AppContainer engine worker may start any number of child processes";
 
 #[cfg(target_os = "linux")]
 pub(crate) fn contain_for_platform(
@@ -59,7 +94,7 @@ pub(crate) fn contain_for_platform(
     let mut missing = Vec::new();
     if spec.mode == ContainmentMode::ObserveOnly {
         return Ok(PlatformOutcome {
-            command,
+            backend: SpawnBackend::Std(command),
             mechanisms,
             missing,
             keep: PlatformKeep::default(),
@@ -142,7 +177,7 @@ pub(crate) fn contain_for_platform(
         None,
     )?;
     Ok(PlatformOutcome {
-        command,
+        backend: SpawnBackend::Std(command),
         mechanisms,
         missing,
         keep: PlatformKeep::default(),
@@ -182,7 +217,7 @@ pub(crate) fn contain_for_platform(
         }
     }
     Ok(PlatformOutcome {
-        command: built.command,
+        backend: SpawnBackend::Std(built.command),
         mechanisms: built.mechanisms,
         missing,
         keep: PlatformKeep {
@@ -196,53 +231,64 @@ pub(crate) fn contain_for_platform(
     program: &str,
     args: &[String],
     spec: &OsContainmentSpec,
-    _env_pairs: &[(String, String)],
+    env_pairs: &[(String, String)],
 ) -> Result<PlatformOutcome, SandboxError> {
-    use std::os::windows::process::CommandExt;
+    use crate::ContainmentMode;
+    use crate::policy::{PrivilegePolicy, WindowsTokenMode};
+    use crate::windows_spawn::{WinSpawnKeep, WinSpawnPlan, uses_app_container};
 
-    use grdr_sensor_windows::{JobObjectPlan, WinJobObjectHandle};
-    use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
-
-    let mut command = Command::new(program);
-    command.args(args);
     if spec.mode == ContainmentMode::ObserveOnly {
+        let mut command = Command::new(program);
+        command.args(args);
         return Ok(PlatformOutcome {
-            command,
+            backend: SpawnBackend::Std(command),
             mechanisms: Vec::new(),
             missing: Vec::new(),
             keep: PlatformKeep::default(),
         });
     }
-    // Anonymous: only this handle reaches the job, so no process can open it by name.
-    let job = WinJobObjectHandle::from_plan(&JobObjectPlan {
-        job_name: String::new(),
-        kill_on_close: true,
-        no_breakaway: true,
-        active_process_limit: (spec.active_process_limit > 0).then_some(spec.active_process_limit),
-        memory_limit_bytes: spec.memory_limit_bytes,
-    })
-    .map_err(|err| SandboxError::ContainmentSetup(err.to_string()))?;
-    job.apply_ui_restrictions()
-        .map_err(|err| SandboxError::ContainmentSetup(err.to_string()))?;
-    // The worker runs no instruction before it is in the job: it starts suspended and
-    // `ContainedLaunch::attach` resumes it after the assignment.
-    command.creation_flags(CREATE_SUSPENDED);
-    let mut missing =
-        vec!["worker runs without an AppContainer or restricted, low-integrity token".to_string()];
-    if spec.unshare_network {
-        missing.push("network not fenced for a spawned Windows worker".into());
+
+    let use_ac = uses_app_container(spec);
+    let mut mechanisms = vec![
+        EnforcedMechanism::WindowsJobObject,
+        EnforcedMechanism::WindowsMitigationPolicy,
+    ];
+    let mut missing = Vec::new();
+    if use_ac || spec.windows_token == WindowsTokenMode::Restricted {
+        mechanisms.push(EnforcedMechanism::WindowsRestrictedToken);
+    } else {
+        missing
+            .push("worker runs without an AppContainer or restricted, low-integrity token".into());
+        if spec.unshare_network {
+            missing.push("network not fenced for a spawned Windows worker".into());
+        }
+        if !spec.deny_paths.is_empty() || spec.mode == ContainmentMode::WorkspaceContained {
+            missing.push("no filesystem ruleset for a spawned Windows worker".into());
+        }
+        if spec.privilege == PrivilegePolicy::DropAll {
+            missing.push("privileges of the starting account are kept".into());
+        }
     }
-    if !spec.deny_paths.is_empty() || spec.mode == ContainmentMode::WorkspaceContained {
-        missing.push("no filesystem ruleset for a spawned Windows worker".into());
+
+    if use_ac
+        && spec.active_process_limit == 0
+        && crate::windows::is_strict_engine_child(program, spec)
+    {
+        missing.push(CHILD_PROCESS_UNLIMITED.into());
     }
-    if spec.privilege == PrivilegePolicy::DropAll {
-        missing.push("privileges of the starting account are kept".into());
-    }
+
     Ok(PlatformOutcome {
-        command,
-        mechanisms: vec![EnforcedMechanism::WindowsJobObject],
+        backend: SpawnBackend::Win32(Box::new(WinSpawnPlan {
+            program: program.to_owned(),
+            args: args.to_vec(),
+            spec: spec.clone(),
+            env_pairs: env_pairs.to_vec(),
+        })),
+        mechanisms,
         missing,
-        keep: PlatformKeep { job: Some(job) },
+        keep: PlatformKeep {
+            win: WinSpawnKeep::default(),
+        },
     })
 }
 

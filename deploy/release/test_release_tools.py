@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archive_tools as at
 import component_tools as ct
 import config_tools as cfg_tools
+import installer_tools as it
 import manifest_tools as mt
 import release_tools as rt
 import sbom_tools as st
@@ -558,7 +559,7 @@ class ReleaseToolsTests(unittest.TestCase):
                 rt.check_lifecycle_and_support_drift(fake)
 
     def test_components_config_and_packaging_manifest_drift(self) -> None:
-        summary = ct.validate_components_config()
+        summary = it.validate_components_config()
         self.assertEqual(summary["component_count"], 16)
         self.assertEqual(summary["user_count"], 15)
         self.assertEqual(summary["server_count"], 1)
@@ -570,7 +571,7 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertIn("grdr-wsl-plugin", win_pkgs)
         self.assertIn("grdr-desktop", win_pkgs)
         self.assertIn("grdr-desktop", linux_pkgs)
-        self.assertNotIn("grdr-tray", linux_pkgs)
+        self.assertIn("grdr-tray", linux_pkgs)
         self.assertNotIn("grdr-wsl-plugin", linux_pkgs)
         self.assertEqual(ct.list_packages_for(cfg, "linux", archive="server"), ["grdr-server"])
 
@@ -580,7 +581,7 @@ class ReleaseToolsTests(unittest.TestCase):
             orig_nfpm = (rt.ROOT / "deploy" / "packaging" / "deb" / "nfpm.yaml").read_text("utf-8")
             bad_nfpm.write_text(orig_nfpm + '  - src: "${GRDR_BIN_DIR}/grdr-nonexistent"\n    dst: /usr/bin/grdr-nonexistent\n', "utf-8")
             with self.assertRaisesRegex(ValueError, "grdr-nonexistent"):
-                ct.check_component_manifest_drift(nfpm_paths=[bad_nfpm])
+                it.check_component_manifest_drift(nfpm_paths=[bad_nfpm])
 
             bad_wxs = tmp_path / "Package.wxs"
             orig_wxs = (rt.ROOT / "deploy" / "packaging" / "wix" / "Package.wxs").read_text("utf-8")
@@ -593,7 +594,7 @@ class ReleaseToolsTests(unittest.TestCase):
                 "utf-8",
             )
             with self.assertRaisesRegex(ValueError, "grdr-fake-helper.exe"):
-                ct.check_component_manifest_drift(wix_paths=[bad_wxs])
+                it.check_component_manifest_drift(wix_paths=[bad_wxs])
 
             unknown_var_wxs = tmp_path / "Package-unknown-var.wxs"
             unknown_var_wxs.write_text(
@@ -601,7 +602,7 @@ class ReleaseToolsTests(unittest.TestCase):
                 "utf-8",
             )
             with self.assertRaisesRegex(ValueError, re.escape("$(var.UnknownWslPluginDll)")):
-                ct.check_component_manifest_drift(wix_paths=[unknown_var_wxs])
+                it.check_component_manifest_drift(wix_paths=[unknown_var_wxs])
 
             fake_root = tmp_path / "repo"
             for rel in (
@@ -616,13 +617,23 @@ class ReleaseToolsTests(unittest.TestCase):
                 dst = fake_root / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_text((rt.ROOT / rel).read_text("utf-8"), "utf-8")
-            self.assertIn("grdr-wsl.dll", ct.check_component_manifest_drift(root=fake_root))
+            self.assertIn("grdr-wsl.dll", it.check_component_manifest_drift(root=fake_root))
+            comp_text = (rt.ROOT / "deploy" / "release" / "components.toml").read_text("utf-8")
+            tray_at = comp_text.index('package = "grdr-tray"')
+            os_at = comp_text.index('os = ["linux", "macos", "windows"]', tray_at)
+            tray_windows_only = tmp_path / "components-tray-windows-only.toml"
+            tray_windows_only.write_text(
+                comp_text[:os_at] + 'os = ["windows"]' + comp_text[os_at + len('os = ["linux", "macos", "windows"]'):],
+                "utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "grdr-tray.*declares os"):
+                it.validate_components_config(components_path=tray_windows_only)
             svc_path = fake_root / "deploy" / "packaging" / "windows" / "grdr-services.json"
             svc_doc = json.loads(svc_path.read_text("utf-8"))
             svc_doc["wsl_plugin"]["dll_name"] = "grdr-bogus-wsl.dll"
             svc_path.write_text(json.dumps(svc_doc), "utf-8")
             with self.assertRaisesRegex(ValueError, "grdr-bogus-wsl\\.dll"):
-                ct.check_component_manifest_drift(root=fake_root)
+                it.check_component_manifest_drift(root=fake_root)
 
     def test_brand_and_dist_contracts_drive_release_uris_and_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -872,6 +883,70 @@ class ReleaseToolsTests(unittest.TestCase):
         for mod, mod_text in module_texts.items():
             self.assertNotIn(".tar.gz", mod_text, f"legacy .tar.gz literal in {mod}")
             self.assertNotIn("github.com", mod_text, f"hardcoded github.com literal in {mod}")
+
+    def test_installer_package_lists_staging_aliases_and_drift(self) -> None:
+        cfg = ct.load_components_config()
+        deb_pkgs = it.list_installer_packages_for(cfg, "deb")
+        rpm_pkgs = it.list_installer_packages_for(cfg, "rpm")
+        msi_pkgs = it.list_installer_packages_for(cfg, "msi")
+        pkg_pkgs = it.list_installer_packages_for(cfg, "pkg")
+
+        self.assertIn("grdr", deb_pkgs)
+        self.assertIn("grdr-tray", deb_pkgs)
+        self.assertNotIn("grdr-server", deb_pkgs)
+        self.assertNotIn("grdr-desktop", deb_pkgs)
+        self.assertEqual(deb_pkgs, rpm_pkgs)
+        self.assertEqual(it.list_installer_packages_for(cfg, "deb-server"), ["grdr", "grdr-server"])
+        self.assertEqual(it.list_installer_packages_for(cfg, "rpm-server"), ["grdr", "grdr-server"])
+        self.assertIn("grdr-wsl-plugin", msi_pkgs)
+        self.assertIn("grdr-desktop", pkg_pkgs)
+        self.assertIn("grdr-tray", pkg_pkgs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bin_dir = tmp_path / "bins"
+            bin_dir.mkdir()
+            for comp in it.components_for_installer(cfg, "msi"):
+                buf = bytearray(128)
+                buf[0:2] = b"MZ"
+                struct.pack_into("<I", buf, 0x3C, 64)
+                buf[64:68] = b"PE\x00\x00"
+                struct.pack_into("<H", buf, 68, 0x8664)
+                buf[72:] = comp["package"].encode("utf-8").ljust(56, b"\x00")
+                (bin_dir / ct.component_filename(comp, "windows", cfg)).write_bytes(bytes(buf))
+
+            staged_dir = tmp_path / "staged"
+            staged = it.stage_installer_bins(
+                installer="msi",
+                target_triple="x86_64-pc-windows-msvc",
+                dest_dir=staged_dir,
+                components_cfg=cfg,
+                bin_dirs=[bin_dir],
+                verify_arch_fn=st.verify_binary_architecture,
+            )
+            staged_names = {p.name for p in staged}
+            self.assertIn("grdr.exe", staged_names)
+            self.assertIn("grdr-daemon.exe", staged_names)
+            self.assertIn("grdr_wsl.dll", staged_names)
+            self.assertIn("grdr-wsl.dll", staged_names)
+
+            (bin_dir / "grdr-daemon.exe").unlink()
+            with self.assertRaisesRegex(FileNotFoundError, r"grdr-daemon\.exe.*grdr-daemon"):
+                it.stage_installer_bins(
+                    installer="msi",
+                    target_triple="x86_64-pc-windows-msvc",
+                    dest_dir=tmp_path / "staged-missing",
+                    components_cfg=cfg,
+                    bin_dirs=[bin_dir],
+                )
+
+            raw_cfg = (rt.ROOT / "deploy" / "release" / "components.toml").read_text("utf-8")
+            drifted_cfg = raw_cfg.replace('installers = ["msi"]', 'installers = []', 1)
+            self.assertNotEqual(drifted_cfg, raw_cfg)
+            bad_cfg_path = tmp_path / "drifted-components.toml"
+            bad_cfg_path.write_text(drifted_cfg, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "not registered for installer 'msi'"):
+                it.check_component_manifest_drift(components_path=bad_cfg_path)
 
     def test_homebrew_formula_renders_from_manifest_dist_and_brand(self) -> None:
         brand = ct.load_brand_contract()
@@ -1265,6 +1340,8 @@ class ReleaseToolsTests(unittest.TestCase):
                 f"{py_file.name} has {len(code_lines)} non-blank non-comment lines (limit 500)",
             )
 
+        self.assertIs(rt.validate_components_config, it.validate_components_config)
+        self.assertIs(rt.stage_installer_bins, it.stage_installer_bins)
         self.assertIs(rt.check_release_configs, cfg_tools.check_release_configs)
         self.assertIs(rt.check_lifecycle_and_support_drift, cfg_tools.check_lifecycle_and_support_drift)
         self.assertIs(rt._check_cargo_self_dependencies, cfg_tools._check_cargo_self_dependencies)
