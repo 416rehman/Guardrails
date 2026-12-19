@@ -685,6 +685,15 @@ h2_connection_window_kib = 1024
 stream_channel_frames = 8
 max_tunnels = 256
 max_tunnels_per_session = 32
+# Markdown image scan of responses (SSE, EventStream and unary JSON).
+markdown_text_window_bytes = 16384
+markdown_text_tail_keep_bytes = 4096
+max_open_tag_keep_bytes = 8704
+max_checked_markdown_urls = 256
+max_parsed_url_len = 4096
+max_ref_label_len = 1024
+max_paren_span_len = 8192
+blocking_unary_json_scan_threshold_bytes = 16384
 
 # Bounds for local stdio and Streamable HTTP MCP relays (grdr-mcp-proto, grdr-mcp-relay, grdr-mcp).
 [endpoint.mcp]
