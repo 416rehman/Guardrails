@@ -32,6 +32,10 @@ use grdr_proxy::{
     CODE_PROXY_TRANSPORT, DEFAULT_DECIDE_TIMEOUT_MS, IpcProxyDecisionClient, ProxyError,
 };
 
+const CONTROL_SERVE_TIMEOUT_MS: u64 = 500;
+const CONTROL_POLL_MIN_MS: u64 = 500;
+const CONTROL_POLL_MAX_MS: u64 = 60_000;
+
 const LOOPBACK_ADDRESSES: [IpAddr; 2] = [
     IpAddr::V4(Ipv4Addr::LOCALHOST),
     IpAddr::V6(Ipv6Addr::LOCALHOST),
@@ -280,8 +284,6 @@ async fn run_proxy(cli: Cli, is_scm_service: bool) -> Result<(), Box<dyn std::er
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let limits = grdr_wire::limits::embedded_limits()?;
     let poll_ms = limits.scm_shutdown_poll_ms;
-    let ctrl_timeout_ms = limits.connect_timeout_ms;
-    let poll_cap_ms = limits.scm_max_wait_ms;
 
     let bound_control = cli
         .control_endpoint
@@ -317,7 +319,7 @@ async fn run_proxy(cli: Cli, is_scm_service: bool) -> Result<(), Box<dyn std::er
             while !*ctrl_shutdown.borrow() {
                 tokio::select! {
                     _ = ctrl_shutdown.changed() => break,
-                    res = serve_local_control_once(&bound, Arc::clone(&ctrl_state), ctrl_timeout_ms) => {
+                    res = serve_local_control_once(&bound, Arc::clone(&ctrl_state), CONTROL_SERVE_TIMEOUT_MS) => {
                         match res {
                             Ok(_) => {}
                             Err(ProxyError::Transport(ref msg)) if msg.contains("timed out") => {}
@@ -333,8 +335,10 @@ async fn run_proxy(cli: Cli, is_scm_service: bool) -> Result<(), Box<dyn std::er
     }
 
     let poll_state = Arc::clone(&state);
-    let poll_interval =
-        Duration::from_millis(cli.control_poll_ms.clamp(ctrl_timeout_ms, poll_cap_ms));
+    let poll_interval = Duration::from_millis(
+        cli.control_poll_ms
+            .clamp(CONTROL_POLL_MIN_MS, CONTROL_POLL_MAX_MS),
+    );
     let mut poll_shutdown = shutdown_rx.clone();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(poll_interval);

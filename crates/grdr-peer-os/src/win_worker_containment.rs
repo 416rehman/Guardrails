@@ -52,7 +52,7 @@ mod win_impl {
         PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, ProcessChildProcessPolicy,
         ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy,
         ProcessSignaturePolicy, ProcessSystemCallDisablePolicy, SetProcessMitigationPolicy,
-        WaitForSingleObject,
+        TerminateProcess, WaitForSingleObject,
     };
 
     use super::EngineContainmentReport;
@@ -250,6 +250,27 @@ mod win_impl {
             require_open_as_self_pipe_check: true,
             require_kernel_peer_token: false,
         })
+    }
+
+    /// Force-terminates the process behind a handle opened with `PROCESS_TERMINATE`, then waits up
+    /// to `wait_ms` for exit. Returns the exit code once the process is gone.
+    #[allow(
+        unsafe_code,
+        reason = "Win32 TerminateProcess and WaitForSingleObject on a held worker handle"
+    )]
+    pub fn terminate_process_handle(
+        handle: BorrowedHandle<'_>,
+        exit_code: u32,
+        wait_ms: u32,
+    ) -> std::io::Result<Option<i32>> {
+        let raw = handle.as_raw_handle() as HANDLE;
+        // SAFETY: `handle` is an open process handle with PROCESS_TERMINATE.
+        if unsafe { TerminateProcess(raw, exit_code) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `raw` is live and carries SYNCHRONIZE.
+        unsafe { WaitForSingleObject(raw, wait_ms) };
+        Ok(process_handle_has_exited(handle))
     }
 
     /// Returns `Some(exit_code)` when the process handle has signaled exit, or `None` if active.
@@ -503,7 +524,8 @@ mod win_impl {
 pub use win_impl::{
     apply_engine_mitigations, apply_engine_self_containment, daemon_client_identity_policy,
     lower_engine_to_low_integrity, open_worker_process_for_job, process_handle_has_exited,
-    should_dispatch_as_scm_worker, stdio_is_inherited_pipe, worker_server_identity_policy,
+    should_dispatch_as_scm_worker, stdio_is_inherited_pipe, terminate_process_handle,
+    worker_server_identity_policy,
 };
 
 #[cfg(not(windows))]

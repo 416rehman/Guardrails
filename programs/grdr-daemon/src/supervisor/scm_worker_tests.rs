@@ -76,19 +76,19 @@ fn private_pipe_handshake_accepts_expected_pid_and_rejects_mismatched_pid() {
     let server_policy = worker_server_identity_policy(Profile::User, WindowsServiceRole::Engine)
         .expect("server policy");
 
-    for (tag, expected_pid, expected_sid, should_accept) in [
-        ("match", my_pid, my_sid.as_str(), true),
+    for (tag, expected_pid, expected_sid, rejection_code) in [
+        ("match", my_pid, my_sid.as_str(), None),
         (
             "mismatch-pid",
             my_pid.saturating_add(1),
             my_sid.as_str(),
-            false,
+            Some(grdr_wire::CODE_WIRE_PEER_PID_REUSE),
         ),
         (
             "mismatch-sid",
             my_pid,
             "S-1-5-80-1111111111-2222222222-3333333333-4444444444-5555555555",
-            false,
+            Some(grdr_wire::CODE_WIRE_PEER_UNAUTHENTICATED),
         ),
     ] {
         let pipe_name = format!(r"\\.\pipe\grdr-scm-pid-{tag}-{my_pid}");
@@ -158,7 +158,20 @@ fn private_pipe_handshake_accepts_expected_pid_and_rejects_mismatched_pid() {
             None::<fn(&VerifiedPeer, &HelloFrame) -> Result<(), Refusal>>,
         );
         let client_res = client_thread.join().expect("client thread");
-        if should_accept {
+        if let Some(code) = rejection_code {
+            let err = match result {
+                Ok(_) => panic!("mismatched GetNamedPipeClientProcessId or SID must fail"),
+                Err(err) => err,
+            };
+            assert!(
+                err.to_string().contains(code),
+                "mismatched peer ({tag}) must be refused with {code}: {err}"
+            );
+            assert!(
+                client_res.is_err(),
+                "rejected handshake must fail client open()"
+            );
+        } else {
             let accepted = result.expect("matching PID + SID must accept");
             assert!(
                 accepted.peer_started_at_100ns > 0,
@@ -168,24 +181,6 @@ fn private_pipe_handshake_accepts_expected_pid_and_rejects_mismatched_pid() {
                 client_res.is_ok(),
                 "matching client must succeed: {:?}",
                 client_res.err()
-            );
-        } else {
-            let err = match result {
-                Ok(_) => panic!("mismatched GetNamedPipeClientProcessId or SID must fail"),
-                Err(err) => err,
-            };
-            assert!(
-                err.to_string()
-                    .contains(grdr_wire::CODE_WIRE_PEER_PID_REUSE)
-                    || err.to_string().contains("pid")
-                    || err.to_string().contains("PidReuse")
-                    || err.to_string().contains("disagrees")
-                    || err.to_string().contains("handshake"),
-                "unexpected error for mismatched peer ({tag}): {err}"
-            );
-            assert!(
-                client_res.is_err(),
-                "rejected handshake must fail client open()"
             );
         }
     }
@@ -471,4 +466,41 @@ fn stop_service_on_err_runs_proxy_identity_rollback_when_post_hook_launch_fails(
         *slot.lock().expect("lock"),
         SupervisedProxyIdentity::Inactive
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_scm_stop_terminates_a_worker_that_has_no_job() {
+    use std::os::windows::io::AsHandle as _;
+    use std::process::{Command, Stdio};
+
+    use grdr_peer_os::win_worker_containment::open_worker_process_for_job;
+
+    use super::worker_process::{ScmWorkerProcess, WorkerLivenessProbe};
+
+    let root = std::env::var_os("SystemRoot")
+        .map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from);
+    let mut child = Command::new(root.join(r"System32\ping.exe"))
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("spawn ping");
+    let handle = open_worker_process_for_job(child.id(), None).expect("open worker handle");
+    let mut worker = ScmWorkerProcess::new_for_test(
+        "GuardrailsNonExistentServiceForUnitTest",
+        child.id(),
+        0,
+        2_000,
+        Some(handle),
+    );
+    worker.liveness = WorkerLivenessProbe::ScmService;
+    assert!(child.try_wait().expect("poll").is_none());
+    worker.stop_and_wait().expect("forced stop must succeed");
+    assert!(
+        grdr_peer_os::win_worker_containment::process_handle_has_exited(
+            worker.process_handle.as_ref().expect("handle").as_handle()
+        )
+        .is_some()
+    );
+    child.wait().expect("reap");
 }

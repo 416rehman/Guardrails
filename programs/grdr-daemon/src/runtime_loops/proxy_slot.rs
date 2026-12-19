@@ -148,7 +148,7 @@ impl ProxyProcessSlot {
                     if let Err(err) = worker.tick(state, now_wall()) {
                         tracing::warn!(error = %err, "SCM grdr-proxy faulted; scheduling restart");
                         clear_supervised_proxy_identity(state);
-                        drop(self.process.take());
+                        stop_scm_proxy_off_loop(self.process.take());
                         self.retry_not_before_s = now_s.saturating_add(exit_backoff_s);
                     } else {
                         return;
@@ -210,6 +210,18 @@ impl ProxyProcessSlot {
         }
         drop(self.process.take());
         clear_supervised_proxy_identity(state);
+    }
+}
+
+/// Stops a faulted SCM proxy on its own thread: the service stop can block for the whole child
+/// startup timeout and must not stall the daemon main loop.
+#[cfg(windows)]
+fn stop_scm_proxy_off_loop(process: Option<SupervisedProxyProcess>) {
+    if let Err(err) = std::thread::Builder::new()
+        .name("proxy-scm-stop".to_owned())
+        .spawn(move || drop(process))
+    {
+        tracing::warn!(error = %err, "failed spawning SCM grdr-proxy stop thread");
     }
 }
 

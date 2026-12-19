@@ -133,11 +133,14 @@ pub struct EmbeddedLimits {
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
 
 impl EmbeddedLimits {
-    /// Derived worker-side watchdog timeout matching daemon `ChildLink` hang detection.
+    /// Worker-side daemon heartbeat watchdog: the daemon hang window plus the longest step that can
+    /// block the daemon main loop (one worker start or stop, bounded by `child_startup_timeout_ms`),
+    /// so a slow supervised stop never makes healthy workers exit.
     #[must_use]
     pub const fn daemon_heartbeat_watchdog_ms(self) -> u64 {
         self.read_timeout_ms
             .saturating_mul(self.child_hang_factor as u64)
+            .saturating_add(self.child_startup_timeout_ms)
     }
 }
 
@@ -358,6 +361,16 @@ mod tests {
         assert_eq!(
             limits.hook_offline_lock_poll_ms,
             contract.endpoint.hook.offline_lock_poll_ms
+        );
+    }
+
+    #[test]
+    fn worker_watchdog_outlasts_a_blocked_daemon_main_loop() {
+        let limits = embedded_limits().expect("embedded wire limits");
+        assert!(limits.daemon_heartbeat_watchdog_ms() > limits.child_startup_timeout_ms);
+        assert!(
+            limits.daemon_heartbeat_watchdog_ms()
+                >= limits.read_timeout_ms * u64::from(limits.child_hang_factor)
         );
     }
 }

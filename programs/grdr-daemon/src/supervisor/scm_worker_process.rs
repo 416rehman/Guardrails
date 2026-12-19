@@ -14,10 +14,15 @@ use grdr_os_service::win_scm::{query_service_process, stop_service};
 #[cfg(windows)]
 use grdr_peer_os::win_job::KillOnCloseJob;
 #[cfg(windows)]
-use grdr_peer_os::win_worker_containment::process_handle_has_exited;
+use grdr_peer_os::win_worker_containment::{process_handle_has_exited, terminate_process_handle};
 
 #[cfg(windows)]
 const SERVICE_STOPPED_RAW: u32 = 1;
+
+/// Longest wait for exit after `TerminateProcess`, kept short so a forced stop fits inside the
+/// worker heartbeat watchdog.
+#[cfg(windows)]
+pub(crate) const FORCE_TERMINATE_WAIT_MS: u32 = 2_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorkerLivenessProbe {
@@ -158,6 +163,35 @@ impl ScmWorkerProcess {
         }
     }
 
+    /// Kills the worker through its job, or through the start-time-verified process handle when
+    /// it has no job, so a service that ignores the stop control cannot outlive the daemon's view.
+    #[cfg(windows)]
+    fn force_terminate(&self) -> io::Result<()> {
+        use std::os::windows::io::AsHandle as _;
+
+        if let Some(ref job) = self.job
+            && job.terminate(1).is_ok()
+        {
+            return Ok(());
+        }
+        let handle = self.process_handle.as_ref().ok_or_else(|| {
+            io::Error::other(format!(
+                "{}: no process handle to terminate after failed SCM stop",
+                self.service_name
+            ))
+        })?;
+        let wait_ms = u32::try_from(self.stop_timeout_ms)
+            .unwrap_or(u32::MAX)
+            .min(FORCE_TERMINATE_WAIT_MS);
+        match terminate_process_handle(handle.as_handle(), 1, wait_ms)? {
+            Some(_) => Ok(()),
+            None => Err(io::Error::other(format!(
+                "{}: worker still running after TerminateProcess",
+                self.service_name
+            ))),
+        }
+    }
+
     pub(crate) fn stop_and_wait(&mut self) -> io::Result<ExitStatus> {
         if let Some(status) = self.cached_exit {
             return Ok(status);
@@ -178,16 +212,12 @@ impl ScmWorkerProcess {
             if self.liveness == WorkerLivenessProbe::ScmService
                 && let Err(err) = stop_service(&self.service_name, self.stop_timeout_ms)
             {
-                if let Some(ref job) = self.job {
-                    tracing::warn!(
-                        service = %self.service_name,
-                        %err,
-                        "SCM stop failed; terminating worker job"
-                    );
-                    let _ = job.terminate(1);
-                } else {
-                    stop_err = Some(io::Error::other(err.to_string()));
-                }
+                tracing::warn!(
+                    service = %self.service_name,
+                    %err,
+                    "SCM stop failed; force-terminating worker"
+                );
+                stop_err = self.force_terminate().err();
             }
             if let Some(ref handle) = self.process_handle
                 && let Some(code) = process_handle_has_exited(handle.as_handle())
