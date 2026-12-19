@@ -32,7 +32,9 @@ use crate::worker_verify::{
     degraded_event, parse_and_validate_flush_directive, verify_flush_ack_and_advance,
 };
 
-pub use crate::worker_ipc::{run_stdio_daemon_worker, run_stdio_daemon_worker_with_config};
+pub use crate::worker_ipc::{
+    run_named_pipe_daemon_worker, run_stdio_daemon_worker, run_stdio_daemon_worker_with_config,
+};
 
 const MAX_TRACKED_WAL_HASHES: usize = 32_768;
 

@@ -143,9 +143,10 @@ pub(crate) fn proxy_error_to_io(err: ProxyError) -> std::io::Error {
         | ProxyError::SessionEgressCut(_) => {
             std::io::Error::new(std::io::ErrorKind::PermissionDenied, err.to_string())
         }
-        ProxyError::Transport(_) | ProxyError::DaemonDegraded(_) | ProxyError::SniMismatch(_) => {
-            std::io::Error::other(err.to_string())
-        }
+        ProxyError::Transport(_)
+        | ProxyError::DaemonDegraded(_)
+        | ProxyError::SniMismatch(_)
+        | ProxyError::ScmSupervision(_) => std::io::Error::other(err.to_string()),
     }
 }
 

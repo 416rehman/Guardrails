@@ -284,10 +284,14 @@ fn dacl_to_sddl(sec_desc: PSECURITY_DESCRIPTOR, info: u32) -> Result<String, Pee
             std::io::Error::last_os_error()
         )));
     }
-    let mut units = Vec::with_capacity(usize::try_from(sddl_len).unwrap_or(64).min(1024));
+    let initial_cap = usize::try_from(sddl_len)
+        .map_err(|_| PeerError::Unverifiable("SDDL buffer length exceeds usize".to_string()))?
+        .min(MAX_SDDL_CODE_UNITS);
+    let mut units = Vec::with_capacity(initial_cap);
     let mut terminated = false;
     for offset in 0..MAX_SDDL_CODE_UNITS {
-        let off_isize = isize::try_from(offset).unwrap_or(isize::MAX);
+        let off_isize = isize::try_from(offset)
+            .map_err(|_| PeerError::Unverifiable("SDDL offset exceeds isize".to_string()))?;
         let ch = {
             // SAFETY: `ConvertSecurityDescriptorToStringSecurityDescriptorW` allocates a NUL-terminated UTF-16 string; loop terminates at NUL or `MAX_SDDL_CODE_UNITS`.
             unsafe { *sddl_ptr.offset(off_isize) }

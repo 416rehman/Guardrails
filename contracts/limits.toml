@@ -97,6 +97,13 @@ bundle_resend_max_attempts = 6
 # Bounded delay (seconds) before daemon supervision restarts grdr-proxy after exit or spawn error.
 proxy_restart_exit_backoff_s = 2
 proxy_restart_spawn_backoff_s = 5
+# Windows SCM demand-start and shutdown poll bounds.
+scm_min_wait_ms = 100
+scm_max_wait_ms = 60000
+scm_poll_interval_ms = 25
+scm_shutdown_poll_ms = 100
+scm_max_start_args = 64
+scm_max_arg_utf16 = 32768
 
 [endpoint.enrolment]
 record_max_bytes = 65536

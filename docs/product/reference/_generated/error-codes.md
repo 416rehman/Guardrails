@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (746 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (747 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -583,6 +583,7 @@ Generated automatically from `contracts/codes/registry.toml` (746 registered cod
 | `GRDR-PROXY-0006` | `grdr-proxy` | `programs/grdr-proxy/src/lib.rs` |
 | `GRDR-PROXY-0007` | `grdr-proxy` | `programs/grdr-proxy/src/lib.rs` |
 | `GRDR-PROXY-0008` | `grdr-proxy` | `programs/grdr-proxy/src/lib.rs` |
+| `GRDR-PROXY-0009` | `grdr-proxy` | `programs/grdr-proxy/src/lib.rs` |
 | `GRDR-QUERY-0001` | `grdr-model` | `crates/grdr-model/src/query_ir.rs` |
 | `GRDR-QUERY-0002` | `grdr-model` | `crates/grdr-model/src/query_ir.rs` |
 | `GRDR-REL-0001` | `grdr-rel-sqlite` | `crates/grdr-rel-sqlite/src/schema.rs` |

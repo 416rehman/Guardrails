@@ -29,6 +29,12 @@ pub struct EmbeddedLimits {
     pub bundle_resend_max_attempts: u32,
     pub proxy_restart_exit_backoff_s: u64,
     pub proxy_restart_spawn_backoff_s: u64,
+    pub scm_min_wait_ms: u64,
+    pub scm_max_wait_ms: u64,
+    pub scm_poll_interval_ms: u64,
+    pub scm_shutdown_poll_ms: u64,
+    pub scm_max_start_args: usize,
+    pub scm_max_arg_utf16: usize,
     pub enrolment_record_max_bytes: u64,
     pub enrolment_credential_max_bytes: u64,
     pub enrolment_audit_scan_max_bytes: u64,
@@ -50,6 +56,7 @@ pub struct EmbeddedLimits {
     pub daemon_memory_mb: u32,
     pub engine_memory_mb: u32,
     pub uplink_memory_mb: u32,
+    pub proxy_memory_mb: u32,
     pub updater_memory_mb: u32,
     pub essentials_max_bytes: usize,
     pub detections_max_bytes: usize,
@@ -125,6 +132,18 @@ pub struct EmbeddedLimits {
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
 
+impl EmbeddedLimits {
+    /// Worker-side daemon heartbeat watchdog: the daemon hang window plus the longest step that can
+    /// block the daemon main loop (one worker start or stop, bounded by `child_startup_timeout_ms`),
+    /// so a slow supervised stop never makes healthy workers exit.
+    #[must_use]
+    pub const fn daemon_heartbeat_watchdog_ms(self) -> u64 {
+        self.read_timeout_ms
+            .saturating_mul(self.child_hang_factor as u64)
+            .saturating_add(self.child_startup_timeout_ms)
+    }
+}
+
 pub fn embedded_limits() -> Result<EmbeddedLimits, IpcFrameError> {
     let cached = CACHED_LIMITS.get_or_init(load_from_schema);
     match cached {
@@ -174,6 +193,12 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         bundle_resend_max_attempts: cfg.endpoint.ipc.bundle_resend_max_attempts,
         proxy_restart_exit_backoff_s: cfg.endpoint.ipc.proxy_restart_exit_backoff_s,
         proxy_restart_spawn_backoff_s: cfg.endpoint.ipc.proxy_restart_spawn_backoff_s,
+        scm_min_wait_ms: cfg.endpoint.ipc.scm_min_wait_ms,
+        scm_max_wait_ms: cfg.endpoint.ipc.scm_max_wait_ms,
+        scm_poll_interval_ms: cfg.endpoint.ipc.scm_poll_interval_ms,
+        scm_shutdown_poll_ms: cfg.endpoint.ipc.scm_shutdown_poll_ms,
+        scm_max_start_args: cfg.endpoint.ipc.scm_max_start_args,
+        scm_max_arg_utf16: cfg.endpoint.ipc.scm_max_arg_utf16,
         enrolment_record_max_bytes: cfg.endpoint.enrolment.record_max_bytes,
         enrolment_credential_max_bytes: cfg.endpoint.enrolment.credential_file_max_bytes,
         enrolment_audit_scan_max_bytes: cfg.endpoint.enrolment.audit_scan_max_bytes,
@@ -196,6 +221,7 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         daemon_memory_mb: cfg.endpoint.memory_mb.daemon,
         engine_memory_mb: cfg.endpoint.memory_mb.engine,
         uplink_memory_mb: cfg.endpoint.memory_mb.uplink,
+        proxy_memory_mb: cfg.endpoint.memory_mb.proxy,
         updater_memory_mb: cfg.endpoint.memory_mb.updater,
         essentials_max_bytes,
         detections_max_bytes,
@@ -335,6 +361,16 @@ mod tests {
         assert_eq!(
             limits.hook_offline_lock_poll_ms,
             contract.endpoint.hook.offline_lock_poll_ms
+        );
+    }
+
+    #[test]
+    fn worker_watchdog_outlasts_a_blocked_daemon_main_loop() {
+        let limits = embedded_limits().expect("embedded wire limits");
+        assert!(limits.daemon_heartbeat_watchdog_ms() > limits.child_startup_timeout_ms);
+        assert!(
+            limits.daemon_heartbeat_watchdog_ms()
+                >= limits.read_timeout_ms * u64::from(limits.child_hang_factor)
         );
     }
 }

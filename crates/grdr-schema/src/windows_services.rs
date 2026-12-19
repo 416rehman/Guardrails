@@ -3,6 +3,8 @@
 
 //! Single declared Windows service identity model (`docs/design/08` §2, `24` §3, `11` §1).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::brand::{BrandManifest, BrandOsIdentity, embedded};
@@ -63,6 +65,7 @@ pub struct ResolvedWindowsService {
     pub sid_type: WindowsServiceSidType,
     pub network: WindowsNetworkRule,
     pub outbound_network: bool,
+    pub dir_acls: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +90,8 @@ struct RawWindowsServiceDecl {
     sid_type: WindowsServiceSidType,
     network: WindowsNetworkRule,
     outbound_network: bool,
+    #[serde(default)]
+    dir_acls: BTreeMap<String, String>,
 }
 
 impl WindowsAccountKind {
@@ -162,6 +167,7 @@ impl WindowsServiceModel {
                 sid_type: raw.sid_type,
                 network: raw.network,
                 outbound_network: raw.outbound_network,
+                dir_acls: raw.dir_acls,
             });
         }
         if !has_daemon {

@@ -563,6 +563,7 @@ GRDR-PROXY-0005 = { owner = "grdr-proxy", file = "programs/grdr-proxy/src/lib.rs
 GRDR-PROXY-0006 = { owner = "grdr-proxy", file = "programs/grdr-proxy/src/lib.rs" }
 GRDR-PROXY-0007 = { owner = "grdr-proxy", file = "programs/grdr-proxy/src/lib.rs" }
 GRDR-PROXY-0008 = { owner = "grdr-proxy", file = "programs/grdr-proxy/src/lib.rs" }
+GRDR-PROXY-0009 = { owner = "grdr-proxy", file = "programs/grdr-proxy/src/lib.rs" }
 GRDR-QUERY-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/query_ir.rs" }
 GRDR-QUERY-0002 = { owner = "grdr-model", file = "crates/grdr-model/src/query_ir.rs" }
 GRDR-REL-0001 = { owner = "grdr-rel-sqlite", file = "crates/grdr-rel-sqlite/src/schema.rs" }
@@ -743,7 +744,7 @@ GRDR-WIRE-0033 = { owner = "grdr-wire", file = "crates/grdr-wire/src/floor_bin.r
 GRDR-WIRE-0034 = { owner = "grdr-wire", file = "crates/grdr-wire/src/floor_bin.rs" }
 GRDR-WIRE-0035 = { owner = "grdr-wire", file = "crates/grdr-wire/src/peer_types.rs" }
 GRDR-WIRE-0036 = { owner = "grdr-wire", file = "crates/grdr-wire/src/frame.rs", shared_with = ["grdr-engine", "grdr-updater", "grdr-uplink"] }
-GRDR-WIRE-0037 = { owner = "grdr-wire", file = "crates/grdr-wire/src/frame.rs", shared_with = ["grdr-engine", "grdr-updater", "grdr-uplink"] }
+GRDR-WIRE-0037 = { owner = "grdr-wire", file = "crates/grdr-wire/src/frame.rs", shared_with = ["grdr-engine", "grdr-proxy", "grdr-updater", "grdr-uplink"] }
 GRDR-WIRE-0038 = { owner = "grdr-wire", file = "crates/grdr-wire/src/frame.rs" }
 GRDR-WIRE-0039 = { owner = "grdr-wire", file = "crates/grdr-wire/src/codes.rs" }
 GRDR-WIRE-0040 = { owner = "grdr-wire", file = "crates/grdr-wire/src/socket_units.rs" }

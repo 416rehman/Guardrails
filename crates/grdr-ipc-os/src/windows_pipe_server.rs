@@ -72,6 +72,7 @@ mod win_srv {
         address: LocalEndpointAddress,
         wide_name: Vec<u16>,
         sddl: String,
+        single_instance: bool,
         pending_instance: Option<OwnedHandle>,
         stopped: bool,
     }
@@ -145,6 +146,20 @@ mod win_srv {
 
     impl WindowsNamedPipeAcceptor {
         pub fn bind(pipe_name: &str, sddl: &str) -> Result<Self, IpcError> {
+            Self::bind_with_mode(pipe_name, sddl, false)
+        }
+
+        /// Binds a single-instance private named pipe (`nMaxInstances = 1`, `FILE_FLAG_FIRST_PIPE_INSTANCE`,
+        /// no standby instance created after accepting the sole client).
+        pub fn bind_single_instance(pipe_name: &str, sddl: &str) -> Result<Self, IpcError> {
+            Self::bind_with_mode(pipe_name, sddl, true)
+        }
+
+        fn bind_with_mode(
+            pipe_name: &str,
+            sddl: &str,
+            single_instance: bool,
+        ) -> Result<Self, IpcError> {
             validate_windows_pipe_name(pipe_name)
                 .map_err(|e| IpcError::InvalidAddress(e.to_string()))?;
             if sddl.trim().is_empty() || sddl.contains('\0') {
@@ -154,13 +169,14 @@ mod win_srv {
             }
             let mut wide_name: Vec<u16> = pipe_name.encode_utf16().collect();
             wide_name.push(0);
-            let first = create_pipe_instance(&wide_name, sddl, true)?;
+            let first = create_pipe_instance(&wide_name, sddl, true, single_instance)?;
             Ok(Self {
                 address: LocalEndpointAddress::WindowsPipe {
                     pipe_name: pipe_name.to_string(),
                 },
                 wide_name,
                 sddl: sddl.to_string(),
+                single_instance,
                 pending_instance: Some(first),
                 stopped: false,
             })
@@ -207,17 +223,21 @@ mod win_srv {
                 }
             };
 
-            // Pre-create standby server handle BEFORE releasing connected `instance` so the pipe
-            // always keeps >= 1 open kernel server handle (zero pipe-squatting gap).
-            let next = match create_pipe_instance(&self.wide_name, &self.sddl, false) {
-                Ok(h) => h,
-                Err(err) => {
-                    disconnect_handle(&instance);
-                    self.pending_instance = Some(instance);
-                    return Err(err);
-                }
-            };
-            self.pending_instance = Some(next);
+            if self.single_instance {
+                self.stopped = true;
+            } else {
+                // Pre-create standby server handle BEFORE releasing connected `instance` so the pipe
+                // always keeps >= 1 open kernel server handle (zero pipe-squatting gap).
+                let next = match create_pipe_instance(&self.wide_name, &self.sddl, false, false) {
+                    Ok(h) => h,
+                    Err(err) => {
+                        disconnect_handle(&instance);
+                        self.pending_instance = Some(instance);
+                        return Err(err);
+                    }
+                };
+                self.pending_instance = Some(next);
+            }
 
             let connected_ts = clock
                 .map(TimestampSource::now_utc)
@@ -268,6 +288,7 @@ mod win_srv {
         wide_name: &[u16],
         sddl: &str,
         first: bool,
+        single_instance: bool,
     ) -> Result<OwnedHandle, IpcError> {
         let mut wide_sddl: Vec<u16> = sddl.encode_utf16().collect();
         wide_sddl.push(0);
@@ -300,6 +321,11 @@ mod win_srv {
         }
         let pipe_mode =
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+        let max_instances = if single_instance {
+            1
+        } else {
+            PIPE_UNLIMITED_INSTANCES
+        };
 
         // SAFETY: `wide_name` and `sa` stay valid across synchronous pipe creation.
         let raw = unsafe {
@@ -307,7 +333,7 @@ mod win_srv {
                 wide_name.as_ptr(),
                 open_mode,
                 pipe_mode,
-                PIPE_UNLIMITED_INSTANCES,
+                max_instances,
                 PIPE_BUF_BYTES,
                 PIPE_BUF_BYTES,
                 0,

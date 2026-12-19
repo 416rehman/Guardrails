@@ -79,6 +79,7 @@ pub enum EndpointServiceKind {
     ProviderUplink = 4,
     ProviderUpdater = 5,
     SensorIngest = 6,
+    ProviderProxy = 7,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, prost::Enumeration)]

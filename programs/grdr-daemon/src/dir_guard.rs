@@ -123,6 +123,10 @@ pub(crate) fn ensure_data_dir_for_state(
     state_dir: &Path,
     trust: DirTrust,
 ) -> Result<(), String> {
+    #[cfg(windows)]
+    if trust == DirTrust::PrivilegedOwned {
+        return ensure_protected_windows_shared_dir(data_dir, "DataDir");
+    }
     if state_dir != data_dir && state_dir.starts_with(data_dir) {
         return ensure_dir_traversable_parent(data_dir, trust);
     }
@@ -191,6 +195,10 @@ fn ensure_private_dir_with_mode(dir: &Path, unix_mode: u32, trust: DirTrust) -> 
 }
 
 fn ensure_shared_readable_dir(dir: &Path, trust: DirTrust) -> Result<(), String> {
+    #[cfg(windows)]
+    if trust == DirTrust::PrivilegedOwned {
+        return ensure_protected_windows_shared_dir(dir, "StateDir");
+    }
     let protected = trust == DirTrust::PrivilegedOwned;
     check_no_ancestor_symlinks(dir).map_err(|e| format!("{}: {e}", redact_path_label(dir)))?;
     create_shared_dir_components(dir)?;
@@ -205,6 +213,19 @@ fn ensure_shared_readable_dir(dir: &Path, trust: DirTrust) -> Result<(), String>
     verify_open_dir_trust(&handle, dir, protected)
         .map_err(|e| format!("verify state dir {}: {e}", redact_path_label(dir)))?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn ensure_protected_windows_shared_dir(dir: &Path, dir_id: &str) -> Result<(), String> {
+    let ids = grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded().map_err(|e| {
+        format!(
+            "declared Windows identities for {}: {e}",
+            redact_path_label(dir)
+        )
+    })?;
+    let readers = ids.dir_reader_sids(dir_id);
+    grdr_peer_os::win_peer::ensure_protected_shared_dir(dir, &readers)
+        .map_err(|e| format!("verify private dir {}: {e}", redact_path_label(dir)))
 }
 
 fn create_shared_dir_components(dir: &Path) -> Result<(), String> {

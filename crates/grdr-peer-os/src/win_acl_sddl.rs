@@ -892,4 +892,26 @@ mod tests {
             &custom_ids,
         ));
     }
+
+    #[test]
+    fn restricted_service_dir_sddl_grants_target_service_alongside_system_and_admins() {
+        let embedded = DeclaredWindowsIdentities::embedded().expect("embedded identities");
+        let uplink_sid = &embedded
+            .service(grdr_wire::windows_identity::WindowsServiceRole::Uplink)
+            .expect("uplink")
+            .service_sid;
+        let sddl = build_restricted_handle_sddl_for("OICI", uplink_sid, embedded).expect("sddl");
+        assert!(sddl.contains("(A;OICI;FA;;;SY)"));
+        assert!(sddl.contains("(A;OICI;FA;;;BA)"));
+        assert!(sddl.contains(&format!("(A;OICI;FA;;;{uplink_sid})")));
+        assert!(!is_broad_sddl_trustee(uplink_sid));
+        validate_dacl_sddl(
+            &sddl,
+            grdr_wire::windows_identity::SID_LOCAL_SYSTEM,
+            Some("SY"),
+            Some(uplink_sid),
+            false,
+        )
+        .expect("service writable private dir SDDL must pass UserWrites directory trust check");
+    }
 }

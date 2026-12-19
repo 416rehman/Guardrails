@@ -3,6 +3,7 @@
 
 //! Declared Windows service identities and derived SIDs shared across crates and programs.
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 pub use grdr_crypto::derive_windows_service_sid;
@@ -36,6 +37,7 @@ pub struct DeclaredWindowsService {
     pub outbound_network: bool,
     pub service_sid: String,
     pub account_sid: String,
+    pub dir_acls: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +90,7 @@ impl DeclaredWindowsIdentities {
                 outbound_network: svc.outbound_network,
                 service_sid,
                 account_sid,
+                dir_acls: svc.dir_acls,
             });
         }
         Ok(Self {
@@ -159,6 +162,31 @@ impl DeclaredWindowsIdentities {
         self.trusted_service_sids
             .iter()
             .any(|allowed| allowed == normalized)
+    }
+
+    /// Returns true when `sid_or_sddl` belongs to a non-daemon worker service declared by this model.
+    #[must_use]
+    pub fn is_declared_worker_service_sid(&self, sid_or_sddl: &str) -> bool {
+        let normalized = normalize_sddl_sid(sid_or_sddl);
+        self.services.iter().any(|svc| {
+            svc.role != WindowsServiceRole::Daemon
+                && (svc.account_sid == normalized || svc.service_sid == normalized)
+        })
+    }
+
+    /// Returns declared service SIDs granted read (or full) access to `dir_id` in `grdr-services.json`.
+    #[must_use]
+    pub fn dir_reader_sids(&self, dir_id: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for svc in &self.services {
+            if matches!(
+                svc.dir_acls.get(dir_id).map(String::as_str),
+                Some("read" | "generic_all")
+            ) {
+                push_unique(&mut out, svc.account_sid.clone());
+            }
+        }
+        out
     }
 
     /// Returns declared Windows SCM service names derived from `brand.toml` and
@@ -343,5 +371,32 @@ mod tests {
         assert!(ids.proxy_token_matches(custom_proxy));
         assert!(ids.proxy_token_matches(SID_LOCAL_SERVICE));
         assert!(!ids.proxy_token_matches(SID_LOCAL_SYSTEM));
+    }
+
+    #[test]
+    fn dir_reader_sids_and_worker_predicate_reflect_declared_services() {
+        let ids = DeclaredWindowsIdentities::embedded().expect("embedded");
+        assert!(!ids.is_declared_worker_service_sid(SID_LOCAL_SYSTEM));
+        for role in [
+            WindowsServiceRole::Engine,
+            WindowsServiceRole::Uplink,
+            WindowsServiceRole::Proxy,
+        ] {
+            let sid = &ids.service(role).expect("worker").service_sid;
+            assert!(ids.is_declared_worker_service_sid(sid), "{role:?}");
+        }
+        for dir_id in ["DataDir", "StateDir"] {
+            let readers = ids.dir_reader_sids(dir_id);
+            assert!(readers.contains(&SID_LOCAL_SYSTEM.to_owned()), "{dir_id}");
+            for role in [
+                WindowsServiceRole::Engine,
+                WindowsServiceRole::Uplink,
+                WindowsServiceRole::Proxy,
+            ] {
+                let sid = &ids.service(role).expect("worker").account_sid;
+                assert!(readers.contains(sid), "{dir_id} missing {role:?}");
+            }
+        }
+        assert!(ids.dir_reader_sids("UnknownDir").is_empty());
     }
 }

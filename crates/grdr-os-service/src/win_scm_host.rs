@@ -8,7 +8,8 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_CALL_NOT_IMPLEMENTED, ERROR_GEN_FAILURE, ERROR_SERVICE_CANNOT_ACCEPT_CTRL, NO_ERROR,
+    ERROR_CALL_NOT_IMPLEMENTED, ERROR_FAILED_SERVICE_CONTROLLER_CONNECT, ERROR_GEN_FAILURE,
+    ERROR_SERVICE_CANNOT_ACCEPT_CTRL, NO_ERROR,
 };
 use windows_sys::Win32::System::Services::{
     RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_PARAMCHANGE, SERVICE_ACCEPT_SHUTDOWN,
@@ -18,7 +19,7 @@ use windows_sys::Win32::System::Services::{
     SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW,
 };
 
-use super::{ScmState, to_wide_nul, validate_service_name};
+use super::{ScmState, scm_bounds, to_wide_nul, validate_service_name};
 use crate::ServiceError;
 use crate::unix_control::{request_reload, request_shutdown};
 
@@ -29,9 +30,17 @@ const RUNNING_CONTROLS: u32 =
 static DISPATCH: OnceLock<Mutex<Option<Dispatch>>> = OnceLock::new();
 static STATUS: Mutex<Option<ActiveService>> = Mutex::new(None);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScmDispatchOutcome {
+    Dispatched,
+    NotStartedByScm,
+}
+
+type ServiceMainFn = Box<dyn FnOnce(Vec<String>) -> Result<(), ServiceError> + Send>;
+
 struct Dispatch {
     name: Vec<u16>,
-    run: Box<dyn FnOnce() -> Result<(), ServiceError> + Send>,
+    run: ServiceMainFn,
     completion: Sender<Result<(), ServiceError>>,
 }
 
@@ -138,23 +147,54 @@ impl ActiveService {
 }
 
 /// Run one own-process service. Call on the process's main thread before starting the daemon.
-#[allow(
-    unsafe_code,
-    reason = "Connects the main thread to the Win32 service dispatcher"
-)]
 pub fn dispatch_service(
     service_name: &str,
     run: impl FnOnce() -> Result<(), ServiceError> + Send + 'static,
 ) -> Result<(), ServiceError> {
+    dispatch_service_with_args(service_name, move |_args| run())
+}
+
+/// Run one own-process service, passing SCM `StartServiceW` arguments (`argv[1..]`) to `run`.
+pub fn dispatch_service_with_args(
+    service_name: &str,
+    run: impl FnOnce(Vec<String>) -> Result<(), ServiceError> + Send + 'static,
+) -> Result<(), ServiceError> {
+    match try_dispatch_service_with_args(service_name, run)? {
+        ScmDispatchOutcome::Dispatched => Ok(()),
+        ScmDispatchOutcome::NotStartedByScm => Err(ServiceError::NotifyFailed(format!(
+            "StartServiceCtrlDispatcherW failed: win32 error {ERROR_FAILED_SERVICE_CONTROLLER_CONNECT}"
+        ))),
+    }
+}
+
+/// Try to connect the main thread to Windows SCM, passing `StartServiceW` arguments (`argv[1..]`)
+/// to `run`. Returns `ScmDispatchOutcome::NotStartedByScm` when not launched by SCM.
+#[allow(
+    unsafe_code,
+    reason = "Connects the main thread to the Win32 service dispatcher"
+)]
+pub fn try_dispatch_service_with_args(
+    service_name: &str,
+    run: impl FnOnce(Vec<String>) -> Result<(), ServiceError> + Send + 'static,
+) -> Result<ScmDispatchOutcome, ServiceError> {
     let mut name = to_wide_nul(validate_service_name(service_name)?);
     let (completion, result) = mpsc::channel();
-    DISPATCH
-        .set(Mutex::new(Some(Dispatch {
+    let slot = DISPATCH.get_or_init(|| Mutex::new(None));
+    {
+        let mut guard = slot
+            .lock()
+            .map_err(|_| ServiceError::NotifyFailed("SCM dispatch lock poisoned".into()))?;
+        if guard.is_some() {
+            return Err(ServiceError::NotifyFailed(
+                "SCM dispatcher already active".into(),
+            ));
+        }
+        *guard = Some(Dispatch {
             name: name.clone(),
             run: Box::new(run),
             completion,
-        })))
-        .map_err(|_| ServiceError::NotifyFailed("SCM dispatcher already called".into()))?;
+        });
+    }
     let table = [
         SERVICE_TABLE_ENTRYW {
             lpServiceName: name.as_mut_ptr(),
@@ -169,21 +209,83 @@ pub fn dispatch_service(
         pending.take();
     }
     if let Some(error) = dispatch_error {
+        if error.raw_os_error() == i32::try_from(ERROR_FAILED_SERVICE_CONTROLLER_CONNECT).ok() {
+            return Ok(ScmDispatchOutcome::NotStartedByScm);
+        }
         return Err(ServiceError::NotifyFailed(format!(
             "StartServiceCtrlDispatcherW failed: {error}"
         )));
     }
     result.recv().map_err(|_| {
         ServiceError::NotifyFailed("SCM service entry point returned no result".into())
-    })?
+    })??;
+    Ok(ScmDispatchOutcome::Dispatched)
 }
 
-extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
+extern "system" fn service_main(argc: u32, argv: *mut *mut u16) {
     let Some(dispatch) = DISPATCH.get().and_then(|slot| slot.lock().ok()?.take()) else {
         return;
     };
-    let result = run_service(&dispatch.name, dispatch.run);
+    let args_res = decode_service_main_args(argc, argv.cast::<*const u16>());
+    let result = match args_res {
+        Ok(args) => run_service(&dispatch.name, move || (dispatch.run)(args)),
+        Err(err) => run_service(&dispatch.name, move || Err(err)),
+    };
     let _ = dispatch.completion.send(result);
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Reads bounded NUL-terminated UTF-16 ServiceMain argument vector provided by Win32 SCM"
+)]
+fn decode_service_main_args(
+    argc: u32,
+    argv: *const *const u16,
+) -> Result<Vec<String>, ServiceError> {
+    if argc <= 1 || argv.is_null() {
+        return Ok(Vec::new());
+    }
+    let bounds = scm_bounds()?;
+    let total = usize::try_from(argc)
+        .map_err(|_| ServiceError::NotifyFailed("ServiceMain argc overflows usize".to_string()))?;
+    let extra = total.saturating_sub(1);
+    if extra > bounds.max_start_args {
+        return Err(ServiceError::NotifyFailed(format!(
+            "ServiceMain received {extra} arguments exceeding bound {}",
+            bounds.max_start_args
+        )));
+    }
+    let mut out = Vec::with_capacity(extra);
+    for idx in 1..total {
+        // SAFETY: `argv` holds at least `argc` pointers allocated by Win32 SCM for `ServiceMain`.
+        let ptr = unsafe { *argv.add(idx) };
+        if ptr.is_null() {
+            return Err(ServiceError::NotifyFailed(
+                "ServiceMain encountered null argument pointer".to_string(),
+            ));
+        }
+        let mut units = Vec::new();
+        let mut terminated = false;
+        for offset in 0..bounds.max_arg_utf16 {
+            // SAFETY: SCM strings are NUL-terminated UTF-16 and reads stop at NUL or bound.
+            let ch = unsafe { *ptr.add(offset) };
+            if ch == 0 {
+                terminated = true;
+                break;
+            }
+            units.push(ch);
+        }
+        if !terminated {
+            return Err(ServiceError::NotifyFailed(
+                "ServiceMain argument exceeded UTF-16 length bound".to_string(),
+            ));
+        }
+        let decoded = String::from_utf16(&units).map_err(|_| {
+            ServiceError::NotifyFailed("ServiceMain argument is invalid UTF-16".to_string())
+        })?;
+        out.push(decoded);
+    }
+    Ok(out)
 }
 
 fn run_service(
@@ -206,10 +308,11 @@ fn register_handler(name: &[u16]) -> Result<(), ServiceError> {
     let mut active = STATUS
         .lock()
         .map_err(|_| ServiceError::NotifyFailed("SCM status lock poisoned".into()))?;
-    // SAFETY: the dispatcher supplies a validated, NUL-terminated UTF-16 name. The handler
-    // uses process-owned state and does not dereference the null context or event data.
-    let handle =
-        unsafe { RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control_handler), null()) };
+    let handle = {
+        // SAFETY: the dispatcher supplies a validated, NUL-terminated UTF-16 name. The handler
+        // uses process-owned state and does not dereference the null context or event data.
+        unsafe { RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control_handler), null()) }
+    };
     if handle.is_null() {
         return Err(ServiceError::NotifyFailed(format!(
             "RegisterServiceCtrlHandlerExW failed: {}",
@@ -410,5 +513,38 @@ mod tests {
             status.report(ScmState::Stopped, NO_ERROR, |_| Ok(())),
             Err(ServiceError::InvalidTransition { .. })
         ));
+    }
+
+    #[test]
+    fn decode_service_main_args_skips_service_name_and_bounds_utf16() {
+        let svc: Vec<u16> = "grdr-engine\0".encode_utf16().collect();
+        let a1: Vec<u16> = "--ipc-pipe\0".encode_utf16().collect();
+        let a2: Vec<u16> = "\\\\.\\pipe\\grdr-svc-engine-test\0"
+            .encode_utf16()
+            .collect();
+        let ptrs = [svc.as_ptr(), a1.as_ptr(), a2.as_ptr()];
+        let decoded = decode_service_main_args(3, ptrs.as_ptr()).expect("decode");
+        assert_eq!(
+            decoded,
+            vec!["--ipc-pipe", r"\\.\pipe\grdr-svc-engine-test"]
+        );
+
+        assert!(
+            decode_service_main_args(1, ptrs.as_ptr())
+                .expect("empty")
+                .is_empty()
+        );
+        assert!(
+            decode_service_main_args(0, null())
+                .expect("null")
+                .is_empty()
+        );
+
+        let bad_ptrs = [svc.as_ptr(), null()];
+        assert!(decode_service_main_args(2, bad_ptrs.as_ptr()).is_err());
+
+        let mut invalid_utf16 = [0xD800u16, 0];
+        let invalid_ptrs = [svc.as_ptr(), invalid_utf16.as_mut_ptr().cast_const()];
+        assert!(decode_service_main_args(2, invalid_ptrs.as_ptr()).is_err());
     }
 }

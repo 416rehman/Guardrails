@@ -38,21 +38,20 @@ pub(crate) fn evaluate_signed_floor(
             now,
         ));
     }
-    let dir_file = open_nofollow_dir(state_dir).ok()?;
-    verify_open_dir_trust(&dir_file, state_dir, protected).ok()?;
-    let floor_bytes =
-        read_trusted_bounded_file(&state_dir.join("floor.bin"), MAX_FLOOR_BYTES, protected).ok()?;
-    let pub_bytes =
-        read_trusted_bounded_file(&state_dir.join("floor.pub"), MAX_FLOOR_PUB_BYTES, protected)
-            .ok()?;
-    let pub_text = std::str::from_utf8(&pub_bytes).ok()?;
-    let (key_id, key_b64) = pub_text.trim().split_once(':')?;
-    let verified = verify_and_decode_floor_table(
-        &floor_bytes,
-        &[(key_id.trim(), key_b64.trim())],
-        now.as_second(),
-    )
-    .ok()?;
+    let verified = match load_verified_floor(state_dir, protected, now) {
+        Ok(table) => table,
+        Err(floor_err) => {
+            tracing::warn!(error = %floor_err, protected, "signed floor fallback unavailable");
+            return Some(synthetic_deny_receipt(
+                attempt,
+                "proxy.fail-closed",
+                &format!(
+                    "daemon unreachable ({daemon_err}); signed floor unavailable: {floor_err}"
+                ),
+                now,
+            ));
+        }
+    };
     let stale_tag = if matches!(verified.freshness, FloorTableFreshness::Stale { .. }) {
         "-stale"
     } else {
@@ -75,6 +74,34 @@ pub(crate) fn evaluate_signed_floor(
             now,
         )),
     }
+}
+
+fn load_verified_floor(
+    state_dir: &Path,
+    protected: bool,
+    now: Timestamp,
+) -> Result<grdr_wire::floor_bin::VerifiedFloorTable, String> {
+    let dir_file = open_nofollow_dir(state_dir).map_err(|e| format!("open state dir: {e}"))?;
+    verify_open_dir_trust(&dir_file, state_dir, protected)
+        .map_err(|e| format!("verify state dir: {e}"))?;
+    let floor_bytes =
+        read_trusted_bounded_file(&state_dir.join("floor.bin"), MAX_FLOOR_BYTES, protected)
+            .map_err(|e| format!("read floor.bin: {e}"))?;
+    let pub_bytes =
+        read_trusted_bounded_file(&state_dir.join("floor.pub"), MAX_FLOOR_PUB_BYTES, protected)
+            .map_err(|e| format!("read floor.pub: {e}"))?;
+    let pub_text =
+        std::str::from_utf8(&pub_bytes).map_err(|_| "floor.pub is not valid UTF-8".to_string())?;
+    let (key_id, key_b64) = pub_text
+        .trim()
+        .split_once(':')
+        .ok_or_else(|| "floor.pub missing key_id:pubkey delimiter".to_string())?;
+    verify_and_decode_floor_table(
+        &floor_bytes,
+        &[(key_id.trim(), key_b64.trim())],
+        now.as_second(),
+    )
+    .map_err(|e| format!("verify floor.bin: {e}"))
 }
 
 pub(crate) fn synthetic_deny_receipt(
@@ -144,4 +171,95 @@ fn rule_to_receipt(
         rule.rule_id
     );
     build_proxy_receipt(attempt, verdict, Some(&rule.rule_id), &reason, None, now)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use grdr_crypto::SigningKeypair;
+    use grdr_model::ControlPoint;
+    use grdr_wire::floor_bin::{FloorMatchKind, FloorTableDocument, encode_signed_floor_table};
+
+    use super::*;
+
+    fn sample_attempt() -> ActionAttempt {
+        ActionAttempt {
+            id: uuid::Uuid::now_v7().to_string(),
+            session_id: "sess-floor".to_owned(),
+            agent_name: "claude-code".to_owned(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Proxy,
+            target: "curl https://blocked.example".to_owned(),
+            timestamp: Timestamp::from_second(1_900_000_000).expect("ts"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn evaluate_signed_floor_surfaces_acl_or_io_failure_instead_of_swallowing() {
+        let missing_dir = std::env::temp_dir().join(format!(
+            "grdr-floor-missing-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let receipt = evaluate_signed_floor(
+            &sample_attempt(),
+            &missing_dir,
+            false,
+            "ipc timeout",
+            Timestamp::from_second(1_900_000_000).expect("ts"),
+        )
+        .expect("must return fail-closed receipt with diagnostic reason");
+        assert_eq!(receipt.verdict, Verdict::Deny);
+        assert!(
+            receipt.reason.contains("signed floor unavailable:")
+                && receipt.reason.contains("open state dir:"),
+            "unexpected reason: {}",
+            receipt.reason
+        );
+    }
+
+    #[test]
+    fn evaluate_signed_floor_decodes_valid_floor_table_when_readable() {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("grdr-floor-ok-{}", uuid::Uuid::now_v7().simple()));
+        grdr_peer_os::fs_open::create_private_dir_all(&dir).expect("create private dir");
+
+        let signer = SigningKeypair::generate().expect("keypair");
+        let now = Timestamp::from_second(1_900_000_000).expect("ts");
+        let doc = FloorTableDocument {
+            epoch: 1,
+            expires_at_unix_s: now.as_second().saturating_add(3600),
+            signer_key_id: signer.key_id().to_owned(),
+            rules: vec![FloorRuleRecord {
+                action_class: FastActionClass::Exec,
+                verdict: FastVerdict::Deny,
+                match_kind: FloorMatchKind::Contains,
+                rule_id: "FLOOR-TEST-CURL".to_owned(),
+                pattern: "blocked.example".to_owned(),
+                agents: Vec::new(),
+            }],
+        };
+        let bytes = encode_signed_floor_table(&doc, &signer).expect("encode floor");
+        grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+            &dir.join("floor.bin"),
+            &bytes,
+        )
+        .expect("write floor.bin");
+        grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+            &dir.join("floor.pub"),
+            format!("{}:{}\n", signer.key_id(), signer.public_key_b64()).as_bytes(),
+        )
+        .expect("write floor.pub");
+
+        let receipt = evaluate_signed_floor(&sample_attempt(), &dir, false, "ipc down", now)
+            .expect("evaluated receipt");
+        assert_eq!(receipt.verdict, Verdict::Deny);
+        assert_eq!(receipt.rule_id.as_deref(), Some("FLOOR-TEST-CURL"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

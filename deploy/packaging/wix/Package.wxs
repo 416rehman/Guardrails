@@ -192,6 +192,11 @@
           <?include $(var.GeneratedWxiDir)\proxy-datadir-aces.wxi ?>
         </CreateFolder>
       </Component>
+      <Component Id="ProxyStateDirSecurity" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560D" Directory="StateDir">
+        <CreateFolder>
+          <?include $(var.GeneratedWxiDir)\proxy-statedir-aces.wxi ?>
+        </CreateFolder>
+      </Component>
       <Component Id="ProxyService" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475605">
         <File Id="GrdrProxyExe" Source="$(var.BinDir)\grdr-proxy.exe" KeyPath="yes" />
         <ServiceInstall

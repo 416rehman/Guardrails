@@ -27,6 +27,7 @@ pub enum RefusalCategory {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScmServiceState {
     Unknown,
+    StartPending,
     Running,
     Stopped,
 }

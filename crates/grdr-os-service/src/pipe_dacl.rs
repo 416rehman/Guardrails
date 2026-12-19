@@ -3,7 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use grdr_wire::windows_identity::{DeclaredWindowsIdentities, SID_LOCAL_SYSTEM};
+use grdr_wire::windows_identity::{
+    DeclaredWindowsIdentities, SID_LOCAL_SYSTEM, WindowsServiceRole,
+};
 
 use crate::ServiceError;
 
@@ -341,6 +343,88 @@ pub fn build_embedded_protected_pipe_dacl(
     )
 }
 
+/// Builds a single-instance private named pipe DACL granting access exclusively to
+/// `owner_sid` (full server control) and `worker_service_sid` (`NT SERVICE\<name>`).
+/// Refuses broad SIDs (`AU`, `WD`, `Users`), non-service SIDs, and AppContainer ACEs.
+pub fn build_private_worker_pipe_dacl(
+    pipe_name: &str,
+    owner_sid: &str,
+    worker_service_sid: &str,
+    mandatory_label: PipeMandatoryLabel,
+    requested_client_rights: &[NamedPipeAccessRight],
+) -> Result<NamedPipeDaclSpec, ServiceError> {
+    validate_pipe_name(pipe_name)?;
+    let (rights, access_mask) = resolve_client_rights(requested_client_rights)?;
+    let owner = validate_windows_sid(owner_sid)?;
+    let worker = validate_windows_sid(worker_service_sid)?;
+    if !worker.starts_with("S-1-5-80-") {
+        return Err(ServiceError::DaclViolation(format!(
+            "private worker pipe requires NT SERVICE SID (`S-1-5-80-*`), got `{worker}`"
+        )));
+    }
+    if worker == owner {
+        return Err(ServiceError::DaclViolation(
+            "private worker pipe server owner and worker service SID must differ".to_string(),
+        ));
+    }
+    let sddl = format!(
+        "O:{owner}D:P(A;;GA;;;{owner})(A;;0x{access_mask:08x};;;{worker})S:(ML;;NW;;;{})",
+        mandatory_label.sddl_code()
+    );
+    Ok(NamedPipeDaclSpec {
+        pipe_name: pipe_name.to_string(),
+        owner_sid: owner.to_string(),
+        open_mode_flags: PIPE_ACCESS_DUPLEX | PIPE_FLAG_FIRST_PIPE_INSTANCE,
+        pipe_mode_flags: PIPE_REJECT_REMOTE_CLIENTS,
+        client_rights: rights,
+        sddl,
+    })
+}
+
+/// Builds a private worker pipe DACL for `role` strictly from `identities`.
+pub fn build_declared_private_worker_pipe_dacl(
+    pipe_name: &str,
+    role: WindowsServiceRole,
+    requested_client_rights: &[NamedPipeAccessRight],
+    identities: &DeclaredWindowsIdentities,
+) -> Result<NamedPipeDaclSpec, ServiceError> {
+    if role == WindowsServiceRole::Daemon {
+        return Err(ServiceError::DaclViolation(
+            "private worker pipe cannot target the daemon role".to_string(),
+        ));
+    }
+    let daemon_sid = identities
+        .daemon()
+        .map(|d| d.account_sid.as_str())
+        .ok_or_else(|| {
+            ServiceError::DaclViolation("declared Windows daemon identity missing".to_string())
+        })?;
+    let worker = identities.service(role).ok_or_else(|| {
+        ServiceError::DaclViolation(format!(
+            "declared Windows worker identity missing for {role:?}"
+        ))
+    })?;
+    build_private_worker_pipe_dacl(
+        pipe_name,
+        daemon_sid,
+        &worker.service_sid,
+        PipeMandatoryLabel::High,
+        requested_client_rights,
+    )
+}
+
+/// Convenience wrapper for `build_declared_private_worker_pipe_dacl` using embedded manifests.
+pub fn build_embedded_private_worker_pipe_dacl(
+    pipe_name: &str,
+    role: WindowsServiceRole,
+    requested_client_rights: &[NamedPipeAccessRight],
+) -> Result<NamedPipeDaclSpec, ServiceError> {
+    let identities = DeclaredWindowsIdentities::embedded().map_err(|err| {
+        ServiceError::DaclViolation(format!("declared Windows identity error: {err}"))
+    })?;
+    build_declared_private_worker_pipe_dacl(pipe_name, role, requested_client_rights, identities)
+}
+
 fn validate_pipe_name(pipe_name: &str) -> Result<(), ServiceError> {
     let Some(leaf) = pipe_name.strip_prefix(WINDOWS_PIPE_PREFIX) else {
         return Err(ServiceError::DaclViolation(format!(
@@ -601,5 +685,75 @@ mod tests {
         .expect("proxy dacl");
         assert!(!proxy_spec.sddl.contains(";;;SY)"));
         assert!(!proxy_spec.sddl.contains("S-1-5-18"));
+    }
+
+    #[test]
+    fn private_worker_pipe_dacl_grants_only_daemon_and_target_service_sid() {
+        let embedded = DeclaredWindowsIdentities::embedded().expect("embedded identities");
+        let engine_sid = &embedded
+            .service(WindowsServiceRole::Engine)
+            .expect("engine")
+            .service_sid;
+        let uplink_sid = &embedded
+            .service(WindowsServiceRole::Uplink)
+            .expect("uplink")
+            .service_sid;
+        let proxy_sid = &embedded
+            .service(WindowsServiceRole::Proxy)
+            .expect("proxy")
+            .service_sid;
+
+        let spec = build_embedded_private_worker_pipe_dacl(
+            r"\\.\pipe\grdr-svc-engine-test",
+            WindowsServiceRole::Engine,
+            &[],
+        )
+        .expect("private engine pipe dacl");
+        assert_eq!(spec.owner_sid, SID_LOCAL_SYSTEM);
+        assert_eq!(
+            spec.open_mode_flags,
+            PIPE_ACCESS_DUPLEX | PIPE_FLAG_FIRST_PIPE_INSTANCE
+        );
+        assert_eq!(spec.pipe_mode_flags, PIPE_REJECT_REMOTE_CLIENTS);
+        assert!(spec.sddl.contains(&format!("(A;;GA;;;{SID_LOCAL_SYSTEM})")));
+        assert!(
+            spec.sddl
+                .contains(&format!("(A;;0x00120083;;;{engine_sid})"))
+        );
+        assert!(spec.sddl.contains("S:(ML;;NW;;;HI)"));
+        for forbidden in [
+            ";;;AU",
+            ";;;WD",
+            ";;;BU",
+            ";;;AC",
+            ";;;BA",
+            uplink_sid.as_str(),
+            proxy_sid.as_str(),
+        ] {
+            assert!(
+                !spec.sddl.contains(forbidden),
+                "unexpected `{forbidden}` in {}",
+                spec.sddl
+            );
+        }
+
+        assert!(matches!(
+            build_embedded_private_worker_pipe_dacl(
+                r"\\.\pipe\grdr-svc-daemon-test",
+                WindowsServiceRole::Daemon,
+                &[],
+            ),
+            Err(ServiceError::DaclViolation(_))
+        ));
+        assert!(matches!(
+            build_private_worker_pipe_dacl(
+                r"\\.\pipe\grdr-svc-bad",
+                SID_LOCAL_SYSTEM,
+                "S-1-5-19",
+                PipeMandatoryLabel::High,
+                &[],
+            ),
+            Err(ServiceError::DaclViolation(_))
+        ));
     }
 }

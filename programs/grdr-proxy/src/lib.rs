@@ -48,6 +48,7 @@ pub mod router;
 mod router_forward;
 mod router_http;
 mod router_otlp;
+pub mod scm_supervision;
 mod session_pools;
 pub mod sr39;
 pub mod streaming;
@@ -90,6 +91,7 @@ pub const CODE_PROXY_EGRESS_CUT: &str = "GRDR-PROXY-0005";
 pub const CODE_PROXY_TRANSPORT: &str = "GRDR-PROXY-0006";
 pub const CODE_PROXY_DEGRADED: &str = "GRDR-PROXY-0007";
 pub const CODE_PROXY_SNI_MISMATCH: &str = "GRDR-PROXY-0008";
+pub const CODE_PROXY_SCM_SUPERVISION: &str = "GRDR-PROXY-0009";
 
 pub const DEFAULT_DECIDE_TIMEOUT_MS: u64 = 1_500;
 
@@ -113,6 +115,8 @@ pub enum ProxyError {
     DaemonDegraded(String),
     #[error("GRDR-PROXY-0008: net.sni-mismatch TLS SNI disagrees with CONNECT target: {0}")]
     SniMismatch(String),
+    #[error("GRDR-PROXY-0009: proxy SCM pipe supervision error: {0}")]
+    ScmSupervision(String),
 }
 
 pub type ProxyDecideFuture<'a> =
@@ -159,6 +163,7 @@ impl From<ProxyError> for CodedError {
             }
             ProxyError::DaemonDegraded(_) => CODE_PROXY_DEGRADED,
             ProxyError::SniMismatch(_) => CODE_PROXY_SNI_MISMATCH,
+            ProxyError::ScmSupervision(_) => CODE_PROXY_SCM_SUPERVISION,
         };
         CodedError::new(
             code,

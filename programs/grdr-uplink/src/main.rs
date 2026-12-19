@@ -10,7 +10,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use grdr_os_clock::{Clock, SystemClock};
 use tracing_subscriber::EnvFilter;
 
@@ -23,7 +23,9 @@ use grdr_uplink::herd_sim::{HerdSimConfig, run_s23_suite};
 use grdr_uplink::tls_pin::{
     TlsPinPolicy, TlsTransportOptions, TlsVersionPolicy, load_tls_ca_file_der, resolve_host_bounded,
 };
-use grdr_uplink::worker::{UplinkWorkerConfig, run_stdio_daemon_worker_with_config};
+use grdr_uplink::worker::{
+    UplinkWorkerConfig, run_named_pipe_daemon_worker, run_stdio_daemon_worker_with_config,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -60,35 +62,43 @@ enum UplinkCommand {
     },
     /// Verify clock, schedule defaults, and HTTP client assembly locally.
     SelfTest,
-    /// Run supervised inherited-IPC worker loop attached to `grdr-daemon`.
-    DaemonWorker {
-        #[arg(long)]
-        staging_root: PathBuf,
-        #[arg(long)]
-        device_id: Option<String>,
-        #[arg(long)]
-        server: Option<String>,
-        #[arg(long, default_value_t = false)]
-        isolated: bool,
-        #[arg(long = "allow")]
-        allow_list: Vec<String>,
-        #[arg(long)]
-        deployment_id: Option<String>,
-        #[arg(long = "pinned-key")]
-        pinned_keys: Vec<String>,
-        #[arg(long = "spki-pin")]
-        spki_pins: Vec<String>,
-        #[arg(long)]
-        tls_ca_file: Option<PathBuf>,
-        #[arg(long)]
-        auth_file: Option<PathBuf>,
-        #[arg(long)]
-        proxy: Option<String>,
-        #[arg(long, default_value_t = false)]
-        tls12_fallback_unpinned: bool,
-        #[arg(long, default_value_t = false)]
-        protected: bool,
-    },
+    /// Run supervised inherited-IPC or SCM named-pipe worker loop attached to `grdr-daemon`.
+    DaemonWorker(Box<DaemonWorkerArgs>),
+}
+
+// grdr:allow-s4 independent CLI boolean flags parsed by clap
+#[derive(Debug, Args)]
+struct DaemonWorkerArgs {
+    #[arg(long)]
+    staging_root: Option<PathBuf>,
+    #[arg(long)]
+    device_id: Option<String>,
+    #[arg(long)]
+    server: Option<String>,
+    #[arg(long, default_value_t = false)]
+    isolated: bool,
+    #[arg(long = "allow")]
+    allow_list: Vec<String>,
+    #[arg(long)]
+    deployment_id: Option<String>,
+    #[arg(long = "pinned-key")]
+    pinned_keys: Vec<String>,
+    #[arg(long = "spki-pin")]
+    spki_pins: Vec<String>,
+    #[arg(long)]
+    tls_ca_file: Option<PathBuf>,
+    #[arg(long)]
+    auth_file: Option<PathBuf>,
+    #[arg(long)]
+    proxy: Option<String>,
+    #[arg(long, default_value_t = false)]
+    tls12_fallback_unpinned: bool,
+    #[arg(long, default_value_t = false)]
+    protected: bool,
+    #[arg(long)]
+    ipc_pipe: Option<String>,
+    #[arg(long, default_value_t = false)]
+    service: bool,
 }
 
 fn main() -> ExitCode {
@@ -215,133 +225,192 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             tracing::info!(uptime_ms = now_mono_ms, "grdr-uplink self-test passed");
             Ok(())
         }
-        UplinkCommand::DaemonWorker {
-            staging_root,
-            device_id,
-            server,
-            isolated,
-            allow_list,
-            deployment_id,
-            pinned_keys,
-            spki_pins,
-            tls_ca_file,
-            auth_file,
-            proxy,
-            tls12_fallback_unpinned,
-            protected,
-        } => {
-            if protected && tls12_fallback_unpinned {
-                return Err("--protected prohibits --tls12-fallback-unpinned".to_string());
+        UplinkCommand::DaemonWorker(mut args) => {
+            #[cfg(windows)]
+            if grdr_peer_os::win_worker_containment::should_dispatch_as_scm_worker(
+                grdr_wire::windows_identity::WindowsServiceRole::Uplink,
+                args.service,
+                args.ipc_pipe.as_deref(),
+            ) {
+                let service_name =
+                    grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()?
+                        .service(grdr_wire::windows_identity::WindowsServiceRole::Uplink)
+                        .map(|svc| svc.service_name.clone())
+                        .ok_or_else(|| "missing declared uplink SCM service name".to_string())?;
+                let service_label = service_name.clone();
+                let outcome = grdr_os_service::win_scm::try_dispatch_service_with_args(
+                    &service_name,
+                    move |scm_args| {
+                        let tail = match scm_args.first().map(String::as_str) {
+                            Some("daemon-worker") => scm_args.get(1..).unwrap_or(&[]),
+                            _ => scm_args.as_slice(),
+                        };
+                        let argv = ["grdr-uplink".to_string(), "daemon-worker".to_string()]
+                            .into_iter()
+                            .chain(tail.iter().cloned());
+                        let parsed = Cli::try_parse_from(argv).map_err(|err| {
+                            grdr_os_service::ServiceError::NotifyFailed(format!(
+                                "invalid SCM start arguments for {service_label}: {err}"
+                            ))
+                        })?;
+                        let UplinkCommand::DaemonWorker(scm_worker_args) = parsed.command else {
+                            return Err(grdr_os_service::ServiceError::NotifyFailed(
+                                "expected daemon-worker command".to_string(),
+                            ));
+                        };
+                        run_daemon_worker_command(*scm_worker_args, true)
+                            .map_err(grdr_os_service::ServiceError::NotifyFailed)
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                if outcome == grdr_os_service::win_scm::ScmDispatchOutcome::Dispatched {
+                    return Ok(());
+                }
             }
-            let network_mode = if isolated {
-                let parsed = allow_list
-                    .iter()
-                    .map(|raw| AllowEntry::parse(raw))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|e| e.to_string())?;
-                NetworkMode::Isolated { allow_list: parsed }
-            } else {
-                NetworkMode::Standard
-            };
-            let pinned_anchor = match deployment_id {
-                Some(dep_id) => {
-                    let anchor = FleetTrustAnchor::from_pinned_specs(dep_id, &pinned_keys)
+            #[cfg(not(windows))]
+            let _ = &args.service;
+            args.service = false;
+            run_daemon_worker_command(*args, false)
+        }
+    }
+}
+
+fn run_daemon_worker_command(
+    args: DaemonWorkerArgs,
+    notify_scm_running: bool,
+) -> Result<(), String> {
+    let DaemonWorkerArgs {
+        staging_root,
+        device_id,
+        server,
+        isolated,
+        allow_list,
+        deployment_id,
+        pinned_keys,
+        spki_pins,
+        tls_ca_file,
+        auth_file,
+        proxy,
+        tls12_fallback_unpinned,
+        protected,
+        ipc_pipe,
+        service: _,
+    } = args;
+    let staging_root =
+        staging_root.ok_or_else(|| "--staging-root is required for daemon-worker".to_string())?;
+    if protected && tls12_fallback_unpinned {
+        return Err("--protected prohibits --tls12-fallback-unpinned".to_string());
+    }
+    let network_mode = if isolated {
+        let parsed = allow_list
+            .iter()
+            .map(|raw| AllowEntry::parse(raw))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        NetworkMode::Isolated { allow_list: parsed }
+    } else {
+        NetworkMode::Standard
+    };
+    let pinned_anchor = match deployment_id {
+        Some(dep_id) => {
+            let anchor = FleetTrustAnchor::from_pinned_specs(dep_id, &pinned_keys)
+                .map_err(|e| e.to_string())?;
+            anchor.validate().map_err(|e| e.to_string())?;
+            Some(anchor)
+        }
+        None if !pinned_keys.is_empty() => {
+            return Err("--pinned-key requires --deployment-id".to_string());
+        }
+        None => None,
+    };
+    let resolved_device_id = match device_id {
+        Some(id) if !id.trim().is_empty() => id,
+        _ => format!("uplink-{}", uuid::Uuid::now_v7().simple()),
+    };
+    let normalized_server = server.filter(|s| !s.trim().is_empty());
+    let pinned_certs_der = match tls_ca_file.as_deref() {
+        Some(path) => load_tls_ca_file_der(path).map_err(|e| e.to_string())?,
+        None => Vec::new(),
+    };
+    let tls_pins = TlsPinPolicy {
+        pinned_spki_sha256: spki_pins,
+        pinned_certs_der,
+    };
+    tls_pins.validate().map_err(|e| e.to_string())?;
+    if protected && (pinned_anchor.is_none() || tls_pins.pinned_spki_sha256.is_empty()) {
+        return Err("--protected requires --deployment-id/--pinned-key and --spki-pin".to_string());
+    }
+    let outbound_auth = match auth_file {
+        Some(ref path) => {
+            OutboundAuth::from_verified_file(path, protected).map_err(|e| e.to_string())?
+        }
+        None => OutboundAuth::default(),
+    };
+    let proxy_selection = match proxy.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw_proxy) => {
+            let sel = ProxySelection::from_proxy_url(
+                raw_proxy,
+                Vec::new(),
+                ProxyCredentialKind::ProtectedMachine,
+            )
+            .map_err(|e| e.to_string())?;
+            match sel {
+                ProxySelection::Explicit {
+                    scheme,
+                    host,
+                    port,
+                    credential,
+                    ..
+                } => {
+                    Dialer::new(network_mode.clone(), ProxySelection::Direct)
+                        .check_host_allowed(&host, "explicit proxy host not in isolated allow_list")
                         .map_err(|e| e.to_string())?;
-                    anchor.validate().map_err(|e| e.to_string())?;
-                    Some(anchor)
-                }
-                None if !pinned_keys.is_empty() => {
-                    return Err("--pinned-key requires --deployment-id".to_string());
-                }
-                None => None,
-            };
-            let resolved_device_id = match device_id {
-                Some(id) if !id.trim().is_empty() => id,
-                _ => format!("uplink-{}", uuid::Uuid::now_v7().simple()),
-            };
-            let normalized_server = server.filter(|s| !s.trim().is_empty());
-            let pinned_certs_der = match tls_ca_file.as_deref() {
-                Some(path) => load_tls_ca_file_der(path).map_err(|e| e.to_string())?,
-                None => Vec::new(),
-            };
-            let tls_pins = TlsPinPolicy {
-                pinned_spki_sha256: spki_pins,
-                pinned_certs_der,
-            };
-            tls_pins.validate().map_err(|e| e.to_string())?;
-            if protected && (pinned_anchor.is_none() || tls_pins.pinned_spki_sha256.is_empty()) {
-                return Err(
-                    "--protected requires --deployment-id/--pinned-key and --spki-pin".to_string(),
-                );
-            }
-            let outbound_auth = match auth_file {
-                Some(ref path) => {
-                    OutboundAuth::from_verified_file(path, protected).map_err(|e| e.to_string())?
-                }
-                None => OutboundAuth::default(),
-            };
-            let proxy_selection = match proxy.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(raw_proxy) => {
-                    let sel = ProxySelection::from_proxy_url(
-                        raw_proxy,
-                        Vec::new(),
-                        ProxyCredentialKind::ProtectedMachine,
-                    )
-                    .map_err(|e| e.to_string())?;
-                    match sel {
-                        ProxySelection::Explicit {
-                            scheme,
-                            host,
-                            port,
-                            credential,
-                            ..
-                        } => {
-                            Dialer::new(network_mode.clone(), ProxySelection::Direct)
-                                .check_host_allowed(
-                                    &host,
-                                    "explicit proxy host not in isolated allow_list",
-                                )
-                                .map_err(|e| e.to_string())?;
-                            let ips = if host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
-                                Vec::new()
-                            } else {
-                                resolve_host_bounded(&host, port).map_err(|e| e.to_string())?
-                            };
-                            ProxySelection::Explicit {
-                                scheme,
-                                host,
-                                port,
-                                resolved_ips: ips,
-                                credential,
-                            }
-                        }
-                        other => other,
+                    let ips = if host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
+                        Vec::new()
+                    } else {
+                        resolve_host_bounded(&host, port).map_err(|e| e.to_string())?
+                    };
+                    ProxySelection::Explicit {
+                        scheme,
+                        host,
+                        port,
+                        resolved_ips: ips,
+                        credential,
                     }
                 }
-                None => ProxySelection::Direct,
-            };
-            let tls_options = TlsTransportOptions {
-                version_policy: if tls12_fallback_unpinned && !protected {
-                    TlsVersionPolicy::AllowTls12FallbackWhenUnpinned
-                } else {
-                    TlsVersionPolicy::Tls13Only
-                },
-                ..TlsTransportOptions::default()
-            };
-            let config = UplinkWorkerConfig {
-                device_id: resolved_device_id,
-                server_url: normalized_server,
-                network_mode,
-                proxy: proxy_selection,
-                pinned_anchor,
-                tls_pins,
-                tls_options,
-                transport_signer: None,
-                outbound_auth,
-                protected,
-            };
-            run_stdio_daemon_worker_with_config(staging_root, config)
+                other => other,
+            }
         }
+        None => ProxySelection::Direct,
+    };
+    let tls_options = TlsTransportOptions {
+        version_policy: if tls12_fallback_unpinned && !protected {
+            TlsVersionPolicy::AllowTls12FallbackWhenUnpinned
+        } else {
+            TlsVersionPolicy::Tls13Only
+        },
+        ..TlsTransportOptions::default()
+    };
+    let config = UplinkWorkerConfig {
+        device_id: resolved_device_id,
+        server_url: normalized_server,
+        network_mode,
+        proxy: proxy_selection,
+        pinned_anchor,
+        tls_pins,
+        tls_options,
+        transport_signer: None,
+        outbound_auth,
+        protected,
+    };
+    if notify_scm_running && ipc_pipe.is_none() {
+        return Err("SCM daemon-worker start requires --ipc-pipe".to_string());
+    }
+    match ipc_pipe {
+        Some(pipe_name) => {
+            run_named_pipe_daemon_worker(&pipe_name, staging_root, config, notify_scm_running)
+        }
+        None => run_stdio_daemon_worker_with_config(staging_root, config),
     }
 }
 

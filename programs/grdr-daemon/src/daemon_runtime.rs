@@ -187,6 +187,13 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
         }
     }
 
+    let clock = SystemClock::new();
+    let mut hb_seq = 1u64;
+    if workers.updater.is_some() {
+        supervise_children(&state, &clock, hb_seq);
+        hb_seq = hb_seq.saturating_add(1);
+    }
+
     if let Some(ref updater_path) = workers.updater {
         let updater_dep_id = uplink
             .effective_deployment_id()
@@ -243,18 +250,19 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     )?;
 
     let sensor = SensorThread::start(device_id.clone(), hostname, state.clone());
-    proxy_slot.start_or_supervise(&state, now_wall().as_second());
-
     let mut loop_err = notify_systemd_msg("READY=1\n")
         .and_then(|()| {
             report_scm_state(ScmState::Running, 0)
                 .map_err(|err| DaemonError::RuntimeFailed(err.to_string()))
         })
         .err();
+    if loop_err.is_none() {
+        supervise_children(&state, &clock, hb_seq);
+        hb_seq = hb_seq.saturating_add(1);
+        proxy_slot.start_or_supervise(&state, now_wall().as_second());
+    }
 
-    let clock = SystemClock::new();
     let mut scheduler = SchedulerCadence::new(&device_id);
-    let mut hb_seq = 1u64;
     let mut next_tick = advance_tick(Instant::now());
     while loop_err.is_none() && !shutdown_requested() && !stop.load(Ordering::SeqCst) {
         let failure = listeners

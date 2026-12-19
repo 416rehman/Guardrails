@@ -64,6 +64,8 @@ pub mod win_peer;
 #[cfg(windows)]
 mod win_proc;
 #[cfg(windows)]
+mod win_service_acl;
+#[cfg(windows)]
 mod win_spool_acl;
 #[cfg(windows)]
 mod win_tcb;
@@ -81,6 +83,7 @@ mod win_tcp_peer;
 mod win_token;
 #[cfg(windows)]
 mod win_toolhelp;
+pub mod win_worker_containment;
 
 use std::path::Path;
 

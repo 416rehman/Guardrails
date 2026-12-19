@@ -238,7 +238,9 @@ impl<S: ProtoTransportIo> FrameStream for ProtoIpcStream<S> {
             let Some(slot) = hdr.get_mut(hdr_read..) else {
                 break;
             };
-            let n = self.inner.read_chunk_until(slot, deadline)?;
+            let n = self.inner.read_chunk_until(slot, deadline).map_err(|err| {
+                mid_frame_timeout(err, hdr_read > 0, hdr_read, IPC_FRAME_HEADER_LEN)
+            })?;
             if n == 0 {
                 if hdr_read == 0 {
                     return Err(IpcFrameError::EndOfStream);
@@ -275,7 +277,10 @@ impl<S: ProtoTransportIo> FrameStream for ProtoIpcStream<S> {
             let Some(chunk_buf) = scratch.get_mut(..want) else {
                 break;
             };
-            let n = self.inner.read_chunk_until(chunk_buf, deadline)?;
+            let n = self
+                .inner
+                .read_chunk_until(chunk_buf, deadline)
+                .map_err(|err| mid_frame_timeout(err, true, out.len(), payload_len))?;
             if n == 0 {
                 return Err(IpcFrameError::TruncatedFrame {
                     expected: payload_len,
@@ -287,6 +292,23 @@ impl<S: ProtoTransportIo> FrameStream for ProtoIpcStream<S> {
             }
         }
         Ok(out)
+    }
+}
+
+/// A read timeout is an idle timeout only when no byte of the frame was consumed. After the first
+/// byte the stream position is lost, so the timeout becomes a fatal truncated frame.
+fn mid_frame_timeout(
+    err: IpcFrameError,
+    frame_started: bool,
+    available: usize,
+    expected: usize,
+) -> IpcFrameError {
+    match err {
+        IpcFrameError::TimedOut { .. } if frame_started => IpcFrameError::TruncatedFrame {
+            expected,
+            available,
+        },
+        other => other,
     }
 }
 
@@ -302,4 +324,93 @@ pub fn create_inherited_stdio_pair() -> io::Result<InheritedStdioPair> {
         DuplexPipe::new(parent_r, parent_w),
         (to_child_r, to_parent_w),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Scripted {
+        steps: Vec<Result<Vec<u8>, IpcFrameError>>,
+    }
+
+    impl ProtoTransportIo for Scripted {
+        fn read_chunk_until(
+            &mut self,
+            buf: &mut [u8],
+            _deadline: Instant,
+        ) -> Result<usize, IpcFrameError> {
+            if self.steps.is_empty() {
+                return Err(IpcFrameError::TimedOut { timeout_ms: 1 });
+            }
+            match self.steps.remove(0) {
+                Ok(bytes) => {
+                    let n = bytes.len().min(buf.len());
+                    buf[..n].copy_from_slice(&bytes[..n]);
+                    Ok(n)
+                }
+                Err(err) => Err(err),
+            }
+        }
+        fn write_all_until(&mut self, _: &[u8], _: Instant) -> Result<(), IpcFrameError> {
+            Ok(())
+        }
+        fn read_timeout(&self) -> Duration {
+            Duration::from_millis(1)
+        }
+        fn write_timeout(&self) -> Duration {
+            Duration::from_millis(1)
+        }
+        fn set_timeouts(&mut self, _: Duration, _: Duration) -> Result<(), IpcFrameError> {
+            Ok(())
+        }
+    }
+
+    fn recv(steps: Vec<Result<Vec<u8>, IpcFrameError>>) -> Result<Vec<u8>, IpcFrameError> {
+        ProtoIpcStream::new(Scripted { steps }).recv_frame_bytes(1024)
+    }
+
+    fn timed_out() -> Result<Vec<u8>, IpcFrameError> {
+        Err(IpcFrameError::TimedOut { timeout_ms: 1 })
+    }
+
+    #[test]
+    fn timeout_before_any_byte_stays_an_idle_timeout() {
+        assert!(matches!(
+            recv(vec![timed_out()]),
+            Err(IpcFrameError::TimedOut { .. })
+        ));
+    }
+
+    #[test]
+    fn timeout_inside_the_header_is_a_truncated_frame() {
+        let got = recv(vec![Ok(vec![5, 0]), timed_out()]);
+        assert!(matches!(
+            got,
+            Err(IpcFrameError::TruncatedFrame {
+                expected: IPC_FRAME_HEADER_LEN,
+                available: 2
+            })
+        ));
+    }
+
+    #[test]
+    fn timeout_inside_the_payload_is_a_truncated_frame() {
+        let got = recv(vec![Ok(vec![5, 0, 0, 0]), Ok(vec![1, 2]), timed_out()]);
+        assert!(matches!(
+            got,
+            Err(IpcFrameError::TruncatedFrame {
+                expected: 5,
+                available: 2
+            })
+        ));
+        let none_yet = recv(vec![Ok(vec![5, 0, 0, 0]), timed_out()]);
+        assert!(matches!(
+            none_yet,
+            Err(IpcFrameError::TruncatedFrame {
+                expected: 5,
+                available: 0
+            })
+        ));
+    }
 }

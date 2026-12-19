@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use grdr_crypto::{SigningKeypair, sha256_hex};
 use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
@@ -131,7 +132,11 @@ fn run_uplink_worker_test() -> Result<(), Box<dyn Error>> {
     let stdout = child.0.stdout.take().ok_or("missing stdout")?;
 
     let (mut chan, ready) = open(
-        ProtoIpcStream::new(DuplexPipe::new(stdout, stdin)),
+        ProtoIpcStream::with_timeouts(
+            DuplexPipe::new(stdout, stdin),
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+        ),
         &OsPeerClaims::Inherited,
         0,
         &ClientIdentityPolicy {
