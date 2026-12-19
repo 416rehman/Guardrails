@@ -226,6 +226,14 @@ async fn main() -> ExitCode {
         origin: boot.public_url_https().map(str::to_owned),
         tls_anchors: ca_pem.as_deref().map(str::to_owned),
     };
+    state.org_policy_signers =
+        match routes::gitops::offline_bundle::parse_org_policy_signers(&args.trusted_org_signers) {
+            Ok(signers) => signers,
+            Err(err) => {
+                error!(code = %err.code, message = %err.message, "Invalid --trusted-org-signer");
+                return ExitCode::FAILURE;
+            }
+        };
     if args.apply_outbox_config {
         return match state.apply_shared_outbox_config().await {
             Ok(()) => ExitCode::SUCCESS,

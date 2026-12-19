@@ -24,6 +24,8 @@ pub mod airgap_mirror_export;
 pub mod airgap_mirror_origin;
 #[path = "airgap_mirror_sync.rs"]
 pub mod airgap_mirror_sync;
+#[path = "airgap_org_policy.rs"]
+pub mod airgap_org_policy;
 #[path = "airgap_policy.rs"]
 pub mod airgap_policy;
 #[path = "airgap_s31.rs"]
@@ -177,6 +179,9 @@ fn run_airgap(cmd: AirgapCommand) -> Result<ExitCode, AirgapCliError> {
     }
 }
 
+#[cfg(test)]
+#[path = "airgap_org_policy_tests.rs"]
+mod airgap_org_policy_tests;
 #[cfg(test)]
 #[path = "airgap_pack_tests.rs"]
 mod airgap_pack_tests;

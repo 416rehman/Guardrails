@@ -12,6 +12,10 @@ use serde::Serialize;
 
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_sign::{AssembleSigning, BuildSigning, sign_manifest_file};
+use crate::airgap::airgap_org_policy::{
+    OrgPolicySummary, bundle_org_policy, compare_with_baseline, parse_org_trust_keys, policy_input,
+    write_import_request,
+};
 use crate::airgap::airgap_verify_flow::{
     AirgapVerifyRequest, inspect_bundle_root, verify_airgap_tar,
 };
@@ -78,6 +82,15 @@ pub struct AirgapBuildArgs {
     pub csaf_dir: Option<PathBuf>,
     #[arg(long)]
     pub sources_dir: Option<PathBuf>,
+    /// A signed organisation policy repository, as a directory, to carry in the bundle.
+    #[arg(long, conflicts_with = "policy_bundle", requires = "org_trust_keys")]
+    pub policy_dir: Option<PathBuf>,
+    /// A signed organisation policy repository, as the JSON a server exports, to carry in the bundle.
+    #[arg(long, requires = "org_trust_keys")]
+    pub policy_bundle: Option<PathBuf>,
+    /// An organisation key that must have signed the policy, as `policy-bundle:<key id>=<base64 key>`.
+    #[arg(long = "org-trust-key")]
+    pub org_trust_keys: Vec<String>,
     #[arg(long)]
     pub sbom: Option<PathBuf>,
     #[arg(long)]
@@ -133,6 +146,12 @@ pub struct AirgapVerifyArgs {
     pub yanks_file: Option<PathBuf>,
     #[arg(long)]
     pub extract: Option<PathBuf>,
+    /// An organisation key that signed the policy the bundle carries, as `policy-bundle:<key id>=<base64 key>`.
+    #[arg(long = "org-trust-key")]
+    pub org_trust_keys: Vec<String>,
+    /// The policy repository already running, to read whether the bundle's policy widens or narrows it.
+    #[arg(long, requires = "org_trust_keys")]
+    pub org_baseline: Option<PathBuf>,
     #[arg(long, default_value_t = false)]
     pub json: bool,
 }
@@ -158,6 +177,7 @@ pub fn handle_build_args(args: &AirgapBuildArgs) -> Result<ExitCode, AirgapCliEr
     let created_at = parse_created_at(&args.created_at)?;
     let parsed_yanks = parse_yanks(&args.yanks, created_at)?;
     let limits = airgap_limits()?;
+    let org_trust = parse_org_trust_keys(&args.org_trust_keys)?;
     let summary = build_full_airgap_tar(&AirgapFullBuildRequest {
         base: AirgapBuildRequest {
             packs_dir: &args.packs_dir,
@@ -182,6 +202,11 @@ pub fn handle_build_args(args: &AirgapBuildArgs) -> Result<ExitCode, AirgapCliEr
         models_dir: args.models_dir.as_deref(),
         csaf_dir: args.csaf_dir.as_deref(),
         sources_dir: args.sources_dir.as_deref(),
+        org_policy: policy_input(
+            args.policy_dir.as_deref(),
+            args.policy_bundle.as_deref(),
+            &org_trust,
+        ),
         sbom_path: args.sbom.as_deref(),
         vex_path: args.vex.as_deref(),
         dependencies_lock_path: args.dependencies_lock.as_deref(),
@@ -239,6 +264,7 @@ pub fn handle_verify_args(args: &AirgapVerifyArgs) -> Result<ExitCode, AirgapCli
         return Ok(ExitCode::SUCCESS);
     }
     let halted = parse_halts(&args.halts)?;
+    let org_trust = parse_org_trust_keys(&args.org_trust_keys)?;
     let res = verify_airgap_tar(&AirgapVerifyRequest {
         override_root: args.root.as_deref(),
         expected_fingerprint: args.expected_fingerprint.as_deref(),
@@ -248,9 +274,20 @@ pub fn handle_verify_args(args: &AirgapVerifyArgs) -> Result<ExitCode, AirgapCli
         external_halts: &halted,
         yanks_file: args.yanks_file.as_deref(),
         extract_dir: args.extract.as_deref(),
+        org_trust_keys: &org_trust,
         ..AirgapVerifyRequest::new(&args.bundle, &args.operator_id)
     });
-    print_verify_result(res, args.json)
+    let mut embedded = match &res {
+        Ok(_) => bundle_org_policy(&args.bundle, &org_trust)?,
+        Err(_) => None,
+    };
+    if let (Some(policy), Some(baseline)) = (embedded.as_mut(), &args.org_baseline) {
+        compare_with_baseline(policy, baseline, &org_trust)?;
+    }
+    if let (Some(policy), Some(dir)) = (&embedded, &args.extract) {
+        write_import_request(dir, policy)?;
+    }
+    print_verify_result(res, embedded.map(|policy| policy.summary), args.json)
 }
 
 pub fn print_json_pretty<T: Serialize>(value: &T) -> Result<(), AirgapCliError> {
@@ -288,6 +325,12 @@ fn emit_build_outcome(outcome: AirgapBuildOutcome, json: bool) -> Result<ExitCod
                     summary.root_fingerprint,
                     summary.manifest_sha256
                 );
+                if let Some(policy) = &summary.org_policy {
+                    println!(
+                        "Carries organisation policy {} revision {} (effective_hash={})",
+                        policy.organisation_id, policy.revision, policy.effective_hash
+                    );
+                }
             }
         }
     }
@@ -313,6 +356,7 @@ pub fn handle_sign_manifest_args(args: &SignManifestArgs) -> Result<ExitCode, Ai
 
 fn print_verify_result(
     res: Result<(AirgapVerificationOutcome, String), AirgapCliError>,
+    org_policy: Option<OrgPolicySummary>,
     json: bool,
 ) -> Result<ExitCode, AirgapCliError> {
     match res {
@@ -324,6 +368,7 @@ fn print_verify_result(
                     "verified": true,
                     "manifest_sha256": manifest_sha,
                     "outcome": verified,
+                    "org_policy": org_policy,
                 }))?;
             } else {
                 println!(
@@ -333,6 +378,30 @@ fn print_verify_result(
                     verified.verified_entries,
                     verified.operator_id
                 );
+                if let Some(policy) = org_policy {
+                    println!(
+                        "Organisation policy {} revision {} signed by {} ({} packs, effective_hash={})",
+                        policy.organisation_id,
+                        policy.revision,
+                        policy.signer_key_id,
+                        policy.pack_count,
+                        policy.effective_hash
+                    );
+                    if let Some(change) = &policy.change {
+                        println!(
+                            "Compared with the baseline: {:?}{}",
+                            change.effect,
+                            if change.promotes_enforcement {
+                                ", promotes a rule to Ask or Block"
+                            } else {
+                                ""
+                            }
+                        );
+                        for reason in &change.reasons {
+                            println!("  {reason}");
+                        }
+                    }
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -442,6 +511,9 @@ mod tests {
             models_dir: None,
             csaf_dir: None,
             sources_dir: None,
+            policy_dir: None,
+            policy_bundle: None,
+            org_trust_keys: Vec::new(),
             sbom: None,
             vex: None,
             dependencies_lock: None,

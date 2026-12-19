@@ -373,6 +373,7 @@ impl GitopsStore {
         } else {
             PolicyChangeState::Applied
         };
+        self.record_applied_bundle(&rec)?;
         self.save_change(&mut rec, loaded_version)?;
         auth.mark_confirm_audit_recorded();
         Ok(rec)
