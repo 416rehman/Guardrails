@@ -6,8 +6,10 @@
 //! Private named-pipe supervision link and Windows SCM lifecycle watch for `grdr-proxy`.
 
 use std::io;
+#[cfg(any(windows, test))]
 use std::time::Duration;
 
+#[cfg(any(windows, test))]
 use grdr_wire::limits::EmbeddedLimits;
 use grdr_wire::peer_auth::Profile;
 
