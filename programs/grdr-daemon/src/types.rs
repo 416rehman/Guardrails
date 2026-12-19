@@ -211,6 +211,14 @@ pub(crate) enum ServerEnrolment {
 }
 
 impl ServerEnrolment {
+    /// The organisation the held terms name.
+    pub(crate) fn org_id(&self) -> Option<&str> {
+        match self {
+            Self::Unknown => None,
+            Self::Unapplied(terms) | Self::Applied(terms) => Some(terms.org_id.as_str()),
+        }
+    }
+
     /// Takes the terms of a verified reply; terms the record already holds stay applied.
     pub(crate) fn observe(&mut self, terms: grdr_model::DeviceEnrolment) {
         if !matches!(self, Self::Applied(held) if *held == terms) {
@@ -240,6 +248,7 @@ pub(crate) struct RuleStateBackup {
     kill_switch: KillSwitchState,
     trusted_keys: Vec<TrustedKeyInfo>,
     org_intel_packs: Vec<grdr_intel::SignedOrgIntelPack>,
+    org_intel_watermarks: std::collections::BTreeMap<String, grdr_intel::OrgIntelWatermark>,
     server_pins_published: Option<Vec<String>>,
     last_checkin_server_s: Option<i64>,
     epoch: u64,
@@ -515,6 +524,7 @@ impl RuleStateBackup {
             kill_switch: guard.kill_switch.clone(),
             trusted_keys: guard.trusted_keys.clone(),
             org_intel_packs: guard.org_intel_packs.clone(),
+            org_intel_watermarks: guard.org_intel_watermarks.clone(),
             server_pins_published: guard.server_pins.published.clone(),
             last_checkin_server_s: guard.last_checkin_server_s,
             epoch: guard.epoch,
@@ -535,6 +545,7 @@ impl RuleStateBackup {
         guard.kill_switch = self.kill_switch;
         guard.trusted_keys = self.trusted_keys;
         guard.org_intel_packs = self.org_intel_packs;
+        guard.org_intel_watermarks = self.org_intel_watermarks;
         guard.server_pins.published = self.server_pins_published;
         guard.last_checkin_server_s = self.last_checkin_server_s;
         guard.epoch = self.epoch;

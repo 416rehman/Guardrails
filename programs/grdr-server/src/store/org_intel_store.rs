@@ -325,11 +325,11 @@ impl AppState {
             || key
                 .purposes
                 .iter()
-                .any(|p| !matches!(p, KeyPurpose::OrgIntelOrganisation | KeyPurpose::OrgIntel))
+                .any(|p| !matches!(p, KeyPurpose::OrgIntelOrganisation))
         {
             return Err(invalid_input(
-                "Organisation intel key must authorize only org-intel purposes.",
-                "Set purpose to org-intel-organisation or org-intel.",
+                "Organisation intel key must authorize only the org-intel-organisation purpose.",
+                "Set purpose to org-intel-organisation. The deployment role is the server's own key.",
             ));
         }
 

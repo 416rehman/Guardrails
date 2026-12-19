@@ -259,7 +259,16 @@ impl AppState {
         };
 
         drop(guard);
-        let org_intel_packs = self.active_org_intel_packs(&device_org, now).await?;
+        let org_intel_packs = if admitted {
+            self.active_org_intel_packs(&device_org, now)
+                .await
+                .unwrap_or_else(|err| {
+                    tracing::warn!(code = %err.code, message = %err.message, device = %device.id, "Organisation intel packs withheld from a check-in reply");
+                    Vec::new()
+                })
+        } else {
+            Vec::new()
+        };
         if let Err(err) = self.record_device_tls_pins(&device.id, server_tls.as_ref()) {
             tracing::warn!(code = %err.code, message = %err.message, "Could not store the server certificate keys a device accepts");
         }

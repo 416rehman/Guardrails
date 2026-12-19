@@ -402,7 +402,7 @@ service PolicyService {
 
   // Registers a trusted public key for verifying pre-signed organisation intel packs.
   rpc RegisterOrgIntelKey(RegisterOrgIntelKeyRequest) returns (RegisterOrgIntelKeyResponse) {
-    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
+    option (grdr.common.v1alpha1.permission) = "keys.manage";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;

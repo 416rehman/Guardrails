@@ -3484,7 +3484,7 @@
       "service": "grdr.api.policy.v1alpha1.PolicyService",
       "method": "RegisterOrgIntelKey",
       "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
-      "permission": "policy.draft.write",
+      "permission": "keys.manage",
       "idempotency": "Unknown",
       "mcpExposed": false
     },

@@ -1629,6 +1629,19 @@ async fn org_intel_rpc_lifecycle_role_ceiling_watermark_and_checkin() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
+    // The deployment role is the server's own key: a tenant cannot register one.
+    let (st, _, _) = rpc_post_raw(
+        &app,
+        "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
+        &RegisterOrgIntelKeyRequest {
+            key: Some(key_to_proto(
+                &org_key.public_info_for(&[KeyPurpose::OrgIntel]),
+            )),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
     let (st, reg_resp): (_, RegisterOrgIntelKeyResponse) = rpc_post_json(
         &app,
         "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
@@ -1726,6 +1739,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
     let tok_a = "tok-org-a";
     let tok_b = "tok-org-b";
     let tok_agent = "tok-org-agent";
+    let tok_drafter = "tok-org-drafter";
     let tok_gitops_op = "tok-org-intel-gitops-op";
     let security = ServerSecurityConfig {
         api_token: Some("console-fallback".into()),
@@ -1738,7 +1752,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
                     tenant_id: crate::auth::DEFAULT_TENANT.into(),
                     plane: crate::auth::AuthPlane::Console,
                     kind: crate::auth::PrincipalKind::Person,
-                    roles: vec!["policy-author".into()],
+                    roles: vec!["policy-author".into(), "owner".into()],
                     assurance: crate::auth::ConfirmAssertion::ConfirmedIntent,
                 },
             ),
@@ -1747,6 +1761,17 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
                 crate::auth::PrincipalIdentity {
                     principal_id: "acc_bob".into(),
                     tenant_id: org_b.into(),
+                    plane: crate::auth::AuthPlane::Console,
+                    kind: crate::auth::PrincipalKind::Person,
+                    roles: vec!["policy-author".into(), "owner".into()],
+                    assurance: crate::auth::ConfirmAssertion::ConfirmedIntent,
+                },
+            ),
+            (
+                tok_drafter.to_owned(),
+                crate::auth::PrincipalIdentity {
+                    principal_id: "acc_drafter".into(),
+                    tenant_id: crate::auth::DEFAULT_TENANT.into(),
                     plane: crate::auth::AuthPlane::Console,
                     kind: crate::auth::PrincipalKind::Person,
                     roles: vec!["policy-author".into()],
@@ -1856,6 +1881,23 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
     )
     .await;
     assert_eq!(st_agent, StatusCode::FORBIDDEN);
+
+    let (st_drafter, _) = post_as(
+        tok_drafter,
+        "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
+        serde_json::to_value(RegisterOrgIntelKeyRequest {
+            key: Some(key_to_proto(
+                &key_b.public_info_for(&[KeyPurpose::OrgIntelOrganisation]),
+            )),
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        st_drafter,
+        StatusCode::FORBIDDEN,
+        "a policy drafter cannot register a signing key"
+    );
 
     let (st, _) = post_as(
         tok_a,
@@ -2510,6 +2552,7 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
 
     let org_b = "org-live-other";
     let tok_author = "tok-live-author";
+    let tok_keys = "tok-live-keys";
     let tok_reader = "tok-live-reader";
     let tok_no_policy = "tok-live-overview-only";
     let tok_gateway = "tok-live-gateway";
@@ -2523,6 +2566,16 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
                     crate::auth::DEFAULT_TENANT,
                     crate::auth::PrincipalKind::Person,
                     "policy-author",
+                    crate::auth::ConfirmAssertion::ConfirmedIntent,
+                ),
+            ),
+            (
+                tok_keys.to_owned(),
+                console_identity(
+                    "acc_keys",
+                    crate::auth::DEFAULT_TENANT,
+                    crate::auth::PrincipalKind::Person,
+                    "owner",
                     crate::auth::ConfirmAssertion::ConfirmedIntent,
                 ),
             ),
@@ -2655,11 +2708,11 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
 
     let mut live_rx = state.live_tx.subscribe();
 
-    let post_author = |path: &'static str, body: serde_json::Value| {
+    let post_with = |token: &'static str, path: &'static str, body: serde_json::Value| {
         let app = app.clone();
         async move {
             let body_bytes = serde_json::to_vec(&body).unwrap();
-            let auth_header = format!("Bearer {tok_author}");
+            let auth_header = format!("Bearer {token}");
             let src = crate::confirm::test_support::pair_headers(&[
                 ("authorization", &auth_header),
                 ("content-type", "application/json"),
@@ -2693,7 +2746,8 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
         .checked_add(jiff::SignedDuration::from_secs(3600))
         .unwrap();
     let org_key = grdr_crypto::SigningKeypair::generate().unwrap();
-    post_author(
+    post_with(
+        tok_keys,
         "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
         serde_json::to_value(RegisterOrgIntelKeyRequest {
             key: Some(key_to_proto(
@@ -2715,7 +2769,8 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
         },
     )
     .unwrap();
-    post_author(
+    post_with(
+        tok_author,
         "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
         serde_json::to_value(UpsertOrgIntelPackRequest {
             signed_pack: Some(signed_org_intel_pack_to_proto(&signed_pack)),
@@ -2724,7 +2779,8 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
         .unwrap(),
     )
     .await;
-    post_author(
+    post_with(
+        tok_author,
         "/grdr.api.policy.v1alpha1.PolicyService/DeleteOrgIntelPack",
         serde_json::to_value(DeleteOrgIntelPackRequest {
             id: "org.live.auth".into(),

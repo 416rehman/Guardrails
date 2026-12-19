@@ -4681,7 +4681,7 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         package: "grdr.api.inventory.v1alpha1",
         message: "DeviceCheckinResponse",
         field: "org_intel_packs",
-        number: 8,
+        number: 9,
         data_class: DataClass::Structural,
         content_kind: None,
         commitment_class: CommitmentClass::Structural,

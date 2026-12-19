@@ -4266,7 +4266,7 @@
       "package": "grdr.api.inventory.v1alpha1",
       "message": "DeviceCheckinResponse",
       "field": "org_intel_packs",
-      "number": 8,
+      "number": 9,
       "data_class": "structural",
       "content_kind": null,
       "commitment_class": "structural",

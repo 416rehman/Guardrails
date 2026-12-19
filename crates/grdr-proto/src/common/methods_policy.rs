@@ -144,7 +144,7 @@ pub const POLICY_METHODS: &[MethodDescriptor] = &[
         method: "RegisterOrgIntelKey",
         path: "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
         idempotency: IdempotencyLevel::Unknown,
-        permission: "policy.draft.write",
+        permission: "keys.manage",
         audit: AuditClass::CriticalMutation,
         rate_class: RateClass::Critical,
         confirm: ConfirmClass::Typed,

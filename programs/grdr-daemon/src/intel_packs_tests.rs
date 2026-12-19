@@ -480,3 +480,35 @@ fn resync_runs_when_degraded_reason_is_set_even_with_empty_packs() {
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&state_dir);
 }
+
+#[test]
+fn a_tenant_signed_pack_from_a_check_in_needs_a_device_pinned_org_intel_organisation_key() {
+    let root = scratch_dir("tenant-signed");
+    let org = SigningKeypair::generate().expect("org key");
+    let deploy = SigningKeypair::generate().expect("dep key");
+    let envelope = grdr_intel::sign_org_intel_pack(
+        &org,
+        grdr_intel::OrgIntelPackDraft {
+            id: "org.tenant",
+            version: 1,
+            expires_at: future_ts(),
+            mode: Mode::Block,
+            signer_role: OrgIntelSignerRole::Organisation,
+            pack: "{\"t\":1}",
+        },
+    )
+    .expect("sign tenant pack");
+    let server = [envelope];
+
+    let unpinned = [deploy.public_info_for(&[KeyPurpose::OrgIntel])];
+    let (loaded, refusals) = loaded_packs_and_refusals(&root, &unpinned, &server, &BTreeMap::new());
+    assert!(loaded.is_empty());
+    assert_eq!(refusals.len(), 1);
+    assert!(refusals[0].contains(ORG_INTEL_REFUSAL_CODE));
+
+    let pinned = [org.public_info_for(&[KeyPurpose::OrgIntelOrganisation])];
+    let (loaded, refusals) = loaded_packs_and_refusals(&root, &pinned, &server, &BTreeMap::new());
+    assert!(refusals.is_empty());
+    assert_eq!(loaded.len(), 1);
+    let _ = std::fs::remove_dir_all(&root);
+}

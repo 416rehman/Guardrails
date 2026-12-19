@@ -436,10 +436,25 @@ fn apply_validated_checkin_response(
 
     data.last_checkin_server_s = Some(server_s);
     data.server_pins.published = Some(resp.tls_pins);
+    let admitted = resp
+        .enrolment
+        .as_ref()
+        .is_some_and(|terms| terms.admission == grdr_model::enrolment::DeviceAdmission::Admitted);
     if let Some(terms) = resp.enrolment.clone() {
+        if data
+            .server_enrolment
+            .org_id()
+            .is_some_and(|held| held != terms.org_id)
+        {
+            data.org_intel_watermarks.clear();
+        }
         data.server_enrolment.observe(terms);
     }
-    data.org_intel_packs = resp.org_intel_packs;
+    data.org_intel_packs = if admitted {
+        resp.org_intel_packs
+    } else {
+        Vec::new()
+    };
     if let Some(adopted) = adopted {
         data.trusted_keys = adopted;
     }
@@ -470,6 +485,7 @@ mod tests {
     use super::*;
     use crate::state::DaemonState;
     use grdr_crypto::SigningKeypair;
+    use grdr_model::enrolment::DeviceAdmission;
     use grdr_model::{Device, Grant, InstallProfile, KillScope, KillSwitchState, PolicyPack};
     use grdr_wire::checkin_reply::{checkin_reply_to_proto, sign_checkin_reply};
 
@@ -1283,6 +1299,7 @@ mod tests {
         .expect("sign org intel v1");
 
         let mut reply_ok = full_reply(&state, &chain, now);
+        reply_ok.enrolment = Some(terms("org_a", DeviceAdmission::Admitted));
         reply_ok.org_intel_packs = vec![pack_v1.clone()];
         reply_ok.tls_pins = vec!["a".repeat(64)];
         let bytes_ok = reply_json(&reply_ok);
@@ -1317,6 +1334,7 @@ mod tests {
             .checked_add(jiff::SignedDuration::from_secs(10))
             .expect("later");
         let mut reply_fail = full_reply(&state, &chain, later);
+        reply_fail.enrolment = Some(terms("org_a", DeviceAdmission::Admitted));
         reply_fail.org_intel_packs = vec![pack_v2];
         reply_fail.tls_pins = vec!["b".repeat(64)];
         let bytes_fail = reply_json(&reply_fail);
@@ -1354,6 +1372,103 @@ mod tests {
                 Some(vec!["a".repeat(64)]),
                 "RuleStateBackup::restore must restore prior server_pins.published"
             );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn terms(org: &str, admission: DeviceAdmission) -> grdr_model::DeviceEnrolment {
+        grdr_model::DeviceEnrolment {
+            org_id: org.into(),
+            admission,
+            readers: Vec::new(),
+            locked_rules: Vec::new(),
+        }
+    }
+
+    fn intel_pack(
+        chain: &Chain,
+        id: &str,
+        version: u64,
+        now: Timestamp,
+    ) -> grdr_intel::SignedOrgIntelPack {
+        grdr_intel::sign_org_intel_pack(
+            &chain.fleet,
+            grdr_intel::OrgIntelPackDraft {
+                id,
+                version,
+                expires_at: now
+                    .checked_add(jiff::SignedDuration::from_secs(3600))
+                    .expect("exp"),
+                mode: grdr_model::Mode::Ask,
+                signer_role: grdr_intel::OrgIntelSignerRole::Deployment,
+                pack: include_str!(
+                    "../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json"
+                ),
+            },
+        )
+        .expect("sign org intel")
+    }
+
+    #[test]
+    fn a_reply_that_does_not_admit_the_machine_delivers_no_org_intel() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (state, base) = pinned_state("org-intel-not-admitted", &chain);
+        for admission in [DeviceAdmission::Pending, DeviceAdmission::Released] {
+            let mut reply = full_reply(&state, &chain, now);
+            reply.enrolment = Some(terms("org_a", admission));
+            reply.org_intel_packs = vec![intel_pack(&chain, "org.pending", 1, now)];
+            let bytes = reply_json(&reply);
+            apply_checkin_reply(
+                &state,
+                "https://fleet.example.test",
+                &bytes,
+                &chain.sign(&bytes),
+                &chain.cert_b64,
+            )
+            .expect("check-in");
+            assert!(
+                state.inner.lock().expect("lock").org_intel_packs.is_empty(),
+                "{admission:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_new_organisation_does_not_inherit_the_org_intel_watermarks_of_the_old_one() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (state, base) = pinned_state("org-intel-org-change", &chain);
+        let pack = intel_pack(&chain, "org.shared-id", 9, now);
+        state
+            .inner
+            .lock()
+            .expect("lock")
+            .org_intel_watermarks
+            .insert(
+                pack.id.clone(),
+                grdr_intel::OrgIntelWatermark::active(&pack),
+            );
+        for (org, expect_cleared) in [("org_a", false), ("org_b", true)] {
+            let mut reply = full_reply(&state, &chain, now);
+            reply.enrolment = Some(terms(org, DeviceAdmission::Admitted));
+            let bytes = reply_json(&reply);
+            apply_checkin_reply(
+                &state,
+                "https://fleet.example.test",
+                &bytes,
+                &chain.sign(&bytes),
+                &chain.cert_b64,
+            )
+            .expect("check-in");
+            let cleared = state
+                .inner
+                .lock()
+                .expect("lock")
+                .org_intel_watermarks
+                .is_empty();
+            assert_eq!(cleared, expect_cleared, "{org}");
         }
         let _ = std::fs::remove_dir_all(&base);
     }
