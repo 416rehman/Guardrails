@@ -75,7 +75,7 @@ backend = "local"                     # GRDR_KEYS_BACKEND: local, kms or pkcs11
 ca_file = "/etc/grdr/certs/ca.crt"    # GRDR_TLS_CA_FILE; private CA bundle for server storage and preflight
 ```
 
-Use a distinct value for each of `GRDR_API_TOKEN`, `GRDR_OPERATOR_TOKEN` and `GRDR_ENROLL_TOKEN`. Keep these values and `GRDR_POSTGRES_DSN` in the environment, or reference secret files with `server.api.token_file`, `server.operator.token_file`, `server.enroll_token_file`, `storage.database.dsn_file` and `storage.outbox.key_file`. See the full list of keys, defaults and environment overrides in [the boot settings contract](../../contracts/server-boot.toml).
+Use a distinct value for each of `GRDR_API_TOKEN`, `GRDR_OPERATOR_TOKEN` and `GRDR_ENROLL_TOKEN`. Keep these values, `GRDR_POSTGRES_DSN` and `GRDR_OPERATOR_POSTGRES_DSN` in the environment, or reference secret files with `server.api.token_file`, `server.operator.token_file`, `server.enroll_token_file`, `storage.database.dsn_file`, `storage.database.operator_dsn_file` and `storage.outbox.key_file`. See the full list of keys, defaults and environment overrides in [the boot settings contract](../../contracts/server-boot.toml).
 
 On Unix, make secret files readable only by the owner or the server's service group, for example with mode `0600` or `0440`. Keep boot settings and CA files writable only by their owners. On Windows, restrict access to the same accounts using file ACLs.
 
@@ -213,6 +213,16 @@ both roles on the same database and default schema. Give the serving role schema
 `schema_migrations`. Give it only `SELECT` and `INSERT` on `grdr_delivery_key`.
 Start the server with that role's DSN (`GRDR_POSTGRES_DSN`). The role must have no ownership,
 `TRUNCATE` privilege or access to roles that can bypass row-level security.
+
+The Operator Plane's records (runtime configuration, the operator audit ledger, the GitOps lock
+and operator sign-in sessions) live in the `operator_kv` table, which only a third role,
+`grdr_operator`, may read or write. Give the server its login in `GRDR_OPERATOR_POSTGRES_DSN`
+(`--operator-postgres-dsn`, or `storage.database.operator_dsn_file`); it must name the same
+database as the serving DSN with a different user. `grdr server migrate --schema` creates the
+role without a login when it is missing (the migration owner then needs `CREATEROLE`), grants it
+`operator_kv` and removes every other role's grant on that table. The server refuses to start
+when the serving role still holds any privilege on `operator_kv`, or when the operator role holds
+anything else, so a flaw in a customer-facing path cannot reach operator records.
 
 Apply HA and Distributed destination declarations in a separate server invocation with
 `--apply-outbox-config` and `GRDR_OUTBOX_DESTINATIONS_FILE` set. Use the shared server profile,

@@ -63,7 +63,10 @@ fn invalid_migration_target() -> CodedError {
     )
 }
 
-fn same_database_separate_role(runtime: &PostgresTransport, migration: &PostgresTransport) -> bool {
+pub(crate) fn same_database_separate_role(
+    runtime: &PostgresTransport,
+    migration: &PostgresTransport,
+) -> bool {
     matches!(
         (runtime, migration),
         (

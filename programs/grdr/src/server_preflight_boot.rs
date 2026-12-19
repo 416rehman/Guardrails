@@ -10,7 +10,7 @@ use grdr_model::CodedError;
 use grdr_server_config::outbox_key::OutboxKeyError;
 use grdr_server_config::{
     BOOT_CONFIG_PATH_ENV, BootConfig, BootFileKind, BootSettings, CODE_BOOT_CONFIG_INVALID,
-    CODE_BOOT_CONFIG_UNREADABLE,
+    CODE_BOOT_CONFIG_UNREADABLE, DatabaseReferences,
 };
 use zeroize::Zeroizing;
 
@@ -43,6 +43,9 @@ pub struct PreflightArgs {
 
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     postgres_dsn: Option<String>,
+
+    #[arg(long, env = "GRDR_OPERATOR_POSTGRES_DSN", hide_env_values = true)]
+    operator_postgres_dsn: Option<String>,
 
     /// Overrides `storage.bus.url`.
     #[arg(long)]
@@ -106,6 +109,7 @@ pub struct PreflightArgs {
 struct ResolvedPreflightBoot {
     boot: BootConfig,
     postgres_dsn: Option<Zeroizing<String>>,
+    operator_postgres_dsn: Option<Zeroizing<String>>,
     nats_credentials: Option<Zeroizing<String>>,
     boot_ca_pem: Option<String>,
     ssl_cert_file: Option<PathBuf>,
@@ -161,6 +165,7 @@ impl PreflightArgs {
         }
         let references = boot.resolve_references(
             self.postgres_dsn.clone().map(Zeroizing::new),
+            self.operator_postgres_dsn.clone().map(Zeroizing::new),
             env("GRDR_API_TOKEN").map(Zeroizing::new),
             env("GRDR_OPERATOR_TOKEN").map(Zeroizing::new),
             env("GRDR_ENROLL_TOKEN").map(Zeroizing::new),
@@ -170,6 +175,7 @@ impl PreflightArgs {
         Ok(ResolvedPreflightBoot {
             boot,
             postgres_dsn: references.database_dsn,
+            operator_postgres_dsn: references.operator_database_dsn,
             nats_credentials: references.bus_credentials,
             boot_ca_pem: references.ca_pem,
             ssl_cert_file,
@@ -183,16 +189,20 @@ pub fn run_preflight_command(args: &PreflightArgs) -> ExitCode {
         Ok(resolved) => resolved,
         Err(err) => return run_boot_config_failure(&err, args.json),
     };
-    if let Err(err) = resolved
-        .boot
-        .validate_storage(resolved.postgres_dsn.is_some())
-    {
+    if let Err(err) = resolved.boot.validate_storage(DatabaseReferences {
+        runtime: resolved.postgres_dsn.is_some(),
+        operator: resolved.operator_postgres_dsn.is_some(),
+    }) {
         return run_boot_config_failure(&err, args.json);
     }
     let mut opts = PreflightOptions::for_profile(resolved.boot.profile.as_str());
     opts.data_dir = resolved.boot.data_dir.as_deref();
     opts.backup_dir = args.backup_dir.as_deref();
     opts.postgres_dsn = resolved.postgres_dsn.as_deref().map(String::as_str);
+    opts.operator_postgres_dsn = resolved
+        .operator_postgres_dsn
+        .as_deref()
+        .map(String::as_str);
     opts.boot_ca_pem = resolved.boot_ca_pem.as_deref();
     opts.nats_url = resolved.boot.bus_url.as_deref();
     opts.nats_credentials = resolved.nats_credentials.as_deref().map(String::as_str);
@@ -516,7 +526,15 @@ mod tests {
         let args = parse(&["--config", valid_cfg.to_str().unwrap()]);
         let resolved = args.resolve_all(&no_env, None).unwrap();
         assert_eq!(resolved.boot.outbox_key_file, Some(valid_key.clone()));
-        assert!(resolved.boot.validate_storage(true).is_ok());
+        assert!(
+            resolved
+                .boot
+                .validate_storage(DatabaseReferences {
+                    runtime: true,
+                    operator: true,
+                })
+                .is_ok()
+        );
 
         let ha_without_key = write_boot_file(
             "ha-no-outbox-key",
@@ -528,6 +546,8 @@ mod tests {
                 ha_without_key.to_str().unwrap(),
                 "--postgres-dsn",
                 "postgres://grdr@db.example.invalid/grdr?sslmode=verify-full",
+                "--operator-postgres-dsn",
+                "postgres://grdr_operator@db.example.invalid/grdr?sslmode=verify-full",
                 "--json"
             ])),
             ExitCode::FAILURE

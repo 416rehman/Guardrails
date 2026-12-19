@@ -10,12 +10,19 @@ use grdr_ports::{
     FindingRepo, KvSnapshotRepo, OperatorKvRepo, PolicyRepo, RelationalStorePort, SchemaStatus,
     SessionSummaryRepo, SingleCtx, StoredPolicyPack, TenantCtx, TenantUserRecord, UserRepo,
 };
-use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
+use grdr_rel_postgres::{PostgresConfig, PostgresOperatorStore, PostgresRelationalStore};
 use grdr_rel_sqlite::SqliteRelationalStore;
 
 pub(crate) enum ServerRelational {
     Sqlite(std::sync::Arc<SqliteRelationalStore>),
     Postgres(std::sync::Arc<PostgresRelationalStore>),
+}
+
+/// The operator realm's records. A cluster reaches them through a connection of their own that
+/// logs in as the operator database role, so the tenant pool never holds a grant on them.
+pub(crate) enum ServerOperatorKv {
+    Sqlite(std::sync::Arc<SqliteRelationalStore>),
+    Postgres(std::sync::Arc<PostgresOperatorStore>),
 }
 
 pub(crate) enum ServerBus {
@@ -257,18 +264,35 @@ impl ServerRelational {
         }
     }
 
-    pub(crate) fn get_operator_kv(
-        &self,
-        namespace: &str,
-        key: &str,
-    ) -> Result<Option<String>, CodedError> {
+    pub(crate) fn trusted_clock_ms(&self) -> Result<Option<i64>, CodedError> {
+        match self {
+            Self::Sqlite(s) => s.trusted_clock_ms(),
+            Self::Postgres(p) => p.trusted_clock_ms(),
+        }
+    }
+}
+
+impl ServerOperatorKv {
+    pub(crate) fn connect_postgres(
+        runtime_dsn: &str,
+        operator_dsn: &str,
+        policy: BackendTransportPolicy,
+        ca_pem: Option<&str>,
+    ) -> Result<Self, CodedError> {
+        let config = PostgresOperatorStore::config_for(runtime_dsn, operator_dsn, policy, ca_pem)?;
+        Ok(Self::Postgres(std::sync::Arc::new(
+            PostgresOperatorStore::connect(config)?,
+        )))
+    }
+
+    pub(crate) fn get(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {
         match self {
             Self::Sqlite(s) => s.get_operator_kv(namespace, key),
             Self::Postgres(p) => p.get_operator_kv(namespace, key),
         }
     }
 
-    pub(crate) fn put_operator_kv_if_unchanged(
+    pub(crate) fn put_if_unchanged(
         &self,
         namespace: &str,
         key: &str,
@@ -283,24 +307,21 @@ impl ServerRelational {
         }
     }
 
-    pub(crate) fn list_operator_kv(
-        &self,
-        namespace: &str,
-    ) -> Result<Vec<(String, String)>, CodedError> {
+    pub(crate) fn list(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError> {
         match self {
             Self::Sqlite(s) => s.list_operator_kv(namespace),
             Self::Postgres(p) => p.list_operator_kv(namespace),
         }
     }
 
-    pub(crate) fn delete_operator_kv(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+    pub(crate) fn delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
         match self {
             Self::Sqlite(s) => s.delete_operator_kv(namespace, key),
             Self::Postgres(p) => p.delete_operator_kv(namespace, key),
         }
     }
 
-    pub(crate) fn delete_operator_kv_if_unchanged(
+    pub(crate) fn delete_if_unchanged(
         &self,
         namespace: &str,
         key: &str,
@@ -312,10 +333,10 @@ impl ServerRelational {
         }
     }
 
-    pub(crate) fn trusted_clock_ms(&self) -> Result<Option<i64>, CodedError> {
+    pub(crate) fn check_role(&self) -> Result<(), CodedError> {
         match self {
-            Self::Sqlite(s) => s.trusted_clock_ms(),
-            Self::Postgres(p) => p.trusted_clock_ms(),
+            Self::Sqlite(_) => Ok(()),
+            Self::Postgres(p) => p.check_role(),
         }
     }
 }

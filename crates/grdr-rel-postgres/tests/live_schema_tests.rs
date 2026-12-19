@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Run with `--ignored` against a disposable empty database. Set `GRDR_TEST_PG_DSN`
-//! for a superuser and `GRDR_TEST_PG_RUNTIME_DSN` for the unprivileged `grdr_runtime` role.
+//! for a superuser, `GRDR_TEST_PG_RUNTIME_DSN` for the unprivileged `grdr_runtime` role and
+//! `GRDR_TEST_PG_OPERATOR_DSN` for the `grdr_operator` login.
 
 use std::thread;
 
@@ -12,24 +13,25 @@ use grdr_ports::{
     SchemaApply, SingleCtx, TenantCtx,
 };
 use grdr_rel_postgres::{
-    CODE_PG_RLS, POSTGRES_MIGRATIONS, PgConnectionPool, PostgresConfig, PostgresRelationalStore,
+    CODE_PG_RLS, POSTGRES_MIGRATIONS, PgConnectionPool, PostgresConfig, PostgresOperatorStore,
+    PostgresRelationalStore,
 };
 
 const DSN_VAR: &str = "GRDR_TEST_PG_DSN";
 
 const NEXT_EXPAND: MigrationStep = MigrationStep {
-    version: 8,
-    name: "0008_expand_device_tag",
+    version: 9,
+    name: "0009_expand_device_tag",
     phase: MigrationPhase::Expand,
     release: "0.2.0",
     requires: 0,
 };
 const NEXT_CONTRACT: MigrationStep = MigrationStep {
-    version: 9,
-    name: "0009_contract_device_tag",
+    version: 10,
+    name: "0010_contract_device_tag",
     phase: MigrationPhase::Contract,
     release: "0.3.0",
-    requires: 8,
+    requires: 9,
 };
 
 fn next_release() -> Vec<DialectMigration> {
@@ -312,7 +314,7 @@ fn live_postgres_start_upgrade_and_rollback() {
         .unwrap();
 
     runtime.check_runtime_schema().unwrap();
-    assert_eq!(runtime.check_runtime_schema_health().unwrap(), 7);
+    assert_eq!(runtime.check_runtime_schema_health().unwrap(), 8);
 
     owner
         .execute_simple("ALTER ROLE grdr_runtime BYPASSRLS;", timeout)
@@ -329,7 +331,7 @@ fn live_postgres_start_upgrade_and_rollback() {
         .execute_simple("ALTER ROLE grdr_runtime NOBYPASSRLS;", timeout)
         .unwrap();
 
-    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4, 5, 6, 7, 8]);
     let org = SingleCtx::new(OrgId::new("org-live").unwrap());
     let ctx = TenantCtx::Single(org.clone());
     let other = TenantCtx::Single(SingleCtx::new(OrgId::new("org-other").unwrap()));
@@ -405,18 +407,25 @@ fn live_postgres_start_upgrade_and_rollback() {
     assert!(cross_org.message.contains("row-level security"));
     assert_eq!(runtime.get_kv(&other, "schema-test", "key").unwrap(), None);
 
+    let operator_dsn = std::env::var("GRDR_TEST_PG_OPERATOR_DSN").unwrap();
+    let operator = PostgresOperatorStore::connect(
+        PostgresConfig::parse_dsn(&operator_dsn)
+            .unwrap()
+            .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault),
+    )
+    .unwrap();
     assert!(
-        runtime
+        operator
             .put_operator_kv_if_unchanged("operator.test", "op-k1", None, "{\"rev\":1}")
             .unwrap()
     );
     assert!(
-        !runtime
+        !operator
             .put_operator_kv_if_unchanged("operator.test", "op-k1", None, "{\"rev\":9}")
             .unwrap()
     );
     assert!(
-        runtime
+        operator
             .put_operator_kv_if_unchanged(
                 "operator.test",
                 "op-k1",
@@ -426,37 +435,36 @@ fn live_postgres_start_upgrade_and_rollback() {
             .unwrap()
     );
     assert_eq!(
-        runtime.get_operator_kv("operator.test", "op-k1").unwrap(),
+        operator.get_operator_kv("operator.test", "op-k1").unwrap(),
         Some("{\"rev\": 2}".into())
     );
-    let op_rows = runtime.list_operator_kv("operator.test").unwrap();
-    assert_eq!(op_rows.len(), 1);
+    assert_eq!(operator.list_operator_kv("operator.test").unwrap().len(), 1);
+
     let tenant_session = PgConnectionPool::new(runtime.config()).unwrap();
-    let seen = tenant_session
-        .execute_simple(
-            "SELECT set_config('app.org_id', 'org-live', false);
-             SELECT count(*)::text FROM operator_kv;",
-            timeout,
-        )
-        .unwrap();
-    assert_eq!(
-        seen.last()
-            .and_then(|row| row.first())
-            .cloned()
-            .flatten()
-            .as_deref(),
-        Some("0"),
-        "a tenant session reads no operator_kv row"
-    );
+    for statement in [
+        "SELECT count(*)::text FROM operator_kv;",
+        "SELECT set_config('grdr.realm', 'operator', false);
+         SELECT count(*)::text FROM operator_kv;",
+        "SELECT set_config('grdr.realm', 'operator', false);
+         INSERT INTO operator_kv (namespace, entry_key, value_json, updated_at)
+         VALUES ('operator.audit', 'forged', '{}'::jsonb, NOW());",
+        "SELECT set_config('grdr.realm', 'operator', false);
+         UPDATE operator_kv SET value_json = '{}'::jsonb;",
+        "SELECT set_config('grdr.realm', 'operator', false);
+         DELETE FROM operator_kv;",
+    ] {
+        let denied = tenant_session
+            .execute_simple(statement, timeout)
+            .unwrap_err();
+        assert!(
+            denied.message.contains("permission denied"),
+            "a tenant session, even one that declares the operator realm, is refused: {}",
+            denied.message
+        );
+    }
     assert!(
-        tenant_session
-            .execute_simple(
-                "INSERT INTO operator_kv (namespace, entry_key, value_json, updated_at)
-                 VALUES ('operator.audit', 'forged', '{}'::jsonb, NOW());",
-                timeout,
-            )
-            .is_err(),
-        "a tenant session cannot write operator_kv"
+        runtime.get_operator_kv("operator.test", "op-k1").is_err(),
+        "the tenant pool cannot read operator records through the port either"
     );
     assert!(
         runtime
@@ -464,24 +472,58 @@ fn live_postgres_start_upgrade_and_rollback() {
             .unwrap()
             .is_none()
     );
+    let privileges = owner
+        .execute_simple(
+            "SELECT has_table_privilege('grdr_runtime', 'operator_kv', 'SELECT')::text,
+                    has_any_column_privilege('grdr_runtime', 'operator_kv', 'SELECT')::text,
+                    has_table_privilege('grdr_operator', 'operator_kv', 'SELECT, INSERT, UPDATE, DELETE')::text,
+                    has_table_privilege('grdr_operator', 'device', 'SELECT')::text;",
+            timeout,
+        )
+        .unwrap();
+    assert_eq!(
+        privileges.first().cloned().unwrap_or_default(),
+        ["false", "false", "true", "false"].map(|v| Some(v.to_owned())),
+        "only grdr_operator holds operator_kv, and it holds nothing else"
+    );
     assert!(
-        !runtime
+        !operator
             .delete_operator_kv_if_unchanged("operator.test", "op-k1", "{\"rev\":1}")
             .unwrap(),
         "a conditional delete leaves a changed entry"
     );
     assert!(
-        runtime
+        operator
             .delete_operator_kv_if_unchanged("operator.test", "op-k1", "{\"rev\": 2}")
             .unwrap()
     );
     assert_eq!(
-        runtime.get_operator_kv("operator.test", "op-k1").unwrap(),
+        operator.get_operator_kv("operator.test", "op-k1").unwrap(),
         None
     );
-    runtime
+    operator
         .delete_operator_kv("operator.test", "op-k1")
         .unwrap();
+
+    owner
+        .execute_simple("GRANT SELECT ON operator_kv TO grdr_runtime;", timeout)
+        .unwrap();
+    assert_eq!(
+        runtime.check_runtime_schema().unwrap_err().code,
+        CODE_PG_RLS,
+        "a runtime role that regains operator_kv is refused at start-up"
+    );
+    owner
+        .execute_simple("REVOKE SELECT ON operator_kv FROM grdr_runtime;", timeout)
+        .unwrap();
+    owner
+        .execute_simple("GRANT SELECT ON device TO grdr_operator;", timeout)
+        .unwrap();
+    assert_eq!(operator.check_role().unwrap_err().code, CODE_PG_RLS);
+    owner
+        .execute_simple("REVOKE SELECT ON device FROM grdr_operator;", timeout)
+        .unwrap();
+    operator.check_role().unwrap();
 
     let mut failing = POSTGRES_MIGRATIONS.to_vec();
     failing.push(DialectMigration {
@@ -494,14 +536,14 @@ fn live_postgres_start_upgrade_and_rollback() {
         .apply_schema_catalogue(&failing, SchemaApply::Additive)
         .unwrap_err();
     assert_eq!(failed.code, grdr_rel_postgres::CODE_PG_MIGRATION);
-    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4, 5, 6, 7, 8]);
 
     let next = next_release();
     let report = connect(&dsn)
         .unwrap()
         .apply_schema_catalogue(&next, SchemaApply::Additive)
         .unwrap();
-    assert_eq!(report.status.database_version, 8);
+    assert_eq!(report.status.database_version, 9);
     assert_eq!(report.status.pending[0].phase, MigrationPhase::Contract);
     let status = old.schema_status().unwrap();
     assert!(status.is_runnable());
@@ -515,5 +557,5 @@ fn live_postgres_start_upgrade_and_rollback() {
         .unwrap();
     let err = runtime.check_runtime_schema().unwrap_err();
     assert_eq!(err.code, CODE_MIGRATION_SCHEMA_TOO_NEW);
-    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(versions(&old).unwrap(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
 }
