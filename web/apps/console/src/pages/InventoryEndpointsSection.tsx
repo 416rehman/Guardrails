@@ -21,6 +21,7 @@ import {
   VStack,
 } from "@grdr/ui";
 import { CursorPagerBar, formatRangeLabel } from "../components/PagerBar";
+import { DeviceTelemetryCell } from "./DeviceTelemetryCell";
 import { aipQuote, useServerPage } from "../components/useServerPage";
 import type { ConsoleSearchParams } from "../searchSchema";
 
@@ -363,6 +364,7 @@ export function InventoryEndpointsSection({
                   <th>Hook status</th>
                   <th>Agents / MCPs</th>
                   <th>Status</th>
+                  <th>Activity record</th>
                   <th>Assurance matrix</th>
                 </tr>
               </thead>
@@ -394,6 +396,7 @@ export function InventoryEndpointsSection({
                     </td>
                     <td data-label="Agents / MCPs" className="tabular">{device.agents.length} / {device.mcp_servers.length}</td>
                     <td data-label="Status"><StatusInline tone={device.online ? "allow" : "neutral"} dot label={device.online ? "Online" : "Offline"} /></td>
+                    <td data-label="Activity record"><DeviceTelemetryCell device={device} /></td>
                     <td data-label="Assurance matrix">
                       <Button
                         size="sm"

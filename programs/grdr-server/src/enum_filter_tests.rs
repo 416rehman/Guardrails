@@ -384,6 +384,7 @@ async fn seed_exhaustive_state() -> AppState {
             last_seen: now,
             public_key: None,
             last_refusal: None,
+            telemetry: Default::default(),
         },
         Device {
             id: "dev-enum-02".into(),
@@ -402,6 +403,7 @@ async fn seed_exhaustive_state() -> AppState {
             last_seen: now,
             public_key: None,
             last_refusal: None,
+            telemetry: Default::default(),
         },
     ];
 

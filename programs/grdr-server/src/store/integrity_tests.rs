@@ -15,7 +15,7 @@ use grdr_model::{
     RuleMatch, SignatureStatus, SigningKeypairExt as _, verify_pack, verify_receipt,
 };
 use grdr_wire::checkin_reply::decode_checkin_reply;
-use grdr_wire::device_request::{CHECKIN_PATH, INGEST_PATH};
+use grdr_wire::device_request::{CHECKIN_PATH, PUSH_BATCH_PATH};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -313,8 +313,12 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
     endpoint.key.sign_receipt(&mut receipt).unwrap();
     let request = |receipt| {
         endpoint.request(
-            INGEST_PATH,
-            &json!({"deviceId": endpoint.id, "receipts": [receipt_to_proto(receipt)]}),
+            PUSH_BATCH_PATH,
+            &crate::device_auth_tests::next_window(
+                &state,
+                &endpoint.id,
+                json!({"deviceId": endpoint.id, "receipts": [receipt_to_proto(receipt)]}),
+            ),
             None,
         )
     };
@@ -326,7 +330,7 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
     );
     let (status, body) = post(&app, request(&receipt)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["accepted"], 1);
+    assert_eq!(body["acks"][0]["status"], "LANE_ACK_STATUS_DURABLE");
     drop(app);
     drop(state);
 

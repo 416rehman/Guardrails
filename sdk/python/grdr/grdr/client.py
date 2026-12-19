@@ -103,40 +103,6 @@ class GrdrClient:
                 raise ActionBlocked(receipt)
         return receipt
 
-    def report(
-        self,
-        agent_name: str,
-        action_class: str,
-        target: str,
-        verdict: Verdict,
-        *,
-        session_id: str | None = None,
-        summary: str | None = None,
-    ) -> dict[str, Any]:
-        """Report post-execution outcome telemetry back to the ingest endpoint."""
-        body = {
-            "device_id": os.environ.get("GRDR_DEVICE_ID", "sdk-local"),
-            "attempts": [
-                {
-                    "id": f"att_{uuid.uuid4().hex[:16]}",
-                    "session_id": session_id or "",
-                    "agent_name": agent_name,
-                    "action_class": action_class,
-                    "target": target,
-                    "summary": summary or "",
-                }
-            ],
-            "receipts": [
-                {
-                    "id": f"rcpt_{uuid.uuid4().hex[:16]}",
-                    "verdict": verdict.value,
-                    "rule_id": "sdk.post-report",
-                    "reason": summary or "post-action telemetry",
-                }
-            ],
-        }
-        return self._http_post(AGENT_ENDPOINTS["ingest"], body)
-
     def guard(
         self,
         *,
@@ -273,25 +239,6 @@ def session(agent_name: str, session_id: str | None = None) -> SessionHandle:
 
 def decide(attempt: DecideInput, *, raise_on_deny: bool = False) -> DecisionReceipt:
     return _default_client().decide(attempt, raise_on_deny=raise_on_deny)
-
-
-def report(
-    agent_name: str,
-    action_class: str,
-    target: str,
-    verdict: Verdict,
-    *,
-    session_id: str | None = None,
-    summary: str | None = None,
-) -> dict[str, Any]:
-    return _default_client().report(
-        agent_name,
-        action_class,
-        target,
-        verdict,
-        session_id=session_id,
-        summary=summary,
-    )
 
 
 def guard(

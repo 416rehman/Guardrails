@@ -114,36 +114,37 @@ async fn attempt_dedup_persists_past_500_ring_and_rejects_mismatched_replay() {
     let now = Timestamp::now();
 
     let spooled = make_attempt(&endpoint.id, "att-spooled-0", "sess-spooled-0", now);
-    let proof_0 = endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
-    let first = state
-        .ingest_batch(
-            &proof_0,
-            grdr_model::BatchEventsInput {
-                device_id: endpoint.id.clone(),
-                attempts: vec![spooled.clone()],
-                receipts: Vec::new(),
-            },
-        )
-        .await
-        .unwrap();
+    let proof_0 =
+        endpoint.endpoint_request(&state, grdr_wire::device_request::PUSH_BATCH_PATH, b"{}");
+    let first = crate::store::push_test_support::push_next(
+        &state,
+        &proof_0,
+        grdr_model::BatchEventsInput {
+            device_id: endpoint.id.clone(),
+            attempts: vec![spooled.clone()],
+            receipts: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(first.accepted, 1);
 
     let filler: Vec<ActionAttempt> = (1..=510)
         .map(|i| make_attempt(&endpoint.id, &format!("att-fill-{i}"), "sess-fill", now))
         .collect();
     let proof_fill =
-        endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
-    state
-        .ingest_batch(
-            &proof_fill,
-            grdr_model::BatchEventsInput {
-                device_id: endpoint.id.clone(),
-                attempts: filler,
-                receipts: Vec::new(),
-            },
-        )
-        .await
-        .unwrap();
+        endpoint.endpoint_request(&state, grdr_wire::device_request::PUSH_BATCH_PATH, b"{}");
+    crate::store::push_test_support::push_next(
+        &state,
+        &proof_fill,
+        grdr_model::BatchEventsInput {
+            device_id: endpoint.id.clone(),
+            attempts: filler,
+            receipts: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
 
     let count_before = state
         .sessions()
@@ -153,18 +154,18 @@ async fn attempt_dedup_persists_past_500_ring_and_rejects_mismatched_replay() {
         .map_or(0, |s| s.total_actions);
 
     let proof_replay =
-        endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
-    let replay_res = state
-        .ingest_batch(
-            &proof_replay,
-            grdr_model::BatchEventsInput {
-                device_id: endpoint.id.clone(),
-                attempts: vec![spooled.clone()],
-                receipts: Vec::new(),
-            },
-        )
-        .await
-        .unwrap();
+        endpoint.endpoint_request(&state, grdr_wire::device_request::PUSH_BATCH_PATH, b"{}");
+    let replay_res = crate::store::push_test_support::push_next(
+        &state,
+        &proof_replay,
+        grdr_model::BatchEventsInput {
+            device_id: endpoint.id.clone(),
+            attempts: vec![spooled.clone()],
+            receipts: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(replay_res.accepted, 1);
     let count_after = state
         .sessions()
@@ -177,18 +178,18 @@ async fn attempt_dedup_persists_past_500_ring_and_rejects_mismatched_replay() {
     let mut tampered = spooled;
     tampered.target = "cat /etc/shadow".into();
     let proof_tamper =
-        endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
-    let tamper_err = state
-        .ingest_batch(
-            &proof_tamper,
-            grdr_model::BatchEventsInput {
-                device_id: endpoint.id.clone(),
-                attempts: vec![tampered],
-                receipts: Vec::new(),
-            },
-        )
-        .await
-        .unwrap_err();
+        endpoint.endpoint_request(&state, grdr_wire::device_request::PUSH_BATCH_PATH, b"{}");
+    let tamper_err = crate::store::push_test_support::push_next(
+        &state,
+        &proof_tamper,
+        grdr_model::BatchEventsInput {
+            device_id: endpoint.id.clone(),
+            attempts: vec![tampered],
+            receipts: Vec::new(),
+        },
+    )
+    .await
+    .unwrap_err();
     assert_eq!(
         tamper_err.code,
         crate::store::device_credentials::CODE_DEVICE_FORBIDDEN
@@ -208,18 +209,18 @@ async fn failed_bus_commit_rolls_back_sqlite_finding_session_and_dedup() {
 
         let seed_attempt = make_attempt(&endpoint.id, "att-init-1", "sess-init-1", now);
         let seed_proof =
-            endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
-        state
-            .ingest_batch(
-                &seed_proof,
-                grdr_model::BatchEventsInput {
-                    device_id: endpoint.id.clone(),
-                    attempts: vec![seed_attempt],
-                    receipts: Vec::new(),
-                },
-            )
-            .await
-            .unwrap();
+            endpoint.endpoint_request(&state, grdr_wire::device_request::PUSH_BATCH_PATH, b"{}");
+        crate::store::push_test_support::push_next(
+            &state,
+            &seed_proof,
+            grdr_model::BatchEventsInput {
+                device_id: endpoint.id.clone(),
+                attempts: vec![seed_attempt],
+                receipts: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
 
         state
             .storage
@@ -232,17 +233,17 @@ async fn failed_bus_commit_rolls_back_sqlite_finding_session_and_dedup() {
             sign_policy_violation_receipt(&endpoint, &fail_attempt, "rcpt-rb-1", None, now);
 
         let fail_proof =
-            endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
-        let err = state
-            .ingest_batch(
-                &fail_proof,
-                grdr_model::BatchEventsInput {
-                    device_id: endpoint.id.clone(),
-                    attempts: vec![fail_attempt.clone()],
-                    receipts: vec![fail_receipt.clone()],
-                },
-            )
-            .await;
+            endpoint.endpoint_request(&state, grdr_wire::device_request::PUSH_BATCH_PATH, b"{}");
+        let err = crate::store::push_test_support::push_next(
+            &state,
+            &fail_proof,
+            grdr_model::BatchEventsInput {
+                device_id: endpoint.id.clone(),
+                attempts: vec![fail_attempt.clone()],
+                receipts: vec![fail_receipt.clone()],
+            },
+        )
+        .await;
         assert!(err.is_err(), "stale bus fence must fail ingest_batch");
         (
             Some(fail_attempt),
@@ -268,19 +269,23 @@ async fn failed_bus_commit_rolls_back_sqlite_finding_session_and_dedup() {
 
     let endpoint = TestEndpoint::with_key(&reopened, dev_key.unwrap(), dev_id.clone());
     let retry_proof =
-        endpoint.endpoint_request(&reopened, grdr_wire::device_request::INGEST_PATH, b"{}");
-    let retry_ok = reopened
-        .ingest_batch(
-            &retry_proof,
-            grdr_model::BatchEventsInput {
-                device_id: dev_id,
-                attempts: vec![spooled_attempt.unwrap()],
-                receipts: vec![spooled_receipt.unwrap()],
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(retry_ok.findings_created, 1);
+        endpoint.endpoint_request(&reopened, grdr_wire::device_request::PUSH_BATCH_PATH, b"{}");
+    let retry_ok = crate::store::push_test_support::push_next(
+        &reopened,
+        &retry_proof,
+        grdr_model::BatchEventsInput {
+            device_id: dev_id,
+            attempts: vec![spooled_attempt.unwrap()],
+            receipts: vec![spooled_receipt.unwrap()],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        retry_ok.status,
+        grdr_proto::canonical::ingest::LaneAckStatus::Durable
+    );
+    assert_eq!(reopened.inner.read().await.findings.len(), 1);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -332,18 +337,18 @@ async fn failed_bus_commit_does_not_leak_to_event_feed_or_outbox() {
 
         let seed_attempt = make_attempt(&endpoint.id, "att-b1-init", "sess-b1-init", now);
         let seed_proof =
-            endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
-        state
-            .ingest_batch(
-                &seed_proof,
-                grdr_model::BatchEventsInput {
-                    device_id: endpoint.id.clone(),
-                    attempts: vec![seed_attempt],
-                    receipts: Vec::new(),
-                },
-            )
-            .await
-            .unwrap();
+            endpoint.endpoint_request(&state, grdr_wire::device_request::PUSH_BATCH_PATH, b"{}");
+        crate::store::push_test_support::push_next(
+            &state,
+            &seed_proof,
+            grdr_model::BatchEventsInput {
+                device_id: endpoint.id.clone(),
+                attempts: vec![seed_attempt],
+                receipts: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(worker.snapshot_destination(&org, "b1-sink").queued_count, 0);
 
         state
@@ -356,17 +361,17 @@ async fn failed_bus_commit_does_not_leak_to_event_feed_or_outbox() {
         let fail_receipt =
             sign_policy_violation_receipt(&endpoint, &fail_attempt, "rcpt-b1-rb", None, now);
         let fail_proof =
-            endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
-        let err = state
-            .ingest_batch(
-                &fail_proof,
-                grdr_model::BatchEventsInput {
-                    device_id: endpoint.id.clone(),
-                    attempts: vec![fail_attempt.clone()],
-                    receipts: vec![fail_receipt.clone()],
-                },
-            )
-            .await;
+            endpoint.endpoint_request(&state, grdr_wire::device_request::PUSH_BATCH_PATH, b"{}");
+        let err = crate::store::push_test_support::push_next(
+            &state,
+            &fail_proof,
+            grdr_model::BatchEventsInput {
+                device_id: endpoint.id.clone(),
+                attempts: vec![fail_attempt.clone()],
+                receipts: vec![fail_receipt.clone()],
+            },
+        )
+        .await;
         assert!(err.is_err());
         assert_eq!(
             worker.snapshot_destination(&org, "b1-sink").queued_count,
@@ -383,19 +388,23 @@ async fn failed_bus_commit_does_not_leak_to_event_feed_or_outbox() {
     let org = resolve_org_id(DEFAULT_TENANT).expect("org");
     let endpoint = TestEndpoint::with_key(&reopened, dev_key, dev_id.clone());
     let retry_proof =
-        endpoint.endpoint_request(&reopened, grdr_wire::device_request::INGEST_PATH, b"{}");
-    let ok = reopened
-        .ingest_batch(
-            &retry_proof,
-            grdr_model::BatchEventsInput {
-                device_id: dev_id,
-                attempts: vec![spooled_attempt],
-                receipts: vec![spooled_receipt],
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(ok.findings_created, 1);
+        endpoint.endpoint_request(&reopened, grdr_wire::device_request::PUSH_BATCH_PATH, b"{}");
+    let ok = crate::store::push_test_support::push_next(
+        &reopened,
+        &retry_proof,
+        grdr_model::BatchEventsInput {
+            device_id: dev_id,
+            attempts: vec![spooled_attempt],
+            receipts: vec![spooled_receipt],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ok.status,
+        grdr_proto::canonical::ingest::LaneAckStatus::Durable
+    );
+    assert_eq!(reopened.inner.read().await.findings.len(), 1);
     assert!(
         worker.snapshot_destination(&org, "b1-sink").queued_count >= 1,
         "committed retry must publish finding/receipt to registered outbox sink"
@@ -525,18 +534,18 @@ async fn a_pod_workload_is_kept_only_on_attempts_of_the_node_that_sent_it() {
     attempt.control_point = ControlPoint::Sensor;
     attempt.workload = Some(Box::new(workload.clone()));
 
-    let proof = node.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
-    let accepted = state
-        .ingest_batch(
-            &proof,
-            grdr_model::BatchEventsInput {
-                device_id: node.id.clone(),
-                attempts: vec![attempt.clone()],
-                receipts: Vec::new(),
-            },
-        )
-        .await
-        .unwrap();
+    let proof = node.endpoint_request(&state, grdr_wire::device_request::PUSH_BATCH_PATH, b"{}");
+    let accepted = crate::store::push_test_support::push_next(
+        &state,
+        &proof,
+        grdr_model::BatchEventsInput {
+            device_id: node.id.clone(),
+            attempts: vec![attempt.clone()],
+            receipts: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(accepted.accepted, 1);
     let stored = state
         .inner
@@ -551,18 +560,18 @@ async fn a_pod_workload_is_kept_only_on_attempts_of_the_node_that_sent_it() {
     let mut foreign = attempt;
     foreign.id = "att-pod-2".into();
     foreign.device_id = other.id.clone();
-    let proof = node.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
-    let refused = state
-        .ingest_batch(
-            &proof,
-            grdr_model::BatchEventsInput {
-                device_id: node.id.clone(),
-                attempts: vec![foreign],
-                receipts: Vec::new(),
-            },
-        )
-        .await
-        .unwrap_err();
+    let proof = node.endpoint_request(&state, grdr_wire::device_request::PUSH_BATCH_PATH, b"{}");
+    let refused = crate::store::push_test_support::push_next(
+        &state,
+        &proof,
+        grdr_model::BatchEventsInput {
+            device_id: node.id.clone(),
+            attempts: vec![foreign],
+            receipts: Vec::new(),
+        },
+    )
+    .await
+    .unwrap_err();
     assert_eq!(
         refused.code,
         crate::store::device_credentials::CODE_DEVICE_FORBIDDEN

@@ -25,12 +25,17 @@ pub(crate) use device_audit::AUDIT_ACCESS;
 mod device_credential_lifecycle;
 pub(crate) mod device_credentials;
 mod device_inventory;
+pub(crate) mod gap_findings;
 #[cfg(test)]
 mod ingest_hardening_tests;
 mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+mod lane_sequence;
+pub(crate) mod lane_stream;
+#[cfg(test)]
+mod lane_stream_tests;
 pub(crate) mod operations;
 pub(crate) mod operator_ceiling;
 mod operator_realm;
@@ -39,6 +44,12 @@ mod persistence;
 mod policy_audit;
 pub(crate) mod policy_ops;
 pub mod profile;
+pub(crate) mod push_batch;
+#[cfg(test)]
+mod push_batch_tests;
+mod push_receipts;
+#[cfg(test)]
+pub(crate) mod push_test_support;
 mod query_ir;
 mod receipt_audit;
 mod receipt_dedup;

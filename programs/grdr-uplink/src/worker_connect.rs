@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 
 use grdr_crypto::sha256_hex;
-use grdr_proto::api::verdict::IngestBatchResponse;
+use grdr_proto::canonical::ingest::{LaneAckStatus, PushBatchResponse};
 use grdr_wire::device_request::{CHECKIN_PATH, DEVICE_NOT_ENROLLED, ENROL_DEVICE_PATH};
 use grdr_wire::messages::{UplinkCommandFrame, UplinkEventFrame};
 use serde_json::Value;
@@ -25,7 +25,7 @@ use crate::worker_http::{LiveEnv, checkin_unverified};
 use crate::worker_pool::WorkerHttpPool;
 use crate::worker_verify::{CheckInDirective, check_and_record_replay, degraded_event};
 use crate::worker_wire::{
-    append_rpc_path, build_bound_request_headers, extract_signed_response_headers,
+    append_rpc_path, build_bound_request_headers, extract_signed_response_headers, lane_from_proto,
 };
 
 pub(crate) fn decode_configure_auth_payload(raw: &[u8]) -> Result<OutboundAuth, UplinkError> {
@@ -91,27 +91,55 @@ pub(crate) fn configure_transport(
     }
 }
 
-pub(crate) fn apply_connect_ingest_ack(
+/// Moves the lane's watermarks to what a verified `PushBatch` reply says the server holds.
+/// Only the server's contiguous watermark counts: a reply that reports a gap still advances to
+/// the number before it, so the spool keeps what the server has not confirmed.
+pub(crate) fn apply_push_ack(
     watermarks: &mut WatermarkTracker,
+    device_id: &str,
     lane: Lane,
-    last_seq: u64,
-    expected_count: usize,
     body: &[u8],
 ) -> Result<(WatermarkAdvance, String), UplinkError> {
-    let ack: IngestBatchResponse =
-        serde_json::from_slice(body).map_err(|e| UplinkError::AckUnverified {
-            reason: format!("Connect IngestBatchResponse JSON invalid: {e}"),
-        })?;
-    let accepted = usize::try_from(ack.accepted).unwrap_or(0);
-    if accepted < expected_count {
+    let reject = |watermarks: &mut WatermarkTracker, reason: String| {
         let _ = watermarks.reject_unverified_ack();
-        return Err(UplinkError::AckUnverified {
-            reason: format!(
-                "Connect IngestBatchResponse accepted {accepted} of {expected_count} record(s)"
+        UplinkError::AckUnverified { reason }
+    };
+    let ack: PushBatchResponse = serde_json::from_slice(body)
+        .map_err(|e| reject(watermarks, format!("PushBatchResponse JSON invalid: {e}")))?;
+    if ack.device_id != device_id {
+        return Err(reject(
+            watermarks,
+            format!(
+                "PushBatchResponse is for device '{}', not '{device_id}'",
+                ack.device_id
             ),
-        });
+        ));
     }
-    let advance = watermarks.apply_verified_ack_for_lane(lane, last_seq, last_seq, "connect");
+    let Some(lane_ack) = ack
+        .acks
+        .iter()
+        .find(|a| lane_from_proto(a.lane) == Some(lane))
+    else {
+        return Err(reject(
+            watermarks,
+            format!("PushBatchResponse has no acknowledgement for lane {lane:?}"),
+        ));
+    };
+    match LaneAckStatus::try_from(lane_ack.status) {
+        Ok(LaneAckStatus::Durable | LaneAckStatus::Duplicate | LaneAckStatus::GapDetected) => {}
+        other => {
+            return Err(reject(
+                watermarks,
+                format!("PushBatchResponse refused the batch ({other:?})"),
+            ));
+        }
+    }
+    let advance = watermarks.apply_verified_ack_for_lane(
+        lane,
+        lane_ack.acked_through,
+        lane_ack.durable_through,
+        &ack.server_epoch.to_string(),
+    );
     Ok((advance, sha256_hex(body)))
 }
 
@@ -279,6 +307,7 @@ mod tests {
         DeviceCheckinResponse, InstallProfile, KillSwitchState, TrustedKeyInfo, Verdict,
     };
     use grdr_os_clock::SystemClock;
+    use grdr_proto::canonical::ingest::LaneAck;
     use grdr_wire::checkin_reply::{checkin_reply_to_proto, sign_checkin_reply};
     use grdr_wire::messages::UplinkCommandFrame;
     use jiff::Timestamp;
@@ -586,6 +615,7 @@ mod tests {
                 last_seen: now_ts,
                 public_key: None,
                 last_refusal: None,
+                telemetry: Default::default(),
             },
             packs: Vec::new(),
             grants: Vec::new(),
@@ -600,9 +630,16 @@ mod tests {
         };
         let checkin_bytes =
             serde_json::to_vec(&checkin_reply_to_proto(&checkin_resp)).expect("checkin json");
-        let ingest_ok = serde_json::to_vec(&IngestBatchResponse {
-            accepted: 1,
-            findings_created: 0,
+        let ingest_ok = serde_json::to_vec(&PushBatchResponse {
+            device_id: "dev-connect-1".to_owned(),
+            acks: vec![LaneAck {
+                lane: grdr_proto::canonical::common_types::Lane::Decision as i32,
+                acked_through: 1,
+                durable_through: 1,
+                status: LaneAckStatus::Durable as i32,
+                expected_seq: 2,
+            }],
+            ..PushBatchResponse::default()
         })
         .expect("ingest ok");
         let fleet_kp = SigningKeypair::generate().expect("fleet kp");
@@ -737,6 +774,7 @@ mod tests {
         })
         .expect("rcp json");
         let flush_1 = serde_json::to_vec(&serde_json::json!({
+            "epoch": 1,
             "records": [{"seq": 1, "entry_hash_hex": sha256_hex(&rcp_bytes), "payload": rcp_bytes}],
             "server_url": live_url,
         }))
@@ -777,10 +815,7 @@ mod tests {
         assert!(!first.body.is_empty());
         assert!(first.headers.contains_key("signature"));
         let second = seen.get(1).expect("second request");
-        assert_eq!(
-            second.path,
-            "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch"
-        );
+        assert_eq!(second.path, grdr_wire::device_request::PUSH_BATCH_PATH);
 
         // Live signed RFC 9421 + x-grdr-checkin-signature response passes verification over HTTP.
         let req_nonce = grdr_wire::generate_nonce().expect("nonce");
@@ -927,6 +962,7 @@ mod tests {
                     last_seen: now_ts,
                     public_key: None,
                     last_refusal: None,
+                    telemetry: Default::default(),
                 },
                 packs: Vec::new(),
                 grants: Vec::new(),
@@ -1264,6 +1300,7 @@ mod tests {
                         last_seen: now_ts,
                         public_key: None,
                         last_refusal: None,
+                        telemetry: Default::default(),
                     },
                     packs: Vec::new(),
                     grants: Vec::new(),
@@ -1415,5 +1452,52 @@ mod tests {
         assert_eq!(seen[4].path, CHECKIN_PATH);
         assert_eq!(seen[5].path, CHECKIN_PATH);
         let _ = std::fs::remove_dir_all(&stage_dir);
+    }
+
+    fn ack_body(device: &str, lane: Lane, status: LaneAckStatus, acked: u64) -> Vec<u8> {
+        serde_json::to_vec(&PushBatchResponse {
+            device_id: device.to_owned(),
+            acks: vec![LaneAck {
+                lane: crate::worker_wire::lane_to_proto(lane),
+                acked_through: acked,
+                durable_through: acked,
+                status: status as i32,
+                expected_seq: acked.saturating_add(1),
+            }],
+            ..PushBatchResponse::default()
+        })
+        .expect("ack json")
+    }
+
+    #[test]
+    fn a_reply_moves_the_lane_watermark_to_the_servers_contiguous_number() {
+        let mut marks = WatermarkTracker::new();
+        for status in [
+            LaneAckStatus::Durable,
+            LaneAckStatus::Duplicate,
+            LaneAckStatus::GapDetected,
+        ] {
+            let body = ack_body("dev-1", Lane::Spine, status, 2);
+            apply_push_ack(&mut marks, "dev-1", Lane::Spine, &body).expect("ack");
+            assert_eq!(marks.durable_through_for(Lane::Spine), 2, "{status:?}");
+        }
+        assert_eq!(marks.durable_through_for(Lane::Decision), 0);
+    }
+
+    #[test]
+    fn a_reply_for_another_device_lane_or_refusal_moves_nothing() {
+        let mut marks = WatermarkTracker::new();
+        let bodies = [
+            ack_body("dev-2", Lane::Spine, LaneAckStatus::Durable, 5),
+            ack_body("dev-1", Lane::Bulk, LaneAckStatus::Durable, 5),
+            ack_body("dev-1", Lane::Spine, LaneAckStatus::Shed, 5),
+            ack_body("dev-1", Lane::Spine, LaneAckStatus::OutOfOrder, 5),
+            b"not json".to_vec(),
+        ];
+        for body in bodies {
+            let refused = apply_push_ack(&mut marks, "dev-1", Lane::Spine, &body);
+            assert!(matches!(refused, Err(UplinkError::AckUnverified { .. })));
+        }
+        assert_eq!(marks.durable_through_for(Lane::Spine), 0);
     }
 }

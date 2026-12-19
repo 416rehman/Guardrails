@@ -124,6 +124,7 @@ fn device(id: &str) -> Device {
         last_seen: Timestamp::from_second(1_700_000_000).unwrap(),
         public_key: None,
         last_refusal: None,
+        telemetry: Default::default(),
     }
 }
 

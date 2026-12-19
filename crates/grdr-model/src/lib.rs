@@ -40,6 +40,7 @@ pub mod secret_markers;
 mod secret_spans;
 pub mod session_join;
 pub mod signing;
+pub mod telemetry_gap;
 mod trace;
 pub mod update;
 pub mod yaml;
@@ -80,6 +81,7 @@ pub use secret_markers::{
     CODE_SECRET_MARKERS, SecretMarkerError, SecretMarkerPack, SecretSpans, default_secret_markers,
 };
 pub use signing::*;
+pub use telemetry_gap::*;
 pub use trace::{is_target_fingerprint, receipt_target_fingerprint};
 pub use update::{
     UnknownUpdateAuthority, UnknownUpdateOutcome, UpdateAttemptOutcome, UpdateAuthority,

@@ -5,5 +5,4 @@
 
 AGENT_ENDPOINTS: dict[str, str] = {
     "guard": "/v1/guard",
-    "ingest": "/v1/ingest",
 }

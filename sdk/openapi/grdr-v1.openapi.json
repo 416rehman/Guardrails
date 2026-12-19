@@ -204,47 +204,6 @@
         }
       }
     },
-    "/ingest": {
-      "post": {
-        "summary": "Ingest authenticated device telemetry",
-        "operationId": "ingest",
-        "x-grdr-plane": "device",
-        "security": [
-          {
-            "deviceSignature": []
-          }
-        ],
-        "x-grdr-agent-runtime": true,
-        "x-grdr-permission": "device.self.ingest",
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/ErrorResponse"
-          },
-          "401": {
-            "$ref": "#/components/responses/ErrorResponse"
-          },
-          "403": {
-            "$ref": "#/components/responses/ErrorResponse"
-          },
-          "412": {
-            "$ref": "#/components/responses/ErrorResponse"
-          },
-          "429": {
-            "$ref": "#/components/responses/ErrorResponse"
-          }
-        }
-      }
-    },
     "/devices": {
       "get": {
         "summary": "List devices with cursor pagination and AIP-160 filters",
@@ -3237,14 +3196,6 @@
       "method": "EvaluateBrowser",
       "connectPath": "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
       "permission": "verdict.evaluate",
-      "idempotency": "Unknown",
-      "mcpExposed": false
-    },
-    {
-      "service": "grdr.api.verdict.v1alpha1.VerdictService",
-      "method": "IngestBatch",
-      "connectPath": "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
-      "permission": "device.self.ingest",
       "idempotency": "Unknown",
       "mcpExposed": false
     },

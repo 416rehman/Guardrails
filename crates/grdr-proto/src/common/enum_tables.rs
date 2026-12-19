@@ -1167,6 +1167,16 @@ pub static GAP_REASON_VALUES: EnumValueTable = EnumValueTable {
             wire_name: "clock_jump",
         },
         EnumValueEntry {
+            number: 5,
+            proto_name: "GAP_REASON_SPOOL_FULL",
+            wire_name: "spool-full",
+        },
+        EnumValueEntry {
+            number: 6,
+            proto_name: "GAP_REASON_REINSTALL",
+            wire_name: "reinstall",
+        },
+        EnumValueEntry {
             number: 99,
             proto_name: "GAP_REASON_OTHER",
             wire_name: "other",
@@ -2005,6 +2015,23 @@ pub static TARGET_HEALTH_STATUS_VALUES: EnumValueTable = EnumValueTable {
     ],
 };
 
+pub static TELEMETRY_GAP_STATUS_VALUES: EnumValueTable = EnumValueTable {
+    enum_name: "TelemetryGapStatus",
+    unspecified_name: "TELEMETRY_GAP_STATUS_UNSPECIFIED",
+    entries: &[
+        EnumValueEntry {
+            number: 1,
+            proto_name: "TELEMETRY_GAP_STATUS_OPEN",
+            wire_name: "open",
+        },
+        EnumValueEntry {
+            number: 2,
+            proto_name: "TELEMETRY_GAP_STATUS_EXPLAINED",
+            wire_name: "explained",
+        },
+    ],
+};
+
 pub static VERDICT_VALUES: EnumValueTable = EnumValueTable {
     enum_name: "Verdict",
     unspecified_name: "VERDICT_UNSPECIFIED",
@@ -2136,6 +2163,7 @@ pub static COMMON_ENUM_TABLES: &[&EnumValueTable] = &[
     &SUBJECT_REQUEST_STATUS_VALUES,
     &TAMPER_GRADE_VALUES,
     &TARGET_HEALTH_STATUS_VALUES,
+    &TELEMETRY_GAP_STATUS_VALUES,
     &VERDICT_VALUES,
     &VISIBILITY_VALUES,
 ];

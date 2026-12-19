@@ -1004,6 +1004,7 @@ async fn mcp_inventory_and_coverage_isolate_tenants_and_exclude_unenrolled_devic
         last_seen: Timestamp::now(),
         public_key: None,
         last_refusal: None,
+        telemetry: Default::default(),
     };
 
     {

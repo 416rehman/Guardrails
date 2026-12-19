@@ -10,7 +10,9 @@ import {
   ASSURANCE_LEVEL_VALUES,
   CONTROL_POINT_VALUES,
   CONTROL_STRENGTH_VALUES,
+  GAP_REASON_VALUES,
   INSTALL_PROFILE_VALUES,
+  LANE_VALUES,
   MODE_VALUES,
   ON_FAILURE_VALUES,
   PROVENANCE_SOURCE_VALUES,
@@ -18,6 +20,7 @@ import {
   SESSION_LABEL_VALUES,
   SPAN_KIND_VALUES,
   TAMPER_GRADE_VALUES,
+  TELEMETRY_GAP_STATUS_VALUES,
   VERDICT_VALUES,
   VISIBILITY_VALUES,
 } from "./enum_tables";
@@ -42,6 +45,8 @@ import type {
   SessionLabel,
   SessionSummary,
   SpanKind,
+  TelemetryGap,
+  TelemetryGapStatus,
   TrustedKeyInfo,
   TurnSummary,
   UserProfile,
@@ -65,6 +70,12 @@ export function str(v: unknown, fallback = ""): string {
 
 export function optStr(v: unknown): string | null {
   return typeof v === "string" && v.length > 0 ? v : null;
+}
+
+export function optNum(v: unknown): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = num(v, Number.NaN);
+  return Number.isNaN(n) ? null : n;
 }
 
 export function strArr(v: unknown): string[] {
@@ -195,6 +206,29 @@ export function normDevice(raw: RawRecord): Device {
     user_id: optStr(raw.userId ?? raw.user_id),
     user_display: optStr(raw.userDisplay ?? raw.user_display),
     last_seen: str(raw.lastSeen ?? raw.last_seen),
+    telemetry_complete_through: optNum(
+      raw.telemetryCompleteThrough ?? raw.telemetry_complete_through,
+    ),
+    open_gap_count: num(raw.openGapCount ?? raw.open_gap_count),
+    telemetry_gaps: recArr(raw.telemetryGaps ?? raw.telemetry_gaps).map(normTelemetryGap),
+  };
+}
+
+function normTelemetryGap(raw: RawRecord): TelemetryGap {
+  return {
+    epoch: num(raw.epoch),
+    lane: enumWireValue(LANE_VALUES, raw.lane, "decision"),
+    start_seq: num(raw.startSeq ?? raw.start_seq),
+    end_seq: num(raw.endSeq ?? raw.end_seq),
+    status: enumWireValue(
+      TELEMETRY_GAP_STATUS_VALUES,
+      raw.status,
+      "open",
+    ) as TelemetryGapStatus,
+    reason: optStr(raw.reason)
+      ? enumWireValue(GAP_REASON_VALUES, raw.reason, "other")
+      : null,
+    detected_at: str(raw.detectedAt ?? raw.detected_at),
   };
 }
 

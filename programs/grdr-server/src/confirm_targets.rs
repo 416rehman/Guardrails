@@ -60,8 +60,9 @@ use grdr_proto::api::tenancy::{
     CreateRoleRequest, DeleteRoleRequest, GetPrivacyConfigRequest, GetUserRequest,
     ListRolesRequest, ListUsersRequest, UpdatePrivacyConfigRequest, UpdateRoleRequest,
 };
-use grdr_proto::api::verdict::{EvaluateBrowserRequest, EvaluateRequest, IngestBatchRequest};
+use grdr_proto::api::verdict::{EvaluateBrowserRequest, EvaluateRequest};
 use grdr_proto::canonical::fleet::{PendingCommandsRequest, ReportUpdateRequest};
+use grdr_proto::canonical::ingest::PushBatchRequest;
 use grdr_proto::canonical::operator::ListOperatorAuditRequest;
 use grdr_proto::common::{ConfirmClass, KillAction, MethodDescriptor};
 use serde::{Deserialize, Serialize};
@@ -250,7 +251,7 @@ impl_non_typed_confirm_target!(
     // Verdict
     EvaluateRequest,
     EvaluateBrowserRequest,
-    IngestBatchRequest,
+    PushBatchRequest,
 );
 
 impl ConfirmRequestTarget for DeleteRuleRequest {

@@ -31,6 +31,27 @@ message CheckinRefusal {
   reserved 900 to 999;
 }
 
+// A range of telemetry records the server never received from a device, with the device's reason when it gave one.
+message TelemetryGapSummary {
+  // Device epoch the range belongs to.
+  uint64 epoch = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Telemetry lane the range belongs to.
+  Lane lane = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // First missing sequence number.
+  uint64 start_seq = 3 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Last missing sequence number.
+  uint64 end_seq = 4 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Open until the device explains the range or sends the records.
+  TelemetryGapStatus status = 5 [(data_class) = DATA_CLASS_DERIVED];
+  // Reason the device gave, for example spool-full.
+  optional GapReason reason = 6 [(data_class) = DATA_CLASS_DERIVED];
+  // RFC 3339 time the server first saw the range missing.
+  string detected_at = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Device-supplied reason text when the reason is GAP_REASON_OTHER.
+  optional string reason_other = 8 [(data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
 // Assurance dimensions describing endpoint visibility and enforcement strength.
 message AssuranceRecord {
   reserved 900 to 999;
@@ -160,6 +181,12 @@ message Device {
   optional TrustedKeyInfo public_key = 15 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Last check-in reply this device refused, until a later reply is accepted.
   optional CheckinRefusal last_refusal = 16 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Highest lane sequence number every telemetry lane has received or had explained without a hole.
+  optional uint64 telemetry_complete_through = 17 [(data_class) = DATA_CLASS_STRUCTURAL, (sortable) = true];
+  // Number of telemetry ranges still unexplained.
+  uint32 open_gap_count = 18 [(data_class) = DATA_CLASS_DERIVED, (filterable) = true, (sortable) = true];
+  // Open and device-explained telemetry gaps, newest epoch first.
+  repeated TelemetryGapSummary telemetry_gaps = 19 [(data_class) = DATA_CLASS_DERIVED];
   reserved 900 to 999;
 }
 

@@ -186,7 +186,6 @@ fn manifest_confirm_classes_match_rest_routes_and_proto_descriptors() {
 
     for op_id in [
         "guard",
-        "ingest",
         "update_finding",
         "replay_rule",
         "check_policy_change",

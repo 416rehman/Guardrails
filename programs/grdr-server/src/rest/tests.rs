@@ -563,7 +563,7 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         );
     }
 
-    // New REST endpoints: /v1/ingest, /v1/browser-policies, PUT /v1/kill-switch, and quoted ETags.
+    // New REST endpoints: /v1/browser-policies, PUT /v1/kill-switch, and quoted ETags.
     let bp_list = console_app
         .clone()
         .oneshot(
@@ -575,26 +575,6 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         .await
         .unwrap();
     assert_eq!(bp_list.status(), StatusCode::OK);
-
-    let ingest_resp = console_app
-        .clone()
-        .oneshot(
-            Request::post("/v1/ingest")
-                .header(header::AUTHORIZATION, "Bearer human-admin")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    serde_json::to_vec(&json!({
-                        "deviceId": "dev-1",
-                        "attempts": [],
-                        "receipts": []
-                    }))
-                    .unwrap(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(ingest_resp.status(), StatusCode::UNAUTHORIZED);
 
     let packs_resp = console_app
         .clone()
@@ -663,7 +643,7 @@ line2"
 }
 
 #[tokio::test]
-async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions() {
+async fn rest_browser_policy_kill_switch_webhook_gitops_and_rule_actions() {
     let mut principal_tokens = BTreeMap::new();
     principal_tokens.insert(
         "human-admin".into(),
@@ -704,32 +684,10 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
         ..Default::default()
     };
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let over_batch = state.limits.server.rest.max_batch_events + 1;
     let app = routes::build_console_router_with_security(state.clone(), None, security.clone());
     let operator_app = routes::build_operator_router_with_security(state, None, security);
 
-    // 1. Ingest requires device proof before processing the batch.
-    let ingest_resp = app
-        .clone()
-        .oneshot(
-            Request::post("/v1/ingest")
-                .header(header::AUTHORIZATION, "Bearer human-admin")
-                .header("idempotency-key", "idem-ingest-over")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    serde_json::to_vec(&json!({
-                        "device_id": "dev-1",
-                        "attempts": vec![json!({}); over_batch],
-                    }))
-                    .unwrap(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(ingest_resp.status(), StatusCode::UNAUTHORIZED);
-
-    // 2. Invalid update_browser_policy, put_kill_switch, and webhook :send-test payloads rejected.
+    // 1. Invalid update_browser_policy, put_kill_switch, and webhook :send-test payloads rejected.
     let bp_bad = oneshot_confirmed(
         &app,
         axum::http::Method::PUT,
