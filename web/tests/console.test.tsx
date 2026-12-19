@@ -723,35 +723,25 @@ const connectFixture: ConnectConfigResponse = {
   default_key_ttl_days: 30,
 };
 
-type SseListenerMap = Map<string, Set<() => void>>;
 const activeEventSources: MockEventSource[] = [];
 
 class MockEventSource {
   onopen: (() => void) | null = null;
   onerror: (() => void) | null = null;
-  listeners: SseListenerMap = new Map();
+  private onMessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
+  private sequence = 0;
 
   constructor() {
     activeEventSources.push(this);
   }
 
-  addEventListener(event: string, cb: () => void) {
-    let set = this.listeners.get(event);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(event, set);
-    }
-    set.add(cb);
+  addEventListener(_type: string, cb: (event: { data: string; lastEventId: string }) => void) {
+    this.onMessage = cb;
   }
 
-  removeEventListener(event: string, cb: () => void) {
-    this.listeners.get(event)?.delete(cb);
-  }
-
-  emit(event: string) {
-    for (const cb of this.listeners.get(event) ?? []) {
-      cb();
-    }
+  emit(topic: string) {
+    this.sequence += 1;
+    this.onMessage?.({ data: JSON.stringify({ topic }), lastEventId: `1-${this.sequence}` });
   }
 
   close() {}

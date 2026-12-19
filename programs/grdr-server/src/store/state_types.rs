@@ -136,12 +136,6 @@ pub struct StoreData {
     pub(crate) signed_baseline: Option<PolicyPack>,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct LiveStreamTicket {
-    pub ctx: crate::auth::AuthContext,
-    pub expires_at: Timestamp,
-}
-
 impl StoreData {
     /// The operator ceiling this replica enforces now.
     pub(crate) fn operator_ceiling(&self) -> OperatorCeiling {

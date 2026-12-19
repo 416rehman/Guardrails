@@ -838,7 +838,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
 
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
     let app = app_with(state.clone(), 1024 * 1024);
-    let mut rx = state.live_tx.subscribe();
+    let mut rx = state.live.firehose();
 
     let now = jiff::Timestamp::now();
     let future = jiff::Timestamp::from_second(now.as_second() + 3600).unwrap();
@@ -1569,8 +1569,10 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     }
     let bad_tenants: Vec<(&str, &str)> = live_events
         .iter()
-        .filter(|ev| ev.tenant != ALPHA_TENANT && ev.tenant != "org-beta")
-        .map(|ev| (ev.tenant.as_str(), ev.event.topic.as_str()))
+        .filter(|ev| {
+            ev.event.organisation_id != ALPHA_TENANT && ev.event.organisation_id != "org-beta"
+        })
+        .map(|ev| (ev.event.organisation_id.as_str(), ev.event.topic.as_str()))
         .collect();
     assert!(
         bad_tenants.is_empty(),
@@ -1581,7 +1583,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             .iter()
             .any(|ev| ev.event.topic == "kill_switch.updated"
                 && ev.event.summary.contains("release beta only")
-                && ev.tenant == ALPHA_TENANT),
+                && ev.event.organisation_id == ALPHA_TENANT),
         "org-beta kill_switch live event leaked to org-alpha"
     );
     for topic in [
@@ -1593,7 +1595,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
         assert!(
             live_events
                 .iter()
-                .any(|ev| ev.event.topic == topic && ev.tenant == ALPHA_TENANT),
+                .any(|ev| ev.event.topic == topic && ev.event.organisation_id == ALPHA_TENANT),
             "expected `{topic}` live event scoped to `{ALPHA_TENANT}`"
         );
     }
@@ -1674,7 +1676,7 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
             .collect()
     };
 
-    let mut rx = state.live_tx.subscribe();
+    let mut rx = state.live.firehose();
 
     // 1. Check-in with a refusal emits device.checkin_refused audit + live event under org-alpha,
     // and receives org-alpha's kill switch rather than DEFAULT_TENANT's.
@@ -2002,10 +2004,11 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
     }
     assert!(!live.is_empty());
     assert!(
-        live.iter().all(|ev| ev.tenant == ALPHA_TENANT),
+        live.iter()
+            .all(|ev| ev.event.organisation_id == ALPHA_TENANT),
         "all multi-org device/verdict/ingest live events must target {ALPHA_TENANT}: {:?}",
         live.iter()
-            .map(|ev| (&ev.tenant, &ev.event.topic))
+            .map(|ev| (&ev.event.organisation_id, &ev.event.topic))
             .collect::<Vec<_>>()
     );
     for topic in ["inventory.device", "session.verdict", "uplink.batch"] {

@@ -24,7 +24,8 @@ use grdr_proto::api::operations::{
 };
 use grdr_proto::api::operator::{
     ApplyConfigRevisionRequest, ApproveServerCertificateSwitchRequest, GetDeploymentHealthRequest,
-    GetOperatorStateRequest, GetServerCertificateRotationRequest, ListDeploymentKeysRequest,
+    GetOperatorStateRequest, GetServerCertificateRotationRequest,
+    IssueLiveTicketRequest as OperatorIssueLiveTicketRequest, ListDeploymentKeysRequest,
     ResetTargetBreakerRequest, RollbackConfigRevisionRequest, RunBackupDrillRequest,
     RunUpgradePreflightRequest, StageConfigRevisionRequest,
 };
@@ -175,6 +176,7 @@ impl_non_typed_confirm_target!(
     // Operator
     GetDeploymentHealthRequest,
     GetOperatorStateRequest,
+    OperatorIssueLiveTicketRequest,
     ListDeploymentKeysRequest,
     ListOperatorAuditRequest,
     StageConfigRevisionRequest,

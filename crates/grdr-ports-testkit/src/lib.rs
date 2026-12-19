@@ -311,6 +311,8 @@ pub fn assert_event_sink_contract(sink: &mut impl EventSinkPort) -> Result<(), S
         summary: "First".into(),
         verdict: Some(Verdict::Allow),
         timestamp: now,
+        sequence: 1,
+        organisation_id: "org-a".into(),
     };
     let e2 = LiveEvent {
         id: "ev-2".into(),
@@ -318,6 +320,8 @@ pub fn assert_event_sink_contract(sink: &mut impl EventSinkPort) -> Result<(), S
         summary: "Second".into(),
         verdict: None,
         timestamp: now,
+        sequence: 2,
+        organisation_id: "org-a".into(),
     };
     sink.publish(e1.clone())
         .map_err(|e| format!("publish e1 failed: {e}"))?;

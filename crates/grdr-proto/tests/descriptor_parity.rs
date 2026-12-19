@@ -873,6 +873,14 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             operator_rpc::BackupDrillRecord::KNOWN_TAGS,
         ),
         (
+            "grdr.operator.v1alpha1.IssueLiveTicketRequest",
+            operator_rpc::IssueLiveTicketRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.operator.v1alpha1.IssueLiveTicketResponse",
+            operator_rpc::IssueLiveTicketResponse::KNOWN_TAGS,
+        ),
+        (
             "grdr.operator.v1alpha1.GetOperatorStateRequest",
             operator_rpc::GetOperatorStateRequest::KNOWN_TAGS,
         ),

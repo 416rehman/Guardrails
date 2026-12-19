@@ -31,6 +31,9 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+pub(crate) mod live;
+#[cfg(test)]
+mod live_tests;
 pub(crate) mod operations;
 pub(crate) mod operator_ceiling;
 mod operator_realm;
@@ -144,17 +147,16 @@ pub(crate) use persistence::LeaseConfig;
 pub(crate) use persistence::{CODE_STORE_WRITER_STANDBY, EmbeddedStorage};
 pub(crate) use surfaces_operator::OperatorView;
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use jiff::Timestamp;
-use tokio::sync::{RwLock, broadcast};
-use uuid::Uuid;
+use tokio::sync::RwLock;
 
 use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
 use grdr_model::error::CODE_STORE_IO;
-use grdr_model::{CodedError, LiveEvent, Verdict};
+use grdr_model::live_topic::LiveTopic;
+use grdr_model::{CodedError, Verdict};
 use grdr_ports::ProfileKind;
 use grdr_proto::common::CollectionKind;
 
@@ -178,17 +180,10 @@ pub use profile::{
 };
 pub use state_types::DeviceOwner;
 pub use state_types::StoreData;
-pub(crate) use state_types::{LiveStreamTicket, RuleAuthor, is_baseline_rule, resolve_rule_author};
+pub(crate) use state_types::{RuleAuthor, is_baseline_rule, resolve_rule_author};
 pub(crate) use surfaces_exports::{OutboxMode, org_owns_record, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
-
-#[derive(Clone)]
-pub(crate) struct TenantLiveEvent {
-    pub tenant: String,
-    pub permission: &'static str,
-    pub event: LiveEvent,
-}
 
 /// What a freshly opened store starts with. `Demo` exists only in development builds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,7 +196,7 @@ pub enum SeedMode {
 #[derive(Clone)]
 pub struct AppState {
     pub inner: Arc<RwLock<StoreData>>,
-    pub live_tx: broadcast::Sender<TenantLiveEvent>,
+    pub(crate) live: Arc<live::LiveHub>,
     pub(crate) storage: Option<Arc<EmbeddedStorage>>,
     pub(crate) schema_health: Arc<RwLock<Result<u32, CodedError>>>,
     pub backend: StorageBackend,
@@ -214,7 +209,6 @@ pub struct AppState {
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
     pub(crate) operator_revisions: Arc<RevisionTable>,
-    pub(crate) live_tickets: Arc<Mutex<BTreeMap<String, LiveStreamTicket>>>,
     pub(crate) feed: Arc<EventFeed>,
     pub(crate) vpa: Arc<VpaHooks>,
     pub(crate) chat: Arc<ChatCallbacks>,
@@ -402,7 +396,7 @@ impl AppState {
         }
 
         let page_key = signing_key.derive_aead_key("aip158.page_token");
-        let (live_tx, _) = broadcast::channel(256);
+        let live = Arc::new(live::LiveHub::new(limits.server.live_stream));
         let kv = kv::DurableKv::new(storage.clone())?;
         let operator_kv = kv::DurableKv::new_operator(storage.clone())?;
         let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
@@ -459,7 +453,7 @@ impl AppState {
             operation_waits: Arc::default(),
             write_gate,
             inner: Arc::new(RwLock::new(data)),
-            live_tx,
+            live,
             storage,
             schema_health: Arc::new(RwLock::new(Ok(schema_version))),
             backend,
@@ -471,7 +465,6 @@ impl AppState {
             page_key,
             revisions: Arc::new(RevisionTable::new()),
             operator_revisions: Arc::new(RevisionTable::new()),
-            live_tickets: Arc::new(Mutex::new(BTreeMap::new())),
             feed: Arc::new(EventFeed::new()),
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),
@@ -482,43 +475,6 @@ impl AppState {
             state.seed_demo_credentials(&demo_devices)?;
         }
         Ok(state)
-    }
-
-    pub(crate) fn issue_live_ticket(
-        &self,
-        ctx: crate::auth::AuthContext,
-    ) -> Result<String, CodedError> {
-        let now = Timestamp::now();
-        let expires_at = Timestamp::from_second(now.as_second().saturating_add(30)).unwrap_or(now);
-        let ticket =
-            crate::auth::random_csprng_hex("grdr.live.ticket.v1", ctx.principal_id.as_bytes())
-                .ok_or_else(|| {
-                    CodedError::new(
-                        CODE_STORE_IO,
-                        "OS CSPRNG entropy failure generating live stream ticket.",
-                        "Check system entropy source and retry.",
-                    )
-                })?;
-        if let Ok(mut guard) = self.live_tickets.lock() {
-            guard.retain(|_, v| v.expires_at > now);
-            if guard.len() >= 1024
-                && let Some(first) = guard.keys().next().cloned()
-            {
-                guard.remove(&first);
-            }
-            guard.insert(ticket.clone(), LiveStreamTicket { ctx, expires_at });
-        }
-        Ok(ticket)
-    }
-
-    pub(crate) fn consume_live_ticket(&self, ticket: &str) -> Option<crate::auth::AuthContext> {
-        let now = Timestamp::now();
-        let mut guard = self.live_tickets.lock().ok()?;
-        guard.retain(|_, v| v.expires_at > now);
-        guard
-            .remove(ticket)
-            .filter(|entry| entry.expires_at > now)
-            .map(|entry| entry.ctx)
     }
 
     pub(crate) fn bump_revision(&self, collection: CollectionKind) -> u64 {
@@ -558,22 +514,23 @@ impl AppState {
 
     pub(crate) fn emit_live(
         &self,
-        tenant: &str,
+        organisation_id: &str,
         permission: &'static str,
-        topic: &str,
+        topic: LiveTopic,
         summary: String,
         verdict: Option<Verdict>,
     ) {
-        let _ = self.live_tx.send(TenantLiveEvent {
-            tenant: tenant.into(),
+        self.live.publish(
+            live::LiveScope::Organisation(organisation_id.into()),
             permission,
-            event: LiveEvent {
-                id: format!("evt_{}", Uuid::now_v7().simple()),
-                topic: topic.into(),
-                summary,
-                verdict,
-                timestamp: Timestamp::now(),
-            },
-        });
+            topic,
+            summary,
+            verdict,
+        );
+    }
+
+    pub(crate) fn emit_operator_live(&self, topic: LiveTopic, summary: String) {
+        self.live
+            .publish(live::LiveScope::Operator, "", topic, summary, None);
     }
 }

@@ -513,6 +513,10 @@ operation = "grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket"
 reason = "Issues a short-lived ticket that opens the caller's own live stream; organisation state is unchanged."
 
 [[read_side_effect]]
+operation = "grdr.operator.v1alpha1.OperatorService/IssueLiveTicket"
+reason = "Issues a short-lived ticket that opens the caller's own operator live stream; deployment state is unchanged."
+
+[[read_side_effect]]
 operation = "grdr.api.verdict.v1alpha1.VerdictService/Evaluate"
 reason = "Returns a Verdict and records its decision receipt; policy and settings are unchanged."
 

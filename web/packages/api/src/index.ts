@@ -8,6 +8,7 @@ export * from "./types-connect";
 export * from "./types-surfaces";
 export * from "./connect";
 export * from "./bff";
+export * from "./liveStream";
 export * from "./client";
 export {
   buildCreateRoleRequest,

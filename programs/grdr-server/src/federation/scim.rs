@@ -6,6 +6,7 @@ use axum::extract::{Extension, Path, Query, State};
 use grdr_identity::standards_adapters::{
     SecurityEventKind, SetSubjectIdentifier, build_security_event_token,
 };
+use grdr_model::live_topic::LiveTopic;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -275,7 +276,7 @@ pub async fn patch_scim_user(
         st.app.emit_live(
             &ctx.tenant_id,
             crate::access::perm::IDP_READ,
-            "scim.sponsor.deprovisioned",
+            LiveTopic::ScimSponsorDeprovisioned,
             format!(
                 "Deprovisioned `{id}`; orphaned {} instances",
                 orphaned.len()

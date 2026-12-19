@@ -11,6 +11,18 @@ const OPERATOR_PLANE_SVC: &str = "grdr.operator.v1alpha1.OperatorPlaneService";
 pub const OPERATOR_METHODS: &[MethodDescriptor] = &[
     ext_rpc!(
         OPERATOR_SVC,
+        "IssueLiveTicket",
+        "/grdr.operator.v1alpha1.OperatorService/IssueLiveTicket",
+        IdempotencyLevel::Unknown,
+        "deployment.read",
+        AuditClass::Read,
+        RateClass::Standard,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    ext_rpc!(
+        OPERATOR_SVC,
         "GetDeploymentHealth",
         "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth",
         IdempotencyLevel::NoSideEffects,

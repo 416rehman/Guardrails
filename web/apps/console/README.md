@@ -24,6 +24,10 @@ Open `http://localhost:5173`. The dev server forwards API calls to `127.0.0.1:87
 
 The screens above exist and talk to the server's API. Data comes from whatever the server holds; a freshly started server without `--demo-seed` shows empty states.
 
+## Live updates
+
+The console refreshes itself while you watch. The navigation rail (and the top bar on a narrow screen) shows Live, or Reconnecting with the time of the last change received. A dropped connection reopens on its own with a growing delay, asks the server for what it missed and refreshes only the screens those changes affect; when the server cannot replay it, everything is refetched. The delays come from `server.live_stream` in `contracts/limits.toml`.
+
 ## Related
 
 - [`web/packages`](../../packages/): the shared packages it uses.

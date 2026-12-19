@@ -59,6 +59,8 @@ export const CONNECT_PATHS = {
   setKillSwitch: "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
   listAuditEvents: "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
   issueLiveTicket: "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
+  issueOperatorLiveTicket: "/grdr.operator.v1alpha1.OperatorService/IssueLiveTicket",
+  operatorLiveEvents: "/grdr.operator.v1alpha1.OperatorService/LiveEvents",
   explainReceipt: "/grdr.api.surfaces.v1alpha1.SurfaceService/ExplainReceipt",
   listReviewQueue: "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",
   decideReviewCluster: "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
@@ -240,6 +242,19 @@ export async function fetchLiveEventsUrl(signal?: AbortSignal): Promise<string> 
   return res.ticket
     ? `${CONNECT_PATHS.liveEvents}?ticket=${encodeURIComponent(res.ticket)}`
     : CONNECT_PATHS.liveEvents;
+}
+
+export async function fetchOperatorLiveEventsUrl(signal?: AbortSignal): Promise<string> {
+  const res = await postJson<{ ticket?: string }>(
+    CONNECT_PATHS.issueOperatorLiveTicket,
+    "{}",
+    {},
+    signal ? { signal } : undefined,
+  );
+  if (!res.ticket) {
+    throw new Error("The server issued no live ticket.");
+  }
+  return `${CONNECT_PATHS.operatorLiveEvents}?ticket=${encodeURIComponent(res.ticket)}`;
 }
 
 async function readCsrfToken(): Promise<string> {

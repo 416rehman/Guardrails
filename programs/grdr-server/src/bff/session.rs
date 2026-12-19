@@ -1,24 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
-use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::StreamExt as _;
 use grdr_crypto::{open_token, seal_token, sha256_hex};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use tokio_stream::wrappers::BroadcastStream;
 
 use crate::auth::{
     AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind, constant_time_eq, single_header,
 };
+use crate::rpc::live_sse::{last_event_id, live_event_stream, sse_response};
 use crate::store::kv::{Expect, KvError, Versioned};
+use crate::store::live::LiveScope;
 
 use super::{
     Account, Bff, CSRF_HEADER, Error, SignIn, cookie, is_mutation, private_response, random,
@@ -234,7 +233,6 @@ pub(super) fn add_duration(epoch: i64, seconds: u64) -> i64 {
 pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
     let session = bff.require_session(&request, false)?.value;
     let key = bff.open_session_key(bff.session_token(request.headers())?)?;
-    let rx = bff.app.live_tx.subscribe();
     let roles = bff
         .app
         .role_bindings
@@ -249,32 +247,19 @@ pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Resul
         sponsor: None,
         confirmation: ConfirmAssertion::None,
     };
+    let scope = LiveScope::Organisation(auth.tenant_id.clone());
+    let last_seen = last_event_id(&request);
     let active = Arc::clone(&bff);
-    let app = bff.app.clone();
     let active_key = key.clone();
-    let stream = BroadcastStream::new(rx).filter_map(move |message| {
-        let event = message.ok().filter(|event| {
-            event.tenant == auth.tenant_id && crate::access::permits(&app, &auth, event.permission)
+    let app = bff.app.clone();
+    let stream = live_event_stream(app.clone(), auth, scope, last_seen)
+        .filter(move |_| std::future::ready(active.read_session(&active_key).is_ok()))
+        .take_until(async move {
+            while bff.read_session(&key).is_ok() {
+                tokio::time::sleep(LIVE_RECHECK).await;
+            }
         });
-        let event = event.and_then(|event| {
-            active.read_session(&active_key).ok()?;
-            let topic = event.event.topic.clone();
-            let payload = grdr_model::proto_conv::live_event_to_proto(&event.event);
-            let json = serde_json::to_string(&payload).ok()?;
-            Some(Ok::<_, Infallible>(
-                Event::default().event(topic).data(json),
-            ))
-        });
-        std::future::ready(event)
-    });
-    let stream = stream.take_until(async move {
-        while bff.read_session(&key).is_ok() {
-            tokio::time::sleep(LIVE_RECHECK).await;
-        }
-    });
-    Ok(private_response(
-        Sse::new(stream).keep_alive(KeepAlive::default()),
-    ))
+    Ok(private_response(sse_response(&app, stream)))
 }
 
 #[cfg(test)]

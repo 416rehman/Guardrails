@@ -5,6 +5,7 @@
 
 use crate::limits_federation::{FEDERATION_KEYS, FEDERATION_SECTION};
 use crate::limits_keys::{KEYS_KEYS, KEYS_SECTION};
+use crate::limits_live_stream::{LIVE_STREAM_KEYS, LIVE_STREAM_SECTION};
 use crate::limits_local_identity::{LOCAL_IDENTITY_KEYS, LOCAL_IDENTITY_SECTION};
 use crate::limits_rpc::{RPC_KEYS, RPC_SECTION};
 
@@ -158,6 +159,7 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (RPC_SECTION, RPC_KEYS),
+    (LIVE_STREAM_SECTION, LIVE_STREAM_KEYS),
     (
         "server.mcp",
         &[

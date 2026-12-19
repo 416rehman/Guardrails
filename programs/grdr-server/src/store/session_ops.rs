@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_model::live_topic::LiveTopic;
 use std::collections::HashMap;
 
 use jiff::Timestamp;
@@ -85,7 +86,7 @@ impl AppState {
         self.emit_live(
             &org_id,
             crate::access::perm::SESSION_METADATA_READ,
-            "session.verdict",
+            LiveTopic::SessionVerdict,
             format!(
                 "{:?} {} -> {}",
                 receipt.verdict,
@@ -318,7 +319,7 @@ impl AppState {
             self.emit_live(
                 &org_id,
                 crate::access::perm::SESSION_METADATA_READ,
-                "uplink.batch",
+                LiveTopic::UplinkBatch,
                 format!("Ingested {committed_records} endpoint trace record(s)"),
                 None,
             );

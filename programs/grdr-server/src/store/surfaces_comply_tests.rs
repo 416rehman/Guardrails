@@ -1589,7 +1589,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
     drop(g);
 
     let third_org = "org_third";
-    let mut default_rx = state.live_tx.subscribe();
+    let mut default_rx = state.live.firehose();
     let other_oversight = state
         .build_server_oversight_report(other_org)
         .await
@@ -1657,7 +1657,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
     assert!(
         live_seen
             .iter()
-            .all(|ev| ev.tenant == crate::auth::DEFAULT_TENANT),
+            .all(|ev| ev.event.organisation_id == crate::auth::DEFAULT_TENANT),
         "live events must match caller tenant"
     );
 

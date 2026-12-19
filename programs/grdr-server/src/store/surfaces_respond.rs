@@ -4,6 +4,7 @@
 //! Persisted per-org granular kill switch, server response actuators, triage/incident grouping,
 //! hunts, and ticketing sync (`docs/design/18`).
 
+use grdr_model::live_topic::LiveTopic;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
@@ -362,7 +363,7 @@ impl AppState {
         self.emit_live(
             &org_id,
             crate::access::perm::FINDING_READ,
-            "response.action",
+            LiveTopic::ResponseAction,
             format!("Response containment {:?} persisted", entry.stage),
             None,
         );

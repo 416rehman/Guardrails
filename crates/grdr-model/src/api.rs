@@ -379,6 +379,10 @@ pub struct LiveEvent {
     pub summary: String,
     pub verdict: Option<Verdict>,
     pub timestamp: Timestamp,
+    /// Position in its stream; a reconnecting client resumes after the last one it saw.
+    pub sequence: u64,
+    /// Organisation the event belongs to; empty on the operator plane.
+    pub organisation_id: String,
 }
 
 impl StorageMode {

@@ -3,6 +3,7 @@
 
 use axum::body::{Body, to_bytes};
 use axum::http::request::Builder;
+use grdr_model::live_topic::LiveTopic;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -682,21 +683,21 @@ async fn live_events_apply_tenant_and_scope_before_serializing() {
     app.emit_live(
         "org_other",
         "session.metadata.read",
-        "activity",
+        LiveTopic::SessionVerdict,
         "other-tenant".into(),
         None,
     );
     app.emit_live(
         DEFAULT_TENANT,
         "audit.read",
-        "audit",
+        LiveTopic::SessionVerdict,
         "outside-scope".into(),
         None,
     );
     app.emit_live(
         DEFAULT_TENANT,
         "session.metadata.read",
-        "activity",
+        LiveTopic::SessionVerdict,
         "allowed-event".into(),
         None,
     );

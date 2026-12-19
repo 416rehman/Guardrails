@@ -230,7 +230,7 @@ async fn support_rows_stay_out_of_the_organisation_rows_on_a_relational_store() 
 #[tokio::test]
 async fn the_organisation_never_sees_the_operator_ticket_or_reason() {
     let planes = planes().await;
-    let mut live = planes.state.live_tx.subscribe();
+    let mut live = planes.state.live.firehose();
     let grant = grant_id(&planes, "alice", "break_glass").await;
     let (status, _) = operator_rpc(
         &planes,
@@ -486,7 +486,7 @@ async fn narrowing_changes_always_land_and_reads_refuse_when_chain_or_org_log_br
     }
 
     let planes = super::support_access_tests::planes().await;
-    let mut live = planes.state.live_tx.subscribe();
+    let mut live = planes.state.live.firehose();
     let active_support = approved(&planes).await;
     let active_bg = grant_id(&planes, "alice", "break_glass").await;
     assert_eq!(dave_opens(&planes, &active_bg).await.0, StatusCode::OK);
@@ -1236,7 +1236,7 @@ async fn sensitive_read_attributes_customer_organisation_and_grant_identifier() 
 async fn refused_sensitive_read_on_access_audit_failure_leaves_read_state_clean_for_retry() {
     let planes = planes().await;
     let grant = approved(&planes).await;
-    let mut live = planes.state.live_tx.subscribe();
+    let mut live = planes.state.live.firehose();
     while live.try_recv().is_ok() {}
 
     planes

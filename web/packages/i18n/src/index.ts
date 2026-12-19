@@ -307,3 +307,17 @@ export function formatTimestamp(
     ...(timeZone ? { timeZone } : {}),
   });
 }
+
+export function formatTime(
+  epochMs: number,
+  locale?: LocaleCode,
+  timeZone?: string,
+): string {
+  const active = locale ?? getLocale();
+  return new Date(epochMs).toLocaleTimeString(toIntlLocaleTag(active), {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    ...(timeZone ? { timeZone } : {}),
+  });
+}

@@ -497,6 +497,19 @@ operation_waits_per_organisation = 64
 # Job kinds a person may stop with CancelOperation; audit and SIEM deliveries are never stopped.
 cancellable_job_kinds = "policy_change.simulate"
 
+[server.live_stream]
+# Events a subscriber may fall behind before the console is told to refetch everything.
+channel_capacity = 256
+# Events kept per stream so a reconnecting console can replay what it missed; an older cursor gets a resync.
+retention_window = 1024
+keepalive_secs = 15
+ticket_ttl_secs = 30
+max_outstanding_tickets = 1024
+# Reconnect backoff the console is told to use: doubling from the first delay up to the cap, plus random spread.
+reconnect_initial_ms = 1000
+reconnect_max_ms = 30000
+reconnect_jitter_pct = 25
+
 [server.mcp]
 read_limit_per_min = 60
 propose_limit_per_hour = 10

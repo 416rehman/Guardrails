@@ -29,6 +29,7 @@ mod huffman;
 pub mod identity;
 pub mod install_profile;
 pub mod key_purpose;
+pub mod live_topic;
 pub mod log_safe;
 pub mod policy;
 mod policy_audit;

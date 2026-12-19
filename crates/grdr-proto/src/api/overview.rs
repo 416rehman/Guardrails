@@ -192,4 +192,9 @@ pub struct LiveEvent {
     pub verdict: Option<i32>,
     #[prost(string, tag = "5")]
     pub timestamp: String,
+    #[prost(uint64, tag = "6")]
+    pub sequence: u64,
+    #[prost(string, tag = "7")]
+    #[serde(alias = "organisation_id")]
+    pub organisation_id: String,
 }

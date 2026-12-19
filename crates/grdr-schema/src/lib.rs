@@ -29,6 +29,7 @@ mod limits_ipc;
 mod limits_keys;
 mod limits_latency;
 mod limits_linux_sensor;
+mod limits_live_stream;
 mod limits_local_identity;
 mod limits_mcp;
 mod limits_model;

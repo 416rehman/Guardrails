@@ -15,7 +15,7 @@ import {
   type RouteComponent,
   type RouterHistory,
 } from "@tanstack/react-router";
-import { getApiToken, logoutBffSession, setApiToken } from "@grdr/api";
+import { logoutBffSession, setApiToken } from "@grdr/api";
 import {
   OPERATOR_HOME,
   OPERATOR_RAIL,
@@ -28,14 +28,12 @@ import {
 } from "@grdr/i18n";
 import { ViewStateFrame } from "@grdr/kit";
 import {
-  Badge,
   Button,
   Card,
   EmptyState,
   GrdrIcon,
   GrdrThemeProvider,
   BrandMark,
-  HStack,
   IconButton,
   StatusInline,
   Tooltip,
@@ -45,6 +43,7 @@ import {
   type GrdrThemeMode,
 } from "@grdr/ui";
 import { Breadcrumbs } from "../../console/src/components/Breadcrumbs";
+import { OperatorTopBar } from "./OperatorTopBar";
 import { OperatorAuditView } from "./OperatorAuditView";
 import { OperatorBackupsView } from "./OperatorBackupsView";
 import { OperatorKeysView } from "./OperatorKeysView";
@@ -55,6 +54,7 @@ import { OperatorSignInGate } from "./OperatorSignInGate";
 import { OperatorUpgradesView } from "./OperatorUpgradesView";
 import { OperatorHealthView, OperatorOverviewView } from "./OperatorViews";
 import { operatorRouteForPath } from "./operatorRoutes";
+import { useOperatorStream } from "./useOperatorStream";
 import { useOperatorSnapshotQueries, type OperatorSessionSnapshot, type OperatorSnapshot } from "./queries";
 
 type SidebarDisplay = "expanded" | "collapsed";
@@ -75,84 +75,6 @@ function useOperatorSnapshot(): OperatorContextValue {
   return ctx;
 }
 
-function OperatorTopBar({
-  themeMode,
-  onToggleTheme,
-  onRefresh,
-  snapshot,
-  onNavigate,
-  onSignOut,
-  onClearToken,
-}: {
-  themeMode: GrdrThemeMode;
-  onToggleTheme: () => void;
-  onRefresh: () => void;
-  snapshot: OperatorSessionSnapshot | null;
-  onNavigate: (route: OperatorRouteId) => void;
-  onSignOut: () => void;
-  onClearToken: () => void;
-}) {
-  return (
-    <header className="topbar operator-context">
-      <HStack gap={2} align="center" style={{ flexWrap: "wrap", rowGap: 6 }}>
-        <span style={{ flexShrink: 0, display: "inline-flex" }}>
-          <Badge
-            variant="warning"
-            className="operator-realm-badge"
-            label="Operator realm"
-            icon={<GrdrIcon name="lock" size={12} />}
-          />
-        </span>
-        <span style={{ fontSize: 13 }}>{t("operator.context.banner")}</span>
-      </HStack>
-      <HStack gap={2} align="center" style={{ flexWrap: "wrap" }}>
-        {snapshot?.signIn === "browser" && snapshot.deployment && snapshot.passkeys.length === 0 && (
-          <Button
-            label="Register passkey"
-            variant="secondary"
-            size="sm"
-            icon={<GrdrIcon name="key-round" size={14} />}
-            onClick={() => onNavigate("op.keys")}
-          />
-        )}
-        <Button
-          label="Refresh"
-          variant="secondary"
-          size="sm"
-          icon={<GrdrIcon name="refresh" size={14} />}
-          onClick={onRefresh}
-        />
-        <Button
-          label={themeMode === "dark" ? "Light" : "Dark"}
-          variant="secondary"
-          size="sm"
-          icon={<GrdrIcon name={themeMode === "dark" ? "sun" : "moon"} size={14} />}
-          aria-label="Toggle color theme"
-          onClick={onToggleTheme}
-        />
-        {snapshot?.signIn === "browser" && (
-          <Button
-            label="Sign out"
-            variant="secondary"
-            size="sm"
-            icon={<GrdrIcon name="log-out" size={14} />}
-            onClick={onSignOut}
-          />
-        )}
-        {snapshot?.signIn === "bearer" && getApiToken() !== "" && (
-          <Button
-            label="Clear token"
-            variant="secondary"
-            size="sm"
-            icon={<GrdrIcon name="log-out" size={14} />}
-            onClick={onClearToken}
-          />
-        )}
-      </HStack>
-    </header>
-  );
-}
-
 function OperatorShell() {
   const navigate = useNavigate();
   const matchedPath = useRouterState({
@@ -167,6 +89,7 @@ function OperatorShell() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const { phase, invalidateAll } = useOperatorSnapshotQueries();
+  const streamStatus = useOperatorStream(phase.kind === "ready");
 
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -227,6 +150,7 @@ function OperatorShell() {
             onToggleTheme={toggleTheme}
             onRefresh={() => void invalidateAll()}
             snapshot={null}
+            streamStatus={null}
             onNavigate={navigateRoute}
             onSignOut={() => void handleSignOut()}
             onClearToken={() => void handleClearToken()}
@@ -347,6 +271,7 @@ function OperatorShell() {
             onToggleTheme={toggleTheme}
             onRefresh={() => void invalidateAll()}
             snapshot={snapshot}
+            streamStatus={phase.kind === "ready" ? streamStatus : null}
             onNavigate={navigateRoute}
             onSignOut={() => void handleSignOut()}
             onClearToken={() => void handleClearToken()}

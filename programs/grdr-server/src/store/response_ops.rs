@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_model::live_topic::LiveTopic;
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -308,7 +309,7 @@ impl AppState {
         self.emit_live(
             org_id,
             crate::access::perm::FINDING_READ,
-            "approval.decided",
+            LiveTopic::ApprovalDecided,
             format!("Approval {} decided for {}", updated.id, updated.agent_name),
             None,
         );
@@ -378,7 +379,7 @@ impl AppState {
         self.emit_live(
             org_id,
             crate::access::perm::FINDING_READ,
-            "finding.updated",
+            LiveTopic::FindingUpdated,
             format!("Finding {} marked {:?}", finding.id, finding.lifecycle),
             None,
         );
@@ -487,7 +488,7 @@ impl AppState {
         self.emit_live(
             org_id,
             crate::access::perm::FINDING_READ,
-            "kill_switch.updated",
+            LiveTopic::KillSwitchUpdated,
             "Kill switch state updated".into(),
             None,
         );

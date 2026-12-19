@@ -33,7 +33,7 @@ realm = "operator"
 
 [[topic]]
 id = "session.verdict"
-query_keys = ["sessions", "sessionsPage", "sessionDetail", "overview"]
+query_keys = ["sessions", "sessionsPage", "sessionDetail", "findings", "findingsPage", "approvals", "approvalsPage", "reviewQueue", "complianceLiveSessions", "overview"]
 
 [[topic]]
 id = "approval.decided"
@@ -64,7 +64,27 @@ id = "support.access"
 query_keys = ["supportAccess"]
 
 [[topic]]
+id = "inventory.update_report"
+query_keys = ["devices", "devicesPage"]
+
+[[topic]]
+id = "response.action"
+query_keys = ["killSwitch", "incidents", "incidentsPage", "overview"]
+
+[[topic]]
+id = "scim.sponsor.deprovisioned"
+query_keys = ["users", "usersPage", "userDetail", "devices", "devicesPage", "overview"]
+
+[[topic]]
+id = "operator.state.updated"
+invalidates_all = true
+
+[[topic]]
 id = "uplink.batch"
+invalidates_all = true
+
+[[topic]]
+id = "resync"
 invalidates_all = true
 
 [[attention]]

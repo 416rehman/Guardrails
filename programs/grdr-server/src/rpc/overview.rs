@@ -2,22 +2,15 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::time::Duration;
 
-use axum::Extension;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::Request;
 use axum::response::Response;
-use axum::response::sse::{Event, KeepAlive, Sse};
-use futures_util::Stream;
 use jiff::Timestamp;
-use tokio_stream::StreamExt as _;
-use tokio_stream::wrappers::BroadcastStream;
 
 use grdr_model::proto_conv::{
-    health_to_proto, key_to_proto, live_event_to_proto, overview_to_proto, server_health_to_proto,
+    health_to_proto, key_to_proto, overview_to_proto, server_health_to_proto,
 };
 use grdr_model::{HealthResponse, ServerHealth};
 use grdr_proto::api::overview::{
@@ -27,9 +20,11 @@ use grdr_proto::api::overview::{
 };
 use grdr_proto::common::{CollectionKind, ErrorClass};
 
+use crate::auth::AuthPlane;
 use crate::connect_error::{ApiError, ApiErrorInner, CODE_API_INTERNAL, ConnectCode};
 use crate::device_auth::require_tenant_console;
 use crate::rpc::activity_reads::tenant_ctx;
+use crate::rpc::live_sse::serve_ticketed_stream;
 use crate::rpc::{revision_for_ctx, run_rpc, run_rpc_ctx};
 use crate::store::AppState;
 
@@ -167,11 +162,11 @@ pub async fn issue_live_ticket(State(state): State<AppState>, request: Request<B
         state,
         request,
         |state, auth, _req: IssueLiveTicketRequest| async move {
-            let ticket = state.issue_live_ticket(auth)?;
+            let issued = state.live.issue_ticket(auth)?;
             Ok((
                 IssueLiveTicketResponse {
-                    ticket,
-                    expires_in_seconds: 30,
+                    ticket: issued.ticket,
+                    expires_in_seconds: issued.expires_in_seconds,
                 },
                 None,
             ))
@@ -180,28 +175,6 @@ pub async fn issue_live_ticket(State(state): State<AppState>, request: Request<B
     .await
 }
 
-pub async fn live_stream(
-    State(state): State<AppState>,
-    Extension(auth): Extension<crate::auth::AuthContext>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let rx = state.live_tx.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(move |msg| match msg {
-        Ok(event)
-            if event.tenant == auth.tenant_id
-                && crate::access::permits(&state, &auth, event.permission) =>
-        {
-            let event = event.event;
-            let topic = event.topic.clone();
-            let proto_ev = live_event_to_proto(&event);
-            serde_json::to_string(&proto_ev)
-                .ok()
-                .map(|json| Ok(Event::default().event(topic).data(json)))
-        }
-        _ => None,
-    });
-    Sse::new(stream).keep_alive(
-        KeepAlive::new()
-            .interval(Duration::from_secs(15))
-            .text("keepalive"),
-    )
+pub async fn live_stream(State(state): State<AppState>, request: Request<Body>) -> Response {
+    serve_ticketed_stream(state, &request, AuthPlane::Console)
 }
