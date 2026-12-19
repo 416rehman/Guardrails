@@ -18,26 +18,41 @@ import {
   IconButton,
   ProgressBar,
   StatusInline,
+  Switch,
   Text,
   TextInput,
   VStack,
 } from "@grdr/ui";
+
+/** The wave key form as typed. Numbers stay text until the key is issued. */
+export interface WaveKeyForm {
+  label: string;
+  wave: string;
+  profile: string;
+  maxUses: string;
+  ttlDays: string;
+  requiresApproval: boolean;
+  /** Comma-separated readers shown to the person joining. */
+  readers: string;
+}
+
+export const DEFAULT_WAVE_KEY_FORM: WaveKeyForm = {
+  label: "Finance Pilot",
+  wave: "",
+  profile: "",
+  maxUses: "",
+  ttlDays: "",
+  requiresApproval: false,
+  readers: "",
+};
 
 export type RevokeKeyResult = { ok: true } | { ok: false; error?: string };
 
 interface ConnectWaveKeysSectionProps {
   keys: DeploymentKey[];
   profileOptions: readonly ConfigOption[];
-  keyLabel: string;
-  onChangeKeyLabel: (v: string) => void;
-  keyWave: string;
-  onChangeKeyWave: (v: string) => void;
-  keyProfile: string;
-  onChangeKeyProfile: (v: string) => void;
-  keyMaxUses: string;
-  onChangeKeyMaxUses: (v: string) => void;
-  keyTtlDays: string;
-  onChangeKeyTtlDays: (v: string) => void;
+  form: WaveKeyForm;
+  onChangeForm: (patch: Partial<WaveKeyForm>) => void;
   issuingKey: boolean;
   onIssueKey: () => void;
   onRevokeKey: (id: string, typedText: string) => Promise<RevokeKeyResult>;
@@ -46,16 +61,8 @@ interface ConnectWaveKeysSectionProps {
 export function ConnectWaveKeysSection({
   keys,
   profileOptions,
-  keyLabel,
-  onChangeKeyLabel,
-  keyWave,
-  onChangeKeyWave,
-  keyProfile,
-  onChangeKeyProfile,
-  keyMaxUses,
-  onChangeKeyMaxUses,
-  keyTtlDays,
-  onChangeKeyTtlDays,
+  form,
+  onChangeForm,
   issuingKey,
   onIssueKey,
   onRevokeKey,
@@ -107,24 +114,35 @@ export function ConnectWaveKeysSection({
         </HStack>
 
         <div className="connect-key-form">
-          <TextInput label="Wave label" value={keyLabel} onChange={onChangeKeyLabel} />
-          <TextInput label="Wave cohort" value={keyWave} onChange={onChangeKeyWave} />
+          <TextInput label="Wave label" value={form.label} onChange={(label) => onChangeForm({ label })} />
+          <TextInput label="Wave cohort" value={form.wave} onChange={(wave) => onChangeForm({ wave })} />
           <GrdrSelect
             label="Install profile"
             size="md"
             variant="input"
-            value={keyProfile}
+            value={form.profile}
             options={
               profileOptions.length > 0
                 ? [...profileOptions]
-                : keyProfile
-                  ? [{ value: keyProfile, label: keyProfile }]
+                : form.profile
+                  ? [{ value: form.profile, label: form.profile }]
                   : []
             }
-            onChange={onChangeKeyProfile}
+            onChange={(profile) => onChangeForm({ profile })}
           />
-          <TextInput label="Max uses" value={keyMaxUses} onChange={onChangeKeyMaxUses} />
-          <TextInput label="Valid days" value={keyTtlDays} onChange={onChangeKeyTtlDays} />
+          <TextInput label="Max uses" value={form.maxUses} onChange={(maxUses) => onChangeForm({ maxUses })} />
+          <TextInput label="Valid days" value={form.ttlDays} onChange={(ttlDays) => onChangeForm({ ttlDays })} />
+          <TextInput
+            label="Who reads activity"
+            placeholder="security@example.com"
+            value={form.readers}
+            onChange={(readers) => onChangeForm({ readers })}
+          />
+          <Switch
+            label="Approve each machine"
+            value={form.requiresApproval}
+            onChange={(requiresApproval) => onChangeForm({ requiresApproval })}
+          />
           <div className="connect-key-submit">
             <Button
               variant="primary"
@@ -174,7 +192,16 @@ export function ConnectWaveKeysSection({
                         </VStack>
                       </td>
                       <td data-label="Profile">
-                        <Badge variant="neutral" label={presentInstallProfile(key.install_profile)} />
+                        <VStack gap={1}>
+                          <Badge variant="neutral" label={presentInstallProfile(key.install_profile)} />
+                          {key.requires_approval && (
+                            <StatusInline
+                              tone="ask"
+                              icon={<GrdrIcon name="clock" size={13} />}
+                              label="Approval required"
+                            />
+                          )}
+                        </VStack>
                       </td>
                       <td data-label="Quota usage" style={{ minWidth: 160 }}>
                         <VStack gap={1}>

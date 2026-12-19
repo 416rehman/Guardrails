@@ -33,5 +33,6 @@ Used today by the engine program, the CLI, the server, the proxy and the MCP bro
 
 ## Related
 
+- [`grdr-discover`](../grdr-discover/): agent identity, behavioural discovery and the YAML parser.
 - [`grdr-model`](../grdr-model/): the types it reads and returns.
 - [`grdr-policy-ref`](../grdr-policy-ref/): an independent second implementation used to cross-check it.

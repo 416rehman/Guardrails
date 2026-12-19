@@ -1,0 +1,581 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "OAuth 2.0 and OpenID Connect Standards API",
+    "version": "1.0.0",
+    "description": "Standards-fixed OIDC discovery, JWKS, RFC 9728 protected resource metadata, RFC 8628 device authorization, OAuth token issuance, OAuth Token Status List, and Transaction Token endpoints."
+  },
+  "paths": {
+    "/.well-known/openid-configuration": {
+      "get": {
+        "operationId": "getOidcDiscovery",
+        "summary": "OpenID Connect Discovery / RFC 8414 authorization server metadata",
+        "responses": {
+          "200": {
+            "description": "Discovery metadata document",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OidcDiscoveryMetadata" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/.well-known/jwks.json": {
+      "get": {
+        "operationId": "getJwks",
+        "summary": "Public Ed25519 JSON Web Key Set (RFC 7517)",
+        "responses": {
+          "200": {
+            "description": "Active and previous public verification keys",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/JwkSetDocument" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/.well-known/oauth-protected-resource": {
+      "get": {
+        "operationId": "getProtectedResourceMetadata",
+        "summary": "OAuth 2.0 Protected Resource Metadata (RFC 9728)",
+        "parameters": [
+          {
+            "name": "resource",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Protected resource metadata document",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ProtectedResourceMetadata" }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid resource URI query",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth2/device_authorization": {
+      "post": {
+        "operationId": "postDeviceAuthorization",
+        "summary": "Initiate OAuth 2.0 Device Authorization Grant (RFC 8628)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DeviceAuthorizationRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Device and user verification codes",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DeviceAuthorizationResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing client_id or disallowed scope",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "403": {
+            "description": "Device authorization capacity reached",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth2/device_authorize": {
+      "post": {
+        "operationId": "postDeviceAuthorize",
+        "summary": "Confirm or deny an OAuth 2.0 Device Authorization request (RFC 8628 section 3.3)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DeviceAuthorizeConfirmRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Device authorization confirmation status",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DeviceAuthorizeConfirmResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing os_username or idp_subject",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "403": {
+            "description": "Device code expired, denied, or insufficient permission",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown user_code or missing device_code record",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth2/token": {
+      "post": {
+        "operationId": "postOAuthToken",
+        "summary": "Exchange device code, RFC 8693 token-exchange, or RFC 7523 / ID-JAG jwt-bearer assertion for a DPoP-capable access token",
+        "description": "Dispatches on OAuthTokenRequest.grant_type accepted by the server handler: device_code (RFC 8628), token-exchange (RFC 8693), and jwt-bearer (RFC 7523 / OAuth ID-JAG).",
+        "parameters": [
+          {
+            "name": "DPoP",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/OAuthTokenRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Issued OAuth access token",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OAuthTokenResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "Unsupported grant_type or invalid token parameters",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid DPoP proof, assertion, or token",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "403": {
+            "description": "Authorization pending, denied, revoked, or expired",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "404": {
+            "description": "Invalid or already consumed device_code",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth2/status-list": {
+      "get": {
+        "operationId": "getTokenStatusList",
+        "summary": "Fetch OAuth Token Status List bitstring for the authenticated organisation",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deflated OAuth Token Status List document",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TokenStatusListDocument" }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "403": {
+            "description": "Cross-organisation access denied or insufficient scope",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth2/transaction-token": {
+      "post": {
+        "operationId": "postTransactionToken",
+        "summary": "Issue an OAuth Transaction Token bound to request and transaction context",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "DPoP",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TransactionTokenRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Signed OAuth Transaction Token response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TransactionTokenResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid transaction token parameters",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or untrusted subject_token / DPoP proof",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          },
+          "403": {
+            "description": "Revoked token, inactive sponsor, or insufficient scope",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "Org bearer token"
+      }
+    },
+    "schemas": {
+      "OidcDiscoveryMetadata": {
+        "type": "object",
+        "required": [
+          "issuer",
+          "jwks_uri",
+          "token_endpoint",
+          "device_authorization_endpoint",
+          "id_token_signing_alg_values_supported",
+          "grant_types_supported",
+          "dpop_signing_alg_values_supported"
+        ],
+        "properties": {
+          "issuer": { "type": "string", "format": "uri" },
+          "jwks_uri": { "type": "string", "format": "uri" },
+          "token_endpoint": { "type": "string", "format": "uri" },
+          "device_authorization_endpoint": { "type": "string", "format": "uri" },
+          "id_token_signing_alg_values_supported": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "grant_types_supported": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "dpop_signing_alg_values_supported": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      },
+      "OkpEd25519Jwk": {
+        "type": "object",
+        "required": ["kty", "crv", "alg", "use", "kid", "x"],
+        "properties": {
+          "kty": { "type": "string" },
+          "crv": { "type": "string" },
+          "alg": { "type": "string" },
+          "use": { "type": "string" },
+          "kid": { "type": "string" },
+          "x": { "type": "string" }
+        }
+      },
+      "JwkSetDocument": {
+        "type": "object",
+        "required": ["keys"],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/OkpEd25519Jwk" }
+          }
+        }
+      },
+      "ProtectedResourceMetadata": {
+        "type": "object",
+        "required": [
+          "resource",
+          "authorization_servers",
+          "jwks_uri",
+          "bearer_methods_supported",
+          "scopes_supported",
+          "dpop_signing_alg_values_supported"
+        ],
+        "properties": {
+          "resource": { "type": "string" },
+          "authorization_servers": {
+            "type": "array",
+            "items": { "type": "string", "format": "uri" }
+          },
+          "jwks_uri": { "type": "string", "format": "uri" },
+          "bearer_methods_supported": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "scopes_supported": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "dpop_signing_alg_values_supported": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      },
+      "DeviceAuthorizationRequest": {
+        "type": "object",
+        "required": ["client_id"],
+        "properties": {
+          "client_id": { "type": "string" },
+          "scope": { "type": ["string", "null"] }
+        }
+      },
+      "DeviceAuthorizationResponse": {
+        "type": "object",
+        "required": [
+          "device_code",
+          "user_code",
+          "verification_uri",
+          "verification_uri_complete",
+          "expires_in",
+          "interval"
+        ],
+        "properties": {
+          "device_code": { "type": "string" },
+          "user_code": { "type": "string" },
+          "verification_uri": { "type": "string", "format": "uri" },
+          "verification_uri_complete": { "type": "string", "format": "uri" },
+          "expires_in": { "type": "integer" },
+          "interval": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "DeviceAuthorizeConfirmRequest": {
+        "type": "object",
+        "required": ["user_code", "os_username", "idp_subject"],
+        "properties": {
+          "user_code": { "type": "string" },
+          "os_username": { "type": "string" },
+          "idp_subject": { "type": "string" },
+          "approve": { "type": ["boolean", "null"] }
+        }
+      },
+      "DeviceAuthorizeConfirmResponse": {
+        "type": "object",
+        "required": ["status", "org_pseudonym"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["authorization_pending", "authorized", "denied", "expired"]
+          },
+          "org_pseudonym": { "type": "string" }
+        }
+      },
+      "OAuthTokenRequest": {
+        "type": "object",
+        "required": ["grant_type"],
+        "properties": {
+          "grant_type": {
+            "type": "string",
+            "enum": [
+              "urn:ietf:params:oauth:grant-type:device_code",
+              "urn:ietf:params:oauth:grant-type:token-exchange",
+              "urn:ietf:params:oauth:grant-type:jwt-bearer"
+            ]
+          },
+          "client_id": { "type": ["string", "null"] },
+          "device_code": { "type": ["string", "null"] },
+          "subject_token": { "type": ["string", "null"] },
+          "actor_token": { "type": ["string", "null"] },
+          "assertion": { "type": ["string", "null"] },
+          "resource": { "type": ["string", "null"] },
+          "scope": { "type": ["string", "null"] },
+          "federated_trust_domain": { "type": ["string", "null"] },
+          "requested_ttl_secs": { "type": ["integer", "null"] },
+          "instance_agi_id": { "type": ["string", "null"] },
+          "device_id": { "type": ["string", "null"] },
+          "session_id": { "type": ["string", "null"] }
+        }
+      },
+      "OAuthTokenResponse": {
+        "type": "object",
+        "required": ["access_token", "token_type", "expires_in", "jti", "scope", "sub"],
+        "properties": {
+          "access_token": { "type": "string" },
+          "token_type": { "type": "string" },
+          "expires_in": { "type": "integer" },
+          "jti": { "type": "string" },
+          "scope": { "type": "string" },
+          "sub": { "type": "string" },
+          "cnf_jkt": { "type": ["string", "null"] }
+        }
+      },
+      "TokenStatusListDocument": {
+        "type": "object",
+        "required": ["iss", "sub", "iat", "bits", "lst"],
+        "properties": {
+          "iss": { "type": "string" },
+          "sub": { "type": "string" },
+          "iat": { "type": "integer" },
+          "bits": { "type": "integer", "minimum": 1 },
+          "lst": { "type": "string" }
+        }
+      },
+      "TransactionTokenRequest": {
+        "type": "object",
+        "required": ["subject_token", "audience", "purpose", "tctx", "rctx"],
+        "properties": {
+          "subject_token": { "type": "string" },
+          "audience": { "type": "string" },
+          "purpose": { "type": "string" },
+          "tctx": {},
+          "rctx": {},
+          "ttl_secs": { "type": ["integer", "null"] }
+        }
+      },
+      "TransactionTokenResponse": {
+        "type": "object",
+        "required": ["access_token", "token_type", "expires_in", "txn"],
+        "properties": {
+          "access_token": { "type": "string" },
+          "token_type": { "type": "string" },
+          "expires_in": { "type": "integer" },
+          "txn": { "type": "string" }
+        }
+      },
+      "ErrorDetail": {
+        "type": "object",
+        "required": ["type", "value", "debug"],
+        "properties": {
+          "type": { "type": "string" },
+          "value": { "type": "string" },
+          "debug": {}
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": ["code", "message", "details"],
+        "properties": {
+          "code": { "type": "string" },
+          "message": { "type": "string" },
+          "details": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ErrorDetail" }
+          }
+        }
+      }
+    }
+  }
+}

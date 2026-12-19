@@ -8,7 +8,6 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::{Query, Request, State};
 use axum::response::Response;
-use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use grdr_crypto::sha256_digest;
@@ -22,13 +21,21 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use crate::auth::constant_time_eq;
+use crate::http_routes::{
+    ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable, RoutePlane,
+    RouteTableError, binding_from_table, ids_from_table, mount_owner_routes, try_path_for,
+};
 
 use super::pending::{begin_flow, flow_key, redirect};
 use super::{Account, Bff, Error, SignIn, random};
 
 const PROTOCOL: &str = "oidc";
-const CALLBACK: &str = "/auth/callback";
 const MAX_PROVIDER_RESPONSE: usize = 128 * 1024;
+
+const HANDLERS: RouteHandlerTable<(Arc<Bff>, Arc<Rp>)> = &[
+    ("login", || RouteBinding::get(login)),
+    ("callback", || RouteBinding::get(callback)),
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,7 +65,7 @@ struct CachedJwks {
     fetched_at: i64,
 }
 
-pub(super) struct Rp {
+pub(crate) struct Rp {
     config: Config,
     http: reqwest::Client,
     secret: Option<Zeroizing<String>>,
@@ -156,7 +163,11 @@ impl Rp {
                     .ok_or(Error::Invalid)
             })
             .transpose()?;
-        let callback = bff.origin().join(CALLBACK).map_err(|_| Error::Invalid)?;
+        let callback_path = try_path_for("oidc.callback").map_err(|_| Error::Invalid)?;
+        let callback = bff
+            .origin()
+            .join(callback_path)
+            .map_err(|_| Error::Invalid)?;
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(10))
@@ -349,11 +360,27 @@ fn form_component(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
-pub(super) fn router(bff: Arc<Bff>, rp: Arc<Rp>) -> Router {
-    Router::new()
-        .route("/auth/login", get(login))
-        .route(CALLBACK, get(callback))
-        .with_state((bff, rp))
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
+}
+
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<(Arc<Bff>, Arc<Rp>)>> {
+    binding_from_table(HANDLERS, id)
+}
+
+pub(super) fn try_router(
+    bff: Arc<Bff>,
+    rp: Arc<Rp>,
+    plane: RoutePlane,
+) -> Result<Router, RouteTableError> {
+    Ok(mount_owner_routes(
+        OwnerModule::Oidc,
+        ListenerKind::Api,
+        plane,
+        |spec| matches!(spec.condition, None | Some(RouteCondition::Oidc)),
+        binding_for,
+    )?
+    .with_state((bff, rp)))
 }
 
 async fn login(
@@ -457,7 +484,7 @@ mod tests {
                     Account {
                         id: "acc_signed_in".into(),
                         tenant: DEFAULT_TENANT.into(),
-                        scopes: vec![],
+                        roles: vec![],
                     },
                 )]),
             },

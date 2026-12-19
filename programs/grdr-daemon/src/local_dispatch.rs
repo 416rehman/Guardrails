@@ -15,6 +15,7 @@ use grdr_wire::messages::{
 };
 use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 use prost::Message;
+use zeroize::Zeroize as _;
 
 use crate::approval_ops::{
     handle_issue_grant, handle_kill_switch, handle_prepare_approval, handle_revoke_grant,
@@ -32,6 +33,7 @@ pub(crate) fn authorize_client<S: FrameStream>(
     service: EndpointServiceKind,
     expected_started_at_ticks: Option<u64>,
     win_elevated_admin: Option<bool>,
+    peer_hold: Option<std::sync::Arc<grdr_peer_os::peer_hold::PeerProcessHold>>,
     state: &DaemonState,
 ) -> AuthenticatedClientInfo {
     let peer = chan.peer();
@@ -43,7 +45,7 @@ pub(crate) fn authorize_client<S: FrameStream>(
         DecisionOrigin::Interactive
     };
     AuthenticatedClientInfo {
-        principal: CallerPrincipal::from_peer(peer),
+        principal: CallerPrincipal::from_peer_with_hold(peer, peer_hold),
         local_access: if service == EndpointServiceKind::Local {
             crate::dir_guard::local_caller_access(
                 peer,
@@ -118,9 +120,11 @@ pub fn handle_authenticated_client<S: FrameStream>(
                     break;
                 }
             }
-            Some(WirePayload::LocalRequest(req)) if service == EndpointServiceKind::Local => {
+            Some(WirePayload::LocalRequest(mut req)) if service == EndpointServiceKind::Local => {
                 let resp =
                     dispatch_with_access(&req, state, client.local_access, &client.principal);
+                // A join request carries the enrolment key: wipe every request body once handled.
+                req.payload.zeroize();
                 if chan
                     .send_frame(WireFrame::with_payload(
                         stream_id,
@@ -197,6 +201,9 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
             floor_fallback: false,
             audit_fsynced: false,
             labels: Vec::new(),
+            claimed_session_id: (!req.session_id.trim().is_empty())
+                .then(|| req.session_id.trim().to_owned()),
+            root_session_id: None,
         },
     };
     if let Err(err) = chan.send_frame(WireFrame::with_payload(
@@ -270,6 +277,8 @@ pub(crate) fn dispatch_with_access(
             | LocalCommandKind::RevokeGrant
             | LocalCommandKind::Reload
             | LocalCommandKind::SetRuleMode
+            | LocalCommandKind::Join
+            | LocalCommandKind::Leave
     );
     if mutates_trust_or_policy && let Some((code, reason)) = recovery {
         return local_err(req, code, &scrub_p8_text(&reason));
@@ -298,6 +307,8 @@ pub(crate) fn dispatch_with_access(
         LocalCommandKind::SetRuleMode => {
             crate::rule_ops::handle_set_rule_mode(req, state, privileged_caller, caller)
         }
+        LocalCommandKind::Join => crate::enrol_join::handle_join(req, state),
+        LocalCommandKind::Leave => crate::enrol_join::handle_leave(req, state),
         LocalCommandKind::UpdateStatus
         | LocalCommandKind::UpdateCheck
         | LocalCommandKind::UpdateApply
@@ -1060,6 +1071,7 @@ mod tests {
             EndpointServiceKind::SensorIngest,
             Some(10),
             Some(true),
+            None,
             &state,
         );
         assert_eq!(client.local_access, LocalAccess::ReadOnly);
@@ -1142,6 +1154,7 @@ mod tests {
                     target: "/home/user/.ssh/id_rsa".into(),
                     ..Default::default()
                 },
+                None,
                 "essentials.credential-stores",
                 now,
                 DecisionOrigin::ExternalSensor,
@@ -1207,6 +1220,7 @@ mod tests {
             &chan2,
             EndpointServiceKind::SensorIngest,
             Some(10),
+            None,
             None,
             &state,
         );
@@ -1525,6 +1539,9 @@ mod tests {
             uid: Some(1000),
             windows_sid: None,
             containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         };
         let mediated_attempt = ActionAttempt {
             id: "att-eval-1".into(),
@@ -1636,6 +1653,7 @@ mod tests {
             EndpointServiceKind::Local,
             Some(777),
             None,
+            None,
             &state,
         );
         assert_eq!(local_client.decide_origin, DecisionOrigin::Interactive);
@@ -1646,6 +1664,7 @@ mod tests {
             &mismatch_chan,
             EndpointServiceKind::Decide,
             Some(888),
+            None,
             None,
             &state,
         );
@@ -1676,6 +1695,7 @@ mod tests {
             &proxy_chan,
             EndpointServiceKind::Decide,
             Some(777),
+            None,
             None,
             &state,
         );

@@ -12,11 +12,12 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, ServerSecurityConfig};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind, ServerSecurityConfig};
 use crate::federation::FederationState;
+use crate::http_routes::{RouteTableError, route_table_error_response};
 
 use super::{
-    MCP_PATH, PROTECTED_RESOURCE_METADATA_PATH, canonical_mcp_origins, resolve_request_origin,
+    canonical_mcp_origins, mcp_path, protected_resource_metadata_path, resolve_request_origin,
 };
 
 const AGENT_PRINCIPAL_PREFIX: &str = "agent:";
@@ -33,11 +34,12 @@ pub(super) struct McpOrigin(pub String);
 pub(super) fn canonical_resources(
     security: Option<&ServerSecurityConfig>,
     public_url: &str,
-) -> Vec<String> {
-    canonical_mcp_origins(security, public_url)
+) -> Result<Vec<String>, RouteTableError> {
+    let path = mcp_path()?;
+    Ok(canonical_mcp_origins(security, public_url)
         .into_iter()
-        .map(|origin| format!("{origin}{MCP_PATH}"))
-        .collect()
+        .map(|origin| format!("{origin}{path}"))
+        .collect())
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {
@@ -56,7 +58,10 @@ pub(super) async fn require_mcp_bearer(
     let Some(token) = bearer_token(request.headers()) else {
         return unauthorized_challenge(&origin, "A bearer access token is required.");
     };
-    let resources = canonical_resources(Some(&state.security), &public_url);
+    let resources = match canonical_resources(Some(&state.security), &public_url) {
+        Ok(resources) => resources,
+        Err(err) => return route_table_error_response(&err),
+    };
     let verified = match state
         .federation
         .verify_resource_token(token, &resources)
@@ -66,17 +71,29 @@ pub(super) async fn require_mcp_bearer(
         Err(err) => return unauthorized_challenge(&origin, err.message()),
     };
     request.extensions_mut().insert(McpOrigin(origin));
+    let roles = state
+        .federation
+        .app
+        .role_bindings
+        .roles(&verified.tenant_id, &verified.sponsor_id);
     request.extensions_mut().insert(AuthContext {
         principal_id: format!("{AGENT_PRINCIPAL_PREFIX}{}", verified.subject),
         tenant_id: verified.tenant_id,
         plane: AuthPlane::Console,
-        scopes: verified.scopes,
+        kind: PrincipalKind::AgentSession,
+        roles,
+        token_scopes: Some(verified.scopes),
+        sponsor: Some(verified.sponsor_id),
         confirmation: ConfirmAssertion::None,
     });
     next.run(request).await
 }
 
 pub(super) fn unauthorized_challenge(origin: &str, msg: &str) -> Response {
+    let metadata_path = match protected_resource_metadata_path() {
+        Ok(path) => path,
+        Err(err) => return route_table_error_response(&err),
+    };
     let mut resp = (
         StatusCode::UNAUTHORIZED,
         Json(json!({
@@ -85,9 +102,8 @@ pub(super) fn unauthorized_challenge(origin: &str, msg: &str) -> Response {
         })),
     )
         .into_response();
-    let challenge = format!(
-        r#"Bearer error="invalid_token", resource_metadata="{origin}{PROTECTED_RESOURCE_METADATA_PATH}""#
-    );
+    let challenge =
+        format!(r#"Bearer error="invalid_token", resource_metadata="{origin}{metadata_path}""#,);
     if let Ok(hv) = HeaderValue::from_str(&challenge) {
         resp.headers_mut().insert(header::WWW_AUTHENTICATE, hv);
     }

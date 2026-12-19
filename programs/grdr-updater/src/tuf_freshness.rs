@@ -61,22 +61,31 @@ pub(crate) fn verify_bundle_freshness_window(
             now,
         )?;
         let signed_s = freshness.signed.issued_at.as_second();
-        if bundle.snapshot_published_unix_s > signed_s.saturating_add(max_skew_s) {
+        if let Some(pub_s) = bundle.snapshot.signed.published_unix_s
+            && pub_s > signed_s.saturating_add(max_skew_s)
+        {
             return Err(UpdaterError::StaleOrRollback {
-                detail: "snapshot_published_unix_s postdates signed FreshnessStatement".to_string(),
+                detail: "snapshot.signed.published_unix_s postdates signed FreshnessStatement"
+                    .to_string(),
             });
         }
         signed_s
     } else {
-        if bundle.snapshot_published_unix_s > bundle.snapshot.signed.expires.as_second()
-            || bundle.snapshot_published_unix_s > bundle.timestamp.signed.expires.as_second()
+        let signed_pub_s = bundle.snapshot.signed.published_unix_s.ok_or_else(|| {
+            UpdaterError::StaleOrRollback {
+                detail: "snapshot missing signed published_unix_s without FreshnessStatement"
+                    .to_string(),
+            }
+        })?;
+        if signed_pub_s > bundle.snapshot.signed.expires.as_second()
+            || signed_pub_s > bundle.timestamp.signed.expires.as_second()
         {
             return Err(UpdaterError::StaleOrRollback {
                 detail: "snapshot published timestamp exceeds signed snapshot/timestamp expiration"
                     .to_string(),
             });
         }
-        bundle.snapshot_published_unix_s
+        signed_pub_s
     };
     assess_cdn_lag_window(max_cdn_lag_s, effective_published_s, now.as_second())
 }

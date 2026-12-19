@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use grdr_core::discover::ScanBlockedReason;
+use grdr_discover::discover::ScanBlockedReason;
 use grdr_ports::LocalFsPort;
 use serde_json::Value;
 

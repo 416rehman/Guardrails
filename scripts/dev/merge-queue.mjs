@@ -17,6 +17,9 @@ const HEX_SHA_RE = /^[0-9a-f]{7,64}$/i;
 const GIT_FORBIDDEN_REF_CHARS_RE = /[\x00-\x20\x7f~^:?*\[\\]|@\{/;
 const PROTECTED_BRANCHES = new Set(["main", "master"]);
 const ACTIONS_RUN_PATH_RE = /\/actions\/runs\/([1-9]\d*)(?:\/attempts\/([1-9]\d*))?(?:\/|$)/;
+const RELEASE_PLEASE_BRANCH_PREFIX = "release-please--branches--";
+const AUTORELEASE_LABEL_PREFIX = "autorelease:";
+const DEPENDABOT_BRANCH_PREFIX = "dependabot/";
 
 function parsePositiveIntOrNull(value) {
   const num =
@@ -141,9 +144,28 @@ function latestChecksByKey(checks) {
   return Array.from(byKey.values(), (entry) => entry.check);
 }
 
+export function isReleasePr(prSnapshot) {
+  const headRef = typeof prSnapshot?.headRefName === "string" ? prSnapshot.headRefName.trim() : "";
+  if (headRef.startsWith(RELEASE_PLEASE_BRANCH_PREFIX)) return true;
+  const labels = Array.isArray(prSnapshot?.labels) ? prSnapshot.labels : [];
+  return labels.some((label) => {
+    const name = typeof label === "string" ? label : label?.name;
+    return typeof name === "string" && name.trim().toLowerCase().startsWith(AUTORELEASE_LABEL_PREFIX);
+  });
+}
+
+export function shouldIncludeOpenPr(prSnapshot) {
+  if (!prSnapshot || prSnapshot.isDraft || isReleasePr(prSnapshot)) return false;
+  const headRef = typeof prSnapshot.headRefName === "string" ? prSnapshot.headRefName.trim() : "";
+  return !headRef.startsWith(DEPENDABOT_BRANCH_PREFIX);
+}
+
 export function classifyPrAction(prSnapshot) {
   if (!prSnapshot || prSnapshot.state !== "OPEN" || prSnapshot.isDraft) {
     return { action: "skip", reason: prSnapshot?.isDraft ? "draft" : "not-open" };
+  }
+  if (isReleasePr(prSnapshot)) {
+    return { action: "skip", reason: "release-pr" };
   }
   if (prSnapshot.mergeable === "CONFLICTING" || prSnapshot.mergeStateStatus === "DIRTY") {
     return { action: "queue-fix", reason: "conflicting", failing: [] };
@@ -261,7 +283,7 @@ async function processPrEntry(entry, { stateDir, repoRoot, ghRepo, env }) {
       "view",
       String(prNum),
       "--json",
-      "number,state,title,body,isDraft,isCrossRepository,baseRefName,mergeable,mergeStateStatus,headRefName,headRefOid,statusCheckRollup",
+      "number,state,title,body,isDraft,isCrossRepository,baseRefName,mergeable,mergeStateStatus,headRefName,headRefOid,labels,statusCheckRollup",
     ],
     ghRepo,
     { env },
@@ -269,13 +291,13 @@ async function processPrEntry(entry, { stateDir, repoRoot, ghRepo, env }) {
   const snap = JSON.parse(raw);
   const decision = classifyPrAction(snap);
   if (decision.action === "skip") {
-    if (snap.state !== "OPEN") {
+    if (snap.state !== "OPEN" || decision.reason === "release-pr") {
       removeFixQueueEntry(stateDir, prNum);
-      if (entry.watchFile) {
-        const doneDir = join(stateDir, "ci-done");
-        mkdirSync(doneDir, { recursive: true });
-        renameSync(entry.watchFile, join(doneDir, `${prNum}.json`));
-      }
+    }
+    if (snap.state !== "OPEN" && entry.watchFile) {
+      const doneDir = join(stateDir, "ci-done");
+      mkdirSync(doneDir, { recursive: true });
+      renameSync(entry.watchFile, join(doneDir, `${prNum}.json`));
     }
     return { pr: prNum, ...decision };
   }
@@ -367,10 +389,12 @@ export async function runMergeQueueOnce({
 
   if (includeOpen) {
     try {
-      const open = JSON.parse(await runGh(["pr", "list", "--state", "open", "--limit", "50", "--json", "number,isDraft"], ghRepo, { env }));
+      const open = JSON.parse(
+        await runGh(["pr", "list", "--state", "open", "--limit", "50", "--json", "number,isDraft,headRefName,labels"], ghRepo, { env }),
+      );
       for (const item of open) {
         const prNum = parsePositiveIntOrNull(item?.number);
-        if (prNum && !item.isDraft && !tasksByPr.has(prNum)) {
+        if (prNum && shouldIncludeOpenPr(item) && !tasksByPr.has(prNum)) {
           tasksByPr.set(prNum, { pr: prNum });
         }
       }

@@ -8,7 +8,7 @@ use grdr_schema::limits::load_embedded_limits;
 
 use crate::{CODE_SAAS_INVALID_INPUT, CODE_SAAS_OPS_BOUND_EXCEEDED, saas_error};
 
-const EMBEDDED_BOUNDS_TOML: &str = include_str!("../../../docs/ops/bounds.toml");
+const EMBEDDED_BOUNDS_TOML: &str = include_str!("../../../contracts/ops-bounds.toml");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaasOperationalBounds {
@@ -87,7 +87,7 @@ impl SaasOperationalBounds {
             return Err(saas_error(
                 CODE_SAAS_OPS_BOUND_EXCEEDED,
                 "Tenancy lifecycle or usage ledger bounds failed validation.",
-                "Verify contracts/limits.toml and docs/ops/bounds.toml consistency.",
+                "Verify contracts/limits.toml and contracts/ops-bounds.toml consistency.",
             ));
         }
         Ok(())
@@ -106,8 +106,8 @@ fn parse_bounds_toml(raw: &str) -> Result<Vec<(String, u32)>, CodedError> {
             let val = v.trim().parse::<u32>().map_err(|_| {
                 saas_error(
                     CODE_SAAS_INVALID_INPUT,
-                    format!("Invalid integer bound `{key}` in docs/ops/bounds.toml."),
-                    "Ensure all numeric fields in docs/ops/bounds.toml are unsigned integers.",
+                    format!("Invalid integer bound `{key}` in contracts/ops-bounds.toml."),
+                    "Ensure all numeric fields in contracts/ops-bounds.toml are unsigned integers.",
                 )
             })?;
             entries.push((key, val));
@@ -133,6 +133,6 @@ fn bad_bound(key: &str) -> CodedError {
     saas_error(
         CODE_SAAS_OPS_BOUND_EXCEEDED,
         format!("Invalid or missing operational bound `{key}`."),
-        "Check contracts/limits.toml and docs/ops/bounds.toml.",
+        "Check contracts/limits.toml and contracts/ops-bounds.toml.",
     )
 }

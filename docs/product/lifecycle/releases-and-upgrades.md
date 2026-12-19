@@ -24,7 +24,7 @@ Release cadence, upgrade hops, deprecations, and platform support tiers are defi
 - `lifecycle.toml` (single authoritative source for release lines, canonical channels, cadence, hop/rollback bounds, deprecation notice windows, and sensor skew `+1` / `-2`)
 - `contracts/support.toml` (supported OSes, architectures, databases, Kubernetes `1.35..1.37`, and component protocol matrix)
 - `contracts/upgrade-path.json` (generated SemVer series hop matrix, rollback rules, and operator commands)
-- `docs/lifecycle/deprecations.toml` and `docs/lifecycle/known-issues.toml`
+- `contracts/lifecycle/deprecations.toml` and `contracts/lifecycle/known-issues.toml`
 
 ## Upgrade Constraints
 
@@ -36,4 +36,4 @@ Release cadence, upgrade hops, deprecations, and platform support tiers are defi
 
 ## Pre-Release Surface Cleanup
 
-Pre-release prototype REST JSON endpoints and loopback daemon HTTP ports were removed prior to `v0.1.0` in favor of typed Connect/Protobuf services and OS peer-authenticated IPC (`docs/lifecycle/deprecations.toml`).
+Pre-release prototype REST JSON endpoints and loopback daemon HTTP ports were removed prior to `v0.1.0` in favor of typed Connect/Protobuf services and OS peer-authenticated IPC (`contracts/lifecycle/deprecations.toml`).

@@ -63,6 +63,26 @@ pub struct EngineForwardFrame {
     // grdr:allow-s4 prost enum wire representation backed by WireProvenanceSource
     #[prost(enumeration = "WireProvenanceSource", tag = "17")]
     pub provenance: i32,
+    #[prost(string, tag = "18")]
+    pub resolved_root_session: String,
+    #[prost(string, tag = "19")]
+    pub claimed_session_id: String,
+    #[prost(string, tag = "20")]
+    pub parent_session_id: String,
+    #[prost(string, tag = "21")]
+    pub caller_principal: String,
+    #[prost(uint32, optional, tag = "22")]
+    pub os_logon_session_id: Option<u32>,
+    #[prost(uint32, optional, tag = "23")]
+    pub peer_pid: Option<u32>,
+    #[prost(uint64, optional, tag = "24")]
+    pub peer_started_at_ticks: Option<u64>,
+    #[prost(string, tag = "25")]
+    pub peer_boot_id: String,
+    #[prost(bool, tag = "26")]
+    pub session_claim_mismatch: bool,
+    #[prost(string, repeated, tag = "27")]
+    pub ancestor_session_ids: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

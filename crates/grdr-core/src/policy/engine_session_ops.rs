@@ -229,13 +229,14 @@ impl Engine {
         attempt: &ActionAttempt,
         options: &mut super::request::RequestBuildOptions,
     ) -> bool {
+        let state_key = options.scoped_session_key(&attempt.session_id);
         if !self.shared_written_files.paths.is_empty()
             || !self.shared_written_files.digests.is_empty()
         {
             let analysis = crate::analyze::classify_target(attempt.action_class, &attempt.target);
             let baseline_ref = self
                 .sessions
-                .get(&attempt.session_id)
+                .get(state_key.as_ref())
                 .and_then(|s| s.baseline.as_ref());
             let candidates = extract_file_candidates_from_attempt(attempt, &analysis, baseline_ref);
             let shared_labels = self
@@ -243,9 +244,11 @@ impl Engine {
                 .lookup_for_candidates(&candidates, options.content_sha256.as_deref());
             options.extra_session_labels.extend(shared_labels);
         }
-        self.sessions.get(&attempt.session_id).is_some_and(|s| {
+        self.sessions.get(state_key.as_ref()).is_some_and(|s| {
             !s.labels.is_empty()
+                || !s.inherited_labels.is_empty()
                 || !s.extra_labels.is_empty()
+                || !s.inherited_extra_labels.is_empty()
                 || !s.taint.integrity.is_empty()
                 || !s.taint.confidentiality.is_empty()
                 || s.breaker_state == MassChangeBreakerState::TrippedPausedForRestore
@@ -255,6 +258,9 @@ impl Engine {
                 || s.taint
                     .quarantined_children
                     .contains_key(&attempt.session_id)
+                || s.taint
+                    .quarantined_children
+                    .contains_key(state_key.as_ref())
                 || !s.taint.declassification_grants.is_empty()
         }) || !options.extra_session_labels.is_empty()
             || matches!(
@@ -358,6 +364,10 @@ impl Engine {
         );
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "fail-closed terminal receipt preserves caller request lineage and scoped session key"
+    )]
     pub(crate) fn finish_fail_closed(
         &mut self,
         attempt: ActionAttempt,
@@ -365,14 +375,27 @@ impl Engine {
         pack_id: &str,
         reason: &str,
         next_step: &str,
+        options: &super::request::RequestBuildOptions,
         now: Timestamp,
     ) -> EngineOutput {
+        let state_key = options.scoped_session_key(&attempt.session_id).into_owned();
+        let lineage = self.resolve_lineage_ids(&state_key, &attempt, options);
+        self.sync_lineage_from_parent(&state_key, &lineage, now);
         let label_epoch = self
             .session_label_epochs
-            .get(&attempt.session_id)
+            .get(&state_key)
             .copied()
             .unwrap_or(0);
-        self.record_session_outcome(&attempt, None, Verdict::Deny, label_epoch, now);
+        self.record_session_outcome(
+            &state_key,
+            lineage.immediate_parent_scoped.as_deref(),
+            lineage.root_scoped.as_deref(),
+            &attempt,
+            options.content_sha256.as_deref(),
+            Verdict::Deny,
+            label_epoch,
+            now,
+        );
         let caps = control_point_caps_without_hold(attempt.control_point);
         let executed_verb =
             degrade_verdict(Verdict::Deny, &caps, false, TimelockAllowance::Unavailable);
@@ -384,6 +407,8 @@ impl Engine {
             Some(pack_id.into()),
             Some(Mode::Block),
             None,
+            options.claimed_session_id.clone(),
+            options.root_session_id.clone(),
             reason.into(),
             next_step.into(),
             now,

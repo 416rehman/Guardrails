@@ -53,6 +53,8 @@ fn sample_receipt_payload(receipt_id: &str, device_id: &str) -> Result<Vec<u8>, 
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     };
     Ok(serde_json::to_vec(&r)?)
 }
@@ -584,6 +586,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         device_public_key: None,
         last_refusal: None,
         server_tls: None,
+        leaving: false,
     };
     let wrap_checkin_directive = |req: &DeviceCheckinRequest,
                                   hdr: &serde_json::Value,
@@ -950,6 +953,7 @@ fn run_daemon_schema_and_live_dialer_test() -> Result<(), Box<dyn Error>> {
         device_public_key: None,
         last_refusal: None,
         server_tls: None,
+        leaving: false,
     })?;
 
     let ev = st.handle_command(

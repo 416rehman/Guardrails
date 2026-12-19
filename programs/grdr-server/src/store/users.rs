@@ -269,13 +269,6 @@ fn clear_artifact_user_ids(artifacts: &mut [ArtifactEntry]) {
     }
 }
 
-pub(crate) fn mask_artifacts(artifacts: &mut [ArtifactEntry], data: &StoreData, org_id: &str) {
-    if data.effective_privacy_for(org_id).identity_mode != IdentityMode::Pseudonymous {
-        return;
-    }
-    clear_artifact_user_ids(artifacts);
-}
-
 pub(crate) fn mask_devices(devices: &mut [Device], data: &StoreData, org_id: &str) {
     if data.effective_privacy_for(org_id).identity_mode != IdentityMode::Pseudonymous {
         return;
@@ -285,28 +278,6 @@ pub(crate) fn mask_devices(devices: &mut [Device], data: &StoreData, org_id: &st
         mask_person_pair(&mut d.user_id, &mut d.user_display, &pseudo_by_id);
         clear_artifact_user_ids(&mut d.artifacts);
     }
-}
-
-pub(crate) fn sorted_masked_artifacts_for(
-    data: &StoreData,
-    org_id: &str,
-    local: bool,
-) -> Vec<ArtifactEntry> {
-    let mut list: Vec<ArtifactEntry> = data
-        .devices
-        .iter()
-        .filter(|d| super::surfaces_exports::org_owns_device(data, org_id, &d.id, local))
-        .flat_map(|d| d.artifacts.iter().cloned())
-        .collect();
-    mask_artifacts(&mut list, data, org_id);
-    list.sort_by(|a, b| {
-        b.risk_flags
-            .len()
-            .cmp(&a.risk_flags.len())
-            .then_with(|| b.usage_count.cmp(&a.usage_count))
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    list
 }
 
 impl AppState {
@@ -398,12 +369,6 @@ impl AppState {
         })
     }
 
-    pub async fn artifacts_for(&self, org_id: &str) -> Vec<ArtifactEntry> {
-        let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
-        let guard = self.inner.read().await;
-        sorted_masked_artifacts_for(&guard, org_id, local)
-    }
-
     pub async fn privacy_config_for(&self, org_id: &str) -> OrgPrivacyConfig {
         let guard = self.inner.read().await;
         guard.effective_privacy_for(org_id)
@@ -469,13 +434,28 @@ impl AppState {
         drop(guard);
         self.emit_live(
             &auth.tenant_id,
-            "privacy:read",
+            crate::access::perm::PRIVACY_SETTINGS_READ,
             "privacy.updated",
             format!("Privacy mode changed to {:?}", updated.identity_mode),
             None,
         );
         Ok(effective)
     }
+}
+
+pub(super) fn collect_sorted_artifacts(devices: &[grdr_model::Device]) -> Vec<ArtifactEntry> {
+    let mut list: Vec<ArtifactEntry> = devices
+        .iter()
+        .flat_map(|d| d.artifacts.iter().cloned())
+        .collect();
+    list.sort_by(|a, b| {
+        b.risk_flags
+            .len()
+            .cmp(&a.risk_flags.len())
+            .then_with(|| b.usage_count.cmp(&a.usage_count))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    list
 }
 
 fn fallback_record(user_id: &str, display: Option<&str>) -> DirectoryUserRecord {

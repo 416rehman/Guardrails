@@ -8,15 +8,13 @@ schema = "grdr.architecture.v1"
   "grdr-compat",
   "grdr-core",
   "grdr-crypto",
+  "grdr-discover",
   "grdr-fastpath",
-  "grdr-fastpath-ffi",
-  "grdr-ffi",
   "grdr-intel",
   "grdr-llm-proto",
   "grdr-mcp-proto",
   "grdr-model",
   "grdr-review",
-  "grdr-wasm",
 ]
 2 = ["grdr-egress", "grdr-mcp-relay", "grdr-messages", "grdr-ports", "grdr-ports-testkit", "grdr-strings", "grdr-wire"]
 3 = [
@@ -76,10 +74,9 @@ tool = ["grdr-cabi-testkit", "grdr-conformance", "grdr-policy-ref", "grdr-schema
 [same_layer_edges]
 # Explicit allow-list of same-layer normal dependencies (RFC / ADR required to add edges).
 "grdr-agents" = ["grdr-peer-os"]
-"grdr-core" = ["grdr-crypto", "grdr-fastpath", "grdr-model"]
-"grdr-fastpath-ffi" = ["grdr-fastpath"]
+"grdr-core" = ["grdr-crypto", "grdr-discover", "grdr-fastpath", "grdr-model"]
+"grdr-discover" = ["grdr-crypto", "grdr-model"]
 "grdr-egress" = ["grdr-wire"]
-"grdr-ffi" = ["grdr-core", "grdr-fastpath", "grdr-model"]
 "grdr-integrations" = ["grdr-export"]
 "grdr-intel" = ["grdr-crypto", "grdr-model"]
 "grdr-llm-proto" = ["grdr-model"]
@@ -93,7 +90,6 @@ tool = ["grdr-cabi-testkit", "grdr-conformance", "grdr-policy-ref", "grdr-schema
 "grdr-sandbox-engine" = ["grdr-sensor-macos", "grdr-sensor-windows"]
 "grdr-sensor-host" = ["grdr-sensor-linux", "grdr-sensor-macos", "grdr-sensor-windows"]
 "grdr-sensor-windows" = ["grdr-os-service", "grdr-windows-wire"]
-"grdr-wasm" = ["grdr-core", "grdr-fastpath", "grdr-model"]
 
 [crypto_boundary]
 # ARCH-006: cryptography primitive crates may only be directly linked by grdr-crypto.
@@ -127,4 +123,3 @@ os_adapters = [
   "grdr-sensor-macos",
   "grdr-sensor-windows",
 ]
-ffi_crates = ["grdr-fastpath-ffi", "grdr-ffi", "grdr-wasm"]

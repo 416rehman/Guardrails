@@ -81,36 +81,6 @@ pub struct VerificationHints {
     pub cloud_verified: bool,
 }
 
-impl RequestBuildOptions {
-    /// Resolves whether cloud tenant/account headers are verified, trusting explicit
-    /// proxy-mediated attributes over empty defaults.
-    #[must_use]
-    pub fn effective_cloud_verified(&self, attempt: &ActionAttempt) -> bool {
-        proxy_bool_attribute(attempt, "cloud.verified").unwrap_or(self.verification.cloud_verified)
-    }
-
-    /// Resolves whether LLM or SaaS tenant restriction headers are verified, trusting
-    /// explicit proxy-mediated attributes over empty defaults.
-    #[must_use]
-    pub fn effective_llm_tenant_verified(&self, attempt: &ActionAttempt) -> bool {
-        proxy_bool_attribute(attempt, "tenant.verified")
-            .unwrap_or(self.verification.llm_tenant_verified)
-    }
-}
-
-fn proxy_bool_attribute(attempt: &ActionAttempt, key: &str) -> Option<bool> {
-    if attempt.control_point != ControlPoint::Proxy
-        || attempt.provenance != ProvenanceSource::Mediated
-    {
-        return None;
-    }
-    match attempt.attributes.get(key).map(String::as_str) {
-        Some("true") => Some(true),
-        Some("false") => Some(false),
-        _ => None,
-    }
-}
-
 // grdr:allow-s4 orthogonal Cedar request build inputs matching v1alpha1.cedarschema
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestBuildOptions {
@@ -148,6 +118,16 @@ pub struct RequestBuildOptions {
     pub skill_meta: Option<SkillRequestMeta>,
     /// When set, the caller admits and consumes the grants after the final verdict.
     pub eligible_grant_ids: Option<BTreeSet<String>>,
+    /// Client-claimed session identifier recorded separately from the state key.
+    pub claimed_session_id: Option<String>,
+    /// Observed process-tree root session identifier recorded on the receipt.
+    pub root_session_id: Option<String>,
+    /// Immediate parent session identifier when observed inside a child process tree.
+    pub parent_session_id: Option<String>,
+    /// Ordered root-to-leaf ancestor session identifiers for multi-hop lineage inheritance.
+    pub ancestor_session_ids: Vec<String>,
+    /// Optional principal/logon isolation prefix applied to engine session-state lookup keys.
+    pub state_scope_prefix: Option<String>,
     /// Optional outbound payload bytes verified against `DigestDeclassificationGrant`.
     pub egress_payload: Option<Vec<u8>>,
     /// Optional content SHA-256 digest for written/read file label lookup and tracking.
@@ -206,10 +186,55 @@ impl Default for RequestBuildOptions {
             extra_pending: BTreeSet::new(),
             skill_meta: None,
             eligible_grant_ids: None,
+            claimed_session_id: None,
+            root_session_id: None,
+            parent_session_id: None,
+            ancestor_session_ids: Vec::new(),
+            state_scope_prefix: None,
             egress_payload: None,
             content_sha256: None,
             extra_session_labels: BTreeSet::new(),
         }
+    }
+}
+
+impl RequestBuildOptions {
+    /// Resolves whether cloud tenant/account headers are verified, trusting explicit
+    /// proxy-mediated attributes over empty defaults.
+    #[must_use]
+    pub fn effective_cloud_verified(&self, attempt: &ActionAttempt) -> bool {
+        proxy_bool_attribute(attempt, "cloud.verified").unwrap_or(self.verification.cloud_verified)
+    }
+
+    /// Resolves whether LLM or SaaS tenant restriction headers are verified, trusting
+    /// explicit proxy-mediated attributes over empty defaults.
+    #[must_use]
+    pub fn effective_llm_tenant_verified(&self, attempt: &ActionAttempt) -> bool {
+        proxy_bool_attribute(attempt, "tenant.verified")
+            .unwrap_or(self.verification.llm_tenant_verified)
+    }
+
+    #[must_use]
+    pub fn scoped_session_key<'a>(&self, session_id: &'a str) -> std::borrow::Cow<'a, str> {
+        match self.state_scope_prefix.as_deref() {
+            Some(prefix) if !prefix.is_empty() => {
+                std::borrow::Cow::Owned(format!("scope:{prefix}:{session_id}"))
+            }
+            _ => std::borrow::Cow::Borrowed(session_id),
+        }
+    }
+}
+
+fn proxy_bool_attribute(attempt: &ActionAttempt, key: &str) -> Option<bool> {
+    if attempt.control_point != ControlPoint::Proxy
+        || attempt.provenance != ProvenanceSource::Mediated
+    {
+        return None;
+    }
+    match attempt.attributes.get(key).map(String::as_str) {
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        _ => None,
     }
 }
 

@@ -9,7 +9,7 @@ use grdr_model::InstallProfile;
 use grdr_wire::data_dirs::{DataDirs, data_dirs};
 use grdr_wire::peer_auth::Profile;
 
-use crate::{Args, CliProfile, DaemonError};
+use crate::cli_args::{Args, CliProfile, DaemonError};
 
 const fn profiles(profile: CliProfile) -> (InstallProfile, Profile) {
     match profile {

@@ -356,7 +356,8 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
             principal_id: "alice".into(),
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -366,7 +367,8 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
             principal_id: "bob".into(),
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["overview:read".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["auditor".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -376,7 +378,8 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
             principal_id: "op-writer".into(),
             tenant_id: "operator-realm".into(),
             plane: AuthPlane::Operator,
-            scopes: vec!["operator:write".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["gitops-operator".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -386,7 +389,8 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
             principal_id: "agent:triage".into(),
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -667,7 +671,19 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
             principal_id: "alice".into(),
             tenant_id: "org-1".into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
+            assurance: ConfirmAssertion::StepUpVerified,
+        },
+    );
+    principal_tokens.insert(
+        "responder".into(),
+        PrincipalIdentity {
+            principal_id: "carol".into(),
+            tenant_id: "org-1".into(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["responder".into()],
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -677,7 +693,8 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
             principal_id: "op-alice".into(),
             tenant_id: "operator-realm".into(),
             plane: AuthPlane::Operator,
-            scopes: vec!["operator:read".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["platform-observer".into()],
             assurance: ConfirmAssertion::ConfirmedIntent,
         },
     );
@@ -731,7 +748,7 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
         &app,
         axum::http::Method::PUT,
         "/v1/kill-switch",
-        "human-admin",
+        "responder",
         &[
             ("idempotency-key", "idem-ks-bad"),
             ("content-type", "application/json"),
@@ -896,7 +913,19 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
             principal_id: "alice".into(),
             tenant_id: crate::auth::DEFAULT_TENANT.into(),
             plane: AuthPlane::Console,
-            scopes: vec!["*".into()],
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: crate::access::builtin_roles_without_response(),
+            assurance: ConfirmAssertion::StepUpVerified,
+        },
+    );
+    principal_tokens.insert(
+        "responder".into(),
+        PrincipalIdentity {
+            principal_id: "carol".into(),
+            tenant_id: crate::auth::DEFAULT_TENANT.into(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::ServiceAccount,
+            roles: vec!["responder".into()],
             assurance: ConfirmAssertion::StepUpVerified,
         },
     );
@@ -1002,10 +1031,15 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
             Vec::new(),
         ),
     ] {
+        let caller = if uri == "/v1/kill-switch" {
+            "responder"
+        } else {
+            "human-admin"
+        };
         let mut b = Request::builder()
             .method(method)
             .uri(uri)
-            .header(header::AUTHORIZATION, "Bearer human-admin")
+            .header(header::AUTHORIZATION, format!("Bearer {caller}"))
             .header("idempotency-key", format!("idem-b1-typed-{uri}"))
             .header("x-grdr-confirm", "confirmed");
         if !body.is_empty() {
@@ -1039,7 +1073,7 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
         .issue(Account {
             id: "alice".into(),
             tenant: crate::auth::DEFAULT_TENANT.into(),
-            scopes: vec!["*".into()],
+            roles: crate::access::builtin_roles_without_response(),
         })
         .unwrap()
         .to_str()
@@ -1208,7 +1242,7 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
         &app,
         axum::http::Method::PUT,
         "/v1/kill-switch",
-        "human-admin",
+        "responder",
         &[
             ("idempotency-key", "idem-b2-engage"),
             ("content-type", "application/json"),
@@ -1225,7 +1259,7 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
         .clone()
         .oneshot(
             Request::put("/v1/kill-switch")
-                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header(header::AUTHORIZATION, "Bearer responder")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(PREVIEW_HEADER, "true")
                 .body(Body::from(release_numeric_body.clone()))
@@ -1248,7 +1282,7 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
         .clone()
         .oneshot(
             Request::put("/v1/kill-switch")
-                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header(header::AUTHORIZATION, "Bearer responder")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header("idempotency-key", "idem-b2-release")
                 .header(NONCE_HEADER, &rel_nonce)
@@ -1275,7 +1309,7 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
         &app,
         axum::http::Method::PUT,
         "/v1/kill-switch",
-        "human-admin",
+        "responder",
         &[
             ("idempotency-key", "idem-b2-release"),
             ("content-type", "application/json"),
@@ -1290,7 +1324,7 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
         .clone()
         .oneshot(
             Request::put("/v1/kill-switch")
-                .header(header::AUTHORIZATION, "Bearer human-admin")
+                .header(header::AUTHORIZATION, "Bearer responder")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header("idempotency-key", "idem-b2-release")
                 .header(NONCE_HEADER, "cn_consumed_or_stale")

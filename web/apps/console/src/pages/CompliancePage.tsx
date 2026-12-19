@@ -183,7 +183,7 @@ export function CompliancePage({ onChanged }: { onChanged?: () => Promise<void> 
     }
   }
 
-  async function cosignHold(holdId: string) {
+  async function cosignHold(holdId: string): Promise<{ ok: true } | { ok: false; error: string }> {
     setPhase({ kind: "busy", op: holdId });
     try {
       const hold = await api.approveLegalHold({
@@ -193,8 +193,10 @@ export function CompliancePage({ onChanged }: { onChanged?: () => Promise<void> 
       setPhase({ kind: "ok", message: `Legal hold ${hold.hold_id} updated (${hold.lifecycle})` });
       await wsQuery.refetch();
       await onChanged?.();
+      return { ok: true };
     } catch (e) {
-      setPhase({ kind: "error", message: e instanceof Error ? e.message : "Failed co-signing legal hold" });
+      setPhase({ kind: "idle" });
+      return { ok: false, error: e instanceof Error ? e.message : "Failed co-signing legal hold" };
     }
   }
 
@@ -469,7 +471,7 @@ export function CompliancePage({ onChanged }: { onChanged?: () => Promise<void> 
         legalHolds={ws?.legal_holds ?? []}
         subjectRequests={ws?.subject_requests ?? []}
         onSubmitHold={() => void submitHold()}
-        onCosignHold={(id) => void cosignHold(id)}
+        onCosignHold={(id) => cosignHold(id)}
       />
     </VStack>
   );

@@ -59,6 +59,8 @@ impl DecisionClient for FixedVerdictClient {
                 key_id: None,
                 signature: None,
                 signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
             })
         })
     }
@@ -685,7 +687,7 @@ async fn peer_daemon_client_performs_peer_verified_ipc_and_signed_floor_fallback
     )
     .unwrap();
     let live_receipt = live_client.decide(&attempt).await.unwrap();
-    assert_eq!(live_receipt.verdict, Verdict::Allow);
+    assert_eq!(live_receipt.verdict, Verdict::Allow, "{live_receipt:?}");
     assert_eq!(live_receipt.rule_id.as_deref(), Some("live.ipc.allow"));
     let expected_live_digest = compute_receipt_digest(&ReceiptDigestInput {
         attempt_id: &attempt.id,
@@ -718,7 +720,8 @@ fn serve_one_decide_ipc(
     };
 
     let sid = grdr_peer_os::win_peer::current_process_sid().map_err(|e| e.to_string())?;
-    let sddl = format!("O:{sid}D:(A;;GA;;;{sid})");
+    // Pin pipe owner to current user SID so elevated admin tokens satisfy owner parity.
+    let sddl = format!("O:{sid}D:P(A;;GA;;;{sid})");
     let mut acc = WindowsNamedPipeAcceptor::bind(pipe_name, &sddl).map_err(|e| e.to_string())?;
     ready.send(()).map_err(|e| e.to_string())?;
     let stream = acc
@@ -795,6 +798,8 @@ fn serve_one_decide_ipc(
             floor_fallback: false,
             audit_fsynced: true,
             labels: vec![],
+            claimed_session_id: None,
+            root_session_id: None,
         }),
     );
     chan.send_frame(reply).map_err(|e| e.to_string())?;
@@ -897,6 +902,8 @@ fn serve_one_decide_ipc(
             floor_fallback: false,
             audit_fsynced: true,
             labels: vec![],
+            claimed_session_id: None,
+            root_session_id: None,
         }),
     );
     chan.send_frame(reply).map_err(|e| e.to_string())?;
@@ -961,6 +968,8 @@ impl DecisionClient for RewriteDecisionClient {
                 key_id: None,
                 signature: None,
                 signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
             })
         })
     }
@@ -1435,6 +1444,8 @@ impl DecisionClient for RecordingVerdictClient {
                 key_id: None,
                 signature: None,
                 signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
             })
         })
     }

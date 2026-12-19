@@ -9,12 +9,12 @@ rpo: 5m
 
 ## Diagnosis
 
-1. Page triggers on `docs/ops/slo-rules.yaml` multi-window fast-burn rules (`14.4x` over 1h or `6x` over 6h) for Connect RPC ingest, decision fastpath, or fleet sync.
+1. Page triggers on `deploy/observability/slo-rules.yaml` multi-window fast-burn rules (`14.4x` over 1h or `6x` over 6h) for Connect RPC ingest, decision fastpath, or fleet sync.
 2. Correlate burn spike with recent automated runbook maintenance steps, deploys, or traffic surges.
 
 ## Actions
 
-1. Declare a change freeze window blocking non-emergency rollouts (`docs/ops/bounds.toml`).
+1. Declare a change freeze window blocking non-emergency rollouts (`contracts/ops-bounds.toml`).
 2. Route around unhealthy cells (`RB-04` / `RB-01`) or roll back recent minor rollout (`RB-02`).
 3. Verify offline local `grdr-daemon` / `grdr-hook` binary floor cache continues protecting endpoints with zero disruption.
 

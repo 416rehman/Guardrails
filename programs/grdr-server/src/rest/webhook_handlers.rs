@@ -37,7 +37,7 @@ pub async fn list_endpoints(
     Extension(webhooks): Extension<WebhookStore>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("webhooks:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     match webhooks.list_endpoints(&auth.tenant_id).await {
@@ -51,10 +51,7 @@ pub async fn create_endpoint(
     Extension(auth): Extension<AuthContext>,
     Json(req): Json<CreateWebhookEndpointRequest>,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("webhooks:write", AssuranceRule::None),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::None)) {
         return api_error_json_response(&err);
     }
     let (endpoint, secret) = match webhooks.create_endpoint(&auth.tenant_id, req).await {
@@ -79,7 +76,7 @@ pub async fn get_endpoint(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("webhooks:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     match webhooks.get_endpoint(&auth.tenant_id, &id).await {
@@ -95,10 +92,7 @@ pub async fn update_endpoint(
     headers: HeaderMap,
     Json(req): Json<UpdateWebhookEndpointRequest>,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("webhooks:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     let expected = match expected_version(&headers) {
@@ -131,10 +125,7 @@ pub async fn delete_endpoint(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        &auth,
-        RestPolicy::human_write("webhooks:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     let expected = match expected_version(&headers) {
@@ -191,10 +182,7 @@ async fn rotate_key(
     id: &str,
     headers: &HeaderMap,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        auth,
-        RestPolicy::human_write("webhooks:write", AssuranceRule::Confirmed),
-    ) {
+    if let Err(err) = authorize_rest(auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
     let expected = match expected_version(headers) {
@@ -224,10 +212,7 @@ async fn send_test(
     id: &str,
     timeout_ms: u64,
 ) -> Response {
-    if let Err(err) = authorize_rest(
-        auth,
-        RestPolicy::human_write("webhooks:write", AssuranceRule::None),
-    ) {
+    if let Err(err) = authorize_rest(auth, RestPolicy::human_write(AssuranceRule::None)) {
         return api_error_json_response(&err);
     }
     let (url, signed) = match webhooks
@@ -266,7 +251,7 @@ pub async fn get_change_feed(
     Extension(auth): Extension<AuthContext>,
     Query(query): Query<ChangeFeedQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::read("webhooks:read")) {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let after = query

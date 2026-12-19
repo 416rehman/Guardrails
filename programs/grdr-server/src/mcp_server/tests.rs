@@ -10,96 +10,59 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::{DEFAULT_TENANT, ServerSecurityConfig};
 use crate::federation::FederationState;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
+/// MCP access tokens the tests mint: alias, organisation, subject and OAuth scopes. Catalogue
+/// permission ids in the scope are what the agent session may exercise.
+const GRANTS: &[(&str, &str, &str, &str)] = &[
+    ("tok-no-mcp", "org-1", "user-1", "console:read"),
+    ("tok-mcp-read", DEFAULT_TENANT, "analyst", "mcp:read"),
+    (
+        "tok-mcp-full",
+        "org-1",
+        "responder",
+        "mcp:read mcp:propose mcp:api-read overview.read",
+    ),
+    (
+        "tok-mcp-no-underlying",
+        "org-1",
+        "limited-rpc",
+        "mcp:read mcp:api-read",
+    ),
+    (
+        "tok-mcp-other-agent",
+        "org-1",
+        "other",
+        "mcp:read mcp:propose",
+    ),
+    ("tok-mcp-org2", "org-2", "org2", "mcp:read mcp:propose"),
+    (
+        "tok-mcp-inventory",
+        DEFAULT_TENANT,
+        "analyst",
+        "mcp:read mcp:api-read inventory.read overview.read",
+    ),
+    (
+        "tok-mcp-org2-inventory",
+        "org-2",
+        "org2-inv",
+        "mcp:read mcp:api-read inventory.read overview.read",
+    ),
+    (
+        "tok-mcp-org3-inventory",
+        "org-3",
+        "org3-inv",
+        "mcp:read mcp:api-read inventory.read overview.read",
+    ),
+];
+
 fn mcp_security() -> ServerSecurityConfig {
-    let mut tokens = BTreeMap::new();
-    tokens.insert(
-        "tok-no-mcp".into(),
-        PrincipalIdentity {
-            principal_id: "user-1".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["console:read".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-read".into(),
-        PrincipalIdentity {
-            principal_id: "agent:analyst".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["mcp:read".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-full".into(),
-        PrincipalIdentity {
-            principal_id: "agent:responder".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec![
-                "mcp:read".into(),
-                "mcp:propose".into(),
-                "mcp:api-read".into(),
-                "overview:read".into(),
-            ],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-no-underlying".into(),
-        PrincipalIdentity {
-            principal_id: "agent:limited-rpc".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["mcp:read".into(), "mcp:api-read".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-other-agent".into(),
-        PrincipalIdentity {
-            principal_id: "agent:other".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["mcp:read".into(), "mcp:propose".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-org2".into(),
-        PrincipalIdentity {
-            principal_id: "agent:org2".into(),
-            tenant_id: "org-2".into(),
-            plane: AuthPlane::Console,
-            scopes: vec!["mcp:read".into(), "mcp:propose".into()],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
-    tokens.insert(
-        "tok-mcp-inventory".into(),
-        PrincipalIdentity {
-            principal_id: "agent:analyst".into(),
-            tenant_id: "org-1".into(),
-            plane: AuthPlane::Console,
-            scopes: vec![
-                "mcp:read".into(),
-                "mcp:api-read".into(),
-                "inventory:read".into(),
-            ],
-            assurance: ConfirmAssertion::ConfirmedIntent,
-        },
-    );
     ServerSecurityConfig {
         api_token: Some("admin".into()),
         cors_origins: vec!["https://console.acme.example:8787".into()],
-        principal_tokens: tokens,
         ..Default::default()
     }
 }
@@ -114,21 +77,11 @@ async fn mcp_app(state: AppState) -> (axum::Router, Tokens, FederationState) {
     let security = mcp_security();
     let fed = FederationState::from_app(state.clone());
     let mut tokens = BTreeMap::new();
-    for (alias, id) in &security.principal_tokens {
-        let subject = id
-            .principal_id
-            .strip_prefix("agent:")
-            .unwrap_or(&id.principal_id);
+    for (alias, tenant, subject, scope) in GRANTS {
         let jwt = fed
-            .mint_test_token(
-                &id.tenant_id,
-                subject,
-                &id.scopes.join(" "),
-                MCP_AUDIENCE,
-                TOKEN_TTL_SECS,
-            )
+            .mint_test_token(tenant, subject, scope, MCP_AUDIENCE, TOKEN_TTL_SECS)
             .await;
-        tokens.insert(alias.clone(), jwt);
+        tokens.insert((*alias).to_owned(), jwt);
     }
     let app = routes::build_console_router_with_federation(state, None, security, fed.clone());
     (app, tokens, fed)
@@ -233,28 +186,6 @@ async fn mcp_enforces_rfc9728_stateless_http_scopes_and_rejects_dcr() {
     assert_eq!(init_res["result"]["protocolVersion"], "2026-07-28");
 }
 
-fn bind_seeded_org1(inner: &mut crate::store::StoreData) {
-    let dev_ids: Vec<String> = inner.devices.iter().map(|d| d.id.clone()).collect();
-    for dev_id in dev_ids {
-        inner.respond.device_orgs.insert(dev_id, "org-1".into());
-    }
-    let session_ids: Vec<String> = inner
-        .attempts
-        .iter()
-        .map(|a| a.session_id.clone())
-        .chain(inner.findings.iter().map(|f| f.session_id.clone()))
-        .collect();
-    for ses_id in session_ids {
-        inner.respond.session_orgs.insert(ses_id, "org-1".into());
-    }
-    for dev_id in ["dev-1", "dev-2"] {
-        inner
-            .respond
-            .device_orgs
-            .insert(dev_id.into(), "org-1".into());
-    }
-}
-
 #[tokio::test]
 async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
@@ -279,7 +210,6 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
                 detected_at: Timestamp::now(),
             },
         );
-        bind_seeded_org1(&mut inner);
     }
     let (app, tokens, _fed) = mcp_app(state.clone()).await;
 
@@ -467,7 +397,6 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
             target: "~/.ssh/id_rsa".into(),
             detected_at: Timestamp::now(),
         });
-        bind_seeded_org1(&mut inner);
     }
     let (app, tokens, fed) = mcp_app(state).await;
 
@@ -492,7 +421,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
     .await;
     assert!(self_get.get("error").is_some());
 
-    // 2. call_read_method requires underlying RPC scope (`overview:read`)
+    // 2. call_read_method requires the method's permission (`overview.read`)
     let (_, _, missing_underlying) = mcp_rpc(
         &app,
         &tokens["tok-mcp-no-underlying"],
@@ -504,7 +433,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
         missing_underlying["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("overview:read")
+            .contains("overview.read")
     );
 
     // 3. RFC 9728 WWW-Authenticate on unauthenticated POST /mcp + dynamic origin metadata + RFC 8707 aud validation
@@ -532,7 +461,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
     // The audience comes from the token's own `aud`; a header can neither fix nor break it.
     let attacker_token = fed
         .mint_test_token(
-            "org-1",
+            DEFAULT_TENANT,
             "analyst",
             "mcp:read",
             "https://attacker.example/mcp",
@@ -621,7 +550,6 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
                 dev.artifacts.push(other_art);
             }
         }
-        bind_seeded_org1(&mut inner);
     }
     let (app, tokens, fed) = mcp_app(state).await;
 
@@ -751,7 +679,7 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
 
     let evil_audience_token = fed
         .mint_test_token(
-            "org-1",
+            DEFAULT_TENANT,
             "analyst",
             "mcp:read",
             "https://evil.example/mcp",
@@ -881,13 +809,13 @@ async fn mcp_rejects_static_tokens_missing_audience_expired_and_tampered_tokens(
     assert_eq!(st_ok, StatusCode::OK);
 
     let no_audience = fed
-        .mint_test_token("org-1", "analyst", "mcp:read", "", TOKEN_TTL_SECS)
+        .mint_test_token(DEFAULT_TENANT, "analyst", "mcp:read", "", TOKEN_TTL_SECS)
         .await;
     let (st_no_aud, _, _) = mcp_rpc(&app, &no_audience, "ping", json!({})).await;
     assert_eq!(st_no_aud, StatusCode::UNAUTHORIZED);
 
     let expired = fed
-        .mint_test_token("org-1", "analyst", "mcp:read", MCP_AUDIENCE, -10)
+        .mint_test_token(DEFAULT_TENANT, "analyst", "mcp:read", MCP_AUDIENCE, -10)
         .await;
     let (st_expired, _, _) = mcp_rpc(&app, &expired, "ping", json!({})).await;
     assert_eq!(st_expired, StatusCode::UNAUTHORIZED);
@@ -916,6 +844,327 @@ async fn mcp_rejects_static_tokens_missing_audience_expired_and_tampered_tokens(
     .unwrap();
     let issuer = fed.issuer_url().await;
     assert_eq!(meta_json["authorization_servers"], json!([issuer]));
+}
+
+/// The tool's OAuth scope is not enough: the sponsor's roles must grant the tool's permission.
+#[tokio::test]
+async fn mcp_tools_need_the_sponsors_permission_as_well_as_the_scope() {
+    use crate::access::Binding;
+    use crate::auth::PrincipalKind;
+    use crate::federation::TEST_SPONSOR;
+
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let (app, tokens, _fed) = mcp_app(state.clone()).await;
+    let call = |name: &'static str, arguments: Value| {
+        let app = app.clone();
+        let token = tokens["tok-mcp-full"].clone();
+        async move {
+            mcp_rpc(
+                &app,
+                &token,
+                "tools/call",
+                json!({ "name": name, "arguments": arguments }),
+            )
+            .await
+            .2
+        }
+    };
+    let (_, _, listed) = mcp_rpc(&app, &tokens["tok-mcp-full"], "tools/list", json!({})).await;
+    assert!(listed.to_string().contains("search_findings"));
+    let allowed = call("search_findings", json!({})).await;
+    assert!(allowed["result"]["structuredContent"]["findings"].is_array());
+
+    // The change records its sponsor, so the sponsor cannot approve what their agent proposed.
+    let proposed = call(
+        "propose_policy_change",
+        json!({
+            "title": "Watch paste sites",
+            "operations": [{ "kind": "update_rule_mode", "rule_id": "essentials.credential-stores", "mode": "watch" }]
+        }),
+    )
+    .await;
+    let change_id = proposed["result"]["structuredContent"]["proposal"]["linkedPolicyChangeId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let change = state
+        .kv
+        .get::<crate::routes::gitops::types::PolicyChangeRecord>(
+            crate::routes::gitops::store::NS_CHANGES,
+            &crate::routes::gitops::store::tenant_key("org-1", &change_id),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(change.value.proposer_sponsor.as_deref(), Some(TEST_SPONSOR));
+
+    for roles in [vec!["gateway".to_owned()], Vec::new()] {
+        state.role_bindings.rebind(
+            "org-1",
+            TEST_SPONSOR,
+            Binding {
+                kind: PrincipalKind::Person,
+                roles,
+            },
+        );
+        for (tool, arguments) in [
+            ("search_findings", json!({})),
+            ("list_users", json!({})),
+            ("get_session_trace", json!({ "session_id": "sess-1" })),
+            (
+                "propose_triage_decision",
+                json!({ "finding_id": "f", "lifecycle": "closed" }),
+            ),
+        ] {
+            let refused = call(tool, arguments).await;
+            assert!(
+                refused["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("grants")),
+                "{tool} must be refused without the sponsor's permission: {refused}"
+            );
+        }
+        let (_, _, listed) = mcp_rpc(&app, &tokens["tok-mcp-full"], "tools/list", json!({})).await;
+        let listed = listed.to_string();
+        assert!(!listed.contains("search_findings"));
+        assert!(!listed.contains("propose_policy_change"));
+        assert!(listed.contains("get_proposal"));
+    }
+}
+
+#[tokio::test]
+async fn mcp_inventory_and_coverage_isolate_tenants_and_exclude_unenrolled_devices() {
+    use grdr_model::{
+        ArtifactEntry, ArtifactKind, ArtifactScope, AssuranceLevel, AssuranceRecord,
+        ControlStrength, DiscoveredAgent, InstallProfile, McpServerEntry, OnFailure, TamperGrade,
+        Visibility,
+    };
+
+    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let sample_default_id = state.devices_in(DEFAULT_TENANT).await.unwrap()[0]
+        .id
+        .clone();
+
+    let org2_kp = grdr_crypto::SigningKeypair::generate().unwrap();
+    let org2_device_id = "dev-org2-secret".to_owned();
+    let make_device = |id: &str, hostname: &str, user_id: &str, marker: &str| grdr_model::Device {
+        id: id.into(),
+        hostname: hostname.into(),
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        install_profile: InstallProfile::Protected,
+        daemon_version: "0.1.0".into(),
+        online: true,
+        hook_effective: true,
+        agents: vec![DiscoveredAgent {
+            id: format!("ag-{marker}"),
+            name: format!("agent-{marker}"),
+            kind: "claude-code".into(),
+            config_path: "/etc/agent.json".into(),
+            hook_installed: true,
+            mcp_count: 1,
+            assurance: AssuranceRecord {
+                visibility: Visibility::Claimed,
+                control: ControlStrength::Request,
+                on_failure: OnFailure::Closed,
+                tamper: TamperGrade::Admin,
+            },
+            assurance_level: AssuranceLevel::Al3Contained,
+            sponsor: None,
+            detected_at: Timestamp::now(),
+        }],
+        mcp_servers: vec![McpServerEntry {
+            name: format!("mcp-{marker}"),
+            transport: "stdio".into(),
+            command: "npx".into(),
+            source_agent: format!("agent-{marker}"),
+            config_path: "/etc/mcp.json".into(),
+            pinned: true,
+        }],
+        artifacts: vec![ArtifactEntry {
+            id: format!("art-{marker}"),
+            name: format!("artifact-{marker}"),
+            kind: ArtifactKind::Skill,
+            kind_other: None,
+            scope: ArtifactScope::User,
+            source_agent: format!("agent-{marker}"),
+            path: "/home/user/.claude/skills/test".into(),
+            content_digest: "sha256:00".into(),
+            file_count: 1,
+            total_bytes: 128,
+            usage_count: 1,
+            pinned: false,
+            risk_flags: Vec::new(),
+            device_id: id.into(),
+            device_name: hostname.into(),
+            user_id: Some(user_id.into()),
+            detected_at: Timestamp::now(),
+        }],
+        user_id: Some(user_id.into()),
+        user_display: Some(format!("User {marker}")),
+        last_seen: Timestamp::now(),
+        public_key: None,
+        last_refusal: None,
+    };
+
+    {
+        let mut guard = state.inner.write().await;
+        guard.devices.push(make_device(
+            &org2_device_id,
+            "org2-secret-host",
+            "u-org2-secret",
+            "org2-marker",
+        ));
+        guard.devices.push(make_device(
+            "dev-unenrolled-secret",
+            "unenrolled-secret-host",
+            "u-unenrolled-secret",
+            "unenrolled-marker",
+        ));
+    }
+    state
+        .seed_test_admitted_device(
+            &org2_device_id,
+            "org-2",
+            grdr_model::TrustedKeyInfo::device_key(
+                org2_kp.key_id().to_owned(),
+                org2_kp.public_key_b64(),
+            ),
+        )
+        .unwrap();
+
+    let (app, tokens, _fed) = mcp_app(state).await;
+    let inventory_methods = [
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListMcpServers",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts",
+    ];
+
+    // 1. DEFAULT_TENANT token sees its own devices, never org-2 or unenrolled entries.
+    for (name, args) in [("search_inventory", json!({})), ("get_coverage", json!({}))] {
+        let (st, _, body) = mcp_rpc(
+            &app,
+            &tokens["tok-mcp-inventory"],
+            "tools/call",
+            json!({ "name": name, "arguments": args }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{name}: {body}");
+        let raw = serde_json::to_string(&body).unwrap();
+        assert!(!raw.contains("org2-marker"), "{name} leaked org-2: {raw}");
+        assert!(
+            !raw.contains("unenrolled-marker"),
+            "{name} leaked unenrolled: {raw}"
+        );
+        assert!(
+            !raw.contains("org2-secret-host"),
+            "{name} leaked org-2 host: {raw}"
+        );
+    }
+    for method in inventory_methods {
+        let (st, _, body) = mcp_rpc(
+            &app,
+            &tokens["tok-mcp-inventory"],
+            "tools/call",
+            json!({ "name": "call_read_method", "arguments": { "method": method } }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{method}: {body}");
+        let raw = serde_json::to_string(&body).unwrap();
+        assert!(!raw.contains("org2-marker"), "{method} leaked org-2: {raw}");
+        assert!(
+            !raw.contains("unenrolled-marker"),
+            "{method} leaked unenrolled: {raw}"
+        );
+        assert!(
+            !raw.contains("org2-secret-host"),
+            "{method} leaked org-2 host: {raw}"
+        );
+    }
+
+    // 2. org-2 token sees only org-2's device, agent, MCP, artifact, never DEFAULT_TENANT or unenrolled.
+    let (_, _, org2_search) = mcp_rpc(
+        &app,
+        &tokens["tok-mcp-org2-inventory"],
+        "tools/call",
+        json!({ "name": "search_inventory", "arguments": {} }),
+    )
+    .await;
+    let org2_search_raw = serde_json::to_string(&org2_search).unwrap();
+    assert!(org2_search_raw.contains("org2-secret-host"));
+    assert!(!org2_search_raw.contains(&sample_default_id));
+    assert!(!org2_search_raw.contains("unenrolled-secret-host"));
+    assert_eq!(
+        org2_search["result"]["structuredContent"]["artifactCount"],
+        1
+    );
+
+    let (_, _, org2_cov) = mcp_rpc(
+        &app,
+        &tokens["tok-mcp-org2-inventory"],
+        "tools/call",
+        json!({ "name": "get_coverage", "arguments": {} }),
+    )
+    .await;
+    assert_eq!(org2_cov["result"]["structuredContent"]["totalDevices"], 1);
+    assert_eq!(org2_cov["result"]["structuredContent"]["totalAgents"], 1);
+    assert_eq!(
+        org2_cov["result"]["structuredContent"]["totalMcpServers"],
+        1
+    );
+
+    for method in [
+        "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListMcpServers",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts",
+    ] {
+        let (st, _, body) = mcp_rpc(
+            &app,
+            &tokens["tok-mcp-org2-inventory"],
+            "tools/call",
+            json!({ "name": "call_read_method", "arguments": { "method": method } }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{method}: {body}");
+        let raw = serde_json::to_string(&body).unwrap();
+        assert!(
+            !raw.contains(&sample_default_id),
+            "{method} leaked default org: {raw}"
+        );
+        assert!(
+            !raw.contains("unenrolled-marker"),
+            "{method} leaked unenrolled: {raw}"
+        );
+        assert!(
+            !raw.contains("unenrolled-secret-host"),
+            "{method} leaked unenrolled host: {raw}"
+        );
+    }
+
+    // 3. Tenant with zero enrolled devices (org-3) receives empty inventory and zero counts.
+    let (_, _, org3_cov) = mcp_rpc(
+        &app,
+        &tokens["tok-mcp-org3-inventory"],
+        "tools/call",
+        json!({ "name": "get_coverage", "arguments": {} }),
+    )
+    .await;
+    assert_eq!(org3_cov["result"]["structuredContent"]["totalDevices"], 0);
+    for method in inventory_methods {
+        let (_, _, body) = mcp_rpc(
+            &app,
+            &tokens["tok-mcp-org3-inventory"],
+            "tools/call",
+            json!({ "name": "call_read_method", "arguments": { "method": method } }),
+        )
+        .await;
+        let raw = serde_json::to_string(&body).unwrap();
+        assert!(!raw.contains(&sample_default_id), "{method}: {raw}");
+        assert!(!raw.contains("org2-marker"), "{method}: {raw}");
+        assert!(!raw.contains("unenrolled-marker"), "{method}: {raw}");
+    }
 }
 
 #[tokio::test]
@@ -994,17 +1243,19 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
                 key_id: None,
                 signature: None,
                 signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
             };
             crate::store::record_attempt_and_receipt(&mut guard, attempt, receipt, now);
         }
     }
 
-    let (app, tokens, fed) = mcp_app(state.clone()).await;
+    let (app, _tokens, fed) = mcp_app(state.clone()).await;
     let org1_api = fed
         .mint_test_token(
             "org-1",
             "analyst1",
-            "mcp:read mcp:api-read activity:read",
+            "mcp:read mcp:api-read session.metadata.read",
             MCP_AUDIENCE,
             TOKEN_TTL_SECS,
         )
@@ -1013,7 +1264,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
         .mint_test_token(
             "org-2",
             "analyst2",
-            "mcp:read mcp:api-read activity:read users:read",
+            "mcp:read mcp:api-read session.metadata.read account.read",
             MCP_AUDIENCE,
             TOKEN_TTL_SECS,
         )
@@ -1021,7 +1272,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
 
     let (_, _, list1) = mcp_rpc(
         &app,
-        &tokens["tok-mcp-read"],
+        &org1_api,
         "tools/call",
         json!({ "name": "list_sessions", "arguments": {} }),
     )
@@ -1032,7 +1283,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
 
     let (_, _, cross_tool) = mcp_rpc(
         &app,
-        &tokens["tok-mcp-read"],
+        &org1_api,
         "tools/call",
         json!({ "name": "get_session_timeline", "arguments": { "session_id": "ses-org2-only" } }),
     )
@@ -1041,7 +1292,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
 
     let (_, _, sample1) = mcp_rpc(
         &app,
-        &tokens["tok-mcp-read"],
+        &org1_api,
         "tools/call",
         json!({ "name": "sample", "arguments": { "entity": "sessions", "limit": 20 } }),
     )
@@ -1096,7 +1347,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
 
     let (_, _, tool_get1) = mcp_rpc(
         &app,
-        &tokens["tok-mcp-read"],
+        &org1_api,
         "tools/call",
         json!({
             "name": "get_session_timeline",

@@ -16,7 +16,9 @@ use tower::ServiceExt as _;
 
 use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, OrgId, SingleCtx};
 
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::{
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
+};
 use crate::routes;
 use crate::store::access_audit::{AccessChannel, AccessRecord};
 use crate::store::{AppState, StorageBackend};
@@ -25,9 +27,11 @@ use crate::store::{AppState, StorageBackend};
 mod hardening;
 
 const ALPHA_TOK: &str = "alpha-admin-token";
+const ALPHA_RESPONDER_TOK: &str = "alpha-responder-token";
 const ALPHA_TENANT: &str = "org-alpha";
 const ALPHA_PRINCIPAL: &str = "admin@alpha.example";
 const BETA_TOK: &str = "beta-admin-token";
+const BETA_RESPONDER_TOK: &str = "beta-responder-token";
 const CONSOLE_TOK: &str = "contract-console-token";
 const SECOND_ADMIN_TOK: &str = "default-second-admin-token";
 const OPS: &str = "/grdr.api.operations.v1alpha1.OperationsService";
@@ -44,10 +48,37 @@ struct Reply {
 
 fn security(max_body_bytes: usize) -> ServerSecurityConfig {
     let mut principal_tokens = BTreeMap::new();
-    for (token, principal, tenant) in [
-        (ALPHA_TOK, ALPHA_PRINCIPAL, ALPHA_TENANT),
-        (BETA_TOK, "admin@beta.example", "org-beta"),
-        (SECOND_ADMIN_TOK, "second@default.example", "org-default"),
+    for (token, principal, tenant, roles) in [
+        (
+            ALPHA_TOK,
+            ALPHA_PRINCIPAL,
+            ALPHA_TENANT,
+            crate::access::builtin_roles_without_response(),
+        ),
+        (
+            ALPHA_RESPONDER_TOK,
+            "responder@alpha.example",
+            ALPHA_TENANT,
+            vec!["responder".into()],
+        ),
+        (
+            BETA_TOK,
+            "admin@beta.example",
+            "org-beta",
+            crate::access::builtin_roles_without_response(),
+        ),
+        (
+            BETA_RESPONDER_TOK,
+            "responder@beta.example",
+            "org-beta",
+            vec!["responder".into()],
+        ),
+        (
+            SECOND_ADMIN_TOK,
+            "second@default.example",
+            "org-default",
+            crate::access::builtin_roles_without_response(),
+        ),
     ] {
         principal_tokens.insert(
             token.to_owned(),
@@ -55,7 +86,8 @@ fn security(max_body_bytes: usize) -> ServerSecurityConfig {
                 principal_id: principal.to_owned(),
                 tenant_id: tenant.to_owned(),
                 plane: AuthPlane::Console,
-                scopes: vec!["*".into()],
+                kind: PrincipalKind::Person,
+                roles,
                 assurance: ConfirmAssertion::ConfirmedIntent,
             },
         );
@@ -862,6 +894,8 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         });
         data.approvals.push(ApprovalRequest {
             id: "apr-alpha-neg-1".into(),
@@ -1055,11 +1089,16 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             json!({ "reference": "rcpt-alpha-neg-1" }),
         ),
     ] {
-        let reply = call(&app, BETA_TOK, rpc, body, &[]).await;
+        let tok = if rpc.ends_with("SetKillSwitch") {
+            BETA_RESPONDER_TOK
+        } else {
+            BETA_TOK
+        };
+        let reply = call(&app, tok, rpc, body, &[]).await;
         assert_eq!(
             reply.status,
             StatusCode::NOT_FOUND,
-            "BETA_TOK `{rpc}` must return NOT_FOUND for ALPHA_TENANT resource: {}",
+            "BETA `{rpc}` must return NOT_FOUND for ALPHA_TENANT resource: {}",
             reply.body
         );
     }
@@ -1110,7 +1149,12 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     .into_iter()
     .enumerate()
     {
-        let auth_header = format!("Bearer {BETA_TOK}");
+        let tok = if path == "/v1/kill-switch" {
+            BETA_RESPONDER_TOK
+        } else {
+            BETA_TOK
+        };
+        let auth_header = format!("Bearer {tok}");
         let raw_bytes = match body {
             Some(v) => v.to_string().into_bytes(),
             None => Vec::new(),
@@ -1288,7 +1332,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
 
     let ks = call(
         &app,
-        ALPHA_TOK,
+        ALPHA_RESPONDER_TOK,
         "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
         serde_json::to_value(SetKillSwitchRequest {
             action: KillAction::Freeze as i32,
@@ -1303,10 +1347,10 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     .await;
     assert_eq!(ks.status, StatusCode::OK, "{}", ks.body);
 
-    // BETA_TOK kill switch release/freeze is isolated per org and never alters ALPHA_TENANT or DEFAULT_TENANT.
+    // BETA_RESPONDER_TOK kill switch release/freeze is isolated per org and never alters ALPHA_TENANT or DEFAULT_TENANT.
     let beta_ks = call(
         &app,
-        BETA_TOK,
+        BETA_RESPONDER_TOK,
         "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
         serde_json::to_value(SetKillSwitchRequest {
             action: KillAction::Release as i32,
@@ -1349,7 +1393,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
 
     let beta_wildcard_freeze = call(
         &app,
-        BETA_TOK,
+        BETA_RESPONDER_TOK,
         "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
         serde_json::to_value(SetKillSwitchRequest {
             action: KillAction::Freeze as i32,
@@ -1379,7 +1423,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
 
     let beta_foreign_org = call(
         &app,
-        BETA_TOK,
+        BETA_RESPONDER_TOK,
         "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
         serde_json::to_value(SetKillSwitchRequest {
             action: KillAction::Freeze as i32,
@@ -1407,7 +1451,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     })
     .to_string()
     .into_bytes();
-    let beta_rest_auth = format!("Bearer {BETA_TOK}");
+    let beta_rest_auth = format!("Bearer {BETA_RESPONDER_TOK}");
     let beta_rest_src = crate::confirm::test_support::pair_headers(&[
         ("authorization", &beta_rest_auth),
         ("content-type", "application/json"),
@@ -1609,6 +1653,9 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
 
     let ep = TestEndpoint::named(&state, "alpha-owned-device");
     ep.enrol(&app, &state, "alpha-owned-host").await;
+    state
+        .bind_test_device_org(&ep.id, ALPHA_TENANT)
+        .expect("bind device credential to org-alpha");
     {
         let mut guard = state.inner.write().await;
         guard
@@ -1633,7 +1680,7 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
     // and receives org-alpha's kill switch rather than DEFAULT_TENANT's.
     let ks_alpha = call(
         &app,
-        ALPHA_TOK,
+        ALPHA_RESPONDER_TOK,
         "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
         json!({
             "action": "KILL_ACTION_FREEZE",
@@ -1670,6 +1717,7 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
                     refused_at: jiff::Timestamp::now(),
                 }),
                 server_tls: None,
+                leaving: false,
             },
             jiff::Timestamp::now(),
         )
@@ -1772,6 +1820,8 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     };
     next_ep.key.sign_receipt(&mut batch_receipt).expect("sign");
     let ingest_req = next_ep.endpoint_request(&state, INGEST_PATH, b"{}");
@@ -1844,6 +1894,8 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         key_id: None,
         signature: None,
         signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
     };
     next_ep
         .key

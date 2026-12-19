@@ -11,6 +11,7 @@ mod connect;
 #[cfg(any(test, feature = "demo-seed"))]
 pub(crate) mod connect_demo;
 mod connect_mdm;
+pub(crate) mod connect_mdm_scripts;
 mod connector_ingest;
 mod decision_state;
 #[cfg(test)]
@@ -18,8 +19,10 @@ pub(crate) use decision_state::record_attempt_and_receipt;
 pub(crate) mod defaults_source;
 mod deployment_credentials;
 pub(crate) mod detection_packs;
+pub(crate) mod device_admission;
 pub(crate) mod device_audit;
 pub(crate) use device_audit::AUDIT_ACCESS;
+mod device_credential_lifecycle;
 pub(crate) mod device_credentials;
 mod device_inventory;
 #[cfg(test)]
@@ -166,6 +169,7 @@ pub(crate) use connect::CODE_CONNECT_NOT_FOUND;
 pub(crate) use operator_realm::{
     AuditHistory, CODE_OPERATOR_AUDIT_TAMPERED, OperatorAuditRecord, SERVER_ACTOR,
 };
+pub(crate) use policy_audit::PolicyAuditKv;
 pub use profile::{BackendTrust, StorageBackend, validate_backend_endpoints};
 #[cfg(test)]
 pub use profile::{
@@ -173,16 +177,16 @@ pub use profile::{
     ProfileAdapterSet, RelationalAdapterKind, validate_profile_adapters,
 };
 pub use state_types::DeviceOwner;
-pub(crate) use state_types::LiveStreamTicket;
 pub use state_types::StoreData;
-pub(crate) use surfaces_exports::{OutboxMode, org_owns_device, org_owns_record, outbox};
+pub(crate) use state_types::{LiveStreamTicket, RuleAuthor, is_baseline_rule, resolve_rule_author};
+pub(crate) use surfaces_exports::{OutboxMode, org_owns_record, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 
 #[derive(Clone)]
 pub(crate) struct TenantLiveEvent {
     pub tenant: String,
-    pub scope: &'static str,
+    pub permission: &'static str,
     pub event: LiveEvent,
 }
 
@@ -204,6 +208,8 @@ pub struct AppState {
     pub(crate) ephemeral_outbox: bool,
     pub(crate) outbox_key_file: Option<PathBuf>,
     pub signing_key: SigningKeypair,
+    /// Keys the digests enrolment keys are stored as; independent of the fleet signing key.
+    pub(crate) enrolment_digest_key: Arc<grdr_crypto::Zeroizing<[u8; grdr_crypto::SECRET_KEY_LEN]>>,
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
@@ -215,6 +221,9 @@ pub struct AppState {
     pub limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub defaults: Arc<grdr_wire::defaults::ResolvedDefaults>,
     pub kv: kv::DurableKv,
+    /// Roles bound to each configured principal, resolved per request.
+    pub(crate) role_bindings: Arc<crate::access::RoleBindings>,
+    pub(crate) role_cache: Arc<crate::access::RoleCache>,
     pub operator_kv: kv::DurableKv,
     pub(crate) operator_realm: Arc<operator_realm::OperatorRealmStore>,
     /// Serialises every change to the policy packs and the GitOps binding across the console and
@@ -235,6 +244,16 @@ pub struct AppState {
     pub(crate) fail_support_audit: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) operation_waits: Arc<operations::WaitSlots>,
     pub(crate) write_gate: Arc<write_revision::WriteGate>,
+    /// Where machines reach this server and the roots its certificate chains to, written into
+    /// the enrolment files and MDM scripts the console renders.
+    pub(crate) device_endpoint: DeviceEndpoint,
+}
+
+/// The origin joining machines use and the private roots that authenticate it, from boot.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DeviceEndpoint {
+    pub(crate) origin: Option<String>,
+    pub(crate) tls_anchors: Option<String>,
 }
 
 impl AppState {
@@ -404,13 +423,27 @@ impl AppState {
             identity_dir,
             limits.server.keys.max_deployment_id_bytes,
         )?));
+        let enrolment_digest_key = Arc::new(deployment_credentials::load_enrolment_digest_key(
+            identity_dir,
+        )?);
+        let role_cache = Arc::new(crate::access::RoleCache::from_limits(
+            &limits.server.tenancy,
+        ));
         let write_gate = Arc::new(write_revision::WriteGate::new(
             limits.server.rpc.write_lock_stripes,
         ));
-        Ok(Self {
+        #[cfg(any(test, feature = "demo-seed"))]
+        let demo_devices = if matches!(seed, SeedMode::Demo) {
+            data.devices.clone()
+        } else {
+            Vec::new()
+        };
+        let state = Self {
             limits: Arc::new(limits),
             defaults,
             kv,
+            role_bindings: Arc::default(),
+            role_cache,
             operator_kv,
             operator_realm,
             policy_gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -433,6 +466,7 @@ impl AppState {
             ephemeral_outbox: false,
             outbox_key_file: None,
             signing_key,
+            enrolment_digest_key,
             fleet_replies,
             page_key,
             revisions: Arc::new(RevisionTable::new()),
@@ -441,7 +475,13 @@ impl AppState {
             feed: Arc::new(EventFeed::new()),
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),
-        })
+            device_endpoint: DeviceEndpoint::default(),
+        };
+        #[cfg(any(test, feature = "demo-seed"))]
+        if matches!(seed, SeedMode::Demo) {
+            state.seed_demo_credentials(&demo_devices)?;
+        }
+        Ok(state)
     }
 
     pub(crate) fn issue_live_ticket(
@@ -519,14 +559,14 @@ impl AppState {
     pub(crate) fn emit_live(
         &self,
         tenant: &str,
-        scope: &'static str,
+        permission: &'static str,
         topic: &str,
         summary: String,
         verdict: Option<Verdict>,
     ) {
         let _ = self.live_tx.send(TenantLiveEvent {
             tenant: tenant.into(),
-            scope,
+            permission,
             event: LiveEvent {
                 id: format!("evt_{}", Uuid::now_v7().simple()),
                 topic: topic.into(),

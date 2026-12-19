@@ -397,7 +397,8 @@ fn serve_one_decide_ipc(
     };
 
     let sid = grdr_peer_os::win_peer::current_process_sid().map_err(|e| e.to_string())?;
-    let sddl = format!("O:{sid}D:(A;;GA;;;{sid})");
+    // Pin pipe owner to current user SID so elevated admin tokens satisfy owner parity.
+    let sddl = format!("O:{sid}D:P(A;;GA;;;{sid})");
     let mut acc = WindowsNamedPipeAcceptor::bind(pipe_name, &sddl).map_err(|e| e.to_string())?;
     let _ = ready_tx.send(());
     let stream = acc
@@ -471,6 +472,8 @@ fn serve_one_decide_ipc(
             floor_fallback: false,
             audit_fsynced: true,
             labels: vec![],
+            claimed_session_id: None,
+            root_session_id: None,
         }),
     );
     chan.send_frame(reply).map_err(|e| e.to_string())
@@ -565,6 +568,8 @@ fn serve_one_decide_ipc(
             floor_fallback: false,
             audit_fsynced: true,
             labels: vec![],
+            claimed_session_id: None,
+            root_session_id: None,
         }),
     );
     chan.send_frame(reply).map_err(|e| e.to_string())

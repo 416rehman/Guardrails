@@ -33,7 +33,7 @@ The item is issue `#<n>`, named in your prompt. Read it with `gh issue view <n> 
 
 ## Write the code so the target edge is thin
 
-Write platform code in your workspace and keep logic behind its port (`SensorBackend`, `Actuator`, `SandboxBackend`, `KeyStore`, `SecretStore`) so it is tested on Linux against the reference model; only the adapter edge needs the target. For `bpf/`, test the program's logic through its user-space model with differential tests against the kernel path. `unsafe` belongs only in OS adapter crates and `grdr-ffi`, each block with a `// SAFETY:` comment.
+Write platform code in your workspace and keep logic behind its port (`SensorBackend`, `Actuator`, `SandboxBackend`, `KeyStore`, `SecretStore`) so it is tested on Linux against the reference model; only the adapter edge needs the target. For `bpf/`, test the program's logic through its user-space model with differential tests against the kernel path. `unsafe` belongs only in OS adapter crates and `grdr-ipc-os`, each block with a `// SAFETY:` comment.
 
 A cross-target `cargo check -p <crate> --target <triple>` catches compile errors early where the toolchain has that target. It proves the code compiles, nothing more. `rust-toolchain.toml` is gate configuration outside your write set: a missing target becomes its own issue, named in your report.
 

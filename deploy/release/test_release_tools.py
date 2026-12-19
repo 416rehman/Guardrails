@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-"""Unit tests for deploy/release/release_tools.py and sbom_tools.py."""
+"""Unit tests for deploy/release modules."""
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import copy
 import hashlib
 import inspect
+import io
 import json
 import os
 from pathlib import Path
@@ -24,8 +26,13 @@ import zlib
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archive_tools as at
 import component_tools as ct
+import config_tools as cfg_tools
+import manifest_tools as mt
 import release_tools as rt
 import sbom_tools as st
+import security_tools as sec_tools
+import template_tools as tpl_tools
+import trust_tools as tt
 
 
 def _assert_matches_schema(doc: object, schema: dict, path: str = "$") -> None:
@@ -113,11 +120,124 @@ def _fake_cargo_metadata(root_name: str = "grdr") -> dict:
     }
 
 
+def _copy_release_config_fixture(dst_root: Path) -> None:
+    rel_files = [
+        "Cargo.toml",
+        "Cargo.lock",
+        "lifecycle.toml",
+        ".github/workflows/release.yml",
+        "security/fips-policy.toml",
+        "contracts/support.toml",
+        "contracts/upgrade-path.json",
+        "contracts/surfaces.toml",
+        "contracts/limits.toml",
+        "contracts/interface/brand/brand.toml",
+        "deploy/release/VERSION",
+        "deploy/release/release-please-config.json",
+        "deploy/release/.release-please-manifest.json",
+        "deploy/release/dist.toml",
+        "deploy/release/checklist.toml",
+        "deploy/release/components.toml",
+        "deploy/release/release-manifest.schema.json",
+        "deploy/release/tuf/1.root.json",
+        "deploy/release/sigstore/trusted_root.json",
+        "deploy/packaging/wix/Package.wxs",
+        "deploy/packaging/deb/nfpm.yaml",
+        "deploy/packaging/deb/nfpm-server.yaml",
+        "deploy/packaging/rpm/nfpm.yaml",
+        "deploy/packaging/rpm/nfpm-server.yaml",
+        "deploy/packaging/windows/grdr-services.json",
+    ]
+    for manifest in sorted((rt.ROOT / "crates").glob("*/Cargo.toml")) + sorted((rt.ROOT / "programs").glob("*/Cargo.toml")):
+        rel_files.append(manifest.relative_to(rt.ROOT).as_posix())
+    cfg = ct.load_components_config(rt.ROOT)
+    for comp in cfg.get("components", []):
+        mpath = str(comp["manifest_path"])
+        rel_files.append(mpath)
+        if not bool(comp.get("workspace")):
+            rel_files.append((Path(mpath).parent / "Cargo.lock").as_posix())
+
+    for rel in sorted(set(rel_files)):
+        dst = dst_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(rt.ROOT / rel, dst)
+
+    rp_cfg = json.loads((rt.ROOT / "deploy" / "release" / "release-please-config.json").read_text("utf-8"))
+    for pkg_path in rp_cfg.get("packages", {}):
+        pkg_dir = dst_root / pkg_path
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        src_cargo = rt.ROOT / pkg_path / "Cargo.toml"
+        if src_cargo.is_file() and not (pkg_dir / "Cargo.toml").is_file():
+            shutil.copy2(src_cargo, pkg_dir / "Cargo.toml")
+
+
 class ReleaseToolsTests(unittest.TestCase):
     def test_release_configs_and_real_roots_pass(self) -> None:
         summary = rt.check_release_configs()
         self.assertEqual(summary["bundle_version"], "0.1.0")
         self.assertGreaterEqual(summary["package_count"], 20)
+
+    def test_release_configs_reject_unaliased_self_dep_and_bad_bootstrap_sha(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "repo"
+            _copy_release_config_fixture(fake)
+            rt.check_release_configs(fake)
+
+            keys_cargo = fake / "crates" / "grdr-keys" / "Cargo.toml"
+            orig_keys_toml = keys_cargo.read_text("utf-8")
+            keys_cargo.write_text(
+                orig_keys_toml.replace(
+                    'grdr_keys = { package = "grdr-keys", path = ".", features = ["testkit"] }',
+                    'grdr-keys = { path = ".", features = ["testkit"] }',
+                    1,
+                ),
+                "utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "un-aliased self-dependency"):
+                rt.check_release_configs(fake)
+
+            for bad_block in (
+                '\n[dependencies]\ngrdr-keys = { path = "." }\n',
+                '\n[build-dependencies]\ngrdr-keys = { path = "./" }\n',
+                '\n[dev-dependencies]\ngrdr-keys = { package = "grdr-keys", path = "." }\n',
+                '\n[target."cfg(unix)".dev-dependencies]\ngrdr-keys = { path = "." }\n',
+                '\n[dev-dependencies]\ngrdr-keys = { workspace = true }\n',
+            ):
+                base_toml = orig_keys_toml.split("[dependencies]", 1)[0]
+                keys_cargo.write_text(base_toml + bad_block, "utf-8")
+                with self.assertRaisesRegex(ValueError, "un-aliased self-dependency"):
+                    rt.check_release_configs(fake)
+
+            keys_cargo.write_text(orig_keys_toml, "utf-8")
+            rt.check_release_configs(fake)
+
+            desktop_cargo = fake / "desktop" / "grdr-desktop" / "Cargo.toml"
+            orig_desktop_toml = desktop_cargo.read_text("utf-8")
+            desktop_cargo.write_text(
+                orig_desktop_toml.replace(
+                    "[dev-dependencies]\n",
+                    '[dev-dependencies]\ngrdr-desktop = { path = "." }\n',
+                    1,
+                ),
+                "utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "un-aliased self-dependency"):
+                rt.check_release_configs(fake)
+            desktop_cargo.write_text(orig_desktop_toml, "utf-8")
+
+            rp_path = fake / "deploy" / "release" / "release-please-config.json"
+            orig_rp = json.loads(rp_path.read_text("utf-8"))
+            for bad_sha in ("7c09315", "7C093154CE7FFAE6C02D2165C176F4BBEE2A2C3C", "z" * 40, "", 12345, None):
+                broken_rp = copy.deepcopy(orig_rp)
+                broken_rp["bootstrap-sha"] = bad_sha
+                rp_path.write_text(json.dumps(broken_rp, indent=2) + "\n", "utf-8")
+                with self.assertRaisesRegex(ValueError, "bootstrap-sha"):
+                    rt.check_release_configs(fake)
+
+            no_bootstrap_rp = copy.deepcopy(orig_rp)
+            no_bootstrap_rp.pop("bootstrap-sha", None)
+            rp_path.write_text(json.dumps(no_bootstrap_rp, indent=2) + "\n", "utf-8")
+            rt.check_release_configs(fake)
 
     def test_support_matrix_and_semver_prerelease_rules(self) -> None:
         matrix = rt.build_support_matrix()
@@ -732,14 +852,26 @@ class ReleaseToolsTests(unittest.TestCase):
             if current_job in scoped_jobs:
                 sections.append(line)
         scoped_yml = "\n".join(sections)
-        release_py = (rt.ROOT / "deploy" / "release" / "release_tools.py").read_text("utf-8")
+        release_modules = (
+            "release_tools.py",
+            "config_tools.py",
+            "trust_tools.py",
+            "manifest_tools.py",
+            "template_tools.py",
+        )
+        module_texts = {
+            mod: (rt.ROOT / "deploy" / "release" / mod).read_text("utf-8")
+            for mod in release_modules
+        }
         for name in forbidden_names:
             self.assertNotIn(name, scoped_yml, f"hardcoded component name {name!r} in scoped release.yml jobs")
-            self.assertNotIn(name, release_py, f"hardcoded component name {name!r} in release_tools.py")
+            for mod, mod_text in module_texts.items():
+                self.assertNotIn(name, mod_text, f"hardcoded component name {name!r} in {mod}")
         self.assertIsNone(re.search(r"(?:^|\s)-p\s+grdr\b", scoped_yml))
         self.assertNotIn(".tar.gz", release_yml)
-        self.assertNotIn(".tar.gz", release_py)
-        self.assertNotIn("github.com", release_py)
+        for mod, mod_text in module_texts.items():
+            self.assertNotIn(".tar.gz", mod_text, f"legacy .tar.gz literal in {mod}")
+            self.assertNotIn("github.com", mod_text, f"hardcoded github.com literal in {mod}")
 
     def test_homebrew_formula_renders_from_manifest_dist_and_brand(self) -> None:
         brand = ct.load_brand_contract()
@@ -1116,6 +1248,104 @@ class ReleaseToolsTests(unittest.TestCase):
                 at.unpack_archive(real_1, unpacked_real)
                 self.assertEqual((unpacked_real / "grdr-test" / "alpha").read_bytes(), src_a.read_bytes())
                 self.assertEqual((unpacked_real / "grdr-test" / "beta").read_bytes(), src_b.read_bytes())
+
+    def test_release_modules_stay_under_500_code_lines_and_preserve_exports(self) -> None:
+        release_dir = rt.ROOT / "deploy" / "release"
+        for py_file in sorted(release_dir.glob("*.py")):
+            if py_file.name.startswith("test_"):
+                continue
+            code_lines = [
+                line
+                for line in py_file.read_text("utf-8").splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+            self.assertLessEqual(
+                len(code_lines),
+                500,
+                f"{py_file.name} has {len(code_lines)} non-blank non-comment lines (limit 500)",
+            )
+
+        self.assertIs(rt.check_release_configs, cfg_tools.check_release_configs)
+        self.assertIs(rt.check_lifecycle_and_support_drift, cfg_tools.check_lifecycle_and_support_drift)
+        self.assertIs(rt._check_cargo_self_dependencies, cfg_tools._check_cargo_self_dependencies)
+        self.assertIs(rt.validate_tuf_root_doc, tt.validate_tuf_root_doc)
+        self.assertIs(rt.validate_sigstore_trusted_root, tt.validate_sigstore_trusted_root)
+        self.assertIs(rt.build_release_manifest, mt.build_release_manifest)
+        self.assertIs(rt.build_support_matrix, mt.build_support_matrix)
+        self.assertIs(rt.collect_release_artefacts, mt.collect_release_artefacts)
+        self.assertIs(rt.render_user_install, tpl_tools.render_user_install)
+        self.assertIs(rt.render_homebrew_formula, tpl_tools.render_homebrew_formula)
+        self.assertIs(rt.verify_binary_architecture, sec_tools.verify_binary_architecture)
+        self.assertIs(st.verify_binary_architecture, sec_tools.verify_binary_architecture)
+        self.assertIs(st.check_grype_report, sec_tools.check_grype_report)
+
+    def test_release_cli_subcommands_dispatch_via_facade(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            dist_dir = tmp_path / "dist"
+            dist_dir.mkdir()
+            arc = dist_dir / "grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst"
+            arc.write_bytes(b"linux-user-archive")
+            (dist_dir / f"{arc.name}.sigstore.json").write_text("{}", "utf-8")
+
+            artefacts_out = tmp_path / "artefacts.json"
+            manifest_out = tmp_path / "bundle" / "release-manifest.json"
+            upgrade_out = tmp_path / "bundle" / "upgrade-path.json"
+            matrix_out = tmp_path / "bundle" / "support-matrix.json"
+            grype_report = tmp_path / "grype.json"
+            grype_report.write_text('{"matches": []}', "utf-8")
+
+            calls: list[tuple[list[str], str]] = [
+                (["check-config"], "release config PASS"),
+                (["bundle-tag", "--version", "0.4.0"], "grdr-v0.4.0"),
+                (["list-packages", "--os", "linux", "--archive", "server"], "grdr-server"),
+                (["list-manifests", "--os", "windows", "--archive", "user"], "desktop/grdr-desktop/Cargo.toml"),
+                (
+                    ["list-archive-sboms", "--os", "linux", "--target", "x86_64-unknown-linux-musl", "--version", "0.4.0"],
+                    "grdr-0.4.0-x86_64-unknown-linux-musl-user.cdx.json",
+                ),
+                (
+                    ["support-matrix", "--out", str(matrix_out), "--check-workflow", ".github/workflows/release.yml"],
+                    "support-matrix PASS",
+                ),
+                (
+                    ["collect-artefacts", "--dist-dir", str(dist_dir), "--version", "0.4.0", "--repo", "416rehman/Guardrails", "--out", str(artefacts_out)],
+                    "collect-artefacts PASS",
+                ),
+                (
+                    [
+                        "build-manifest",
+                        "--version",
+                        "0.4.0",
+                        "--commit",
+                        "a" * 40,
+                        "--channel",
+                        "stable",
+                        "--artefacts-json",
+                        str(artefacts_out),
+                        "--out-manifest",
+                        str(manifest_out),
+                        "--out-upgrade-path",
+                        str(upgrade_out),
+                    ],
+                    "release-manifest PASS",
+                ),
+                (["render-user-install", "--manifest", str(manifest_out), "--out", str(tmp_path / "bundle")], "render-user-install PASS"),
+                (["check-release-bundle", "--manifest", str(manifest_out), "--dist-dir", str(dist_dir), "--bundle-dir", str(tmp_path / "bundle"), "--no-require-signatures", "--print-upload-files"], "install.sh"),
+                (["check-fuzz-parity"], "fuzz-parity PASS"),
+                (["verify-containerfile", "--path", "deploy/docker/Containerfile.server"], "verify-containerfile PASS"),
+                (["check-grype-report", "--report", str(grype_report)], "check-grype-report PASS"),
+            ]
+            for argv, expected in calls:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = rt.main(argv)
+                self.assertEqual(rc, 0, f"{argv} returned {rc}")
+                self.assertIn(expected, buf.getvalue())
+
+            upgrade_doc = json.loads(upgrade_out.read_text("utf-8"))
+            self.assertEqual(upgrade_doc["version"], "0.4.0")
+            self.assertEqual(upgrade_doc["tested"]["postgresql_major"], 18)
 
 
 if __name__ == "__main__":

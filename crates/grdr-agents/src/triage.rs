@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use grdr_core::discover::{BehaviorVerdict, BehavioralAssessment, ProgramIdentity};
+use grdr_discover::discover::{BehaviorVerdict, BehavioralAssessment, ProgramIdentity};
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 

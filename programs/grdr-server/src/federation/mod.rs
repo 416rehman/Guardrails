@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+mod authzen_resources;
 mod enrol;
 mod enrol_json;
 mod enrol_validate;
@@ -21,6 +22,7 @@ mod oauth_token;
 mod oidc;
 mod oidc_authzen;
 mod persist;
+mod route_permissions;
 mod runtime;
 mod scim;
 mod scim_resources;
@@ -35,69 +37,98 @@ mod workload_enrol;
 use axum::Router;
 use axum::routing::{get, post};
 
+use crate::http_routes::{
+    ListenerKind, OwnerModule, RouteAuth, RouteBinding, RouteHandlerTable, RoutePlane,
+    RouteTableError, binding_from_table, ids_from_table, mount_owner_routes,
+};
+
+#[cfg(test)]
+pub(crate) use mcp_access::TEST_SPONSOR;
 pub use persist::load_limits;
 pub use types::FederationState;
 
-pub fn public_routes(state: FederationState) -> Router<()> {
-    Router::new()
-        .route(
-            "/.well-known/openid-configuration",
-            get(oidc::get_oidc_discovery),
-        )
-        .route("/.well-known/jwks.json", get(oidc::get_jwks))
-        .route(
-            "/.well-known/oauth-protected-resource",
-            get(oidc::get_protected_resource),
-        )
-        .route(
-            "/.well-known/ssf-configuration",
-            get(ssf::get_ssf_configuration),
-        )
-        .route("/clients/mcp-broker", get(oidc::get_cimd_document))
-        .route(
-            "/oauth2/device_authorization",
-            post(oidc::post_device_authorization),
-        )
-        .route("/oauth2/token", post(oauth_token::post_oauth_token))
-        .with_state(state)
+const HANDLERS: RouteHandlerTable<FederationState> = &[
+    ("oidc_discovery", || {
+        RouteBinding::get(oidc::get_oidc_discovery)
+    }),
+    ("jwks", || RouteBinding::get(oidc::get_jwks)),
+    ("protected_resource", || {
+        RouteBinding::get(oidc::get_protected_resource)
+    }),
+    ("ssf_configuration", || {
+        RouteBinding::get(ssf::get_ssf_configuration)
+    }),
+    ("cimd_mcp_broker", || {
+        RouteBinding::get(oidc::get_cimd_document)
+    }),
+    ("oauth_device_authorization", || {
+        RouteBinding::post(oidc::post_device_authorization)
+    }),
+    ("oauth_token", || {
+        RouteBinding::post(oauth_token::post_oauth_token)
+    }),
+    ("oauth_status_list", || {
+        RouteBinding::get(oidc::get_status_list)
+    }),
+    ("oauth_device_authorize", || {
+        RouteBinding::post(oidc::post_device_authorize)
+    }),
+    ("oauth_transaction_token", || {
+        RouteBinding::post(oidc_authzen::post_transaction_token)
+    }),
+    ("authzen_evaluation", || {
+        RouteBinding::post(oidc_authzen::post_authzen_evaluate)
+    }),
+    ("scim_users_collection", || {
+        RouteBinding::get(scim::list_scim_users).and_post(scim::create_scim_user)
+    }),
+    ("scim_users_item", || {
+        RouteBinding::get(scim::get_scim_user)
+            .and_patch(scim::patch_scim_user)
+            .and_delete(scim::delete_scim_user)
+    }),
+    ("scim_groups_collection", || {
+        RouteBinding::get(scim_resources::list_scim_groups)
+            .and_post(scim_resources::create_scim_group)
+    }),
+    ("scim_agents_collection", || {
+        RouteBinding::get(scim_resources::list_scim_agents)
+    }),
+    ("ssf_streams", || {
+        RouteBinding::get(ssf::get_ssf_streams).and_post(ssf::post_ssf_streams)
+    }),
+    ("ssf_poll", || RouteBinding::post(ssf::post_ssf_poll)),
+    ("ssf_events", || RouteBinding::post(ssf::post_ssf_event)),
+];
+
+pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
+    ids_from_table(HANDLERS)
 }
 
-pub fn protected_routes(state: FederationState) -> Router<()> {
-    Router::new()
-        .route("/oauth2/status-list", get(oidc::get_status_list))
-        .route(
-            "/oauth2/device_authorize",
-            post(oidc::post_device_authorize),
-        )
-        .route(
-            "/oauth2/transaction-token",
-            post(oidc_authzen::post_transaction_token),
-        )
-        .route(
-            "/access/v1/evaluation",
-            post(oidc_authzen::post_authzen_evaluate),
-        )
-        .route(
-            "/scim/v2/Users",
-            get(scim::list_scim_users).post(scim::create_scim_user),
-        )
-        .route(
-            "/scim/v2/Users/{id}",
-            get(scim::get_scim_user)
-                .patch(scim::patch_scim_user)
-                .delete(scim::delete_scim_user),
-        )
-        .route(
-            "/scim/v2/Groups",
-            get(scim_resources::list_scim_groups).post(scim_resources::create_scim_group),
-        )
-        .route("/scim/v2/Agents", get(scim_resources::list_scim_agents))
-        .route(
-            "/ssf/streams",
-            get(ssf::get_ssf_streams).post(ssf::post_ssf_streams),
-        )
-        .route("/ssf/poll", post(ssf::post_ssf_poll))
-        .route("/ssf/events", post(ssf::post_ssf_event))
+pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<FederationState>> {
+    binding_from_table(HANDLERS, id)
+}
+
+pub fn try_public_routes(state: FederationState) -> Result<Router<()>, RouteTableError> {
+    Ok(mount_owner_routes(
+        OwnerModule::Federation,
+        ListenerKind::Api,
+        RoutePlane::Console,
+        |spec| matches!(spec.auth, RouteAuth::Public | RouteAuth::ClientAuth),
+        binding_for,
+    )?
+    .with_state(state))
+}
+
+pub fn try_protected_routes(state: FederationState) -> Result<Router<()>, RouteTableError> {
+    let router = mount_owner_routes(
+        OwnerModule::Federation,
+        ListenerKind::Api,
+        RoutePlane::Console,
+        |spec| spec.auth == RouteAuth::Bearer,
+        binding_for,
+    )?;
+    Ok(router
         .route(
             "/grdr.api.identity.v1alpha1.IdentityService/ListInstances",
             get(instances::list_instances).post(instances::list_instances),
@@ -171,5 +202,9 @@ pub fn protected_routes(state: FederationState) -> Router<()> {
             "/grdr.api.connect.v1alpha1.ConnectService/CheckGoldenImagePrepare",
             post(enrol_validate::check_golden_image_prepare),
         )
-        .with_state(state)
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            route_permissions::require_route_permission,
+        ))
+        .with_state(state))
 }

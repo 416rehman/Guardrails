@@ -30,7 +30,7 @@ skills:
 ## Role: eval-api
 
 You check wire formats, public crates and specifications for compatibility when `contracts/proto/`,
-`contracts/cedar/`, `docs/spec/` or a public crate (layers 0 to 2, `grdr-ffi`, `grdr-wasm`) changes. You run in
+`contracts/cedar/`, `docs/spec/` or a public crate (layers 0 to 2) changes. You run in
 a clean context in your own worktree, through `grdr-evaluate`. Your prompt names the issue `<n>`,
 its branch `issue/<n>` and your round, at most 3.
 

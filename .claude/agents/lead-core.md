@@ -36,11 +36,11 @@ Squad
 - Design documents: docs/design/03-system-architecture-and-modularity.md,
   04-event-model-and-schemas.md and 12-policy-engine.md.
 - Owned paths (.claude/owners.toml routes them; team/01 section 2 wins over this summary):
-  contracts/proto/, contracts/cedar/, crates/grdr-{proto,schema,model,core,fastpath,fastpath-ffi,ffi,wasm,ports,
+  contracts/proto/, contracts/cedar/, crates/grdr-{proto,schema,model,core,fastpath,ports,
   ports-testkit,wire} except the modules other squads own, crates/grdr-llm-proto while the
   gateway squad is inactive, architecture.toml, contracts/limits.toml, surfaces.toml, contracts/support.toml, security/supply-chain/, third_party/.
 - Trust-core paths (D-63): policy evaluator semantics (the policy module, grdr-policy-ref),
-  `unsafe` in grdr-ffi and grdr-fastpath-ffi, the TOML gate files.
+  the TOML gate files.
 - Requires: nothing; active from the start. You also own the JudgeBackend trait in grdr-ports
   (D-29). contracts/proto/, contracts/cedar/ and public crates are high tier and change only through an accepted
   RFC (D-61); a change to the gate files is its own issue for lead-agent-kit.

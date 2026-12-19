@@ -395,7 +395,7 @@ pub(crate) fn poll_and_verify_update(
         &updater_stage,
         &poll_meta.staged_files,
     )?;
-    let target_rel = select_candidate_target_path(&updater_stage.join("targets.json"))?;
+    let target_rel = select_candidate_target_path(&updater_stage)?;
     let poll_target = run_uplink_poll(
         state,
         &json!({
@@ -415,7 +415,14 @@ pub(crate) fn poll_and_verify_update(
         &poll_target.staged_files,
     )?;
 
-    let verified_desc = send_verify_tuf_repo(state, &updater_stage, &device_id, &target_rel)?;
+    let verified_desc = send_verify_tuf_repo(
+        state,
+        &updater_stage,
+        &device_id,
+        &target_rel,
+        &env.settings,
+        env.project_root_path.as_deref(),
+    )?;
     let available_version = verified_desc
         .get("version")
         .and_then(|v| v.as_str())

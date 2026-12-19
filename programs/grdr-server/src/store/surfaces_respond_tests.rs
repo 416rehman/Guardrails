@@ -723,6 +723,8 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
             key_id: None,
             signature: None,
             signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
         });
         guard.respond.ticket_manifests.push(TicketSyncManifest {
             vendor_id: "jira".into(),
@@ -1592,12 +1594,10 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
         principal_id: "usr_acme".into(),
         tenant_id: "org-acme".into(),
         plane: AuthPlane::Console,
-        scopes: vec![
-            "identity:read".into(),
-            "identity:write".into(),
-            "privacy:write".into(),
-            "comply:write".into(),
-        ],
+        kind: crate::auth::PrincipalKind::Person,
+        roles: vec!["auditor".into(), "owner".into(), "privacy-officer".into()],
+        token_scopes: None,
+        sponsor: None,
         confirmation: ConfirmAssertion::StepUpVerified,
     };
     app.update_privacy_config_with_auth(

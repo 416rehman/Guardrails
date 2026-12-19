@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
@@ -79,6 +80,9 @@ pub struct CallerPrincipal {
     pub uid: Option<u32>,
     pub windows_sid: Option<String>,
     pub containment: Containment,
+    pub process_key: Option<grdr_peer_os::decision::ProcessKey>,
+    pub logon_session: Option<u32>,
+    pub peer_hold: Option<Arc<grdr_peer_os::peer_hold::PeerProcessHold>>,
 }
 
 /// Whether the caller runs contained (an AppContainer or Low integrity), which only a Protected
@@ -172,12 +176,43 @@ pub struct DaemonData {
     pub sensors: Vec<SensorReport>,
     pub recorded_sensor_gaps: Vec<SensorReport>,
     pub endpoint_gaps: Vec<SensorReport>,
+    /// The join `grdr join` asked for, while it runs and after it settles.
+    pub(crate) join: Option<crate::enrol_join::JoinAttempt>,
+    /// The enrolment terms of the latest verified check-in reply.
+    pub(crate) server_enrolment: ServerEnrolment,
+    /// The enrolment record as the service last verified or wrote it.
+    pub(crate) verified_record: crate::enrol_files::VerifiedRecord,
+    /// Why the record on disk was last refused while the service kept `verified_record`.
+    pub(crate) record_refusal: Option<String>,
+    /// Incremented whenever enrolment auth changes on disk so cached uplink leases re-sync.
+    pub(crate) enrolment_auth_epoch: u64,
+    pub(crate) peer_reader: Arc<dyn grdr_peer_os::PeerReader>,
+    pub(crate) process_sessions: crate::session_lineage::ProcessSessionTracker,
     pub update_authority: grdr_model::UpdateAuthority,
     pub update_status: Option<grdr_wire::update_ipc::UpdateStatusSnapshot>,
     pub update_missing_root_reason: Option<String>,
     pub pending_update_reports: VecDeque<grdr_model::UpdateReport>,
     pub executed_command_ids: BTreeMap<String, i64>,
     pub handover_consumed: bool,
+}
+
+/// The enrolment terms the server signed in its latest verified reply, and whether the enrolment
+/// record holds them yet. Only the service writes them into the record.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum ServerEnrolment {
+    #[default]
+    Unknown,
+    Unapplied(grdr_model::DeviceEnrolment),
+    Applied(grdr_model::DeviceEnrolment),
+}
+
+impl ServerEnrolment {
+    /// Takes the terms of a verified reply; terms the record already holds stay applied.
+    pub(crate) fn observe(&mut self, terms: grdr_model::DeviceEnrolment) {
+        if !matches!(self, Self::Applied(held) if *held == terms) {
+            *self = Self::Unapplied(terms);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -252,11 +287,34 @@ impl DaemonLifecycle {
 
 impl CallerPrincipal {
     #[must_use]
-    pub fn from_peer(peer: &VerifiedPeer) -> Self {
+    pub fn from_peer_with_hold(
+        peer: &VerifiedPeer,
+        peer_hold: Option<Arc<grdr_peer_os::peer_hold::PeerProcessHold>>,
+    ) -> Self {
+        let process_key = peer_hold.as_ref().map(|h| h.process_key()).or_else(|| {
+            peer.pid().map(|pid| grdr_peer_os::decision::ProcessKey {
+                pid,
+                started_at_ticks: peer.started_at_ticks().unwrap_or(0),
+            })
+        });
         Self {
             uid: peer.uid(),
             windows_sid: peer.windows_sid().map(ToOwned::to_owned),
             containment: Containment::from_integrity_rid(peer.integrity_rid()),
+            process_key,
+            logon_session: peer.logon_session(),
+            peer_hold,
+        }
+    }
+
+    /// Canonical non-PII key for scoping per-principal engine and daemon state.
+    #[must_use]
+    pub fn scope_key(&self) -> String {
+        match (self.uid, self.windows_sid.as_deref()) {
+            (Some(uid), Some(sid)) => format!("uid:{uid}|sid:{sid}"),
+            (Some(uid), None) => format!("uid:{uid}"),
+            (None, Some(sid)) => format!("sid:{sid}"),
+            (None, None) => "anon".to_owned(),
         }
     }
 
@@ -332,6 +390,9 @@ impl CallerPrincipal {
             uid: stored.uid,
             windows_sid: stored.windows_sid,
             containment: stored.containment.into(),
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
         }
     }
 }
