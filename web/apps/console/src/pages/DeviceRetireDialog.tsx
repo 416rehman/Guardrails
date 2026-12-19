@@ -58,7 +58,7 @@ export function DeviceRetireDialog({
     };
   }, [idsKey]);
 
-  async function confirm(preview: ConfirmPreview, phrase: string) {
+  async function retire(preview: ConfirmPreview, phrase: string) {
     setState({ kind: "retiring", preview, phrase });
     try {
       const retired = await api.retireDevices(deviceIds, phrase.trim(), preview.nonce);
@@ -129,7 +129,7 @@ export function DeviceRetireDialog({
               size="sm"
               label={retiring ? "Retiring..." : "Retire"}
               isDisabled={!typed || retiring || !matches}
-              onClick={() => typed && void confirm(typed.preview, typed.phrase)}
+              onClick={() => typed && void retire(typed.preview, typed.phrase)}
             />
           </HStack>
         </VStack>
