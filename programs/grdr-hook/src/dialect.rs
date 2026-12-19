@@ -79,21 +79,28 @@ pub fn scan_hook_json(
             action_class: to_fast_action_class(action_class),
             control_point: phase_to_point(phase),
         }),
-        HookObservation::PromptSubmitted {
-            dialect,
-            session_id,
-            event_name,
-            tool_name,
-            target,
-            command_line,
-            cwd,
-            payload_sha256,
-            raw_payload,
-            ..
-        } => {
+        observation @ HookObservation::PromptSubmitted { .. } => {
+            let target = observation
+                .prompt_decision_target()
+                .unwrap_or_default()
+                .to_owned();
             if target.trim().is_empty() {
                 return Err(HookCodecError::MissingTarget);
             }
+            let HookObservation::PromptSubmitted {
+                dialect,
+                session_id,
+                event_name,
+                tool_name,
+                command_line,
+                cwd,
+                payload_sha256,
+                raw_payload,
+                ..
+            } = observation
+            else {
+                return Err(HookCodecError::MissingTarget);
+            };
             let control_point = classify_control_point(&event_name);
             Ok(ScannedHookInput {
                 dialect,
@@ -109,9 +116,39 @@ pub fn scan_hook_json(
                 control_point,
             })
         }
-        HookObservation::SessionStarted { .. }
-        | HookObservation::SessionEnded { .. }
-        | HookObservation::Other { .. } => Err(HookCodecError::MissingTarget),
+        HookObservation::Other {
+            dialect,
+            session_id,
+            event_name,
+            tool_name,
+            target,
+            command_line,
+            cwd,
+            payload_sha256,
+            raw_payload,
+            action_class,
+        } => {
+            if target.trim().is_empty() {
+                return Err(HookCodecError::MissingTarget);
+            }
+            let control_point = classify_control_point(&event_name);
+            Ok(ScannedHookInput {
+                dialect,
+                session_id,
+                event_name,
+                tool_name,
+                target,
+                command_line,
+                cwd,
+                payload_sha256,
+                raw_payload,
+                action_class: to_fast_action_class(action_class),
+                control_point,
+            })
+        }
+        HookObservation::SessionStarted { .. } | HookObservation::SessionEnded { .. } => {
+            Err(HookCodecError::MissingTarget)
+        }
     }
 }
 
@@ -318,6 +355,34 @@ mod tests {
     }
 
     #[test]
+    fn events_no_list_names_are_decided_on_their_tool_arguments() {
+        let permission = scan_hook_json(
+            br#"{"session_id":"s1","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"git status"}}"#,
+            "claude",
+        )
+        .expect("permission request with tool input");
+        assert_eq!(permission.action_class, FastActionClass::Exec);
+        assert_eq!(permission.target, "git status");
+        assert_eq!(permission.control_point, PRE_ACTION_POINT);
+
+        let write = scan_hook_json(
+            br#"{"session_id":"w1","hook_event_name":"pre_write_code","tool_input":{"file_path":"/repo/a.rs"}}"#,
+            "windsurf",
+        )
+        .expect("windsurf write");
+        assert_eq!(write.action_class, FastActionClass::Exec);
+        assert_eq!(write.target, "/repo/a.rs");
+
+        assert!(matches!(
+            scan_hook_json(
+                br#"{"session_id":"s1","hook_event_name":"PermissionRequest"}"#,
+                "claude",
+            ),
+            Err(HookCodecError::MissingTarget)
+        ));
+    }
+
+    #[test]
     fn prompt_and_mcp_prompt_payloads_preserve_classification_and_fields() {
         let copilot = scan_hook_json(
             br#"{"session_id":"cp-1","hook_event_name":"userPromptSubmitted","prompt":"inspect repo"}"#,
@@ -325,7 +390,7 @@ mod tests {
         )
         .expect("copilot prompt");
         assert_eq!(copilot.dialect.id(), "github-copilot");
-        assert_eq!(copilot.action_class, FastActionClass::LlmRequest);
+        assert_eq!(copilot.action_class, FastActionClass::Exec);
         assert_eq!(copilot.target, "inspect repo");
         assert_eq!(copilot.control_point, PRE_ACTION_POINT);
 

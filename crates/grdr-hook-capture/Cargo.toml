@@ -17,7 +17,7 @@ grdr-model = { workspace = true }
 grdr-schema = { workspace = true }
 thiserror = { workspace = true }
 
-[build-dependencies]
+[dev-dependencies]
 grdr-agents = { workspace = true }
 
 [lints]

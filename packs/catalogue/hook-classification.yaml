@@ -4,13 +4,11 @@ classification:
     - "mcp__"
   mcp_events:
     - beforeMCPExecution
-    - pre_mcp_tool_use
   prompt_events:
     - beforeSubmitPrompt
     - PromptSubmit
     - UserPromptSubmit
     - BeforeAgent
-    - userPromptSubmitted
   session_start_events:
     - SessionStart
     - sessionStart
@@ -18,7 +16,6 @@ classification:
   session_end_events:
     - SessionEnd
     - sessionEnd
-    - stop
   post_event_prefixes:
     - Post
     - post
@@ -36,9 +33,6 @@ classification:
     - command
   exec_events:
     - beforeShellExecution
-    - pre_run_command
-    - post_run_command
-    - exec
   delete_exact:
     - unlink
   delete_substrings:
@@ -54,7 +48,6 @@ classification:
     - replace_file
   write_events:
     - afterFileEdit
-    - pre_write_code
   read_substrings:
     - read
     - view

@@ -51,10 +51,14 @@ pub enum HookObservation {
         session_id: String,
         event_name: String,
         tool_name: String,
+        /// The action target the payload names besides the prompt (url, command or file path).
         target: String,
         command_line: String,
         prompt_bytes: usize,
         prompt_sha256: String,
+        /// The prompt text, unredacted: the one field of this variant that carries prompt content,
+        /// where the P8 capture filter redacts it.
+        prompt: String,
         cwd: String,
         payload_sha256: String,
         raw_payload: String,
@@ -72,17 +76,42 @@ pub enum HookObservation {
         raw_payload: String,
         action_class: ActionClass,
     },
+    /// An event no tool list or phase prefix names. It keeps the tool fields the payload carries,
+    /// so a deciding hook can still send it for a verdict; telemetry reports no tool call for it.
     Other {
         dialect: HookDialect,
         session_id: String,
         event_name: String,
+        tool_name: String,
+        target: String,
+        command_line: String,
         cwd: String,
         payload_sha256: String,
         raw_payload: String,
+        action_class: ActionClass,
     },
 }
 
 impl HookObservation {
+    /// What a decision is made on for a prompt event: the action target, else the prompt text,
+    /// else the tool name.
+    #[must_use]
+    pub fn prompt_decision_target(&self) -> Option<&str> {
+        let Self::PromptSubmitted {
+            target,
+            prompt,
+            tool_name,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        [target, prompt, tool_name]
+            .into_iter()
+            .map(String::as_str)
+            .find(|text| !text.trim().is_empty())
+    }
+
     #[must_use]
     pub const fn dialect(&self) -> HookDialect {
         match self {

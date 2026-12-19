@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Compiles the hook formats of `packs/catalogue/agents/*.yaml` and the action classification of
-//! `packs/catalogue/hook-classification.yaml` into a static table, so the shim parses no YAML at
-//! run time (`docs/design/07` field scanner, `docs/design/03` ARCH-004).
+//! The checked-in `src/hook_dialects.generated.rs` must equal the table built from
+//! `packs/catalogue/agents/*.yaml` and `packs/catalogue/hook-classification.yaml`. A build script
+//! would link `grdr-agents` (and with it `grdr-crypto`) into this crate's build graph, which the
+//! sanitizer fuzz build cannot link; the drift check keeps the table single-sourced instead.
+//! After a catalogue change, run `GRDR_BLESS_HOOK_TABLE=1 cargo test -p grdr-hook-capture --test
+//! table_drift_tests` to rewrite the file.
 
-use std::env;
-use std::error::Error;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
@@ -16,14 +17,26 @@ use grdr_agents::{
     HookResponseFormat,
 };
 
-fn main() -> Result<(), Box<dyn Error>> {
-    println!("cargo:rerun-if-env-changed=CARGO_MANIFEST_DIR");
-    println!("cargo:rerun-if-changed=build.rs");
-    let table = HookDialectTable::embedded()
-        .map_err(|e| format!("{}: {} ({})", e.code, e.message, e.next_step))?;
-    let out = PathBuf::from(env::var("OUT_DIR")?).join("hook_dialects.rs");
-    fs::write(out, render(table)?)?;
-    Ok(())
+const GENERATED_REL: &str = "src/hook_dialects.generated.rs";
+
+fn normalized(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+#[test]
+fn checked_in_table_matches_the_catalogue() {
+    let table = HookDialectTable::embedded().expect("embedded hook table");
+    let expected = render(table).expect("render table");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(GENERATED_REL);
+    if std::env::var_os("GRDR_BLESS_HOOK_TABLE").is_some() {
+        fs::write(&path, &expected).expect("write generated table");
+        return;
+    }
+    let actual = fs::read_to_string(&path).expect("read generated table");
+    assert!(
+        normalized(&actual) == expected,
+        "{GENERATED_REL} is stale: run `GRDR_BLESS_HOOK_TABLE=1 cargo test -p grdr-hook-capture --test table_drift_tests`"
+    );
 }
 
 fn render(table: &HookDialectTable) -> Result<String, std::fmt::Error> {

@@ -13,9 +13,9 @@ Capture-only AI coding agent hook payload parser, dialect detector, event classi
 
 - `SessionStarted`: event listed in `classification.session_start_events`.
 - `SessionEnded`: event listed in `classification.session_end_events`.
-- `PromptSubmitted`: event listed in `classification.prompt_events` (excluding `mcp__*` / MCP tool calls, which emit `ToolCall`), carrying prompt byte length, SHA-256 digest, and extracted action fields (`tool_name`, `target`, `command_line`) for single-pass decision adapters while keeping raw content unredacted for downstream P8 filtering.
-- `ToolCall`: pre- or post-phase tool call carrying tool name, target, command line, working directory, payload SHA-256, and `grdr_model::ActionClass`.
-- `Other`: well-formed lifecycle event named in none of the classification lists (such as `PermissionRequest` without tool arguments), carrying `event_name`.
+- `PromptSubmitted`: event listed in `classification.prompt_events` (excluding `mcp__*` / MCP tool calls). The prompt text is in `prompt` only, beside its byte length and SHA-256 digest; `target`, `tool_name` and `command_line` hold the action fields the payload names besides the prompt, and `prompt_decision_target()` gives deciding adapters the target to decide on.
+- `ToolCall`: pre- or post-phase tool call carrying tool name, target, command line, working directory, payload SHA-256, and `grdr_model::ActionClass`. Only an event in the agent's `hook.events`, its `hook.default_event`, a tool event list (`exec_events`, `write_events`, `read_events`, `mcp_events`) or one of `post_event_prefixes` is a tool call, and one with no target is `GRDR-HOOK-0004`. An event the agent declares in `hook.all_events` is a tool call when the payload carries a target.
+- `Other`: any other well-formed named event (such as `PermissionRequest` or `ConfigChange`, or a turn-end `stop`), even when it carries `tool_name` and `tool_input`. It keeps `tool_name`, `target`, `command_line` and `action_class` so a deciding adapter can still send it for a verdict; telemetry reports no tool call for it.
 
 Every observation keeps raw unredacted content fields; P8 redaction and capture-level filtering run once downstream in [`grdr-model`](../grdr-model/). `observe_response(dialect)` returns the agent's catalogue `NativeResponse` (`stdout` body and `exit_code`) and never renders allow or deny.
 
@@ -32,6 +32,8 @@ All bounds load from [`contracts/limits.toml`](../../contracts/limits.toml) via 
 ```sh
 cargo test -p grdr-hook-capture --locked
 ```
+
+The hook table in `src/hook_dialects.generated.rs` is generated from the catalogue and checked by `tests/table_drift_tests.rs` (a build script would link `grdr-agents` and the crypto stack into the build graph, which the sanitizer fuzz build cannot link). After a catalogue change, run `GRDR_BLESS_HOOK_TABLE=1 cargo test -p grdr-hook-capture --test table_drift_tests` to rewrite it.
 
 ## Related
 

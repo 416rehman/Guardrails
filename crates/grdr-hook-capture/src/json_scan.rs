@@ -111,16 +111,10 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
             });
         }
         if rules.prompt_events.contains(&event_name.as_str()) {
-            let target = select_target(
-                action_class,
-                &fields.tool_name,
-                &command,
-                file_path,
-                url,
-                prompt,
-            );
+            let target = first_non_empty(&[url, &command, file_path]).to_owned();
             let prompt_bytes = prompt.len();
             let prompt_sha256 = sha256_hex(prompt.as_bytes());
+            let prompt = prompt.to_owned();
             return Ok(HookObservation::PromptSubmitted {
                 dialect,
                 session_id: fields.session_id,
@@ -130,6 +124,7 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
                 command_line: command,
                 prompt_bytes,
                 prompt_sha256,
+                prompt,
                 cwd,
                 payload_sha256,
                 raw_payload,
@@ -149,13 +144,25 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
             prompt,
         )
     };
-    if !resolved_target.trim().is_empty() {
-        let phase = classify_tool_phase(&event_name);
-        return Ok(HookObservation::ToolCall {
+    let event = event_name.as_str();
+    let is_tool_event = event.trim().is_empty()
+        || dialect.hook_events().contains(&event)
+        || dialect.default_event() == event
+        || rules.exec_events.contains(&event)
+        || rules.write_events.contains(&event)
+        || rules.read_events.contains(&event)
+        || rules.mcp_events.contains(&event)
+        || rules
+            .post_event_prefixes
+            .iter()
+            .any(|prefix| event.starts_with(*prefix));
+    let carries_target = !resolved_target.trim().is_empty();
+    let is_declared_event = dialect.events().contains(&event);
+    if !is_tool_event && !(is_declared_event && carries_target) {
+        return Ok(HookObservation::Other {
             dialect,
             session_id: fields.session_id,
             event_name,
-            phase,
             tool_name: fields.tool_name,
             target: resolved_target,
             command_line: command,
@@ -165,24 +172,22 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
             action_class,
         });
     }
-
-    let declared_tool_event = event_name.trim().is_empty()
-        || dialect.hook_events().contains(&event_name.as_str())
-        || rules.exec_events.contains(&event_name.as_str())
-        || rules.write_events.contains(&event_name.as_str())
-        || rules.read_events.contains(&event_name.as_str())
-        || rules.mcp_events.contains(&event_name.as_str());
-    if declared_tool_event {
+    if !carries_target {
         return Err(HookCodecError::MissingTarget);
     }
-
-    Ok(HookObservation::Other {
+    let phase = classify_tool_phase(&event_name);
+    Ok(HookObservation::ToolCall {
         dialect,
         session_id: fields.session_id,
         event_name,
+        phase,
+        tool_name: fields.tool_name,
+        target: resolved_target,
+        command_line: command,
         cwd,
         payload_sha256,
         raw_payload,
+        action_class,
     })
 }
 

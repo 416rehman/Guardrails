@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Hook format and action classification table, compiled by `build.rs` from the catalogue agent
-//! entries and `packs/catalogue/hook-classification.yaml`. There is no default format: a name or
-//! payload no entry declares resolves to nothing.
+//! Hook format and action classification table, generated into `hook_dialects.generated.rs`
+//! from the catalogue agent entries and `packs/catalogue/hook-classification.yaml` (the drift test
+//! in `tests/table_drift_tests.rs` keeps it equal). There is no default format: a name or payload
+//! no entry declares resolves to nothing.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResponseEnvelope {
@@ -88,7 +89,7 @@ pub struct DialectRegistry {
     pub unformatted_supported_events: &'static [&'static str],
 }
 
-include!(concat!(env!("OUT_DIR"), "/hook_dialects.rs"));
+include!("hook_dialects.generated.rs");
 
 static EMBEDDED_REGISTRY: DialectRegistry = DialectRegistry {
     classification: &CLASSIFICATION,

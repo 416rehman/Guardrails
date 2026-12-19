@@ -1144,7 +1144,6 @@ dependencies = [
 name = "grdr-hook-capture"
 version = "0.1.0"
 dependencies = [
- "grdr-agents",
  "grdr-crypto",
  "grdr-model",
  "grdr-schema",

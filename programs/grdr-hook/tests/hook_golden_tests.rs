@@ -10,7 +10,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use grdr_ipc_os::proto_io::ProtoIpcStream;
 #[cfg(unix)]
@@ -110,6 +109,8 @@ fn spawn_mock_decide_server(
 ) -> Result<MockDecideServer, Box<dyn Error>> {
     #[cfg(windows)]
     {
+        use std::time::Duration;
+
         use grdr_ipc_os::windows_pipe_server::{WindowsNamedPipeAcceptor, WindowsServerPipeStream};
         let owner_sid = grdr_peer_os::win_peer::current_process_sid()?;
         let sddl = format!("O:{owner_sid}D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)");

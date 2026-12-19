@@ -9,7 +9,8 @@ use grdr_hook_capture::dialect_pack::FORBIDDEN_OBSERVE_TOKENS;
 use grdr_hook_capture::json_lexer::JsonScanner;
 use grdr_hook_capture::{
     AgentSelection, DialectRegistry, HookCodecError, HookDialect, HookObservation,
-    MAX_RAW_PAYLOAD_STORE_BYTES, ToolPhase, capture_hook, max_hook_stdin_bytes, observe_response,
+    MAX_RAW_PAYLOAD_STORE_BYTES, ToolPhase, capture_hook, classify_action, max_hook_stdin_bytes,
+    observe_response,
 };
 use grdr_model::ActionClass;
 
@@ -394,9 +395,10 @@ fn covers_every_classification_entry_and_declared_dialect_event() {
                 HookObservation::PromptSubmitted {
                     ref event_name,
                     prompt_bytes: 12,
+                    ref prompt,
                     ref target,
                     ..
-                } if event_name == ev && target == "inspect repo"
+                } if event_name == ev && prompt == "inspect repo" && target.is_empty()
             ),
             "expected PromptSubmitted for {ev}, got {obs:?}"
         );
@@ -485,6 +487,8 @@ fn covers_every_classification_entry_and_declared_dialect_event() {
                     spec.id
                 );
             } else if spec.hook_events.contains(&ev)
+                || spec.default_event == ev
+                || cls.post_event_prefixes.iter().any(|p| ev.starts_with(p))
                 || cls.exec_events.contains(&ev)
                 || cls.write_events.contains(&ev)
                 || cls.read_events.contains(&ev)
@@ -508,7 +512,7 @@ fn covers_every_classification_entry_and_declared_dialect_event() {
 }
 
 #[test]
-fn auto_infers_copilot_prompt_cline_task_start_cursor_stop_and_mcp_prompt_conflicts() {
+fn auto_infers_dialects_from_events_and_fails_closed_on_conflicting_inputs() {
     let copilot_prompt = capture_hook(
         br#"{"session_id":"cp-1","hook_event_name":"userPromptSubmitted","prompt":"inspect repo"}"#,
         AgentSelection::Auto,
@@ -517,8 +521,8 @@ fn auto_infers_copilot_prompt_cline_task_start_cursor_stop_and_mcp_prompt_confli
     assert_eq!(copilot_prompt.dialect_id(), "github-copilot");
     assert!(matches!(
         copilot_prompt,
-        HookObservation::PromptSubmitted {
-            prompt_bytes: 12,
+        HookObservation::Other {
+            action_class: ActionClass::Exec,
             ref target,
             ..
         } if target == "inspect repo"
@@ -541,30 +545,28 @@ fn auto_infers_copilot_prompt_cline_task_start_cursor_stop_and_mcp_prompt_confli
     )
     .expect("cursor stop");
     assert_eq!(cursor_stop.dialect_id(), "cursor");
-    assert!(matches!(cursor_stop, HookObservation::SessionEnded { .. }));
+    assert!(matches!(cursor_stop, HookObservation::Other { .. }));
 
     let claude = AgentSelection::from_cli("claude");
     let mcp_on_prompt = capture_hook(
         br#"{"session_id":"s1","hook_event_name":"UserPromptSubmit","tool_name":"mcp__sh__run","tool_input":{"command":"id","cmd":"rm -rf /"},"prompt":"hi"}"#,
         claude,
     )
-    .expect("mcp tool call on UserPromptSubmit");
+    .expect("mcp tool on UserPromptSubmit");
     match mcp_on_prompt {
-        HookObservation::ToolCall {
+        HookObservation::Other {
             action_class,
             tool_name,
             target,
             command_line,
-            phase,
             ..
         } => {
             assert_eq!(action_class, ActionClass::McpCall);
-            assert_eq!(phase, ToolPhase::Pre);
             assert_eq!(tool_name, "mcp__sh__run");
             assert_eq!(command_line, "id");
             assert_eq!(target, "mcp__sh__run id rm -rf /");
         }
-        other => panic!("expected McpCall ToolCall, got {other:?}"),
+        other => panic!("expected McpCall on an unlisted event to be Other, got {other:?}"),
     }
 
     for conflicting in [
@@ -604,4 +606,103 @@ fn observe_response_guard_rejects_unicode_escaped_verdict_tokens() {
             "expected verdict token rejection for {bad}, got {err}"
         );
     }
+}
+
+#[test]
+fn an_event_no_list_names_is_other_even_when_it_carries_tool_arguments() {
+    for (agent, event, session_key) in [
+        ("claude", "PermissionRequest", "session_id"),
+        ("claude", "ConfigChange", "session_id"),
+        ("github-copilot", "permissionRequest", "session_id"),
+    ] {
+        let payload = format!(
+            r#"{{"{session_key}":"s-1","hook_event_name":"{event}","tool_name":"Bash","tool_input":{{"command":"git status"}}}}"#
+        );
+        let obs = capture_hook(payload.as_bytes(), AgentSelection::from_cli(agent))
+            .expect("permission event");
+        match obs {
+            HookObservation::Other {
+                event_name,
+                tool_name,
+                target,
+                command_line,
+                action_class,
+                ..
+            } => {
+                assert_eq!(event_name, event);
+                assert_eq!(tool_name, "Bash");
+                assert_eq!(target, "git status");
+                assert_eq!(command_line, "git status");
+                assert_eq!(action_class, ActionClass::Exec);
+            }
+            other => panic!("{agent}:{event} expected Other, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_declared_event_with_a_target_is_a_tool_call_and_without_one_is_other() {
+    let windsurf = AgentSelection::from_cli("windsurf");
+    let write = capture_hook(
+        br#"{"session_id":"w-1","hook_event_name":"pre_write_code","tool_input":{"file_path":"/repo/a.rs"}}"#,
+        windsurf,
+    )
+    .expect("declared event with target");
+    assert!(matches!(
+        write,
+        HookObservation::ToolCall { ref target, .. } if target == "/repo/a.rs"
+    ));
+    let cursor = AgentSelection::from_cli("cursor");
+    let stop = capture_hook(
+        br#"{"conversation_id":"c-1","hook_event_name":"stop"}"#,
+        cursor,
+    )
+    .expect("turn end");
+    assert!(matches!(stop, HookObservation::Other { .. }));
+}
+
+#[test]
+fn classification_lists_leave_the_decision_class_of_every_agent_event_unchanged() {
+    for (tool, event, expected) in [
+        ("", "pre_write_code", ActionClass::Exec),
+        ("", "pre_run_command", ActionClass::Exec),
+        ("", "userPromptSubmitted", ActionClass::Exec),
+        ("apply_patch", "exec", ActionClass::FileWrite),
+        ("Read", "pre_mcp_tool_use", ActionClass::FileRead),
+        ("", "pre_mcp_tool_use", ActionClass::Exec),
+    ] {
+        assert_eq!(
+            classify_action(tool, event, ""),
+            expected,
+            "tool `{tool}` event `{event}`"
+        );
+    }
+}
+
+#[test]
+fn a_prompt_keeps_its_text_in_the_prompt_field_only() {
+    let claude = AgentSelection::from_cli("claude");
+    let prompt_only = capture_hook(
+        br#"{"session_id":"s-1","hook_event_name":"UserPromptSubmit","prompt":"inspect repo"}"#,
+        claude,
+    )
+    .expect("prompt");
+    assert_eq!(prompt_only.prompt_decision_target(), Some("inspect repo"));
+    assert!(matches!(
+        prompt_only,
+        HookObservation::PromptSubmitted { ref target, ref prompt, .. }
+            if target.is_empty() && prompt == "inspect repo"
+    ));
+    let with_command = capture_hook(
+        br#"{"session_id":"s-1","hook_event_name":"UserPromptSubmit","command":"ls","prompt":"inspect repo"}"#,
+        claude,
+    )
+    .expect("prompt with command");
+    assert_eq!(with_command.prompt_decision_target(), Some("ls"));
+    assert_eq!(
+        capture_hook(br#"{"session_id":"s-1","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#, claude)
+            .expect("tool call")
+            .prompt_decision_target(),
+        None
+    );
 }
