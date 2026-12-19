@@ -142,7 +142,7 @@ Every API method declares its rate class, idempotency, etag and audit class, and
 
 - **Rate limits.** Each signed-in principal of an organisation has its own budget per rate class (`interactive`, `standard`, `critical`, `bulk`), and the organisation has one budget for all its principals, for each `server.rest.rate_limit_window_secs` window, set in `[server.rpc]` of [`contracts/limits.toml`](../../contracts/limits.toml). Responses carry `RateLimit-Policy` and `RateLimit` headers naming the budget that applies; a call over budget gets `resource_exhausted` (HTTP 429, `GRDR-API-0020`) with `Retry-After`. One organisation never uses up another's budget. Health checks and device ingest are never throttled. Each server replica counts the calls it serves.
 - **Safe retries.** Send an `Idempotency-Key` header (a UUID) on a change. A retry with the same key and the same request within 24 hours returns the first response, marked `Idempotent-Replay: true`, and does nothing twice, even when the first attempt's connection dropped. The same key with a different request is refused with `IDEMPOTENCY_KEY_REUSED` (`GRDR-API-0021`). Reads of sensitive data are never kept for replay.
-- **Concurrent edits.** Reads return an `etag`. Send it back as `If-Match` on a change: if the resource changed since you read it, the change is refused with `ETAG_MISMATCH` and nothing is written. When two people send a change with the same etag, exactly one succeeds. Etags stay valid across server restarts and replicas.
+- **Concurrent edits.** Reads return an `etag`. Send it back as `If-Match` on a change: if the resource changed since you read it, the change is refused with `ETAG_MISMATCH` and nothing is written. When two people send a change with the same etag, exactly one succeeds. Etags stay valid across server restarts and replicas. The Operator Plane keeps its retry records and its etag counters in the Operator store, apart from every organisation's, so an Operator change never reads or writes an organisation's data.
 - **Dry runs.** No method has a dry run yet: a change sent with `Grdr-Validate-Only: true` is refused with `VALIDATE_ONLY_UNSUPPORTED` and nothing is checked or written.
 - **Access history.** Reading sensitive data (users, sessions, audit exports and the like), through the API or an agent's MCP tool call, writes an `audit.access` record naming who read what, through which channel and in which request, before the data is returned; if the record cannot be written, the read is refused. These records never push administrative audit records out.
 - **Long-running work.** `OperationsService` lists the organisation's background operations newest first, returns one, waits for one to finish (`WaitOperation`, up to `server.rpc.operation_wait_max_ms`, with a few waits open at once per person and organisation), and cancels one that has not finished. Only the kinds in `server.rpc.cancellable_job_kinds` can be cancelled; audit and SIEM deliveries always run to the end. Each cancellation is recorded in the administrative audit trail.
@@ -225,6 +225,11 @@ it with `paused: true` and apply the file.
 An embedded server with disk storage keeps its organisation's queue in SQLite. With memory storage, outbound
 delivery starts only with `--ephemeral-outbox`. This flag acknowledges that a restart drops pending
 deliveries. The health response includes the `grdr-outbox-mode` header.
+
+Delivery sink kinds are manifests, not code: `webhook_ed25519`, `webhook_hmac`, `splunk_hec`, the OTLP, Elastic, Chronicle and Sentinel kinds, syslog, object storage, chat and mail ship with the server, and
+`GRDR_OUTBOX_SINK_MANIFESTS_FILE` adds more without a release. Each HTTP destination chooses how it authenticates (`bearer`, `api_key`, `basic`, `header` or
+`oauth2_client_credentials`) with a secret reference in its `sink_kind.auth` block. See
+[Configure an integration destination](../../docs/extending/adding-an-integration-destination.md).
 
 For a Splunk Enterprise HEC token with indexer acknowledgement enabled, set `use_ack` to
 `true` in the destination's `splunk_hec` settings. Delivery stays pending until the indexer
