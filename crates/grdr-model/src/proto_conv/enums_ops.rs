@@ -4,7 +4,7 @@
 use grdr_proto::common as pb;
 
 use crate::{
-    ArtifactKind, ArtifactRiskFlag, ArtifactScope, FindingClass, FindingLifecycle, FindingSeverity,
+    ArtifactKind, ArtifactScope, FindingClass, FindingLifecycle, FindingSeverity,
     MAX_OTHER_LABEL_CHARS,
 };
 
@@ -130,25 +130,6 @@ pub fn proto_to_artifact_scope(val: i32) -> ArtifactScope {
     }
 }
 
-pub fn artifact_risk_to_proto(val: ArtifactRiskFlag) -> i32 {
-    match val {
-        ArtifactRiskFlag::HasScripts => pb::ArtifactRiskFlag::HasScripts as i32,
-        ArtifactRiskFlag::RequestsBroadTools => pb::ArtifactRiskFlag::RequestsBroadTools as i32,
-        ArtifactRiskFlag::BidiObfuscation => pb::ArtifactRiskFlag::BidiObfuscation as i32,
-        ArtifactRiskFlag::UnpinnedDigest => pb::ArtifactRiskFlag::UnpinnedDigest as i32,
-    }
-}
-
-pub fn proto_to_artifact_risk(val: i32) -> Option<ArtifactRiskFlag> {
-    match pb::ArtifactRiskFlag::try_from(val).ok()? {
-        pb::ArtifactRiskFlag::HasScripts => Some(ArtifactRiskFlag::HasScripts),
-        pb::ArtifactRiskFlag::RequestsBroadTools => Some(ArtifactRiskFlag::RequestsBroadTools),
-        pb::ArtifactRiskFlag::BidiObfuscation => Some(ArtifactRiskFlag::BidiObfuscation),
-        pb::ArtifactRiskFlag::UnpinnedDigest => Some(ArtifactRiskFlag::UnpinnedDigest),
-        pb::ArtifactRiskFlag::Unspecified => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
@@ -157,7 +138,7 @@ mod tests {
         artifact_to_proto, finding_to_proto, proto_to_artifact, proto_to_finding,
     };
     use crate::{
-        ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope, Finding, FindingClass,
+        ArtifactEntry, ArtifactKind, ArtifactRiskSignal, ArtifactScope, Finding, FindingClass,
         FindingLifecycle, FindingSeverity,
     };
 
@@ -177,7 +158,11 @@ mod tests {
             total_bytes: 512,
             usage_count: 2,
             pinned: true,
-            risk_flags: vec![ArtifactRiskFlag::RequestsBroadTools],
+            risk_signals: vec![ArtifactRiskSignal {
+                rule_id: "requests-broad-tools".into(),
+                severity: FindingSeverity::High,
+                message: "Asks for every tool without limits.".into(),
+            }],
             device_id: "dev-1".into(),
             device_name: "ws-1".into(),
             user_id: Some("usr-1".into()),
@@ -253,7 +238,7 @@ mod tests {
             total_bytes: 1,
             usage_count: 1,
             pinned: false,
-            risk_flags: vec![],
+            risk_signals: vec![],
             device_id: "dev".into(),
             device_name: "ws".into(),
             user_id: None,

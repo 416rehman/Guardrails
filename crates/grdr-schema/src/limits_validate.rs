@@ -46,6 +46,12 @@ fn validate_packs(p: &PackLimits) -> Result<(), LimitsError> {
             p.intel_daily_segment_max_kb,
         ),
         ("packs.max_pack_bundle_mb", p.max_pack_bundle_mb),
+        (
+            "packs.artifact_inspection_max_kb",
+            p.artifact_inspection_max_kb,
+        ),
+        ("packs.artifact_scan_max_mb", p.artifact_scan_max_mb),
+        ("packs.artifact_scan_max_files", p.artifact_scan_max_files),
     ] {
         ensure_positive_u64(k, u64::from(v))?;
     }

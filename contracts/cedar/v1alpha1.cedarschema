@@ -31,9 +31,7 @@ namespace Grdr {
   entity Skill {
     kind: String,
     digest_pinned: Bool,
-    has_scripts: Bool,
-    requests_broad_tools: Bool,
-    bidi_obfuscation: Bool,
+    risk_rules: Set<String>,
     classes: Set<String>,
   };
   entity Executable {

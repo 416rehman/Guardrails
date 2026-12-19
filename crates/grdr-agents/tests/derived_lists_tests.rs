@@ -52,7 +52,8 @@ routes:
     windows: '%ProgramData%\\Acme\\managed.json'
   mcp_config_paths: [$APPDATA/AcmeCoder/mcp.json]
   artifacts:
-    rules: [$WORKSPACE/ACME.md]
+    rules:
+      - {path: $WORKSPACE/ACME.md, mode: file}
     commands: [$WORKSPACE/.acme/commands]
 hook:
   supported: true

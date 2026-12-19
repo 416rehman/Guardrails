@@ -83,7 +83,7 @@ pub(crate) fn build_user_profiles_for(data: &StoreData, org_id: &str) -> Vec<Use
                     agents.insert(a.name.clone());
                 }
                 for art in &dev.artifacts {
-                    if artifact_ids.insert(art.id.clone()) && !art.risk_flags.is_empty() {
+                    if artifact_ids.insert(art.id.clone()) && !art.risk_signals.is_empty() {
                         risky_artifacts = risky_artifacts.saturating_add(1);
                     }
                 }
@@ -449,9 +449,9 @@ pub(super) fn collect_sorted_artifacts(devices: &[grdr_model::Device]) -> Vec<Ar
         .flat_map(|d| d.artifacts.iter().cloned())
         .collect();
     list.sort_by(|a, b| {
-        b.risk_flags
+        b.risk_signals
             .len()
-            .cmp(&a.risk_flags.len())
+            .cmp(&a.risk_signals.len())
             .then_with(|| b.usage_count.cmp(&a.usage_count))
             .then_with(|| a.name.cmp(&b.name))
     });

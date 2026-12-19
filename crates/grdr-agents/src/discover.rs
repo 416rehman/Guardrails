@@ -29,6 +29,7 @@ use crate::discover_routes::{
     assurance_for_hook, build_program_identity, empty_report, find_matching_process,
     scan_manifest_filesystem_routes,
 };
+use crate::inspection_pack::InspectionPack;
 use crate::parse::display_path;
 use crate::windows_process_parse::WindowsProcessEntry;
 
@@ -65,6 +66,7 @@ pub struct FourPassDiscoveryInput<'a> {
     pub fs: &'a dyn LocalFsPort,
     pub catalogue: &'a AgentCatalogue,
     pub blocks: &'a BuildingBlockCatalogue,
+    pub inspection: &'a InspectionPack,
     pub processes: &'a [WindowsProcessEntry],
     pub observations: &'a [BehavioralObservation],
     pub declarations: &'a [AgentDeclaration],
@@ -141,6 +143,9 @@ pub fn discover_from_roots_with_workspace(
     else {
         return empty_report(device_name, profile);
     };
+    let Ok(inspection) = InspectionPack::embedded() else {
+        return empty_report(device_name, profile);
+    };
     discover_four_pass(&FourPassDiscoveryInput {
         device_name,
         home,
@@ -151,6 +156,7 @@ pub fn discover_from_roots_with_workspace(
         fs,
         catalogue,
         blocks,
+        inspection,
         processes: &[],
         observations: &[],
         declarations: &[],
@@ -170,6 +176,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         fs,
         catalogue,
         blocks,
+        inspection,
         processes,
         observations,
         declarations,
@@ -270,6 +277,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
 
     let artifacts = scan_artifacts_for_roots_with_catalogue(
         catalogue,
+        inspection,
         device_name,
         home,
         workspace,

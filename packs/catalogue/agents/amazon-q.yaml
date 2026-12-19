@@ -31,7 +31,9 @@ routes:
   artifacts:
     skills: []
     plugins: []
-    rules: [.amazonq/rules, $WORKSPACE/.amazonq/rules]
+    rules:
+      - {path: .amazonq/rules, mode: files, extension: md}
+      - {path: $WORKSPACE/.amazonq/rules, mode: files, extension: md}
     commands: []
     subagents: [.aws/amazonq/cli-agents]
     transcripts: []

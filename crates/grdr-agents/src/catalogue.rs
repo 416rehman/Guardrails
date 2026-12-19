@@ -34,13 +34,34 @@ pub struct AdminConfigPaths {
     pub windows: Option<String>,
 }
 
+/// How the scanner reads the path of an artifact route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum ArtifactRouteMode {
+    /// Each child folder holding a `SKILL.md` is one artifact.
+    SkillDirs,
+    /// Each child folder is one artifact.
+    PluginDirs,
+    /// Each child file with this extension is one artifact.
+    Files { extension: String },
+    /// The path itself is one artifact file.
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactRoute {
+    pub path: String,
+    #[serde(flatten)]
+    pub mode: ArtifactRouteMode,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentArtifactRoutes {
-    pub skills: Vec<String>,
-    pub plugins: Vec<String>,
-    pub rules: Vec<String>,
-    pub commands: Vec<String>,
-    pub subagents: Vec<String>,
+    pub skills: Vec<ArtifactRoute>,
+    pub plugins: Vec<ArtifactRoute>,
+    pub rules: Vec<ArtifactRoute>,
+    pub commands: Vec<ArtifactRoute>,
+    pub subagents: Vec<ArtifactRoute>,
     pub transcripts: Vec<String>,
 }
 

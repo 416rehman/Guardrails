@@ -55,15 +55,12 @@ pub struct AssuranceHints {
     pub fail_closed: bool,
 }
 
-// grdr:allow-s4 orthogonal Cedar Skill entity attributes matching v1alpha1.cedarschema
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillRequestMeta {
     pub id: String,
     pub kind: String,
     pub digest_pinned: bool,
-    pub has_scripts: bool,
-    pub requests_broad_tools: bool,
-    pub bidi_obfuscation: bool,
+    pub risk_rules: BTreeSet<String>,
     pub classes: BTreeSet<String>,
 }
 

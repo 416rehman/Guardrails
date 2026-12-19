@@ -251,18 +251,7 @@ fn push_skill_entity(
                 "digest_pinned".into(),
                 RestrictedExpression::new_bool(meta.digest_pinned),
             ),
-            (
-                "has_scripts".into(),
-                RestrictedExpression::new_bool(meta.has_scripts),
-            ),
-            (
-                "requests_broad_tools".into(),
-                RestrictedExpression::new_bool(meta.requests_broad_tools),
-            ),
-            (
-                "bidi_obfuscation".into(),
-                RestrictedExpression::new_bool(meta.bidi_obfuscation),
-            ),
+            ("risk_rules".into(), set_expr(&meta.risk_rules)),
             ("classes".into(), set_expr(&meta.classes)),
         ]),
         None => HashMap::from([
@@ -271,15 +260,7 @@ fn push_skill_entity(
                 RestrictedExpression::new_string("none".into()),
             ),
             ("digest_pinned".into(), RestrictedExpression::new_bool(true)),
-            ("has_scripts".into(), RestrictedExpression::new_bool(false)),
-            (
-                "requests_broad_tools".into(),
-                RestrictedExpression::new_bool(false),
-            ),
-            (
-                "bidi_obfuscation".into(),
-                RestrictedExpression::new_bool(false),
-            ),
+            ("risk_rules".into(), RestrictedExpression::new_set([])),
             ("classes".into(), RestrictedExpression::new_set([])),
         ]),
     };

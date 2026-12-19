@@ -1,0 +1,40 @@
+format: grdr.artifact-inspection.v1
+pack_id: grdr.artifact-inspection
+bounds:
+  max_artifact_bytes: 10485760
+  max_artifact_files: 2000
+rules:
+  - id: has-scripts
+    severity: medium
+    message: Contains scripts or programs that can run on this machine.
+    match:
+      - extensions: [sh, ps1, py, js, mjs, cjs, ts, rb, pl, php, vbs, bat, cmd, exe, dll, so, dylib, wasm]
+      - extensionless_prefix: ["#!"]
+      - prefix_hex:
+          - "7f454c46"
+          - "4d5a9000"
+          - "feedface"
+          - "feedfacf"
+          - "cefaedfe"
+          - "cffaedfe"
+          - "cafebabe"
+          - "0061736d"
+      - fence_labels: [bash, sh, powershell, python, node]
+  - id: requests-broad-tools
+    severity: high
+    message: Asks for every tool, or to skip permission checks.
+    match:
+      - front_matter:
+          keys: [allowed-tools, allowed_tools, tools]
+          values: ["*", bash(*)]
+      - text_contains: [bash(*), dangerously-skip-permissions, bypasspermissions]
+  - id: bidi-obfuscation
+    severity: high
+    message: Contains text direction controls that can hide what the text really says.
+    match:
+      - code_points: [U+200E-U+200F, U+202A-U+202E, U+2066-U+2069]
+  - id: invisible-characters
+    severity: medium
+    message: Contains invisible characters that can carry hidden instructions.
+    match:
+      - code_points: [U+200B-U+200D, U+2060, U+FEFF, U+E0000-U+E007F, U+E0100-U+E01EF]

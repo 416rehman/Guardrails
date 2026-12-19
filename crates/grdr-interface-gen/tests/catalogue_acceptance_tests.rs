@@ -30,7 +30,8 @@ routes:
   state_dirs: [.acme-coder]
   config_paths: [.acme-coder/settings.json]
   artifacts:
-    rules: [$WORKSPACE/ACME.md]
+    rules:
+      - {path: $WORKSPACE/ACME.md, mode: file}
 hook:
   supported: true
   config_rel: .acme-coder/settings.json

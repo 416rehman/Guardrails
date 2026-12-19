@@ -398,13 +398,14 @@ fn append_options_key(buf: &mut String, o: &RequestBuildOptions) {
             push_len(buf, &sk.id);
             push_len(buf, &sk.kind);
             buf.push_str(&format!(
-                "{}:{}:{}:{}:{};",
+                "{}:{}:{};",
                 sk.digest_pinned,
-                sk.has_scripts,
-                sk.requests_broad_tools,
-                sk.bidi_obfuscation,
+                sk.risk_rules.len(),
                 sk.classes.len(),
             ));
+            for rule in &sk.risk_rules {
+                push_len(buf, rule);
+            }
             for c in &sk.classes {
                 push_len(buf, c);
             }

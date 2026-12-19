@@ -10,7 +10,6 @@ import {
 } from "@grdr/api";
 import {
   presentArtifactKind,
-  presentArtifactRiskFlag,
   presentArtifactScope,
 } from "@grdr/i18n";
 import { EntityLink, type EntityTarget, Quoted } from "@grdr/kit";
@@ -149,8 +148,8 @@ export function SkillsAndRulesView({
   const startIdx = artifactPage.pageIndex * artifactPage.pageSize;
   const pagedArtifacts = artifactPage.items
     .filter((artifact) => {
-      if (signalFilter === "flagged") return artifact.risk_flags.length > 0;
-      if (signalFilter === "clean") return artifact.risk_flags.length === 0;
+      if (signalFilter === "flagged") return artifact.risk_signals.length > 0;
+      if (signalFilter === "clean") return artifact.risk_signals.length === 0;
       return true;
     })
     .map((artifact) => ({
@@ -160,7 +159,7 @@ export function SkillsAndRulesView({
       artifact,
     }));
   const totalArtifactsCount = artifactPage.pageInfo.total_size_estimate || pagedArtifacts.length;
-  const flaggedCount = allArtifacts.filter((a) => a.artifact.risk_flags.length > 0).length;
+  const flaggedCount = allArtifacts.filter((a) => a.artifact.risk_signals.length > 0).length;
   const pinnedCount = allArtifacts.filter((a) => a.artifact.pinned).length;
   const hasFilters =
     Boolean(localQuery.trim()) ||
@@ -330,7 +329,7 @@ export function SkillsAndRulesView({
                       <td data-label="Digest" className="nowrap-cell"><Quoted text={artifact.content_digest.slice(0, 8)} /></td>
                       <td data-label="Usage" className="tabular">{artifact.usage_count}</td>
                       <td data-label="Signals">
-                        {artifact.risk_flags.length === 0 ? (
+                        {artifact.risk_signals.length === 0 ? (
                           <StatusInline
                             tone="allow"
                             icon={<GrdrIcon name="check-circle" size={12} />}
@@ -338,12 +337,16 @@ export function SkillsAndRulesView({
                           />
                         ) : (
                           <HStack gap={1} style={{ flexWrap: "wrap" }}>
-                            {artifact.risk_flags.map((flag) => (
+                            {artifact.risk_signals.map((signal) => (
                               <Badge
-                                key={flag}
-                                variant={flag === "bidi-obfuscation" ? "error" : "warning"}
+                                key={signal.rule_id}
+                                variant={
+                                  signal.severity === "high" || signal.severity === "critical"
+                                    ? "error"
+                                    : "warning"
+                                }
                                 icon={<GrdrIcon name="alert-triangle" size={11} />}
-                                label={presentArtifactRiskFlag(flag)}
+                                label={signal.message}
                               />
                             ))}
                           </HStack>

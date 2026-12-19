@@ -163,6 +163,9 @@ detections_max_mb = 4
 intel_base_max_mb = 24
 intel_daily_segment_max_kb = 100
 max_pack_bundle_mb = 32
+artifact_inspection_max_kb = 256
+artifact_scan_max_mb = 10
+artifact_scan_max_files = 2000
 
 [uplink.schedule]
 spine_interval_s = 10
@@ -812,7 +815,7 @@ device_artifacts = 2048
 pack_rules = 2048
 rule_match_items = 512
 attempt_secondary_actions = 256
-artifact_risk_flags = 64
+artifact_risk_signals = 64
 key_purposes = 32
 server_tls_pins = 4
 attempt_workload_field_bytes = 512

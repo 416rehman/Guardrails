@@ -6,6 +6,7 @@ Each AI coding agent, CLI harness and MCP client is one file, `packs/catalogue/a
 
 1. Inspect [crates/grdr-agents/src/catalogue.rs](../../crates/grdr-agents/src/catalogue.rs) and existing harness manifests to confirm field schema.
 2. Add `packs/catalogue/agents/<id>.yaml` with the agent's discovery patterns (binary paths, config files, MCP registry locations), its `icon`, `support_tier` and, for an agent with a native hook, the hook's `response_format`, `default_event` and payload hints. Never include commands to execute, remote URLs to fetch, or environment mutations in a content manifest (`CONTRIBUTING.md`).
+   Under `routes.artifacts`, list where the agent keeps `skills`, `plugins`, `rules`, `commands` and `subagents`. A bare path takes the usual layout of its section; write `{path, mode}` for anything else (`skill-dirs`, `plugin-dirs`, `file`, or `files` with an `extension`). A `rules` route always names its mode, because a rules path can be one file or a folder. Which of these items look risky is decided by the [artifact-inspection pack](../../packs/README.md#artifact-inspection), not by the manifest.
 3. Regenerate everything derived from the catalogue (protected paths, L0 images and exports, fast-floor tables, sensor tables, icons and the support list): `cargo run -p grdr-interface-gen`. `cargo run -p grdr-interface-gen -- --check` fails while any generated file is stale.
 4. Supply at least one benign negative fixture and one positive match fixture with synthetic inputs.
 5. Run full verification:

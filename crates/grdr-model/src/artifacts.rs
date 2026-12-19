@@ -4,6 +4,8 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::FindingSeverity;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ArtifactKind {
@@ -23,13 +25,12 @@ pub enum ArtifactScope {
     Managed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ArtifactRiskFlag {
-    HasScripts,
-    RequestsBroadTools,
-    BidiObfuscation,
-    UnpinnedDigest,
+/// One rule of the artifact-inspection pack that matched an artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactRiskSignal {
+    pub rule_id: String,
+    pub severity: FindingSeverity,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,7 +49,7 @@ pub struct ArtifactEntry {
     pub usage_count: u32,
     pub pinned: bool,
     #[serde(default)]
-    pub risk_flags: Vec<ArtifactRiskFlag>,
+    pub risk_signals: Vec<ArtifactRiskSignal>,
     pub device_id: String,
     pub device_name: String,
     #[serde(default)]

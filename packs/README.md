@@ -26,6 +26,7 @@ Security teams who want to read or change the rules, and contributors who add de
 | [`detections`](#detections) | 46 detection rules in a Sigma-style format, and the response actions |
 | [`l0`](l0/) | Detections compiled for other security tools (KQL, SPL, EQL, XQL, LogScale) |
 | [`catalogue`](catalogue/) | The list of known agents, hook formats and model endpoints |
+| [`artifact-inspection`](#artifact-inspection) | The rules that flag a risky skill, rule, plugin or command |
 | [`building-blocks`](building-blocks/) | Agent SDKs and frameworks to spot in a workspace |
 | [`compliance`](#compliance) | Frameworks, controls and evidence queries for audits |
 | [`lists`](lists/) | Shared lists: protected paths, signal patterns, network endpoints and more |
@@ -53,6 +54,27 @@ Only the Essentials, compliance and detections packs carry a `signature.json` in
 ## Signed packs
 
 The `essentials`, `detections` and `compliance` packs are signed, and the loader rejects a pack folder that holds a file the signature does not list. So these three folders cannot carry a README of their own, and they are described here.
+
+### artifact-inspection
+
+What makes an installed skill, rule, plugin or command risky is data here, not code. Guardrails reads each item the catalogue says an agent has, runs these rules over its files and records the rule ids that matched, with each rule's severity and message. Policy reads the ids as a set (`resource.risk_rules.contains("has-scripts")`), and the console shows the messages. A new warning is a new rule in this pack, delivered like other packs, including to air-gapped sites.
+
+- `rules/inspection.yaml`: the rules and the size bounds of a scan (`max_artifact_bytes`, `max_artifact_files`, which may not exceed the ceilings in `contracts/limits.toml`).
+- `pack.toml`: the pack manifest.
+
+Each rule has an `id` (lower case letters, digits and `-`), a `severity` (`low`, `medium`, `high` or `critical`), a plain-language `message` and a `match` list. A rule fires when any entry of its `match` list fires on any file of the item. An entry holds exactly one of:
+
+| Entry | Fires when |
+| --- | --- |
+| `extensions` | a file has one of these extensions |
+| `extensionless_prefix` | a file with no extension starts with this text, such as `#!` |
+| `prefix_hex` | a file starts with these bytes, such as the header of a program binary |
+| `text_contains` | a text file contains this text, ignoring case |
+| `fence_labels` | a Markdown code block is labelled with one of these languages |
+| `front_matter` | a `key` of the YAML front matter holds one of the `values`, as a single value or in a list |
+| `code_points` | a text file holds a character in these `U+XXXX` or `U+XXXX-U+XXXX` ranges |
+
+The built-in rules are `has-scripts`, `requests-broad-tools`, `bidi-obfuscation` and `invisible-characters`. The folder is a source folder until the release key signs it; a signed copy is loaded with `InspectionPack::load_signed_dir` and a copy that fails its signature, or holds a file the signature does not list, is refused whole.
 
 ### essentials
 

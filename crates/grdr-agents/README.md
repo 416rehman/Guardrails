@@ -10,6 +10,7 @@ The `grdr` command (`grdr scan`, `grdr doctor`, `grdr hook ...`) and the contrib
 
 - **Discovery**: looks in the usual places for each agent and reads its MCP server list. Which agents and where to look is data, not code: it comes from the catalogue in [`packs/catalogue/`](../../packs/catalogue/), so adding an agent means adding a YAML file.
 - **One entry per agent**: every other list that names agents is derived from the catalogue entry. The hook format table, the agent control paths every Mode protects (`packs/agents/lists/agent-control-files.yaml`), the L0 agent image list (`packs/lists/l0-agent-images.yaml`), the console icons and the macOS sandbox table are generated from it by `cargo run -p grdr-interface-gen`, whose `--check` mode fails when a generated file is out of date, and a test fails when or a pack names an agent the catalogue does not have.
+- **Skills, rules and plugins**: finds the artifacts each catalogue route declares and fingerprints their files. How a route is read (`skill-dirs`, `plugin-dirs`, `files` with an extension, or `file`) is declared on the route, and what is risky about an artifact is decided by the [artifact-inspection pack](../../packs/README.md#artifact-inspection): the engine runs the pack's rules, so a new warning is a pack update, not a software release. `InspectionPack::load_signed_dir` loads a signed copy delivered through a ring or the air-gap mirror.
 - **Building blocks**: scans a workspace for agent SDKs and frameworks listed in [`packs/building-blocks/`](../../packs/building-blocks/), within fixed time and size budgets.
 - **Hook install and removal**: shows a dry-run diff, writes the hook entry, keeps a journal of the original file, and restores it on uninstall (`install_hook`, `uninstall_hook`, `hook_status`).
 - **Hook health**: a canary check that proves the hook really runs.
@@ -37,5 +38,6 @@ LLM clients that don't follow model tool requests.
 
 - [`grdr-discover`](../grdr-discover/): agent identity, behavioural discovery and the YAML parser.
 - [`packs/catalogue`](../../packs/catalogue/): the agent list.
+- [`packs/artifact-inspection`](../../packs/README.md#artifact-inspection): the rules that flag a risky skill, rule or plugin.
 - [`grdr`](../../programs/grdr/): the command line that calls this crate.
 - [Adding an agent manifest](../../docs/extending/adding-an-agent-manifest.md): the walkthrough.

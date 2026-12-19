@@ -351,7 +351,7 @@ async fn seed_exhaustive_state() -> AppState {
             total_bytes: 64,
             usage_count: 1,
             pinned: false,
-            risk_flags: Vec::new(),
+            risk_signals: Vec::new(),
             device_id: "dev-enum-01".into(),
             device_name: "enum-host-01".into(),
             user_id: Some("usr-enum-0".into()),

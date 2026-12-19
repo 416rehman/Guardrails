@@ -35,7 +35,9 @@ routes:
   artifacts:
     skills: [$WORKSPACE/.github/skills]
     plugins: []
-    rules: [.github/copilot-instructions.md, $WORKSPACE/.github/copilot-instructions.md]
+    rules:
+      - {path: .github/copilot-instructions.md, mode: file}
+      - {path: $WORKSPACE/.github/copilot-instructions.md, mode: file}
     commands: [$WORKSPACE/.github/prompts]
     subagents: [$WORKSPACE/.github/agents]
     transcripts: []

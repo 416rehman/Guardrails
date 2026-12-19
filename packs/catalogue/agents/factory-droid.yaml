@@ -31,7 +31,8 @@ routes:
   artifacts:
     skills: [.factory/skills, $WORKSPACE/.factory/skills]
     plugins: []
-    rules: [$WORKSPACE/AGENTS.md]
+    rules:
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: [.factory/commands, $WORKSPACE/.factory/commands]
     subagents: [.factory/droids, $WORKSPACE/.factory/droids]
     transcripts: [.factory/sessions]

@@ -295,6 +295,9 @@ pub struct PackLimits {
     pub intel_base_max_mb: u32,
     pub intel_daily_segment_max_kb: u32,
     pub max_pack_bundle_mb: u32,
+    pub artifact_inspection_max_kb: u32,
+    pub artifact_scan_max_mb: u32,
+    pub artifact_scan_max_files: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

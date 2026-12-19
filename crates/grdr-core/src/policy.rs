@@ -485,6 +485,9 @@ fn build_receipt(
 }
 
 #[cfg(test)]
+mod skill_rules_tests;
+
+#[cfg(test)]
 mod tests_wave1;
 
 #[cfg(test)]

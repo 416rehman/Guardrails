@@ -178,6 +178,9 @@ fn parse_packs(sections: &SectionMap<'_>) -> Result<PackLimits, LimitsError> {
         intel_base_max_mb: req_u32(sections, s, "intel_base_max_mb")?,
         intel_daily_segment_max_kb: req_u32(sections, s, "intel_daily_segment_max_kb")?,
         max_pack_bundle_mb: req_u32(sections, s, "max_pack_bundle_mb")?,
+        artifact_inspection_max_kb: req_u32(sections, s, "artifact_inspection_max_kb")?,
+        artifact_scan_max_mb: req_u32(sections, s, "artifact_scan_max_mb")?,
+        artifact_scan_max_files: req_u32(sections, s, "artifact_scan_max_files")?,
     })
 }
 

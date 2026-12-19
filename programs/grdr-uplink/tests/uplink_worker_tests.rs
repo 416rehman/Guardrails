@@ -8,8 +8,8 @@ use std::process::{Child, Command, Stdio};
 use grdr_crypto::{SigningKeypair, sha256_hex};
 use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
 use grdr_model::{
-    ActionClass, ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope, ControlPoint,
-    DecisionReceipt, DeviceCheckinRequest, InstallProfile, Verdict,
+    ActionClass, ArtifactEntry, ArtifactKind, ArtifactScope, ControlPoint, DecisionReceipt,
+    DeviceCheckinRequest, InstallProfile, Verdict,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_uplink::allowlist::AllowEntry;
@@ -575,7 +575,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
             total_bytes: 10,
             usage_count: 1,
             pinned: false,
-            risk_flags: Vec::<ArtifactRiskFlag>::new(),
+            risk_signals: Vec::new(),
             device_id: "dev-real-01".to_string(),
             device_name: "host".to_string(),
             user_id: Some("alice".to_string()),

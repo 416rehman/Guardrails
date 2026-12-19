@@ -5,7 +5,9 @@
 
 pub mod abom;
 pub mod abom_formats;
+mod artifact_tables;
 pub mod artifacts;
+mod artifacts_entry;
 mod artifacts_scan;
 pub mod blocks_catalogue;
 mod blocks_env_scan;
@@ -15,6 +17,7 @@ mod canary_exec;
 pub mod catalogue;
 mod catalogue_keys;
 mod catalogue_parse;
+mod catalogue_routes;
 pub mod cred_inventory;
 pub mod derived_lists;
 pub mod discover;
@@ -25,6 +28,12 @@ mod fs_safe;
 pub mod hook_codec;
 pub mod hook_dialects;
 pub mod importers;
+mod inspection_engine;
+#[cfg(feature = "content-scan")]
+mod inspection_load;
+pub mod inspection_pack;
+#[cfg(test)]
+mod inspection_tests;
 pub mod install;
 mod install_entries;
 mod install_journal;
@@ -62,9 +71,9 @@ pub use canary::{
 };
 pub use catalogue::{
     AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentFlagMode, AgentIcon, AgentManifest,
-    AgentRoutes, AgentSupportTier, BuildingBlockCatalogue, BuildingBlockManifest,
-    EcosystemPackages, HookEntryStyle, HookFormat, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
-    SandboxDelegation, TimeoutUnit,
+    AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode, BuildingBlockCatalogue,
+    BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat, HookSpec, MacosSandbox,
+    MdmIds, NativeSandbox, SandboxDelegation, TimeoutUnit,
 };
 pub use discover::{
     FourPassDiscoveryInput, FourPassDiscoveryReport, Pass1CandidateSummary, detect_home_dir,
@@ -89,6 +98,7 @@ pub use importers::{
     ImportSummary, QuarantineList, import_acp_registry, import_ai_detection_spec,
     import_uber_adr_signatures, lint_catalogue_pack_yaml, lint_cedar_block_on_advisory,
 };
+pub use inspection_pack::{INSPECTION_PACK_ID, InspectionBounds, InspectionPack, InspectionRule};
 pub use install::{
     HookDryRunDiff, HookInstallReport, HookInstallState, HookStatusReport, HookTargetKind,
     InstallOutcome, dry_run_hook_diff, hook_status, hook_status_with_canary,

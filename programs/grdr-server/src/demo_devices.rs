@@ -5,11 +5,20 @@ use jiff::Timestamp;
 
 use grdr_model::eval::add_seconds;
 use grdr_model::{
-    ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope, AssuranceRecord, ControlStrength,
-    Device, DiscoveredAgent, InstallProfile, McpServerEntry, OnFailure, TamperGrade, Visibility,
+    ArtifactEntry, ArtifactKind, ArtifactRiskSignal, ArtifactScope, AssuranceRecord,
+    ControlStrength, Device, DiscoveredAgent, FindingSeverity, InstallProfile, McpServerEntry,
+    OnFailure, TamperGrade, Visibility,
 };
 
 use crate::store::users::DirectoryUserRecord;
+
+fn demo_signal(rule_id: &str, severity: FindingSeverity, message: &str) -> ArtifactRiskSignal {
+    ArtifactRiskSignal {
+        rule_id: rule_id.into(),
+        severity,
+        message: message.into(),
+    }
+}
 
 pub(crate) fn demo_user_directory() -> Vec<DirectoryUserRecord> {
     vec![
@@ -124,9 +133,17 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                     total_bytes: 18420,
                     usage_count: 14,
                     pinned: false,
-                    risk_flags: vec![
-                        ArtifactRiskFlag::HasScripts,
-                        ArtifactRiskFlag::RequestsBroadTools,
+                    risk_signals: vec![
+                        demo_signal(
+                            "has-scripts",
+                            FindingSeverity::Medium,
+                            "Contains scripts or programs that can run on this machine.",
+                        ),
+                        demo_signal(
+                            "requests-broad-tools",
+                            FindingSeverity::High,
+                            "Asks for every tool, or to skip permission checks.",
+                        ),
                     ],
                     device_id: "dev-demo-01".into(),
                     device_name: "dev-macbook-pro".into(),
@@ -146,7 +163,11 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                     total_bytes: 2140,
                     usage_count: 4,
                     pinned: false,
-                    risk_flags: vec![ArtifactRiskFlag::BidiObfuscation],
+                    risk_signals: vec![demo_signal(
+                        "bidi-obfuscation",
+                        FindingSeverity::High,
+                        "Contains text direction controls that can hide what the text really says.",
+                    )],
                     device_id: "dev-demo-01".into(),
                     device_name: "dev-macbook-pro".into(),
                     user_id: Some("usr-maya-chen".into()),
@@ -201,7 +222,7 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                 total_bytes: 5120,
                 usage_count: 22,
                 pinned: true,
-                risk_flags: vec![],
+                risk_signals: vec![],
                 device_id: "dev-demo-02".into(),
                 device_name: "sec-linux-ws".into(),
                 user_id: Some("usr-devon-patel".into()),
@@ -248,7 +269,7 @@ pub(crate) fn demo_devices(now: Timestamp) -> Vec<Device> {
                 total_bytes: 980,
                 usage_count: 8,
                 pinned: true,
-                risk_flags: vec![],
+                risk_signals: vec![],
                 device_id: "dev-demo-03".into(),
                 device_name: "win-build-04".into(),
                 user_id: Some("usr-elena-rostova".into()),
