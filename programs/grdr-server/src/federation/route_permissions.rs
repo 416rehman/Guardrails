@@ -9,7 +9,8 @@ use std::sync::OnceLock;
 
 use axum::body::Body;
 use axum::extract::{MatchedPath, State};
-use axum::http::Request;
+use axum::http::header::ALLOW;
+use axum::http::{Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -64,6 +65,17 @@ fn permission_for(method: &str, path: &str) -> Option<&'static str> {
         .map(|r| r.permission.as_str())
 }
 
+/// The methods `routes.json` declares for the route `path`, upper case and comma separated.
+fn declared_methods(path: &str) -> Option<String> {
+    let routes = ROUTES.get_or_init(|| parse(ROUTES_JSON)).as_ref().ok()?;
+    let methods: Vec<String> = routes
+        .iter()
+        .filter(|r| r.path == path)
+        .map(|r| r.method.to_ascii_uppercase())
+        .collect();
+    (!methods.is_empty()).then(|| methods.join(", "))
+}
+
 /// Runs a federation route only for a console caller whose roles grant the route's permission.
 pub(super) async fn require_route_permission(
     State(st): State<FederationState>,
@@ -71,9 +83,13 @@ pub(super) async fn require_route_permission(
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    let permission = matched.and_then(|m| permission_for(request.method().as_str(), m.as_str()));
+    let path = matched.as_ref().map(MatchedPath::as_str);
+    let permission = path.and_then(|p| permission_for(request.method().as_str(), p));
     let Some(permission) = permission else {
-        return api_denied("this route names no permission, so it is refused").into_response();
+        return match path.and_then(declared_methods) {
+            Some(allow) => (StatusCode::METHOD_NOT_ALLOWED, [(ALLOW, allow)]).into_response(),
+            None => api_denied("this route names no permission, so it is refused").into_response(),
+        };
     };
     let auth = request.extensions().get::<AuthContext>();
     if let Err(err) = require_console_permission(&st.app, auth, permission) {
@@ -103,7 +119,11 @@ mod tests {
             permission_for("PATCH", "/scim/v2/Users/{id}"),
             Some("idp.manage")
         );
-        assert_eq!(permission_for("PUT", "/scim/v2/Users/{id}"), None);
+        assert_eq!(
+            permission_for("PUT", "/scim/v2/Users/{id}"),
+            Some("idp.manage")
+        );
+        assert_eq!(permission_for("POST", "/scim/v2/Users/{id}"), None);
         assert!(parse(r#"{"schema_version":2,"routes":[]}"#).is_err());
     }
 
