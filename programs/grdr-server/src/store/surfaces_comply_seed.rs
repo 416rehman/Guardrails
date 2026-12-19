@@ -22,7 +22,7 @@ pub(crate) fn ensure_compliance_seeded_for(data: &mut StoreData, org_id: &str, _
     }
 
     let defaults = Arc::clone(&data.defaults);
-    let default_capture = defaults.config.capture.level.clone();
+    let default_capture = defaults.config.capture.level;
 
     let mut connectors: Vec<ConnectorRuntimeRecord> = data
         .integrations_for(org_id)
@@ -39,7 +39,7 @@ pub(crate) fn ensure_compliance_seeded_for(data: &mut StoreData, org_id: &str, _
             circuit_state: "closed".to_owned(),
             queued_items: 0,
             delivered_items: 0,
-            capture_ceiling: default_capture.clone(),
+            capture_ceiling: default_capture.as_str().to_owned(),
             assurance_label: "Claimed · API pull".to_owned(),
             last_delivery_at: entry.last_sync_at.clone(),
             summary: entry.detail.clone(),
@@ -67,7 +67,7 @@ pub(crate) fn ensure_compliance_seeded_for(data: &mut StoreData, org_id: &str, _
                 circuit_state: "closed".to_owned(),
                 queued_items: 0,
                 delivered_items: 0,
-                capture_ceiling: default_capture.clone(),
+                capture_ceiling: default_capture.as_str().to_owned(),
                 assurance_label: "Pending · local outbox".to_owned(),
                 last_delivery_at: None,
                 summary: summary.to_owned(),

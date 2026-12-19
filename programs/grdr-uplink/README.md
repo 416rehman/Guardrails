@@ -24,6 +24,7 @@ cargo run -p grdr-uplink -- herd-sim --devices 1000000 --cells 100 --duration-se
 - Runs without elevated privileges and talks only to the server address it is given.
 - Signs requests with HTTP message signatures (RFC 9421), spreads reconnect times with jitter and back-off, and keeps separate lanes for different kinds of traffic.
 - Uses an allow-list and pinned server keys.
+- Filters every spooled record to the capture level the organisation allows this machine before the batch is built, so content above that level never reaches the network (`GRDR-UPLINK-0018` when a record cannot be filtered).
 
 ## Managed endpoint setup
 

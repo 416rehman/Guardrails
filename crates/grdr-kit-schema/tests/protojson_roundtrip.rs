@@ -5,7 +5,7 @@
 
 use grdr_kit_schema::{
     ActionOutcome, ActionPhase, AgentDetected, AgentDiscoveryKind, AgentRemovalReason,
-    AgentRemoved, CaptureLevel, ChannelKind, ControlPoint, CredAction, CredentialClass, ExecAction,
+    AgentRemoved, ChannelKind, ControlPoint, CredAction, CredentialClass, ExecAction,
     ExecutableRef, FileAccess, FileAccessOperation, FileAction, GapReason, KIT_SCHEMA_REV,
     KitEnvelope, KitEvent, KitHealth, KitHealthKind, KitIdentity, KitSchemaError,
     KitSourceDegradationReason, KitSourceGap, KitSourceStatus, McpAction, McpCall, McpMethod,
@@ -14,6 +14,10 @@ use grdr_kit_schema::{
     SessionEnded, SessionStartReason, SessionStarted, Source, ToolCall, kit_event,
 };
 use serde_json::Value;
+
+const CAPTURE_UNSPECIFIED: i32 = 0;
+const CAPTURE_METADATA: i32 = 1;
+const CAPTURE_REDACTED_ARGUMENTS: i32 = 2;
 
 fn sample_envelope() -> KitEnvelope {
     KitEnvelope {
@@ -36,7 +40,7 @@ fn sample_envelope() -> KitEnvelope {
             adapter: Some("claude-code".into()),
             agent_version: Some("2.1.0".into()),
         }),
-        capture_level: CaptureLevel::Metadata as i32,
+        capture_level: CAPTURE_METADATA,
         redaction: Some(Redaction {
             withheld_classes: vec!["content.argument".into(), "content.body".into()],
             withheld_fields: vec!["prompt_text".into()],
@@ -430,8 +434,7 @@ fn protojson_accepts_canonical_proto_names_and_rejects_invalid_inputs() -> Resul
     }"#;
     let parsed = KitEvent::from_proto_json(canonical_json).map_err(|e| e.to_string())?;
     ensure(
-        parsed.envelope.as_ref().map(|e| e.capture_level)
-            == Some(CaptureLevel::RedactedArguments as i32),
+        parsed.envelope.as_ref().map(|e| e.capture_level) == Some(CAPTURE_REDACTED_ARGUMENTS),
         "expected RedactedArguments from canonical proto name",
     )?;
     match parsed.payload {
@@ -707,7 +710,7 @@ fn protojson_handles_null_oneof_arms_and_null_field_defaults() -> Result<(), Str
     ensure(
         env.event_id.is_empty()
             && env.schema_rev == 0
-            && env.capture_level == CaptureLevel::Unspecified as i32
+            && env.capture_level == CAPTURE_UNSPECIFIED
             && env.observed_time
                 == Some(ProtoTimestamp {
                     seconds: 0,
@@ -753,8 +756,8 @@ fn protojson_enforces_closed_vs_open_enum_rules_and_case_insensitive_unspecified
     .map_err(|e| e.to_string())?;
     let env = unspec.envelope.as_ref().ok_or("missing envelope")?;
     ensure(
-        env.capture_level == CaptureLevel::Unspecified as i32,
-        "expected CaptureLevel::Unspecified",
+        env.capture_level == CAPTURE_UNSPECIFIED,
+        "expected an unspecified capture level",
     )?;
     let src = env.source.as_ref().ok_or("missing source")?;
     ensure(

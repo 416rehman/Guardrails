@@ -7,7 +7,6 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use grdr_model::enrolment::CaptureLevel;
 use grdr_model::{InstallProfile, Mode};
 pub use grdr_schema::defaults::{
     BaselineDefaults, CaptureDefaults, DefaultLayerKind, DefaultsConfig, DefaultsError,
@@ -145,18 +144,6 @@ pub fn parse_install_profile(raw: &str) -> Result<InstallProfile, DefaultsLoadEr
         other => Err(DefaultsLoadError::Schema(DefaultsError::InvalidValue {
             key: "install.profile".into(),
             reason: format!("unsupported install profile `{other}`"),
-        })),
-    }
-}
-
-/// Converts the canonical endpoint capture level string into [`CaptureLevel`].
-pub fn parse_endpoint_capture_level(raw: &str) -> Result<CaptureLevel, DefaultsLoadError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "metadata" => Ok(CaptureLevel::Metadata),
-        "structural" => Ok(CaptureLevel::Structural),
-        other => Err(DefaultsLoadError::Schema(DefaultsError::InvalidValue {
-            key: "capture.endpoint_level".into(),
-            reason: format!("unsupported endpoint capture level `{other}`"),
         })),
     }
 }

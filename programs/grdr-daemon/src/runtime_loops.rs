@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use grdr_crypto::{encode_lower_hex, sha256_hex};
+use grdr_model::enrolment::CaptureLevel;
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_wire::frame::WirePayload;
 use grdr_wire::messages::UplinkCommandFrame;
@@ -53,6 +54,7 @@ struct FlushSpoolWire<'a> {
     records: Vec<FlushRecordWire>,
     server_url: Option<&'a str>,
     resolved_ips: Vec<String>,
+    capture_level: CaptureLevel,
 }
 
 struct BackgroundSlot<T = ()> {
@@ -386,6 +388,7 @@ fn run_uplink_flush_tick(seq: u64, state: &DaemonState) {
         records,
         server_url: server_url.as_deref(),
         resolved_ips: Vec::new(),
+        capture_level: upload_capture_level(state),
     };
     let Ok(payload) = serde_json::to_vec(&wire) else {
         return;
@@ -413,6 +416,15 @@ fn run_uplink_flush_tick(seq: u64, state: &DaemonState) {
     {
         tracing::warn!(error = %err, "scheduled flush durable acknowledgement rejected");
     }
+}
+
+/// The most the organisation lets this machine upload. A record that cannot be read leaves the
+/// strictest level in force.
+fn upload_capture_level(state: &DaemonState) -> CaptureLevel {
+    crate::enrol_files::current_record(state)
+        .ok()
+        .flatten()
+        .map_or_else(CaptureLevel::default, |record| record.capture_level())
 }
 
 fn run_updater_tick(seq: u64, state: &DaemonState, state_dir: &std::path::Path) -> bool {

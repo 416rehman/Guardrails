@@ -1054,6 +1054,7 @@ mod tests {
             admission: grdr_model::enrolment::DeviceAdmission::Pending,
             readers: vec!["Security team".into()],
             locked_rules: Vec::new(),
+            capture_level: Default::default(),
         };
         reply.enrolment = Some(terms.clone());
         let bytes = reply_json(&reply);

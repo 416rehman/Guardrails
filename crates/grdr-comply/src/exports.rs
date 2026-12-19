@@ -63,8 +63,8 @@ pub fn default_privacy_doc_config(
     let policy = resolve_default_retention(organisation, profile)?;
     let sched = schedule_capture_change(
         profile,
-        CaptureLevel::MetadataOnly,
-        CaptureLevel::MetadataAndSignals,
+        CaptureLevel::Metadata,
+        CaptureLevel::RedactedArguments,
         now,
     )?;
     let effective_change_notice = match sched.schedule {
@@ -132,7 +132,7 @@ pub fn render_compliance_artifact(
     let doc_cfg = default_privacy_doc_config(
         organisation,
         PrivacyCeilingProfile::WorksCouncil,
-        "metadata-only",
+        CaptureLevel::default().as_str(),
         DEFAULT_PRIVACY_CONTACT,
         now,
     )?;

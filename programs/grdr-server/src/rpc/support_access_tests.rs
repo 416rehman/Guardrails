@@ -1339,7 +1339,7 @@ async fn operator_service_idempotency_uses_operator_kv_and_leaves_tenant_kv_unto
 
     let stage_path = format!("{OPERATOR}StageConfigRevision");
     let stage_body = json!({
-        "captureLevel": "metadata-only",
+        "captureLevel": "metadata",
         "privacyProfile": "standard",
         "retentionPreset": "default",
         "otlpEnabled": false,

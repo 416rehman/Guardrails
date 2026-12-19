@@ -195,7 +195,13 @@ pub(crate) fn describe_terms(material: &JoinMaterial, offer: &EnrolmentOffer) ->
     };
     let capture = match offer.capture_level {
         CaptureLevel::Metadata => "metadata only (which agent did what, never content)",
-        CaptureLevel::Structural => "metadata and structural signals (never content)",
+        CaptureLevel::RedactedArguments => {
+            "metadata and redacted command arguments (secrets removed before they leave the machine)"
+        }
+        CaptureLevel::RedactedContent => {
+            "metadata, redacted command arguments and redacted conversation text"
+        }
+        CaptureLevel::FullContent => "metadata and full content",
     };
     let approval = if offer.requires_approval {
         "\nAn administrator approves this machine before organisation rules apply."

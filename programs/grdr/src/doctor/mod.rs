@@ -355,15 +355,10 @@ pub fn load_enrolment_readonly(
             let local_org_id = grdr_wire::defaults::load_effective_defaults()
                 .map(|d| d.config.install.local_org_id)
                 .unwrap_or_else(|_| LOCAL_ORG_ID.to_owned());
-            let capture_level = grdr_wire::defaults::load_effective_defaults()
-                .ok()
-                .and_then(|d| {
-                    grdr_wire::defaults::parse_endpoint_capture_level(
-                        &d.config.capture.endpoint_level,
-                    )
-                    .ok()
-                })
-                .unwrap_or(CaptureLevel::Metadata);
+            let capture_level = grdr_wire::defaults::load_effective_defaults().map_or_else(
+                |_| CaptureLevel::default(),
+                |d| d.config.capture.endpoint_level,
+            );
             EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
                 profile,
                 capture_level,

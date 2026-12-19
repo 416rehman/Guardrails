@@ -100,6 +100,11 @@ pub enum UplinkError {
         "[GRDR-UPLINK-0017] fleet endpoint could not authenticate the request (HTTP 401); check the device clock if this repeats"
     )]
     Unauthenticated,
+
+    /// A spooled record could not be filtered to the organisation's capture level, so nothing
+    /// from its batch leaves the machine.
+    #[error("[GRDR-UPLINK-0018] spooled record refused by the capture filter: {detail}")]
+    CaptureRefused { detail: String },
 }
 
 impl UplinkError {
@@ -154,6 +159,7 @@ impl UplinkError {
             Self::PinnedKeyRefused { .. } => "GRDR-UPLINK-0015",
             Self::Refused { .. } => "GRDR-UPLINK-0016",
             Self::Unauthenticated => "GRDR-UPLINK-0017",
+            Self::CaptureRefused { .. } => "GRDR-UPLINK-0018",
         }
     }
 
@@ -183,6 +189,7 @@ impl UplinkError {
             | Self::HerdSimAssertion { .. }
             | Self::PinnedKeyRefused { .. }
             | Self::Refused { .. }
+            | Self::CaptureRefused { .. }
             | Self::Unauthenticated => None,
         }
     }

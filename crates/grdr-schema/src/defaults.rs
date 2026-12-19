@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::capture::CaptureLevel;
 use crate::defaults_parse::{
     DefaultsSections, full_key, parse_defaults_sections, parse_toml_bool, parse_toml_string,
     parse_toml_string_array, parse_toml_u32,
@@ -91,9 +92,9 @@ fn build_config(sections: &DefaultsSections) -> Result<DefaultsConfig, DefaultsE
             default_residency_zone: req_string(sections, "install", "default_residency_zone")?,
         },
         capture: CaptureDefaults {
-            endpoint_level: req_string(sections, "capture", "endpoint_level")?,
-            level: req_string(sections, "capture", "level")?,
-            operator_ceiling: req_string(sections, "capture", "operator_ceiling")?,
+            endpoint_level: req_capture_level(sections, "endpoint_level")?,
+            level: req_capture_level(sections, "level")?,
+            operator_ceiling: req_capture_level(sections, "operator_ceiling")?,
         },
         retention: RetentionDefaults {
             preset: req_string(sections, "retention", "preset")?,
@@ -204,21 +205,27 @@ fn validate_defaults_config(cfg: &DefaultsConfig) -> Result<(), DefaultsError> {
         &cfg.install.default_residency_zone,
         &cfg.options.residency_zones,
     )?;
-    ensure_enum(
-        "capture.endpoint_level",
-        &cfg.capture.endpoint_level,
-        &["metadata", "structural"],
-    )?;
     ensure_in_options(
         "capture.level",
-        &cfg.capture.level,
+        cfg.capture.level.as_str(),
         &cfg.options.capture_levels,
     )?;
     ensure_in_options(
         "capture.operator_ceiling",
-        &cfg.capture.operator_ceiling,
+        cfg.capture.operator_ceiling.as_str(),
         &cfg.options.operator_capture_levels,
     )?;
+    for (key, group) in [
+        ("options.capture_levels", &cfg.options.capture_levels),
+        (
+            "options.operator_capture_levels",
+            &cfg.options.operator_capture_levels,
+        ),
+    ] {
+        for option in group {
+            ensure_capture_level(key, &option.value)?;
+        }
+    }
     ensure_in_options(
         "retention.preset",
         &cfg.retention.preset,
@@ -350,6 +357,25 @@ fn ensure_enum(key: &str, val: &str, allowed: &[&str]) -> Result<(), DefaultsErr
             reason: format!("unsupported value `{val}` (expected one of {allowed:?})"),
         })
     }
+}
+
+fn ensure_capture_level(key: &str, val: &str) -> Result<(), DefaultsError> {
+    parse_capture_level(key, val).map(|_| ())
+}
+
+fn parse_capture_level(key: &str, val: &str) -> Result<CaptureLevel, DefaultsError> {
+    CaptureLevel::from_name(val).ok_or_else(|| DefaultsError::InvalidValue {
+        key: key.to_owned(),
+        reason: format!("`{val}` is not a capture level of capture.toml"),
+    })
+}
+
+fn req_capture_level(
+    sections: &DefaultsSections,
+    key: &str,
+) -> Result<CaptureLevel, DefaultsError> {
+    let raw = req_string(sections, "capture", key)?;
+    parse_capture_level(&full_key("capture", key), &raw)
 }
 
 fn ensure_non_empty(key: &str, val: &str) -> Result<(), DefaultsError> {
@@ -514,6 +540,39 @@ mod tests {
         assert!(matches!(
             resolve_defaults(EMBEDDED_DEFAULTS_TOML, &[unknown_key_layer]),
             Err(DefaultsError::Parse { .. })
+        ));
+    }
+
+    #[test]
+    fn capture_defaults_name_levels_of_the_capture_file_only() {
+        let shipped = load_embedded_defaults().expect("shipped defaults");
+        assert_eq!(shipped.config.capture.level, CaptureLevel::Metadata);
+        assert_eq!(
+            shipped.config.capture.operator_ceiling,
+            CaptureLevel::FullContent
+        );
+        for stale in ["structural", "metadata-only", "content-grant-only"] {
+            let bad = EMBEDDED_DEFAULTS_TOML.replace(
+                "endpoint_level = \"metadata\"",
+                &format!("endpoint_level = \"{stale}\""),
+            );
+            assert!(
+                matches!(
+                    resolve_defaults(&bad, &[]),
+                    Err(DefaultsError::InvalidValue { ref key, .. }) if key == "capture.endpoint_level"
+                ),
+                "{stale}"
+            );
+        }
+        let off_list = DefaultsLayerInput {
+            kind: DefaultLayerKind::Organisation,
+            label: "org.toml",
+            src: "[capture]\nlevel = \"full_content\"\n",
+            allow_install_extras: false,
+        };
+        assert!(matches!(
+            resolve_defaults(EMBEDDED_DEFAULTS_TOML, &[off_list]),
+            Err(DefaultsError::InvalidValue { .. })
         ));
     }
 

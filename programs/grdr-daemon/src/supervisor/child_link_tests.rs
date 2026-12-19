@@ -2903,6 +2903,7 @@ fn enrol_settle_clears_running_uplink_token_and_invalidates_lease_before_retire(
                 admission: DeviceAdmission::Admitted,
                 readers: Vec::new(),
                 locked_rules: Vec::new(),
+                capture_level: Default::default(),
             }),
         };
         serde_json::to_vec(&grdr_wire::checkin_reply::checkin_reply_to_proto(&reply)).expect("json")
@@ -3244,6 +3245,7 @@ fn standalone_cleanup_pushes_bundle_without_org_packs_grants_or_kill_switch_to_e
             admission: DeviceAdmission::Released,
             readers: Vec::new(),
             locked_rules: Vec::new(),
+            capture_level: Default::default(),
         });
     }
 
@@ -3355,6 +3357,7 @@ fn uplink_launch_retires_joining_uplink_even_when_trust_sync_is_deferred() {
             admission: DeviceAdmission::Admitted,
             readers: Vec::new(),
             locked_rules: Vec::new(),
+            capture_level: Default::default(),
         });
     crate::enrol_settle::drive(&state);
     assert!(matches!(

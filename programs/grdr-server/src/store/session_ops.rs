@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use jiff::Timestamp;
 
 use grdr_core::{detect, policy, session};
+use grdr_model::content_capture::require_fingerprinted_receipt;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_model::{
     ActionAttempt, ApprovalRequest, BatchEventsInput, BatchEventsResponse, CodedError, DecideInput,
@@ -23,6 +24,7 @@ use super::decision_state::{
 use super::device_credentials::{forbidden, invalid_proof};
 use super::device_inventory::grant_applies_to;
 use super::integrity::server_keys;
+use super::session_capture::{capture_attempts, capture_level_in_force};
 use crate::device_auth::EndpointRequest;
 
 impl AppState {
@@ -150,6 +152,7 @@ impl AppState {
                 ));
             }
             let mut staged = guard.clone();
+            let capture_level = capture_level_in_force(&mut staged, &org_id, now);
             let mut staged_dedup = self.load_receipt_dedup(device_id)?;
             let raw_attempts = std::mem::take(&mut batch.attempts);
             let mut validated_attempts = Vec::with_capacity(raw_attempts.len());
@@ -179,6 +182,7 @@ impl AppState {
                     }) else {
                         return Err(invalid_proof());
                     };
+                    require_fingerprinted_receipt(receipt)?;
                     if let Some(previous) = known_receipts.insert(&receipt.receipt_id, receipt) {
                         if previous.signature == receipt.signature
                             && previous.device_id == device_id
@@ -271,11 +275,14 @@ impl AppState {
                 .map(|d| d.hostname.clone())
                 .unwrap_or_else(|| batch.device_id.clone());
 
-            super::session_evidence::resolve_batch_provenance(
+            let restamped = super::session_evidence::resolve_batch_provenance(
                 &mut staged,
                 &mut batch,
                 &device_keys,
             );
+            let sealed = capture_attempts(&mut batch.attempts, capture_level, device_id)?;
+            staged.attempts.extend(batch.attempts.iter().cloned());
+            batch.attempts.extend(restamped);
             for (position, grant) in staged.grants.iter_mut().enumerate() {
                 if let Some(updated) = updated_grants.remove(&position) {
                     *grant = updated;
@@ -304,7 +311,7 @@ impl AppState {
                     return Err(err);
                 }
                 if let Some(storage) = &self.storage
-                    && let Err(err) = storage.append_and_commit_batch(&batch)
+                    && let Err(err) = storage.append_and_commit_batch(&batch, &sealed)
                 {
                     self.rollback_ingest_store(&guard, &staged, &staged_dedup);
                     return Err(err);

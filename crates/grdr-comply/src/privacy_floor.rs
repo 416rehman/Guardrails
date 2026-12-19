@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use grdr_crypto::{SigningKeypair, verify_bytes};
 use grdr_model::{IdentityMode, KeyPurpose, TrustedKeyInfo};
+pub use grdr_schema::capture::CaptureLevel;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -22,14 +23,6 @@ pub enum PrivacyLayerKind {
     Org,
     Provider,
     Operator,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum CaptureLevel {
-    MetadataOnly,
-    MetadataAndSignals,
-    ContentGrantOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

@@ -5,6 +5,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
+use grdr_schema::capture::{CaptureDisposition, CaptureLevel};
 
 use crate::WindowsSensorError;
 use crate::etw::is_powershell_host;
@@ -12,14 +13,6 @@ use crate::sysmon::parse_windows_event_xml;
 
 pub const POWERSHELL_SCRIPT_BLOCK_EVENT_ID: u16 = 4104;
 const REDACTED_MAX_BYTES: usize = 256;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CaptureLevel {
-    MetadataOnly,
-    RedactedArguments,
-    FullScript,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawScriptBlockEvent {
@@ -72,13 +65,15 @@ pub fn normalize_script_block_4104(
         return ScriptBlockNormalization::IgnoredOutsideLineage;
     }
 
-    let retained_preview = match capture {
-        CaptureLevel::MetadataOnly => String::new(),
-        CaptureLevel::RedactedArguments => {
+    let retained_preview = match capture.spec().content_argument {
+        CaptureDisposition::Redacted => {
             let redacted = redact_script_arguments(&event.script_text);
             truncate_utf8(&redacted, REDACTED_MAX_BYTES)
         }
-        CaptureLevel::FullScript => event.script_text.clone(),
+        CaptureDisposition::Full => event.script_text.clone(),
+        CaptureDisposition::Withheld
+        | CaptureDisposition::DigestOnly
+        | CaptureDisposition::Pseudonymous => String::new(),
     };
 
     let target = event
@@ -321,7 +316,7 @@ mod tests {
             timestamp: Timestamp::from_second(1_700_000_000).unwrap(),
         };
 
-        let meta = normalize_script_block_4104(&ev, CaptureLevel::MetadataOnly, "d1", "h1");
+        let meta = normalize_script_block_4104(&ev, CaptureLevel::Metadata, "d1", "h1");
         assert!(matches!(
             meta,
             ScriptBlockNormalization::Accepted {
@@ -372,7 +367,7 @@ mod tests {
             ..ev
         };
         assert!(matches!(
-            normalize_script_block_4104(&bad, CaptureLevel::FullScript, "d1", "h1"),
+            normalize_script_block_4104(&bad, CaptureLevel::FullContent, "d1", "h1"),
             ScriptBlockNormalization::RejectedTamper { .. }
         ));
     }

@@ -19,7 +19,6 @@ use super::{AppState, StoreData};
 use crate::bff::OPERATOR_TENANT;
 
 pub(crate) const CODE_ADMISSION_STATE: &str = "GRDR-ENROL-0010";
-const CAPTURE_METADATA_ONLY: &str = "metadata-only";
 
 /// The terms of a check-in reply, and the admission a device that asked to leave was released
 /// from: the caller audits that release, or puts the admission back when the check-in fails.
@@ -61,12 +60,8 @@ fn locked_rules(
 
 /// What the organisation records about a machine, as the enrolment record names it.
 fn capture_level(data: &StoreData, org_id: &str) -> CaptureLevel {
-    match data.effective_compliance_for(org_id).as_ref() {
-        Some(compliance) if compliance.capture_level != CAPTURE_METADATA_ONLY => {
-            CaptureLevel::Structural
-        }
-        _ => CaptureLevel::Metadata,
-    }
+    data.effective_compliance_for(org_id)
+        .map_or_else(CaptureLevel::default, |compliance| compliance.capture_level)
 }
 
 /// The audit record of an admission change failed and so did undoing the change: it stands
@@ -241,6 +236,7 @@ impl AppState {
         );
         Ok(CheckinTerms {
             enrolment: DeviceEnrolment {
+                capture_level: capture_level(data, &org_id),
                 org_id,
                 admission,
                 readers,

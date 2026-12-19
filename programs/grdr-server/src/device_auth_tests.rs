@@ -760,7 +760,7 @@ fn receipt(device_id: &str, grant: Option<&str>) -> grdr_model::DecisionReceipt 
         agent_name: "agent".into(),
         action_class: ActionClass::Exec,
         control_point: ControlPoint::Hook,
-        target: "run".into(),
+        target: grdr_model::receipt_target_fingerprint("run"),
         verdict: Verdict::Allow,
         would_be: None,
         rule_id: None,
@@ -786,7 +786,7 @@ fn grant(device_id: &str, id: &str) -> grdr_model::Grant {
         session_id: "sess-test".into(),
         device_id: device_id.into(),
         action_class: grdr_model::ActionClass::Exec,
-        target_pattern: "run".into(),
+        target_pattern: grdr_model::receipt_target_fingerprint("run"),
         scope: grdr_model::GrantScope::Once,
         grade: grdr_model::ApprovalGrade::G2,
         granted_at: Timestamp::now(),
@@ -1465,7 +1465,7 @@ async fn ingest_rejects_grant_mismatch_or_excessive_clock_skew() {
         None,
         Some(1),
     );
-    once_grant.target_pattern = "git status".into();
+    once_grant.target_pattern = receipt_target_fingerprint("git status");
     state.signing_key.sign_grant(&mut once_grant).unwrap();
 
     let mut sess_grant = signed_grant_with(
@@ -1490,7 +1490,7 @@ async fn ingest_rejects_grant_mismatch_or_excessive_clock_skew() {
         None,
     );
     hour_grant.action_class = ActionClass::FileRead;
-    hour_grant.target_pattern = "~/notes".into();
+    hour_grant.target_pattern = receipt_target_fingerprint("~/notes/todo.txt");
     state.signing_key.sign_grant(&mut hour_grant).unwrap();
 
     state.inner.write().await.grants = vec![once_grant, sess_grant, hour_grant];
@@ -1503,7 +1503,7 @@ async fn ingest_rejects_grant_mismatch_or_excessive_clock_skew() {
         let mut r = receipt(&a.id, Some(grant_id));
         r.session_id = session_id.into();
         r.action_class = action_class;
-        r.target = target.into();
+        r.target = grdr_model::receipt_target_fingerprint(target);
         r.decided_at = decided_at;
         a.key.sign_receipt(&mut r).unwrap();
         r
@@ -1585,7 +1585,7 @@ async fn ingest_rejects_grant_mismatch_or_excessive_clock_skew() {
         "grant-sess",
         "sess-test",
         ActionClass::Exec,
-        &receipt_target_fingerprint("git diff"),
+        "git diff",
         now,
     );
     let ok_hour_other_session = signed_receipt(

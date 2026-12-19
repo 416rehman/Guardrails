@@ -718,7 +718,7 @@ mod tests {
             agent_name: "claude".to_owned(),
             action_class: ActionClass::Exec,
             control_point: ControlPoint::Hook,
-            target: "echo hi".to_owned(),
+            target: grdr_model::receipt_target_fingerprint("echo hi"),
             verdict: Verdict::Allow,
             would_be: None,
             rule_id: None,
@@ -939,6 +939,7 @@ mod tests {
                     admission,
                     readers: Vec::new(),
                     locked_rules: Vec::new(),
+                    capture_level: Default::default(),
                 }),
             };
             let bytes = serde_json::to_vec(&checkin_reply_to_proto(&resp)).expect("checkin json");
@@ -1276,6 +1277,7 @@ mod tests {
                         admission: DeviceAdmission::Admitted,
                         readers: Vec::new(),
                         locked_rules: Vec::new(),
+                        capture_level: Default::default(),
                     }),
                 };
                 let bytes =

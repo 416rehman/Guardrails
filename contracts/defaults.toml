@@ -12,8 +12,8 @@ default_residency_zone = "eu-central"
 
 [capture]
 endpoint_level = "metadata"
-level = "metadata-only"
-operator_ceiling = "content-grant-only"
+level = "metadata"
+operator_ceiling = "full_content"
 
 [retention]
 preset = "default"
@@ -54,15 +54,16 @@ protected = "Protected"
 user = "User"
 
 [options.capture_levels]
-order = ["metadata-only", "metadata-and-signals"]
-"metadata-only" = "Metadata only (strict)"
-"metadata-and-signals" = "Metadata + anomaly signals"
+order = ["metadata", "redacted_arguments"]
+metadata = "Metadata only (strict)"
+redacted_arguments = "Metadata and redacted arguments"
 
 [options.operator_capture_levels]
-order = ["metadata-only", "metadata-and-signals", "content-grant-only"]
-"metadata-only" = "Metadata only"
-"metadata-and-signals" = "Metadata and signals"
-"content-grant-only" = "Content grant only"
+order = ["metadata", "redacted_arguments", "redacted_content", "full_content"]
+metadata = "Metadata only"
+redacted_arguments = "Metadata and redacted arguments"
+redacted_content = "Redacted arguments and content"
+full_content = "Full content"
 
 [options.privacy_profiles]
 order = ["standard", "works-council"]

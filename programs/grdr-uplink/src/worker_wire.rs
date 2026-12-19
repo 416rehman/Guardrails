@@ -4,6 +4,10 @@
 
 //! Request building and response-header helpers shared by the live check-in and flush paths.
 
+use grdr_model::content_capture::{
+    CaptureSite, capture_wire_attempt, require_fingerprinted_wire_receipt,
+};
+use grdr_model::enrolment::CaptureLevel;
 use grdr_model::proto_conv::{attempt_to_proto, receipt_to_proto};
 use grdr_model::{ActionAttempt, DecisionReceipt, TrustedKeyInfo};
 use grdr_proto::api::verdict::IngestBatchRequest;
@@ -41,21 +45,24 @@ pub(crate) struct SignedResponseHeaders {
     pub(crate) server_time_unix_s: i64,
 }
 
+/// Builds the batch that leaves the machine. Every record passes the capture filter at the
+/// organisation's level first, so content above that level never reaches the network.
 pub(crate) fn build_ingest_batch_request(
     device_id: &str,
     records: &[QueuedRecord],
+    capture_level: CaptureLevel,
 ) -> Result<IngestBatchRequest, UplinkError> {
     let mut attempts = Vec::new();
     let mut receipts = Vec::new();
     for rec in records {
         if let Ok(r) = serde_json::from_slice::<DecisionReceipt>(&rec.payload) {
-            receipts.push(receipt_to_proto(&r));
+            receipts.push(checked_receipt(receipt_to_proto(&r))?);
         } else if let Ok(a) = serde_json::from_slice::<ActionAttempt>(&rec.payload) {
-            attempts.push(attempt_to_proto(&a));
+            attempts.push(captured_attempt(&attempt_to_proto(&a), capture_level)?);
         } else if let Ok(pr) = serde_json::from_slice::<pb::DecisionReceipt>(&rec.payload) {
-            receipts.push(pr);
+            receipts.push(checked_receipt(pr)?);
         } else if let Ok(pa) = serde_json::from_slice::<pb::ActionAttempt>(&rec.payload) {
-            attempts.push(pa);
+            attempts.push(captured_attempt(&pa, capture_level)?);
         } else {
             return Err(UplinkError::InvalidEndpoint {
                 detail: format!(
@@ -70,6 +77,24 @@ pub(crate) fn build_ingest_batch_request(
         attempts,
         receipts,
     })
+}
+
+fn captured_attempt(
+    attempt: &pb::ActionAttempt,
+    level: CaptureLevel,
+) -> Result<pb::ActionAttempt, UplinkError> {
+    capture_wire_attempt(attempt, level, CaptureSite::Device)
+        .map(|(captured, _)| captured)
+        .map_err(|err| UplinkError::CaptureRefused {
+            detail: err.message,
+        })
+}
+
+fn checked_receipt(receipt: pb::DecisionReceipt) -> Result<pb::DecisionReceipt, UplinkError> {
+    require_fingerprinted_wire_receipt(&receipt).map_err(|err| UplinkError::CaptureRefused {
+        detail: err.message,
+    })?;
+    Ok(receipt)
 }
 
 pub(crate) fn build_bound_request_headers(
@@ -232,7 +257,7 @@ pub(crate) fn append_rpc_path(base: &str, suffix: &str) -> Result<String, Uplink
 #[cfg(test)]
 mod tests {
     use grdr_model::proto_conv::proto_to_attempt;
-    use grdr_model::{ActionClass, ControlPoint, Workload};
+    use grdr_model::{ActionClass, ControlPoint, Verdict, Workload};
     use prost::Message;
 
     use super::*;
@@ -271,7 +296,8 @@ mod tests {
             enqueued_mono_ms: 0,
             payload: serde_json::to_vec(&attempt).expect("spool json"),
         };
-        let request = build_ingest_batch_request("dev_node", &[spooled]).expect("batch");
+        let request = build_ingest_batch_request("dev_node", &[spooled], CaptureLevel::FullContent)
+            .expect("batch");
         let wire = IngestBatchRequest::decode(request.encode_to_vec().as_slice()).expect("decode");
         let received = wire
             .attempts
@@ -282,5 +308,90 @@ mod tests {
         assert_eq!(received.len(), 1);
         assert_eq!(received[0].workload, attempt.workload);
         assert_eq!(received[0].device_id, "dev_node");
+    }
+
+    fn spooled(payload: Vec<u8>) -> QueuedRecord {
+        QueuedRecord {
+            seq: 1,
+            lane: Lane::Spine,
+            enqueued_mono_ms: 0,
+            payload,
+        }
+    }
+
+    fn command_attempt(target: &str) -> ActionAttempt {
+        ActionAttempt {
+            id: "att-capture".into(),
+            session_id: "sess-capture".into(),
+            target: target.into(),
+            summary: "Pushed the release branch".into(),
+            ..ActionAttempt::default()
+        }
+    }
+
+    #[test]
+    fn content_above_the_capture_level_never_reaches_the_batch() {
+        let payload = serde_json::to_vec(&command_attempt("git push origin main")).expect("json");
+        let request =
+            build_ingest_batch_request("dev_node", &[spooled(payload)], CaptureLevel::Metadata)
+                .expect("batch");
+        let sent = request.attempts.first().expect("attempt");
+        assert!(sent.target.is_empty() && sent.summary.is_empty());
+        assert_eq!(sent.session_id, "sess-capture");
+    }
+
+    #[test]
+    fn a_secret_in_an_allowed_argument_is_replaced_before_upload() {
+        let secret = format!("ghp_{}", "A1b2C3d4".repeat(5));
+        let payload = serde_json::to_vec(&command_attempt(&format!("deploy --token {secret}")))
+            .expect("json");
+        let request = build_ingest_batch_request(
+            "dev_node",
+            &[spooled(payload)],
+            CaptureLevel::RedactedArguments,
+        )
+        .expect("batch");
+        let sent = request.attempts.first().expect("attempt");
+        assert!(sent.target.starts_with("deploy --token "));
+        assert!(!sent.target.contains(&secret));
+        assert!(
+            sent.summary.is_empty(),
+            "bodies stay withheld at this level"
+        );
+    }
+
+    #[test]
+    fn a_receipt_that_carries_content_is_refused_not_uploaded() {
+        let receipt = DecisionReceipt {
+            receipt_id: "rcpt-raw".into(),
+            attempt_id: "att-raw".into(),
+            session_id: "sess-raw".into(),
+            device_id: "dev_node".into(),
+            agent_name: "claude".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "cat ~/.aws/credentials".into(),
+            verdict: Verdict::Allow,
+            would_be: None,
+            rule_id: None,
+            pack_id: None,
+            mode_applied: None,
+            grant_id: None,
+            reason: String::new(),
+            next_step: String::new(),
+            receipt_digest: "digest".into(),
+            decided_at: jiff::Timestamp::UNIX_EPOCH,
+            key_id: None,
+            signature: None,
+            signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
+        };
+        let payload = serde_json::to_vec(&receipt).expect("json");
+        let err =
+            build_ingest_batch_request("dev_node", &[spooled(payload)], CaptureLevel::FullContent)
+                .expect_err("a raw target cannot be uploaded");
+        assert!(matches!(err, UplinkError::CaptureRefused { .. }));
+        assert!(!err.to_string().contains("credentials"));
     }
 }

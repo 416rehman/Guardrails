@@ -1694,6 +1694,10 @@ components:
             type: string
           title: locked_rules
           description: Rule ids the organisation locks on this machine.
+        captureLevel:
+          type: string
+          title: capture_level
+          description: 'Capture level the organisation has in force: the most this machine may upload.'
       title: DeviceEnrolment
       additionalProperties: false
       description: The server's word on one machine's enrolment, carried in every signed check-in reply.

@@ -489,7 +489,7 @@ mod tests {
             config: OperatorConfigSnapshot {
                 revision_id: id.to_owned(),
                 version,
-                capture_level: "metadata-only".to_owned(),
+                capture_level: "metadata".to_owned(),
                 privacy_profile: "standard".to_owned(),
                 retention_preset: "default".to_owned(),
                 hot_days: 30,

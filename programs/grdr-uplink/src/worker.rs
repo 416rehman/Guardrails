@@ -417,6 +417,7 @@ impl UplinkWorkerState {
                     &mut self.seen_request_digests,
                     &FlushRequest {
                         lane,
+                        capture_level: directive.capture_level,
                         server_url: &srv,
                         resolved_ips: &directive.resolved_ips,
                         batch,

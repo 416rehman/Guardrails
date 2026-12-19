@@ -44,44 +44,125 @@ pub struct PendingReclassificationHold {
     pub from_sealable: Option<bool>,
 }
 
+const SPEC_METADATA: CaptureLevelSpec = CaptureLevelSpec {
+    name: "metadata",
+    rank: 1,
+    structural: CaptureDisposition::Full,
+    derived: CaptureDisposition::Full,
+    identifier: CaptureDisposition::Pseudonymous,
+    content_argument: CaptureDisposition::Withheld,
+    content_body: CaptureDisposition::Withheld,
+};
+
+const SPEC_REDACTED_ARGUMENTS: CaptureLevelSpec = CaptureLevelSpec {
+    name: "redacted_arguments",
+    rank: 2,
+    structural: CaptureDisposition::Full,
+    derived: CaptureDisposition::Full,
+    identifier: CaptureDisposition::Pseudonymous,
+    content_argument: CaptureDisposition::Redacted,
+    content_body: CaptureDisposition::Withheld,
+};
+
+const SPEC_REDACTED_CONTENT: CaptureLevelSpec = CaptureLevelSpec {
+    name: "redacted_content",
+    rank: 3,
+    structural: CaptureDisposition::Full,
+    derived: CaptureDisposition::Full,
+    identifier: CaptureDisposition::Pseudonymous,
+    content_argument: CaptureDisposition::Redacted,
+    content_body: CaptureDisposition::Redacted,
+};
+
+const SPEC_FULL_CONTENT: CaptureLevelSpec = CaptureLevelSpec {
+    name: "full_content",
+    rank: 4,
+    structural: CaptureDisposition::Full,
+    derived: CaptureDisposition::Full,
+    identifier: CaptureDisposition::Full,
+    content_argument: CaptureDisposition::Full,
+    content_body: CaptureDisposition::Full,
+};
+
 pub const CAPTURE_LEVELS: &[CaptureLevelSpec] = &[
-    CaptureLevelSpec {
-        name: "metadata",
-        rank: 1,
-        structural: CaptureDisposition::Full,
-        derived: CaptureDisposition::Full,
-        identifier: CaptureDisposition::Pseudonymous,
-        content_argument: CaptureDisposition::Withheld,
-        content_body: CaptureDisposition::Withheld,
-    },
-    CaptureLevelSpec {
-        name: "redacted_arguments",
-        rank: 2,
-        structural: CaptureDisposition::Full,
-        derived: CaptureDisposition::Full,
-        identifier: CaptureDisposition::Pseudonymous,
-        content_argument: CaptureDisposition::Redacted,
-        content_body: CaptureDisposition::Withheld,
-    },
-    CaptureLevelSpec {
-        name: "redacted_content",
-        rank: 3,
-        structural: CaptureDisposition::Full,
-        derived: CaptureDisposition::Full,
-        identifier: CaptureDisposition::Pseudonymous,
-        content_argument: CaptureDisposition::Redacted,
-        content_body: CaptureDisposition::Redacted,
-    },
-    CaptureLevelSpec {
-        name: "full_content",
-        rank: 4,
-        structural: CaptureDisposition::Full,
-        derived: CaptureDisposition::Full,
-        identifier: CaptureDisposition::Full,
-        content_argument: CaptureDisposition::Full,
-        content_body: CaptureDisposition::Full,
-    },
+    SPEC_METADATA,
+    SPEC_REDACTED_ARGUMENTS,
+    SPEC_REDACTED_CONTENT,
+    SPEC_FULL_CONTENT,
 ];
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[repr(u8)]
+pub enum CaptureLevel {
+    #[default]
+    #[serde(rename = "metadata")]
+    Metadata = 1,
+    #[serde(rename = "redacted_arguments")]
+    RedactedArguments = 2,
+    #[serde(rename = "redacted_content")]
+    RedactedContent = 3,
+    #[serde(rename = "full_content")]
+    FullContent = 4,
+}
+
+impl CaptureLevel {
+    /// Every level from the most private to the most permissive.
+    pub const ALL: [Self; 4] = [
+        Self::Metadata,
+        Self::RedactedArguments,
+        Self::RedactedContent,
+        Self::FullContent,
+    ];
+
+    pub const fn spec(self) -> &'static CaptureLevelSpec {
+        match self {
+            Self::Metadata => &SPEC_METADATA,
+            Self::RedactedArguments => &SPEC_REDACTED_ARGUMENTS,
+            Self::RedactedContent => &SPEC_REDACTED_CONTENT,
+            Self::FullContent => &SPEC_FULL_CONTENT,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        self.spec().name
+    }
+
+    pub const fn rank(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "metadata" => Some(Self::Metadata),
+            "redacted_arguments" => Some(Self::RedactedArguments),
+            "redacted_content" => Some(Self::RedactedContent),
+            "full_content" => Some(Self::FullContent),
+            _ => None,
+        }
+    }
+
+    pub const fn from_rank(rank: u8) -> Option<Self> {
+        match rank {
+            1 => Some(Self::Metadata),
+            2 => Some(Self::RedactedArguments),
+            3 => Some(Self::RedactedContent),
+            4 => Some(Self::FullContent),
+            _ => None,
+        }
+    }
+}
 
 pub const RECLASSIFICATION_HOLDS: &[PendingReclassificationHold] = &[];
 
@@ -115,7 +196,7 @@ impl CaptureLevelSpec {
 }
 
 pub fn find_capture_level(name: &str) -> Option<&'static CaptureLevelSpec> {
-    CAPTURE_LEVELS.iter().find(|lvl| lvl.name == name)
+    CaptureLevel::from_name(name).map(CaptureLevel::spec)
 }
 
 pub fn has_reclassification_hold(target: &str) -> bool {
@@ -124,19 +205,6 @@ pub fn has_reclassification_hold(target: &str) -> bool {
         .any(|hold| hold.target == target || hold.successor == Some(target))
 }
 
-pub const DEFAULT_CAPTURE_LEVEL_SPEC: CaptureLevelSpec = CaptureLevelSpec {
-    name: "metadata",
-    rank: 1,
-    structural: CaptureDisposition::Full,
-    derived: CaptureDisposition::Full,
-    identifier: CaptureDisposition::Pseudonymous,
-    content_argument: CaptureDisposition::Withheld,
-    content_body: CaptureDisposition::Withheld,
-};
-
 pub fn default_capture_level() -> &'static CaptureLevelSpec {
-    match find_capture_level(DEFAULT_CAPTURE_LEVEL) {
-        Some(spec) => spec,
-        None => &DEFAULT_CAPTURE_LEVEL_SPEC,
-    }
+    CaptureLevel::default().spec()
 }

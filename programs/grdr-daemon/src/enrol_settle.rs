@@ -329,7 +329,6 @@ fn next_record(record: DeviceLifecycleState, terms: &DeviceEnrolment, history: u
             DeviceLifecycleState::Enrolling {
                 server_url,
                 profile,
-                capture_level,
                 local_org_alias,
                 backfill_audit,
                 history_preserved_entries,
@@ -342,7 +341,7 @@ fn next_record(record: DeviceLifecycleState, terms: &DeviceEnrolment, history: u
         ) => Next::Write(Box::new(DeviceLifecycleState::Enrolled {
             server_url,
             profile,
-            capture_level,
+            capture_level: terms.capture_level,
             local_org_alias,
             server_org_id: terms.org_id.clone(),
             readers: terms.readers.clone(),
@@ -378,13 +377,14 @@ fn next_record(record: DeviceLifecycleState, terms: &DeviceEnrolment, history: u
                 && readers == terms.readers
                 && locked_rules == terms.locked_rules
                 && admission == new_admission
+                && capture_level == terms.capture_level
             {
                 return Next::Nothing;
             }
             Next::Write(Box::new(DeviceLifecycleState::Enrolled {
                 server_url,
                 profile,
-                capture_level,
+                capture_level: terms.capture_level,
                 local_org_alias,
                 server_org_id: terms.org_id.clone(),
                 readers: terms.readers.clone(),

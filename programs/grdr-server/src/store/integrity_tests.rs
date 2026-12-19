@@ -310,6 +310,7 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
     input.device_id = Some(endpoint.id.clone());
     let mut receipt = state.evaluate_and_record(input).await.unwrap();
     receipt.receipt_id = "rcp-device".into();
+    receipt.target = grdr_model::receipt_target_fingerprint(&receipt.target);
     endpoint.key.sign_receipt(&mut receipt).unwrap();
     let request = |receipt| {
         endpoint.request(
