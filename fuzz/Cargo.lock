@@ -1069,7 +1069,9 @@ version = "0.1.0"
 dependencies = [
  "grdr-crypto",
  "grdr-model",
+ "grdr-schema",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
