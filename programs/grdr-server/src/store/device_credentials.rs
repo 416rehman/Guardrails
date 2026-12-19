@@ -249,7 +249,7 @@ impl AppState {
         deployment_key_id: &str,
         device_id: &str,
         key: &TrustedKeyInfo,
-        admission_for: impl Fn(&DeploymentKey) -> Result<DeviceAdmission, CodedError>,
+        admission_for: impl Fn(&DeploymentKey) -> DeviceAdmission,
     ) -> Result<(DeploymentKey, EnrolRollback), CodedError> {
         ensure_tenant_realm(org_id)?;
         valid_key(key)?;
@@ -278,7 +278,7 @@ impl AppState {
                         "Refresh the deployment key list.",
                     )
                 })?;
-            let admission = admission_for(&entry.key)?;
+            let admission = admission_for(&entry.key);
             let org_id = entry.org_id.clone();
             let deployment_key = use_deployment_key(entry, Timestamp::now())?;
             let normalized =

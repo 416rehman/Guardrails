@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import {
   api,
+  INSTALL_PROFILE_VALUES,
+  parseEnumWireValue,
   type ConnectConfigResponse,
   type CreateDeploymentKeyResponse,
   type IntegrationEntry,
@@ -199,7 +201,7 @@ export function ConnectSection() {
       const res = await api.createDeploymentKey({
         label: keyForm.label,
         wave: keyForm.wave,
-        install_profile: keyForm.profile,
+        install_profile: parseEnumWireValue(INSTALL_PROFILE_VALUES, keyForm.profile),
         max_uses: Math.max(1, Number.parseInt(keyForm.maxUses, 10) || fallbackMaxUses),
         ttl_days: Math.max(1, Number.parseInt(keyForm.ttlDays, 10) || fallbackTtlDays),
         requires_approval: keyForm.requiresApproval,

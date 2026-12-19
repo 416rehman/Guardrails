@@ -105,7 +105,6 @@ export interface ConfigSchemaOptions {
   retention_presets: ConfigOption[];
   release_channels: ConfigOption[];
   residency_zones: ConfigOption[];
-  deployment_key_profiles: ConfigOption[];
 }
 
 export interface RetentionStateSummary {

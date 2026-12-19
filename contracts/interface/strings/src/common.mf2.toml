@@ -527,23 +527,17 @@ max = 32
 risk = "normal"
 msg = "Revoked"
 
-["install_profile.standard"]
-desc = "Install profile: Standard"
+["install_profile.protected"]
+desc = "Install profile: Protected"
 max = 36
 risk = "normal"
-msg = "Standard"
+msg = "Protected"
 
-["install_profile.enforced"]
-desc = "Install profile: Enforced boundary"
+["install_profile.user"]
+desc = "Install profile: User"
 max = 36
 risk = "normal"
-msg = "Enforced boundary"
-
-["install_profile.watch"]
-desc = "Install profile: Watch baseline"
-max = 36
-risk = "normal"
-msg = "Watch baseline"
+msg = "User"
 
 ["browser_dlp.file_upload"]
 desc = "Browser AI data class: File upload"
