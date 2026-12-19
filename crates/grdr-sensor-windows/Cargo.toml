@@ -1,6 +1,6 @@
 [package]
 name = "grdr-sensor-windows"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "Apache-2.0"
 
@@ -18,7 +18,7 @@ grdr-os-service = { workspace = true }
 grdr-ports = { workspace = true }
 grdr-schema = { workspace = true }
 grdr-windows-wire = { workspace = true }
-grdr-wire = { version = "0.1.0", path = "../grdr-wire", default-features = false }
+grdr-wire = { version = "0.1.1", path = "../grdr-wire", default-features = false }
 jiff = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
