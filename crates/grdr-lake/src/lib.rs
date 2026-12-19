@@ -11,6 +11,7 @@ mod fence;
 mod flush;
 mod fuse_filter;
 mod manifest_verify;
+mod memtable;
 mod parquet_codec;
 mod parquet_modular;
 mod parquet_schema;
@@ -26,9 +27,12 @@ mod store;
 mod thrift_compact;
 
 pub use export_scan::{ExportScanCursor, ExportScanPage, ExportScanRange};
+pub use memtable::MemtableStats;
 pub use rebuild::LakeRebuildResult;
 pub use store::LakeStore;
 
+#[cfg(test)]
+mod erasure_replay_tests;
 #[cfg(test)]
 mod segment_tests;
 
@@ -298,7 +302,7 @@ mod tests {
         .unwrap();
         let parsed_arch: crate::crypto::ArchivePayload =
             serde_json::from_slice(&decrypted_arch).unwrap();
-        assert!(parsed_arch.raw_archive_b64.is_none());
+        assert!(parsed_arch.batches.iter().all(|b| b.raw_b64.is_none()));
         assert!(parsed_arch.records[0].content_fields.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);

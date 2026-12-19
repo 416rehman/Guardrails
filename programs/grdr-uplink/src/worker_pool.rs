@@ -151,7 +151,7 @@ impl WorkerHttpPool {
         let (status, headers, body) =
             self.post_bounded_json_response(client, url, body, req_headers, outbound_auth)?;
         if !status.is_success() {
-            return Err(UplinkError::from_status(status));
+            return Err(UplinkError::from_response(status, &headers));
         }
         Ok((headers, body))
     }

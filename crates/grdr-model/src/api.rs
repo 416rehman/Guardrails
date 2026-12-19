@@ -203,6 +203,22 @@ pub struct HealthResponse {
     pub version: String,
     pub storage_mode: StorageMode,
     pub timestamp: Timestamp,
+    #[serde(default)]
+    pub lake: Option<LakeHealthStatus>,
+}
+
+/// Trace lake store progress, aggregated over every organisation so the public health
+/// probe never names one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LakeHealthStatus {
+    pub memtable_bytes: u64,
+    pub memtable_budget_bytes: u64,
+    pub flush_lag_ms: u64,
+    pub store_pending_messages: u64,
+    pub last_flush_at: Option<Timestamp>,
+    pub oldest_compaction_at: Option<Timestamp>,
+    pub organisations_compacted: u32,
+    pub last_error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

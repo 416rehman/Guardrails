@@ -238,6 +238,24 @@ wal_bytes_per_event_max = 1536
 archive_lag_p99_s = 120
 row_group_max_rows = 131072
 segment_max_bytes = 67108864
+# Trace store (design 20 section 5.2): the memtable holds unflushed rows and refuses appends at
+# its budget; a flush runs at the trigger size or when the oldest row reaches its age.
+memtable_budget_bytes = 1073741824
+flush_trigger_bytes = 33554432
+flush_max_age_s = 3600
+store_poll_interval_ms = 1000
+store_fetch_max_messages = 1000
+# Compaction starts this long after day end, spread over the window below per organisation,
+# and a failed attempt waits out the retry backoff.
+compaction_day_end_delay_s = 7200
+compaction_spread_s = 21600
+compaction_retry_backoff_s = 900
+# Ingest answers 429 with this Retry-After once the store is this far behind the bus.
+ingest_max_store_lag_messages = 1000000
+ingest_retry_after_s = 5
+# A session's detail view reads back rows the in-memory working set no longer holds.
+session_history_max_rows = 10000
+session_history_timeout_ms = 2000
 
 [server.relational]
 transaction_life_ms = 5000

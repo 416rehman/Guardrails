@@ -22,6 +22,7 @@ use crate::store::AppState;
 const HANDLERS: RouteHandlerTable<AppState> = &[
     ("livez", || RouteBinding::get(status_ok)),
     ("readyz", || RouteBinding::get(readyz_status)),
+    ("metrics", || RouteBinding::get(crate::metrics::metrics)),
 ];
 
 /// Every listen address, resolved before any port opens so start-up checks judge the exact
@@ -174,6 +175,18 @@ pub(crate) fn try_management_router(state: AppState) -> Result<Router, RouteTabl
         binding_for,
     )?
     .with_state(state))
+}
+
+/// The operator listener's pull exposition of the server's own metrics; the caller puts it
+/// behind operator authentication.
+pub(crate) fn try_operator_metrics_routes() -> Result<Router<AppState>, RouteTableError> {
+    mount_owner_routes(
+        OwnerModule::Listeners,
+        ListenerKind::Operator,
+        RoutePlane::Operator,
+        |_| true,
+        binding_for,
+    )
 }
 
 #[cfg(test)]

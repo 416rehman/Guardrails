@@ -14,6 +14,13 @@ CREATE TABLE IF NOT EXISTS lake_fencing (
     manifest_seq INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS lake_bus_checkpoints (
+    organisation_id TEXT NOT NULL,
+    partition INTEGER NOT NULL,
+    committed_through INTEGER NOT NULL,
+    PRIMARY KEY (organisation_id, partition)
+);
+
 CREATE TABLE IF NOT EXISTS lake_segments (
     organisation_id TEXT NOT NULL,
     segment_id TEXT NOT NULL,

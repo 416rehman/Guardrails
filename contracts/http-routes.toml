@@ -643,3 +643,15 @@ reason = "probe"
 standard = "Kubernetes readiness probe convention"
 owner = "listeners"
 handler = "readyz"
+
+[[route]]
+id = "listeners.metrics"
+path = "/metrics"
+methods = ["GET"]
+listener = "operator"
+plane = "operator"
+auth = "bearer"
+reason = "standard"
+standard = "OpenMetrics 1.0 text exposition format; Prometheus text format 0.0.4"
+owner = "listeners"
+handler = "metrics"

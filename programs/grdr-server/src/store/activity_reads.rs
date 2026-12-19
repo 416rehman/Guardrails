@@ -14,6 +14,7 @@ use grdr_model::{
 };
 use grdr_ports::SingleCtx;
 
+use super::session_history::merge_history;
 use super::surfaces_exports::{OutboxMode, owns_unassigned, tenant_evidence};
 use super::{AppState, StoreData, users};
 
@@ -111,9 +112,12 @@ impl AppState {
         session_id: &str,
     ) -> Result<SessionDetailResponse, CodedError> {
         let local = self.outbox_mode() != OutboxMode::Shared;
+        let org = tenant.organisation_id().as_str();
+        let history = self.durable_session_history(session_id).await;
         let guard = self.inner.read().await;
-        let owned = tenant_evidence(&guard, tenant, local);
-        build_session_detail(self, &owned, tenant.organisation_id().as_str(), session_id)
+        let mut owned = tenant_evidence(&guard, tenant, local);
+        merge_history(&mut owned, &guard, org, local, history);
+        build_session_detail(self, &owned, org, session_id)
     }
 
     /// Activity rows over the receipts, attempts and Findings this server holds for `tenant`,

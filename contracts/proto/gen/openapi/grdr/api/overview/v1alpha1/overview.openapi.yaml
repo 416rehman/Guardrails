@@ -731,6 +731,14 @@ components:
           type: string
           title: timestamp
           description: RFC 3339 server clock timestamp.
+        lake:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.api.overview.v1alpha1.LakeHealth'
+            - type: "null"
+          title: lake
+          description: |-
+            Trace lake store progress. Only the Operator listener fills it, and only for a disk-backed
+             lake; the public health probe never carries it.
       title: GetHealthResponse
       additionalProperties: false
       description: Response for GetHealth.
@@ -862,6 +870,54 @@ components:
       title: IssueLiveTicketResponse
       additionalProperties: false
       description: IssueLiveTicketResponse record.
+    grdr.api.overview.v1alpha1.LakeHealth:
+      type: object
+      properties:
+        memtableBytes:
+          type: string
+          title: memtable_bytes
+          format: int64
+          description: Bytes of trace rows buffered in memory and not yet flushed.
+        memtableBudgetBytes:
+          type: string
+          title: memtable_budget_bytes
+          format: int64
+          description: Configured memtable budget; ingest is slowed once the buffer reaches it.
+        flushLagMs:
+          type: string
+          title: flush_lag_ms
+          format: int64
+          description: Age in milliseconds of the oldest buffered row that no flush has written yet.
+        storePendingMessages:
+          type: string
+          title: store_pending_messages
+          format: int64
+          description: Bus messages acknowledged to senders that the store has not yet committed to the lake.
+        lastFlushAt:
+          type:
+            - string
+            - "null"
+          title: last_flush_at
+          description: RFC 3339 time of the last flush that wrote rows, when one has run.
+        oldestCompactionAt:
+          type:
+            - string
+            - "null"
+          title: oldest_compaction_at
+          description: RFC 3339 time of the least recent compaction among organisations that have compacted.
+        organisationsCompacted:
+          type: integer
+          title: organisations_compacted
+          description: Number of organisations whose compaction and retention has run since the server started.
+        lastErrorCode:
+          type:
+            - string
+            - "null"
+          title: last_error_code
+          description: Error code of the last store pass when it failed.
+      title: LakeHealth
+      additionalProperties: false
+      description: Trace lake store progress, aggregated over every organisation the server holds.
     grdr.api.overview.v1alpha1.ListKeysRequest:
       type: object
       title: ListKeysRequest

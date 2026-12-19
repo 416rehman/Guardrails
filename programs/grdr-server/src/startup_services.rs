@@ -53,11 +53,12 @@ pub(crate) struct SecurityOptions {
 }
 
 impl RuntimeServices {
-    /// Starts outbox delivery, the server certificate pin gate, the operator ceiling sync,
-    /// the stuck GitOps operation sweep, support retention and the pollers, and hands back where
-    /// to find the bootstrap credential, if one is open.
+    /// Starts outbox delivery, the trace lake store, the server certificate pin gate, the
+    /// operator ceiling sync, the stuck GitOps operation sweep, support retention and the
+    /// pollers, and hands back where to find the bootstrap credential, if one is open.
     pub(crate) fn start(self, state: &AppState) -> Option<Notice> {
         state.start_outbox_delivery(self.outbox.as_ref());
+        state.start_lake_store();
         tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
             state.clone(),
         ));

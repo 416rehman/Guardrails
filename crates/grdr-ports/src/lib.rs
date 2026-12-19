@@ -64,11 +64,11 @@ pub use dlp::{
 };
 pub use events::{
     CODE_LAKE_HOLD_ACTIVE, CODE_LAKE_INVALID_QUERY, CODE_LAKE_IO, CODE_LAKE_KEY_DESTROYED,
-    CODE_LAKE_NOT_FOUND, CODE_LAKE_STALE_FENCE, ContentKeyState, ErasureReceipt, EventsPort,
-    LakeAggOp, LakeAggSpec, LakeBatch, LakeCompactionResult, LakeCoverage, LakeFlushResult,
-    LakeManifest, LakeManifestEntry, LakeObservable, LakePredicate, LakeQueryIr, LakeQueryResult,
-    LakeQueryRow, LakeRecord, LegalHold, LegalHoldRequest, LegalHoldScope, LegalHoldState,
-    RetentionClass, SessionContentKey,
+    CODE_LAKE_MEMTABLE_FULL, CODE_LAKE_NOT_FOUND, CODE_LAKE_STALE_FENCE, ContentKeyState,
+    ErasureReceipt, EventsPort, LakeAggOp, LakeAggSpec, LakeBatch, LakeCompactionResult,
+    LakeCoverage, LakeFlushResult, LakeManifest, LakeManifestEntry, LakeObservable, LakePredicate,
+    LakeQueryIr, LakeQueryResult, LakeQueryRow, LakeRecord, LegalHold, LegalHoldRequest,
+    LegalHoldScope, LegalHoldState, RetentionClass, SessionContentKey,
 };
 pub use fs::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 pub use hunt_sql::{HuntTable, ParsedHunt, parse_hunt_sql};

@@ -252,6 +252,20 @@ pub(crate) fn erase_session_records<B: BlobPort>(
             rusqlite::params![org_id.as_str(), root_session_id, now_ms, destruction_record_id],
         )
         .map_err(lake_sql_err)?;
+    // Tombstone a session that has no key yet, so rows replayed later stay erased.
+    tx.execute(
+        "INSERT OR IGNORE INTO lake_content_keys (
+            organisation_id, root_session_id, key_id, wrapped_key,
+            created_at_ms, destroy_after_ms, state, destroyed_at_ms, destruction_record_id
+         ) VALUES (?1, ?2, '', '', ?3, ?3, 'destroyed', ?3, ?4)",
+        rusqlite::params![
+            org_id.as_str(),
+            root_session_id,
+            now_ms,
+            destruction_record_id
+        ],
+    )
+    .map_err(lake_sql_err)?;
 
     let read_ctx = TenantCtx::Single(ctx.clone());
     let mut archive_segments_reduced = 0usize;
@@ -436,7 +450,11 @@ fn reduce_archive_blob<B: BlobPort>(
             rec.content_fields.clear();
         }
     }
-    payload.raw_archive_b64 = None;
+    for batch in &mut payload.batches {
+        if batch.root_session_ids.iter().any(|s| s == root_session_id) {
+            batch.raw_b64 = None;
+        }
+    }
     if !payload
         .reduced_sessions
         .iter()

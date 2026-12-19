@@ -3,10 +3,12 @@
 
 use std::collections::BTreeMap;
 
+use jiff::Timestamp;
+
 use grdr_core::audit::{GENESIS_PREV_HASH, compute_chain_hash, merkle_root_hex};
 use grdr_crypto::{SigningKeypair, open_token, seal_token};
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
-use grdr_model::{CodedError, DecisionReceipt};
+use grdr_model::{ActionAttempt, BatchEventsInput, CodedError, DecisionReceipt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -26,6 +28,7 @@ impl EmbeddedStorage {
     pub(super) fn record_decision_audit(
         &self,
         signing_key: &SigningKeypair,
+        attempt: &ActionAttempt,
         receipt: &DecisionReceipt,
     ) -> Result<(), CodedError> {
         let bytes = serde_json::to_vec(receipt).map_err(|_| write_error())?;
@@ -64,7 +67,14 @@ impl EmbeddedStorage {
             let sealed = seal_token(&key, HEAD_DOMAIN, &[], &head).map_err(|_| write_error())?;
             let encoded = serde_json::to_string(&sealed).map_err(|_| write_error())?;
             if self.kv_put_if_unchanged(DECISION_AUDIT, HEAD, prior.as_deref(), &encoded)? {
-                return self.append_and_commit_event(&receipt.device_id, &bytes);
+                return self.append_batch(
+                    &BatchEventsInput {
+                        device_id: receipt.device_id.clone(),
+                        attempts: vec![attempt.clone()],
+                        receipts: vec![receipt.clone()],
+                    },
+                    Timestamp::now().as_millisecond(),
+                );
             }
             prior = self.kv_get(DECISION_AUDIT, HEAD)?;
         }
