@@ -7,6 +7,7 @@ import { Banner, type BannerStatus } from "@astryxdesign/core/Banner";
 import { Button, type ButtonSize, type ButtonVariant } from "@astryxdesign/core/Button";
 import { Card, type CardVariant } from "@astryxdesign/core/Card";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
+import { DateInput } from "@astryxdesign/core/DateInput";
 import { Dialog } from "@astryxdesign/core/Dialog";
 import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
@@ -159,6 +160,7 @@ export {
   Button,
   Card,
   CheckboxInput,
+  DateInput,
   Dialog,
   Divider,
   EmptyState,

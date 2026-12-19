@@ -366,9 +366,7 @@ pub async fn check_integration_readiness(
         state,
         request,
         |state, auth, req: CheckIntegrationReadinessRequest| async move {
-            let entry = state
-                .check_integration_readiness(&auth.tenant_id, &req.id)
-                .await?;
+            let entry = state.check_integration_readiness(&auth, &req.id).await?;
             state.bump_revision(CollectionKind::Integrations);
             state.bump_revision(CollectionKind::ConnectConfig);
             Ok((

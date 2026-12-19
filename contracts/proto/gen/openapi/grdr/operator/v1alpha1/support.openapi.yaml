@@ -194,6 +194,24 @@ components:
           title: policy_change
           description: Policy revision and rule snapshots, when the entry records a policy change.
           $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyAuditChange'
+        actorKind:
+          type: string
+          title: actor_kind
+          description: 'Kind of principal that acted: person, service_account, agent_session, device, anonymous or system.'
+        actingAs:
+          type:
+            - string
+            - "null"
+          title: acting_as
+          description: Organisation a provider member was acting as, when the entry was written in that scope.
+        repeatCount:
+          type: integer
+          title: repeat_count
+          description: Number of identical routine events this entry stands for; zero when it stands for one.
+        targetKind:
+          type: string
+          title: target_kind
+          description: Console object kind the target names, empty when the target opens no page.
       title: AuditEntry
       additionalProperties: false
       description: Tamper-evident control-plane audit log record.

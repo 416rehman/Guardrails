@@ -405,7 +405,10 @@ pub struct ServerRestLimits {
     pub policy_changes_per_tenant: usize,
     pub managed_resources_per_collection: usize,
     pub mcp_proposals_per_tenant: usize,
-    pub audit_ring_total_entries: usize,
+    pub audit_subject_window_secs: u64,
+    pub audit_routine_per_subject: u32,
+    pub audit_subject_windows_max: usize,
+    pub audit_retention_sweep_secs: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

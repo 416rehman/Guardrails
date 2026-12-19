@@ -15,7 +15,7 @@ use grdr_model::{
     UserDetailResponse, UserProfile, Verdict, compute_user_risk, summarize_sessions,
 };
 
-use super::{AppState, StoreData};
+use super::{AppState, AuditActor, StoreData};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectoryUserRecord {
@@ -381,13 +381,7 @@ impl AppState {
     ) -> Result<OrgPrivacyConfig, crate::connect_error::ApiError> {
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
-        let actor = input
-            .actor
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(crate::auth::CONSOLE_ADMIN_ID)
-            .to_string();
+        let actor = AuditActor::from_auth(auth)?;
 
         let current = guard.org_privacy(&auth.tenant_id).clone();
         let identity_mode = input.identity_mode.unwrap_or(current.identity_mode);
@@ -419,7 +413,10 @@ impl AppState {
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
                 kind: "privacy.config.updated".into(),
-                actor,
+                actor: actor.id,
+                actor_kind: actor.kind,
+                acting_as: actor.acting_as,
+                repeat_count: None,
                 summary: auth.with_confirm_note(format!(
                     "Privacy mode set to {:?} (user risk scoring: {})",
                     updated.identity_mode, updated.user_risk_scoring

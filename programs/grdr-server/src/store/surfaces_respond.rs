@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use grdr_core::detect::response::{
     ActiveKillEntry, ApprovalOutcomeSignal, GranularKillSwitchState, KillSwitchScope,
@@ -18,7 +17,6 @@ use grdr_model::{AuditEntry, CodedError, Finding, FindingLifecycle};
 use grdr_review::queue::ReviewCandidate;
 use grdr_review::verifier::ExtendedReviewSignals;
 
-use crate::store::AppState;
 use crate::store::surfaces_respond_hunts::{
     ExternalTicketLink, HuntExecutionRecord, HuntQueryRequest, SavedHuntRecord, SigmaPredicate,
     TicketEditRequest, TicketSyncManifest, TicketSyncOutcome, converge_ticket_edit, current_ms,
@@ -41,6 +39,7 @@ use crate::store::surfaces_respond_triage::{
 use crate::store::surfaces_respond_webauthn::{
     ApproverRole, ApproverRosterState, WebAuthnReplayState, WebAuthnStepUpAssertion,
 };
+use crate::store::{AppState, AuditActor};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RespondOperationsState {
@@ -212,6 +211,7 @@ impl RespondOperationsState {
 impl AppState {
     pub async fn respond_register_roster(
         &self,
+        actor: &AuditActor,
         roster: ApproverRosterState,
         quorum_min: usize,
         rotation_assertions: Vec<WebAuthnStepUpAssertion>,
@@ -230,6 +230,7 @@ impl AppState {
         guard.audit.insert(
             0,
             build_audit(
+                actor,
                 &org,
                 "roster.updated",
                 &org,
@@ -242,6 +243,7 @@ impl AppState {
 
     pub async fn respond_revoke_provider_delegation(
         &self,
+        actor: &AuditActor,
         org_id: &str,
         approver_assertions: Vec<WebAuthnStepUpAssertion>,
         quorum_min: usize,
@@ -288,6 +290,7 @@ impl AppState {
         guard.audit.insert(
             0,
             build_audit(
+                actor,
                 org_id,
                 "provider_delegation.revoked",
                 org_id,
@@ -300,6 +303,7 @@ impl AppState {
 
     pub async fn respond_execute_kill_command(
         &self,
+        actor: &AuditActor,
         req: SignedServerKillRequest,
         now_sec: i64,
     ) -> Result<ActiveKillEntry, CodedError> {
@@ -349,6 +353,7 @@ impl AppState {
         guard.audit.insert(
             0,
             build_audit(
+                actor,
                 &org_id,
                 "response.action",
                 &org_id,
@@ -465,15 +470,18 @@ impl AppState {
     }
 }
 
-fn build_audit(org_id: &str, kind: &str, target: &str, summary: &str) -> AuditEntry {
-    AuditEntry {
-        policy_change: None,
-        id: format!("aud_{}", Uuid::now_v7().simple()),
-        timestamp: Timestamp::now(),
-        kind: kind.to_owned(),
-        actor: "respond-control".to_owned(),
-        summary: summary.to_owned(),
-        target: target.to_owned(),
-        org_id: Some(org_id.to_owned()),
-    }
+fn build_audit(
+    actor: &AuditActor,
+    org_id: &str,
+    kind: &str,
+    target: &str,
+    summary: &str,
+) -> AuditEntry {
+    actor.entry(
+        Timestamp::now(),
+        kind,
+        target,
+        summary,
+        Some(org_id.to_owned()),
+    )
 }

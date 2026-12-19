@@ -13,7 +13,7 @@ use crate::domain::{
     FindingSeverity, GrantScope, Mode, SessionLabel, Verdict,
 };
 
-pub use crate::policy_audit::{AuditEntry, PolicyAuditChange, PolicyAuditSource};
+pub use crate::policy_audit::{AuditActorKind, AuditEntry, PolicyAuditChange, PolicyAuditSource};
 
 pub const APPROVAL_STREAK_LIMIT: u32 = 3;
 

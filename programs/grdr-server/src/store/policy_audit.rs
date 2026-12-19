@@ -144,7 +144,7 @@ impl AppState {
             Some(_) => data.rule_authors.insert(
                 target.clone(),
                 RuleAuthor {
-                    author: event.writer.principal.to_owned(),
+                    author: event.writer.actor.id.clone(),
                     author_sponsor: None,
                 },
             ),
@@ -157,7 +157,10 @@ impl AppState {
         let entry = AuditEntry {
             timestamp: Timestamp::now(),
             kind: event.kind.into(),
-            actor: event.writer.principal.to_owned(),
+            actor: event.writer.actor.id.clone(),
+            actor_kind: event.writer.actor.kind,
+            acting_as: event.writer.actor.acting_as.clone(),
+            repeat_count: None,
             summary,
             target: target.clone(),
             org_id: Some(org_id.clone()),
@@ -177,7 +180,8 @@ impl AppState {
         let prev_packs_by_org = data.packs_by_org.clone();
         let prev_rule_hits = data.rule_hits_by_org.clone();
         data.audit.insert(0, entry);
-        super::device_audit::keep_within_budgets(&mut data.audit);
+        self.audit_expiry(data, Timestamp::now())
+            .retain(&mut data.audit);
         {
             let packs = data.org_packs_mut(&org_id);
             let slot_ref = packs.get_mut(slot).ok_or_else(pack_revision_error)?;

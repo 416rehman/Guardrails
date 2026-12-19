@@ -4,11 +4,10 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use uuid::Uuid;
 
 use grdr_compat::SemVer;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
-use grdr_model::{AuditEntry, CodedError, Mode};
+use grdr_model::{CodedError, Mode};
 use grdr_proto::api::surfaces::{
     GetProviderWorkspaceResponse, ProviderOrgEntry, ProviderRingSummary, SwitchProviderOrgResponse,
 };
@@ -21,7 +20,7 @@ use super::surfaces_types::{
     ProviderActingSession, ProviderGovernanceState, ProviderOrgHealthState, ProviderOrgRecord,
     ProviderRingRecord,
 };
-use super::{AppState, StoreData};
+use super::{AppState, AuditActor, StoreData};
 
 impl AppState {
     pub async fn get_provider_workspace(
@@ -153,18 +152,15 @@ impl AppState {
 
             guard.audit.insert(
                 0,
-                AuditEntry {
-                    policy_change: None,
-                    id: format!("aud_{}", Uuid::now_v7().simple()),
-                    timestamp: now,
-                    kind: "provider.acting_as.entered".to_owned(),
-                    actor: actor_label,
-                    summary: auth.with_confirm_note(format!(
+                AuditActor::from_auth(auth)?.acting_as(target_id).entry(
+                    now,
+                    "provider.acting_as.entered",
+                    target_id,
+                    auth.with_confirm_note(format!(
                         "Entered delegated acting-as scope for {org_name}"
                     )),
-                    target: target_id.to_owned(),
-                    org_id: Some(auth.tenant_id.clone()),
-                },
+                    Some(auth.tenant_id.clone()),
+                ),
             );
             self.persist_store(&guard)?;
             auth.mark_confirm_audit_recorded();
@@ -178,16 +174,13 @@ impl AppState {
         prov.acting_sessions.remove(&actor_label);
         guard.audit.insert(
             0,
-            AuditEntry {
-                policy_change: None,
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: "provider.acting_as.exited".to_owned(),
-                actor: actor_label,
-                summary: auth.with_confirm_note("Cleared acting-as delegation scope"),
-                target: "provider-workbench".to_owned(),
-                org_id: Some(auth.tenant_id.clone()),
-            },
+            AuditActor::from_auth(auth)?.entry(
+                now,
+                "provider.acting_as.exited",
+                "provider-workbench",
+                auth.with_confirm_note("Cleared acting-as delegation scope"),
+                Some(auth.tenant_id.clone()),
+            ),
         );
         self.persist_store(&guard)?;
         auth.mark_confirm_audit_recorded();
@@ -304,18 +297,15 @@ impl AppState {
 
         guard.audit.insert(
             0,
-            AuditEntry {
-                policy_change: None,
-                id: format!("aud_{}", Uuid::now_v7().simple()),
-                timestamp: now,
-                kind: "provider.ring.promoted".to_owned(),
-                actor: auth.principal_id.clone(),
-                summary: auth.with_confirm_note(format!(
+            AuditActor::from_auth(auth)?.entry(
+                now,
+                "provider.ring.promoted".to_owned(),
+                ring_norm.clone(),
+                auth.with_confirm_note(format!(
                     "Promoted {ring_norm} rollout ring to floor v{ver_clean}"
                 )),
-                target: ring_norm.clone(),
-                org_id: Some(auth.tenant_id.clone()),
-            },
+                Some(auth.tenant_id.clone()),
+            ),
         );
         self.persist_store(&guard)?;
         auth.mark_confirm_audit_recorded();

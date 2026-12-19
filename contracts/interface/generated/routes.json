@@ -1796,7 +1796,9 @@
     ],
     "requires": "server",
     "permission": "audit.read",
-    "renderers": []
+    "renderers": [
+      "web"
+    ]
   },
   {
     "id": "settings.frameworks",

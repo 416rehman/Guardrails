@@ -105,7 +105,7 @@ pub(crate) async fn create(
         ));
     }
     role_guard::check(state, auth, &role.id, &[], &role.permissions)?;
-    let entry = role_guard::audit_entry(auth, &RoleChange::Created(&role));
+    let entry = role_guard::audit_entry(auth, &RoleChange::Created(&role))?;
     let version = match commit(state, tenant, &role.id, Expect::Absent, Some(&role), entry).await {
         Err(KvError::Mismatch { .. }) => {
             return Err(conflict(
@@ -144,7 +144,7 @@ pub(crate) async fn update(
         before: &before.value,
         after: &role,
     };
-    let entry = role_guard::audit_entry(auth, &change);
+    let entry = role_guard::audit_entry(auth, &change)?;
     let version = commit(
         state,
         tenant,
@@ -166,7 +166,7 @@ pub(crate) async fn delete(state: &AppState, auth: &AuthContext, id: &str) -> Re
     deliver_pending(state, &tenant_prefix(tenant)).await?;
     let before = get(&state.kv, tenant, id)?.ok_or_else(|| not_found(id))?;
     role_guard::check(state, auth, id, &before.value.permissions, &[])?;
-    let entry = role_guard::audit_entry(auth, &RoleChange::Deleted(&before.value));
+    let entry = role_guard::audit_entry(auth, &RoleChange::Deleted(&before.value))?;
     commit(
         state,
         tenant,
@@ -400,6 +400,9 @@ mod tests {
             timestamp: jiff::Timestamp::now(),
             kind: "access.role.created".into(),
             actor: "acc_owner".into(),
+            actor_kind: grdr_model::AuditActorKind::Person,
+            acting_as: None,
+            repeat_count: None,
             summary: "Custom role `help-desk`".into(),
             target: "org/org-default/role/help-desk".into(),
             org_id: Some(DEFAULT_TENANT.into()),

@@ -16,10 +16,11 @@ use jiff::Timestamp;
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::BroadcastStream;
 
+use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::proto_conv::{
     health_to_proto, key_to_proto, live_event_to_proto, overview_to_proto, server_health_to_proto,
 };
-use grdr_model::{HealthResponse, ServerHealth};
+use grdr_model::{CodedError, HealthResponse, ServerHealth};
 use grdr_proto::api::overview::{
     ExportAuditJsonlRequest, ExportAuditJsonlResponse, ExportOcsfRequest, ExportOcsfResponse,
     GetHealthRequest, GetHealthResponse, GetOverviewRequest, IssueLiveTicketRequest,
@@ -27,6 +28,7 @@ use grdr_proto::api::overview::{
 };
 use grdr_proto::common::{CollectionKind, ErrorClass};
 
+use crate::audit_export::{ExportCursor, ExportWindow};
 use crate::connect_error::{ApiError, ApiErrorInner, CODE_API_INTERNAL, ConnectCode};
 use crate::device_auth::require_tenant_console;
 use crate::rpc::activity_reads::tenant_ctx;
@@ -138,21 +140,71 @@ pub async fn export_ocsf(State(state): State<AppState>, request: Request<Body>) 
     .await
 }
 
+/// The period, cursor and page length an export request names, within `server.rest` limits.
+fn export_window(
+    state: &AppState,
+    req: &ExportAuditJsonlRequest,
+) -> Result<ExportWindow, ApiError> {
+    let instant = |text: &str, name: &str| -> Result<Option<Timestamp>, ApiError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        text.parse::<Timestamp>().map(Some).map_err(|_| {
+            ApiError::from_coded(CodedError::new(
+                CODE_INVALID_INPUT,
+                format!("`{name}` is not an RFC 3339 time."),
+                "Use a time such as 2026-01-31T00:00:00Z.",
+            ))
+        })
+    };
+    let from = instant(&req.from, "from")?;
+    let until = instant(&req.until, "until")?;
+    if let (Some(from), Some(until)) = (from, until)
+        && from >= until
+    {
+        return Err(ApiError::from_coded(CodedError::new(
+            CODE_INVALID_INPUT,
+            "The export period ends before it starts.",
+            "Choose an end time after the start time.",
+        )));
+    }
+    let after = match req.page_token.trim() {
+        "" => None,
+        token => Some(ExportCursor::decode(token)?),
+    };
+    let max = usize::try_from(state.limits.server.rest.page_size_max).unwrap_or(usize::MAX);
+    let limit = match usize::try_from(req.page_size).unwrap_or(usize::MAX) {
+        0 => max,
+        asked => asked.min(max),
+    };
+    Ok(ExportWindow {
+        from,
+        until,
+        after,
+        limit,
+    })
+}
+
 pub async fn export_audit_jsonl(State(state): State<AppState>, request: Request<Body>) -> Response {
     run_rpc_ctx(
         "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
         state,
         request,
-        |state, auth, _req: ExportAuditJsonlRequest| async move {
+        |state, auth, req: ExportAuditJsonlRequest| async move {
             require_tenant_console(&auth)?;
             state.prune_support_retention().await;
             let tenant = tenant_ctx(&auth)?;
-            let payload = state.org_audit_jsonl(&tenant, &auth.tenant_id).await?;
+            let window = export_window(&state, &req)?;
+            let page = state
+                .org_audit_jsonl(&tenant, &auth.tenant_id, &window)
+                .await?;
             Ok((
                 ExportAuditJsonlResponse {
                     filename: "guardrails-audit.jsonl".into(),
                     content_type: "application/x-ndjson".into(),
-                    payload,
+                    payload: page.payload,
+                    next_page_token: page.next.map(|cursor| cursor.encode()).unwrap_or_default(),
                 },
                 None,
             ))

@@ -1621,6 +1621,7 @@ purpose = "route.settings.audit_log.purpose"
 scopes = ["organisation"]
 requires = "server"
 permission = "audit.read"
+renderers = ["web"]
 
 [[route]]
 id = "settings.frameworks"

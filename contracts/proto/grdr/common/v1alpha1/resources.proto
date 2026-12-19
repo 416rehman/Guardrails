@@ -587,6 +587,14 @@ message AuditEntry {
   string target = 6 [(data_class) = DATA_CLASS_IDENTIFIER, (filterable) = true, (sealable) = true];
   // Policy revision and rule snapshots, when the entry records a policy change.
   PolicyAuditChange policy_change = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Kind of principal that acted: person, service_account, agent_session, device, anonymous or system.
+  string actor_kind = 8 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
+  // Organisation a provider member was acting as, when the entry was written in that scope.
+  optional string acting_as = 9 [(data_class) = DATA_CLASS_IDENTIFIER, (sealable) = true];
+  // Number of identical routine events this entry stands for; zero when it stands for one.
+  uint32 repeat_count = 10 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Console object kind the target names, empty when the target opens no page.
+  string target_kind = 11 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

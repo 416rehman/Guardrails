@@ -12,7 +12,7 @@ use jiff::Timestamp;
 
 use super::decision_state::trim_retained;
 use super::surfaces_holds::push_compliance_audit;
-use super::{AppState, MAX_RETAINED_EVENTS};
+use super::{AppState, AuditActor, MAX_RETAINED_EVENTS};
 use crate::auth::DEFAULT_TENANT;
 
 const OBSERVED_TITLE_PREFIX: &str = "Observed: ";
@@ -138,7 +138,7 @@ impl AppState {
             org_id,
             Timestamp::now(),
             kind,
-            source_id.to_owned(),
+            AuditActor::service(source_id),
             summary,
             source_id.to_owned(),
         );

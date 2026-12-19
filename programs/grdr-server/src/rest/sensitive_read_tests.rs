@@ -133,6 +133,9 @@ async fn seed_user_and_session(state: &AppState) {
         timestamp: now,
         kind: "policy.pack.loaded".into(),
         actor: "system".into(),
+        actor_kind: grdr_model::AuditActorKind::Person,
+        acting_as: None,
+        repeat_count: None,
         summary: "Seeded admin audit event".into(),
         target: "pack-essentials-slice0".into(),
         org_id: None,
@@ -501,7 +504,7 @@ async fn rest_sensitive_reads_work_on_standby_and_never_evict_admin_audit() {
     state
         .audit_endpoint(
             "operation.cancelled",
-            ALPHA_PRINCIPAL,
+            &crate::store::AuditActor::person(ALPHA_PRINCIPAL),
             "operations/job_1",
             "Admin event that must outlive reads",
         )

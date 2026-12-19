@@ -22,7 +22,7 @@ use grdr_proto::api::operator_support::{
     RevokeBreakGlassRequest,
 };
 use grdr_proto::api::policy::DeleteRuleRequest;
-use grdr_proto::api::response::{DecideApprovalRequest, SetKillSwitchRequest};
+use grdr_proto::api::response::SetKillSwitchRequest;
 use grdr_proto::api::surfaces::{
     ApproveLegalHoldRequest, ApproveReidentificationRequest, CreateLegalHoldRequest,
     RequestReidentificationRequest, UpdateCompliancePolicyRequest,
@@ -693,8 +693,8 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
     let rule_id = created_rule["rule"]["id"].as_str().unwrap().to_owned();
 
     let key = state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             grdr_model::CreateDeploymentKeyRequest {
                 label: "Typed key".into(),
                 wave: String::new(),
@@ -1365,7 +1365,6 @@ async fn loopback_server_without_step_up_secret_uses_per_principal_passkeys() {
     let priv_bytes = serde_json::to_vec(&UpdatePrivacyConfigRequest {
         identity_mode: Some(IdentityMode::Named as i32),
         user_risk_scoring: None,
-        actor: None,
     })
     .unwrap();
     let pre: ConfirmPreviewOut = client
@@ -2078,6 +2077,9 @@ async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_au
                 timestamp: Timestamp::now(),
                 kind: "concurrent.event".into(),
                 actor: "concurrent-worker".into(),
+                actor_kind: grdr_model::AuditActorKind::Person,
+                acting_as: None,
+                repeat_count: None,
                 summary: "Concurrent background event".into(),
                 target: "background".into(),
                 org_id: None,
@@ -2087,13 +2089,12 @@ async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_au
     }
 
     let decide_path = "/grdr.api.response.v1alpha1.ResponseService/DecideApproval";
-    let decide_bytes = serde_json::to_vec(&DecideApprovalRequest {
-        id: app_id.clone(),
-        approve: true,
-        scope: None,
-        note: Some("verified principal".into()),
-        actor: Some("spoofed-principal@evil.example".into()),
-    })
+    let decide_bytes = serde_json::to_vec(&json!({
+        "id": app_id,
+        "approve": true,
+        "note": "verified principal",
+        "actor": "spoofed-principal@evil.example",
+    }))
     .unwrap();
     let preview = rpc_preview(&console, ADMIN_TOK, decide_path, &decide_bytes).await;
     let nonce = preview.nonce.unwrap();
@@ -2119,6 +2120,10 @@ async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_au
         .find(|a| a.kind == "approval.granted" && a.target == app_id)
         .expect("approval.granted audit entry");
     assert_eq!(decided_entry.actor, "alice@acme.example");
+    assert_eq!(
+        decided_entry.actor_kind,
+        grdr_model::AuditActorKind::ServiceAccount
+    );
     assert!(
         decided_entry.summary.contains("[confirm:")
             && decided_entry.summary.contains(&format!("nonce={nonce}")),

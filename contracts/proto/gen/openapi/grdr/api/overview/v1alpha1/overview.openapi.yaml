@@ -663,6 +663,23 @@ components:
       description: Define which encoding or 'Message-Codec' to use
     grdr.api.overview.v1alpha1.ExportAuditJsonlRequest:
       type: object
+      properties:
+        from:
+          type: string
+          title: from
+          description: Start of the period, inclusive, as RFC 3339; empty for the start of the history.
+        until:
+          type: string
+          title: until
+          description: End of the period, exclusive, as RFC 3339; empty for now.
+        pageToken:
+          type: string
+          title: page_token
+          description: Opaque cursor from the previous page; empty for the first page.
+        pageSize:
+          type: integer
+          title: page_size
+          description: Requested records per page (default and maximum come from limits).
       title: ExportAuditJsonlRequest
       additionalProperties: false
       description: Request for ExportAuditJsonl.
@@ -681,6 +698,10 @@ components:
           type: string
           title: payload
           description: Newline-delimited JSON audit records.
+        nextPageToken:
+          type: string
+          title: next_page_token
+          description: Cursor of the next page; empty when the period is complete.
       title: ExportAuditJsonlResponse
       additionalProperties: false
       description: Response for ExportAuditJsonl containing NDJSON audit lines.

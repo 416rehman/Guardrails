@@ -593,12 +593,6 @@ components:
             - "null"
           title: user_risk_scoring
           description: Optional toggle for additive risk scoring.
-        actor:
-          type:
-            - string
-            - "null"
-          title: actor
-          description: Optional actor attribution.
       title: UpdatePrivacyConfigRequest
       additionalProperties: false
       description: Request for UpdatePrivacyConfig.

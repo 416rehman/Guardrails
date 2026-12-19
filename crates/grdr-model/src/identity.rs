@@ -81,7 +81,6 @@ pub struct UserDetailResponse {
 pub struct UpdatePrivacyConfigInput {
     pub identity_mode: Option<IdentityMode>,
     pub user_risk_scoring: Option<bool>,
-    pub actor: Option<String>,
 }
 
 impl Default for OrgPrivacyConfig {

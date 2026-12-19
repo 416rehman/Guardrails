@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::{BTreeMap, HashSet};
+
 use grdr_core::detect;
 use grdr_model::eval::add_seconds;
 use grdr_model::{
-    ActionAttempt, ApprovalGrade, ApprovalRequest, ApprovalState, DecisionReceipt, PolicyPack,
-    Verdict,
+    ActionAttempt, ApprovalGrade, ApprovalRequest, ApprovalState, DecisionReceipt, Mode,
+    PolicyPack, Verdict,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use super::device_audit::keep_within_budgets;
+use super::surfaces_comply_helpers::build_retention_summary;
 use super::{MAX_RETAINED_EVENTS, StoreData};
 
 pub(crate) fn record_attempt_and_receipt(
@@ -72,26 +74,93 @@ pub(crate) fn record_receipt_side_effects(
     }
 }
 
+/// Whether the review queue shows a decision: anything that was not a plain allow stays until it
+/// is resolved or ages out, however many routine decisions follow it.
+fn is_review_item(receipt: &DecisionReceipt) -> bool {
+    receipt.verdict != Verdict::Allow || receipt.mode_applied == Some(Mode::Watch)
+}
+
+fn owner_of<'a>(guard: &'a StoreData, receipt: &DecisionReceipt) -> &'a str {
+    guard
+        .respond
+        .device_orgs
+        .get(&receipt.device_id)
+        .or_else(|| guard.respond.session_orgs.get(&receipt.session_id))
+        .map_or(crate::auth::DEFAULT_TENANT, String::as_str)
+}
+
+/// The instant before which an organisation's decisions have aged out; `None` when it keeps
+/// them without limit.
+fn decision_cutoff(guard: &StoreData, org: &str, now: Timestamp) -> Option<Timestamp> {
+    let retention = &guard.defaults.config.retention;
+    let days = match guard.effective_compliance_for(org) {
+        Some(comp) => build_retention_summary(&comp, org, retention).decision_days,
+        None => retention.decision_days,
+    };
+    (days > 0).then(|| add_seconds(now, -i64::from(days).saturating_mul(86_400)))
+}
+
+/// Keeps the newest routine decisions within `MAX_RETAINED_EVENTS` and every review item that is
+/// inside its organisation's decision retention window; the decisions it drops are recorded as
+/// a retention horizon so reads disclose the gap.
 pub(crate) fn trim_retained(guard: &mut StoreData) {
-    if guard.attempts.len() > MAX_RETAINED_EVENTS {
-        let drop_count = guard.attempts.len().saturating_sub(MAX_RETAINED_EVENTS);
-        guard.attempts.drain(..drop_count);
-    }
     if guard.receipts.len() > MAX_RETAINED_EVENTS {
-        let drop_count = guard.receipts.len().saturating_sub(MAX_RETAINED_EVENTS);
         let now = Timestamp::now();
-        let orgs = &guard.respond;
-        for dropped in guard.receipts.drain(..drop_count) {
-            let owner = orgs
+        let mut excess = guard.receipts.len().saturating_sub(MAX_RETAINED_EVENTS);
+        let mut dropped = Vec::new();
+        let mut kept = Vec::with_capacity(guard.receipts.len());
+        for receipt in std::mem::take(&mut guard.receipts) {
+            if excess > 0 && !is_review_item(&receipt) {
+                excess = excess.saturating_sub(1);
+                dropped.push(receipt);
+            } else {
+                kept.push(receipt);
+            }
+        }
+        guard.receipts = kept;
+        if excess > 0 {
+            let mut cutoffs: BTreeMap<String, Option<Timestamp>> = BTreeMap::new();
+            let (aged, current): (Vec<_>, Vec<_>) = std::mem::take(&mut guard.receipts)
+                .into_iter()
+                .partition(|receipt| {
+                    let org = owner_of(guard, receipt);
+                    let cutoff = *cutoffs
+                        .entry(org.to_owned())
+                        .or_insert_with(|| decision_cutoff(guard, org, now));
+                    cutoff.is_some_and(|cutoff| receipt.decided_at < cutoff)
+                });
+            guard.receipts = current;
+            dropped.extend(aged);
+        }
+        for receipt in &dropped {
+            let owner = guard
+                .respond
                 .device_orgs
-                .get(&dropped.device_id)
-                .or_else(|| orgs.session_orgs.get(&dropped.session_id));
+                .get(&receipt.device_id)
+                .or_else(|| guard.respond.session_orgs.get(&receipt.session_id));
             guard
                 .retained
-                .record(owner.map(String::as_str), dropped.decided_at, now);
+                .record(owner.map(String::as_str), receipt.decided_at, now);
         }
     }
-    keep_within_budgets(&mut guard.audit);
+    if guard.attempts.len() > MAX_RETAINED_EVENTS {
+        let referenced: HashSet<&str> = guard
+            .receipts
+            .iter()
+            .filter(|receipt| is_review_item(receipt))
+            .map(|receipt| receipt.attempt_id.as_str())
+            .collect();
+        let mut excess = guard.attempts.len().saturating_sub(MAX_RETAINED_EVENTS);
+        let kept: Vec<_> = std::mem::take(&mut guard.attempts)
+            .into_iter()
+            .filter(|attempt| {
+                let drop = excess > 0 && !referenced.contains(attempt.id.as_str());
+                excess = excess.saturating_sub(usize::from(drop));
+                !drop
+            })
+            .collect();
+        guard.attempts = kept;
+    }
 }
 
 pub(crate) fn bump_rule_counters(guard: &mut StoreData, org_id: &str, receipt: &DecisionReceipt) {
@@ -145,4 +214,86 @@ pub(crate) fn expire_pending_approvals(approvals: &mut [ApprovalRequest], now: T
         }
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
+
+    use super::*;
+
+    fn pair(n: usize, verdict: Verdict, mode: Option<Mode>) -> (ActionAttempt, DecisionReceipt) {
+        let attempt: ActionAttempt = serde_json::from_value(serde_json::json!({
+            "id": format!("att_{n}"),
+            "session_id": "sess_1",
+            "device_id": "dev_1",
+            "device_name": "laptop",
+            "agent_name": "claude-code",
+            "action_class": "file.read",
+            "control_point": "hook",
+            "target": format!("/tmp/{n}"),
+            "summary": "Read a file",
+            "timestamp": "2026-12-01T10:00:00Z",
+        }))
+        .expect("attempt");
+        let receipt = DecisionReceipt {
+            receipt_id: format!("rcp_{n}"),
+            attempt_id: attempt.id.clone(),
+            session_id: "sess_1".into(),
+            device_id: "dev_1".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: format!("/tmp/{n}"),
+            verdict,
+            would_be: None,
+            rule_id: None,
+            pack_id: None,
+            mode_applied: mode,
+            grant_id: None,
+            reason: "Test".into(),
+            next_step: String::new(),
+            receipt_digest: String::new(),
+            decided_at: Timestamp::now(),
+            key_id: None,
+            signature: None,
+            signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
+        };
+        (attempt, receipt)
+    }
+
+    #[test]
+    fn routine_decisions_never_push_a_blocked_or_watched_one_out_of_the_review_queue() {
+        let mut data = StoreData::default();
+        let mut push = |n: usize, verdict, mode| {
+            let (attempt, receipt) = pair(n, verdict, mode);
+            data.attempts.push(attempt);
+            data.receipts.push(receipt);
+        };
+        push(0, Verdict::Deny, Some(Mode::Block));
+        push(1, Verdict::Allow, Some(Mode::Watch));
+        for n in 2..(MAX_RETAINED_EVENTS + 40) {
+            push(n, Verdict::Allow, None);
+        }
+
+        trim_retained(&mut data);
+
+        let kept: Vec<&str> = data
+            .receipts
+            .iter()
+            .map(|r| r.receipt_id.as_str())
+            .collect();
+        assert!(kept.contains(&"rcp_0"), "the blocked decision stays");
+        assert!(kept.contains(&"rcp_1"), "the watched decision stays");
+        assert_eq!(data.receipts.len(), MAX_RETAINED_EVENTS);
+        assert!(
+            !kept.contains(&"rcp_2"),
+            "the oldest routine decision leaves first"
+        );
+        let attempts: Vec<&str> = data.attempts.iter().map(|a| a.id.as_str()).collect();
+        assert!(attempts.contains(&"att_0") && attempts.contains(&"att_1"));
+        assert_eq!(data.attempts.len(), MAX_RETAINED_EVENTS);
+    }
 }

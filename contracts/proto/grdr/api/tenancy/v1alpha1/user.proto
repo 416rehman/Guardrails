@@ -85,8 +85,8 @@ message UpdatePrivacyConfigRequest {
   optional grdr.common.v1alpha1.IdentityMode identity_mode = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Optional toggle for additive risk scoring.
   optional bool user_risk_scoring = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Optional actor attribution.
-  optional string actor = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  reserved 3;
+  reserved "actor";
 }
 
 // Response for UpdatePrivacyConfig.

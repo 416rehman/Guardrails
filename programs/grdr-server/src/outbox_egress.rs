@@ -8,10 +8,9 @@
 use std::collections::BTreeSet;
 
 use grdr_egress::{EgressPolicy, OrgEgressSettings};
-use grdr_model::{AuditEntry, CodedError};
+use grdr_model::CodedError;
 use grdr_ports::OrgId;
 use jiff::Timestamp;
-use uuid::Uuid;
 
 use super::OutboxWorker;
 #[cfg(test)]
@@ -19,7 +18,7 @@ use super::bootstrap::resolve_org_id;
 #[cfg(test)]
 use super::dispatch::OutboxDestinationSpec;
 use super::engine::egress_policy_for;
-use crate::store::AppState;
+use crate::store::{AppState, AuditActor};
 
 const AUDIT_KIND: &str = "egress.settings.changed";
 pub(crate) const DESTINATIONS_FILE_ACTOR: &str = "destinations-file";
@@ -186,16 +185,13 @@ impl AppState {
         let mut guard = self.inner.write().await;
         guard.audit.insert(
             0,
-            AuditEntry {
-                policy_change: None,
-                id: format!("aud-{}", Uuid::now_v7().simple()),
-                kind: AUDIT_KIND.to_owned(),
-                actor: actor.to_owned(),
-                summary: change.summary(),
-                target: change.org_id.as_str().to_owned(),
-                timestamp: Timestamp::now(),
-                org_id: Some(change.org_id.as_str().to_owned()),
-            },
+            AuditActor::service(actor).entry(
+                Timestamp::now(),
+                AUDIT_KIND.to_owned(),
+                change.org_id.as_str().to_owned(),
+                change.summary(),
+                Some(change.org_id.as_str().to_owned()),
+            ),
         );
         self.persist_store_snapshot(&guard)
     }

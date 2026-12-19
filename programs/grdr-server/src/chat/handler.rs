@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
-use crate::store::{AppState, OutboxMode, org_owns_record};
+use crate::store::{AppState, AuditActor, OutboxMode, org_owns_record};
 
 const TIMESTAMP_HEADER: &str = "x-slack-request-timestamp";
 const SIGNATURE_HEADER: &str = "x-slack-signature";
@@ -206,10 +206,10 @@ pub(super) async fn callback(
         approve: true,
         scope: Some(GrantScope::Once),
         note: Some(APPROVAL_NOTE.to_owned()),
-        actor: Some(principal.clone()),
     };
+    let actor = AuditActor::person(principal.clone());
     match state
-        .decide_approval(&spec.organisation_id, &approval.id, input)
+        .decide_approval_verified(&spec.organisation_id, &approval.id, input, actor)
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),

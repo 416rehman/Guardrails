@@ -58,7 +58,10 @@ pub(crate) fn parse_rest(sections: &SectionMap<'_>) -> Result<ServerRestLimits, 
             "managed_resources_per_collection",
         )?,
         mcp_proposals_per_tenant: req_usize(sections, SECTION, "mcp_proposals_per_tenant")?,
-        audit_ring_total_entries: req_usize(sections, SECTION, "audit_ring_total_entries")?,
+        audit_subject_window_secs: req_u64(sections, SECTION, "audit_subject_window_secs")?,
+        audit_routine_per_subject: req_u32(sections, SECTION, "audit_routine_per_subject")?,
+        audit_subject_windows_max: req_usize(sections, SECTION, "audit_subject_windows_max")?,
+        audit_retention_sweep_secs: req_u64(sections, SECTION, "audit_retention_sweep_secs")?,
     })
 }
 
@@ -264,10 +267,28 @@ pub(crate) fn validate_rest(rest: &ServerRestLimits) -> Result<(), LimitsError> 
             1_000_000,
         ),
         (
-            "audit_ring_total_entries",
-            as_u64(rest.audit_ring_total_entries),
-            500,
-            1_000_000,
+            "audit_subject_window_secs",
+            rest.audit_subject_window_secs,
+            60,
+            86_400,
+        ),
+        (
+            "audit_routine_per_subject",
+            u64::from(rest.audit_routine_per_subject),
+            1,
+            1_000,
+        ),
+        (
+            "audit_subject_windows_max",
+            as_u64(rest.audit_subject_windows_max),
+            1_000,
+            10_000_000,
+        ),
+        (
+            "audit_retention_sweep_secs",
+            rest.audit_retention_sweep_secs,
+            60,
+            86_400,
         ),
     ] {
         let full = format!("{SECTION}.{key}");

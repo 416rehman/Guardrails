@@ -68,6 +68,10 @@ impl Drop for TestDir {
     }
 }
 
+fn actor() -> crate::store::AuditActor {
+    crate::store::AuditActor::person("acc_responder")
+}
+
 fn make_assertion(
     kp: &SigningKeypair,
     rp_id: &str,
@@ -172,7 +176,7 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
     let mut bad_roster = make_v1_roster("org-1", &kp1, &kp2, &prov);
     bad_roster.entries[0].attestation = ApproverAttestationStatus::BackupEligibleSynced;
     assert!(
-        app.respond_register_roster(bad_roster, 2, vec![])
+        app.respond_register_roster(&actor(), bad_roster, 2, vec![])
             .await
             .is_err()
     );
@@ -180,14 +184,14 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
     let mut bad_origin = make_v1_roster("org-1", &kp1, &kp2, &prov);
     bad_origin.origin = "http://insecure.local".into();
     assert!(
-        app.respond_register_roster(bad_origin, 2, vec![])
+        app.respond_register_roster(&actor(), bad_origin, 2, vec![])
             .await
             .is_err()
     );
 
     let v1 = make_v1_roster("org-1", &kp1, &kp2, &prov);
     let d1 = app
-        .respond_register_roster(v1.clone(), 2, vec![])
+        .respond_register_roster(&actor(), v1.clone(), 2, vec![])
         .await
         .expect("v1 registered");
 
@@ -214,7 +218,7 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
         1,
     )];
     assert!(
-        app.respond_execute_kill_command(kill_be.clone(), 1_000)
+        app.respond_execute_kill_command(&actor(), kill_be.clone(), 1_000)
             .await
             .is_err()
     );
@@ -223,7 +227,7 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
         &kp1, &v1.rp_id, &v1.origin, &be_body, 0x05, 0,
     )];
     assert!(
-        app.respond_execute_kill_command(kill_be, 1_000)
+        app.respond_execute_kill_command(&actor(), kill_be, 1_000)
             .await
             .is_err()
     );
@@ -242,7 +246,7 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
         deployment_sig_b64: None,
     };
     assert!(
-        app.respond_execute_kill_command(unsigned_zero.clone(), 1_000)
+        app.respond_execute_kill_command(&actor(), unsigned_zero.clone(), 1_000)
             .await
             .is_err()
     );
@@ -253,7 +257,7 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
         app.signing_key
             .sign_bytes(DEPLOY_KILL_SIG_DOMAIN, &zero_body),
     );
-    app.respond_execute_kill_command(unsigned_zero, 1_000)
+    app.respond_execute_kill_command(&actor(), unsigned_zero, 1_000)
         .await
         .expect("deployment-signed session freeze succeeds");
 
@@ -276,7 +280,7 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
         make_assertion(&kp2, &v1.rp_id, &v1.origin, &req_body, 0x05, 1),
     ];
     let executed = app
-        .respond_execute_kill_command(req, 1_000)
+        .respond_execute_kill_command(&actor(), req, 1_000)
         .await
         .expect("dual-signed revoke executes");
     assert_eq!(
@@ -342,7 +346,7 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
     )];
     assert!(
         reopened
-            .respond_execute_kill_command(replay_req, 1_050)
+            .respond_execute_kill_command(&actor(), replay_req, 1_050)
             .await
             .is_err()
     );
@@ -366,7 +370,7 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
     )];
     assert!(
         reopened
-            .respond_execute_kill_command(long_freeze, 1_050)
+            .respond_execute_kill_command(&actor(), long_freeze, 1_050)
             .await
             .is_err()
     );
@@ -390,7 +394,7 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
     )];
     assert!(
         reopened
-            .respond_execute_kill_command(single_rel, 1_060)
+            .respond_execute_kill_command(&actor(), single_rel, 1_060)
             .await
             .is_err()
     );
@@ -412,6 +416,7 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
     assert!(
         reopened
             .respond_revoke_provider_delegation(
+                &actor(),
                 "org-1",
                 vec![make_assertion(
                     &kp1, &v1.rp_id, &v1.origin, &rot_body, 0x05, 4
@@ -425,6 +430,7 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
     assert!(
         reopened
             .respond_revoke_provider_delegation(
+                &actor(),
                 "org-1",
                 vec![
                     make_assertion(&kp1, &v1.rp_id, &v1.origin, &rot_body, 0x05, 5),
@@ -437,6 +443,7 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
     );
     let revoked_roster = reopened
         .respond_revoke_provider_delegation(
+            &actor(),
             "org-1",
             vec![
                 make_assertion(&kp1, &v1.rp_id, &v1.origin, &rot_body, 0x05, 6),
@@ -537,7 +544,7 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
                 },
             ],
         };
-        app.respond_register_roster(roster.clone(), 2, vec![])
+        app.respond_register_roster(&actor(), roster.clone(), 2, vec![])
             .await
             .unwrap();
         let mut req = SignedServerKillRequest {
@@ -556,7 +563,7 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
         let mut assertion = make_assertion(&prov, &roster.rp_id, &roster.origin, &body, 0x05, idx);
         assertion.key_id = prov_alias_id;
         req.assertions = vec![assertion];
-        let res = app.respond_execute_kill_command(req, 1_000).await;
+        let res = app.respond_execute_kill_command(&actor(), req, 1_000).await;
         if idx <= 5 {
             assert!(res.is_ok(), "provider hit {idx} <= 5 distinct orgs allowed");
         } else {
@@ -1219,7 +1226,7 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
         }],
     };
     assert!(
-        app.respond_register_roster(bad_roster.clone(), 2, vec![])
+        app.respond_register_roster(&actor(), bad_roster.clone(), 2, vec![])
             .await
             .is_err()
     );
@@ -1230,7 +1237,7 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
         role: ApproverRole::OrgResponder,
         attestation: ApproverAttestationStatus::HardwareAttested,
     });
-    app.respond_register_roster(bad_roster.clone(), 2, vec![])
+    app.respond_register_roster(&actor(), bad_roster.clone(), 2, vec![])
         .await
         .unwrap();
 
@@ -1256,7 +1263,7 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
         0x05,
         1,
     )];
-    app.respond_execute_kill_command(req_freeze, 1_000)
+    app.respond_execute_kill_command(&actor(), req_freeze, 1_000)
         .await
         .expect("initial single-signer freeze");
 
@@ -1282,7 +1289,7 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
         1,
     )];
     assert!(
-        app.respond_execute_kill_command(req_trunc, 1_010)
+        app.respond_execute_kill_command(&actor(), req_trunc, 1_010)
             .await
             .is_err(),
         "same-stage TTL truncation must fail"
@@ -1320,7 +1327,7 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
         ),
     ];
     let dual_entry = app
-        .respond_execute_kill_command(req_dual, 1_020)
+        .respond_execute_kill_command(&actor(), req_dual, 1_020)
         .await
         .expect("dual-signed freeze");
     assert!(dual_entry.dual_signed);
@@ -1348,7 +1355,7 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
         3,
     )];
     assert!(
-        app.respond_execute_kill_command(req_overwrite, 1_030)
+        app.respond_execute_kill_command(&actor(), req_overwrite, 1_030)
             .await
             .is_err()
     );
@@ -1376,7 +1383,7 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
         4,
     )];
     assert!(
-        app.respond_execute_kill_command(req_rel_1, 1_040)
+        app.respond_execute_kill_command(&actor(), req_rel_1, 1_040)
             .await
             .is_err()
     );
@@ -1565,7 +1572,7 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
     let kp2 = SigningKeypair::generate().expect("kp2");
     let prov = SigningKeypair::generate().expect("prov");
     let roster = make_v1_roster("org-acme", &kp1, &kp2, &prov);
-    app.respond_register_roster(roster, 2, vec![])
+    app.respond_register_roster(&actor(), roster, 2, vec![])
         .await
         .expect("register org-acme roster");
 
@@ -1586,7 +1593,7 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
         app.signing_key
             .sign_bytes(DEPLOY_KILL_SIG_DOMAIN, &kill_body),
     );
-    app.respond_execute_kill_command(kill_req, 1_000)
+    app.respond_execute_kill_command(&actor(), kill_req, 1_000)
         .await
         .expect("org-acme session kill");
 
@@ -1604,7 +1611,6 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
         UpdatePrivacyConfigInput {
             identity_mode: Some(IdentityMode::Pseudonymous),
             user_risk_scoring: Some(false),
-            actor: Some("usr_acme".into()),
         },
         &acme_auth,
     )

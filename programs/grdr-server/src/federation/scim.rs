@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::auth::AuthContext;
 
 use super::runtime::{
-    OrphanOutcome, api_bad_request, api_conflict, api_not_found, auth_actor, console_caller,
+    OrphanOutcome, api_bad_request, api_conflict, api_not_found, audit_actor, console_caller,
     orphan_sponsor_instances, push_bounded_ssf_event, update_tenant_persisted,
 };
 use super::scim_resources::{
@@ -144,7 +144,7 @@ pub async fn create_scim_user(
     st.append_audit(
         &ctx.tenant_id,
         "scim.user.provisioned",
-        auth_actor(auth.as_deref()),
+        &audit_actor(auth.as_deref())?,
         format!("Provisioned SCIM sponsor `{}`", wire.user_name),
         id,
     )
@@ -263,7 +263,7 @@ pub async fn patch_scim_user(
         } else {
             "scim.user.deprovisioned"
         },
-        auth_actor(auth.as_deref()),
+        &audit_actor(auth.as_deref())?,
         format!(
             "SCIM user `{id}` active={next_active}, orphaned={}",
             orphaned.len()
@@ -353,7 +353,7 @@ pub async fn delete_scim_user(
     st.append_audit(
         &ctx.tenant_id,
         "scim.user.deleted",
-        auth_actor(auth.as_deref()),
+        &audit_actor(auth.as_deref())?,
         format!(
             "Deleted SCIM sponsor `{id}`, orphaned {} instances",
             orphaned.len()

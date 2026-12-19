@@ -150,7 +150,18 @@ pub struct ExportOcsfResponse {
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct ExportAuditJsonlRequest {}
+pub struct ExportAuditJsonlRequest {
+    #[prost(string, tag = "1")]
+    pub from: String,
+    #[prost(string, tag = "2")]
+    pub until: String,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "page_token")]
+    pub page_token: String,
+    #[prost(uint32, tag = "4")]
+    #[serde(alias = "page_size")]
+    pub page_size: u32,
+}
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -162,6 +173,9 @@ pub struct ExportAuditJsonlResponse {
     pub content_type: String,
     #[prost(string, tag = "3")]
     pub payload: String,
+    #[prost(string, tag = "4")]
+    #[serde(alias = "next_page_token")]
+    pub next_page_token: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

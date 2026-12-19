@@ -1,0 +1,29 @@
+{
+  "kinds": [
+    { "kind": "approval.granted", "class": "security", "target": "approval" },
+    { "kind": "approval.denied", "class": "security", "target": "approval" },
+    { "kind": "finding.lifecycle_updated", "class": "security", "target": "finding" },
+    { "kind": "policy.rule.created", "class": "security", "target": "rule" },
+    { "kind": "policy.rule.updated", "class": "security", "target": "rule" },
+    { "kind": "policy.rule.mode_updated", "class": "security", "target": "rule" },
+    { "kind": "policy.rule.deleted", "class": "security", "target": "rule" },
+    { "kind": "device.enrolled", "class": "security", "target": "device", "limit_by": "credential" },
+    { "kind": "device.reenrolled", "class": "security", "target": "device" },
+    { "kind": "device.revoked", "class": "security", "target": "device" },
+    { "kind": "device.left", "class": "security", "target": "device" },
+    { "kind": "device.checkin_refused", "class": "routine", "target": "device", "limit_by": "device" },
+    { "kind": "device.update_report", "class": "routine", "target": "device", "limit_by": "device" },
+    { "kind": "device.admitted", "class": "security", "target": "device" },
+    { "kind": "device.released", "class": "security", "target": "device" },
+    { "kind": "device.pending", "class": "security", "target": "device" },
+    { "kind": "device.key_rotated", "class": "security", "target": "device" },
+    { "kind": "device.reenrolment_allowed", "class": "security", "target": "device" },
+    { "kind": "device.checkin_denied", "class": "routine", "limit_by": "source" },
+    { "kind": "device.commands_denied", "class": "routine", "limit_by": "source" },
+    { "kind": "device.enrol_denied", "class": "routine", "limit_by": "source" },
+    { "kind": "device.ingest_denied", "class": "routine", "limit_by": "source" },
+    { "kind": "device.rotation_denied", "class": "routine", "limit_by": "source" },
+    { "kind": "device.token_denied", "class": "routine", "limit_by": "source" },
+    { "kind": "device.update_report_denied", "class": "routine", "limit_by": "source" }
+  ]
+}

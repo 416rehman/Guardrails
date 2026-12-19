@@ -17,13 +17,12 @@ use grdr_model::error::CODE_POLICY_DENIED;
 use grdr_proto::common::ErrorClass;
 use grdr_schema::access::catalogue;
 use jiff::Timestamp;
-use uuid::Uuid;
 
 use super::custom_roles::CustomRole;
 use crate::auth::{AuthContext, PrincipalKind};
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::step_up::require_step_up;
-use crate::store::AppState;
+use crate::store::{AppState, AuditActor};
 
 /// One custom role change, with the role as it was and as it is.
 pub(crate) enum RoleChange<'a> {
@@ -95,17 +94,17 @@ pub(crate) fn check(
 
 /// The audit record of `change`: the organisation, realm and kind of actor, the role's permission
 /// digests before and after, and whether it widened.
-pub(crate) fn audit_entry(auth: &AuthContext, change: &RoleChange<'_>) -> AuditEntry {
-    AuditEntry {
-        id: format!("aud_{}", Uuid::now_v7().simple()),
-        timestamp: Timestamp::now(),
-        kind: change.operation().to_owned(),
-        actor: auth.principal_id.clone(),
-        summary: summary(auth, change),
-        target: format!("org/{}/role/{}", auth.tenant_id, change.role_id()),
-        org_id: Some(auth.tenant_id.clone()),
-        policy_change: None,
-    }
+pub(crate) fn audit_entry(
+    auth: &AuthContext,
+    change: &RoleChange<'_>,
+) -> Result<AuditEntry, ApiError> {
+    Ok(AuditActor::from_auth(auth)?.entry(
+        Timestamp::now(),
+        change.operation().to_owned(),
+        format!("org/{}/role/{}", auth.tenant_id, change.role_id()),
+        summary(auth, change),
+        Some(auth.tenant_id.clone()),
+    ))
 }
 
 fn summary(auth: &AuthContext, change: &RoleChange<'_>) -> String {

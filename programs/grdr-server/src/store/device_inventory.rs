@@ -4,12 +4,10 @@
 use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
-    ArtifactEntry, AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest,
-    DeviceCheckinResponse, Grant, IdentityMode, KillSwitchState, SignatureStatus, verify_grant,
-    verify_pack,
+    ArtifactEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest, DeviceCheckinResponse,
+    Grant, IdentityMode, KillSwitchState, SignatureStatus, verify_grant, verify_pack,
 };
 use jiff::Timestamp;
-use uuid::Uuid;
 
 use crate::aip::collections::{
     ARTIFACT_FILTERS, AgentInventoryRow, DEVICE_FILTERS, McpInventoryRow,
@@ -22,7 +20,7 @@ use crate::rpc::check_filter_privacy;
 use super::device_admission::unaudited_change;
 use super::device_credentials::{DeviceCredentials, EnrolRollback, forbidden, invalid_proof};
 use super::users::{collect_sorted_artifacts, mask_devices};
-use super::{AppState, StoreData};
+use super::{AppState, AuditActor, StoreData};
 
 const ERROR_CODE_PREFIX: &str = "GRDR-";
 const ERROR_CODE_MAX_LEN: usize = 32;
@@ -170,52 +168,42 @@ impl AppState {
             let mut audit = Vec::new();
             let code_now = device.last_refusal.as_ref().map(|r| r.code.as_str());
             if let Some(code) = code_now.filter(|_| code_now != code_before) {
-                audit.push(AuditEntry {
-                    id: format!("aud_{}", Uuid::now_v7().simple()),
-                    timestamp: now,
-                    kind: "device.checkin_refused".into(),
-                    actor: device.id.clone(),
-                    summary: format!("Endpoint {} refused a check-in reply ({code})", device.id),
-                    target: device.id.clone(),
-                    org_id: Some(device_org.clone()),
-                    policy_change: None,
-                });
+                audit.push(AuditActor::device(device.id.clone()).entry(
+                    now,
+                    "device.checkin_refused",
+                    device.id.clone(),
+                    format!("Endpoint {} refused a check-in reply ({code})", device.id),
+                    Some(device_org.clone()),
+                ));
             }
             if endpoint.enrol_token.is_some() || previous.is_none() {
                 audit.insert(
                     0,
-                    AuditEntry {
-                        id: format!("aud_{}", Uuid::now_v7().simple()),
-                        timestamp: now,
-                        kind: if previous.is_some() {
+                    AuditActor::device(device.id.clone()).entry(
+                        now,
+                        if previous.is_some() {
                             "device.reenrolled"
                         } else {
                             "device.enrolled"
-                        }
-                        .into(),
-                        actor: device.id.clone(),
-                        summary: format!(
+                        },
+                        device.id.clone(),
+                        format!(
                             "Enrolled endpoint {} ({} agents)",
                             device.id,
                             device.agents.len()
                         ),
-                        target: device.id.clone(),
-                        org_id: Some(device_org.clone()),
-                        policy_change: None,
-                    },
+                        Some(device_org.clone()),
+                    ),
                 );
             }
             if left_from.is_some() {
-                audit.push(AuditEntry {
-                    id: format!("aud_{}", Uuid::now_v7().simple()),
-                    timestamp: now,
-                    kind: "device.left".into(),
-                    actor: device.id.clone(),
-                    summary: format!("Endpoint {} left the organisation", device.id),
-                    target: device.id.clone(),
-                    org_id: Some(device_org.clone()),
-                    policy_change: None,
-                });
+                audit.push(AuditActor::device(device.id.clone()).entry(
+                    now,
+                    "device.left",
+                    device.id.clone(),
+                    format!("Endpoint {} left the organisation", device.id),
+                    Some(device_org.clone()),
+                ));
             }
             if let Err(err) = self.append_endpoint_audit(&mut guard, &audit) {
                 if let Some(storage) = &self.storage {
@@ -404,12 +392,11 @@ impl AppState {
 
         let mut guard = self.inner.write().await;
         let device_org = guard.org_for_device(&device_id).to_owned();
-        let audit = AuditEntry {
-            id: format!("aud_{}", Uuid::now_v7().simple()),
-            timestamp: now,
-            kind: "device.update_report".into(),
-            actor: device_id.clone(),
-            summary: format!(
+        let audit = AuditActor::device(device_id.clone()).entry(
+            now,
+            "device.update_report",
+            device_id.clone(),
+            format!(
                 "Update {} {}: {} -> {} (slot {})",
                 report.channel,
                 report.outcome,
@@ -417,10 +404,8 @@ impl AppState {
                 report.target_version,
                 report.active_slot
             ),
-            target: device_id.clone(),
-            org_id: Some(device_org.clone()),
-            policy_change: None,
-        };
+            Some(device_org.clone()),
+        );
 
         self.append_endpoint_audit(&mut guard, &[audit])?;
         if !guard

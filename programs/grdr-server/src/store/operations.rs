@@ -20,8 +20,8 @@ use jiff::Timestamp;
 use crate::auth::{AuthContext, DEFAULT_TENANT};
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 
-use super::AppState;
 use super::kv::DurableKv;
+use super::{AppState, AuditActor};
 
 const CANCEL_AUDIT_KIND: &str = "operation.cancelled";
 
@@ -170,7 +170,7 @@ impl AppState {
         self.audit_org_endpoint(
             journal_org(&auth.tenant_id),
             CANCEL_AUDIT_KIND,
-            &auth.principal_id,
+            &AuditActor::from_auth(auth)?,
             &format!("operations/{job_id}"),
             &summary,
         )
