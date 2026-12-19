@@ -249,7 +249,7 @@ mod tests {
             strategy: ContainmentStrategy::WrapAgent,
             landlock_rw_paths: vec!["/work".into()],
             landlock_deny_paths: Vec::new(),
-            seccomp_denied_syscalls: vec!["ptrace"],
+            seccomp_denied_syscalls: vec!["ptrace".into()],
             cgroup_memory_bytes: 0,
             cgroup_pids_max: 0,
             unshare_network_except_proxy: true,

@@ -26,6 +26,8 @@ mod offline_bundle_tests;
 #[cfg(test)]
 mod operations_pg_tests;
 #[cfg(test)]
+mod realm_isolation_tests;
+#[cfg(test)]
 mod rollout_race_tests;
 #[cfg(test)]
 mod step_up_tests;
