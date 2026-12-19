@@ -27,6 +27,7 @@ mod render;
 mod replay;
 mod request;
 mod request_ctx;
+mod request_effects;
 mod session_eval;
 mod signals;
 mod signals_scan;
@@ -85,6 +86,7 @@ pub use request::{
     RequestBuildOptions, SessionFreezeState, SkillRequestMeta, VerificationHints,
     build_cedar_request_with_options,
 };
+pub use request_effects::EffectRequest;
 pub use verdict::{VerdictEvalConfig, VerdictEvalOutput, resolve_verdict};
 pub use views::{
     AdvancedRuleAst, PrincipalFilter, RecursionFilter, RuleAnnotations, SimpleRuleView,

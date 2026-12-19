@@ -9,7 +9,7 @@ The evaluation engine program (`grdr-engine`), the `grdr` command line (offline 
 ## What it does
 
 - **Policy** (`policy`): loads Cedar policy packs, applies Grants and the kill switch, and returns a Verdict and Receipt data. It ships the Essentials pack. `Engine` keeps per-session state between calls.
-- **Analyse** (`analyze`): turns raw input into facts a rule can use. It parses POSIX shell, PowerShell and cmd command lines, classifies paths and network targets, scans content for secrets and decodes nested encodings within fixed budgets.
+- **Analyse** (`analyze`): turns raw input into facts a rule can use. It parses POSIX shell, PowerShell and cmd command lines, classifies paths and network targets, scans content for secrets and decodes nested encodings within fixed budgets. It also reads what a command or tool-server call will write, send or delete from the argument roles in [`packs/lists/argument-roles.yaml`](../../packs/lists/), so the Essentials rules judge the effect rather than the spelling.
 - **Detect** (`detect`): runs detection rules written in a Sigma-like YAML form, checks pack signatures and handles the kill switch.
 - **Session** (`session`): tracks what happened earlier in a session (for example a secret was read, then data left), applies session rules, and keeps the enforcement overlay (`overlay`) separate from [`grdr-session-join`](../grdr-session-join/).
 - **Audit** (`audit`): hash commitments and hash trees (Merkle trees, which let you prove one record belongs to a log without showing the rest) for the tamper-evident log.
