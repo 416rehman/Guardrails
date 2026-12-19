@@ -24,6 +24,7 @@ static EMBEDDED_CODEC_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::ne
 struct ExtractedHookFields {
     event: Option<String>,
     tool: Option<String>,
+    mcp_server: Option<String>,
     command: Option<String>,
     file_path: Option<String>,
     url: Option<String>,
@@ -250,6 +251,16 @@ fn extract_tool_input_obj<'a>(
     None
 }
 
+/// The object holding the tool's own arguments when the agent nests them one level further down.
+fn nested_parameters<'a>(
+    input_obj: &'a Map<String, Value>,
+    table: &HookDialectTable,
+) -> Option<&'a Map<String, Value>> {
+    field_keys(table, "tool_input", false)
+        .iter()
+        .find_map(|key| input_obj.get(key.as_str()).and_then(Value::as_object))
+}
+
 fn extract_slot(
     root_obj: &Map<String, Value>,
     input_obj: Option<&Map<String, Value>>,
@@ -268,7 +279,15 @@ fn extract_fields(root_obj: &Map<String, Value>, table: &HookDialectTable) -> Ex
         first_string_for_keys(root_obj, field_keys(table, "event", true), true).or_else(|| {
             first_string_for_keys(root_obj, field_keys(table, "fallback_event", true), true)
         });
-    let tool = first_string_for_keys(root_obj, field_keys(table, "tool", true), true);
+    let tool =
+        first_string_for_keys(root_obj, field_keys(table, "tool", true), true).or_else(|| {
+            input_ref
+                .and_then(|obj| first_string_for_keys(obj, field_keys(table, "tool", false), true))
+        });
+    let mcp_server = input_ref
+        .and_then(|obj| first_string_for_keys(obj, field_keys(table, "mcp_server", false), true));
+    let params = input_ref.and_then(|obj| nested_parameters(obj, table));
+    let input_ref = params.or(input_ref);
     let command = extract_slot(root_obj, input_ref, table, "command");
     let file_path = extract_slot(root_obj, input_ref, table, "file_path");
     let url = extract_slot(root_obj, input_ref, table, "url").or_else(|| {
@@ -283,6 +302,7 @@ fn extract_fields(root_obj: &Map<String, Value>, table: &HookDialectTable) -> Ex
     ExtractedHookFields {
         event,
         tool,
+        mcp_server,
         command,
         file_path,
         url,
@@ -413,9 +433,14 @@ fn map_harness_action(
                 .or(fields.command.as_deref())
                 .or(fields.file_path.as_deref())
                 .or(fields.prompt.as_deref());
-            match (tool_raw.is_empty(), arg) {
-                (false, Some(a)) if a != tool_raw => format!("{tool_raw} {a}"),
-                (false, _) => tool_raw.to_owned(),
+            let tool = [fields.mcp_server.as_deref().unwrap_or(""), tool_raw]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            match (tool.is_empty(), arg) {
+                (false, Some(a)) if a != tool => format!("{tool} {a}"),
+                (false, _) => tool,
                 (true, Some(a)) => a.to_owned(),
                 (true, None) => tool_label.to_owned(),
             }

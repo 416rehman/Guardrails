@@ -16,7 +16,8 @@ use grdr_model::{
 };
 use grdr_ports::{LocalFsPort, validate_safe_rel_path};
 
-use crate::catalogue::AgentManifest;
+use crate::catalogue::{AgentManifest, HookInstallLayout};
+use crate::install_layout;
 use crate::parse::{
     display_path, extract_mcp_servers_by_key, extract_toml_mcp_headers, json_contains_hook_command,
     read_json,
@@ -116,7 +117,14 @@ pub(crate) fn scan_manifest_filesystem_routes(
         && validate_safe_rel_path(&manifest.hook.config_rel, false, false, false).is_ok()
     {
         let hook_cfg = home_dir.join(&manifest.hook.config_rel);
-        if fs.is_regular_file_nofollow(&hook_cfg) {
+        if manifest.hook.install_layout != HookInstallLayout::JsonFile {
+            if install_layout::status_installed(manifest, home_dir, hook_command, fs)
+                .is_ok_and(|installed| installed)
+            {
+                matched_routes.push(format!("hook:{}", manifest.hook.config_rel));
+                *hook_installed = true;
+            }
+        } else if fs.is_regular_file_nofollow(&hook_cfg) {
             matched_routes.push(format!("hook:{}", manifest.hook.config_rel));
             if let Ok(val) = read_json(&hook_cfg, fs)
                 && json_contains_hook_command(&val, &manifest.hook.root_key, hook_command)

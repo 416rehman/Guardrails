@@ -13,6 +13,7 @@ pub mod blocks_scan;
 pub mod canary;
 mod canary_exec;
 pub mod catalogue;
+mod catalogue_hook;
 mod catalogue_keys;
 mod catalogue_parse;
 pub mod cred_inventory;
@@ -28,6 +29,7 @@ pub mod importers;
 pub mod install;
 mod install_entries;
 mod install_journal;
+mod install_layout;
 mod json_edit;
 pub mod lineage;
 pub mod mdm_render;
@@ -61,9 +63,9 @@ pub use canary::{
     verify_hook_canary_exec, verify_hook_canary_with_passive,
 };
 pub use catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentFlagMode, AgentIcon, AgentManifest,
-    AgentRoutes, AgentSupportTier, BuildingBlockCatalogue, BuildingBlockManifest,
-    EcosystemPackages, HookEntryStyle, HookFormat, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
+    AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentIcon, AgentManifest, AgentRoutes,
+    AgentSupportTier, BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages,
+    HookEntryStyle, HookFormat, HookInstallLayout, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
     SandboxDelegation, TimeoutUnit,
 };
 pub use discover::{
@@ -81,7 +83,7 @@ pub use endpoints_creds::{
 };
 pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
 pub use hook_dialects::{
-    AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_CLASSIFICATION_SCHEMA,
+    AUTO_DETECT_NAME, BlockSignal, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_CLASSIFICATION_SCHEMA,
     HookDialectSpec, HookDialectTable, HookFieldKeys, HookFormatState, HookResponseFormat,
     SESSION_SLOT,
 };

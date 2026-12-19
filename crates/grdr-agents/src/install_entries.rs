@@ -9,7 +9,7 @@ use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::catalogue::{AgentCatalogue, AgentFlagMode, AgentManifest, HookEntryStyle, TimeoutUnit};
+use crate::catalogue::{AgentCatalogue, AgentManifest, HookEntryStyle, TimeoutUnit};
 use crate::json_edit::insert_array_entries_preserving_spans;
 use crate::parse::{json_value_contains_hook_command, runs_hook_command};
 
@@ -344,12 +344,22 @@ pub(crate) fn format_hook_command(
     hook_command: &str,
     event_key: &str,
 ) -> String {
-    match manifest.hook.agent_flag {
-        AgentFlagMode::Append => {
-            format!("{hook_command} --agent {} --event {event_key}", manifest.id)
-        }
-        AgentFlagMode::Omit => format!("{hook_command} --event {event_key}"),
-    }
+    hook_command_argv(manifest, hook_command, event_key).join(" ")
+}
+
+/// The same command as separate arguments, for an agent that starts it without a shell.
+pub(crate) fn hook_command_argv(
+    manifest: &AgentManifest,
+    hook_command: &str,
+    event_key: &str,
+) -> Vec<String> {
+    vec![
+        hook_command.to_owned(),
+        "--agent".to_owned(),
+        manifest.id.clone(),
+        "--event".to_owned(),
+        event_key.to_owned(),
+    ]
 }
 
 pub(crate) fn build_entry_for_manifest(

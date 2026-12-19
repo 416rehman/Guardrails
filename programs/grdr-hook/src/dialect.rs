@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use grdr_fastpath::FastActionClass;
 use grdr_wire::messages::WireVerdict;
 
+pub use crate::dialect_pack::BlockSignal;
 use crate::dialect_pack::{AUTO_AGENT, DialectRegistry, DialectSpec, ResponseEnvelope};
 
 /// Control point of an event the agent asks about before the action runs.
@@ -86,6 +87,11 @@ impl HookDialect {
     #[must_use]
     pub fn modify_field(self) -> &'static str {
         self.0.modify_field
+    }
+
+    #[must_use]
+    pub fn block_signal(self) -> BlockSignal {
+        self.0.block_signal
     }
 }
 
@@ -280,6 +286,12 @@ pub fn format_dialect_decision_ext(
         ResponseEnvelope::PermissionDecision => format!(
             "{{\"permissionDecision\":\"{decision}\",\"permissionDecisionReason\":\"{esc_reason}\"{modify_prop}{approval_props}}}"
         ),
+        ResponseEnvelope::CancelFlag => match verdict {
+            WireVerdict::Allow => "{\"cancel\":false}".to_owned(),
+            WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified => {
+                format!("{{\"cancel\":true,\"errorMessage\":\"{esc_reason}\"{approval_props}}}")
+            }
+        },
     }
 }
 

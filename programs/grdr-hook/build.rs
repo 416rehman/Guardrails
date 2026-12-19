@@ -12,7 +12,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use grdr_agents::{
-    AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, HookDialectTable, HookResponseFormat,
+    AUTO_DETECT_NAME, BlockSignal, CLASSIFICATION_KEYS, FIELD_SLOTS, HookDialectTable,
+    HookResponseFormat,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -71,6 +72,11 @@ fn render(table: &HookDialectTable) -> Result<String, std::fmt::Error> {
             "        response_format: ResponseEnvelope::{},",
             envelope_variant(d.response_format)
         )?;
+        writeln!(
+            code,
+            "        block_signal: BlockSignal::{},",
+            block_signal_variant(d.block_signal)
+        )?;
         writeln!(code, "        modify_field: {:?},", d.modify_field)?;
         writeln!(code, "        default_event: {:?},", d.default_event)?;
         writeln!(code, "    }},")?;
@@ -98,6 +104,14 @@ fn envelope_variant(format: HookResponseFormat) -> &'static str {
         HookResponseFormat::ContinuePermission => "ContinuePermission",
         HookResponseFormat::DecisionReason => "DecisionReason",
         HookResponseFormat::PermissionDecision => "PermissionDecision",
+        HookResponseFormat::CancelFlag => "CancelFlag",
+    }
+}
+
+fn block_signal_variant(signal: BlockSignal) -> &'static str {
+    match signal {
+        BlockSignal::ExitCode => "ExitCode",
+        BlockSignal::Reply => "Reply",
     }
 }
 

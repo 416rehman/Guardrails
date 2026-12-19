@@ -149,7 +149,8 @@ Facts come from briefs 15, 16, 27, 36, g02 and h03 (their verification sections)
 | goose (3) | `PreToolUse` | Yes | No | No | `on_failure: block` | Open | 30 s |
 | OpenHands (3) | `PreToolUse` | Exit 2 | No | n/d | None | Open | n/d |
 | opencode and forks (3) | Plugin `tool.execute.before`; `permission.asked` observed | Throw | No | Mutate arguments | In-process: a throw blocks | n/a | n/a |
-| Cline (3) | SDK plugin `beforeTool` | Yes | No | Yes | `hookErrorMode: "throw"` | Open | 3 s |
+| Cline (3) | Per-event executables (`PreToolUse`, in `~/Documents/Cline/Hooks`; macOS and Linux only), or SDK plugin `beforeTool` | Stdout `{"cancel": true}`; the exit status is ignored | No | Yes | SDK plugin: `hookErrorMode: "throw"` | Open | 3 s |
+| Windsurf (2) | `pre_read_code`, `pre_write_code`, `pre_run_command`, `pre_mcp_tool_use`; observed: the `post_*` events | Exit 2 | No | n/d | n/d | n/d | n/d |
 | Zed, JetBrains and other ACP hosts (2) | None; the conductor of section 13 | | | | | | |
 | Amp, Hermes, OpenClaw, Aider, Continue, Warp, Roo, Kilo, Junie, Amazon Q | Hook surface not verified from vendor documents (Amp's managed-settings paths are known; Hermes and OpenClaw appear only in other vendors' connector lists, g02). Sensor, MCP broker and proxy only until a brief covers them | | | | | | |
 
