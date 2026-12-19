@@ -332,17 +332,20 @@ impl AppState {
             StorageBackend::Memory => None,
             StorageBackend::Ha {
                 postgres_dsn,
+                operator_postgres_dsn,
                 object_store_dir,
                 state_dir,
             } => Some(Arc::new(EmbeddedStorage::open_ha(
                 state_dir,
                 object_store_dir,
                 postgres_dsn,
+                operator_postgres_dsn,
                 policy,
                 trust,
             )?)),
             StorageBackend::Distributed {
                 postgres_dsn,
+                operator_postgres_dsn,
                 nats_url,
                 object_store_dir,
                 state_dir,
@@ -350,6 +353,7 @@ impl AppState {
                 state_dir,
                 object_store_dir,
                 postgres_dsn,
+                operator_postgres_dsn,
                 nats_url,
                 policy,
                 trust,

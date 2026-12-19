@@ -18,6 +18,7 @@ pub(crate) struct TargetFlags {
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) object_store_dir: Option<PathBuf>,
     pub(crate) postgres_dsn: Option<String>,
+    pub(crate) operator_postgres_dsn: Option<String>,
     pub(crate) nats_url: Option<String>,
     pub(crate) outbox_key_file: Option<PathBuf>,
 }
@@ -29,6 +30,7 @@ pub(crate) struct TargetSettings {
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) object_store_dir: Option<PathBuf>,
     pub(crate) postgres_dsn: Option<Zeroizing<String>>,
+    pub(crate) operator_postgres_dsn: Option<Zeroizing<String>>,
     pub(crate) bus_url: Option<String>,
     pub(crate) bus_credentials: Option<Zeroizing<String>>,
     pub(crate) ca_pem: Option<String>,
@@ -40,12 +42,14 @@ pub(crate) fn resolve_target(
     flags: TargetFlags,
 ) -> Result<TargetSettings, CodedError> {
     let dsn = flags.postgres_dsn.map(Zeroizing::new);
+    let operator_dsn = flags.operator_postgres_dsn.map(Zeroizing::new);
     let Some(config) = config else {
         return Ok(TargetSettings {
             profile: flags.to,
             data_dir: flags.data_dir,
             object_store_dir: flags.object_store_dir,
             postgres_dsn: dsn,
+            operator_postgres_dsn: operator_dsn,
             bus_url: flags.nats_url,
             bus_credentials: None,
             ca_pem: None,
@@ -55,7 +59,8 @@ pub(crate) fn resolve_target(
     let env = |name: &str| std::env::var(name).ok();
     let boot =
         BootSettings::load_installed(Some(config), &env, &verify_boot_file_trust)?.resolve()?;
-    let refs = boot.resolve_references(dsn, None, None, None, &verify_boot_file_trust)?;
+    let refs =
+        boot.resolve_references(dsn, operator_dsn, None, None, None, &verify_boot_file_trust)?;
     if boot.profile == ProfileKind::Embedded {
         return Err(CodedError::new(
             CODE_MIGRATE_INVALID_TARGET,
@@ -101,6 +106,7 @@ pub(crate) fn resolve_target(
         data_dir,
         object_store_dir,
         postgres_dsn: refs.database_dsn,
+        operator_postgres_dsn: refs.operator_database_dsn,
         bus_url,
         bus_credentials: refs.bus_credentials,
         ca_pem: refs.ca_pem,
@@ -160,6 +166,7 @@ mod tests {
                 data_dir: None,
                 object_store_dir: Some(PathBuf::from("objects")),
                 postgres_dsn: Some("postgres://grdr@db/grdr".into()),
+                operator_postgres_dsn: None,
                 nats_url: None,
                 outbox_key_file: None,
             },

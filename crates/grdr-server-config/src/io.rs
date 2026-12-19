@@ -27,6 +27,7 @@ pub struct BootTokens {
 
 pub struct BootReferences {
     pub database_dsn: Option<Zeroizing<String>>,
+    pub operator_database_dsn: Option<Zeroizing<String>>,
     pub bus_credentials: Option<Zeroizing<String>>,
     pub tokens: BootTokens,
     pub ca_pem: Option<String>,
@@ -51,10 +52,25 @@ impl BootConfig {
         Ok((database_dsn, ca_pem))
     }
 
+    /// Resolves the operator realm's PostgreSQL DSN, which logs in as its own database role.
+    pub fn resolve_operator_database(
+        &self,
+        operator_database_dsn: Option<Zeroizing<String>>,
+        trust: BootFileTrust<'_>,
+    ) -> Result<Option<Zeroizing<String>>, CodedError> {
+        resolve_secret(
+            "operator PostgreSQL DSN",
+            operator_database_dsn,
+            self.operator_database_dsn_file.as_deref(),
+            trust,
+        )
+    }
+
     /// Reads the credentials and trust anchors needed before starting the server.
     pub fn resolve_references(
         &self,
         database_dsn: Option<Zeroizing<String>>,
+        operator_database_dsn: Option<Zeroizing<String>>,
         api: Option<Zeroizing<String>>,
         operator: Option<Zeroizing<String>>,
         enrolment: Option<Zeroizing<String>>,
@@ -63,6 +79,7 @@ impl BootConfig {
         let (database_dsn, ca_pem) = self.resolve_database_and_ca(database_dsn, trust)?;
         Ok(BootReferences {
             database_dsn,
+            operator_database_dsn: self.resolve_operator_database(operator_database_dsn, trust)?,
             bus_credentials: self
                 .bus_credentials_file
                 .as_deref()

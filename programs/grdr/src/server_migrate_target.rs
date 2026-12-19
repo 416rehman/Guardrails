@@ -7,10 +7,10 @@ use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
 use grdr_model::CodedError;
 use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{
-    FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, OutboxImportPort,
-    OutboxRowCount, ProfileKind, SingleCtx, TenantCtx,
+    FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, OperatorKvRepo,
+    OutboxImportPort, OutboxRowCount, ProfileKind, SingleCtx, TenantCtx,
 };
-use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
+use grdr_rel_postgres::{PostgresConfig, PostgresOperatorStore, PostgresRelationalStore};
 use grdr_server_config::state_layout::{EVENT_STORE_LEASE, IMPORT_LEASE};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -48,6 +48,8 @@ pub(super) struct Marker {
 /// The cluster a migration writes into.
 pub(super) struct Targets {
     pub(super) relational: Arc<PostgresRelationalStore>,
+    /// The operator realm's own database connection; the tenant one holds no grant on it.
+    pub(super) operator: Arc<dyn OperatorKvRepo>,
     /// The database's lease table, through which the import fences off cluster servers.
     pub(super) leases: Arc<dyn JobPort>,
     pub(super) bus: Option<NatsJetStreamBus>,
@@ -96,6 +98,15 @@ pub(super) fn required_targets(
     if opts.postgres_dsn.is_none_or(|d| d.trim().is_empty()) {
         return Err(missing("--postgres-dsn", "GRDR_POSTGRES_DSN"));
     }
+    if opts
+        .operator_postgres_dsn
+        .is_none_or(|d| d.trim().is_empty())
+    {
+        return Err(missing(
+            "--operator-postgres-dsn",
+            "GRDR_OPERATOR_POSTGRES_DSN",
+        ));
+    }
     if profile == ProfileKind::Distributed && opts.nats_url.is_none_or(|u| u.trim().is_empty()) {
         return Err(missing("--nats-url", "GRDR_NATS_URL"));
     }
@@ -111,6 +122,7 @@ pub(super) fn preflight_gate(
 ) -> Result<(), CodedError> {
     let mut pf = PreflightOptions::for_profile(profile.as_str());
     pf.postgres_dsn = opts.postgres_dsn;
+    pf.operator_postgres_dsn = opts.operator_postgres_dsn;
     pf.boot_ca_pem = opts.ca_pem;
     pf.nats_url = opts.nats_url;
     pf.nats_credentials = opts.nats_credentials;
@@ -148,6 +160,13 @@ pub(super) fn connect(
     let config = PostgresConfig::parse_dsn_for_policy(dsn, policy, opts.ca_pem)?;
     let relational = Arc::new(PostgresRelationalStore::connect(config)?);
     relational.check_runtime_schema()?;
+    let operator_config = PostgresOperatorStore::config_for(
+        dsn,
+        opts.operator_postgres_dsn.unwrap_or_default(),
+        policy,
+        opts.ca_pem,
+    )?;
+    let operator = Arc::new(PostgresOperatorStore::connect(operator_config)?);
     let bus = match profile {
         ProfileKind::Distributed => {
             let url = opts.nats_url.unwrap_or_default();
@@ -157,6 +176,7 @@ pub(super) fn connect(
         ProfileKind::Embedded | ProfileKind::Ha => None,
     };
     Ok(Targets {
+        operator,
         leases: relational.clone(),
         outbox_rows: relational.clone(),
         relational,

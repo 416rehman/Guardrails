@@ -3,7 +3,9 @@
 
 use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
 use grdr_ports::transport::{BackendConnection, BackendTransportPolicy, s3_endpoint_verification};
-use grdr_rel_postgres::{POSTGRES_MIGRATIONS, PostgresConfig, PostgresTransport};
+use grdr_rel_postgres::{
+    POSTGRES_MIGRATIONS, PostgresConfig, PostgresOperatorStore, PostgresTransport,
+};
 
 use crate::server_preflight::nats_probes;
 use crate::server_preflight::pg_tls_probes;
@@ -119,6 +121,9 @@ impl BackendProbe<'_> {
                     )));
                     pg_tls_probes::probe_postgres(&cfg, opts.pg_clock_probe, thresholds, checks);
                 }
+                if let Some(operator_dsn) = opts.operator_postgres_dsn {
+                    self.check_operator_postgres(dsn, operator_dsn, checks);
+                }
             }
             Err(err) => checks.push(mk_check(
                 "PF-06",
@@ -129,6 +134,64 @@ impl BackendProbe<'_> {
                 Some(err.next_step.as_str()),
             )),
         }
+    }
+
+    /// The operator realm's own role: the DSN must name the runtime database with another
+    /// role and, when probing, that role must hold `operator_kv` and nothing else.
+    fn check_operator_postgres(
+        &self,
+        runtime_dsn: &str,
+        operator_dsn: &str,
+        checks: &mut Vec<PreflightCheck>,
+    ) {
+        let config = match PostgresOperatorStore::config_for(
+            runtime_dsn,
+            operator_dsn,
+            self.policy,
+            self.opts.boot_ca_pem,
+        ) {
+            Ok(config) => config,
+            Err(err) => {
+                checks.push(mk_check(
+                    "PF-06",
+                    "postgres_operator_dsn",
+                    CheckOutcome::Fail,
+                    err.message,
+                    Some(err.code),
+                    Some(err.next_step.as_str()),
+                ));
+                return;
+            }
+        };
+        checks.push(mk_check(
+            "PF-06",
+            "postgres_operator_dsn",
+            CheckOutcome::Pass,
+            "The operator DSN names the runtime database with a separate role.".into(),
+            None,
+            None,
+        ));
+        if !self.probe_network {
+            return;
+        }
+        checks.push(match PostgresOperatorStore::connect(config) {
+            Ok(_) => mk_check(
+                "PF-06",
+                "postgres_operator_role",
+                CheckOutcome::Pass,
+                "The operator role holds operator_kv and nothing else.".into(),
+                None,
+                None,
+            ),
+            Err(err) => mk_check(
+                "PF-06",
+                "postgres_operator_role",
+                CheckOutcome::Fail,
+                err.message,
+                Some(err.code),
+                Some(err.next_step.as_str()),
+            ),
+        });
     }
 
     pub(super) fn check_nats(&self, checks: &mut Vec<PreflightCheck>) {

@@ -20,7 +20,7 @@ use crate::server_preflight::boot::{PreflightArgs, run_preflight_command};
 /// Cluster settings a host exports for every server, which `--schema` does not use. A value
 /// read from the environment is ignored with `--schema`; the same value passed as a flag is
 /// refused, since it would have no effect.
-const IGNORED_WITH_SCHEMA: [&str; 2] = ["nats_url", "outbox_key_file"];
+const IGNORED_WITH_SCHEMA: [&str; 3] = ["nats_url", "outbox_key_file", "operator_postgres_dsn"];
 
 /// The migrate flags, with a flag that `--schema` would ignore refused at parse time.
 #[derive(Debug)]
@@ -65,6 +65,12 @@ struct MigrateFlags {
 
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     postgres_dsn: Option<String>,
+
+    /// The cluster's operator realm DSN (the `grdr_operator` role), which receives the operator
+    /// records the migration moves. --schema ignores GRDR_OPERATOR_POSTGRES_DSN, which cluster
+    /// hosts set, and refuses the flag.
+    #[arg(long, env = "GRDR_OPERATOR_POSTGRES_DSN", hide_env_values = true)]
+    operator_postgres_dsn: Option<String>,
 
     /// NATS JetStream URL for `--to distributed`. --schema ignores GRDR_NATS_URL, which
     /// cluster hosts set, and refuses the flag.
@@ -211,6 +217,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 target_object_store_dir,
                 target_data_dir,
                 postgres_dsn,
+                operator_postgres_dsn,
                 nats_url,
                 outbox_key_file,
                 resume,
@@ -237,6 +244,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             data_dir: target_data_dir,
                             object_store_dir: target_object_store_dir,
                             postgres_dsn,
+                            operator_postgres_dsn,
                             nats_url,
                             outbox_key_file,
                         },
@@ -254,6 +262,10 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             target_data_dir: target.data_dir.as_deref(),
                             target_object_store_dir: target.object_store_dir.as_deref(),
                             postgres_dsn: target.postgres_dsn.as_deref().map(String::as_str),
+                            operator_postgres_dsn: target
+                                .operator_postgres_dsn
+                                .as_deref()
+                                .map(String::as_str),
                             nats_url: target.bus_url.as_deref(),
                             nats_credentials: target.bus_credentials.as_deref().map(String::as_str),
                             ca_pem: target.ca_pem.as_deref(),
@@ -963,6 +975,10 @@ mod tests {
         for (flag, value) in [
             ("--outbox-key-file", "outbox.key"),
             ("--nats-url", "nats://bus:4222"),
+            (
+                "--operator-postgres-dsn",
+                "postgres://grdr_operator@db/grdr",
+            ),
         ] {
             let explicit = cmd
                 .clone()
