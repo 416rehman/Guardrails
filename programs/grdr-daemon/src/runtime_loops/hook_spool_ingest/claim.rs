@@ -26,6 +26,7 @@ use grdr_wire::hook_spool::{
 use grdr_wire::peer_auth::Profile;
 
 use super::IngestBudget;
+use super::owner;
 use super::protected_buckets::{
     BucketCandidate, BucketKind, DropboxScanCursor, plan_protected_candidates,
 };
@@ -37,6 +38,8 @@ pub(super) const LOCK_WAIT: Duration = Duration::ZERO;
 
 /// The pending batch as read, capped at the spool cap plus the rotate overhead.
 pub(super) struct PendingBatch {
+    /// The account whose bucket the batch was claimed from; empty on the User profile.
+    pub(super) account: String,
     pub(super) bytes: Vec<u8>,
     pub(super) truncated: bool,
     pub(super) dropped_by_shim: u64,
@@ -122,6 +125,7 @@ pub(super) fn clear_batch(state_dir: &Path) -> Result<(), String> {
             Err(err) => return Err(format!("GRDR-DAEM-0002: clear offline hook batch: {err}")),
         }
     }
+    owner::clear(state_dir)?;
     sync_parent_dir(state_dir).map_err(|e| format!("GRDR-DAEM-0002: {e}"))
 }
 
@@ -152,6 +156,7 @@ pub(super) fn claim_from_candidate(
     state_dir: &Path,
     protected: bool,
 ) -> Result<bool, String> {
+    owner::save(state_dir, &candidate.owner_key)?;
     claim_spool_dir_entries_for_bucket(
         &candidate.path,
         state_dir,
@@ -223,6 +228,7 @@ fn read_pending(state_dir: &Path, protected: bool, cap: u64) -> Result<PendingBa
         0
     };
     Ok(PendingBatch {
+        account: owner::read(state_dir),
         bytes,
         truncated,
         dropped_by_shim,

@@ -16,14 +16,14 @@ use super::records::{OPEN_TYPE, RECORD_TYPE, SUMMARY_TYPE};
 use super::*;
 use crate::state::DaemonState;
 
-struct Fixture {
-    base: PathBuf,
-    state_dir: PathBuf,
-    state: DaemonState,
+pub(super) struct Fixture {
+    pub(super) base: PathBuf,
+    pub(super) state_dir: PathBuf,
+    pub(super) state: DaemonState,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
             ".grdr-daemon-hook-spool-{}",
             uuid::Uuid::now_v7().simple()
@@ -47,12 +47,12 @@ impl Fixture {
         self.state_dir.join(HOOK_OFFLINE_SPOOL_FILE)
     }
 
-    fn write_spool(&self, lines: &[String]) {
+    pub(super) fn write_spool(&self, lines: &[String]) {
         let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
         std::fs::write(self.live_spool(), body).expect("write spool");
     }
 
-    fn spine(&self) -> Vec<serde_json::Value> {
+    pub(super) fn spine(&self) -> Vec<serde_json::Value> {
         let guard = self.state.inner.lock().expect("state lock");
         guard
             .spool
@@ -63,7 +63,7 @@ impl Fixture {
             .collect()
     }
 
-    fn of_type(&self, record_type: &str) -> Vec<serde_json::Value> {
+    pub(super) fn of_type(&self, record_type: &str) -> Vec<serde_json::Value> {
         self.spine()
             .into_iter()
             .filter(|r| r["record_type"] == record_type)
@@ -84,7 +84,7 @@ impl Drop for Fixture {
     }
 }
 
-fn shim_line(ts: i64, verdict: &str) -> String {
+pub(super) fn shim_line(ts: i64, verdict: &str) -> String {
     format!(
         r#"{{"ts_ms":{ts},"agent":"claude-code","session_sha":"00aa","target_sha":"11bb","verdict":"{verdict}","reason":"offline rule"}}"#
     )
@@ -323,7 +323,7 @@ fn a_shim_append_after_the_claim_lands_in_a_fresh_file_for_the_next_pass() {
     assert!(leftovers(&fx.state_dir).is_empty());
 }
 
-fn new_protected_fixture() -> Fixture {
+pub(super) fn new_protected_fixture() -> Fixture {
     let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
         ".grdr-daemon-prot-spool-{}",
         uuid::Uuid::now_v7().simple()

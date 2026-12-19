@@ -12,6 +12,10 @@
 //! state lock every `offline_ingest_records_per_lock`, so decisions never wait behind a backlog.
 
 mod claim;
+mod gap;
+#[cfg(test)]
+mod gap_tests;
+mod owner;
 mod progress;
 mod protected_buckets;
 mod records;
@@ -29,6 +33,7 @@ use self::claim::{PendingBatch, Rejection, Taken};
 use self::progress::IngestProgress;
 pub(crate) use self::protected_buckets::DropboxScanCursor;
 use self::records::SpineMark;
+use crate::engine_findings::append_daemon_finding;
 use crate::receipt_audit::{now_wall_checked, persist_checkpoint};
 use crate::state::DaemonState;
 use crate::types::DaemonData;
@@ -273,6 +278,7 @@ fn seal_batch(
         return Ok(IngestReport::default());
     }
 
+    let account = batch.account.as_str();
     let todo: Vec<_> = parsed
         .valid
         .iter()
@@ -282,7 +288,7 @@ fn seal_batch(
     for chunk in now_sealing.chunks(budget.per_lock) {
         let payloads = chunk
             .iter()
-            .map(|(line, parsed)| records::decision_record(open.batch, *line, parsed))
+            .map(|(line, parsed)| records::decision_record(account, open.batch, *line, parsed))
             .collect::<Result<Vec<_>, _>>()?;
         with_data(state, |data| {
             let last = payloads.len().saturating_sub(1);
@@ -298,11 +304,13 @@ fn seal_batch(
     }
     let complete = later.is_empty();
     open.closed = complete;
+    let tally = parsed.tally(batch.dropped_by_shim);
     let summary = complete
-        .then(|| records::summary_record(open.batch, parsed.valid.len(), parsed.malformed))
+        .then(|| records::summary_record(account, open.batch, &tally))
         .transpose()?;
     open.scan_after = with_data(state, |data| {
         if let Some(summary) = &summary {
+            record_coverage_gap(data, open.batch, account, &tally)?;
             append_spine(data, summary, true)?;
         }
         checkpoint(data)?;
@@ -380,6 +388,26 @@ fn with_data<T>(
         .lock()
         .map_err(|_| "GRDR-DAEM-0002: daemon state lock poisoned".to_owned())?;
     f(&mut guard)
+}
+
+/// Written before the closing record, so a crash between the two repeats the same Finding on the
+/// resumed pass and never leaves a closed batch without one.
+fn record_coverage_gap(
+    data: &DaemonData,
+    batch: u64,
+    account: &str,
+    tally: &records::BatchTally,
+) -> Result<(), String> {
+    let finding = gap::coverage_finding(
+        batch,
+        account,
+        tally,
+        &data.device_id,
+        &data.hostname,
+        now_wall_checked()?,
+    );
+    append_daemon_finding(&data.state_dir, data.dir_trust, &finding)
+        .map_err(|e| format!("GRDR-DAEM-0002: record offline hook coverage gap: {e}"))
 }
 
 fn append_spine(data: &mut DaemonData, payload: &[u8], fsync: bool) -> Result<u64, String> {

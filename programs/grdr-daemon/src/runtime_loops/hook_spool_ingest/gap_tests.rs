@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::io::Write as _;
+
+use grdr_model::{Finding, FindingClass, FindingSeverity};
+use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
+use grdr_peer_os::hook_spool_fs::{
+    current_spool_principal_key, prepare_hook_offline_spool_dir, set_offline_spool_file_mode,
+};
+use grdr_wire::hook_spool::{
+    HOOK_OFFLINE_DROPBOX_DIR, HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_SPOOL_FILE, offline_spool_dir,
+};
+use grdr_wire::peer_auth::Profile;
+
+use super::records::{RECORD_TYPE, SUMMARY_TYPE};
+use super::tests::{Fixture, new_protected_fixture, shim_line};
+use super::*;
+
+fn findings(fx: &Fixture) -> Vec<Finding> {
+    let log = crate::engine_snapshot::engine_state_dir(&fx.state_dir).join("findings-spool.jsonl");
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+fn offline_findings(fx: &Fixture) -> Vec<Finding> {
+    findings(fx)
+        .into_iter()
+        .filter(|f| f.title == "hook-offline")
+        .collect()
+}
+
+#[test]
+fn a_closed_batch_reports_one_coverage_gap_with_its_counts() {
+    let fx = Fixture::new();
+    fx.write_spool(&[
+        shim_line(10, "block"),
+        "not a shim record".to_owned(),
+        shim_line(30, "allow"),
+    ]);
+    std::fs::write(fx.state_dir.join(HOOK_OFFLINE_DROPS_FILE), "5").expect("write drops");
+
+    ingest_hook_offline_spool(&fx.state, &fx.state_dir).expect("ingest");
+
+    let gaps = offline_findings(&fx);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert_eq!(gaps[0].class, FindingClass::CoverageGap);
+    assert_eq!(gaps[0].severity, FindingSeverity::High);
+    assert_eq!(
+        gaps[0].summary,
+        "sealed=2 malformed=1 dropped_by_shim=5 window_start_ms=10 window_end_ms=30 account="
+    );
+    let summary = &fx.of_type(SUMMARY_TYPE)[0];
+    assert_eq!(summary["dropped_by_shim"], 5);
+    assert_eq!(summary["window_start_ms"], 10);
+    assert_eq!(summary["window_end_ms"], 30);
+
+    ingest_hook_offline_spool(&fx.state, &fx.state_dir).expect("second pass");
+    assert_eq!(
+        offline_findings(&fx).len(),
+        1,
+        "a cleared batch reports nothing more"
+    );
+}
+
+#[test]
+fn a_batch_sealed_over_several_passes_reports_its_gap_once_when_it_closes() {
+    let fx = Fixture::new();
+    fx.write_spool(&[
+        shim_line(1, "block"),
+        shim_line(2, "allow"),
+        shim_line(3, "allow"),
+    ]);
+    let small = IngestBudget {
+        per_lock: 1,
+        per_pass: 2,
+        ..default_test_budget()
+    };
+
+    let first = ingest_with_budget(&fx.state, &fx.state_dir, small).expect("first pass");
+    assert_eq!(first.remaining, 1);
+    assert!(offline_findings(&fx).is_empty(), "the batch is still open");
+
+    let second = ingest_with_budget(&fx.state, &fx.state_dir, small).expect("second pass");
+    assert_eq!(second.remaining, 0);
+    assert_eq!(offline_findings(&fx).len(), 1);
+    assert!(
+        offline_findings(&fx)[0]
+            .summary
+            .starts_with("sealed=3 malformed=0 dropped_by_shim=0")
+    );
+}
+
+#[test]
+fn a_protected_batch_is_sealed_to_the_account_that_wrote_it_and_foreign_buckets_are_skipped() {
+    let fx = new_protected_fixture();
+    let dropbox = fx.state_dir.join(HOOK_OFFLINE_DROPBOX_DIR);
+    let principal = current_spool_principal_key().expect("principal");
+    let own = offline_spool_dir(Profile::Protected, &fx.state_dir, Some(&principal));
+    let _dir = prepare_hook_offline_spool_dir(true, Some(&dropbox), &own).expect("prepare bucket");
+    let mut file = open_nofollow_file(
+        &own.join(HOOK_OFFLINE_SPOOL_FILE),
+        OpenNofollowAccess::AppendCreate,
+        0o600,
+    )
+    .expect("create spool");
+    set_offline_spool_file_mode(&file, true, Some(&dropbox)).expect("spool mode");
+    writeln!(file, "{}", shim_line(1, "block")).expect("write own");
+    drop(file);
+
+    let foreign = dropbox.join(if cfg!(unix) {
+        "u-999999999"
+    } else {
+        "s-S-1-5-21-999-888-777-4242"
+    });
+    std::fs::create_dir_all(&foreign).expect("foreign bucket");
+    std::fs::write(
+        foreign.join(HOOK_OFFLINE_SPOOL_FILE),
+        format!("{}\n", shim_line(9, "block")),
+    )
+    .expect("foreign spool");
+
+    ingest_hook_offline_sweep_with_budget(&fx.state, &fx.state_dir, default_test_budget(), 0)
+        .expect("sweep");
+
+    let sealed = fx.of_type(RECORD_TYPE);
+    assert_eq!(sealed.len(), 1, "{sealed:?}");
+    assert_eq!(sealed[0]["account"], principal.as_str());
+    assert_eq!(fx.of_type(SUMMARY_TYPE)[0]["account"], principal.as_str());
+    assert!(foreign.join(HOOK_OFFLINE_SPOOL_FILE).exists());
+    let gaps = offline_findings(&fx);
+    assert_eq!(gaps.len(), 1);
+    assert!(gaps[0].summary.ends_with(&format!("account={principal}")));
+    assert!(!own.join(HOOK_OFFLINE_SPOOL_FILE).exists());
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
