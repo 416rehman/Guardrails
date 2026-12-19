@@ -19,6 +19,8 @@ use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
 use grdr_model::eval::add_seconds;
 use grdr_model::{CodedError, LayerKind, LayerLock, LayerModeSetting, Mode};
 
+use crate::detect::OrgDetectState;
+
 const SECS_PER_DAY: i64 = 86_400;
 const PROMOTION_WINDOW_DAYS: i64 = 7;
 
@@ -72,6 +74,9 @@ pub struct DetectionPacksState {
     pub simulated_hits: Vec<SimulatedDetectionRecord>,
     #[serde(default)]
     pub experimental_hits: BTreeMap<String, BTreeMap<String, u64>>,
+    /// What the server detect stage keeps per organisation between ingested batches.
+    #[serde(default)]
+    pub detect: BTreeMap<String, OrgDetectState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

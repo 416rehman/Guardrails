@@ -78,6 +78,11 @@ impl AppState {
                 storage.record_decision_audit(&self.signing_key, &receipt)?;
             }
             record_attempt_and_receipt(&mut guard, attempt.clone(), receipt.clone(), now);
+            self.detect.evaluate(
+                &mut guard,
+                crate::detect::observe_decision(&attempt, &receipt),
+                self.detect_clock(now),
+            )?;
             self.persist_store(&guard)?;
             (receipt, org_id)
         };
@@ -292,6 +297,11 @@ impl AppState {
                 }
                 staged.receipts.push(receipt.clone());
             }
+            findings_created = findings_created.saturating_add(self.detect.evaluate(
+                &mut staged,
+                crate::detect::observe_batch(&batch, &device_name),
+                self.detect_clock(now),
+            )?);
             committed_records = batch.attempts.len().saturating_add(batch.receipts.len());
             if committed_records > 0 {
                 if let Some(storage) = &self.storage {
