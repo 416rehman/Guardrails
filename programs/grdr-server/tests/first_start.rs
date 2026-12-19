@@ -41,7 +41,7 @@ fn server_command_with(profile: &str, storage: &[&str]) -> Command {
         "GRDR_ENROLL_TOKEN_FILE",
         "GRDR_PRINCIPALS_FILE",
         "GRDR_BROWSER_AUTH_FILE",
-        "GRDR_CORS_ORIGINS",
+        "GRDR_API_ALLOWED_ORIGINS",
         "GRDR_OPERATOR_CORS_ORIGINS",
         "GRDR_DATA_DIR",
         "GRDR_SERVER_BIND",
