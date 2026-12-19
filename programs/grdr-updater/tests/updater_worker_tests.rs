@@ -6,12 +6,17 @@ use std::process::{Child, Command, Stdio};
 
 use grdr_crypto::SigningKeypair;
 use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
+use grdr_model::InstallProfile;
 use grdr_model::api::TrustedKeyInfo;
 use grdr_os_clock::ManualClock;
 use grdr_update::{
     DsseTargetStatement, PackKind, RootKeyRole, RootMetadata, SnapshotMetadata, SnapshotTargetRef,
     TargetDescriptor, TargetsMetadata, TimestampMetadata, TufRole, TufRootKind, UpdateSlot,
     canonical_sha256, sign_dsse_envelope, sign_metadata,
+};
+use grdr_updater::journal_key::{
+    JournalKeyStoreProbe, TEST_JOURNAL_KEY_STORE_ENV, platform_journal_key_store,
+    remove_journal_key,
 };
 use grdr_updater::slots::UpdateAuthority;
 use grdr_updater::worker::{UpdaterWorkerConfig, UpdaterWorkerState};
@@ -30,9 +35,55 @@ impl Drop for ChildGuard {
     }
 }
 
+/// Which journal key store the real binary sees.
+#[derive(Clone, Copy)]
+enum HostStore {
+    /// No hardware store, whatever the host has, so the run is the same on every host.
+    None,
+    /// The host's own TPM or Secure Enclave.
+    Platform,
+}
+
+impl HostStore {
+    fn command(self, exe: &str) -> Command {
+        let mut command = Command::new(exe);
+        match self {
+            Self::None => command.env(TEST_JOURNAL_KEY_STORE_ENV, "none"),
+            Self::Platform => command.env_remove(TEST_JOURNAL_KEY_STORE_ENV),
+        };
+        command
+    }
+
+    fn probe(self, root: &std::path::Path) -> JournalKeyStoreProbe {
+        match self {
+            Self::None => JournalKeyStoreProbe::NotOnThisHost,
+            Self::Platform => platform_journal_key_store(root),
+        }
+    }
+}
+
+/// Deletes the state and any journal key the worker put in the host's store, however the test
+/// ends, so a failed run leaves no hardware key behind.
+struct StateGuard(std::path::PathBuf, HostStore);
+
+impl Drop for StateGuard {
+    fn drop(&mut self) {
+        let probe = self.1.probe(&self.0);
+        let _ = remove_journal_key(InstallProfile::User, &self.0, &probe);
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn updater_daemon_worker_handles_handshake_slots_p7_reject_and_handover_marker() {
-    let res = run_updater_worker_test();
+    let res = run_updater_worker_test(HostStore::None);
+    assert!(res.is_ok(), "{res:?}");
+}
+
+#[test]
+#[ignore = "writes a non-exportable journal key into this host's TPM or Secure Enclave"]
+fn updater_daemon_worker_keeps_its_journal_key_in_the_host_store() {
+    let res = run_updater_worker_test(HostStore::Platform);
     assert!(res.is_ok(), "{res:?}");
 }
 
@@ -70,11 +121,12 @@ fn unique_test_dir(prefix: &str) -> std::path::PathBuf {
     private_test_base_dir().join(format!("{prefix}-{}", uuid::Uuid::now_v7().simple()))
 }
 
-fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
+fn run_updater_worker_test(store: HostStore) -> Result<(), Box<dyn Error>> {
     let exe = env!("CARGO_BIN_EXE_grdr-updater");
     let root = unique_test_dir("grdr-updater-it");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root)?;
+    let _state = StateGuard(root.clone(), store);
 
     let cand_bin = root.join("candidate-slot-b.bin");
     std::fs::write(&cand_bin, b"untrusted-candidate")?;
@@ -82,6 +134,7 @@ fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
         grdr_model::InstallProfile::User,
         &root,
         grdr_updater::journal_key::JournalKeyCreation::FirstStart,
+        &store.probe(&root),
     )?;
     let init_bytes = b"grdr-daemon-slot-a-image";
     let init_mgr = grdr_updater::slots::SlotActivationManager::init_new(
@@ -97,7 +150,8 @@ fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
     drop(init_mgr);
 
     let mut child = ChildGuard(
-        Command::new(exe)
+        store
+            .command(exe)
             .args(["daemon-worker", "--install-profile", "user", "--state-root"])
             .arg(&root)
             .stdin(Stdio::piped())
@@ -320,7 +374,22 @@ fn run_updater_worker_test() -> Result<(), Box<dyn Error>> {
 
     drop(chan);
     drop(child);
-    let _ = std::fs::remove_dir_all(&root);
+    // Uninstall: deletes the journal key, from the host's TPM too, once the worker has stopped.
+    let removed = store
+        .command(exe)
+        .args([
+            "remove-journal-key",
+            "--install-profile",
+            "user",
+            "--state-root",
+        ])
+        .arg(&root)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if !removed.success() || root.join("slots.journal.json").exists() {
+        return Err("remove-journal-key must delete the journals and the key".into());
+    }
     Ok(())
 }
 
@@ -408,6 +477,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             project_root: Some(project_root.clone()),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )?;
@@ -631,6 +701,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             project_root: Some(project_root.clone()),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         grdr_updater::worker::UpdaterWorkerRuntimeOptions {
             platform_trust: Some(enforced_trust),
@@ -781,6 +852,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             project_root: Some(project_root.clone()),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )?;
@@ -867,6 +939,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             project_root: Some(project_root.clone()),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )?;
@@ -910,6 +983,7 @@ fn run_updater_worker_pinned_security_checks() -> Result<(), Box<dyn Error>> {
             project_root: Some(project_root),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )?;
@@ -1356,6 +1430,7 @@ fn updater_worker_rotate_root_supports_chain_and_rejects_ambiguous_directive() {
             project_root: Some(v1),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )
@@ -1465,6 +1540,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
                 project_root: Some(v1_short.clone()),
                 deployment_root: None,
                 deployment_id: None,
+                journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
             },
             &c0,
         )
@@ -1479,6 +1555,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
             project_root: Some(v1_short.clone()),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &c_later,
     )
@@ -1578,6 +1655,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
             project_root: Some(v1_short.clone()),
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &c_later,
     )
@@ -1594,6 +1672,7 @@ fn updater_worker_recovers_expired_persisted_project_root_via_rotate_root() {
                 project_root: Some(v1_short),
                 deployment_root: None,
                 deployment_id: None,
+                journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
             },
             &c_later,
         )
@@ -1726,7 +1805,7 @@ fn updater_worker_handles_grdrpack_zstd_patch_self_test_pin_pause_and_rollback()
 
     // 3. Verify pin, pause, last_report, rollback, and UpdateAuthority::{Managed, Image} worker actions.
     let worker_dir = root.join("worker");
-    let _worker = UpdaterWorkerState::open_with_config(
+    let worker = UpdaterWorkerState::open_with_config(
         worker_dir.clone(),
         UpdaterWorkerConfig {
             authority: UpdateAuthority::SelfManaged,
@@ -1734,10 +1813,12 @@ fn updater_worker_handles_grdrpack_zstd_patch_self_test_pin_pause_and_rollback()
             project_root: None,
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )
     .unwrap();
+    drop(worker);
 
     let key_loc = grdr_updater::journal_key::resolve_journal_key_location(
         grdr_model::InstallProfile::User,
@@ -1766,6 +1847,7 @@ fn updater_worker_handles_grdrpack_zstd_patch_self_test_pin_pause_and_rollback()
             project_root: None,
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )
@@ -1832,6 +1914,7 @@ fn updater_worker_handles_grdrpack_zstd_patch_self_test_pin_pause_and_rollback()
             project_root: None,
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )
@@ -1858,6 +1941,7 @@ fn updater_worker_handles_grdrpack_zstd_patch_self_test_pin_pause_and_rollback()
             project_root: None,
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         },
         &clock,
     )
@@ -1891,6 +1975,7 @@ fn managed_authority_worker_writes_no_slot_binaries_on_init_or_reopen() {
         project_root: None,
         deployment_root: None,
         deployment_id: None,
+        journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
     };
 
     let mut worker = UpdaterWorkerState::open_with_config(dir.clone(), cfg.clone(), &clock)

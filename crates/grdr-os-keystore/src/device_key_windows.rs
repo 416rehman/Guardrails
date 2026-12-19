@@ -19,9 +19,10 @@ use windows_sys::Win32::Security::Cryptography::{
 };
 use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
 
+use crate::device_key_tpm_rc::classify_tpm2_precondition;
 use crate::device_key_windows_cng::{
-    NCryptGuard, delete_pcp_key, open_existing_pcp_key, open_or_create_pcp_key,
-    open_platform_provider,
+    NCryptGuard, delete_pcp_key, find_existing_pcp_key, open_existing_pcp_key,
+    open_or_create_pcp_key, open_platform_provider,
 };
 use crate::device_keystore::{
     DeviceKeyAlgorithm, DeviceKeyBackendKind, DeviceKeyDescriptor, DeviceKeyError, DeviceKeyStore,
@@ -38,9 +39,61 @@ const TBS_FACILITY_MASK: u32 = 0x8029_0000;
 pub(crate) const HR_ACCESS_DENIED: i32 = 0x8007_0005_u32 as i32;
 pub(crate) const HR_NTE_EXISTS: i32 = 0x8009_000F_u32 as i32;
 const HR_NTE_PERM: i32 = 0x8009_0010_u32 as i32;
+const HR_TBS_ACCESS_DENIED: i32 = 0x8028_4012_u32 as i32;
+const HR_TPMAPI_ACCESS_DENIED: i32 = 0x8029_0108_u32 as i32;
 pub(crate) const HR_NTE_NOT_SUPPORTED: i32 = 0x8009_0029_u32 as i32;
 pub(crate) const HR_NTE_DEVICE_NOT_READY: i32 = 0x8009_0030_u32 as i32;
 pub(crate) const HR_NOT_SUPPORTED: i32 = 0x8007_0032_u32 as i32;
+/// `TBS_E_TPM_NOT_FOUND`, `TBS_E_SERVICE_DISABLED` and `NTE_DEVICE_NOT_FOUND`: the host has no
+/// TPM the platform provider can use, which no retry changes.
+const HR_TPM_ABSENT: [i32; 3] = [
+    0x8028_400F_u32 as i32,
+    0x8028_4010_u32 as i32,
+    0x8009_0035_u32 as i32,
+];
+
+/// Permanent TPM / TBS / PCP host preconditions where creating a key will keep failing until host
+/// firmware or ownership state changes.
+const HR_TPM_PRECONDITIONS: &[(i32, &str)] = &[
+    (0x8028_0001_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_0012_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_0014_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_001D_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_4013_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_4015_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_4016_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8029_0109_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8029_0118_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8029_0124_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8029_0408_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8029_0600_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8029_0601_u32 as i32, "tpm_2_0_owner_auth"),
+    (0x8028_0803_u32 as i32, "tpm_2_0_not_locked_out"),
+    (0x8029_041B_u32 as i32, "tpm_2_0_not_locked_out"),
+    (0x8028_0006_u32 as i32, "tpm_2_0_enabled"),
+    (0x8028_0007_u32 as i32, "tpm_2_0_enabled"),
+    (0x8028_0008_u32 as i32, "tpm_2_0_enabled"),
+    (0x8028_000B_u32 as i32, "tpm_2_0_enabled"),
+    (0x8028_001C_u32 as i32, "tpm_2_0_healthy"),
+    (0x8028_0400_u32 as i32, "tpm_2_0_enabled"),
+    (0x8028_0403_u32 as i32, "tpm_2_0_enabled"),
+    (0x8028_0404_u32 as i32, "tpm_2_0_enabled"),
+    (0x8028_4018_u32 as i32, "tpm_2_0_healthy"),
+    (0x8029_021A_u32 as i32, "tpm_2_0_enabled"),
+    (0x8029_0304_u32 as i32, "tpm_2_0_enabled"),
+    (0x8029_0405_u32 as i32, "tpm_2_0_enabled"),
+    (0x8029_041F_u32 as i32, "tpm_2_0_enabled"),
+    (HR_NTE_NOT_SUPPORTED, "tpm_2_0_enabled"),
+    (HR_NOT_SUPPORTED, "tpm_2_0_enabled"),
+    (0x8028_0011_u32 as i32, "tpm_2_0_memory"),
+    (0x8028_0015_u32 as i32, "tpm_2_0_memory"),
+    (0x8028_005B_u32 as i32, "tpm_2_0_memory"),
+    (0x8028_0063_u32 as i32, "tpm_2_0_memory"),
+    (0x8029_0105_u32 as i32, "tpm_2_0_memory"),
+    (0x8029_020F_u32 as i32, "tpm_2_0_memory"),
+    (0x8029_0210_u32 as i32, "tpm_2_0_memory"),
+    (0x8029_0218_u32 as i32, "tpm_2_0_memory"),
+];
 
 // Serialize intra-process CNG Platform Crypto Provider calls to avoid TPM handle contention.
 static PCP_LOCK: Mutex<()> = Mutex::new(());
@@ -81,18 +134,19 @@ impl DeviceKeyStore for WindowsCngTpmStore {
         let _pcp_guard = PCP_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let prov = open_platform_provider()?;
         let key = open_or_create_pcp_key(&prov, label, scope)?;
-        let sec1 = export_sec1_public_key(&key, scope)?;
-        let key_id = compute_device_key_id(&sec1);
-        Ok(DeviceKeyDescriptor {
-            key_id,
-            custody_tier: KeyCustodyTier::HardwareTpm,
-            backend: DeviceKeyBackendKind::WindowsCngTpm,
-            algorithm: DeviceKeyAlgorithm::EcdsaP256,
-            key_protection: KeyCustodyTier::HardwareTpm
-                .status_protection_label()
-                .to_string(),
-            public_key_b64: B64.encode(sec1),
-        })
+        describe_pcp_key(&key, scope)
+    }
+
+    fn load_existing_key(
+        &self,
+        label: &str,
+        scope: KeyFileScope,
+    ) -> Result<Option<DeviceKeyDescriptor>, DeviceKeyError> {
+        let _pcp_guard = PCP_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let prov = open_platform_provider()?;
+        find_existing_pcp_key(&prov, label, scope)?
+            .map(|key| describe_pcp_key(&key, scope))
+            .transpose()
     }
 
     fn sign(
@@ -152,6 +206,23 @@ impl DeviceKeyStore for WindowsCngTpmStore {
         let _pcp_guard = PCP_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         delete_pcp_key(label, scope)
     }
+}
+
+fn describe_pcp_key(
+    key: &NCryptGuard,
+    scope: KeyFileScope,
+) -> Result<DeviceKeyDescriptor, DeviceKeyError> {
+    let sec1 = export_sec1_public_key(key, scope)?;
+    Ok(DeviceKeyDescriptor {
+        key_id: compute_device_key_id(&sec1),
+        custody_tier: KeyCustodyTier::HardwareTpm,
+        backend: DeviceKeyBackendKind::WindowsCngTpm,
+        algorithm: DeviceKeyAlgorithm::EcdsaP256,
+        key_protection: KeyCustodyTier::HardwareTpm
+            .status_protection_label()
+            .to_string(),
+        public_key_b64: B64.encode(sec1),
+    })
 }
 
 pub(crate) const fn protected_security_descr_flags() -> u32 {
@@ -367,19 +438,28 @@ pub(crate) fn encode_wide_nul(s: &str) -> Result<Vec<u16>, DeviceKeyError> {
 
 pub(crate) fn map_hresult(hr: i32, scope: KeyFileScope, op: &str) -> DeviceKeyError {
     let raw = hr as u32;
-    if scope == KeyFileScope::Protected && (hr == HR_ACCESS_DENIED || hr == HR_NTE_PERM) {
+    if scope == KeyFileScope::Protected
+        && matches!(
+            hr,
+            HR_ACCESS_DENIED | HR_NTE_PERM | HR_TBS_ACCESS_DENIED | HR_TPMAPI_ACCESS_DENIED
+        )
+    {
         return DeviceKeyError::PreconditionUnmet {
             backend: DeviceKeyBackendKind::WindowsCngTpm,
             precondition: "administrator_or_system_privilege_for_machine_tpm_key".into(),
             detail: format!("{op} returned access denied (0x{raw:08x})"),
         };
     }
+    if let Some(absent) = tpm_absent(hr, op) {
+        return absent;
+    }
+    if let Some(precond) = tpm_precondition(hr, op) {
+        return precond;
+    }
     let facility = raw & HRESULT_ERROR_MASK;
     if facility == TPM_FACILITY_MASK
         || facility == TBS_FACILITY_MASK
         || hr == HR_NTE_DEVICE_NOT_READY
-        || hr == HR_NTE_NOT_SUPPORTED
-        || hr == HR_NOT_SUPPORTED
     {
         return DeviceKeyError::Unavailable {
             backend: DeviceKeyBackendKind::WindowsCngTpm,
@@ -389,6 +469,37 @@ pub(crate) fn map_hresult(hr: i32, scope: KeyFileScope, op: &str) -> DeviceKeyEr
     DeviceKeyError::StoreFailed {
         detail: format!("{op} failed with HRESULT 0x{raw:08x}"),
     }
+}
+
+/// The precondition error for a host without a usable TPM, or `None` for any other result.
+pub(crate) fn tpm_absent(hr: i32, op: &str) -> Option<DeviceKeyError> {
+    HR_TPM_ABSENT
+        .contains(&hr)
+        .then(|| DeviceKeyError::PreconditionUnmet {
+            backend: DeviceKeyBackendKind::WindowsCngTpm,
+            precondition: "tpm_2_0_device".into(),
+            detail: format!("{op} found no TPM (HRESULT 0x{:08x})", hr as u32),
+        })
+}
+
+/// The precondition error for permanent TPM ownership, lockout, disabled, or capacity errors.
+pub(crate) fn tpm_precondition(hr: i32, op: &str) -> Option<DeviceKeyError> {
+    let raw = hr as u32;
+    let precondition = if (raw & 0xFFFF_F000) == TPM_FACILITY_MASK {
+        classify_tpm2_precondition(raw & 0x0FFF)
+    } else {
+        None
+    }
+    .or_else(|| {
+        HR_TPM_PRECONDITIONS
+            .iter()
+            .find_map(|&(code, precond)| (code == hr).then_some(precond))
+    })?;
+    Some(DeviceKeyError::PreconditionUnmet {
+        backend: DeviceKeyBackendKind::WindowsCngTpm,
+        precondition: precondition.into(),
+        detail: format!("{op} hit permanent TPM precondition (HRESULT 0x{raw:08x})"),
+    })
 }
 
 #[cfg(test)]
@@ -415,8 +526,74 @@ mod tests {
         );
         assert!(matches!(tpm_ref, DeviceKeyError::Unavailable { .. }));
 
-        let precond = map_hresult(HR_ACCESS_DENIED, KeyFileScope::Protected, "NCryptOpenKey");
-        assert!(matches!(precond, DeviceKeyError::PreconditionUnmet { .. }));
+        for denied in [
+            HR_ACCESS_DENIED,
+            HR_NTE_PERM,
+            HR_TBS_ACCESS_DENIED,
+            HR_TPMAPI_ACCESS_DENIED,
+        ] {
+            let precond = map_hresult(denied, KeyFileScope::Protected, "NCryptOpenKey");
+            assert!(matches!(precond, DeviceKeyError::PreconditionUnmet { .. }));
+        }
+
+        for absent in HR_TPM_ABSENT {
+            assert!(matches!(
+                map_hresult(absent, KeyFileScope::User, "NCryptOpenKey"),
+                DeviceKeyError::PreconditionUnmet { .. }
+            ));
+        }
+
+        for permanent in [
+            0x8028_0001_u32 as i32, // TPM_E_AUTHFAIL
+            0x8028_0007_u32 as i32, // TPM_E_DISABLED
+            0x8028_0014_u32 as i32, // TPM_E_OWNER_SET
+            0x8028_0015_u32 as i32, // TPM_E_RESOURCES
+            0x8028_0085_u32 as i32, // TPM_20_E_HIERARCHY
+            0x8028_008E_u32 as i32, // TPM_20_E_AUTH_FAIL
+            0x8028_00A2_u32 as i32, // TPM_20_E_BAD_AUTH
+            0x8028_0101_u32 as i32, // TPM_20_E_FAILURE
+            0x8028_0120_u32 as i32, // TPM_20_E_DISABLED
+            0x8028_0125_u32 as i32, // TPM_20_E_AUTH_MISSING
+            0x8028_0902_u32 as i32, // TPM_20_E_OBJECT_MEMORY
+            0x8028_0903_u32 as i32, // TPM_20_E_SESSION_MEMORY
+            0x8028_0921_u32 as i32, // TPM_20_E_LOCKOUT
+            0x8028_4015_u32 as i32, // TBS_E_OWNERAUTH_NOT_FOUND
+            0x8029_0408_u32 as i32, // TPM_E_PCP_AUTHENTICATION_FAILED
+            0x8029_041B_u32 as i32, // TPM_E_LOCKED_OUT
+            HR_NTE_NOT_SUPPORTED,
+            HR_NOT_SUPPORTED,
+        ] {
+            assert!(
+                matches!(
+                    map_hresult(
+                        permanent,
+                        KeyFileScope::Protected,
+                        "NCryptCreatePersistedKey"
+                    ),
+                    DeviceKeyError::PreconditionUnmet { .. }
+                ),
+                "expected PreconditionUnmet for HRESULT 0x{:08x}",
+                permanent as u32
+            );
+        }
+
+        for transient in [
+            0x8028_0800_u32 as i32, // TPM_E_RETRY
+            0x8028_0909_u32 as i32, // TPM_20_E_CANCELED
+            0x8028_0922_u32 as i32, // TPM_20_E_RETRY
+            0x8028_4017_u32 as i32, // TBS_E_TPM_IN_EXCLUSIVE_MODE
+            0x8029_0401_u32 as i32, // TPM_E_PCP_DEVICE_NOT_READY
+            HR_NTE_DEVICE_NOT_READY,
+        ] {
+            assert!(
+                matches!(
+                    map_hresult(transient, KeyFileScope::User, "NCryptFinalizeKey"),
+                    DeviceKeyError::Unavailable { .. }
+                ),
+                "expected Unavailable for transient HRESULT 0x{:08x}",
+                transient as u32
+            );
+        }
 
         // Verify NCryptSetProperty / NCryptGetProperty Security Descr flags do not set NCRYPT_PERSIST_FLAG (0x8000_0000).
         let sd_flags = protected_security_descr_flags();

@@ -202,13 +202,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
                 authority: update_authority,
             },
         )?;
-        let child = SupervisedChild::spawn(&spec, now_wall())
-            .map_err(|e| DaemonError::InitFailed(e.to_string()))?;
-        if let Ok(mut slot) = state.updater_child.lock() {
-            slot.spec = Some(spec);
-            slot.last_ladder_rung = child.ladder.rung();
-            slot.child = Some(child);
-        }
+        crate::runtime_loops::spawn_updater_into_slot(&state, spec, now_wall());
     }
 
     let mut proxy_slot = ProxyProcessSlot::empty();
@@ -303,6 +297,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             Err(err) => {
                 tracing::warn!(error = %err, "invalid deployment_id; retiring updater");
                 retire_slot(&state.updater_child);
+                crate::runtime_loops::retire_updater_status(&state);
             }
         }
         proxy_slot.start_or_supervise(&state, now_wall().as_second());

@@ -92,6 +92,14 @@ pub enum UpdaterError {
         "[GRDR-UPDATER-0020] candidate version {candidate} ignored because version {pinned} is pinned"
     )]
     VersionPinned { pinned: String, candidate: String },
+
+    #[error(
+        "[GRDR-UPDATER-0021] the hardware key store holding the journal key did not answer; the updater tries again on its next start: {detail}"
+    )]
+    JournalKeyStoreUnavailable { detail: String },
+
+    #[error("[GRDR-UPDATER-0022] another updater is using this state folder: {detail}")]
+    StateInUse { detail: String },
 }
 
 impl UpdaterError {
@@ -119,6 +127,8 @@ impl UpdaterError {
             Self::SelfTestFailed { .. } => "GRDR-UPDATER-0018",
             Self::UpdatePaused { .. } => "GRDR-UPDATER-0019",
             Self::VersionPinned { .. } => "GRDR-UPDATER-0020",
+            Self::JournalKeyStoreUnavailable { .. } => "GRDR-UPDATER-0021",
+            Self::StateInUse { .. } => "GRDR-UPDATER-0022",
         }
     }
 }

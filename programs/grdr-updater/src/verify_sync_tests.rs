@@ -20,6 +20,7 @@ use jiff::{Span, Timestamp};
 
 use crate::error::UpdaterError;
 use crate::fs_safe::private_test_base_dir;
+use crate::journal_signer::JournalSigner;
 use crate::tuf_freshness::verify_bundle_freshness_window;
 use crate::tuf_journal::load_or_init_tuf_state_with_id;
 use crate::verify::{DualRootVerifier, StagedUpdateBundle};
@@ -192,7 +193,7 @@ fn sync_staged_repository_persists_true_role_versions_and_survives_reopen() {
     let now = Timestamp::from_second(1_760_000_000).expect("now");
     let exp = Timestamp::from_second(now.as_second().saturating_add(86_400)).expect("exp");
     let clock = ManualClock::new(now, Duration::from_secs(10));
-    let journal_signer = SigningKeypair::generate().expect("journal signer");
+    let journal_signer = JournalSigner::from(SigningKeypair::generate().expect("journal signer"));
     let kp = SigningKeypair::generate().expect("tuf kp");
     let role = RootKeyRole {
         key_ids: vec![kp.key_id().to_owned()],

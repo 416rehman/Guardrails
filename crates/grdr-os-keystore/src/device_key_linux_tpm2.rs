@@ -6,6 +6,7 @@
 use grdr_crypto::{EcdsaCurve, validate_ecdsa_public_key};
 
 use crate::device_key_linux::Tpm2Session;
+use crate::device_key_tpm_rc::classify_tpm2_precondition;
 use crate::device_keystore::{DeviceKeyBackendKind, DeviceKeyError};
 
 pub(crate) const TPM_HEADER_LEN: usize = 10;
@@ -225,10 +226,7 @@ pub(crate) fn validate_response_header<'a>(
         });
     }
     if rc != TPM2_RC_SUCCESS {
-        return Err(DeviceKeyError::Unavailable {
-            backend: DeviceKeyBackendKind::LinuxTpm2,
-            detail: format!("{op} returned TPM RC 0x{rc:08x}"),
-        });
+        return Err(classify_tpm2_rc(rc, op));
     }
     if tag != expected_tag {
         return Err(DeviceKeyError::StoreFailed {
@@ -236,6 +234,21 @@ pub(crate) fn validate_response_header<'a>(
         });
     }
     Ok(cur)
+}
+
+fn classify_tpm2_rc(rc: u32, op: &str) -> DeviceKeyError {
+    let detail = format!("{op} returned TPM RC 0x{rc:08x}");
+    match classify_tpm2_precondition(rc) {
+        Some(precondition) => DeviceKeyError::PreconditionUnmet {
+            backend: DeviceKeyBackendKind::LinuxTpm2,
+            precondition: precondition.into(),
+            detail,
+        },
+        None => DeviceKeyError::Unavailable {
+            backend: DeviceKeyBackendKind::LinuxTpm2,
+            detail,
+        },
+    }
 }
 
 pub(crate) fn create_primary_srk(session: &mut dyn Tpm2Session) -> Result<u32, DeviceKeyError> {
@@ -610,6 +623,44 @@ mod tests {
             parse_create_response(&build_frame(TPM2_ST_SESSIONS, &bad_create)),
             Err(DeviceKeyError::StoreFailed { .. })
         ));
+
+        let build_rc_frame = |rc: u32| -> Vec<u8> {
+            let mut out = Vec::with_capacity(10);
+            out.extend_from_slice(&TPM2_ST_NO_SESSIONS.to_be_bytes());
+            out.extend_from_slice(&10u32.to_be_bytes());
+            out.extend_from_slice(&rc.to_be_bytes());
+            out
+        };
+        for permanent_rc in [
+            0x0085, 0x0185, // TPM2_RC_HIERARCHY (handle 0 / 1)
+            0x008E, 0x098E, // TPM2_RC_AUTH_FAIL (base / session 1)
+            0x00A2, 0x09A2, 0x01A2, // TPM2_RC_BAD_AUTH (base / session 1 / handle 1)
+            0x0101, // TPM2_RC_FAILURE
+            0x0120, // TPM2_RC_DISABLED
+            0x0125, // TPM2_RC_AUTH_MISSING
+            0x0902, // TPM2_RC_OBJECT_MEMORY
+            0x0903, // TPM2_RC_SESSION_MEMORY
+            0x0921, // TPM2_RC_LOCKOUT
+        ] {
+            let frame = build_rc_frame(permanent_rc);
+            assert!(
+                matches!(
+                    validate_response_header(&frame, TPM2_ST_SESSIONS, "TPM2_CreatePrimary"),
+                    Err(DeviceKeyError::PreconditionUnmet { .. })
+                ),
+                "expected PreconditionUnmet for TPM RC 0x{permanent_rc:04x}"
+            );
+        }
+        for retryable_rc in [0x0909, 0x0922] {
+            let frame = build_rc_frame(retryable_rc);
+            assert!(
+                matches!(
+                    validate_response_header(&frame, TPM2_ST_SESSIONS, "TPM2_CreatePrimary"),
+                    Err(DeviceKeyError::Unavailable { .. })
+                ),
+                "expected Unavailable for transient TPM RC 0x{retryable_rc:04x}"
+            );
+        }
 
         valid_pub.clear();
     }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use grdr_crypto::{
-    KeyFileScope, delete_private_key_file, load_or_create_keypair_with_scope,
+    KeyFileScope, SigningKeypair, delete_private_key_file, load_or_create_keypair_with_scope,
     read_existing_keypair_with_scope,
 };
 
@@ -60,17 +60,16 @@ impl DeviceKeyStore for SoftwareDeviceKeyStore {
     ) -> Result<DeviceKeyDescriptor, DeviceKeyError> {
         let path = self.key_path(label)?;
         let kp = load_or_create_keypair_with_scope(&path, scope)?;
-        let pub_bytes = kp.public_key_bytes();
-        Ok(DeviceKeyDescriptor {
-            key_id: compute_device_key_id(&pub_bytes),
-            custody_tier: KeyCustodyTier::SoftwareFallback,
-            backend: DeviceKeyBackendKind::SoftwareFile,
-            algorithm: DeviceKeyAlgorithm::Ed25519,
-            key_protection: KeyCustodyTier::SoftwareFallback
-                .status_protection_label()
-                .to_string(),
-            public_key_b64: B64.encode(pub_bytes),
-        })
+        Ok(describe_file_key(&kp))
+    }
+
+    fn load_existing_key(
+        &self,
+        label: &str,
+        scope: KeyFileScope,
+    ) -> Result<Option<DeviceKeyDescriptor>, DeviceKeyError> {
+        let path = self.key_path(label)?;
+        Ok(read_existing_keypair_with_scope(&path, scope)?.map(|kp| describe_file_key(&kp)))
     }
 
     fn sign(
@@ -104,6 +103,20 @@ impl DeviceKeyStore for SoftwareDeviceKeyStore {
     fn delete_key(&self, label: &str, _scope: KeyFileScope) -> Result<(), DeviceKeyError> {
         let path = self.key_path(label)?;
         delete_private_key_file(&path).map_err(Into::into)
+    }
+}
+
+fn describe_file_key(kp: &SigningKeypair) -> DeviceKeyDescriptor {
+    let pub_bytes = kp.public_key_bytes();
+    DeviceKeyDescriptor {
+        key_id: compute_device_key_id(&pub_bytes),
+        custody_tier: KeyCustodyTier::SoftwareFallback,
+        backend: DeviceKeyBackendKind::SoftwareFile,
+        algorithm: DeviceKeyAlgorithm::Ed25519,
+        key_protection: KeyCustodyTier::SoftwareFallback
+            .status_protection_label()
+            .to_string(),
+        public_key_b64: B64.encode(pub_bytes),
     }
 }
 

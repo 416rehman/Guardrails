@@ -7,10 +7,10 @@
 
 use std::path::PathBuf;
 
-use grdr_crypto::SigningKeypair;
 use grdr_model::InstallProfile;
 use grdr_model::update::UpdateReport;
 use grdr_os_clock::{Clock, SystemClock};
+use grdr_os_keystore::device_keystore::KeyCustodyTier;
 use grdr_peer_os::binary_sig::{DistTrust, load_embedded_dist_manifest};
 use grdr_update::{RootMetadata, SignedMetadata, canonical_sha256};
 use grdr_wire::messages::{UpdaterCommandFrame, UpdaterEventFrame};
@@ -19,9 +19,11 @@ use crate::cohort_fips::{worker_fips_self_test, worker_verify_handshake};
 use crate::error::UpdaterError;
 use crate::fs_safe::ensure_safe_dir;
 use crate::handover::HandoverCoordinator;
-use crate::journal_key::{JournalKeyCreation, load_journal_signer};
+use crate::journal_key::{JournalKeyCreation, JournalKeyStoreProbe, load_journal_signer};
+use crate::journal_signer::JournalSigner;
 use crate::signed_state::{SLOT_JOURNAL_FILE, present_journals, slot_binary_exists};
 use crate::slots::{SlotActivationManager, UpdateAuthority};
+use crate::state_lock::StateLock;
 use crate::tuf_journal::TUF_JOURNAL_FILE;
 use crate::verify::{DualRootVerifier, WorkerVerifierOpen};
 use crate::worker_handlers::{slot_label, unknown_action_slot_fallback};
@@ -41,6 +43,8 @@ pub struct UpdaterWorkerConfig {
     pub project_root: Option<SignedMetadata<RootMetadata>>,
     pub deployment_root: Option<SignedMetadata<RootMetadata>>,
     pub deployment_id: Option<String>,
+    /// What the host's hardware store for the journal key answered.
+    pub journal_key_store: JournalKeyStoreProbe,
 }
 
 /// Optional runtime policies attached cleanly by CLI/tests without breaking `UpdaterWorkerConfig` literals.
@@ -52,6 +56,31 @@ pub struct UpdaterWorkerRuntimeOptions {
     pub self_test_timeout_ms: u64,
     pub channel: String,
     pub device_id: String,
+}
+
+pub(crate) enum WorkerVerifierState {
+    Unpinned,
+    Active(Box<DualRootVerifier>),
+    ExpiredProjectRecovery {
+        deployment_root: Option<SignedMetadata<RootMetadata>>,
+        deployment_id: Option<String>,
+    },
+}
+
+/// Stateful worker managing verified slot transitions, handover markers, and persistent TUF roots.
+pub struct UpdaterWorkerState {
+    _state_lock: StateLock,
+    pub(crate) state_root: PathBuf,
+    pub(crate) journal_signer: JournalSigner,
+    pub(crate) slots: SlotActivationManager,
+    pub(crate) handover: HandoverCoordinator,
+    pub(crate) verifier: WorkerVerifierState,
+    pub(crate) pgp_keyring: Option<Vec<u8>>,
+    pub(crate) platform_trust: DistTrust,
+    pub(crate) self_test_timeout_ms: u64,
+    pub(crate) channel: String,
+    pub(crate) device_id: String,
+    pub(crate) last_report: Option<UpdateReport>,
 }
 
 impl Default for UpdaterWorkerRuntimeOptions {
@@ -67,30 +96,6 @@ impl Default for UpdaterWorkerRuntimeOptions {
     }
 }
 
-pub(crate) enum WorkerVerifierState {
-    Unpinned,
-    Active(Box<DualRootVerifier>),
-    ExpiredProjectRecovery {
-        deployment_root: Option<SignedMetadata<RootMetadata>>,
-        deployment_id: Option<String>,
-    },
-}
-
-/// Stateful worker managing verified slot transitions, handover markers, and persistent TUF roots.
-pub struct UpdaterWorkerState {
-    pub(crate) state_root: PathBuf,
-    pub(crate) journal_signer: SigningKeypair,
-    pub(crate) slots: SlotActivationManager,
-    pub(crate) handover: HandoverCoordinator,
-    pub(crate) verifier: WorkerVerifierState,
-    pub(crate) pgp_keyring: Option<Vec<u8>>,
-    pub(crate) platform_trust: DistTrust,
-    pub(crate) self_test_timeout_ms: u64,
-    pub(crate) channel: String,
-    pub(crate) device_id: String,
-    pub(crate) last_report: Option<UpdateReport>,
-}
-
 impl Default for UpdaterWorkerConfig {
     fn default() -> Self {
         Self {
@@ -99,6 +104,7 @@ impl Default for UpdaterWorkerConfig {
             project_root: None,
             deployment_root: None,
             deployment_id: None,
+            journal_key_store: JournalKeyStoreProbe::NotOnThisHost,
         }
     }
 }
@@ -132,11 +138,19 @@ impl UpdaterWorkerState {
         clock: &dyn Clock,
     ) -> Result<Self, UpdaterError> {
         ensure_safe_dir(&state_root)?;
+        let state_lock = StateLock::acquire(&state_root)?;
         let signer = load_journal_signer(
             config.install_profile,
             &state_root,
             JournalKeyCreation::FirstStart,
+            &config.journal_key_store,
         )?;
+        let custody = signer.custody_tier();
+        tracing::info!(
+            custody_tier = custody.as_str(),
+            key_protection = custody.status_protection_label(),
+            "journal key custody"
+        );
         let journals = present_journals(&state_root)?;
         let has_journal = |file: &str| journals.iter().any(|journal| journal.file == file);
         let slots = if has_journal(SLOT_JOURNAL_FILE) {
@@ -215,6 +229,7 @@ impl UpdaterWorkerState {
         let handover =
             HandoverCoordinator::new(&state_root).with_signing(signer.clone(), export_dir);
         Ok(Self {
+            _state_lock: state_lock,
             state_root,
             journal_signer: signer,
             slots,
@@ -236,6 +251,12 @@ impl UpdaterWorkerState {
                 None
             }
         }
+    }
+
+    /// How the journal key that seals this worker's state is held.
+    #[must_use]
+    pub fn journal_key_custody(&self) -> KeyCustodyTier {
+        self.journal_signer.custody_tier()
     }
 
     #[must_use]
@@ -292,18 +313,23 @@ impl UpdaterWorkerState {
             }
             other => Err(unknown_action_slot_fallback(other)),
         };
-        match res {
+        let mut event = match res {
             Ok(ev) => ev,
             Err(err) => {
                 self.record_error_report(&cmd.action, &err, clock);
                 self.error_event(&cmd.command_id, &err)
             }
-        }
+        };
+        self.journal_key_custody()
+            .as_str()
+            .clone_into(&mut event.journal_key_custody);
+        event
     }
 
     fn error_event(&self, command_id: &str, err: &UpdaterError) -> UpdaterEventFrame {
         let active = self.slots.active_slot();
         UpdaterEventFrame {
+            journal_key_custody: String::new(),
             command_id: command_id.to_owned(),
             active_slot: slot_label(active.slot).to_owned(),
             active_version: active.version.clone(),

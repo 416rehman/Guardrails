@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use grdr_compat::{DeviceKeySupportStatus, load_embedded_support_contract};
 use grdr_crypto::KeyFileScope;
-use grdr_identity::device_keystore::{
+use grdr_os_keystore::device_keystore::{
     DeviceKeyBackendKind, HardwareProbeResult, KeyCustodyTier, device_key_backend_catalog,
     open_platform_device_key_store, probe_host_hardware_backend,
 };

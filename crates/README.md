@@ -40,7 +40,7 @@ Run any crate's tests with `cargo test -p <crate> --locked`. The crate map and t
 | [`grdr-identity`](grdr-identity/) | Agent identity, brokered credentials and secret storage |
 | [`grdr-sandbox-engine`](grdr-sandbox-engine/) | Runs commands with containment |
 | [`grdr-sensor-linux`](grdr-sensor-linux/), [`grdr-sensor-macos`](grdr-sensor-macos/), [`grdr-sensor-windows`](grdr-sensor-windows/) | Per-system sensors |
-| [`grdr-ipc-os`](grdr-ipc-os/), [`grdr-peer-os`](grdr-peer-os/), [`grdr-os-service`](grdr-os-service/), [`grdr-os-clock`](grdr-os-clock/) | Local connections, caller identity, service control and time |
+| [`grdr-ipc-os`](grdr-ipc-os/), [`grdr-peer-os`](grdr-peer-os/), [`grdr-os-service`](grdr-os-service/), [`grdr-os-clock`](grdr-os-clock/), [`grdr-os-keystore`](grdr-os-keystore/) | Local connections, caller identity, service control, time and hardware-held keys |
 | [`grdr-store-local`](grdr-store-local/) | The on-device spool, recorder and audit checkpoints |
 | [`grdr-update`](grdr-update/) | Trust rules for updates |
 

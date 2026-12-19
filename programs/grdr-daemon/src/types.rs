@@ -149,7 +149,11 @@ pub struct DaemonData {
     pub forced_deny_rule_ids: BTreeSet<String>,
     pub prior_floor_rules: Vec<FloorRuleRecord>,
     pub signing_key: SigningKeypair,
-    pub device_keystore: grdr_identity::device_keystore::ResolvedDeviceKeyStore,
+    pub device_keystore: grdr_os_keystore::device_keystore::ResolvedDeviceKeyStore,
+    /// How the updater holds its journal key, as its last reply reported it.
+    pub updater_journal_key_custody: Option<grdr_os_keystore::device_keystore::KeyCustodyTier>,
+    /// Error code reported when the updater worker fails to start.
+    pub updater_journal_key_error: Option<String>,
     pub trusted_keys: Vec<TrustedKeyInfo>,
     /// The keys of `--pinned-key`; a check-in reply never changes them.
     pub operator_pinned_keys: Vec<TrustedKeyInfo>,
@@ -206,15 +210,6 @@ pub(crate) enum ServerEnrolment {
     Applied(grdr_model::DeviceEnrolment),
 }
 
-impl ServerEnrolment {
-    /// Takes the terms of a verified reply; terms the record already holds stay applied.
-    pub(crate) fn observe(&mut self, terms: grdr_model::DeviceEnrolment) {
-        if !matches!(self, Self::Applied(held) if *held == terms) {
-            *self = Self::Unapplied(terms);
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct FastFloorMeta {
     inner: std::sync::Arc<std::sync::RwLock<(String, u64)>>,
@@ -239,6 +234,15 @@ pub(crate) struct RuleStateBackup {
     epoch: u64,
     prior_floor_rules: Vec<FloorRuleRecord>,
     floor: CompiledFloorCache,
+}
+
+impl ServerEnrolment {
+    /// Takes the terms of a verified reply; terms the record already holds stay applied.
+    pub(crate) fn observe(&mut self, terms: grdr_model::DeviceEnrolment) {
+        if !matches!(self, Self::Applied(held) if *held == terms) {
+            *self = Self::Unapplied(terms);
+        }
+    }
 }
 
 impl DaemonLifecycle {

@@ -4,12 +4,8 @@
 //! Endpoint device signing key custody abstraction and hardware/software selection.
 
 use std::path::Path;
-use std::sync::LazyLock;
 
-use grdr_crypto::{
-    EcdsaCurve, KeyFileScope, encode_lower_hex, sha256_digest, verify_ecdsa_jws, verify_ed25519_raw,
-};
-use regex::Regex;
+use grdr_crypto::KeyFileScope;
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "linux")]
@@ -17,20 +13,17 @@ use crate::device_key_linux::LinuxTpm2Store;
 #[cfg(target_os = "macos")]
 use crate::device_key_macos::MacOsSecureEnclaveStore;
 use crate::device_key_software::SoftwareDeviceKeyStore;
+pub use crate::device_key_verify::{
+    DEVICE_KEY_SIG_DOMAIN_PREFIX, compute_device_key_id, domain_separated_device_message,
+    verify_descriptor_key_id, verify_device_signature,
+};
 #[cfg(windows)]
 use crate::device_key_windows::WindowsCngTpmStore;
+pub use crate::redact::sanitize_device_key_detail;
 
 pub const CODE_ID_DEVICE_KEY_UNAVAILABLE: &str = "GRDR-ID-0021";
 pub const CODE_ID_DEVICE_KEY_FAILED: &str = "GRDR-ID-0022";
-pub const DEVICE_KEY_SIG_DOMAIN_PREFIX: &[u8] = b"grdr.device-key.v1\0";
 const MAX_KEY_LABEL_LEN: usize = 64;
-
-static SENSITIVE_PATH_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?:[A-Za-z]:[\\/](?:[^\s'",;()\r\n]| [^\s'",;()\r\n]*[\\/][^\s'",;()\r\n]*)+|\\\\(?:[^\s'",;()\r\n]| [^\s'",;()\r\n]*[\\/][^\s'",;()\r\n]*)+|/(?:Users|home|tmp|var|private|etc)/(?:[^\s'";(),]+| [^\s'";(),]*/[^\s'";(),]*)+)"#,
-    )
-    .ok()
-});
 
 const DEVICE_KEY_CATALOG: &[DeviceKeyBackendSpec] = &[
     DeviceKeyBackendSpec {
@@ -183,6 +176,13 @@ pub trait DeviceKeyStore: Send + Sync {
         scope: KeyFileScope,
     ) -> Result<DeviceKeyDescriptor, DeviceKeyError>;
 
+    /// The key under `label` when it already exists; never creates one.
+    fn load_existing_key(
+        &self,
+        label: &str,
+        scope: KeyFileScope,
+    ) -> Result<Option<DeviceKeyDescriptor>, DeviceKeyError>;
+
     fn sign(
         &self,
         label: &str,
@@ -214,6 +214,18 @@ pub struct ResolvedDeviceKeyStore {
 }
 
 impl KeyCustodyTier {
+    pub const ALL: [Self; 3] = [
+        Self::HardwareTpm,
+        Self::SecureEnclave,
+        Self::SoftwareFallback,
+    ];
+
+    /// The tier `as_str` names, for a tier read back from another process.
+    #[must_use]
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tier| tier.as_str() == label)
+    }
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -333,6 +345,7 @@ pub fn open_device_key_store_with_primary(
                         detail: "hardware backend must keep private keys non-exportable".into(),
                     });
                 }
+                let _ = verify_descriptor_key_id(&descriptor)?;
                 return Ok(ResolvedDeviceKeyStore {
                     store: hw,
                     descriptor,
@@ -347,9 +360,7 @@ pub fn open_device_key_store_with_primary(
             ) => {
                 fallback_reason = Some(sanitize_device_key_detail(&err.to_string()));
             }
-            Err(err @ DeviceKeyError::StoreFailed { .. }) => {
-                return Err(err);
-            }
+            Err(err @ DeviceKeyError::StoreFailed { .. }) => return Err(err),
         }
     }
 
@@ -399,6 +410,25 @@ pub fn probe_host_hardware_backend(state_dir: &Path) -> HardwareProbeResult {
     }
 }
 
+/// The host's hardware store when it answers a probe and keeps private keys non-exportable.
+///
+/// The store is chosen by what the host offers: a host without a usable TPM or Secure Enclave
+/// gets `Unavailable` or `PreconditionUnmet`, and the caller keeps its own file key.
+pub fn usable_hardware_store(state_dir: &Path) -> Result<Box<dyn DeviceKeyStore>, DeviceKeyError> {
+    let hw = platform_hardware_store(state_dir).ok_or_else(|| DeviceKeyError::Unavailable {
+        backend: DeviceKeyBackendKind::SoftwareFile,
+        detail: "no hardware key store exists for this OS".into(),
+    })?;
+    hw.probe_availability()?;
+    if hw.export_policy() != KeyExportPolicy::NonExportableHardware {
+        return Err(DeviceKeyError::Unavailable {
+            backend: hw.backend_kind(),
+            detail: "hardware backend must keep private keys non-exportable".into(),
+        });
+    }
+    Ok(hw)
+}
+
 #[must_use]
 pub const fn device_key_backend_catalog() -> &'static [DeviceKeyBackendSpec] {
     DEVICE_KEY_CATALOG
@@ -444,75 +474,6 @@ pub fn validate_key_label(label: &str) -> Result<&str, DeviceKeyError> {
     Ok(label)
 }
 
-#[must_use]
-pub fn domain_separated_device_message(domain: &str, message: &[u8]) -> Vec<u8> {
-    let domain_len = u64::try_from(domain.len())
-        .unwrap_or(u64::MAX)
-        .to_le_bytes();
-    let cap = DEVICE_KEY_SIG_DOMAIN_PREFIX
-        .len()
-        .saturating_add(domain_len.len())
-        .saturating_add(domain.len())
-        .saturating_add(1)
-        .saturating_add(message.len());
-    let mut out = Vec::with_capacity(cap);
-    out.extend_from_slice(DEVICE_KEY_SIG_DOMAIN_PREFIX);
-    out.extend_from_slice(&domain_len);
-    out.extend_from_slice(domain.as_bytes());
-    out.push(0);
-    out.extend_from_slice(message);
-    out
-}
-
-fn redact_user_token(input: &str, token: &str) -> String {
-    let is_id = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
-    let (mut out, mut last, bytes) = (String::with_capacity(input.len()), 0, input.as_bytes());
-    for (idx, _) in input.match_indices(token) {
-        let prev_ok = idx
-            .checked_sub(1)
-            .and_then(|i| bytes.get(i))
-            .is_none_or(|b| !is_id(b));
-        let end = idx.saturating_add(token.len());
-        if prev_ok
-            && bytes.get(end).is_none_or(|b| !is_id(b))
-            && idx >= last
-            && let Some(prefix) = input.get(last..idx)
-        {
-            out.push_str(prefix);
-            out.push_str("<user>");
-            last = end;
-        }
-    }
-    out.push_str(input.get(last..).unwrap_or(""));
-    out
-}
-
-#[must_use]
-pub(crate) fn sanitize_device_key_detail(raw: &str) -> String {
-    let mut out: String = raw
-        .chars()
-        .filter(|c| !c.is_control() || *c == ' ')
-        .collect();
-    for env_key in ["USERNAME", "USER"] {
-        if let Ok(user) = std::env::var(env_key)
-            && user.len() >= 2
-        {
-            out = redact_user_token(&out, &user);
-        }
-    }
-    if let Some(re) = SENSITIVE_PATH_RE.as_ref() {
-        out = re.replace_all(&out, "<path>").into_owned();
-    }
-    out.chars().take(240).collect()
-}
-
-#[must_use]
-pub fn compute_device_key_id(public_key_bytes: &[u8]) -> String {
-    let digest = sha256_digest(public_key_bytes);
-    let prefix = digest.get(..8).unwrap_or(&digest);
-    format!("kid_{}", encode_lower_hex(prefix))
-}
-
 #[cfg(any(windows, target_os = "macos"))]
 #[must_use]
 pub(crate) fn scope_tag(scope: KeyFileScope) -> &'static str {
@@ -527,31 +488,6 @@ pub(crate) fn scope_tag(scope: KeyFileScope) -> &'static str {
 pub(crate) fn short_label_digest(label: &str) -> String {
     let hex = grdr_crypto::sha256_hex(label.as_bytes());
     hex.chars().take(16).collect()
-}
-
-pub fn verify_device_signature(
-    public_key: &[u8],
-    algorithm: DeviceKeyAlgorithm,
-    domain: &str,
-    message: &[u8],
-    signature: &[u8],
-) -> Result<bool, DeviceKeyError> {
-    let payload = domain_separated_device_message(domain, message);
-    let res = match algorithm {
-        DeviceKeyAlgorithm::EcdsaP256 => {
-            verify_ecdsa_jws(EcdsaCurve::P256, public_key, &payload, signature)
-        }
-        DeviceKeyAlgorithm::Ed25519 => {
-            let Ok(pk): Result<&[u8; 32], _> = public_key.try_into() else {
-                return Ok(false);
-            };
-            let Ok(sig): Result<&[u8; 64], _> = signature.try_into() else {
-                return Ok(false);
-            };
-            verify_ed25519_raw(pk, &payload, sig)
-        }
-    };
-    Ok(res.is_ok())
 }
 
 #[cfg(test)]
@@ -610,6 +546,14 @@ mod tests {
                 key_protection: self.tier.status_protection_label().to_string(),
                 public_key_b64: B64.encode(pub_bytes),
             })
+        }
+
+        fn load_existing_key(
+            &self,
+            label: &str,
+            scope: KeyFileScope,
+        ) -> Result<Option<DeviceKeyDescriptor>, DeviceKeyError> {
+            self.load_or_create_key(label, scope).map(Some)
         }
 
         fn sign(
@@ -740,6 +684,20 @@ mod tests {
         .expect("StoreFailed must never silently fall back");
         assert!(matches!(fatal, DeviceKeyError::StoreFailed { .. }));
 
+        let kp = grdr_crypto::SigningKeypair::from_seed([23u8; 32]);
+        let bad_desc = DeviceKeyDescriptor {
+            key_id: "kid_0000000000000000".into(),
+            custody_tier: KeyCustodyTier::HardwareTpm,
+            backend: DeviceKeyBackendKind::WindowsCngTpm,
+            algorithm: DeviceKeyAlgorithm::Ed25519,
+            key_protection: "hardware".into(),
+            public_key_b64: B64.encode(kp.public_key_bytes()),
+        };
+        assert!(matches!(
+            verify_descriptor_key_id(&bad_desc),
+            Err(DeviceKeyError::StoreFailed { .. })
+        ));
+
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -818,33 +776,6 @@ mod tests {
                 &sig,
             )
             .unwrap()
-        );
-    }
-
-    #[test]
-    fn sanitize_device_key_detail_redacts_spaced_windows_and_unc_paths() {
-        assert_eq!(
-            sanitize_device_key_detail(
-                "open failed C:\\Users\\Jane Smith\\AppData\\Local\\Temp\\tpm.log (HRESULT 0x80090009)"
-            ),
-            "open failed <path> (HRESULT 0x80090009)"
-        );
-        assert_eq!(
-            sanitize_device_key_detail(
-                "failed opening \\\\filesrv01\\Team Share\\keys\\device.key; denied"
-            ),
-            "failed opening <path>; denied"
-        );
-        assert_eq!(
-            redact_user_token(
-                "failed precondition for user John Doe at C:\\Users\\John Doe\\key",
-                "John Doe"
-            ),
-            "failed precondition for user <user> at C:\\Users\\<user>\\key"
-        );
-        assert_eq!(
-            redact_user_token("failed precondition for user ed", "ed"),
-            "failed precondition for user <user>"
         );
     }
 }
