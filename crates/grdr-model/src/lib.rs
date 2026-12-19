@@ -39,7 +39,7 @@ pub mod query_ir;
 pub mod redaction;
 pub mod secret_markers;
 mod secret_spans;
-pub mod session_join;
+pub mod session_limits;
 pub mod signing;
 mod trace;
 pub mod update;
@@ -81,6 +81,7 @@ pub use redaction::{
 pub use secret_markers::{
     CODE_SECRET_MARKERS, SecretMarkerError, SecretMarkerPack, SecretSpans, default_secret_markers,
 };
+pub use session_limits::session_join_limits;
 pub use signing::*;
 pub use trace::{is_target_fingerprint, receipt_target_fingerprint};
 pub use update::{
