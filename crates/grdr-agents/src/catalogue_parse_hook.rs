@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use grdr_core::detect::yaml::YamlValue;
+use grdr_discover::yaml::YamlValue;
 use grdr_model::CodedError;
 
 use crate::catalogue::{HookFormat, ObserveResponse};
