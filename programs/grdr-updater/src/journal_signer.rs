@@ -9,10 +9,10 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use grdr_crypto::{KeyFileScope, SigningKeypair, verify_bytes};
+use grdr_crypto::{KeyFileScope, SignatureKind, SigningKeypair, verify_bytes};
 use grdr_os_keystore::device_keystore::{
-    DeviceKeyDescriptor, DeviceKeyStore, KeyCustodyTier, verify_descriptor_key_id,
-    verify_device_signature,
+    DeviceKeyAlgorithm, DeviceKeyDescriptor, DeviceKeyStore, KeyCustodyTier,
+    verify_descriptor_key_id, verify_device_signature,
 };
 
 use crate::error::UpdaterError;
@@ -75,7 +75,19 @@ impl JournalSigner {
         }
     }
 
-    /// Base64-encoded Ed25519 public key matching `key_id`.
+    /// How this key's signatures are framed, so a reader verifies them the way they were made.
+    #[must_use]
+    pub fn signature_kind(&self) -> SignatureKind {
+        match &self.key {
+            SignerKey::File(_) => SignatureKind::FileEd25519,
+            SignerKey::Store(key) => match key.descriptor.algorithm {
+                DeviceKeyAlgorithm::EcdsaP256 => SignatureKind::DeviceEcdsaP256,
+                DeviceKeyAlgorithm::Ed25519 => SignatureKind::DeviceEd25519,
+            },
+        }
+    }
+
+    /// Base64-encoded public key matching `key_id` (Ed25519, or SEC1 P-256 in a store).
     #[must_use]
     pub fn public_key_b64(&self) -> String {
         match &self.key {

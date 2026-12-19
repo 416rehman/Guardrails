@@ -431,11 +431,23 @@ mod tests {
             &dir,
             &JournalKeyStoreProbe::NotAnswering {
                 reason: "TPM busy".into(),
+                key_may_remain: true,
             },
         )
         .unwrap();
         assert_eq!(not_checked, CliExit::Unreachable);
         assert_eq!(not_checked.into_exit_code(), ExitCode::from(5));
+
+        let nothing_left = run_remove_journal_key_with_probe(
+            InstallProfile::User,
+            &dir,
+            &JournalKeyStoreProbe::Unusable {
+                reason: "no TPM device".into(),
+                key_may_remain: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(nothing_left, CliExit::Success);
 
         let complete = run_remove_journal_key_with_probe(
             InstallProfile::User,

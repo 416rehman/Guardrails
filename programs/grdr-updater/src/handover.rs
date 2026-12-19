@@ -244,7 +244,12 @@ impl HandoverCoordinator {
         // Mode 0o644 lets co-resident unprivileged grdr-hook read the signed non-secret marker.
         atomic_write_mode_bytes(&self.marker_path, &encoded, 0o644)?;
         if let Some(signer) = &self.signer {
-            let pub_line = format!("{}:{}\n", signer.key_id(), signer.public_key_b64());
+            let pub_line = format!(
+                "{}:{}:{}\n",
+                signer.key_id(),
+                signer.signature_kind().tag(),
+                signer.public_key_b64()
+            );
             atomic_write_mode_bytes(
                 &self.state_root.join("handover.pub"),
                 pub_line.as_bytes(),

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use grdr_update::{PackKind, UpdateSlot, canonical_sha256};
 
 use crate::error::UpdaterError;
-use crate::fs_safe::{ensure_safe_dir, path_exists_nofollow};
+use crate::fs_safe::{atomic_write_bytes, ensure_safe_dir, path_exists_nofollow};
 use crate::journal_signer::JournalSigner;
 use crate::signed_state::SLOT_JOURNAL_FILE;
 pub use crate::slot_journal::{
@@ -19,12 +19,15 @@ pub use crate::slot_journal::{
     SlotSnapshot, UpdateAuthority,
 };
 use crate::slot_journal::{
-    initial_slot_journal, load_verified_journal, sync_slot_state_floor, validate_sha256_hex,
+    initial_slot_journal, load_verified_journal, sign_journal, sync_slot_state_floor,
+    validate_sha256_hex,
 };
 use crate::slot_store::{
-    DEFAULT_SLOT_ENTRY_BINARY, MAX_SLOT_BINARY_BYTES, hash_regular_file_sha256,
-    materialize_slot_files, persist_active_slot_pointer, verify_active_slot_pointer,
+    ACTIVE_SLOT_POINTER_FILE, DEFAULT_SLOT_ENTRY_BINARY, MAX_SLOT_BINARY_BYTES,
+    hash_regular_file_sha256, materialize_slot_files, sign_active_slot_pointer,
+    verify_active_slot_pointer,
 };
+use crate::slots_ops::PointerUpdate;
 use crate::verify::VerifiedUpdateArtifact;
 
 /// Startup failures during 30-minute stabilization window before automatic rollback.
@@ -64,14 +67,10 @@ impl SlotActivationManager {
         let initial_sha = canonical_sha256(initial_bytes);
         let entry_rel = (authority == UpdateAuthority::SelfManaged)
             .then(|| DEFAULT_SLOT_ENTRY_BINARY.to_owned());
-        if let Some(ref rel) = entry_rel {
-            let files = BTreeMap::from([(rel.clone(), (0o755, initial_bytes.to_vec()))]);
-            materialize_slot_files(&state_root, UpdateSlot::SlotA, &version, &files)?;
-        }
 
         let journal = initial_slot_journal(
             authority,
-            version,
+            version.clone(),
             initial_generation,
             initial_sha,
             entry_rel.clone(),
@@ -82,10 +81,19 @@ impl SlotActivationManager {
             journal_signer: journal_signer.clone(),
             journal,
         };
-        if let Some(ref rel) = entry_rel {
-            persist_active_slot_pointer(&state_root, &journal_signer, &mgr.journal.active, rel)?;
+        let pointer = entry_rel
+            .as_deref()
+            .map(|rel| sign_active_slot_pointer(&journal_signer, &mgr.journal.active, rel))
+            .transpose()?;
+        let journal_bytes = sign_journal(&journal_signer, &mgr.journal)?;
+        if let Some(rel) = &entry_rel {
+            let files = BTreeMap::from([(rel.clone(), (0o755, initial_bytes.to_vec()))]);
+            materialize_slot_files(&state_root, UpdateSlot::SlotA, &version, &files)?;
         }
-        mgr.persist()?;
+        if let Some(pointer) = pointer {
+            atomic_write_bytes(&state_root.join(ACTIVE_SLOT_POINTER_FILE), &pointer)?;
+        }
+        atomic_write_bytes(&mgr.journal_path, &journal_bytes)?;
         Ok(mgr)
     }
 
@@ -306,29 +314,29 @@ impl SlotActivationManager {
             entry_rel_path: Some(entry_rel_path.to_owned()),
         };
 
-        self.journal.previous = Some(prev);
-        self.journal.active = next_snapshot.clone();
-        self.journal.slot_state = next_state;
+        let mut next = self.journal.clone();
+        next.previous = Some(prev);
+        next.active = next_snapshot.clone();
+        next.slot_state = next_state;
         if let Some(floor) = new_security_floor {
-            self.journal.security_floor = floor.max(self.journal.security_floor);
+            next.security_floor = floor.max(next.security_floor);
         }
-        sync_slot_state_floor(&mut self.journal);
-        self.journal.pending_commit = PendingCommitWindow::Pending {
+        sync_slot_state_floor(&mut next);
+        next.pending_commit = PendingCommitWindow::Pending {
             boot_id: boot_id.to_owned(),
             issued_wall_s: now_wall_unix_s,
             until_wall_s: now_wall_unix_s.saturating_add(COMMIT_STABILIZATION_WINDOW_S),
             accumulated_healthy_ms: 0,
             last_sample_mono_ms: now_mono_ms,
         };
-        self.journal.consecutive_crashes = 0;
-        self.journal.last_result = Some(format!("activated:{version}"));
-        persist_active_slot_pointer(
-            &self.state_root,
-            &self.journal_signer,
-            &self.journal.active,
-            entry_rel_path,
-        )?;
-        self.persist()?;
+        next.consecutive_crashes = 0;
+        next.last_result = Some(format!("activated:{version}"));
+        if let Err(err) =
+            self.commit_transition(next, PointerUpdate::Write(&next_snapshot, entry_rel_path))
+        {
+            let _ = std::fs::remove_dir_all(&slot_dir);
+            return Err(err);
+        }
         Ok(next_snapshot)
     }
 

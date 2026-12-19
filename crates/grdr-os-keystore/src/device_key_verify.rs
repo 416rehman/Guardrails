@@ -5,33 +5,11 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use grdr_crypto::{
-    EcdsaCurve, encode_lower_hex, sha256_digest, verify_ecdsa_jws, verify_ed25519_raw,
-};
+use grdr_crypto::{SignatureKind, encode_lower_hex, sha256_digest};
 
 use crate::device_keystore::{DeviceKeyAlgorithm, DeviceKeyDescriptor, DeviceKeyError};
 
-pub const DEVICE_KEY_SIG_DOMAIN_PREFIX: &[u8] = b"grdr.device-key.v1\0";
-
-#[must_use]
-pub fn domain_separated_device_message(domain: &str, message: &[u8]) -> Vec<u8> {
-    let domain_len = u64::try_from(domain.len())
-        .unwrap_or(u64::MAX)
-        .to_le_bytes();
-    let cap = DEVICE_KEY_SIG_DOMAIN_PREFIX
-        .len()
-        .saturating_add(domain_len.len())
-        .saturating_add(domain.len())
-        .saturating_add(1)
-        .saturating_add(message.len());
-    let mut out = Vec::with_capacity(cap);
-    out.extend_from_slice(DEVICE_KEY_SIG_DOMAIN_PREFIX);
-    out.extend_from_slice(&domain_len);
-    out.extend_from_slice(domain.as_bytes());
-    out.push(0);
-    out.extend_from_slice(message);
-    out
-}
+pub use grdr_crypto::{DEVICE_KEY_SIG_DOMAIN_PREFIX, domain_separated_device_message};
 
 /// Decodes the store's public key and verifies its `key_id` matches (`P8`/`D-48`).
 pub fn verify_descriptor_key_id(
@@ -68,20 +46,11 @@ pub fn verify_device_signature(
     message: &[u8],
     signature: &[u8],
 ) -> Result<bool, DeviceKeyError> {
-    let payload = domain_separated_device_message(domain, message);
-    let res = match algorithm {
-        DeviceKeyAlgorithm::EcdsaP256 => {
-            verify_ecdsa_jws(EcdsaCurve::P256, public_key, &payload, signature)
-        }
-        DeviceKeyAlgorithm::Ed25519 => {
-            let Ok(pk): Result<&[u8; 32], _> = public_key.try_into() else {
-                return Ok(false);
-            };
-            let Ok(sig): Result<&[u8; 64], _> = signature.try_into() else {
-                return Ok(false);
-            };
-            verify_ed25519_raw(pk, &payload, sig)
-        }
+    let kind = match algorithm {
+        DeviceKeyAlgorithm::EcdsaP256 => SignatureKind::DeviceEcdsaP256,
+        DeviceKeyAlgorithm::Ed25519 => SignatureKind::DeviceEd25519,
     };
-    Ok(res.is_ok())
+    Ok(kind
+        .verify_device_raw(public_key, domain, message, signature)
+        .is_ok())
 }

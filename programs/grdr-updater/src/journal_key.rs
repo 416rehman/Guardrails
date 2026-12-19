@@ -33,6 +33,8 @@ const KEY_FILE: &str = "slot-journal.key";
 /// has its own store key, distinct from the device key's.
 const STORE_LABEL_PREFIX: &str = "grdr-updater-journal-";
 const STORE_LABEL_DIGEST_CHARS: usize = 16;
+/// The precondition a Windows store reports when the host has no TPM.
+const TPM_DEVICE_PRECONDITION: &str = "tpm_2_0_device";
 /// Behind the `test-journal-key-store` feature: `none` makes the platform probe report no
 /// hardware store, so tests that run the real binary never touch the host's TPM. A build without
 /// the feature does not read it.
@@ -64,10 +66,18 @@ pub enum JournalKeyStoreProbe {
     NotOnThisHost,
     /// The host lacks what its store needs (a TPM device, an entitlement, a privilege), or the
     /// store answers with a fault, so a new journal key lives in the key file.
-    Unusable { reason: String },
+    /// `key_may_remain` is false when no store key can outlive the `keys` folder: the key is
+    /// the sealed blob inside it, or the store never offered keys on this host.
+    Unusable {
+        reason: String,
+        key_may_remain: bool,
+    },
     /// The store is there but did not answer this time. It may hold the journal key, so the key
-    /// file is never used in its place.
-    NotAnswering { reason: String },
+    /// file is never used in its place. `key_may_remain` is as for `Unusable`.
+    NotAnswering {
+        reason: String,
+        key_may_remain: bool,
+    },
 }
 
 /// How the resolver may use the store after the probe.
@@ -138,15 +148,22 @@ impl JournalKeyStoreProbe {
     #[must_use]
     pub fn from_store_error(error: &DeviceKeyError) -> Self {
         let reason = store_reason(error);
+        let key_may_remain = key_may_remain_in_store(error);
         match error {
             DeviceKeyError::Unavailable {
                 backend: DeviceKeyBackendKind::SoftwareFile,
                 ..
             } => Self::NotOnThisHost,
             DeviceKeyError::PreconditionUnmet { .. } | DeviceKeyError::StoreFailed { .. } => {
-                Self::Unusable { reason }
+                Self::Unusable {
+                    reason,
+                    key_may_remain,
+                }
             }
-            DeviceKeyError::Unavailable { .. } => Self::NotAnswering { reason },
+            DeviceKeyError::Unavailable { .. } => Self::NotAnswering {
+                reason,
+                key_may_remain,
+            },
         }
     }
 
@@ -155,10 +172,10 @@ impl JournalKeyStoreProbe {
         match self {
             Self::Ready(store) => Ok(StoreUse::Ready(store)),
             Self::NotOnThisHost => Ok(StoreUse::NotOnThisHost),
-            Self::Unusable { reason } => Ok(StoreUse::Unusable {
+            Self::Unusable { reason, .. } => Ok(StoreUse::Unusable {
                 reason: reason.clone(),
             }),
-            Self::NotAnswering { reason } => Err(UpdaterError::JournalKeyStoreUnavailable {
+            Self::NotAnswering { reason, .. } => Err(UpdaterError::JournalKeyStoreUnavailable {
                 detail: format!("open the journal key store: {reason}"),
             }),
         }
@@ -249,6 +266,12 @@ pub fn remove_journal_key(
         JournalKeyStoreProbe::Ready(store) => {
             match store.0.delete_key(&location.store_label, location.scope) {
                 Ok(()) => Ok(JournalKeyRemoval::Complete),
+                Err(ref error)
+                    if not_answering(error)
+                        && store.0.backend_kind() == DeviceKeyBackendKind::LinuxTpm2 =>
+                {
+                    Ok(JournalKeyRemoval::Complete)
+                }
                 Err(ref error) if not_answering(error) => Ok(JournalKeyRemoval::StoreNotChecked {
                     reason: store_reason(error),
                 }),
@@ -256,10 +279,20 @@ pub fn remove_journal_key(
             }
         }
         JournalKeyStoreProbe::NotOnThisHost => Ok(JournalKeyRemoval::Complete),
-        JournalKeyStoreProbe::Unusable { reason }
-        | JournalKeyStoreProbe::NotAnswering { reason } => Ok(JournalKeyRemoval::StoreNotChecked {
-            reason: reason.clone(),
-        }),
+        JournalKeyStoreProbe::Unusable {
+            key_may_remain: false,
+            ..
+        }
+        | JournalKeyStoreProbe::NotAnswering {
+            key_may_remain: false,
+            ..
+        } => Ok(JournalKeyRemoval::Complete),
+        JournalKeyStoreProbe::Unusable { reason, .. }
+        | JournalKeyStoreProbe::NotAnswering { reason, .. } => {
+            Ok(JournalKeyRemoval::StoreNotChecked {
+                reason: reason.clone(),
+            })
+        }
     };
     let cleanup_res = match lock {
         Some(lock) => remove_key_artifacts(lock, &location.path, &keys_dir),
@@ -441,6 +474,25 @@ fn remove_keys_dir(dir: &Path) -> Result<(), UpdaterError> {
             Err(custody_error(format!("remove journal key folder: {error}")))
         }
         _ => Ok(()),
+    }
+}
+
+/// Whether a store key could outlive the `keys` folder after this probe failure. A Linux TPM key
+/// is the sealed blob in that folder, and a missing TPM or keychain entitlement means the store
+/// never held a key on this host.
+fn key_may_remain_in_store(error: &DeviceKeyError) -> bool {
+    match error {
+        DeviceKeyError::Unavailable { backend, .. } => *backend != DeviceKeyBackendKind::LinuxTpm2,
+        DeviceKeyError::PreconditionUnmet {
+            backend,
+            precondition,
+            ..
+        } => match backend {
+            DeviceKeyBackendKind::LinuxTpm2 | DeviceKeyBackendKind::MacOsSecureEnclave => false,
+            DeviceKeyBackendKind::WindowsCngTpm => precondition != TPM_DEVICE_PRECONDITION,
+            DeviceKeyBackendKind::SoftwareFile => true,
+        },
+        DeviceKeyError::StoreFailed { .. } => true,
     }
 }
 

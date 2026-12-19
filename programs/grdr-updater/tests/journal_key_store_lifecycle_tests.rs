@@ -191,6 +191,7 @@ fn uninstall_reports_a_store_that_did_not_answer() {
         &root,
         &JournalKeyStoreProbe::NotAnswering {
             reason: "TPM service stopped".into(),
+            key_may_remain: true,
         },
     )
     .unwrap();

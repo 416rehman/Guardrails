@@ -638,9 +638,6 @@ mod tests {
             0x0101, // TPM2_RC_FAILURE
             0x0120, // TPM2_RC_DISABLED
             0x0125, // TPM2_RC_AUTH_MISSING
-            0x0902, // TPM2_RC_OBJECT_MEMORY
-            0x0903, // TPM2_RC_SESSION_MEMORY
-            0x0921, // TPM2_RC_LOCKOUT
         ] {
             let frame = build_rc_frame(permanent_rc);
             assert!(
@@ -651,7 +648,16 @@ mod tests {
                 "expected PreconditionUnmet for TPM RC 0x{permanent_rc:04x}"
             );
         }
-        for retryable_rc in [0x0909, 0x0922] {
+        for retryable_rc in [
+            0x0902, // TPM2_RC_OBJECT_MEMORY
+            0x0903, // TPM2_RC_SESSION_MEMORY
+            0x0904, // TPM2_RC_MEMORY
+            0x0905, // TPM2_RC_SESSION_HANDLES
+            0x0906, // TPM2_RC_OBJECT_HANDLES
+            0x0909, // TPM2_RC_CANCELED
+            0x0921, // TPM2_RC_LOCKOUT
+            0x0922, // TPM2_RC_RETRY
+        ] {
             let frame = build_rc_frame(retryable_rc);
             assert!(
                 matches!(

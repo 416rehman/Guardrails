@@ -50,6 +50,8 @@ pub struct MemoryStore {
     fault_after_create: Mutex<Option<DeviceKeyError>>,
     /// Sign with a fresh key instead of the stored one, as a swapped store key would.
     sign_with_stranger: Mutex<bool>,
+    /// Signatures left before every later sign fails with the error held here.
+    sign_budget: Mutex<Option<(usize, DeviceKeyError)>>,
 }
 
 /// The error a store gives when it does not answer.
@@ -164,6 +166,22 @@ impl MemoryStore {
             .unwrap_or_else(PoisonError::into_inner) = error;
     }
 
+    /// Let `signatures` more signs succeed, then fail every later one with `error`.
+    pub fn fail_signing_after(&self, signatures: usize, error: DeviceKeyError) {
+        *self
+            .sign_budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((signatures, error));
+    }
+
+    /// Sign again without limit.
+    pub fn restore_signing(&self) {
+        *self
+            .sign_budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     pub fn sign_with_stranger(&self, on: bool) {
         *self
             .sign_with_stranger
@@ -247,6 +265,17 @@ impl DeviceKeyStore for MemoryStore {
         message: &[u8],
     ) -> Result<Vec<u8>, DeviceKeyError> {
         self.fault(Op::Sign)?;
+        if let Some((left, error)) = self
+            .sign_budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            if *left == 0 {
+                return Err(error.clone());
+            }
+            *left = left.saturating_sub(1);
+        }
         let payload = domain_separated_device_message(domain, message);
         if *self
             .sign_with_stranger

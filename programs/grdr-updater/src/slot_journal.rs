@@ -184,6 +184,14 @@ pub(crate) fn persist_signed_journal(
     journal_signer: &JournalSigner,
     journal: &SlotJournal,
 ) -> Result<(), UpdaterError> {
+    atomic_write_bytes(journal_path, &sign_journal(journal_signer, journal)?)
+}
+
+/// The signed journal file contents, built without touching disk.
+pub(crate) fn sign_journal(
+    journal_signer: &JournalSigner,
+    journal: &SlotJournal,
+) -> Result<Vec<u8>, UpdaterError> {
     let canonical = serde_json::to_vec(journal).map_err(|e| UpdaterError::Io {
         detail: format!("failed to canonicalize slot journal: {e}"),
     })?;
@@ -196,7 +204,7 @@ pub(crate) fn persist_signed_journal(
     let encoded = serde_json::to_vec_pretty(&envelope).map_err(|e| UpdaterError::Io {
         detail: format!("failed to encode slot journal: {e}"),
     })?;
-    atomic_write_bytes(journal_path, &encoded)
+    Ok(encoded)
 }
 
 pub(crate) fn initial_slot_journal(

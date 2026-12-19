@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::path::Path;
 
-use grdr_crypto::verify_bytes;
+use grdr_crypto::SignatureKind;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, open_nofollow_dir, open_nofollow_file, verify_open_dir_trust,
@@ -57,7 +57,7 @@ pub fn active_handover_remaining_ms_for_profile(
     let dir_file = open_nofollow_dir(state_dir).ok()?;
     verify_open_dir_trust(&dir_file, state_dir, protected).ok()?;
 
-    let (trusted_kid, pub_b64) = read_handover_pubkey(state_dir, protected)?;
+    let (trusted_kid, kind, pub_b64) = read_handover_pubkey(state_dir, protected)?;
     let raw_marker = read_trusted_marker_bytes(
         &state_dir.join("handover"),
         MAX_HANDOVER_MARKER_BYTES,
@@ -70,26 +70,35 @@ pub fn active_handover_remaining_ms_for_profile(
     verify_handover_fields(
         &fields,
         &trusted_kid,
+        kind,
         &pub_b64,
         host_boot_id.as_deref(),
         now_ms,
     )
 }
 
-fn read_handover_pubkey(state_dir: &Path, protected: bool) -> Option<(String, String)> {
+/// Reads `kid:kind:public_key`; a two-field `kid:public_key` line is a file Ed25519 key.
+fn read_handover_pubkey(
+    state_dir: &Path,
+    protected: bool,
+) -> Option<(String, SignatureKind, String)> {
     let pub_bytes = read_trusted_marker_bytes(
         &state_dir.join("handover.pub"),
         MAX_HANDOVER_PUB_BYTES,
         protected,
     )?;
     let pub_str = std::str::from_utf8(&pub_bytes).ok()?;
-    let (kid, b64) = pub_str.trim().split_once(':')?;
+    let (kid, rest) = pub_str.trim().split_once(':')?;
+    let (kind, b64) = match rest.split_once(':') {
+        Some((tag, b64)) => (SignatureKind::from_tag(tag.trim())?, b64),
+        None => (SignatureKind::FileEd25519, rest),
+    };
     let kid = kid.trim();
     let b64 = b64.trim();
     if kid.is_empty() || b64.is_empty() {
         return None;
     }
-    Some((kid.to_owned(), b64.to_owned()))
+    Some((kid.to_owned(), kind, b64.to_owned()))
 }
 
 fn read_trusted_marker_bytes(path: &Path, max_bytes: u64, protected: bool) -> Option<Vec<u8>> {
@@ -113,6 +122,7 @@ fn read_trusted_marker_bytes(path: &Path, max_bytes: u64, protected: bool) -> Op
 fn verify_handover_fields(
     fields: &HandoverFields,
     trusted_kid: &str,
+    kind: SignatureKind,
     pub_b64: &str,
     host_boot_id: Option<&str>,
     now_ms: u64,
@@ -164,7 +174,7 @@ fn verify_handover_fields(
         serde_escape_json(target_sha256),
         serde_escape_json(boot_id),
     );
-    verify_bytes(
+    kind.verify(
         pub_b64,
         HANDOVER_MARKER_DOMAIN,
         canonical.as_bytes(),

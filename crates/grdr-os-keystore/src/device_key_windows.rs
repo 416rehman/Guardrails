@@ -68,8 +68,6 @@ const HR_TPM_PRECONDITIONS: &[(i32, &str)] = &[
     (0x8029_0408_u32 as i32, "tpm_2_0_owner_auth"),
     (0x8029_0600_u32 as i32, "tpm_2_0_owner_auth"),
     (0x8029_0601_u32 as i32, "tpm_2_0_owner_auth"),
-    (0x8028_0803_u32 as i32, "tpm_2_0_not_locked_out"),
-    (0x8029_041B_u32 as i32, "tpm_2_0_not_locked_out"),
     (0x8028_0006_u32 as i32, "tpm_2_0_enabled"),
     (0x8028_0007_u32 as i32, "tpm_2_0_enabled"),
     (0x8028_0008_u32 as i32, "tpm_2_0_enabled"),
@@ -554,12 +552,8 @@ mod tests {
             0x8028_0101_u32 as i32, // TPM_20_E_FAILURE
             0x8028_0120_u32 as i32, // TPM_20_E_DISABLED
             0x8028_0125_u32 as i32, // TPM_20_E_AUTH_MISSING
-            0x8028_0902_u32 as i32, // TPM_20_E_OBJECT_MEMORY
-            0x8028_0903_u32 as i32, // TPM_20_E_SESSION_MEMORY
-            0x8028_0921_u32 as i32, // TPM_20_E_LOCKOUT
             0x8028_4015_u32 as i32, // TBS_E_OWNERAUTH_NOT_FOUND
             0x8029_0408_u32 as i32, // TPM_E_PCP_AUTHENTICATION_FAILED
-            0x8029_041B_u32 as i32, // TPM_E_LOCKED_OUT
             HR_NTE_NOT_SUPPORTED,
             HR_NOT_SUPPORTED,
         ] {
@@ -579,6 +573,14 @@ mod tests {
 
         for transient in [
             0x8028_0800_u32 as i32, // TPM_E_RETRY
+            0x8028_0803_u32 as i32, // TPM_E_DEFEND_LOCK_RUNNING
+            0x8028_0902_u32 as i32, // TPM_20_E_OBJECT_MEMORY
+            0x8028_0903_u32 as i32, // TPM_20_E_SESSION_MEMORY
+            0x8028_0904_u32 as i32, // TPM_20_E_MEMORY
+            0x8028_0905_u32 as i32, // TPM_20_E_SESSION_HANDLES
+            0x8028_0906_u32 as i32, // TPM_20_E_OBJECT_HANDLES
+            0x8028_0921_u32 as i32, // TPM_20_E_LOCKOUT
+            0x8029_041B_u32 as i32, // TPM_E_LOCKED_OUT
             0x8028_0909_u32 as i32, // TPM_20_E_CANCELED
             0x8028_0922_u32 as i32, // TPM_20_E_RETRY
             0x8028_4017_u32 as i32, // TBS_E_TPM_IN_EXCLUSIVE_MODE

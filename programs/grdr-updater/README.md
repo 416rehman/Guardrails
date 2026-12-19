@@ -16,7 +16,7 @@ cargo run -p grdr-updater -- prepare-handover --state-root <dir> --authority sel
 
 - `self-test` checks the clock, the compatibility defaults and the handover limits.
 - `inspect-authority` reports who is allowed to decide updates: `self`, `managed` or `image`.
-- `prepare-handover` writes a marker that points to the verified binary in the active slot, for a switch-over of two seconds or less.
+- `prepare-handover` writes a marker that points to the verified binary in the active slot, for a switch-over of two seconds or less. The marker is signed with the journal key, hardware or file, and `handover.pub` is `<key id>:<kind>:<public key>` so `grdr-hook` verifies either.
 - `daemon-worker` is how the daemon runs it.
 
 ## What it does
@@ -35,7 +35,7 @@ cargo run -p grdr-updater -- prepare-handover --state-root <dir> --authority sel
 
 ## Uninstall
 
-The rpm package and the Windows installer (when not keeping data) run `grdr-updater remove-journal-key --install-profile protected` after the service stops; Debian preserves `/var/lib/grdr` on `remove` and deletes `updater-slots` (including the Linux sealed key blob and key file) on `purge`. `remove-journal-key` deletes the slot files and journals, then the journal key, from the hardware store as well as the key file, then the `keys` folder and the lock file; `--state-root <dir>` names another state folder. A Linux TPM key lives in the `keys` folder, so it is destroyed even when the TPM does not answer; on Windows and macOS a store that does not answer keeps its key, and the command warns and exits `5` (`unreachable` in the CLI exit-code contract, distinct from `0` complete removal and `1` failure) so callers can see a store key was left behind. User-profile installs and the macOS package do not run it yet (#998); run it yourself before removing the files there.
+The rpm package and the Windows installer (when not keeping data) run `grdr-updater remove-journal-key --install-profile protected` after the service stops; Debian preserves `/var/lib/grdr` on `remove` and deletes `updater-slots` (including the Linux sealed key blob and key file) on `purge`. `remove-journal-key` deletes the slot files and journals, then the journal key, from the hardware store as well as the key file, then the `keys` folder and the lock file; `--state-root <dir>` names another state folder. A Linux TPM key lives in the `keys` folder, so it is destroyed even when the TPM does not answer, and a host without a TPM, or a macOS build without the keychain entitlement, never held one; on Windows and macOS a store that does not answer may keep its key, and the command warns and exits `5` (`unreachable` in the CLI exit-code contract, distinct from `0` complete removal and `1` failure) so callers can see a store key may have been left behind. User-profile installs and the macOS package do not run it yet (#998); run it yourself before removing the files there.
 
 ## Reset the updater state
 

@@ -14,17 +14,53 @@ use crate::fs_safe::{atomic_write_bytes, path_exists_nofollow, read_bounded_byte
 use crate::p7_delta::max_bytes_for_pack;
 use crate::slot_journal::{
     BinaryIntegrityOutcome, PackChannelRecord, PendingCommitWindow, SlotJournal, SlotSnapshot,
-    UpdateAuthority, persist_signed_journal, sync_slot_state_floor, validate_channel_name,
+    UpdateAuthority, persist_signed_journal, sign_journal, sync_slot_state_floor,
+    validate_channel_name,
 };
 use crate::slot_store::{
     ACTIVE_SLOT_POINTER_FILE, DEFAULT_SLOT_ENTRY_BINARY, ensure_executable_file,
-    entry_binary_path_for, hash_regular_file_sha256, persist_active_slot_pointer,
-    remove_regular_file_if_exists, versioned_slot_dir,
+    entry_binary_path_for, hash_regular_file_sha256, remove_regular_file_if_exists,
+    sign_active_slot_pointer, versioned_slot_dir,
 };
 use crate::slots::SlotActivationManager;
 use crate::verify::VerifiedUpdateArtifact;
 
+/// What a slot transition does to the signed active-slot pointer file.
+#[derive(Clone, Copy)]
+pub(crate) enum PointerUpdate<'a> {
+    Keep,
+    Write(&'a SlotSnapshot, &'a str),
+    Remove,
+}
+
 impl SlotActivationManager {
+    /// Make `next` the journal, with the pointer change that goes with it.
+    ///
+    /// Every signature is made before any file is written, so a store that cannot sign leaves
+    /// the pointer, the journal and `self.journal` as they were.
+    pub(crate) fn commit_transition(
+        &mut self,
+        next: SlotJournal,
+        pointer: PointerUpdate<'_>,
+    ) -> Result<(), UpdaterError> {
+        let pointer_bytes = match pointer {
+            PointerUpdate::Write(active, rel) => {
+                Some(sign_active_slot_pointer(&self.journal_signer, active, rel)?)
+            }
+            PointerUpdate::Keep | PointerUpdate::Remove => None,
+        };
+        let journal_bytes = sign_journal(&self.journal_signer, &next)?;
+        let pointer_path = self.state_root.join(ACTIVE_SLOT_POINTER_FILE);
+        match (pointer, pointer_bytes) {
+            (PointerUpdate::Remove, _) => remove_regular_file_if_exists(&pointer_path)?,
+            (_, Some(bytes)) => atomic_write_bytes(&pointer_path, &bytes)?,
+            (_, None) => {}
+        }
+        atomic_write_bytes(&self.journal_path, &journal_bytes)?;
+        self.journal = next;
+        Ok(())
+    }
+
     /// Activate a verified non-binary content/policy/detection/intel pack under any authority.
     pub fn activate_verified_pack(
         &mut self,
@@ -240,28 +276,32 @@ impl SlotActivationManager {
             })?;
 
         let failed_active = self.journal.active.clone();
-        self.journal.active = prev.clone();
-        self.journal.previous = Some(failed_active);
-        self.journal.slot_state = rolled_state;
-        sync_slot_state_floor(&mut self.journal);
-        if clear_window || !matches!(self.journal.pending_commit, PendingCommitWindow::Idle) {
-            self.journal.pending_commit = PendingCommitWindow::Idle;
+        let mut next = self.journal.clone();
+        next.active = prev.clone();
+        next.previous = Some(failed_active);
+        next.slot_state = rolled_state;
+        sync_slot_state_floor(&mut next);
+        if clear_window || !matches!(next.pending_commit, PendingCommitWindow::Idle) {
+            next.pending_commit = PendingCommitWindow::Idle;
         }
-        self.journal.consecutive_crashes = 0;
-        self.journal.last_result = Some(format!("rolled_back:{}", prev.version));
-        if let Some(ref confined_prev) = verified_prev_bin {
-            let rel = prev
-                .entry_rel_path
-                .as_deref()
-                .unwrap_or(DEFAULT_SLOT_ENTRY_BINARY);
-            if prev_bin.starts_with(self.state_root.join(crate::slot_store::SLOTS_DIR)) {
-                persist_active_slot_pointer(&self.state_root, &self.journal_signer, &prev, rel)?;
+        next.consecutive_crashes = 0;
+        next.last_result = Some(format!("rolled_back:{}", prev.version));
+        let rel = prev
+            .entry_rel_path
+            .as_deref()
+            .unwrap_or(DEFAULT_SLOT_ENTRY_BINARY);
+        let pointer = match &verified_prev_bin {
+            Some(confined_prev) => {
+                ensure_executable_file(confined_prev)?;
+                if prev_bin.starts_with(self.state_root.join(crate::slot_store::SLOTS_DIR)) {
+                    PointerUpdate::Write(&prev, rel)
+                } else {
+                    PointerUpdate::Keep
+                }
             }
-            ensure_executable_file(confined_prev)?;
-        } else {
-            remove_regular_file_if_exists(&self.state_root.join(ACTIVE_SLOT_POINTER_FILE))?;
-        }
-        self.persist()?;
+            None => PointerUpdate::Remove,
+        };
+        self.commit_transition(next, pointer)?;
         Ok(prev)
     }
 

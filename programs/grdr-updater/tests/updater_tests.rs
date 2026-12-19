@@ -28,6 +28,8 @@ use grdr_updater::p7_delta::{
 use grdr_updater::slots::{BinaryIntegrityOutcome, SlotActivationManager, UpdateAuthority};
 use grdr_updater::verify::{CdnFreshnessStatus, DualRootVerifier, StagedUpdateBundle};
 
+mod support;
+
 type TestResult = Result<(), Box<dyn Error>>;
 
 struct TufChainFixture {
@@ -1145,5 +1147,148 @@ fn run_slots_and_handover_tests() -> TestResult {
     let _ = std::fs::remove_dir_all(&tampered_dir);
     let _ = std::fs::remove_dir_all(&outside_dir);
     let _ = std::fs::remove_dir_all(&managed_dir);
+    Ok(())
+}
+
+fn store_signer_for(
+    root: &std::path::Path,
+    store: &std::sync::Arc<support::memory_store::MemoryStore>,
+) -> Result<grdr_updater::journal_signer::JournalSigner, Box<dyn Error>> {
+    let probe = grdr_updater::journal_key::JournalKeyStoreProbe::Ready(
+        grdr_updater::journal_key::JournalKeyStore::new(std::sync::Arc::<
+            support::memory_store::MemoryStore,
+        >::clone(store)),
+    );
+    Ok(grdr_updater::journal_key::load_journal_signer(
+        grdr_model::InstallProfile::User,
+        root,
+        grdr_updater::journal_key::JournalKeyCreation::FirstStart,
+        &probe,
+    )?)
+}
+
+fn read_state_files(root: &std::path::Path) -> Vec<Option<Vec<u8>>> {
+    ["slots.journal.json", "slots/active-slot.json"]
+        .iter()
+        .map(|name| std::fs::read(root.join(name)).ok())
+        .collect()
+}
+
+fn busy_store() -> grdr_os_keystore::device_keystore::DeviceKeyError {
+    support::memory_store::not_answering()
+}
+
+#[test]
+fn a_store_that_cannot_sign_the_journal_leaves_the_slot_state_untouched() -> TestResult {
+    let now = jiff::Timestamp::from_second(1_760_000_000)?;
+    let root = unique_test_dir("grdr-updater-sign-fail");
+    let store = std::sync::Arc::new(support::memory_store::MemoryStore::default());
+    let signer = store_signer_for(&root, &store)?;
+    let mut mgr = SlotActivationManager::init_new(
+        root.clone(),
+        UpdateAuthority::SelfManaged,
+        signer.clone(),
+        "0.1.0",
+        1,
+        b"binary-v1",
+    )?;
+    let before = read_state_files(&root);
+    let v2 = verify_signed_binary_fixture("0.2.0", 2, b"binary-v2", now)?;
+
+    // The pointer signs, then the journal cannot: nothing may reach disk.
+    store.fail_signing_after(1, busy_store());
+    let err = mgr
+        .activate_verified_binary(&v2, None, now.as_second(), "boot-1", 1_000)
+        .err()
+        .ok_or("activation must fail when the store cannot sign")?;
+    check(
+        matches!(err, UpdaterError::JournalKeyStoreUnavailable { .. }),
+        "a busy store is GRDR-UPDATER-0021",
+    )?;
+    check(
+        read_state_files(&root) == before,
+        "pointer and journal stay as they were",
+    )?;
+    check(
+        mgr.active_slot().slot == UpdateSlot::SlotA,
+        "the in-memory journal stays on slot A",
+    )?;
+    check(
+        std::fs::read_dir(root.join("slots").join("b")).is_ok_and(|mut dir| dir.next().is_none()),
+        "the half-staged slot is removed",
+    )?;
+    store.restore_signing();
+    drop(SlotActivationManager::open_existing(
+        root.clone(),
+        UpdateAuthority::SelfManaged,
+        signer,
+    )?);
+
+    // The same manager retries once the store answers.
+    let activated = mgr.activate_verified_binary(&v2, None, now.as_second(), "boot-1", 1_000)?;
+    check(
+        activated.slot == UpdateSlot::SlotB,
+        "retry activates slot B",
+    )?;
+
+    // A rollback that cannot sign its journal leaves the activation intact.
+    let activated_files = read_state_files(&root);
+    store.fail_signing_after(1, busy_store());
+    check(
+        mgr.rollback_to_previous("operator").is_err(),
+        "rollback must fail when the store cannot sign",
+    )?;
+    check(
+        read_state_files(&root) == activated_files,
+        "a failed rollback writes nothing",
+    )?;
+    check(
+        mgr.active_slot().slot == UpdateSlot::SlotB,
+        "the in-memory journal stays on slot B",
+    )?;
+    store.restore_signing();
+    let rolled = mgr.rollback_to_previous("operator")?;
+    check(
+        rolled.slot == UpdateSlot::SlotA,
+        "retry rolls back to slot A",
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn a_store_that_cannot_sign_the_first_journal_leaves_nothing_to_clean_up() -> TestResult {
+    let root = unique_test_dir("grdr-updater-sign-fail-init");
+    let store = std::sync::Arc::new(support::memory_store::MemoryStore::default());
+    let signer = store_signer_for(&root, &store)?;
+
+    store.fail_signing_after(1, busy_store());
+    let result = SlotActivationManager::init_new(
+        root.clone(),
+        UpdateAuthority::SelfManaged,
+        signer.clone(),
+        "0.1.0",
+        1,
+        b"binary-v1",
+    );
+    check(
+        matches!(result, Err(UpdaterError::JournalKeyStoreUnavailable { .. })),
+        "a busy store is GRDR-UPDATER-0021",
+    )?;
+    check(
+        !root.join("slots").exists() && !root.join("slots.journal.json").exists(),
+        "no slot file or pointer is left without a journal",
+    )?;
+
+    store.restore_signing();
+    SlotActivationManager::init_new(
+        root.clone(),
+        UpdateAuthority::SelfManaged,
+        signer,
+        "0.1.0",
+        1,
+        b"binary-v1",
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }

@@ -15,9 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::confine::confine_path_under_root;
 use crate::error::UpdaterError;
 use crate::fs_safe::{
-    atomic_write_bytes, atomic_write_mode_bytes, ensure_ancestors_not_symlink, ensure_safe_dir,
-    is_symlink_or_reparse, open_verified_regular_file, path_exists_nofollow, read_bounded_bytes,
-    reject_parent_traversal, sync_parent_dir,
+    atomic_write_mode_bytes, ensure_ancestors_not_symlink, ensure_safe_dir, is_symlink_or_reparse,
+    open_verified_regular_file, path_exists_nofollow, read_bounded_bytes, reject_parent_traversal,
+    sync_parent_dir,
 };
 use crate::journal_signer::JournalSigner;
 use crate::slot_journal::{SlotSnapshot, validate_sha256_hex};
@@ -218,18 +218,17 @@ pub fn materialize_slot_files(
     Ok(slot_dir)
 }
 
-pub fn persist_active_slot_pointer(
-    state_root: &Path,
+/// The signed pointer file contents, built without touching the pointer file.
+pub fn sign_active_slot_pointer(
     signer: &JournalSigner,
     active: &SlotSnapshot,
     entry_rel_path: &str,
-) -> Result<(), UpdaterError> {
+) -> Result<Vec<u8>, UpdaterError> {
     if !is_safe_relative_path(entry_rel_path) {
         return Err(UpdaterError::PathUnsafe {
             detail: format!("unsafe active pointer entry path `{entry_rel_path}`"),
         });
     }
-    ensure_safe_dir(&state_root.join(SLOTS_DIR))?;
     let payload = ActiveSlotPointerPayload {
         active_slot: active.slot,
         version: active.version.clone(),
@@ -249,7 +248,7 @@ pub fn persist_active_slot_pointer(
     let encoded = serde_json::to_vec_pretty(&envelope).map_err(|e| UpdaterError::Io {
         detail: format!("encode active slot pointer: {e}"),
     })?;
-    atomic_write_bytes(&state_root.join(ACTIVE_SLOT_POINTER_FILE), &encoded)
+    Ok(encoded)
 }
 
 pub fn verify_active_slot_pointer(

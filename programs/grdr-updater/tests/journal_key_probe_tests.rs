@@ -99,7 +99,7 @@ fn probe_failures_split_into_unusable_hosts_and_stores_that_did_not_answer() {
         JournalKeyStoreProbe::from_store_error(&broken()),
         JournalKeyStoreProbe::Unusable { .. }
     ));
-    let JournalKeyStoreProbe::NotAnswering { reason } = busy() else {
+    let JournalKeyStoreProbe::NotAnswering { reason, .. } = busy() else {
         panic!("a busy TPM must be retried");
     };
     assert!(
@@ -261,4 +261,65 @@ fn uninstall_without_a_state_folder_deletes_the_store_key_and_creates_nothing() 
     assert_eq!(removal, JournalKeyRemoval::Complete);
     assert_eq!(store.len(), 0);
     assert!(!root.exists(), "uninstall creates no state folder");
+}
+
+#[test]
+fn uninstall_reports_a_store_key_only_when_one_can_remain() {
+    let unavailable = |backend| DeviceKeyError::Unavailable {
+        backend,
+        detail: "device busy".into(),
+    };
+    let unmet = |backend, precondition: &str| DeviceKeyError::PreconditionUnmet {
+        backend,
+        precondition: precondition.into(),
+        detail: "unmet".into(),
+    };
+    let cases = [
+        (
+            "Linux TPM busy: the key is the sealed blob in the keys folder",
+            unavailable(DeviceKeyBackendKind::LinuxTpm2),
+            true,
+        ),
+        (
+            "Linux host without a TPM device",
+            unmet(DeviceKeyBackendKind::LinuxTpm2, "tpm_2_0_device"),
+            true,
+        ),
+        (
+            "Windows host without a TPM",
+            unmet(DeviceKeyBackendKind::WindowsCngTpm, "tpm_2_0_device"),
+            true,
+        ),
+        (
+            "macOS build without the keychain entitlement",
+            unmet(DeviceKeyBackendKind::MacOsSecureEnclave, "entitlement"),
+            true,
+        ),
+        (
+            "Windows TPM busy: a key may sit in it",
+            unavailable(DeviceKeyBackendKind::WindowsCngTpm),
+            false,
+        ),
+        (
+            "Windows TPM owned by someone else: a key may sit in it",
+            unmet(DeviceKeyBackendKind::WindowsCngTpm, "tpm_2_0_owner_auth"),
+            false,
+        ),
+        ("a store that reports a fault", broken(), false),
+    ];
+    for (name, error, complete) in cases {
+        let root = make_dir("uninstall-key-remains").unwrap();
+        let store = Arc::new(MemoryStore::default());
+        drop(open(&root, ready(&store)).unwrap());
+        let probe = JournalKeyStoreProbe::from_store_error(&error);
+
+        let removal = remove_journal_key(InstallProfile::User, &root, &probe).unwrap();
+        assert_eq!(
+            removal == JournalKeyRemoval::Complete,
+            complete,
+            "{name}: {removal:?}"
+        );
+        assert!(!root.join(SLOT_JOURNAL).exists(), "{name}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
