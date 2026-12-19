@@ -40,6 +40,7 @@ pub(crate) struct ServerKeys {
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) public_url: Option<String>,
     pub(crate) principals_file: Option<PathBuf>,
+    pub(crate) release_manifest: Option<PathBuf>,
     pub(crate) enroll_token_file: Option<PathBuf>,
     #[serde(default)]
     pub(crate) api: ApiKeys,
@@ -144,6 +145,7 @@ pub struct BootConfig {
     pub data_dir: Option<PathBuf>,
     pub(crate) public_url: Option<String>,
     pub principals_file: Option<PathBuf>,
+    pub release_manifest: Option<PathBuf>,
     pub enroll_token_file: Option<PathBuf>,
     pub api: ListenerConfig,
     pub operator: OperatorConfig,
@@ -238,6 +240,11 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
         key: "server.principals_file",
         env: "GRDR_PRINCIPALS_FILE",
         apply: |f, v| set_path(&mut f.server.principals_file, v),
+    },
+    BootKey {
+        key: "server.release_manifest",
+        env: "GRDR_RELEASE_MANIFEST",
+        apply: |f, v| set_path(&mut f.server.release_manifest, v),
     },
     BootKey {
         key: "server.enroll_token_file",
