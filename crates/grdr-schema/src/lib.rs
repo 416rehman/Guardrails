@@ -51,6 +51,7 @@ mod limits_validate_seccheck;
 mod limits_validate_windows;
 pub mod privacy;
 pub mod registry;
+pub mod scim;
 pub mod special_actions;
 pub mod tokens;
 pub mod windows_services;
