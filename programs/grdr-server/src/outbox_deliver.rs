@@ -17,11 +17,12 @@ use grdr_export::sinks::{
 };
 use grdr_export::{ExportError, compress_ndjson_zstd_frame};
 use grdr_integrations::IntegrationError;
-use grdr_integrations::mailer::{AddressSuppressionLedger, SmtpAuthMode, SmtpSmartHostMailer};
+use grdr_integrations::mailer::{SmtpAuthMode, SmtpSmartHostMailer};
 use grdr_integrations::manifest::SecretRef;
 use grdr_integrations::notifications::{
     NotificationRoute, NotificationSigningKeyRef, NotificationSigningKeys, dispatch_notification,
 };
+use grdr_integrations::suppression::SuppressionList;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -260,7 +261,7 @@ fn filter_smtp_secrets(
 #[allow(clippy::too_many_arguments)]
 pub async fn dispatch_to_destination(
     signing_key: &SigningKeypair,
-    mail_ledger: &Arc<AddressSuppressionLedger>,
+    suppressions: &Arc<dyn SuppressionList>,
     org_secrets: &BTreeMap<String, String>,
     webhook_id: &str,
     dispatch: &OutboxDispatchPayload,
@@ -387,7 +388,7 @@ pub async fn dispatch_to_destination(
             let mailer = SmtpSmartHostMailer {
                 config: config.clone(),
                 secrets: scoped_secrets,
-                ledger: Arc::clone(mail_ledger),
+                suppressions: Arc::clone(suppressions),
                 custom_tls_config: None,
                 egress: egress.clone(),
             };

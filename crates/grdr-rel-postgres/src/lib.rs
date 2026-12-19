@@ -16,6 +16,7 @@ mod outbox;
 mod outbox_import;
 mod outbox_metadata;
 mod outbox_seal;
+mod outbox_suppression;
 pub mod pool;
 mod repos;
 mod repos_core;
@@ -53,6 +54,7 @@ pub use outbox_seal::{
     OpenedDeadLetter, OutboxSeal, OutboxSealDomain, endpoint_error as outbox_endpoint_error,
     protected_data_error as outbox_protected_data_error,
 };
+pub use outbox_suppression::OutboxSuppressedAddress;
 pub use pool::{PgConnectionPool, PgPoolStats};
 pub use schema_pg::{inspect_postgres_runtime_schema, inspect_postgres_schema};
 pub use store::PostgresRelationalStore;

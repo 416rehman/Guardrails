@@ -160,6 +160,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.CreateDeploymentKeyResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/DeleteSuppressedAddress:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: DeleteSuppressedAddress
+      description: Takes an address off the suppression list so alerts are sent to it again.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.DeleteSuppressedAddress
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeleteSuppressedAddressRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeleteSuppressedAddressResponse'
   /grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin:
     post:
       tags:
@@ -966,6 +1005,110 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListMcpServersResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/ListSuppressedAddresses:
+    get:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListSuppressedAddresses
+      description: Lists the email addresses the organisation's alerts no longer reach after a bounce or complaint.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListSuppressedAddresses.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListSuppressedAddressesRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListSuppressedAddressesResponse'
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListSuppressedAddresses
+      description: Lists the email addresses the organisation's alerts no longer reach after a bounce or complaint.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListSuppressedAddresses
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListSuppressedAddressesRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListSuppressedAddressesResponse'
   /grdr.api.inventory.v1alpha1.InventoryService/ReleaseDevice:
     post:
       tags:
@@ -1451,6 +1594,21 @@ components:
       title: CreateDeploymentKeyResponse
       additionalProperties: false
       description: Response for CreateDeploymentKey.
+    grdr.api.inventory.v1alpha1.DeleteSuppressedAddressRequest:
+      type: object
+      properties:
+        address:
+          type: string
+          title: address
+          description: The address to try again.
+      title: DeleteSuppressedAddressRequest
+      additionalProperties: false
+      description: Request for DeleteSuppressedAddress.
+    grdr.api.inventory.v1alpha1.DeleteSuppressedAddressResponse:
+      type: object
+      title: DeleteSuppressedAddressResponse
+      additionalProperties: false
+      description: Response for DeleteSuppressedAddress.
     grdr.api.inventory.v1alpha1.DeploymentKey:
       type: object
       properties:
@@ -2182,6 +2340,23 @@ components:
       title: ListMcpServersResponse
       additionalProperties: false
       description: Response for ListMcpServers.
+    grdr.api.inventory.v1alpha1.ListSuppressedAddressesRequest:
+      type: object
+      title: ListSuppressedAddressesRequest
+      additionalProperties: false
+      description: Request for ListSuppressedAddresses.
+    grdr.api.inventory.v1alpha1.ListSuppressedAddressesResponse:
+      type: object
+      properties:
+        addresses:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.SuppressedAddress'
+          title: addresses
+          description: Addresses the organisation's alerts no longer reach, in address order.
+      title: ListSuppressedAddressesResponse
+      additionalProperties: false
+      description: Response for ListSuppressedAddresses.
     grdr.api.inventory.v1alpha1.McpInventoryItem:
       type: object
       properties:
@@ -2404,6 +2579,24 @@ components:
       title: ServerTlsReport
       additionalProperties: false
       description: The server certificate keys an endpoint accepts, reported in every check-in.
+    grdr.api.inventory.v1alpha1.SuppressedAddress:
+      type: object
+      properties:
+        address:
+          type: string
+          title: address
+          description: The email address, in lower case.
+        reason:
+          type: string
+          title: reason
+          description: 'Why the address is listed: `bounced` or `complained`.'
+        suppressedAt:
+          type: string
+          title: suppressed_at
+          description: RFC 3339 timestamp of when the address was listed.
+      title: SuppressedAddress
+      additionalProperties: false
+      description: An email address the organisation's alerts no longer reach after a bounce or complaint.
     grdr.common.v1alpha1.ActionClass:
       type: string
       title: ActionClass

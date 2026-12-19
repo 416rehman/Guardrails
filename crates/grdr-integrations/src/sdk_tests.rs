@@ -104,7 +104,7 @@ async fn mailer_smtp_port_sends_without_mx_and_blocks_bounces() {
             dkim_signing_enabled: false,
         },
         secrets: BTreeMap::new(),
-        ledger: Arc::clone(&ledger),
+        suppressions: ledger.clone(),
         custom_tls_config: None,
         egress: loopback_policy(),
     };
