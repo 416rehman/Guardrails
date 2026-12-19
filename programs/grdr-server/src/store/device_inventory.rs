@@ -1,26 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeSet;
+
 use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
     ArtifactEntry, AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest,
-    DeviceCheckinResponse, Grant, IdentityMode, KillSwitchState, SignatureStatus, verify_grant,
-    verify_pack,
+    DeviceCheckinResponse, DeviceLifecycle, Grant, IdentityMode, InstallProfile, KillSwitchState,
+    SignatureStatus, verify_grant, verify_pack,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::aip::collections::{
-    ARTIFACT_FILTERS, AgentInventoryRow, DEVICE_FILTERS, McpInventoryRow,
+    ARTIFACT_FILTERS, AgentInventoryRow, DEVICE_FILTERS, DeviceRow, McpInventoryRow,
 };
 use crate::aip::filter::FilterFieldSpec;
 use crate::connect_error::ApiError;
 use crate::device_auth::EndpointRequest;
 use crate::rpc::check_filter_privacy;
 
-use super::device_admission::unaudited_change;
-use super::device_credentials::{DeviceCredentials, EnrolRollback, forbidden, invalid_proof};
+use super::device_admission::{LeftFrom, unaudited_change};
+use super::device_credentials::{
+    CredentialStatus, DeviceCredentials, EnrolRollback, forbidden, invalid_proof,
+};
+use super::device_retirement::SilencePolicy;
 use super::users::{collect_sorted_artifacts, mask_devices};
 use super::{AppState, StoreData};
 
@@ -47,13 +52,13 @@ impl AppState {
         &self,
         device_id: &str,
         rollback: Option<&EnrolRollback>,
-        left_from: Option<DeviceAdmission>,
+        left_from: Option<LeftFrom>,
         err: CodedError,
     ) -> CodedError {
         if let Some(rollback) = rollback {
             let _ = self.revert_endpoint_enrolment(device_id, rollback);
-        } else if let Some(admission) = left_from
-            && let Err(undo) = self.restore_admission(device_id, admission)
+        } else if let Some(left_from) = left_from
+            && let Err(undo) = self.restore_left(device_id, left_from)
         {
             return unaudited_change(&err, &undo);
         }
@@ -286,21 +291,74 @@ impl AppState {
         })
     }
 
-    /// The inventory a console of `org_id` sees: the devices enrolled in it, masked for the
-    /// organisation's privacy mode. A device with no enrolment is listed to no organisation.
+    /// The active inventory a console of `org_id` counts: the devices enrolled in it that are
+    /// pending or active, masked for the organisation's privacy mode. Stale and retired devices,
+    /// and a device with no enrolment, are left out.
     pub(crate) async fn devices_in(&self, org_id: &str) -> Result<Vec<Device>, CodedError> {
-        let credentials = self.credentials()?;
-        let guard = self.inner.read().await;
-        Ok(collect_enrolled_devices(&credentials, &guard, org_id).0)
+        Ok(active_devices(self.device_rows_in(org_id).await?))
     }
 
+    /// Every device enrolled in `org_id` with where it stands, for the device list.
     pub(crate) async fn devices_in_filtered(
         &self,
         org_id: &str,
         filter: &str,
-    ) -> Result<(Vec<Device>, IdentityMode), ApiError> {
+    ) -> Result<(Vec<DeviceRow>, IdentityMode), ApiError> {
         self.filtered_enrolled_devices(org_id, filter, DEVICE_FILTERS)
             .await
+    }
+
+    /// Whether `org_id` has an approved device on the Protected profile, which lifts the
+    /// assurance level of its agents.
+    pub(crate) async fn has_admitted_protected_device(&self, org_id: &str) -> bool {
+        let credentials = match self.credentials() {
+            Ok(credentials) => credentials,
+            Err(err) => {
+                tracing::warn!(code = %err.code, "Could not read device credentials for assurance");
+                return false;
+            }
+        };
+        let guard = self.inner.read().await;
+        guard.devices.iter().any(|device| {
+            device.install_profile == InstallProfile::Protected
+                && match credentials.devices.get(&device.id) {
+                    Some(enrolled) => {
+                        enrolled.org_id == org_id
+                            && enrolled.admission == DeviceAdmission::Admitted
+                            && matches!(enrolled.status, CredentialStatus::Active)
+                    }
+                    None => {
+                        guard
+                            .respond
+                            .device_orgs
+                            .get(&device.id)
+                            .map(String::as_str)
+                            == Some(org_id)
+                    }
+                }
+        })
+    }
+
+    /// Devices of `org_id` that are stale or retired, which the overview does not count.
+    pub(super) async fn silent_device_ids(&self, org_id: &str) -> BTreeSet<String> {
+        match self.device_rows_in(org_id).await {
+            Ok(rows) => rows
+                .into_iter()
+                .filter(|row| !row.lifecycle.is_active())
+                .map(|row| row.device.id)
+                .collect(),
+            Err(err) => {
+                tracing::warn!(code = %err.code, "Could not tell which devices are stale or retired");
+                BTreeSet::new()
+            }
+        }
+    }
+
+    async fn device_rows_in(&self, org_id: &str) -> Result<Vec<DeviceRow>, CodedError> {
+        let credentials = self.credentials()?;
+        let guard = self.inner.read().await;
+        let policy = guard.silence_policy(&self.limits.server.enrolment)?;
+        Ok(collect_enrolled_devices(&credentials, &guard, &policy, org_id).0)
     }
 
     pub(crate) async fn agent_rows_in(
@@ -361,10 +419,13 @@ impl AppState {
         org_id: &str,
         filter: &str,
     ) -> Result<(Vec<ArtifactEntry>, IdentityMode), ApiError> {
-        let (devices, identity_mode) = self
+        let (rows, identity_mode) = self
             .filtered_enrolled_devices(org_id, filter, ARTIFACT_FILTERS)
             .await?;
-        Ok((collect_sorted_artifacts(&devices), identity_mode))
+        Ok((
+            collect_sorted_artifacts(&active_devices(rows)),
+            identity_mode,
+        ))
     }
 
     async fn filtered_enrolled_devices(
@@ -372,12 +433,18 @@ impl AppState {
         org_id: &str,
         filter: &str,
         allowed_filters: &[FilterFieldSpec],
-    ) -> Result<(Vec<Device>, IdentityMode), ApiError> {
+    ) -> Result<(Vec<DeviceRow>, IdentityMode), ApiError> {
         let credentials = self.credentials()?;
         let guard = self.inner.read().await;
         let identity_mode = guard.effective_privacy_for(org_id).identity_mode;
         check_filter_privacy(identity_mode, filter, allowed_filters, &self.limits.filter)?;
-        Ok(collect_enrolled_devices(&credentials, &guard, org_id))
+        let policy = guard.silence_policy(&self.limits.server.enrolment)?;
+        Ok(collect_enrolled_devices(
+            &credentials,
+            &guard,
+            &policy,
+            org_id,
+        ))
     }
 
     pub async fn record_update_report(
@@ -480,23 +547,43 @@ impl AppState {
     }
 }
 
+fn active_devices(rows: Vec<DeviceRow>) -> Vec<Device> {
+    rows.into_iter()
+        .filter(|row| row.lifecycle.is_active())
+        .map(|row| row.device)
+        .collect()
+}
+
 fn collect_enrolled_devices(
     credentials: &DeviceCredentials,
     data: &StoreData,
+    policy: &SilencePolicy,
     org_id: &str,
-) -> (Vec<Device>, IdentityMode) {
+) -> (Vec<DeviceRow>, IdentityMode) {
     let identity_mode = data.effective_privacy_for(org_id).identity_mode;
-    let mut devices: Vec<Device> = data
+    let now = Timestamp::now();
+    let (mut devices, lifecycles): (Vec<Device>, Vec<DeviceLifecycle>) = data
         .devices
         .iter()
-        .filter(|device| {
-            credentials
+        .filter_map(|device| {
+            let enrolled = credentials
                 .devices
                 .get(&device.id)
-                .is_some_and(|enrolled| enrolled.org_id == org_id)
+                .filter(|enrolled| enrolled.org_id == org_id)?;
+            Some((
+                device.clone(),
+                policy.lifecycle(enrolled, device.last_seen, now),
+            ))
         })
-        .cloned()
-        .collect();
+        .unzip();
     mask_devices(&mut devices, data, org_id);
-    (devices, identity_mode)
+    let rows = devices
+        .into_iter()
+        .zip(lifecycles)
+        .map(|(mut device, lifecycle)| {
+            device.online = device.online && lifecycle == DeviceLifecycle::Active;
+            DeviceRow { device, lifecycle }
+        })
+        .collect();
+    (rows, identity_mode)
 }

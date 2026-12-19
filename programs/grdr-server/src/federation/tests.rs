@@ -1221,6 +1221,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     assert_eq!(st_inst, StatusCode::OK);
     assert_eq!(inst["instance"]["lifecycle"], "active");
 
+    state.inner.write().await.devices.clear();
     let (st_agents_al2, agents_al2) = send_json(
         &app,
         "GET",
@@ -2594,9 +2595,9 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
     .await;
     assert_eq!(checkin_status, StatusCode::OK, "{reply}");
 
-    let fed_file = dir.join(super::types::FEDERATION_STATE_FILENAME);
-    let _ = fs::remove_file(&fed_file);
-    fs::create_dir_all(&fed_file).expect("dir blocks file rename");
+    state
+        .fail_persist
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let fail_kp = SigningKeypair::generate().expect("fail kp");
     let (fail_status, _) = send_json(
         &app,

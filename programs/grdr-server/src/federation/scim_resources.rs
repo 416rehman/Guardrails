@@ -9,17 +9,14 @@ use grdr_identity::spiffe::AgentLifecycle;
 use grdr_identity::standards_adapters::{
     SCIM_AGENT_SCHEMA, SCIM_CORE_USER_SCHEMA, ScimAgentExtension, ScimAgentResource,
 };
-use grdr_model::{IdentityMode, InstallProfile};
+use grdr_model::IdentityMode;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::AuthContext;
 
 use super::runtime::{api_bad_request, console_caller};
-use super::types::{
-    FedError, FederationState, ScimGroupRecord, ScimUserRecord, ServerEnrolmentState,
-    TenantFederationState,
-};
+use super::types::{FedError, FederationState, ScimGroupRecord, ScimUserRecord};
 
 const SCIM_LIST_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
 const SCIM_GROUP_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:Group";
@@ -129,6 +126,7 @@ pub async fn list_scim_agents(
 ) -> Result<Json<ScimListResponse<ScimAgentResource>>, FedError> {
     st.ensure_healthy()?;
     let ctx = console_caller(auth.as_deref())?;
+    let has_protected_device = st.app.has_admitted_protected_device(&ctx.tenant_id).await;
     let rt = st.runtime.read().await;
     let all: Vec<ScimAgentResource> = rt
         .tenant(&ctx.tenant_id)
@@ -158,7 +156,8 @@ pub async fn list_scim_agents(
                             .as_ref()
                             .is_some_and(|s| s.state == SponsorState::Active),
                         lifecycle: inst.lifecycle,
-                        assurance_level: compute_assurance_level(inst, tenant).to_string(),
+                        assurance_level: compute_assurance_level(inst, has_protected_device)
+                            .to_string(),
                         trust_domain: inst.spiffe_id.trust_domain().to_owned(),
                     },
                 })
@@ -170,7 +169,7 @@ pub async fn list_scim_agents(
 
 pub(crate) fn compute_assurance_level(
     inst: &AgentInstanceRecord,
-    tenant: &TenantFederationState,
+    has_admitted_protected: bool,
 ) -> &'static str {
     let sponsor_active = inst
         .sponsor
@@ -181,10 +180,11 @@ pub(crate) fn compute_assurance_level(
         AgentLifecycle::Discovered | AgentLifecycle::Suspended => "AL1",
         AgentLifecycle::Active if !sponsor_active => "AL1",
         AgentLifecycle::Active => {
-            let has_admitted_protected = tenant.enrolled_devices.values().any(|d| {
-                d.state == ServerEnrolmentState::Admitted && d.profile == InstallProfile::Protected
-            });
-            if has_admitted_protected { "AL3" } else { "AL2" }
+            if has_admitted_protected {
+                "AL3"
+            } else {
+                "AL2"
+            }
         }
     }
 }

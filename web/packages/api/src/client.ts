@@ -176,8 +176,14 @@ export const api = {
     };
   },
 
+  /** The devices that count as active: stale and retired ones are left out. */
   getDevices: async (): Promise<Device[]> =>
-    (await api.listDevicesPage({ page_size: 200 })).items,
+    (
+      await api.listDevicesPage({
+        page_size: 200,
+        filter: "lifecycle = active OR lifecycle = pending",
+      })
+    ).items,
 
   listAgentsPage: async (query?: PageQuery): Promise<PagedResult<AgentInventoryItem>> => {
     const res = await connectPost<Raw>(CONNECT_PATHS.listAgents, pageReqBody(query));

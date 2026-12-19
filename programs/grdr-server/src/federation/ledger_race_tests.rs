@@ -518,11 +518,13 @@ impl Harness {
 
     async fn enrolled(&self, device_id: &str) -> bool {
         self.fed
-            .runtime
+            .app
+            .inner
             .read()
             .await
-            .tenant("org-default")
-            .is_some_and(|tenant| tenant.enrolled_devices.contains_key(device_id))
+            .devices
+            .iter()
+            .any(|device| device.id == device_id)
     }
 
     async fn instance_lifecycle(&self) -> AgentLifecycle {

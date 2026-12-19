@@ -198,6 +198,7 @@ pub fn device_to_proto(d: &Device) -> pb::Device {
         last_seen: d.last_seen.to_string(),
         public_key: d.public_key.as_ref().map(key_to_proto),
         last_refusal: d.last_refusal.as_ref().map(refusal_to_proto),
+        lifecycle: pb::DeviceLifecycle::Unspecified as i32,
     }
 }
 

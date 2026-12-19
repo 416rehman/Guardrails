@@ -31,13 +31,13 @@ const ADMISSION_METHODS: [&str; 3] = [
 ];
 const INVENTORY: &str = "/grdr.api.inventory.v1alpha1.InventoryService";
 
-struct Fleet {
-    state: AppState,
-    app: Router,
+pub(crate) struct Fleet {
+    pub(crate) state: AppState,
+    pub(crate) app: Router,
 }
 
 impl Fleet {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_backend(StorageBackend::Memory)
     }
 
@@ -57,7 +57,7 @@ impl Fleet {
 
     /// A key whose credential places machines in `org`, as a key issued there would. Issuing
     /// outside the default organisation is refused until packs are kept per organisation.
-    async fn key_in(&self, org: &str, requires_approval: bool) -> String {
+    pub(crate) async fn key_in(&self, org: &str, requires_approval: bool) -> String {
         let token = self.key(DEFAULT_TENANT, requires_approval, 5).await;
         let digest = self.state.enrolment_key_digest(&token);
         self.state
@@ -73,7 +73,7 @@ impl Fleet {
         token
     }
 
-    async fn key(&self, org: &str, requires_approval: bool, max_uses: u32) -> String {
+    pub(crate) async fn key(&self, org: &str, requires_approval: bool, max_uses: u32) -> String {
         self.state
             .create_deployment_key(
                 org,
@@ -93,7 +93,7 @@ impl Fleet {
             .clone()
     }
 
-    async fn device_call(
+    pub(crate) async fn device_call(
         &self,
         device: &TestEndpoint,
         token: Option<&str>,
@@ -113,7 +113,7 @@ impl Fleet {
         (status, reply)
     }
 
-    async fn console(&self, method: &str, body: Value) -> (StatusCode, Value) {
+    pub(crate) async fn console(&self, method: &str, body: Value) -> (StatusCode, Value) {
         self.call_as(CONSOLE_TOKEN, method, body).await
     }
 
@@ -193,7 +193,7 @@ impl Fleet {
     }
 }
 
-fn admission(reply: &DeviceCheckinResponse) -> DeviceAdmission {
+pub(crate) fn admission(reply: &DeviceCheckinResponse) -> DeviceAdmission {
     reply.enrolment.as_ref().expect("signed terms").admission
 }
 

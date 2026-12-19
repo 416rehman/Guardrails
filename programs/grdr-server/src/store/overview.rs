@@ -63,10 +63,12 @@ impl AppState {
 
     pub async fn overview(&self, org_id: &str) -> OverviewResponse {
         let local = self.outbox_mode() != OutboxMode::Shared;
+        let silent = self.silent_device_ids(org_id).await;
         let guard = self.inner.read().await;
-        let owned = grdr_ports::OrgId::new(org_id)
+        let mut owned = grdr_ports::OrgId::new(org_id)
             .map(|id| tenant_evidence(&guard, &SingleCtx::new(id), local))
             .unwrap_or_default();
+        owned.devices.retain(|device| !silent.contains(&device.id));
         let packs = guard.packs_for(org_id);
         let kill_switch = guard.kill_switch_for(org_id).clone();
         let now = Timestamp::now();

@@ -21,11 +21,16 @@ use crate::bff::OPERATOR_TENANT;
 pub(crate) const CODE_ADMISSION_STATE: &str = "GRDR-ENROL-0010";
 const CAPTURE_METADATA_ONLY: &str = "metadata-only";
 
-/// The terms of a check-in reply, and the admission a device that asked to leave was released
-/// from: the caller audits that release, or puts the admission back when the check-in fails.
+/// The terms of a check-in reply, and where a device that asked to leave stood before it was
+/// retired: the caller audits that, or puts it back when the check-in fails.
 pub(super) struct CheckinTerms {
     pub(super) enrolment: DeviceEnrolment,
-    pub(super) left_from: Option<DeviceAdmission>,
+    pub(super) left_from: Option<LeftFrom>,
+}
+
+pub(super) struct LeftFrom {
+    admission: DeviceAdmission,
+    status: CredentialStatus,
 }
 
 /// A machine that joined with a key that needs approval and waits for an administrator.
@@ -201,7 +206,8 @@ impl AppState {
     }
 
     /// The terms the device's next signed check-in reply carries. A device that says it is
-    /// leaving is released at once, so its reply returns it to standalone.
+    /// leaving is retired at once, so its reply returns it to standalone and its credentials
+    /// stop working.
     pub(super) fn device_enrolment(
         &self,
         data: &StoreData,
@@ -218,9 +224,16 @@ impl AppState {
                         .get_mut(device_id)
                         .ok_or_else(not_enrolled)?;
                     let left_from =
-                        (device.admission != DeviceAdmission::Released).then_some(device.admission);
+                        (device.admission != DeviceAdmission::Released).then(|| LeftFrom {
+                            admission: device.admission,
+                            status: device.status.clone(),
+                        });
                     if left_from.is_some() {
                         device.admission = DeviceAdmission::Released;
+                        device.status = CredentialStatus::Retired {
+                            at: Timestamp::now(),
+                            by: device_id.to_owned(),
+                        };
                     }
                     let org_id = device.org_id.clone();
                     let admission = device.admission;
@@ -247,6 +260,21 @@ impl AppState {
                 locked_rules,
             },
             left_from,
+        })
+    }
+
+    /// Puts back what a device had before it left, after a check-in that failed.
+    pub(super) fn restore_left(
+        &self,
+        device_id: &str,
+        left_from: LeftFrom,
+    ) -> Result<(), CodedError> {
+        self.update_credentials(|credentials| {
+            if let Some(device) = credentials.devices.get_mut(device_id) {
+                device.admission = left_from.admission;
+                device.status = left_from.status.clone();
+            }
+            Ok(())
         })
     }
 
@@ -511,4 +539,4 @@ impl AppState {
 
 #[cfg(test)]
 #[path = "device_admission_tests.rs"]
-mod tests;
+pub(crate) mod tests;

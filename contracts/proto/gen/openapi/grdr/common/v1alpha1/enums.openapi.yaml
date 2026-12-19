@@ -262,6 +262,18 @@ components:
         - DEPLOYMENT_KEY_STATUS_EXPIRED
         - DEPLOYMENT_KEY_STATUS_REVOKED
       description: Status of a device enrolment deployment key.
+    grdr.common.v1alpha1.DeviceLifecycle:
+      type: string
+      title: DeviceLifecycle
+      enum:
+        - DEVICE_LIFECYCLE_UNSPECIFIED
+        - DEVICE_LIFECYCLE_PENDING
+        - DEVICE_LIFECYCLE_ACTIVE
+        - DEVICE_LIFECYCLE_STALE
+        - DEVICE_LIFECYCLE_RETIRED
+      description: |-
+        Where an enrolled device stands: waiting for approval, reporting, silent past the stale
+         threshold, or retired.
     grdr.common.v1alpha1.Disposition:
       type: string
       title: Disposition

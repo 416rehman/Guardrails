@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { CONNECT_PATHS, connectConfirmedPost, connectPost } from "./connect";
-import { rec, recArr, str, type RawRecord } from "./normalize";
+import {
+  CONNECT_PATHS,
+  type ConfirmPreview,
+  connectConfirmedPost,
+  connectPost,
+  previewAction,
+} from "./connect";
+import { rec, recArr, str, strArr, type RawRecord } from "./normalize";
 import type { DeviceAdmission } from "./types-connect";
 
 export function normDeviceAdmission(raw: RawRecord): DeviceAdmission {
@@ -31,5 +37,24 @@ export const admissionApi = {
 
   releaseDevice: async (deviceId: string): Promise<void> => {
     await connectConfirmedPost<RawRecord>(CONNECT_PATHS.releaseDevice, { deviceId });
+  },
+
+  /** Asks the server what the person must type to retire these devices. */
+  previewRetireDevices: (deviceIds: string[]): Promise<ConfirmPreview> =>
+    previewAction(CONNECT_PATHS.retireDevice, { deviceIds }),
+
+  /** Retires the devices: their credentials stop working until they enrol again. */
+  retireDevices: async (
+    deviceIds: string[],
+    typedText: string,
+    previewNonce?: string,
+  ): Promise<string[]> => {
+    const res = await connectConfirmedPost<RawRecord>(
+      CONNECT_PATHS.retireDevice,
+      { deviceIds },
+      "confirmed",
+      { typedText, previewNonce },
+    );
+    return strArr(res.retiredDeviceIds ?? res.retired_device_ids);
   },
 };

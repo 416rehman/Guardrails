@@ -17,7 +17,7 @@ use grdr_proto::api::inventory::{
     CreateDeploymentKeyRequest, DeviceCheckinRequest, EnrolDeviceRequest, GetConnectConfigRequest,
     ListAgentsRequest, ListArtifactsRequest, ListDeviceAdmissionsRequest, ListDevicesRequest,
     ListIntegrationsRequest, ListMcpServersRequest, ReleaseDeviceRequest, RenderMdmConfigRequest,
-    RevokeDeploymentKeyRequest, RevokeDeviceRequest, RotateDeviceKeyRequest,
+    RetireDeviceRequest, RevokeDeploymentKeyRequest, RevokeDeviceRequest, RotateDeviceKeyRequest,
 };
 use grdr_proto::api::operations::{
     CancelOperationRequest, GetOperationRequest, ListOperationsRequest, WaitOperationRequest,
@@ -270,6 +270,23 @@ impl ConfirmRequestTarget for RevokeDeviceRequest {
 
     fn expected_typed_name(&self) -> Option<String> {
         Some(self.device_id.trim().to_owned()).filter(|s| !s.is_empty())
+    }
+}
+
+impl ConfirmRequestTarget for RetireDeviceRequest {
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        match self.device_ids.as_slice() {
+            [only] => format!("Retire enrolled device {only}"),
+            ids => format!("Retire {} enrolled devices", ids.len()),
+        }
+    }
+
+    fn expected_typed_name(&self) -> Option<String> {
+        match self.device_ids.as_slice() {
+            [] => None,
+            [only] => Some(only.trim().to_owned()).filter(|s| !s.is_empty()),
+            ids => Some(format!("{} devices", ids.len())),
+        }
     }
 }
 

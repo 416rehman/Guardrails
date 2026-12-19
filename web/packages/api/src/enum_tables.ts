@@ -362,6 +362,17 @@ export const DEPLOYMENT_KEY_STATUS_VALUES = {
   ],
 } as const satisfies ProtoEnumValueTable;
 
+export const DEVICE_LIFECYCLE_VALUES = {
+  enumName: "DeviceLifecycle",
+  unspecifiedName: "DEVICE_LIFECYCLE_UNSPECIFIED",
+  entries: [
+    { number: 1, protoName: "DEVICE_LIFECYCLE_PENDING", wireName: "pending" },
+    { number: 2, protoName: "DEVICE_LIFECYCLE_ACTIVE", wireName: "active" },
+    { number: 3, protoName: "DEVICE_LIFECYCLE_STALE", wireName: "stale" },
+    { number: 4, protoName: "DEVICE_LIFECYCLE_RETIRED", wireName: "retired" },
+  ],
+} as const satisfies ProtoEnumValueTable;
+
 export const DISPOSITION_VALUES = {
   enumName: "Disposition",
   unspecifiedName: "DISPOSITION_UNSPECIFIED",
@@ -870,6 +881,7 @@ export const ENUM_VALUE_TABLES = {
   CredentialMode: CREDENTIAL_MODE_VALUES,
   DataClass: DATA_CLASS_VALUES,
   DeploymentKeyStatus: DEPLOYMENT_KEY_STATUS_VALUES,
+  DeviceLifecycle: DEVICE_LIFECYCLE_VALUES,
   Disposition: DISPOSITION_VALUES,
   ErrorClass: ERROR_CLASS_VALUES,
   EvidenceKind: EVIDENCE_KIND_VALUES,
@@ -925,6 +937,7 @@ export const FILTERABLE_ENUM_FIELDS = [
   { message: "ArtifactEntry", field: "kind", enumName: "ArtifactKind" },
   { message: "ArtifactEntry", field: "scope", enumName: "ArtifactScope" },
   { message: "Device", field: "install_profile", enumName: "InstallProfile" },
+  { message: "Device", field: "lifecycle", enumName: "DeviceLifecycle" },
   { message: "DiscoveredAgent", field: "assurance_level", enumName: "AssuranceLevel" },
   { message: "Finding", field: "finding_class", enumName: "FindingClass" },
   { message: "Finding", field: "lifecycle", enumName: "FindingLifecycle" },

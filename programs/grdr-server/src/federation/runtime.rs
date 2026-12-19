@@ -73,7 +73,6 @@ impl TenantFederationState {
             },
             ssf_events: Vec::new(),
             outward_receipts: Vec::new(),
-            enrolled_devices: BTreeMap::new(),
             adopted_credentials: Vec::new(),
             external_registries: Vec::new(),
             agent365_license: Agent365LicenseState::Licensed,

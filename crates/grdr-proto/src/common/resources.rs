@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::enums::{
     action_class_serde, assurance_level_serde, control_point_serde, control_strength_serde,
-    install_profile_serde, mode_serde, on_failure_serde, tamper_grade_serde, verdict_serde,
-    visibility_serde,
+    device_lifecycle_serde, install_profile_serde, mode_serde, on_failure_serde,
+    tamper_grade_serde, verdict_serde, visibility_serde,
 };
 use super::enums_ext::{
     artifact_kind_serde, artifact_risk_flag_serde, artifact_scope_serde, provenance_source_serde,
@@ -202,6 +202,9 @@ pub struct Device {
     #[prost(message, optional, tag = "16")]
     #[serde(alias = "last_refusal")]
     pub last_refusal: Option<CheckinRefusal>,
+    #[prost(enumeration = "super::enums::DeviceLifecycle", tag = "17")]
+    #[serde(with = "device_lifecycle_serde")]
+    pub lifecycle: i32,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

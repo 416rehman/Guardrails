@@ -136,8 +136,9 @@ pub struct OutwardReceiptRecord {
     pub recorded_at: Timestamp,
 }
 
+/// What the server decided when a device enrolled; the device itself lives in the inventory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EnrolledDeviceRecord {
+pub struct EnrolmentDecision {
     pub device_id: String,
     pub hostname: String,
     pub profile: InstallProfile,
@@ -183,7 +184,6 @@ pub struct TenantFederationState {
     pub ssf_stream: SsfStreamState,
     pub ssf_events: Vec<SecurityEventToken>,
     pub outward_receipts: Vec<OutwardReceiptRecord>,
-    pub enrolled_devices: BTreeMap<String, EnrolledDeviceRecord>,
     pub adopted_credentials: Vec<AdoptedCredentialMetadata>,
     pub external_registries: Vec<ExternalRegistryRecord>,
     pub agent365_license: Agent365LicenseState,

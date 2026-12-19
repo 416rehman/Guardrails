@@ -48,6 +48,10 @@ default_ttl_days = 30
 max_uses_limit = 50000
 max_ttl_days_limit = 365
 
+[fleet]
+stale_after_days = 14
+retire_after_stale_days = 0
+
 [options.install_profiles]
 order = ["protected", "user"]
 protected = "Protected"
