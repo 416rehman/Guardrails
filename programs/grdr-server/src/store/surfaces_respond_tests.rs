@@ -622,7 +622,8 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
             };
             guard
                 .respond
-                .group_finding_into_incident("org-1", "sha256:bad", &f, now_sec);
+                .register_tenant_binding("org-1", Some(&f.session_id), Some(&f.device_id))
+                .unwrap();
             guard.findings.push(f);
         }
         // Historical finding 48h ago in org-1 -> retro page_eligible must be false!
@@ -733,7 +734,6 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
             contained_state: "Blocked".into(),
             resolved_state: "Done".into(),
         });
-        assert_eq!(guard.respond.incidents.len(), 1);
     }
 
     // 4. Suppressions: case-insensitive self-approval rejected, overlap/dup rejected, lifecycle preserved.
@@ -1486,65 +1486,6 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
         .is_err(),
         "mid-resume max_share_bp escalation must fail"
     );
-
-    // Triage incident rules: empty args, non-Open lifecycle, and 24h merge window.
-    {
-        let mut guard = app.inner.write().await;
-        let resolved = Finding {
-            id: "f-res".into(),
-            session_id: "s-t1".into(),
-            device_id: "d-t1".into(),
-            device_name: "laptop".into(),
-            agent_name: "claude".into(),
-            class: FindingClass::Threat,
-            finding_class_other: None,
-            severity: FindingSeverity::High,
-            lifecycle: FindingLifecycle::Resolved,
-            rule_id: Some("r1".into()),
-            title: "Resolved".into(),
-            summary: "Res".into(),
-            target: "/tmp/a".into(),
-            detected_at: Timestamp::now(),
-        };
-        assert!(
-            guard
-                .respond
-                .group_finding_into_incident("org-sec", "key-t", &resolved, 1_000)
-                .is_none()
-        );
-        let open1 = Finding {
-            id: "f-o1".into(),
-            lifecycle: FindingLifecycle::Open,
-            ..resolved.clone()
-        };
-        let open2 = Finding {
-            id: "f-o2".into(),
-            session_id: "s-t2".into(),
-            lifecycle: FindingLifecycle::Open,
-            ..resolved
-        };
-        assert!(
-            guard
-                .respond
-                .group_finding_into_incident("", "key-t", &open1, 1_000)
-                .is_none()
-        );
-        assert!(
-            guard
-                .respond
-                .group_finding_into_incident("org-sec", "", &open1, 1_000)
-                .is_none()
-        );
-        guard
-            .respond
-            .group_finding_into_incident("org-sec", "key-t", &open1, 1_000)
-            .expect("first open grouped");
-        guard
-            .respond
-            .group_finding_into_incident("org-sec", "key-t", &open2, 100_000)
-            .expect("second open >24h later creates distinct incident");
-        assert_eq!(guard.respond.incidents.len(), 2);
-    }
 }
 
 fn prev_org(r: &ApproverRosterState) -> String {

@@ -8,8 +8,8 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 use grdr_model::proto_conv::{
-    approval_to_proto, deployment_key_to_proto, integration_to_proto, kill_switch_to_proto,
-    proto_to_finding_lifecycle, proto_to_kill_action, proto_to_kill_scope,
+    approval_to_proto, deployment_key_to_proto, finding_to_proto, integration_to_proto,
+    kill_switch_to_proto, proto_to_finding_lifecycle, proto_to_kill_action, proto_to_kill_scope,
 };
 use grdr_model::{
     CreateDeploymentKeyRequest as ModelCreateKeyReq, DecideApprovalInput, GrantScope, KillAction,
@@ -125,7 +125,7 @@ pub async fn update_finding(
     {
         Ok(finding) => {
             state.bump_revision(CollectionKind::Findings);
-            Json(json!({ "finding": finding })).into_response()
+            Json(json!({ "finding": finding_to_proto(&auth.tenant_id, &finding) })).into_response()
         }
         Err(err) => api_error_json_response(&err.into()),
     }

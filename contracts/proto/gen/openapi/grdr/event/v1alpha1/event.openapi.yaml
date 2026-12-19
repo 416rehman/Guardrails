@@ -1792,7 +1792,7 @@ components:
           description: Custom finding class string when FINDING_CLASS_OTHER is used.
         severity:
           title: severity
-          description: Finding severity tier.
+          description: Finding severity tier; the enum order is the severity order.
           $ref: '#/components/schemas/grdr.common.v1alpha1.FindingSeverity'
         lifecycle:
           title: lifecycle
@@ -1836,9 +1836,17 @@ components:
           title: detected_at
           description: Detection timestamp.
           $ref: '#/components/schemas/google.protobuf.Timestamp'
+        deviceName:
+          type: string
+          title: device_name
+          description: Owning device hostname.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name.
       title: Finding
       additionalProperties: false
-      description: Security, tamper, policy-violation, or coverage-gap finding emitted on the evidence/spine lanes.
+      description: 'Security, tamper, policy-violation, or coverage-gap finding: the one Finding message every surface (server, console, exports, integrations) reads.'
     grdr.finding.v1alpha1.Observable:
       type: object
       properties:

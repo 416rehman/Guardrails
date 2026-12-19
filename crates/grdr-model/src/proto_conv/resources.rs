@@ -3,6 +3,7 @@
 
 use jiff::Timestamp;
 
+use grdr_proto::canonical::common_types::ProtoTimestamp;
 use grdr_proto::common as pb;
 
 use super::bounds::{
@@ -32,6 +33,13 @@ pub fn parse_ts(raw: &str) -> Result<Timestamp, String> {
     }
     raw.parse::<Timestamp>()
         .map_err(|e| format!("invalid RFC 3339 timestamp '{raw}': {e}"))
+}
+
+pub fn timestamp_to_proto(ts: Timestamp) -> ProtoTimestamp {
+    ProtoTimestamp {
+        seconds: ts.as_second(),
+        nanos: ts.subsec_nanosecond(),
+    }
 }
 
 pub fn key_to_proto(k: &TrustedKeyInfo) -> pb::TrustedKeyInfo {
@@ -440,10 +448,7 @@ pub fn update_report_to_proto(
         authority: r.authority.as_str().to_owned(),
         reason_code: r.reason_code.clone(),
         reason: r.reason.clone(),
-        reported_at: Some(grdr_proto::canonical::common_types::ProtoTimestamp {
-            seconds: r.reported_at.as_second(),
-            nanos: r.reported_at.subsec_nanosecond(),
-        }),
+        reported_at: Some(timestamp_to_proto(r.reported_at)),
     }
 }
 

@@ -185,6 +185,10 @@ pub mod finding {
         pub retro: bool,
         #[prost(message, optional, tag = "16")]
         pub detected_at: Option<ProtoTimestamp>,
+        #[prost(string, tag = "17")]
+        pub device_name: String,
+        #[prost(string, tag = "18")]
+        pub agent_name: String,
     }
 
     #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -214,6 +218,15 @@ pub mod finding {
         pub first_seen_at: Option<ProtoTimestamp>,
         #[prost(message, optional, tag = "11")]
         pub last_seen_at: Option<ProtoTimestamp>,
+        #[prost(string, tag = "12")]
+        pub device_name: String,
+        #[prost(string, tag = "13")]
+        pub agent_name: String,
+        #[prost(int32, repeated, tag = "14")]
+        #[serde(with = "crate::common::enums_ext::session_label_serde::vec")]
+        pub labels: Vec<i32>,
+        #[prost(uint64, tag = "15")]
+        pub finding_count: u64,
     }
 
     #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

@@ -382,7 +382,6 @@ pub(crate) fn validate_respond_snapshot(state: &RespondOperationsState) -> Resul
         || state.session_orgs.len() > max_entries
         || state.device_orgs.len() > max_entries
         || state.response_actions.len() > max_entries
-        || state.incidents.len() > max_entries
         || state.triage_queue.len() > max_entries
         || state.suppressions.len() > max_entries
         || state.ticket_manifests.len() > max_batch

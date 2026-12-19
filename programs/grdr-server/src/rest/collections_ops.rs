@@ -55,7 +55,11 @@ pub async fn list_findings(
         },
     ) {
         Ok((paged, rev)) => {
-            let items: Vec<_> = paged.items.iter().map(finding_to_proto).collect();
+            let items: Vec<_> = paged
+                .items
+                .iter()
+                .map(|finding| finding_to_proto(&auth.tenant_id, finding))
+                .collect();
             let tag = source_etag(&state, &auth, EtagSource::Findings);
             with_tag(
                 Json(json!({ "findings": items, "pageInfo": paged.page_info, "revision": rev }))
@@ -95,7 +99,11 @@ pub async fn list_incidents(
         },
     ) {
         Ok((paged, rev)) => {
-            let items: Vec<_> = paged.items.iter().map(incident_to_proto).collect();
+            let items: Vec<_> = paged
+                .items
+                .iter()
+                .map(|incident| incident_to_proto(&auth.tenant_id, incident))
+                .collect();
             Json(json!({ "incidents": items, "pageInfo": paged.page_info, "revision": rev }))
                 .into_response()
         }

@@ -44,32 +44,12 @@ pub fn finding_class_to_proto(val: FindingClass) -> i32 {
     }
 }
 
-pub fn proto_to_finding_class(val: i32) -> FindingClass {
-    match pb::FindingClass::try_from(val).ok() {
-        Some(pb::FindingClass::Threat | pb::FindingClass::Unspecified) => FindingClass::Threat,
-        Some(pb::FindingClass::PolicyViolation) => FindingClass::PolicyViolation,
-        Some(pb::FindingClass::Overeager) => FindingClass::Overeager,
-        Some(pb::FindingClass::Tamper) => FindingClass::Tamper,
-        Some(pb::FindingClass::CoverageGap) => FindingClass::CoverageGap,
-        Some(pb::FindingClass::Other) | None => FindingClass::Other,
-    }
-}
-
 pub fn finding_severity_to_proto(val: FindingSeverity) -> i32 {
     match val {
         FindingSeverity::Low => pb::FindingSeverity::Low as i32,
         FindingSeverity::Medium => pb::FindingSeverity::Medium as i32,
         FindingSeverity::High => pb::FindingSeverity::High as i32,
         FindingSeverity::Critical => pb::FindingSeverity::Critical as i32,
-    }
-}
-
-pub fn proto_to_finding_severity(val: i32) -> FindingSeverity {
-    match pb::FindingSeverity::try_from(val).ok() {
-        Some(pb::FindingSeverity::Medium) => FindingSeverity::Medium,
-        Some(pb::FindingSeverity::High) => FindingSeverity::High,
-        Some(pb::FindingSeverity::Critical) => FindingSeverity::Critical,
-        _ => FindingSeverity::Low,
     }
 }
 
@@ -153,12 +133,15 @@ pub fn proto_to_artifact_risk(val: i32) -> Option<ArtifactRiskFlag> {
 mod tests {
     use jiff::Timestamp;
 
+    use grdr_proto::canonical::common_types::ProtoTimestamp;
+
     use crate::proto_conv::{
-        artifact_to_proto, finding_to_proto, proto_to_artifact, proto_to_finding,
+        artifact_to_proto, finding_severity_to_proto, finding_to_proto, incident_to_proto,
+        proto_to_artifact,
     };
     use crate::{
         ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope, Finding, FindingClass,
-        FindingLifecycle, FindingSeverity,
+        FindingLifecycle, FindingSeverity, Incident, SessionLabel,
     };
 
     #[test]
@@ -214,17 +197,102 @@ mod tests {
             detected_at: ts,
         };
 
-        let proto = finding_to_proto(&finding);
+        let proto = finding_to_proto("org-1", &finding);
         assert_eq!(
             proto.finding_class_other.as_deref(),
             Some("supply_chain_drift")
         );
-        let decoded = proto_to_finding(proto).expect("proto_to_finding");
-        assert_eq!(decoded, finding);
+        assert_eq!(proto.finding_id, finding.id);
+        assert_eq!(proto.org_id, "org-1");
+        assert_eq!(proto.device_name, finding.device_name);
+        assert_eq!(proto.agent_name, finding.agent_name);
+        assert_eq!(
+            proto.detected_at,
+            Some(ProtoTimestamp {
+                seconds: ts.as_second(),
+                nanos: 0,
+            })
+        );
+        let target = proto.target.expect("target ref");
+        assert_eq!(target.value.as_deref(), Some("mcp.json"));
+        assert!(!target.target_digest.is_empty());
 
         let json = serde_json::to_string(&finding).expect("serialize");
         let from_json: Finding = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(from_json, finding);
+    }
+
+    #[test]
+    fn finding_to_proto_drops_the_class_label_unless_the_class_is_other() {
+        let finding = Finding {
+            id: "f-1".into(),
+            session_id: "s-1".into(),
+            device_id: "d-1".into(),
+            device_name: "ws".into(),
+            agent_name: "claude".into(),
+            class: FindingClass::Threat,
+            finding_class_other: Some("stale".into()),
+            severity: FindingSeverity::Low,
+            lifecycle: FindingLifecycle::Open,
+            rule_id: None,
+            title: "t".into(),
+            summary: "s".into(),
+            target: "x".into(),
+            detected_at: Timestamp::UNIX_EPOCH,
+        };
+        assert_eq!(
+            finding_to_proto("org-1", &finding).finding_class_other,
+            None
+        );
+    }
+
+    #[test]
+    fn finding_severity_wire_numbers_follow_the_derived_order() {
+        let ascending = [
+            FindingSeverity::Low,
+            FindingSeverity::Medium,
+            FindingSeverity::High,
+            FindingSeverity::Critical,
+        ];
+        for pair in ascending.windows(2) {
+            let [lower, higher] = pair else { continue };
+            assert!(lower < higher);
+            assert!(finding_severity_to_proto(*lower) < finding_severity_to_proto(*higher));
+        }
+    }
+
+    #[test]
+    fn incident_to_proto_carries_everything_the_console_lists() {
+        let ts = "2026-06-01T12:00:00Z".parse::<Timestamp>().expect("ts");
+        let incident = Incident {
+            id: "inc-1".into(),
+            session_id: "sess-1".into(),
+            device_id: "dev-1".into(),
+            device_name: "ws-1".into(),
+            agent_name: "codex".into(),
+            title: "t".into(),
+            summary: "s".into(),
+            severity: FindingSeverity::Critical,
+            lifecycle: FindingLifecycle::Contained,
+            finding_ids: vec!["f-1".into(), "f-2".into()],
+            finding_count: 2,
+            labels: vec![SessionLabel::CredentialAccessed],
+            first_seen: ts,
+            last_seen: ts,
+        };
+        let proto = incident_to_proto("org-1", &incident);
+        assert_eq!(proto.incident_id, "inc-1");
+        assert_eq!(proto.org_id, "org-1");
+        assert_eq!(proto.finding_ids, incident.finding_ids);
+        assert_eq!(proto.finding_count, 2);
+        assert_eq!(proto.labels.len(), 1);
+        assert_eq!(
+            proto.severity,
+            finding_severity_to_proto(FindingSeverity::Critical)
+        );
+        assert_eq!(proto.first_seen_at, proto.last_seen_at);
+        assert_eq!(proto.device_name, "ws-1");
+        assert_eq!(proto.agent_name, "codex");
     }
 
     #[test]
@@ -234,10 +302,6 @@ mod tests {
         assert_eq!(
             crate::proto_conv::proto_to_artifact_kind(9_999),
             ArtifactKind::Other
-        );
-        assert_eq!(
-            crate::proto_conv::proto_to_finding_class(9_999),
-            FindingClass::Other
         );
 
         let mut base_art = artifact_to_proto(&ArtifactEntry {
@@ -282,44 +346,5 @@ mod tests {
         }
         base_art.kind_other = Some("a".repeat(128));
         assert!(proto_to_artifact(base_art).is_ok());
-
-        let mut base_finding = finding_to_proto(&Finding {
-            id: "f-1".into(),
-            session_id: "s-1".into(),
-            device_id: "d-1".into(),
-            device_name: "ws".into(),
-            agent_name: "claude".into(),
-            class: FindingClass::Threat,
-            finding_class_other: Some("stale".into()),
-            severity: FindingSeverity::Low,
-            lifecycle: FindingLifecycle::Open,
-            rule_id: None,
-            title: "t".into(),
-            summary: "s".into(),
-            target: "x".into(),
-            detected_at: "2026-06-01T12:00:00Z".parse::<Timestamp>().expect("ts"),
-        });
-        assert!(base_finding.finding_class_other.is_none());
-        base_finding.finding_class_other = Some("stale".into());
-        let cleared_finding =
-            proto_to_finding(base_finding.clone()).expect("non-Other finding clears stale");
-        assert_eq!(cleared_finding.finding_class_other, None);
-
-        base_finding.finding_class = pb::FindingClass::Other as i32;
-        base_finding.finding_class_other = None;
-        assert_eq!(
-            proto_to_finding(base_finding.clone())
-                .expect("Other finding without label")
-                .finding_class_other,
-            None
-        );
-
-        for bad in ["", " \t ", "ctrl\rbad", "null\0byte", &"y".repeat(129)] {
-            base_finding.finding_class_other = Some(bad.to_owned());
-            assert!(
-                proto_to_finding(base_finding.clone()).is_err(),
-                "expected rejection for finding_class_other={bad:?}"
-            );
-        }
     }
 }

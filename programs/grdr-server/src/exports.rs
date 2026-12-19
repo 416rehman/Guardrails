@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use grdr_model::{
-    ActionAttempt, AuditEntry, DecisionReceipt, Finding, FindingClass, FindingSeverity, Incident,
-    PolicyAuditChange, Verdict,
+    ActionAttempt, AuditEntry, DecisionReceipt, Finding, FindingClass, FindingLifecycle,
+    FindingSeverity, Incident, PolicyAuditChange, Verdict,
 };
 
 use crate::store::StoreData;
@@ -251,40 +251,53 @@ pub fn build_audit_jsonl(data: &StoreData, incidents: &[Incident], audit: &[Audi
     output
 }
 
+fn ocsf_severity(severity: Option<FindingSeverity>) -> (u8, &'static str) {
+    match severity {
+        None => (1, "Informational"),
+        Some(FindingSeverity::Low) => (2, "Low"),
+        Some(FindingSeverity::Medium) => (3, "Medium"),
+        Some(FindingSeverity::High) => (4, "High"),
+        Some(FindingSeverity::Critical) => (5, "Critical"),
+    }
+}
+
+fn ocsf_status_id(lifecycle: FindingLifecycle) -> u8 {
+    match lifecycle {
+        FindingLifecycle::Open => 1,
+        FindingLifecycle::Acknowledged | FindingLifecycle::Contained => 2,
+        FindingLifecycle::Resolved => 4,
+    }
+}
+
 fn attempt_to_ocsf(attempt: &ActionAttempt, receipt: Option<&DecisionReceipt>) -> OcsfEvent {
     let verdict = receipt.map(|r| r.verdict);
-    let (severity_id, severity, status_id, status_code, status_detail) = match verdict {
+    let (severity, status_id, status_code, status_detail) = match verdict {
         Some(Verdict::Deny) => (
-            4,
-            "High",
+            Some(FindingSeverity::High),
             2,
             "DENY",
             receipt.map(|r| r.reason.clone()).unwrap_or_default(),
         ),
         Some(Verdict::StepUp) => (
-            3,
-            "Medium",
+            Some(FindingSeverity::Medium),
             2,
             "STEP_UP",
             receipt.map(|r| r.reason.clone()).unwrap_or_default(),
         ),
         Some(Verdict::Defer) => (
-            3,
-            "Medium",
+            Some(FindingSeverity::Medium),
             2,
             "DEFER",
             receipt.map(|r| r.reason.clone()).unwrap_or_default(),
         ),
         Some(Verdict::Modify) => (
-            2,
-            "Low",
+            Some(FindingSeverity::Low),
             1,
             "MODIFY",
             receipt.map(|r| r.reason.clone()).unwrap_or_default(),
         ),
         Some(Verdict::Allow) | None => (
-            1,
-            "Informational",
+            None,
             1,
             "ALLOW",
             receipt
@@ -292,6 +305,7 @@ fn attempt_to_ocsf(attempt: &ActionAttempt, receipt: Option<&DecisionReceipt>) -
                 .unwrap_or_else(|| attempt.summary.clone()),
         ),
     };
+    let (severity_id, severity) = ocsf_severity(severity);
 
     OcsfEvent {
         class_uid: 6003,
@@ -352,12 +366,7 @@ fn attempt_to_ocsf(attempt: &ActionAttempt, receipt: Option<&DecisionReceipt>) -
 }
 
 fn finding_to_ocsf(finding: &Finding) -> OcsfEvent {
-    let (severity_id, severity) = match finding.severity {
-        FindingSeverity::Critical => (5, "Critical"),
-        FindingSeverity::High => (4, "High"),
-        FindingSeverity::Medium => (3, "Medium"),
-        FindingSeverity::Low => (2, "Low"),
-    };
+    let (severity_id, severity) = ocsf_severity(Some(finding.severity));
 
     OcsfEvent {
         class_uid: 2004,
@@ -371,7 +380,7 @@ fn finding_to_ocsf(finding: &Finding) -> OcsfEvent {
         time_dt: finding.detected_at.to_string(),
         severity_id,
         severity,
-        status_id: 1,
+        status_id: ocsf_status_id(finding.lifecycle),
         status_code: format!("{:?}", finding.lifecycle).to_lowercase(),
         status_detail: finding.summary.clone(),
         metadata: OcsfMetadata {
@@ -486,27 +495,70 @@ mod tests {
 
     use grdr_model::{Finding, FindingClass, FindingLifecycle, FindingSeverity};
 
-    use super::finding_to_ocsf;
+    use super::{finding_to_ocsf, ocsf_severity};
 
-    #[test]
-    fn ocsf_export_surfaces_finding_class_other_label() {
-        let finding = Finding {
-            id: "fnd-oth".into(),
+    fn finding(severity: FindingSeverity, lifecycle: FindingLifecycle) -> Finding {
+        Finding {
+            id: "fnd-1".into(),
             session_id: "s1".into(),
             device_id: "d1".into(),
             device_name: "host".into(),
             agent_name: "claude-code".into(),
-            class: FindingClass::Other,
-            finding_class_other: Some("supply_chain_drift".into()),
-            severity: FindingSeverity::High,
-            lifecycle: FindingLifecycle::Open,
-            rule_id: Some("r.custom".into()),
-            title: "Drift".into(),
-            summary: "Out-of-band edit".into(),
-            target: "mcp.json".into(),
+            class: FindingClass::Threat,
+            finding_class_other: None,
+            severity,
+            lifecycle,
+            rule_id: None,
+            title: "Credential read".into(),
+            summary: "Read of a credential store".into(),
+            target: "~/.aws/credentials".into(),
             detected_at: Timestamp::UNIX_EPOCH,
-        };
-        let ocsf = finding_to_ocsf(&finding);
+        }
+    }
+
+    #[test]
+    fn ocsf_export_surfaces_finding_class_other_label() {
+        let mut other = finding(FindingSeverity::High, FindingLifecycle::Open);
+        other.class = FindingClass::Other;
+        other.finding_class_other = Some("supply_chain_drift".into());
+        let ocsf = finding_to_ocsf(&other);
         assert_eq!(ocsf.metadata.event_code, "supply_chain_drift");
+    }
+
+    #[test]
+    fn ocsf_export_maps_every_lifecycle_to_its_ocsf_status() {
+        let expected = [
+            (FindingLifecycle::Open, 1),
+            (FindingLifecycle::Acknowledged, 2),
+            (FindingLifecycle::Contained, 2),
+            (FindingLifecycle::Resolved, 4),
+        ];
+        for (lifecycle, status_id) in expected {
+            let ocsf = finding_to_ocsf(&finding(FindingSeverity::Medium, lifecycle));
+            assert_eq!(ocsf.status_id, status_id, "{lifecycle:?}");
+        }
+    }
+
+    #[test]
+    fn ocsf_export_severity_ids_rise_with_the_finding_severity_order() {
+        let ascending = [
+            FindingSeverity::Low,
+            FindingSeverity::Medium,
+            FindingSeverity::High,
+            FindingSeverity::Critical,
+        ];
+        let ids: Vec<u8> = ascending
+            .iter()
+            .map(|severity| ocsf_severity(Some(*severity)).0)
+            .collect();
+        assert!(
+            ids.windows(2)
+                .all(|pair| matches!(pair, [lower, higher] if lower < higher))
+        );
+        assert_eq!(ocsf_severity(None).0, 1);
+        for severity in ascending {
+            let ocsf = finding_to_ocsf(&finding(severity, FindingLifecycle::Open));
+            assert_eq!(ocsf.severity_id, ocsf_severity(Some(severity)).0);
+        }
     }
 }
