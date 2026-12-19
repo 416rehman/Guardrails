@@ -1,0 +1,161 @@
+{
+  "about": "Filters every surface must accept or refuse the same way: the server parser, the desktop and the browser worker. `canonical` is the one spelling an accepted filter is rewritten to; `issue` is the kind of the refusal.",
+  "cases": [
+    {
+      "name": "empty",
+      "filter": "",
+      "accepted": true,
+      "canonical": ""
+    },
+    {
+      "name": "blank",
+      "filter": "   ",
+      "accepted": true,
+      "canonical": ""
+    },
+    {
+      "name": "enum wire name",
+      "filter": "verdict = deny",
+      "accepted": true,
+      "canonical": "verdict = \"deny\""
+    },
+    {
+      "name": "enum case",
+      "filter": "verdict = DENY",
+      "accepted": true,
+      "canonical": "verdict = \"deny\""
+    },
+    {
+      "name": "terms sorted",
+      "filter": "verdict = deny AND mode_applied = block",
+      "accepted": true,
+      "canonical": "mode_applied = \"block\" AND verdict = \"deny\""
+    },
+    {
+      "name": "terms deduplicated",
+      "filter": "verdict = deny AND mode_applied = block AND verdict = deny",
+      "accepted": true,
+      "canonical": "mode_applied = \"block\" AND verdict = \"deny\""
+    },
+    {
+      "name": "implicit and",
+      "filter": "verdict = deny mode_applied = block",
+      "accepted": true,
+      "canonical": "mode_applied = \"block\" AND verdict = \"deny\""
+    },
+    {
+      "name": "or sorted",
+      "filter": "agent_name = \"codex\" OR agent_name = 'claude-code'",
+      "accepted": true,
+      "canonical": "agent_name = \"claude-code\" OR agent_name = \"codex\""
+    },
+    {
+      "name": "not",
+      "filter": "NOT watch_hit = true",
+      "accepted": true,
+      "canonical": "NOT watch_hit = true"
+    },
+    {
+      "name": "minus is not",
+      "filter": "-watch_hit = true",
+      "accepted": true,
+      "canonical": "NOT watch_hit = true"
+    },
+    {
+      "name": "double not",
+      "filter": "NOT NOT watch_hit = true",
+      "accepted": true,
+      "canonical": "watch_hit = true"
+    },
+    {
+      "name": "redundant brackets",
+      "filter": "((verdict = deny))",
+      "accepted": true,
+      "canonical": "verdict = \"deny\""
+    },
+    {
+      "name": "has operator",
+      "filter": "agent_name:claude",
+      "accepted": true,
+      "canonical": "agent_name:\"claude\""
+    },
+    {
+      "name": "and inside or",
+      "filter": "rule_id = r1 OR rule_id = r2 device_id = dev_1",
+      "accepted": true,
+      "canonical": "(device_id = \"dev_1\" AND rule_id = \"r2\") OR rule_id = \"r1\""
+    },
+    {
+      "name": "not of group",
+      "filter": "NOT (verdict = deny OR watch_hit = true)",
+      "accepted": true,
+      "canonical": "NOT (verdict = \"deny\" OR watch_hit = true)"
+    },
+    {
+      "name": "quote escape",
+      "filter": "agent_name = \"a\\\"b\"",
+      "accepted": true,
+      "canonical": "agent_name = \"a\\\"b\""
+    },
+    {
+      "name": "unknown field",
+      "filter": "agnt = x",
+      "accepted": false,
+      "issue": "unknown_field"
+    },
+    {
+      "name": "content field",
+      "filter": "target = \"/etc/passwd\"",
+      "accepted": false,
+      "issue": "content_field"
+    },
+    {
+      "name": "bad enum value",
+      "filter": "verdict = maybe",
+      "accepted": false,
+      "issue": "invalid_choice"
+    },
+    {
+      "name": "bool takes a bool",
+      "filter": "watch_hit = 5",
+      "accepted": false,
+      "issue": "expects_bool"
+    },
+    {
+      "name": "enum takes equality",
+      "filter": "verdict > deny",
+      "accepted": false,
+      "issue": "expects_choice"
+    },
+    {
+      "name": "bare word",
+      "filter": "verdict",
+      "accepted": false,
+      "issue": "bare_literal"
+    },
+    {
+      "name": "missing value",
+      "filter": "verdict =",
+      "accepted": false,
+      "issue": "syntax"
+    },
+    {
+      "name": "unclosed bracket",
+      "filter": "(verdict = deny",
+      "accepted": false,
+      "issue": "syntax"
+    },
+    {
+      "name": "unterminated quote",
+      "filter": "agent_name = \"x",
+      "accepted": false,
+      "issue": "syntax"
+    },
+    {
+      "name": "too many terms",
+      "filter": "rule_id = r0 OR rule_id = r1 OR rule_id = r2 OR rule_id = r3 OR rule_id = r4 OR rule_id = r5 OR rule_id = r6 OR rule_id = r7 OR rule_id = r8 OR rule_id = r9 OR rule_id = r10 OR rule_id = r11 OR rule_id = r12 OR rule_id = r13 OR rule_id = r14 OR rule_id = r15 OR rule_id = r16",
+      "accepted": false,
+      "issue": "too_many_terms"
+    }
+  ]
+}

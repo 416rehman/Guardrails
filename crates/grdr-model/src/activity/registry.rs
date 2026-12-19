@@ -244,7 +244,7 @@ fn enum_wire_names(
 }
 
 /// Filter specs for every filterable field; names borrow from the static registry.
-pub(super) fn filter_specs(reg: &'static Registry) -> Vec<FilterFieldSpec> {
+pub fn filter_specs(reg: &'static Registry) -> Vec<FilterFieldSpec> {
     reg.fields
         .iter()
         .filter(|f| f.supports(FieldCapability::Filterable))

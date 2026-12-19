@@ -4,6 +4,15 @@
 mod approval_args;
 #[cfg(feature = "demo")]
 mod demo;
+mod lens;
+mod lens_api;
+mod lens_error;
+mod lens_filter;
+mod lens_patch;
+mod lens_range;
+mod lens_rules;
+mod lens_schema;
+mod lens_url;
 mod message;
 mod present;
 mod reduce;
@@ -15,6 +24,16 @@ mod sync_project;
 mod types;
 
 pub use approval_args::{FREEZE_TARGET, RESUME_TARGET, kill_switch_approval_args};
+pub use lens::{ActivityLocation, Focus, Lens, Scope};
+pub use lens_api::handle as handle_lens_request;
+pub use lens_error::{
+    CODE_LENS_FILTER, CODE_LENS_UNAVAILABLE, CODE_LENS_VALUE, FilterIssue, LensError,
+};
+pub use lens_filter::{FilterCheck, canonical_filter, check_filter};
+pub use lens_patch::LensPatch;
+pub use lens_range::{Compare, Window};
+pub use lens_rules::LensRules;
+pub use lens_schema::{LENS_SCHEMA_ID, location_schema};
 pub use message::{
     MessageRef, detect_locale, fill, format_clock, format_duration, format_list, locale_from_tag,
     say, set_active_locale, set_os_locale_tag,

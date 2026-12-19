@@ -3656,6 +3656,7 @@ dependencies = [
  "grdr-core",
  "grdr-messages",
  "grdr-model",
+ "grdr-proto",
  "grdr-schema",
  "grdr-strings",
  "grdr-ui-model",
@@ -3663,6 +3664,7 @@ dependencies = [
  "jiff 1.1.0",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

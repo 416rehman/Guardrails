@@ -21,6 +21,7 @@ import {
   type ConsoleRouteId,
   type ConsoleWebScreenId,
 } from "@grdr/i18n";
+import { retainedSearchMiddleware } from "./activitySearch";
 import { ConsoleShell } from "./ConsoleShell";
 import { useConsoleWorkspace } from "./ConsoleContext";
 import { CompliancePage } from "./pages/CompliancePage";
@@ -332,6 +333,7 @@ function registryRoute(id: ConsoleRouteId): AnyRoute | null {
       getParentRoute: () => rootRoute,
       path: def.path,
       validateSearch: (raw: Record<string, unknown>) => validateRouteSearch(def, raw),
+      search: { middlewares: retainedSearchMiddleware(def.search) },
       component: routeComponents[id],
     });
   }

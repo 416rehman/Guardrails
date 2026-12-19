@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --config apps/console/vite.config.ts",
     "dev:operator": "vite --config apps/operator/vite.config.ts",
+    "build:wasm": "cargo build --locked --release --target wasm32-unknown-unknown --manifest-path wasm/ui-model/Cargo.toml",
     "build": "vite --config apps/console/vite.config.ts build && vite --config apps/operator/vite.config.ts build",
     "preview": "vite --config apps/console/vite.config.ts preview",
     "typecheck": "tsc --noEmit && tsc -p apps/console/tsconfig.json --noEmit && tsc -p apps/operator/tsconfig.json --noEmit",
