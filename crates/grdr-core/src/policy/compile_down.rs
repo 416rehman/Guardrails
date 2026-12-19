@@ -14,6 +14,7 @@ pub use super::compile_down_verify::{
     render_claude_settings_json, render_codex_requirements_toml, verify_compile_down_subset,
 };
 use super::compiler::CompiledRuleMeta;
+use super::floor_lowering::{patterns_follow_cedar, with_lowered_patterns};
 use super::lint::extract_policy_actions;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +91,8 @@ pub(super) fn compile_down_claude_code_with_profile(
             if !rule.enabled || rule.mode == Mode::Off {
                 continue;
             }
+            let lowered = with_lowered_patterns(rule);
+            let rule = &*lowered;
             if let Some(reason) = eligibility_gap_for_target(
                 rule,
                 &meta_index,
@@ -168,6 +171,8 @@ pub(super) fn compile_down_codex_with_profile(
             if !rule.enabled || rule.mode == Mode::Off {
                 continue;
             }
+            let lowered = with_lowered_patterns(rule);
+            let rule = &*lowered;
             if let Some(reason) = eligibility_gap_for_target(
                 rule,
                 &meta_index,
@@ -346,6 +351,7 @@ pub(super) fn eligibility_gap_for_target(
             &rule.id,
             supports_allow_overrides,
             meta.is_some_and(|m| !m.allow_list.is_empty()),
+            patterns_follow_cedar(raw_cedar, &rule.matcher),
         );
     } else if let Some(reason) =
         meta.and_then(|m| meta_eligibility_gap(m, supports_allow_overrides))

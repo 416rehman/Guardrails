@@ -9,6 +9,7 @@ use super::PolicyError;
 use super::compile_down::CompileDownSkipReason;
 use super::compile_down_targets::{CompileTargetProfile, TargetRenderFormat, TargetRuleSpec};
 use super::compiler::CompiledRuleMeta;
+use super::floor_lowering::has_lowerable_term;
 use super::lint_scan::{cedar_body_slice, scope_header_slice, strip_comments_and_strings};
 use super::render::escape_cedar_string;
 use grdr_discover::yaml::{YamlValue, parse_yaml};
@@ -230,6 +231,7 @@ pub(super) fn validate_static_cedar_clauses(
     rule_id: &str,
     supports_allow_overrides: bool,
     has_allow_list: bool,
+    patterns_follow_cedar: bool,
 ) -> Option<CompileDownSkipReason> {
     let body = cedar_body_slice(canonical);
     let body_nostr = strip_comments_and_strings(body, false);
@@ -252,6 +254,9 @@ pub(super) fn validate_static_cedar_clauses(
         }
     }
     if let Some(when_expr) = when_body {
+        if patterns_follow_cedar && has_lowerable_term(&when_expr) {
+            return None;
+        }
         let mut has_match = false;
         for part in when_expr.split("&&") {
             if !is_exact_match_predicate(part, "match", effective_id, rule_id) {
@@ -350,7 +355,7 @@ fn split_scope_clauses(inner: &str) -> Vec<&str> {
     out
 }
 
-fn parse_when_unless_bodies(body: &str) -> Option<(Option<String>, Option<String>)> {
+pub(super) fn parse_when_unless_bodies(body: &str) -> Option<(Option<String>, Option<String>)> {
     let close_paren = find_matching_paren(body)?;
     let mut rest = body.get(close_paren.saturating_add(1)..)?;
     let mut when_expr = None;
