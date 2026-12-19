@@ -422,9 +422,9 @@ impl PluginPlatform for TestOsPlatform {
             #[cfg(windows)]
             {
                 use std::os::windows::io::AsHandle as _;
-                let proc_limit = u32::try_from(limits.plugin_rlimit_nproc).unwrap_or(32);
+                let proc_limit = u32::try_from(limits.plugin_process_max).unwrap_or(32);
                 let job = grdr_peer_os::win_job::KillOnCloseJob::create_with_limits(
-                    limits.plugin_rlimit_as_bytes,
+                    limits.plugin_memory_max_bytes,
                     proc_limit,
                 )
                 .map_err(|e| IntegrationError::PluginSupervisor(e.to_string()))?;
@@ -751,7 +751,7 @@ async fn prelaunch_refuses_mismatched_digest_and_signing_identity_with_coded_err
             },
             binary_path: bin_path.clone(),
             settings: BTreeMap::new(),
-            capture_ceiling: "metadata".to_owned(),
+            capture_ceiling: CaptureCeiling::Metadata,
             root_credential: None,
             credential_ttl_secs: 120,
             egress: loopback_policy()?,
@@ -791,7 +791,7 @@ async fn prelaunch_refuses_mismatched_digest_and_signing_identity_with_coded_err
             },
             binary_path: bin_path,
             settings: BTreeMap::new(),
-            capture_ceiling: "metadata".to_owned(),
+            capture_ceiling: CaptureCeiling::Metadata,
             root_credential: None,
             credential_ttl_secs: 120,
             egress: loopback_policy()?,
@@ -1059,7 +1059,7 @@ async fn reference_plugin_e2e_all_rpcs_root_secret_isolation_and_crash_recovery(
             },
             binary_path: bin_path,
             settings: BTreeMap::from([("index".to_owned(), "sec-logs".to_owned())]),
-            capture_ceiling: "metadata".to_owned(),
+            capture_ceiling: CaptureCeiling::Metadata,
             root_credential: Some(PluginRootCredential::OAuthClientCredentials {
                 token_endpoint: format!("http://{addr}/token"),
                 client_id: "grdr-host".to_owned(),

@@ -551,9 +551,13 @@ plugin_sig_file_max_bytes = 512
 plugin_error_max_chars = 256
 plugin_max_concurrent_streams = 16
 plugin_restart_jitter_pct = 20
-plugin_rlimit_as_bytes = 2147483648
+# Plugin child memory and process caps: a Windows job object and Linux cgroup v2 (memory.max, pids.max)
+# enforce them; macOS has no equivalent and enforces neither.
+plugin_memory_max_bytes = 2147483648
 plugin_rlimit_nofile = 256
-plugin_rlimit_nproc = 512
+plugin_process_max = 512
+plugin_supervise_interval_ms = 1000
+plugin_supervise_concurrency = 8
 
 [server.connector_wasm]
 max_memory_bytes = 67108864

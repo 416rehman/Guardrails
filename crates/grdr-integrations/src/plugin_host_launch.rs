@@ -63,7 +63,7 @@ impl GrpcPluginHost {
                 instance_id: self.config.instance_id.clone(),
                 organisation_id: self.config.organisation_id.clone(),
                 settings,
-                capture_ceiling: self.config.capture_ceiling.clone(),
+                capture_ceiling: self.config.capture_ceiling.as_str().to_owned(),
             })
             .await?;
         if !cfg_resp.accepted {

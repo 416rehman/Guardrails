@@ -243,9 +243,11 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
                 "plugin_max_concurrent_streams",
             )?,
             plugin_restart_jitter_pct: req_u64(sections, ig, "plugin_restart_jitter_pct")?,
-            plugin_rlimit_as_bytes: req_u64(sections, ig, "plugin_rlimit_as_bytes")?,
+            plugin_memory_max_bytes: req_u64(sections, ig, "plugin_memory_max_bytes")?,
             plugin_rlimit_nofile: req_u64(sections, ig, "plugin_rlimit_nofile")?,
-            plugin_rlimit_nproc: req_u64(sections, ig, "plugin_rlimit_nproc")?,
+            plugin_process_max: req_u64(sections, ig, "plugin_process_max")?,
+            plugin_supervise_interval_ms: req_u64(sections, ig, "plugin_supervise_interval_ms")?,
+            plugin_supervise_concurrency: req_usize(sections, ig, "plugin_supervise_concurrency")?,
         },
     })
 }

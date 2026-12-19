@@ -11,6 +11,7 @@ use grdr_schema::limits::ServerIntegrationsLimits;
 
 use crate::IntegrationError;
 use crate::adapter::AdapterHealthStatus;
+use crate::manifest::ConnectorHealth;
 use crate::plugin_creds::MintedShortLivedCredential;
 use crate::plugin_grpc::{GrpcPluginClient, sanitize_plugin_text};
 use crate::plugin_host::{GrpcPluginHost, PluginProcessHandle};
@@ -53,6 +54,9 @@ pub(crate) struct HostInner {
     pub(crate) delivered_total: u64,
     pub(crate) error_total: u64,
     pub(crate) started_at: Option<Instant>,
+    /// Last Health probe result that was not healthy. It outlives the periodic snapshot rebuild
+    /// and is cleared with the runtime it described.
+    pub(crate) probe_health: Option<ConnectorHealth>,
 }
 
 pub(crate) struct ChildKillGuard(pub(crate) Option<Box<dyn PluginProcessHandle>>);
@@ -89,14 +93,18 @@ impl Drop for StartingCancelGuard<'_> {
 }
 
 pub(crate) fn kill_runtime(inner: &mut HostInner) {
+    inner.probe_health = None;
     if let Some(mut rt) = inner.runtime.take() {
         let _ = rt.process.kill();
     }
 }
 
 pub(crate) fn build_status_snapshot(inner: &HostInner) -> AdapterHealthStatus {
+    let probe = inner
+        .probe_health
+        .filter(|_| inner.state == PluginLifecycleState::Healthy);
     AdapterHealthStatus {
-        state: lifecycle_to_connector_health(&inner.state),
+        state: probe.unwrap_or_else(|| lifecycle_to_connector_health(&inner.state)),
         detail: inner.last_detail.clone(),
         uptime_secs: inner.started_at.map_or(0, |s| s.elapsed().as_secs()),
         delivered_total: inner.delivered_total,

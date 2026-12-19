@@ -73,18 +73,6 @@ const BODY_ONLY_SENSITIVE_KEYS: &[&str] = &[
 
 const ARGUMENT_KEYS: &[&str] = &["arguments", "args", "command", "cmd", "target_detail"];
 
-pub(super) fn parse_capture_ceiling(raw: &str) -> Option<CaptureCeiling> {
-    serde_json::from_value(Value::String(raw.to_owned())).ok()
-}
-
-fn ceiling_name(ceiling: CaptureCeiling) -> &'static str {
-    match ceiling {
-        CaptureCeiling::Metadata => "metadata",
-        CaptureCeiling::RedactedArguments => "redacted_arguments",
-        CaptureCeiling::Content => "content",
-    }
-}
-
 pub(super) fn sanitize_error_text(raw: &str) -> String {
     let max_chars = load_embedded_limits()
         .map(|l| l.server.integrations.plugin_error_max_chars)
@@ -135,9 +123,7 @@ pub(super) fn build_delivery_items(
     let ceiling = match &dest.sink_kind {
         OutboxSinkKind::GrpcPlugin {
             capture_ceiling, ..
-        } => parse_capture_ceiling(capture_ceiling).ok_or_else(|| {
-            DispatchError::Permanent(format!("invalid capture_ceiling `{capture_ceiling}`"))
-        })?,
+        } => *capture_ceiling,
         _ => CaptureCeiling::Metadata,
     };
     let max_chars = export_field_max_chars();
@@ -228,7 +214,7 @@ fn build_proto_export_record(
         dialect,
         dialect_other,
         emitted_at: Some(ts),
-        capture_ceiling: ceiling_name(ceiling).to_owned(),
+        capture_ceiling: ceiling.as_str().to_owned(),
         item,
     }
 }

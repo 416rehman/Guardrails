@@ -67,11 +67,12 @@ pub fn parse_integration_yaml_manifest(
         ));
     }
 
-    let capture_max = parse_capture_ceiling(
-        map.get("capture_max")
-            .and_then(YamlValue::as_str)
-            .unwrap_or("metadata"),
-    )?;
+    let capture_max = map
+        .get("capture_max")
+        .and_then(YamlValue::as_str)
+        .unwrap_or("metadata")
+        .parse::<CaptureCeiling>()
+        .map_err(|e| IntegrationError::InvalidManifest(format!("capture_max: {e}")))?;
     let data_classes_read = map
         .get("data_classes_read")
         .map(YamlValue::to_string_list)
@@ -223,17 +224,6 @@ fn parse_config_fields(cfg_seq: Option<&[YamlValue]>) -> Vec<ConfigFieldSpec> {
         });
     }
     fields
-}
-
-fn parse_capture_ceiling(raw: &str) -> Result<CaptureCeiling, IntegrationError> {
-    match raw {
-        "metadata" => Ok(CaptureCeiling::Metadata),
-        "redacted_arguments" => Ok(CaptureCeiling::RedactedArguments),
-        "content" => Ok(CaptureCeiling::Content),
-        other => Err(IntegrationError::InvalidManifest(format!(
-            "unknown capture_max `{other}`"
-        ))),
-    }
 }
 
 fn parse_kind(raw: &str) -> Result<ConnectorKind, IntegrationError> {

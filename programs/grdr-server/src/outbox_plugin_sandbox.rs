@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Linux sandbox for supervised gRPC plugin children: Landlock path rules and a seccomp denylist.
+//! Linux sandbox for supervised gRPC plugin children: Landlock path rules, a seccomp denylist and
+//! cgroup v2 memory and process caps.
 
 #[cfg(any(target_os = "linux", test))]
 use std::path::Path;
@@ -129,4 +130,50 @@ pub(crate) fn install_linux_sandbox_pre_exec(
         None,
     )
     .map_err(|e| IntegrationError::PluginSupervisor(format!("linux sandbox pre_exec: {e}")))
+}
+
+/// A cgroup v2 directory holding one plugin child under the `contracts/limits.toml` memory and
+/// process caps. Dropping it removes the directory once the child has exited.
+#[cfg(target_os = "linux")]
+pub(crate) struct PluginCgroup {
+    dir: std::path::PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PluginCgroup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+#[cfg(target_os = "linux")]
+const CGROUP_V2_ROOT: &str = "/sys/fs/cgroup";
+
+/// Puts the spawned plugin `pid` under cgroup v2 `memory.max` and `pids.max`. A server that is
+/// not delegated a writable cgroup tree runs the plugin without the caps and says so in the log.
+#[cfg(target_os = "linux")]
+pub(crate) fn confine_plugin_cgroup(
+    pid: u32,
+    limits: &grdr_schema::limits::ServerIntegrationsLimits,
+) -> Option<PluginCgroup> {
+    use grdr_sandbox_engine::linux_bwrap::{
+        CgroupV2Plan, attach_pid_to_cgroup_v2, prepare_cgroup_v2_dir,
+    };
+
+    let plan = CgroupV2Plan {
+        dir: Path::new(CGROUP_V2_ROOT).join(format!("grdr-plugin-{pid}")),
+        memory_max_bytes: Some(limits.plugin_memory_max_bytes),
+        pids_max: Some(u32::try_from(limits.plugin_process_max).unwrap_or(u32::MAX)),
+    };
+    let result = prepare_cgroup_v2_dir(&plan, Path::new(CGROUP_V2_ROOT));
+    let cgroup = PluginCgroup {
+        dir: plan.dir.clone(),
+    };
+    match result.and_then(|()| attach_pid_to_cgroup_v2(&plan.dir, pid)) {
+        Ok(()) => Some(cgroup),
+        Err(err) => {
+            tracing::warn!(pid, error = %err, "plugin memory and process caps not applied: no writable cgroup v2 tree");
+            None
+        }
+    }
 }

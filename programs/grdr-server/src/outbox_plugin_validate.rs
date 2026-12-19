@@ -73,7 +73,6 @@ pub(crate) fn validate_grpc_plugin_spec(spec: &OutboxDestinationSpec) -> Result<
         ipc_endpoint,
         pgp_keyring_path,
         credential_flow,
-        capture_ceiling,
         ..
     } = &spec.sink_kind
     else {
@@ -136,12 +135,6 @@ pub(crate) fn validate_grpc_plugin_spec(spec: &OutboxDestinationSpec) -> Result<
             spec.destination_id
         ))
     })?;
-    if super::plugin_payload::parse_capture_ceiling(capture_ceiling).is_none() {
-        return Err(invalid(format!(
-            "Destination `{}` invalid capture_ceiling `{capture_ceiling}`.",
-            spec.destination_id
-        )));
-    }
     if let Some(flow) = credential_flow {
         validate_credential_flow(&spec.destination_id, flow, &invalid)?;
     }

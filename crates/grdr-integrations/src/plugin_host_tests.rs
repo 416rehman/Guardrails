@@ -36,7 +36,7 @@ use crate::adapter::{
     IntegrationAdapter,
 };
 use crate::adapter_wasm::WasmComponentAdapter;
-use crate::manifest::ConnectorHealth;
+use crate::manifest::{CaptureCeiling, ConnectorHealth};
 use crate::plugin_binary::{
     PlatformAttestationPin, PluginBinaryPolicy, parse_binary_policy, verify_plugin_binary_file,
 };
@@ -69,6 +69,7 @@ struct MockBehavior {
     configure_entered: Option<Arc<Notify>>,
     fail_deliver: bool,
     fail_health: bool,
+    health_state: Option<i32>,
 }
 
 struct MockProcessHandle {
@@ -202,7 +203,11 @@ impl GrpcPluginHandler for MockHandler {
     }
 
     fn health<'a>(&'a self, _req: HealthRequest) -> RpcFuture<'a, HealthResponse> {
-        let fail = self.behavior.lock().map(|g| g.fail_health).unwrap_or(false);
+        let (fail, reported) = self
+            .behavior
+            .lock()
+            .map(|g| (g.fail_health, g.health_state))
+            .unwrap_or((false, None));
         Box::pin(async move {
             if fail {
                 return Err(IntegrationError::PluginRpc(
@@ -210,7 +215,7 @@ impl GrpcPluginHandler for MockHandler {
                 ));
             }
             Ok(HealthResponse {
-                state: PluginHealthState::Healthy as i32,
+                state: reported.unwrap_or(PluginHealthState::Healthy as i32),
                 detail: "healthy".to_owned(),
                 uptime: Some(ProtoDuration {
                     seconds: 1,
@@ -346,7 +351,7 @@ fn base_host_config(egress: EgressPolicy) -> GrpcPluginConfig {
             "/opt/grdr/plugin"
         }),
         settings: BTreeMap::new(),
-        capture_ceiling: "metadata".to_owned(),
+        capture_ceiling: CaptureCeiling::Metadata,
         root_credential: None,
         credential_ttl_secs: 120,
         egress,
@@ -1571,4 +1576,66 @@ async fn startup_rpc_and_supervisor_failures_reach_the_outbox_as_retries() {
         )),
         IntegrationError::PluginBinaryUntrusted(_)
     ));
+}
+
+#[tokio::test]
+async fn supervise_tick_keeps_a_failed_health_probe_degraded_until_a_probe_succeeds() {
+    let plat = MockPlatform::new(
+        "siem-plug",
+        MockBehavior {
+            fail_health: true,
+            ..Default::default()
+        },
+    );
+    let host = host_with_fast_limits(base_host_config(loopback_policy()), Arc::clone(&plat), 5);
+    host.start_or_recover().await.expect("start");
+    host.health().await.expect("degraded status returned");
+    assert_eq!(host.snapshot_health().state, ConnectorHealth::Degraded);
+
+    host.supervise_tick().await;
+    host.supervise_tick().await;
+    assert_eq!(
+        host.snapshot_health().state,
+        ConnectorHealth::Degraded,
+        "supervision must not rebuild the snapshot as healthy while the probe is failing"
+    );
+    assert_eq!(plat.last_child_running(), Some(true));
+
+    if let Ok(mut b) = plat.handler.behavior.lock() {
+        b.fail_health = false;
+    }
+    host.health().await.expect("healthy status returned");
+    host.supervise_tick().await;
+    assert_eq!(host.snapshot_health().state, ConnectorHealth::Healthy);
+}
+
+#[tokio::test]
+async fn supervise_tick_keeps_a_plugin_reported_unhealthy_state() {
+    for reported in [
+        PluginHealthState::Degraded,
+        PluginHealthState::Failing,
+        PluginHealthState::Misconfigured,
+    ] {
+        let plat = MockPlatform::new(
+            "siem-plug",
+            MockBehavior {
+                health_state: Some(reported as i32),
+                ..Default::default()
+            },
+        );
+        let host = host_with_fast_limits(base_host_config(loopback_policy()), Arc::clone(&plat), 5);
+        host.start_or_recover().await.expect("start");
+        let probed = host.health().await.expect("status returned").state;
+        assert_ne!(probed, ConnectorHealth::Healthy);
+
+        host.supervise_tick().await;
+        assert_eq!(host.snapshot_health().state, probed);
+
+        host.stop().await.expect("stop");
+        assert_eq!(
+            host.snapshot_health().state,
+            ConnectorHealth::Paused,
+            "a stopped host must not carry the last probe"
+        );
+    }
 }

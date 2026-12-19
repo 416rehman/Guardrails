@@ -99,9 +99,11 @@ pub struct ServerIntegrationsLimits {
     pub plugin_error_max_chars: usize,
     pub plugin_max_concurrent_streams: usize,
     pub plugin_restart_jitter_pct: u64,
-    pub plugin_rlimit_as_bytes: u64,
+    pub plugin_memory_max_bytes: u64,
     pub plugin_rlimit_nofile: u64,
-    pub plugin_rlimit_nproc: u64,
+    pub plugin_process_max: u64,
+    pub plugin_supervise_interval_ms: u64,
+    pub plugin_supervise_concurrency: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

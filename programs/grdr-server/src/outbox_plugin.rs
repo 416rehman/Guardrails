@@ -173,15 +173,21 @@ impl GrpcPluginManager {
     }
 
     /// Runs one supervision step on every host so idle crashed plugins are noticed and restarted.
-    pub(crate) async fn supervise(&self) {
+    /// Hosts are stepped concurrently, at most `limit` at a time, so one slow launch never holds
+    /// back another organisation's plugin.
+    pub(crate) async fn supervise(&self, limit: usize) {
+        use futures_util::StreamExt as _;
+
         let hosts: Vec<Arc<GrpcPluginHost>> = self
             .entries
             .lock()
             .map(|g| g.values().map(|e| Arc::clone(&e.host)).collect())
             .unwrap_or_default();
-        for host in hosts {
-            host.supervise_tick().await;
-        }
+        futures_util::stream::iter(hosts)
+            .for_each_concurrent(limit.max(1), |host| async move {
+                host.supervise_tick().await;
+            })
+            .await;
     }
 
     pub(crate) fn apply_snapshot_health(
@@ -339,7 +345,7 @@ impl GrpcPluginManager {
             },
             binary_path: PathBuf::from(binary_path),
             settings: settings.clone(),
-            capture_ceiling: capture_ceiling.clone(),
+            capture_ceiling: *capture_ceiling,
             root_credential,
             credential_ttl_secs: ttl_secs,
             egress: egress.clone(),

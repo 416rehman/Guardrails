@@ -723,3 +723,20 @@ async fn chat_sink_reaches_an_internal_range_only_once_the_organisation_allows_i
             .expect("allowed range delivers");
     assert!(matches!(delivered, DeliveryOutcome::Delivered { .. }));
 }
+
+#[test]
+fn capture_ceiling_names_round_trip_and_unknown_names_are_refused() {
+    for ceiling in [
+        CaptureCeiling::Metadata,
+        CaptureCeiling::RedactedArguments,
+        CaptureCeiling::Content,
+    ] {
+        assert_eq!(ceiling.as_str().parse::<CaptureCeiling>(), Ok(ceiling));
+        assert_eq!(
+            serde_json::to_value(ceiling).expect("serialise"),
+            serde_json::Value::String(ceiling.as_str().to_owned()),
+            "serde names must match as_str"
+        );
+    }
+    assert!("everything".parse::<CaptureCeiling>().is_err());
+}

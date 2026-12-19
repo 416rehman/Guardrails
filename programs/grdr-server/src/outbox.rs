@@ -272,14 +272,18 @@ impl OutboxWorker {
             self.loop_started.store(false, Ordering::SeqCst);
             return;
         }
-        let interval = match tuning() {
-            Ok(t) => t.worker_interval(),
+        let (interval, limits) = match tuning() {
+            Ok(t) => (t.worker_interval(), t),
             Err(err) => {
                 tracing::error!(code = %err.code, "outbox worker not started: limits unusable");
                 self.loop_started.store(false, Ordering::SeqCst);
                 return;
             }
         };
+        self.plugin_hosts.spawn_supervisor(
+            Duration::from_millis(limits.integrations.plugin_supervise_interval_ms),
+            limits.integrations.plugin_supervise_concurrency,
+        );
         let worker = Arc::clone(self);
         tokio::spawn(async move {
             worker.reprobe_keystore().await;
@@ -291,7 +295,6 @@ impl OutboxWorker {
                 if let Err(err) = worker.drain_once().await {
                     tracing::error!(code = %err.code, "outbox background drain failed");
                 }
-                worker.plugin_hosts.supervise().await;
                 if app_state.outbox_mode().supports_live_feed() {
                     app_state.feed.flush(&app_state).await;
                 }

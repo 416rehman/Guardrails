@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use grdr_egress::EgressPolicy;
 use grdr_integrations::adapter::{AdapterHealthStatus, IntegrationAdapter as _};
@@ -21,6 +22,18 @@ use super::plugin_payload::sanitize_error_text;
 use super::secrets;
 
 impl GrpcPluginManager {
+    /// Supervises plugin hosts on their own task and interval, so a plugin restart never delays
+    /// outbox delivery or the live feed.
+    pub(crate) fn spawn_supervisor(self: &Arc<Self>, interval: Duration, concurrency: usize) {
+        let manager = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(interval).await;
+                manager.supervise(concurrency).await;
+            }
+        });
+    }
+
     pub(crate) async fn probe_destination_health(
         &self,
         org_id: &OrgId,

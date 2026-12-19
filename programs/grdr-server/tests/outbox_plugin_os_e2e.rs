@@ -21,7 +21,7 @@ use grdr_integrations::IntegrationError;
 use grdr_integrations::adapter::{
     AdapterDeliverRequest, AdapterDeliveryItem, IntegrationAdapter as _,
 };
-use grdr_integrations::manifest::ConnectorHealth;
+use grdr_integrations::manifest::{CaptureCeiling, ConnectorHealth};
 use grdr_integrations::plugin_creds::{PluginCredentialKind, PluginRegistration};
 use grdr_integrations::plugin_grpc::{GrpcPluginHandler, RpcFuture, serve_plugin_connection};
 use grdr_integrations::plugin_host::{
@@ -438,7 +438,7 @@ async fn server_os_plugin_platform_end_to_end_host_and_manager() -> TestRes {
             },
             binary_path: bin_path.clone(),
             settings: BTreeMap::from([("mode".to_owned(), "strict".to_owned())]),
-            capture_ceiling: "metadata".to_owned(),
+            capture_ceiling: CaptureCeiling::Metadata,
             root_credential: None,
             credential_ttl_secs: 120,
             egress: loopback_egress()?,
@@ -489,7 +489,7 @@ async fn server_os_plugin_platform_end_to_end_host_and_manager() -> TestRes {
             pgp_keyring_path: None,
             credential_flow: None,
             settings: BTreeMap::new(),
-            capture_ceiling: "metadata".to_owned(),
+            capture_ceiling: CaptureCeiling::Metadata,
         },
         paused: false,
         feed: FeedSubscription::default(),

@@ -17,7 +17,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::IntegrationError;
 use crate::adapter::{AdapterFuture, AdapterHealthStatus};
-use crate::manifest::ConnectorHealth;
+use crate::manifest::{CaptureCeiling, ConnectorHealth};
 pub use crate::plugin_binary::{
     PinnedPluginBinary, PlatformAttestationPin, PluginBinaryPolicy, detached_sig_path,
     parse_binary_policy, verify_plugin_binary_file,
@@ -69,7 +69,7 @@ pub struct GrpcPluginConfig {
     pub registration: PluginRegistration,
     pub binary_path: PathBuf,
     pub settings: BTreeMap<String, String>,
-    pub capture_ceiling: String,
+    pub capture_ceiling: CaptureCeiling,
     pub root_credential: Option<PluginRootCredential>,
     pub credential_ttl_secs: i64,
     pub egress: EgressPolicy,
@@ -115,6 +115,7 @@ impl GrpcPluginHost {
                 delivered_total: 0,
                 error_total: 0,
                 started_at: None,
+                probe_health: None,
             }),
             startup_lock: AsyncMutex::new(()),
             credential_lock: AsyncMutex::new(()),
@@ -229,6 +230,7 @@ impl GrpcPluginHost {
                 inner.restart_attempts = 0;
             }
             inner.last_detail = status.detail.clone();
+            inner.probe_health = (status.state != ConnectorHealth::Healthy).then_some(status.state);
             self.update_status_snapshot(status);
         }
     }
@@ -267,6 +269,7 @@ impl GrpcPluginHost {
             let _ = rt.process.kill();
         }
         inner.state = PluginLifecycleState::Stopped;
+        inner.probe_health = None;
         inner.restart_attempts = 0;
         inner.last_detail = "plugin host stopped".to_owned();
         self.sync_snapshot_from_inner(&inner);
@@ -467,10 +470,10 @@ impl GrpcPluginHost {
             };
         };
         record_error_locked(&mut inner, &self.limits, err, restart);
-        let mut status = build_status_snapshot(&inner);
         if inner.state == PluginLifecycleState::Healthy {
-            status.state = ConnectorHealth::Degraded;
+            inner.probe_health = Some(ConnectorHealth::Degraded);
         }
+        let status = build_status_snapshot(&inner);
         self.update_status_snapshot(status.clone());
         status
     }

@@ -56,6 +56,8 @@ pub struct ServerOsPluginPlatform {
 struct ServerChildProcess {
     child: Child,
     pid: u32,
+    #[cfg(target_os = "linux")]
+    _cgroup: Option<super::plugin_sandbox::PluginCgroup>,
     _pinned_file: Option<Arc<File>>,
     #[cfg(windows)]
     _job: grdr_peer_os::win_job::KillOnCloseJob,
@@ -223,14 +225,16 @@ impl PluginPlatform for ServerOsPluginPlatform {
                 IntegrationError::PluginTransport(format!("spawn {}: {e}", bin_path.display()))
             })?;
             let pid = child.id();
+            #[cfg(target_os = "linux")]
+            let cgroup = super::plugin_sandbox::confine_plugin_cgroup(pid, &limits);
             let mut child_guard = SpawnedChildGuard::new(child);
 
             #[cfg(windows)]
             {
                 use std::os::windows::io::AsHandle as _;
-                let proc_limit = u32::try_from(limits.plugin_rlimit_nproc).unwrap_or(32);
+                let proc_limit = u32::try_from(limits.plugin_process_max).unwrap_or(32);
                 let job = grdr_peer_os::win_job::KillOnCloseJob::create_with_limits(
-                    limits.plugin_rlimit_as_bytes,
+                    limits.plugin_memory_max_bytes,
                     proc_limit,
                 )
                 .map_err(|e| IntegrationError::PluginSupervisor(e.to_string()))?;
@@ -255,6 +259,8 @@ impl PluginPlatform for ServerOsPluginPlatform {
                 process: Box::new(ServerChildProcess {
                     child,
                     pid,
+                    #[cfg(target_os = "linux")]
+                    _cgroup: cgroup,
                     _pinned_file: pinned_file,
                     #[cfg(windows)]
                     _job: job,

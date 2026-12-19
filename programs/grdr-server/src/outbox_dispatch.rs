@@ -7,7 +7,7 @@ use grdr_crypto::sha256_hex;
 use grdr_export::codecs::StreamExportEnvelope;
 use grdr_integrations::grc::GrcPushEnvelope;
 use grdr_integrations::mailer::{MailMessage, SmtpSmartHostConfig};
-use grdr_integrations::manifest::{ConnectorHealth, SecretRef};
+use grdr_integrations::manifest::{CaptureCeiling, ConnectorHealth, SecretRef};
 use grdr_integrations::notifications::{
     ChatButtonPolicy, NotificationAlert, NotificationChannelKind, NotificationSigningKeys,
     QuietHoursPolicy,
@@ -73,8 +73,8 @@ pub enum OutboxSinkKind {
         credential_flow: Option<Box<GrpcPluginCredentialSpec>>,
         #[serde(default)]
         settings: BTreeMap<String, String>,
-        #[serde(default = "default_capture_ceiling")]
-        capture_ceiling: String,
+        #[serde(default)]
+        capture_ceiling: CaptureCeiling,
     },
 }
 
@@ -376,8 +376,4 @@ pub fn journal_fail_delivery(
         journal.fail(ctx, &c.id, fence, code, reason, now.as_millisecond())?;
     }
     Ok(())
-}
-
-fn default_capture_ceiling() -> String {
-    "metadata".to_owned()
 }

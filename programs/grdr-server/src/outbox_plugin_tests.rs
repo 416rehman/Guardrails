@@ -19,7 +19,7 @@ use grdr_egress::{EgressPolicy, OrgEgressSettings};
 use grdr_export::codecs::StreamExportEnvelope;
 use grdr_export::mapping::MappingSchemaRef;
 use grdr_integrations::adapter::{AdapterFuture, AdapterKind, IntegrationAdapter};
-use grdr_integrations::manifest::{ConnectorHealth, SecretRef};
+use grdr_integrations::manifest::{CaptureCeiling, ConnectorHealth, SecretRef};
 use grdr_integrations::plugin_creds::{PluginCredentialKind, PluginRegistration};
 use grdr_integrations::plugin_grpc::{GrpcPluginHandler, RpcFuture, serve_plugin_connection};
 use grdr_integrations::plugin_host::{
@@ -181,6 +181,7 @@ struct DuplexPluginPlatform {
     handler: Arc<ServerTestPluginHandler>,
     running: Mutex<Option<Arc<AtomicBool>>>,
     next_pid: AtomicU32,
+    spawn_delay: Duration,
 }
 
 impl DuplexPluginPlatform {
@@ -194,7 +195,13 @@ impl DuplexPluginPlatform {
             }),
             running: Mutex::new(None),
             next_pid: AtomicU32::new(4000),
+            spawn_delay: Duration::ZERO,
         }
+    }
+
+    fn with_spawn_delay(mut self, delay: Duration) -> Self {
+        self.spawn_delay = delay;
+        self
     }
 
     fn is_active_running(&self) -> Option<bool> {
@@ -235,6 +242,7 @@ impl PluginPlatform for DuplexPluginPlatform {
         _startup_timeout: Duration,
     ) -> AdapterFuture<'_, SpawnedPluginProcess> {
         Box::pin(async move {
+            tokio::time::sleep(self.spawn_delay).await;
             let (client_io, server_io) = tokio::io::duplex(65_536);
             let handler = Arc::clone(&self.handler);
             let run_flag = Arc::new(AtomicBool::new(true));
@@ -395,7 +403,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
                 ttl_secs: Some(300),
             })),
             settings: BTreeMap::new(),
-            capture_ceiling: "metadata".to_owned(),
+            capture_ceiling: CaptureCeiling::Metadata,
         },
         paused: false,
         feed: Default::default(),
@@ -445,7 +453,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
             pgp_keyring_path: None,
             credential_flow: None,
             settings: BTreeMap::from([("mode".to_owned(), "strict".to_owned())]),
-            capture_ceiling: "metadata".to_owned(),
+            capture_ceiling: CaptureCeiling::Metadata,
         },
         paused: false,
         feed: Default::default(),
@@ -470,7 +478,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
                 },
                 binary_path: PathBuf::from(ref_bin),
                 settings: BTreeMap::from([("mode".to_owned(), "strict".to_owned())]),
-                capture_ceiling: "metadata".to_owned(),
+                capture_ceiling: CaptureCeiling::Metadata,
                 root_credential: None,
                 credential_ttl_secs: 300,
                 egress: EgressPolicy::for_org(&OrgEgressSettings::default()).expect("egress"),
@@ -579,7 +587,7 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
 
     let valid_bin = test_binary_path(&dir, "pbin");
     let ep_a = test_ipc_endpoint(&dir, "shared");
-    let make_spec = |dest_id: &str, ep: &str, ceiling: &str| OutboxDestinationSpec {
+    let make_spec = |dest_id: &str, ep: &str, ceiling: CaptureCeiling| OutboxDestinationSpec {
         destination_id: dest_id.to_owned(),
         endpoint_url: format!("unix://{dest_id}"),
         host_constraints: vec!["127.0.0.1".to_owned()],
@@ -592,19 +600,18 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
             pgp_keyring_path: None,
             credential_flow: None,
             settings: BTreeMap::new(),
-            capture_ceiling: ceiling.to_owned(),
+            capture_ceiling: ceiling,
         },
         paused: false,
         feed: Default::default(),
     };
 
-    // 1. Field validation rejects invalid sha256, relative path, invalid endpoint, bad ceiling, http flow.
+    // 1. Field validation rejects invalid sha256, relative path, invalid endpoint, http flow.
     for mut bad in [
-        make_spec("bad-sha", &ep_a, "metadata"),
-        make_spec("bad-bin", &ep_a, "metadata"),
-        make_spec("bad-ep", &ep_a, "metadata"),
-        make_spec("bad-ceil", &ep_a, "full_raw_dump"),
-        make_spec("bad-url", &ep_a, "metadata"),
+        make_spec("bad-sha", &ep_a, CaptureCeiling::Metadata),
+        make_spec("bad-bin", &ep_a, CaptureCeiling::Metadata),
+        make_spec("bad-ep", &ep_a, CaptureCeiling::Metadata),
+        make_spec("bad-url", &ep_a, CaptureCeiling::Metadata),
     ] {
         match bad.destination_id.as_str() {
             "bad-sha" => {
@@ -696,12 +703,12 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
     );
 
     // Register valid destination for org_a; org_b reusing ep_a must be refused.
-    let spec_a = make_spec("dest-a", &ep_a, "metadata");
+    let spec_a = make_spec("dest-a", &ep_a, CaptureCeiling::Metadata);
     worker
         .register_destination(&org_a, spec_a.clone())
         .expect("register org_a");
     let dup_err = worker
-        .register_destination(&org_b, make_spec("dest-b", &ep_a, "metadata"))
+        .register_destination(&org_b, make_spec("dest-b", &ep_a, CaptureCeiling::Metadata))
         .expect_err("org_b must not hijack org_a ipc_endpoint");
     assert_eq!(dup_err.code, grdr_model::error::CODE_INVALID_INPUT);
 
@@ -722,7 +729,7 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
                 },
                 binary_path: PathBuf::from(&valid_bin),
                 settings: BTreeMap::new(),
-                capture_ceiling: "metadata".to_owned(),
+                capture_ceiling: CaptureCeiling::Metadata,
                 root_credential: None,
                 credential_ttl_secs: 120,
                 egress: EgressPolicy::for_org(&OrgEgressSettings::default()).expect("egress"),
@@ -805,7 +812,7 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
 
     // 4. Cache invalidation & child stop on secret / egress rotation and eviction.
     let ep_rot = test_ipc_endpoint(&dir, "rot");
-    let mut spec_rot = make_spec("dest-rot", &ep_rot, "metadata");
+    let mut spec_rot = make_spec("dest-rot", &ep_rot, CaptureCeiling::Metadata);
     if let OutboxSinkKind::GrpcPlugin {
         credential_flow, ..
     } = &mut spec_rot.sink_kind
@@ -849,7 +856,7 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
 
     // Syncing destination away from GrpcPlugin stops evicted host immediately.
     let ep_ev = test_ipc_endpoint(&dir, "evict");
-    let spec_ev = make_spec("dest-evict", &ep_ev, "metadata");
+    let spec_ev = make_spec("dest-evict", &ep_ev, CaptureCeiling::Metadata);
     worker
         .register_destination(&org_a, spec_ev.clone())
         .expect("reg evict");
@@ -869,7 +876,7 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
                 },
                 binary_path: PathBuf::from(&valid_bin),
                 settings: BTreeMap::new(),
-                capture_ceiling: "metadata".to_owned(),
+                capture_ceiling: CaptureCeiling::Metadata,
                 root_credential: None,
                 credential_ttl_secs: 120,
                 egress: EgressPolicy::for_org(&OrgEgressSettings::default()).expect("egress"),
@@ -887,7 +894,11 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
         &org_a,
         &OutboxDestinationSpec {
             sink_kind: OutboxSinkKind::OtlpHttpJson,
-            ..make_spec("dest-evict", "https://example.test", "metadata")
+            ..make_spec(
+                "dest-evict",
+                "https://example.test",
+                CaptureCeiling::Metadata,
+            )
         },
     );
     assert_eq!(
@@ -1031,7 +1042,7 @@ fn pgp_keyring_path_validation_and_platform_attested_binary_check() {
             pgp_keyring_path: kr.map(str::to_owned),
             credential_flow: None,
             settings: BTreeMap::new(),
-            capture_ceiling: "metadata".to_owned(),
+            capture_ceiling: CaptureCeiling::Metadata,
         },
         paused: false,
         feed: Default::default(),
@@ -1298,7 +1309,7 @@ async fn disjoint_egress_and_secret_removal_evicts_cached_host_and_reports_degra
                 ttl_secs: Some(300),
             })),
             settings: BTreeMap::new(),
-            capture_ceiling: "metadata".to_owned(),
+            capture_ceiling: CaptureCeiling::Metadata,
         },
         paused: false,
         feed: Default::default(),
@@ -1402,7 +1413,7 @@ fn plugin_spec_validation_enforces_ttl_bounds_temp_paths_and_entra_dot_segments(
                     pgp_keyring_path: keyring.map(str::to_owned),
                     credential_flow: flow.map(Box::new),
                     settings: BTreeMap::new(),
-                    capture_ceiling: "metadata".to_owned(),
+                    capture_ceiling: CaptureCeiling::Metadata,
                 },
                 paused: false,
                 feed: Default::default(),
@@ -1645,22 +1656,109 @@ fn supervisor_failures_are_retried_not_dead_lettered() {
 }
 
 #[test]
-fn capture_ceiling_names_parse_to_the_typed_ceiling() {
-    use super::plugin_payload::parse_capture_ceiling;
-    use grdr_integrations::manifest::CaptureCeiling;
-    assert_eq!(
-        parse_capture_ceiling("metadata"),
-        Some(CaptureCeiling::Metadata)
+fn an_unknown_capture_ceiling_is_rejected_when_the_spec_is_parsed() {
+    let spec = |ceiling: &str| {
+        json!({
+            "destination_id": "d1",
+            "endpoint_url": "unix://d1",
+            "host_constraints": [],
+            "sink_kind": {
+                "kind": "grpc_plugin",
+                "plugin_id": "p",
+                "binary_path": "/opt/p",
+                "binary_sha256": "ab".repeat(32),
+                "signing_identity": "ed25519:test",
+                "ipc_endpoint": "/run/p.sock",
+                "capture_ceiling": ceiling
+            },
+            "paused": false
+        })
+    };
+    let parsed: OutboxDestinationSpec =
+        serde_json::from_value(spec("redacted_arguments")).expect("known ceiling");
+    assert!(matches!(
+        parsed.sink_kind,
+        OutboxSinkKind::GrpcPlugin {
+            capture_ceiling: CaptureCeiling::RedactedArguments,
+            ..
+        }
+    ));
+    assert!(serde_json::from_value::<OutboxDestinationSpec>(spec("full_raw_dump")).is_err());
+}
+
+#[tokio::test]
+async fn supervision_restarts_slow_plugins_concurrently() {
+    let launch_delay = Duration::from_millis(500);
+    let manager = GrpcPluginManager::default();
+    let mut platforms = Vec::new();
+    for n in 0..2 {
+        let org = OrgId::new(format!("org_slow{n}")).expect("org");
+        let plugin_id = format!("slow-plug-{n}");
+        let platform =
+            Arc::new(DuplexPluginPlatform::new(&plugin_id).with_spawn_delay(launch_delay));
+        let host = Arc::new(
+            GrpcPluginHost::new(
+                GrpcPluginConfig {
+                    instance_id: format!("slow-{n}"),
+                    organisation_id: org.as_str().to_owned(),
+                    registration: PluginRegistration {
+                        plugin_id: plugin_id.clone(),
+                        unix_socket_path: format!("/run/slow-{n}.sock"),
+                        binary_sha256: "cd".repeat(32),
+                        signing_identity: "ed25519:test".to_owned(),
+                        credential_kind: PluginCredentialKind::OAuthAccessToken,
+                        allowed_egress_hosts: Vec::new(),
+                    },
+                    binary_path: PathBuf::from("/opt/slow"),
+                    settings: BTreeMap::new(),
+                    capture_ceiling: CaptureCeiling::Metadata,
+                    root_credential: None,
+                    credential_ttl_secs: 300,
+                    egress: EgressPolicy::for_org(&OrgEgressSettings::default()).expect("egress"),
+                },
+                Arc::clone(&platform) as Arc<dyn PluginPlatform>,
+            )
+            .expect("build host"),
+        );
+        let spec = OutboxDestinationSpec {
+            destination_id: format!("slow-{n}"),
+            endpoint_url: format!("unix://slow-{n}"),
+            host_constraints: Vec::new(),
+            sink_kind: OutboxSinkKind::GrpcPlugin {
+                plugin_id: plugin_id.clone(),
+                binary_path: "/opt/slow".to_owned(),
+                binary_sha256: "cd".repeat(32),
+                signing_identity: "ed25519:test".to_owned(),
+                ipc_endpoint: format!("/run/slow-{n}.sock"),
+                pgp_keyring_path: None,
+                credential_flow: None,
+                settings: BTreeMap::new(),
+                capture_ceiling: CaptureCeiling::Metadata,
+            },
+            paused: false,
+            feed: Default::default(),
+        };
+        manager.insert_test_host(&org, &spec, &plugin_id, Arc::clone(&host));
+        host.start_or_recover().await.expect("first launch");
+        platform.crash_active();
+        platforms.push((platform, host));
+    }
+
+    manager.supervise(2).await;
+    let backoff_ceiling = Duration::from_millis(400);
+    tokio::time::sleep(backoff_ceiling).await;
+
+    let started = std::time::Instant::now();
+    manager.supervise(2).await;
+    let elapsed = started.elapsed();
+    for (platform, host) in &platforms {
+        assert_eq!(platform.is_active_running(), Some(true));
+        assert_eq!(host.snapshot_health().state, ConnectorHealth::Healthy);
+    }
+    assert!(
+        elapsed < launch_delay * 2,
+        "two {launch_delay:?} launches took {elapsed:?}: they ran one after the other"
     );
-    assert_eq!(
-        parse_capture_ceiling("redacted_arguments"),
-        Some(CaptureCeiling::RedactedArguments)
-    );
-    assert_eq!(
-        parse_capture_ceiling("content"),
-        Some(CaptureCeiling::Content)
-    );
-    assert_eq!(parse_capture_ceiling("everything"), None);
 }
 
 impl GrpcPluginManager {

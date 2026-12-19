@@ -56,12 +56,40 @@ pub enum StabilityClass {
     Deprecated,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptureCeiling {
+    #[default]
     Metadata,
     RedactedArguments,
     Content,
+}
+
+impl CaptureCeiling {
+    const ALL: [Self; 3] = [Self::Metadata, Self::RedactedArguments, Self::Content];
+
+    /// The name used in manifests, destination specs and the plugin `Configure` call.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Metadata => "metadata",
+            Self::RedactedArguments => "redacted_arguments",
+            Self::Content => "content",
+        }
+    }
+}
+
+impl std::str::FromStr for CaptureCeiling {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|c| c.as_str() == raw)
+            .ok_or_else(|| format!("unknown capture ceiling `{raw}`"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

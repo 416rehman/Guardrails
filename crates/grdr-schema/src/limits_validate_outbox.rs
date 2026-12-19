@@ -334,8 +334,8 @@ pub(crate) fn validate_integrations(g: &ServerIntegrationsLimits) -> Result<(), 
             50,
         ),
         (
-            "server.integrations.plugin_rlimit_as_bytes",
-            g.plugin_rlimit_as_bytes,
+            "server.integrations.plugin_memory_max_bytes",
+            g.plugin_memory_max_bytes,
             16_777_216,
             17_179_869_184,
         ),
@@ -346,10 +346,22 @@ pub(crate) fn validate_integrations(g: &ServerIntegrationsLimits) -> Result<(), 
             65_536,
         ),
         (
-            "server.integrations.plugin_rlimit_nproc",
-            g.plugin_rlimit_nproc,
+            "server.integrations.plugin_process_max",
+            g.plugin_process_max,
             1,
             4_096,
+        ),
+        (
+            "server.integrations.plugin_supervise_interval_ms",
+            g.plugin_supervise_interval_ms,
+            10,
+            60_000,
+        ),
+        (
+            "server.integrations.plugin_supervise_concurrency",
+            u64::try_from(g.plugin_supervise_concurrency).unwrap_or(u64::MAX),
+            1,
+            256,
         ),
     ] {
         if !(min..=max).contains(&value) {
@@ -440,7 +452,9 @@ mod tests {
             |l: &mut LimitsConfig| l.server.integrations.plugin_ipc_io_chunk_bytes = 64,
             |l: &mut LimitsConfig| l.server.integrations.plugin_max_concurrent_streams = 0,
             |l: &mut LimitsConfig| l.server.integrations.plugin_restart_jitter_pct = 90,
-            |l: &mut LimitsConfig| l.server.integrations.plugin_rlimit_as_bytes = 1_024,
+            |l: &mut LimitsConfig| l.server.integrations.plugin_memory_max_bytes = 1_024,
+            |l: &mut LimitsConfig| l.server.integrations.plugin_supervise_interval_ms = 0,
+            |l: &mut LimitsConfig| l.server.integrations.plugin_supervise_concurrency = 0,
         ] {
             let mut bad = good.clone();
             mutate(&mut bad);
