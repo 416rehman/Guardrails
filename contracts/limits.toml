@@ -459,6 +459,8 @@ edit_anyway_ttl_secs = 900
 step_up_challenge_secs = 120
 confirmation_nonce_secs = 300
 console_launch_secs = 120
+# How long a browser may cache a preflight answer for an allowed origin.
+cors_preflight_max_age_secs = 600
 # How long a stopping server lets open requests finish before it exits anyway.
 shutdown_drain_ms = 10000
 console_session_secs = 43200
