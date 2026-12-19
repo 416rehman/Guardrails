@@ -3,19 +3,18 @@
 
 //! The SQLite cold tier behind the core session hot caches (`docs/design/06`, `11` section 4).
 
-use std::collections::BTreeSet;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use grdr_core::session::{
-    EdgeKind, GraphNodeKind, LineageEdge, LineageGraph, SessionCloseTrigger, SessionConstraints,
-    SessionRegistry, StartBasis,
-};
 use grdr_model::ApprovalGrade;
 use grdr_schema::cold_store::{ColdRow, ColdStore, ColdTable};
 use grdr_schema::limits::EndpointSessionLimits;
+use grdr_session_join::{
+    EdgeKind, GraphNodeKind, LineageDepthConstraints, LineageEdge, LineageGraph,
+    SessionCloseTrigger, SessionRegistry, StartBasis,
+};
 use grdr_store_local::session_spill::SessionSpillDb;
 
 static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -69,7 +68,6 @@ fn edge(from: &str, to: &str, at_ms: u64) -> LineageEdge {
         kind: EdgeKind::Fork,
         grade: ApprovalGrade::G1,
         observed_at_ms: at_ms,
-        labels_carried: BTreeSet::new(),
     }
 }
 
@@ -93,44 +91,35 @@ fn lineage_past_the_hot_limit_spills_to_sqlite_and_ancestors_resolve() {
     let dir = ScratchDir::new().unwrap();
     let limits = limits();
     let db = open(&dir.db_path(), &limits).unwrap();
-    let mut graph = LineageGraph::new(&limits, Box::new(db.clone()));
-    chain(&mut graph, 40).unwrap();
+    let mut graph = LineageGraph::with_cold_store(&limits, Box::new(db.clone())).unwrap();
+    chain(&mut graph, 30).unwrap();
 
     assert!(graph.hot_edges().len() <= limits.hot_lineage_edges);
     assert!(!db.by_key(ColdTable::LineageEdges, "n0").unwrap().is_empty());
-    let ancestors = graph.ancestors_bounded("n40", 64).unwrap();
-    let expected: Vec<String> = (0..40).rev().map(|n| format!("n{n}")).collect();
+    let ancestors = graph.ancestors_bounded("n30", 32).unwrap();
+    let expected: Vec<String> = (0..30).rev().map(|n| format!("n{n}")).collect();
     assert_eq!(ancestors, expected);
 }
 
 #[test]
-fn ended_sessions_spill_to_sqlite_and_resume_restores_their_labels() {
+fn ended_sessions_spill_to_sqlite_and_resume_restores_their_metadata() {
     let dir = ScratchDir::new().unwrap();
     let limits = limits();
     let db = open(&dir.db_path(), &limits).unwrap();
-    let mut reg = SessionRegistry::new("boot-1", &limits, Box::new(db.clone()));
-    reg.open_session(
-        "s0",
-        "agent",
-        StartBasis::Launched,
-        SessionConstraints::default(),
-        0,
-    )
-    .unwrap();
-    reg.add_taint("s0", "credential_accessed").unwrap();
-    reg.add_taint("s0", "untrusted_web_fetched").unwrap();
+    let mut reg =
+        SessionRegistry::with_cold_store("boot-1", &limits, Box::new(db.clone())).unwrap();
+    let depth = LineageDepthConstraints {
+        max_depth: 5,
+        current_depth: 2,
+    };
+    reg.adopt_running_session("s0", "agent-alpha", true, depth, 0)
+        .unwrap();
     reg.apply_close_trigger("s0", SessionCloseTrigger::SocketSilenceTimeout, 1)
         .unwrap();
     for n in 1..20_u64 {
         let id = format!("s{n}");
-        reg.open_session(
-            &id,
-            "agent",
-            StartBasis::Launched,
-            SessionConstraints::default(),
-            n,
-        )
-        .unwrap();
+        reg.open_default_session(&id, "agent", StartBasis::Launched, n)
+            .unwrap();
         reg.apply_close_trigger(&id, SessionCloseTrigger::SocketSilenceTimeout, n)
             .unwrap();
     }
@@ -140,15 +129,16 @@ fn ended_sessions_spill_to_sqlite_and_resume_restores_their_labels() {
     assert_eq!(db.by_key(ColdTable::Sessions, "s0").unwrap().len(), 1);
 
     let resumed = reg.resume_session("s0", "s0-resumed", 100).unwrap();
-    let want: BTreeSet<String> = ["credential_accessed", "untrusted_web_fetched"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(resumed.taint_labels, want);
+    assert!(resumed.started_before_install());
+    assert_eq!(resumed.agent_id, "agent-alpha");
+    assert_eq!(resumed.depth, depth);
 
     assert!(reg.recall("s0").unwrap());
     assert!(db.by_key(ColdTable::Sessions, "s0").unwrap().is_empty());
-    assert_eq!(reg.get("s0").unwrap().taint_labels, want);
+    let recalled = reg.get("s0").unwrap();
+    assert!(recalled.started_before_install());
+    assert_eq!(recalled.agent_id, "agent-alpha");
+    assert_eq!(recalled.depth, depth);
 }
 
 #[test]

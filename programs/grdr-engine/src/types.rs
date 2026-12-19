@@ -163,8 +163,8 @@ pub(crate) struct CompiledDownPayload {
 pub(crate) fn resolve_max_sessions(requested: Option<usize>) -> Result<usize, EngineError> {
     match requested {
         Some(cap) => Ok(cap),
-        None => grdr_core::session::embedded_session_limits()
-            .map(|limits| limits.hot_engine_counters)
+        None => grdr_schema::limits::embedded_limits()
+            .map(|limits| limits.endpoint.session.hot_engine_counters)
             .map_err(|err| EngineError::LimitsUnavailable(err.to_string())),
     }
 }

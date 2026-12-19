@@ -3,15 +3,13 @@
 
 //! The session hot caches spill to a cold tier instead of refusing work (`docs/design/06`).
 
-use std::collections::BTreeSet;
-
-use grdr_core::session::{
-    EdgeKind, GraphNodeKind, LineageEdge, LineageGraph, RefuseSpill, SessionCloseTrigger,
-    SessionConstraints, SessionLifecyclePhase, SessionRegistry, StartBasis,
-};
 use grdr_model::{ApprovalGrade, CodedError};
 use grdr_schema::cold_store::{ColdRow, ColdStore, ColdStoreError, ColdTable};
 use grdr_schema::limits::EndpointSessionLimits;
+use grdr_session_join::{
+    EdgeKind, GraphNodeKind, LineageDepthConstraints, LineageEdge, LineageGraph, RefuseSpill,
+    SessionCloseTrigger, SessionLifecyclePhase, SessionRegistry, StartBasis,
+};
 
 #[derive(Debug, Default)]
 struct MemoryCold {
@@ -87,7 +85,6 @@ fn edge(from: &str, to: &str, at_ms: u64) -> LineageEdge {
         kind: EdgeKind::Fork,
         grade: ApprovalGrade::G1,
         observed_at_ms: at_ms,
-        labels_carried: BTreeSet::new(),
     }
 }
 
@@ -101,7 +98,8 @@ fn chain(graph: &mut LineageGraph, length: u64) -> Result<(), CodedError> {
 #[test]
 fn graph_past_its_hot_limit_spills_and_still_resolves_ancestors_and_descendants() {
     let limits = small_limits();
-    let mut graph = LineageGraph::new(&limits, Box::new(MemoryCold::default()));
+    let mut graph =
+        LineageGraph::with_cold_store(&limits, Box::new(MemoryCold::default())).unwrap();
     chain(&mut graph, 12).unwrap();
 
     assert!(graph.hot_edges().len() <= limits.hot_lineage_edges);
@@ -115,7 +113,8 @@ fn graph_past_its_hot_limit_spills_and_still_resolves_ancestors_and_descendants(
 
 #[test]
 fn graph_walk_respects_the_hop_bound_across_hot_and_spilled_edges() {
-    let mut graph = LineageGraph::new(&small_limits(), Box::new(MemoryCold::default()));
+    let mut graph =
+        LineageGraph::with_cold_store(&small_limits(), Box::new(MemoryCold::default())).unwrap();
     chain(&mut graph, 12).unwrap();
     assert_eq!(
         graph.ancestors_bounded("n12", 3).unwrap(),
@@ -126,7 +125,7 @@ fn graph_walk_respects_the_hop_bound_across_hot_and_spilled_edges() {
 #[test]
 fn graph_with_no_store_reports_the_spill_failure_and_keeps_its_edges() {
     let limits = small_limits();
-    let mut graph = LineageGraph::new(&limits, Box::new(RefuseSpill));
+    let mut graph = LineageGraph::with_cold_store(&limits, Box::new(RefuseSpill)).unwrap();
     chain(&mut graph, 4).unwrap();
     let err = graph.add_edge(edge("n4", "n5", 4)).unwrap_err();
     assert_eq!(err.code, "GRDR-SESS-0005");
@@ -138,35 +137,24 @@ fn end_session(reg: &mut SessionRegistry, id: &str, at_ms: u64) -> Result<(), Co
     Ok(())
 }
 
-fn registry(cold: Box<dyn ColdStore>) -> SessionRegistry {
-    SessionRegistry::new("boot-1", &small_limits(), cold)
+fn registry(cold: Box<dyn ColdStore>) -> Result<SessionRegistry, CodedError> {
+    SessionRegistry::with_cold_store("boot-1", &small_limits(), cold)
 }
 
 #[test]
-fn ended_sessions_spill_and_a_resume_restores_their_labels() {
-    let mut reg = registry(Box::new(MemoryCold::default()));
-    reg.open_session(
-        "s0",
-        "agent",
-        StartBasis::Launched,
-        SessionConstraints::default(),
-        0,
-    )
-    .unwrap();
-    reg.add_taint("s0", "credential_accessed").unwrap();
-    reg.add_taint("s0", "untrusted_web_fetched").unwrap();
-    reg.record_denial("s0").unwrap();
+fn ended_sessions_spill_and_a_resume_restores_their_metadata() {
+    let mut reg = registry(Box::new(MemoryCold::default())).unwrap();
+    let depth = LineageDepthConstraints {
+        max_depth: 5,
+        current_depth: 2,
+    };
+    reg.adopt_running_session("s0", "agent-alpha", true, depth, 0)
+        .unwrap();
     end_session(&mut reg, "s0", 1).unwrap();
     for n in 1..8_u64 {
         let id = format!("s{n}");
-        reg.open_session(
-            &id,
-            "agent",
-            StartBasis::Launched,
-            SessionConstraints::default(),
-            n,
-        )
-        .unwrap();
+        reg.open_default_session(&id, "agent", StartBasis::Launched, n)
+            .unwrap();
         end_session(&mut reg, &id, n + 1).unwrap();
     }
 
@@ -177,88 +165,59 @@ fn ended_sessions_spill_and_a_resume_restores_their_labels() {
     );
 
     let resumed = reg.resume_session("s0", "s0-resumed", 100).unwrap();
-    let want: BTreeSet<String> = ["credential_accessed", "untrusted_web_fetched"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(resumed.taint_labels, want);
-    assert_eq!(resumed.prior_denials, 1);
+    assert!(resumed.started_before_install());
+    assert_eq!(resumed.agent_id, "agent-alpha");
+    assert_eq!(resumed.depth, depth);
     assert_eq!(resumed.resumed_from_session_id.as_deref(), Some("s0"));
 }
 
 #[test]
 fn a_spilled_session_id_cannot_be_opened_again() {
-    let mut reg = registry(Box::new(MemoryCold::default()));
+    let mut reg = registry(Box::new(MemoryCold::default())).unwrap();
     for n in 0..6_u64 {
         let id = format!("s{n}");
-        reg.open_session(
-            &id,
-            "agent",
-            StartBasis::Launched,
-            SessionConstraints::default(),
-            n,
-        )
-        .unwrap();
+        reg.open_default_session(&id, "agent", StartBasis::Launched, n)
+            .unwrap();
         end_session(&mut reg, &id, n).unwrap();
     }
     assert!(reg.get("s0").is_none());
     let err = reg
-        .open_session(
-            "s0",
-            "agent",
-            StartBasis::Launched,
-            SessionConstraints::default(),
-            9,
-        )
+        .open_default_session("s0", "agent", StartBasis::Launched, 9)
         .unwrap_err();
     assert_eq!(err.code, "GRDR-SESS-0001");
 }
 
 #[test]
 fn recall_brings_a_spilled_session_back_and_later_events_still_land() {
-    let mut reg = registry(Box::new(MemoryCold::default()));
+    let mut reg = registry(Box::new(MemoryCold::default())).unwrap();
     for n in 0..6_u64 {
         let id = format!("s{n}");
-        reg.open_session(
-            &id,
-            "agent",
-            StartBasis::Launched,
-            SessionConstraints::default(),
-            n,
-        )
-        .unwrap();
+        reg.open_default_session(&id, "agent", StartBasis::Launched, n)
+            .unwrap();
         end_session(&mut reg, &id, n).unwrap();
     }
     assert!(reg.get("s0").is_none());
-    reg.add_taint("s0", "late-label").unwrap();
+    assert!(reg.recall("s0").unwrap());
     let recalled = reg.get("s0").unwrap();
     assert_eq!(recalled.phase, SessionLifecyclePhase::Ended);
-    assert!(recalled.taint_labels.contains("late-label"));
+    assert_eq!(
+        reg.apply_close_trigger("s0", SessionCloseTrigger::HookSessionEnd, 20)
+            .unwrap(),
+        SessionLifecyclePhase::Ended
+    );
     assert!(!reg.recall("never-opened").unwrap());
 }
 
 #[test]
 fn live_and_frozen_sessions_never_spill_and_a_full_live_registry_says_so() {
-    let mut reg = registry(Box::new(MemoryCold::default()));
+    let mut reg = registry(Box::new(MemoryCold::default())).unwrap();
     for id in ["a", "b", "c"] {
-        reg.open_session(
-            id,
-            "agent",
-            StartBasis::Launched,
-            SessionConstraints::default(),
-            0,
-        )
-        .unwrap();
+        reg.open_default_session(id, "agent", StartBasis::Launched, 0)
+            .unwrap();
     }
     reg.freeze_session("a").unwrap();
     let err = reg
-        .open_session(
-            "d",
-            "agent",
-            StartBasis::Launched,
-            SessionConstraints::default(),
-            1,
-        )
+        .open_default_session("d", "agent", StartBasis::Launched, 1)
         .unwrap_err();
     assert_eq!(err.code, "GRDR-SESS-0002");
     assert_eq!(reg.sessions().len(), 3);
@@ -267,27 +226,15 @@ fn live_and_frozen_sessions_never_spill_and_a_full_live_registry_says_so() {
 
 #[test]
 fn registry_with_no_store_reports_the_spill_failure_and_keeps_its_sessions() {
-    let mut reg = registry(Box::new(RefuseSpill));
+    let mut reg = registry(Box::new(RefuseSpill)).unwrap();
     for n in 0..3_u64 {
         let id = format!("s{n}");
-        reg.open_session(
-            &id,
-            "agent",
-            StartBasis::Launched,
-            SessionConstraints::default(),
-            n,
-        )
-        .unwrap();
+        reg.open_default_session(&id, "agent", StartBasis::Launched, n)
+            .unwrap();
         end_session(&mut reg, &id, n).unwrap();
     }
     let err = reg
-        .open_session(
-            "s3",
-            "agent",
-            StartBasis::Launched,
-            SessionConstraints::default(),
-            4,
-        )
+        .open_default_session("s3", "agent", StartBasis::Launched, 4)
         .unwrap_err();
     assert_eq!(err.code, "GRDR-SESS-0005");
     assert_eq!(reg.sessions().len(), 3);

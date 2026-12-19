@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_model::eval::CacheScope;
 use grdr_model::{ExecutedVerb, Grant, GrantScope, KillSwitchState, Mode, PolicyPack, Verdict};
-use grdr_schema::limits::embedded_limits;
+use grdr_schema::limits::EndpointSessionJoinLimits;
 use jiff::Timestamp;
 
 use super::PolicyError;
@@ -66,12 +66,23 @@ pub struct Engine {
     pub(crate) shared_written_files: WrittenFileLabels,
     pub(crate) session_state_seq: u64,
     pub(crate) verdict_cache: BTreeMap<String, CachedVerdictEntry>,
+    pub(crate) session_join_limits: EndpointSessionJoinLimits,
 }
 
 impl Engine {
     pub fn load(
         bundle: VerifiedBundle,
         snapshot_key: [u8; 32],
+        now: Timestamp,
+    ) -> Result<Self, PolicyError> {
+        let session_join_limits = load_session_join_limits()?;
+        Self::load_with_session_join_limits(bundle, snapshot_key, session_join_limits, now)
+    }
+
+    pub(crate) fn load_with_session_join_limits(
+        bundle: VerifiedBundle,
+        snapshot_key: [u8; 32],
+        session_join_limits: EndpointSessionJoinLimits,
         now: Timestamp,
     ) -> Result<Self, PolicyError> {
         if snapshot_key == [0u8; 32] {
@@ -106,6 +117,7 @@ impl Engine {
             shared_written_files: WrittenFileLabels::default(),
             session_state_seq: 0,
             verdict_cache: BTreeMap::new(),
+            session_join_limits,
         })
     }
 
@@ -301,6 +313,7 @@ impl Engine {
         snapshot_key: &[u8; 32],
         now: Timestamp,
     ) -> Result<Self, PolicyError> {
+        let session_join_limits = load_session_join_limits()?;
         validate_snapshot_envelope(
             &bundle,
             &snapshot,
@@ -309,7 +322,8 @@ impl Engine {
             tracked_sessions_limit()?,
             MAX_SPENT_TOMBSTONES,
         )?;
-        let mut engine = Self::load(bundle, *snapshot_key, now)?;
+        let mut engine =
+            Self::load_with_session_join_limits(bundle, *snapshot_key, session_join_limits, now)?;
         if engine.compiled.effective_hash != snapshot.effective_hash {
             return Err(PolicyError::SnapshotCorrupt {
                 detail: format!(
@@ -488,9 +502,12 @@ impl Engine {
 }
 
 fn tracked_sessions_limit() -> Result<usize, PolicyError> {
-    embedded_limits()
-        .map(|limits| limits.endpoint.session.hot_tracked_sessions)
-        .map_err(|err| PolicyError::LimitsUnavailable {
-            source: err.clone(),
-        })
+    Ok(super::caps::cached_limits()?
+        .endpoint
+        .session
+        .hot_tracked_sessions)
+}
+
+fn load_session_join_limits() -> Result<EndpointSessionJoinLimits, PolicyError> {
+    Ok(super::caps::cached_limits()?.endpoint.session_join.clone())
 }

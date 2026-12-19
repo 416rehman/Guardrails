@@ -10,6 +10,7 @@ use crate::limits_mcp::{MCP_KEYS, MCP_SECTION};
 use crate::limits_model::{MODEL_KEYS, MODEL_SECTION};
 use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
 use crate::limits_sections_server::SERVER_SECTIONS;
+use crate::limits_session_join::{SESSION_JOIN_KEYS, SESSION_JOIN_SECTION};
 use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
 
 const RETRY_KEYS: &[&str] = &[
@@ -122,6 +123,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         crate::limits_session::SESSION_SECTION,
         crate::limits_session::SESSION_KEYS,
     ),
+    (SESSION_JOIN_SECTION, SESSION_JOIN_KEYS),
     (EGRESS_DELIVERY_SECTION, EGRESS_DELIVERY_KEYS),
     (
         "packs",

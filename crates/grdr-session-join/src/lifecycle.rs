@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Session lifecycle state machine, boot isolation, and resume taint propagation (`docs/design/06`).
+//! Rule-free session lifecycle state machine, boot isolation, and capacity tracking (`docs/design/06`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use grdr_model::{ActionClass, CodedError, Mode, SessionFreezeState};
+use grdr_model::{CodedError, SessionFreezeState, session_join_limits};
 use grdr_schema::cold_store::{ColdStore, ColdTable};
-use grdr_schema::limits::EndpointSessionLimits;
+use grdr_schema::limits::{EndpointSessionJoinLimits, EndpointSessionLimits};
 use serde::{Deserialize, Serialize};
 
-use super::spill::{cold_error, decode, encode_session};
-
+use super::spill::{RefuseSpill, cold_error, decode, encode_session};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionLifecyclePhase {
@@ -50,20 +49,14 @@ pub enum ClaimClosureState {
     Closed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GrantInheritancePolicy {
-    NeverInherited,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionConstraints {
+/// Depth bounds propagated along child session lineage without policy or rule state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineageDepthConstraints {
     pub max_depth: u8,
     pub current_depth: u8,
-    pub ceiling_mode: Mode,
-    pub disallowed_classes: Vec<ActionClass>,
 }
 
+/// Identity and lifecycle record for a tracked session (no taint, denial, grant, or ceiling state).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRecord {
     pub session_id: String,
@@ -72,11 +65,9 @@ pub struct SessionRecord {
     pub phase: SessionLifecyclePhase,
     pub start_basis: StartBasis,
     pub claim_state: ClaimClosureState,
-    pub grant_inheritance: GrantInheritancePolicy,
-    pub taint_labels: BTreeSet<String>,
-    pub prior_denials: u32,
+    pub started_before_install: bool,
     pub resumed_from_session_id: Option<String>,
-    pub constraints: SessionConstraints,
+    pub depth: LineageDepthConstraints,
     pub opened_at_ms: u64,
     pub ended_at_ms: Option<u64>,
 }
@@ -85,44 +76,39 @@ pub struct SessionRecord {
 #[derive(Debug)]
 pub struct SessionRegistry {
     active_boot_id: String,
+    limits: EndpointSessionJoinLimits,
     sessions: BTreeMap<String, SessionRecord>,
     hot_limit: usize,
     spill_batch: usize,
     cold: Box<dyn ColdStore>,
 }
 
-impl Default for SessionConstraints {
-    fn default() -> Self {
+impl LineageDepthConstraints {
+    #[must_use]
+    pub const fn root(max_depth: u8) -> Self {
         Self {
-            max_depth: 4,
+            max_depth,
             current_depth: 0,
-            ceiling_mode: Mode::Watch,
-            disallowed_classes: Vec::new(),
         }
     }
-}
 
-impl SessionConstraints {
     #[must_use]
-    pub fn narrow_for_child(
-        &self,
-        requested_max_depth: u8,
-        requested_ceiling: Mode,
-        extra_disallowed: &[ActionClass],
-    ) -> Self {
-        let mut disallowed = self.disallowed_classes.clone();
-        for cls in extra_disallowed {
-            if !disallowed.contains(cls) {
-                disallowed.push(*cls);
-            }
-        }
+    pub const fn from_limits(limits: &EndpointSessionJoinLimits) -> Self {
+        Self::root(limits.default_child_max_depth)
+    }
+
+    pub fn try_from_embedded() -> Result<Self, CodedError> {
+        let limits = session_join_limits()?;
+        Ok(Self::from_limits(&limits))
+    }
+
+    #[must_use]
+    pub fn narrow_for_child(&self, requested_max_depth: u8) -> Self {
         let remaining_parent_depth = self.max_depth.saturating_sub(1);
         let child_depth = self.current_depth.saturating_add(1);
         Self {
             max_depth: remaining_parent_depth.min(requested_max_depth),
             current_depth: child_depth,
-            ceiling_mode: stricter_mode(self.ceiling_mode, requested_ceiling),
-            disallowed_classes: disallowed,
         }
     }
 }
@@ -146,25 +132,48 @@ impl SessionRecord {
     }
 
     #[must_use]
-    pub fn started_before_install(&self) -> bool {
-        self.taint_labels.contains("hook.started-before-install")
+    pub const fn started_before_install(&self) -> bool {
+        self.started_before_install
     }
 }
 
 impl SessionRegistry {
+    pub fn new(boot_id: impl Into<String>) -> Result<Self, CodedError> {
+        Ok(Self::with_limits(boot_id, session_join_limits()?))
+    }
+
     #[must_use]
-    pub fn new(
-        boot_id: impl Into<String>,
-        limits: &EndpointSessionLimits,
-        cold: Box<dyn ColdStore>,
-    ) -> Self {
+    pub fn with_limits(boot_id: impl Into<String>, limits: EndpointSessionJoinLimits) -> Self {
+        let hot_limit = limits.max_tracked_sessions;
         Self {
             active_boot_id: boot_id.into(),
+            limits,
             sessions: BTreeMap::new(),
-            hot_limit: limits.hot_tracked_sessions,
-            spill_batch: limits.spill_batch,
-            cold,
+            hot_limit,
+            spill_batch: 1,
+            cold: Box::new(RefuseSpill),
         }
+    }
+
+    pub fn with_cold_store(
+        boot_id: impl Into<String>,
+        session_limits: &EndpointSessionLimits,
+        cold: Box<dyn ColdStore>,
+    ) -> Result<Self, CodedError> {
+        let limits = session_join_limits()?;
+        Ok(Self {
+            active_boot_id: boot_id.into(),
+            limits,
+            sessions: BTreeMap::new(),
+            hot_limit: session_limits.hot_tracked_sessions,
+            spill_batch: session_limits.spill_batch,
+            cold,
+        })
+    }
+
+    #[must_use]
+    pub const fn limits(&self) -> &EndpointSessionJoinLimits {
+        &self.limits
     }
 
     #[must_use]
@@ -244,60 +253,26 @@ impl SessionRegistry {
         Ok(())
     }
 
+    pub fn open_default_session(
+        &mut self,
+        session_id: impl Into<String>,
+        agent_id: impl Into<String>,
+        start_basis: StartBasis,
+        now_ms: u64,
+    ) -> Result<&SessionRecord, CodedError> {
+        let depth = LineageDepthConstraints::from_limits(&self.limits);
+        self.open_session(session_id, agent_id, start_basis, depth, now_ms)
+    }
+
     pub fn open_session(
         &mut self,
         session_id: impl Into<String>,
         agent_id: impl Into<String>,
         start_basis: StartBasis,
-        constraints: SessionConstraints,
+        depth: LineageDepthConstraints,
         now_ms: u64,
     ) -> Result<&SessionRecord, CodedError> {
-        let sid = session_id.into();
-        if sid.trim().is_empty() {
-            return Err(CodedError::new(
-                "GRDR-SESS-0001",
-                "session_id must not be empty",
-                "Provide a non-empty session identifier.",
-            ));
-        }
-        if self.exists(&sid)? {
-            return Err(CodedError::new(
-                "GRDR-SESS-0001",
-                "session_id already exists",
-                "Choose a unique session identifier.",
-            ));
-        }
-        self.make_room()?;
-        let phase = match start_basis {
-            StartBasis::Claimed => SessionLifecyclePhase::Opening,
-            StartBasis::Launched
-            | StartBasis::ObservedExec
-            | StartBasis::Adopted
-            | StartBasis::Spawned => SessionLifecyclePhase::Active,
-        };
-        let record = SessionRecord {
-            session_id: sid.clone(),
-            boot_id: self.active_boot_id.clone(),
-            agent_id: agent_id.into(),
-            phase,
-            start_basis,
-            claim_state: ClaimClosureState::Open,
-            grant_inheritance: GrantInheritancePolicy::NeverInherited,
-            taint_labels: BTreeSet::new(),
-            prior_denials: 0,
-            resumed_from_session_id: None,
-            constraints,
-            opened_at_ms: now_ms,
-            ended_at_ms: None,
-        };
-        self.sessions.insert(sid.clone(), record);
-        self.sessions.get(&sid).ok_or_else(|| {
-            CodedError::new(
-                "GRDR-SESS-0001",
-                "missing inserted session",
-                "Retry opening the session.",
-            )
-        })
+        self.open_session_with_install_flag(session_id, agent_id, start_basis, false, depth, now_ms)
     }
 
     pub fn apply_close_trigger(
@@ -306,14 +281,11 @@ impl SessionRegistry {
         trigger: SessionCloseTrigger,
         now_ms: u64,
     ) -> Result<SessionLifecyclePhase, CodedError> {
-        self.recall(session_id)?;
-        let rec = self.sessions.get_mut(session_id).ok_or_else(|| {
-            CodedError::new(
-                "GRDR-SESS-0001",
-                "cannot close unknown session",
-                "Verify session_id exists in the active registry.",
-            )
-        })?;
+        let rec = self.session_mut(
+            session_id,
+            "cannot close unknown session",
+            "Verify session_id exists in the active registry.",
+        )?;
         match trigger {
             SessionCloseTrigger::HookSessionEnd => {
                 // Doc 06: SessionEnd claim never closes a session by itself.
@@ -337,14 +309,7 @@ impl SessionRegistry {
                     rec.ended_at_ms = Some(now_ms);
                 }
             }
-            SessionCloseTrigger::SocketSilenceTimeout => {
-                if rec.phase != SessionLifecyclePhase::Frozen {
-                    rec.phase = SessionLifecyclePhase::Ended;
-                    rec.claim_state = ClaimClosureState::Closed;
-                    rec.ended_at_ms = Some(now_ms);
-                }
-            }
-            SessionCloseTrigger::BootChanged => {
+            SessionCloseTrigger::SocketSilenceTimeout | SessionCloseTrigger::BootChanged => {
                 if rec.phase != SessionLifecyclePhase::Frozen {
                     rec.phase = SessionLifecyclePhase::Ended;
                     rec.claim_state = ClaimClosureState::Closed;
@@ -356,14 +321,11 @@ impl SessionRegistry {
     }
 
     pub fn freeze_session(&mut self, session_id: &str) -> Result<(), CodedError> {
-        self.recall(session_id)?;
-        let rec = self.sessions.get_mut(session_id).ok_or_else(|| {
-            CodedError::new(
-                "GRDR-SESS-0001",
-                "cannot freeze unknown session",
-                "Verify session_id exists in the active registry.",
-            )
-        })?;
+        let rec = self.session_mut(
+            session_id,
+            "cannot freeze unknown session",
+            "Verify session_id exists in the active registry.",
+        )?;
         if rec.phase != SessionLifecyclePhase::Ended {
             rec.phase = SessionLifecyclePhase::Frozen;
         }
@@ -416,75 +378,20 @@ impl SessionRegistry {
                 "Investigate why the prior session was frozen before starting a fresh session.",
             ));
         }
-        let new_id = new_session_id.into();
-        if new_id.trim().is_empty() || new_id == prior_session_id {
-            return Err(CodedError::new(
-                "GRDR-SESS-0001",
-                "resumed session_id must be non-empty and distinct from prior session",
-                "Provide a fresh non-empty session identifier.",
-            ));
-        }
-        if self.exists(&new_id)? {
-            return Err(CodedError::new(
-                "GRDR-SESS-0001",
-                "resumed session_id already exists",
-                "Choose a unique session identifier.",
-            ));
-        }
-        self.make_room()?;
         let resumed = SessionRecord {
-            session_id: new_id.clone(),
+            session_id: new_session_id.into(),
             boot_id: self.active_boot_id.clone(),
             agent_id: prior.agent_id,
             phase: SessionLifecyclePhase::Active,
             start_basis: StartBasis::Adopted,
             claim_state: ClaimClosureState::Open,
-            grant_inheritance: GrantInheritancePolicy::NeverInherited,
-            taint_labels: prior.taint_labels,
-            prior_denials: prior.prior_denials,
+            started_before_install: prior.started_before_install,
             resumed_from_session_id: Some(prior.session_id),
-            constraints: prior.constraints,
+            depth: prior.depth,
             opened_at_ms: now_ms,
             ended_at_ms: None,
         };
-        self.sessions.insert(new_id.clone(), resumed);
-        self.sessions.get(&new_id).ok_or_else(|| {
-            CodedError::new(
-                "GRDR-SESS-0001",
-                "missing resumed session",
-                "Retry resuming the session.",
-            )
-        })
-    }
-
-    pub fn add_taint(
-        &mut self,
-        session_id: &str,
-        label: impl Into<String>,
-    ) -> Result<(), CodedError> {
-        self.recall(session_id)?;
-        let rec = self.sessions.get_mut(session_id).ok_or_else(|| {
-            CodedError::new(
-                "GRDR-SESS-0001",
-                "cannot taint unknown session",
-                "Verify session_id exists before adding taint.",
-            )
-        })?;
-        rec.taint_labels.insert(label.into());
-        Ok(())
-    }
-
-    pub fn record_denial(&mut self, session_id: &str) -> Result<u32, CodedError> {
-        self.recall(session_id)?;
-        let rec = self.sessions.get_mut(session_id).ok_or_else(|| {
-            CodedError::new(
-                "GRDR-SESS-0001",
-                "cannot record denial for unknown session",
-                "Verify session_id exists before recording denial.",
-            )
-        })?;
-        rec.prior_denials = rec.prior_denials.saturating_add(1);
-        Ok(rec.prior_denials)
+        self.insert_validated_session(Some(prior_session_id), "resumed", resumed)
     }
 
     /// The sessions in memory; spilled ones are not listed.
@@ -498,42 +405,168 @@ impl SessionRegistry {
         session_id: impl Into<String>,
         agent_id: impl Into<String>,
         started_before_hook_install: bool,
-        constraints: SessionConstraints,
+        depth: LineageDepthConstraints,
         now_ms: u64,
     ) -> Result<&SessionRecord, CodedError> {
-        let sid = session_id.into();
-        let opened = self.open_session(
-            sid.clone(),
+        self.open_session_with_install_flag(
+            session_id,
             agent_id,
             StartBasis::Adopted,
-            constraints,
+            started_before_hook_install,
+            depth,
             now_ms,
-        )?;
-        let _ = opened;
-        self.add_taint(&sid, "adopted")?;
-        if started_before_hook_install {
-            self.add_taint(&sid, "hook.started-before-install")?;
-        }
-        self.sessions.get(&sid).ok_or_else(|| {
-            CodedError::new(
+        )
+    }
+
+    fn open_session_with_install_flag(
+        &mut self,
+        session_id: impl Into<String>,
+        agent_id: impl Into<String>,
+        start_basis: StartBasis,
+        started_before_install: bool,
+        depth: LineageDepthConstraints,
+        now_ms: u64,
+    ) -> Result<&SessionRecord, CodedError> {
+        let phase = match start_basis {
+            StartBasis::Claimed => SessionLifecyclePhase::Opening,
+            StartBasis::Launched
+            | StartBasis::ObservedExec
+            | StartBasis::Adopted
+            | StartBasis::Spawned => SessionLifecyclePhase::Active,
+        };
+        let record = SessionRecord {
+            session_id: session_id.into(),
+            boot_id: self.active_boot_id.clone(),
+            agent_id: agent_id.into(),
+            phase,
+            start_basis,
+            claim_state: ClaimClosureState::Open,
+            started_before_install,
+            resumed_from_session_id: None,
+            depth,
+            opened_at_ms: now_ms,
+            ended_at_ms: None,
+        };
+        self.insert_validated_session(None, "session", record)
+    }
+
+    fn session_mut(
+        &mut self,
+        session_id: &str,
+        message: &str,
+        next_step: &str,
+    ) -> Result<&mut SessionRecord, CodedError> {
+        self.recall(session_id)?;
+        self.sessions
+            .get_mut(session_id)
+            .ok_or_else(|| CodedError::new("GRDR-SESS-0001", message, next_step))
+    }
+
+    fn insert_validated_session(
+        &mut self,
+        source_id: Option<&str>,
+        kind: &str,
+        record: SessionRecord,
+    ) -> Result<&SessionRecord, CodedError> {
+        if record.session_id.trim().is_empty()
+            || source_id.is_some_and(|src| record.session_id == src)
+        {
+            let msg = match source_id {
+                Some(_) => {
+                    format!("{kind} session_id must be non-empty and distinct from prior session")
+                }
+                None => format!("{kind} session_id must not be empty"),
+            };
+            return Err(CodedError::new(
                 "GRDR-SESS-0001",
-                "missing adopted session",
-                "Retry adopting running agent session.",
-            )
-        })
+                msg,
+                "Provide a fresh non-empty session identifier.",
+            ));
+        }
+        if self.exists(&record.session_id)? {
+            return Err(CodedError::new(
+                "GRDR-SESS-0001",
+                format!("{kind} session_id already exists"),
+                "Choose a unique session identifier.",
+            ));
+        }
+        self.make_room()?;
+        let sid = record.session_id.clone();
+        Ok(self.sessions.entry(sid).or_insert(record))
     }
 }
 
-#[must_use]
-pub fn stricter_mode(a: Mode, b: Mode) -> Mode {
-    if mode_rank(a) >= mode_rank(b) { a } else { b }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grdr_schema::limits::{EMBEDDED_LIMITS_TOML, parse_limits_toml};
 
-const fn mode_rank(mode: Mode) -> u8 {
-    match mode {
-        Mode::Off => 0,
-        Mode::Watch => 1,
-        Mode::Ask => 2,
-        Mode::Block => 3,
+    #[test]
+    fn registry_rejects_unknown_empty_duplicate_and_capacity_exhaustion() {
+        let mut reg = SessionRegistry::with_limits(
+            "boot-neg",
+            parse_limits_toml(&EMBEDDED_LIMITS_TOML.replacen(
+                "max_tracked_sessions = 4096",
+                "max_tracked_sessions = 2",
+                1,
+            ))
+            .unwrap()
+            .endpoint
+            .session_join,
+        );
+
+        assert_eq!(
+            reg.apply_close_trigger("missing", SessionCloseTrigger::ProcessExit, 10)
+                .unwrap_err()
+                .code,
+            "GRDR-SESS-0001"
+        );
+        assert_eq!(
+            reg.freeze_session("missing").unwrap_err().code,
+            "GRDR-SESS-0001"
+        );
+        assert_eq!(
+            reg.resume_session("missing", "s2", 10).unwrap_err().code,
+            "GRDR-SESS-0001"
+        );
+        assert_eq!(
+            reg.open_default_session("  ", "claude-code", StartBasis::Launched, 10)
+                .unwrap_err()
+                .code,
+            "GRDR-SESS-0001"
+        );
+
+        reg.open_default_session("s1", "claude-code", StartBasis::Launched, 10)
+            .unwrap();
+        assert_eq!(
+            reg.open_default_session("s1", "claude-code", StartBasis::Launched, 20)
+                .unwrap_err()
+                .code,
+            "GRDR-SESS-0001"
+        );
+        assert_eq!(
+            reg.resume_session("s1", "", 20).unwrap_err().code,
+            "GRDR-SESS-0001"
+        );
+        assert_eq!(
+            reg.resume_session("s1", "s1", 20).unwrap_err().code,
+            "GRDR-SESS-0001"
+        );
+
+        reg.resume_session("s1", "s2", 30).unwrap();
+        assert_eq!(
+            reg.resume_session("s1", "s2", 40).unwrap_err().code,
+            "GRDR-SESS-0001"
+        );
+        assert_eq!(
+            reg.open_default_session("s3", "codex", StartBasis::Launched, 40)
+                .unwrap_err()
+                .code,
+            "GRDR-SESS-0002"
+        );
+        assert_eq!(
+            reg.resume_session("s1", "s4", 50).unwrap_err().code,
+            "GRDR-SESS-0002"
+        );
     }
 }
