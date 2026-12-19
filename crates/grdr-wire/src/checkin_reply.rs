@@ -16,7 +16,9 @@ use grdr_model::proto_conv::{
     proto_to_device, proto_to_grant, proto_to_key, proto_to_kill_switch, proto_to_pack,
     proto_to_spki_pins,
 };
-use grdr_model::{DeviceCheckinResponse, DeviceEnrolment, KeyPurpose, TrustedKeyInfo};
+use grdr_model::{
+    DeviceCheckinResponse, DeviceEnrolment, FleetKeyRotation, KeyPurpose, TrustedKeyInfo,
+};
 use grdr_proto::api::inventory as pb;
 
 use crate::WireError;
@@ -135,7 +137,37 @@ pub fn checkin_reply_to_proto(reply: &DeviceCheckinResponse) -> pb::DeviceChecki
             readers: e.readers.clone(),
             locked_rules: e.locked_rules.clone(),
         }),
+        fleet_key_rotation: reply.fleet_key_rotation.as_ref().map(rotation_to_proto),
     }
+}
+
+fn rotation_to_proto(rotation: &FleetKeyRotation) -> pb::FleetKeyRotation {
+    pb::FleetKeyRotation {
+        deployment_id: rotation.deployment_id.clone(),
+        old_key_id: rotation.old_key_id.clone(),
+        new_key_id: rotation.new_key_id.clone(),
+        new_public_key: rotation.new_public_key_b64.clone(),
+        not_before: rotation.not_before.to_string(),
+        expires: rotation.expires.to_string(),
+        signature: rotation.signature_b64.clone(),
+    }
+}
+
+fn decode_rotation(raw: pb::FleetKeyRotation) -> Result<FleetKeyRotation, WireError> {
+    let time = |name: &str, value: &str| {
+        value.parse().map_err(|e| {
+            WireError::Codec(format!("check-in reply key rotation {name} invalid: {e}"))
+        })
+    };
+    Ok(FleetKeyRotation {
+        not_before: time("not_before", &raw.not_before)?,
+        expires: time("expires", &raw.expires)?,
+        deployment_id: raw.deployment_id,
+        old_key_id: raw.old_key_id,
+        new_key_id: raw.new_key_id,
+        new_public_key_b64: raw.new_public_key,
+        signature_b64: raw.signature,
+    })
 }
 
 const fn admission_name(admission: DeviceAdmission) -> &'static str {
@@ -204,6 +236,10 @@ pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse,
             .collect::<Result<_, _>>()?,
         tls_pins: proto_to_spki_pins(message.tls_pins).map_err(codec)?,
         enrolment: message.enrolment.map(decode_enrolment).transpose()?,
+        fleet_key_rotation: message
+            .fleet_key_rotation
+            .map(decode_rotation)
+            .transpose()?,
     })
 }
 
@@ -262,6 +298,17 @@ mod tests {
                 readers: vec!["Security team".into()],
                 locked_rules: vec!["essentials.no-secret-exfil".into()],
             }),
+            fleet_key_rotation: Some(
+                FleetKeyRotation::issue(
+                    fleet,
+                    "dep-1",
+                    "fleet-next",
+                    SigningKeypair::generate().expect("next").public_key_b64(),
+                    now,
+                    Timestamp::from_second(1_760_086_400).expect("ts"),
+                )
+                .expect("statement"),
+            ),
         }
     }
 
@@ -299,6 +346,35 @@ b",
             }
             let bytes = serde_json::to_vec(&proto).expect("encode");
             assert!(decode_checkin_reply(&bytes).is_err(), "{admission} {org:?}");
+        }
+    }
+
+    #[test]
+    fn a_reply_without_a_statement_decodes_to_none_and_a_bad_time_is_refused() {
+        let fleet = SigningKeypair::generate().expect("fleet");
+        let mut proto = checkin_reply_to_proto(&sample_reply(&fleet));
+        let statement = proto.fleet_key_rotation.clone().expect("statement");
+        proto.fleet_key_rotation = None;
+        let bytes = serde_json::to_vec(&proto).expect("encode");
+        assert_eq!(
+            decode_checkin_reply(&bytes)
+                .expect("decode")
+                .fleet_key_rotation,
+            None
+        );
+        for bad in [
+            pb::FleetKeyRotation {
+                expires: "tomorrow".into(),
+                ..statement.clone()
+            },
+            pb::FleetKeyRotation {
+                not_before: String::new(),
+                ..statement
+            },
+        ] {
+            proto.fleet_key_rotation = Some(bad);
+            let bytes = serde_json::to_vec(&proto).expect("encode");
+            assert!(decode_checkin_reply(&bytes).is_err());
         }
     }
 

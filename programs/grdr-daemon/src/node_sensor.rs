@@ -165,6 +165,7 @@ mod tests {
                 )],
                 tls_pins: Vec::new(),
                 enrolment: None,
+                fleet_key_rotation: None,
             };
             let bytes =
                 serde_json::to_vec(&checkin_reply_to_proto(&reply)).expect("encode check-in reply");

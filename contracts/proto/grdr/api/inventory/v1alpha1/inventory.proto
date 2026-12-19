@@ -297,6 +297,27 @@ message AllowDeviceReenrolmentRequest {
 // Empty acknowledgement returned once replacement-key authorization is recorded.
 message AllowDeviceReenrolmentResponse {}
 
+// A successor to the fleet key that vouches for check-in replies, signed by the key it replaces.
+// The reply itself is signed by a short-lived response key, which cannot change the trusted keys.
+message FleetKeyRotation {
+  reserved 900 to 999;
+
+  // Deployment the statement is for.
+  string deployment_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Identifier of the key that signed the statement and hands on.
+  string old_key_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Identifier the successor key is trusted under.
+  string new_key_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Base64-encoded 32-byte Ed25519 verifying key of the successor.
+  string new_public_key = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time from which the statement is valid.
+  string not_before = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time after which the statement is refused.
+  string expires = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Base64-encoded Ed25519 signature of the old key over the statement.
+  string signature = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+}
+
 // Response for DeviceCheckin.
 message DeviceCheckinResponse {
   // Authoritative enrolled device record.
@@ -315,6 +336,8 @@ message DeviceCheckinResponse {
   repeated string tls_pins = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // The machine's enrolment as the server records it.
   DeviceEnrolment enrolment = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Successor to the fleet key, when one is being rotated in.
+  FleetKeyRotation fleet_key_rotation = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

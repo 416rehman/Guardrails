@@ -2131,6 +2131,7 @@ fn signed_checkin_fixture(
             trusted_keys: vec![fleet.public_info()],
             tls_pins: Vec::new(),
             enrolment: None,
+            fleet_key_rotation: None,
         };
         let bytes = serde_json::to_vec(&grdr_wire::checkin_reply::checkin_reply_to_proto(&reply))
             .expect("json");
@@ -2904,6 +2905,7 @@ fn enrol_settle_clears_running_uplink_token_and_invalidates_lease_before_retire(
                 readers: Vec::new(),
                 locked_rules: Vec::new(),
             }),
+            fleet_key_rotation: None,
         };
         serde_json::to_vec(&grdr_wire::checkin_reply::checkin_reply_to_proto(&reply)).expect("json")
     };

@@ -25,6 +25,7 @@ pub mod enrolment_seal;
 pub mod error;
 pub mod eval;
 mod eval_rules;
+pub mod fleet_key_rotation;
 mod huffman;
 pub mod identity;
 pub mod install_profile;
@@ -65,6 +66,7 @@ pub use capture_filter::{
 pub use connect::*;
 pub use domain::*;
 pub use error::*;
+pub use fleet_key_rotation::*;
 pub use identity::*;
 pub use install_profile::UnknownInstallProfile;
 pub use key_purpose::*;

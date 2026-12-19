@@ -283,6 +283,7 @@ impl AppState {
             trusted_keys,
             tls_pins: self.tls_rotation.published_pins(),
             enrolment: Some(enrolment),
+            fleet_key_rotation: None,
         })
     }
 

@@ -209,6 +209,11 @@ fn parse_uplink(sections: &SectionMap<'_>) -> Result<UplinkLimits, LimitsError> 
             )?,
             checkin_reply_max_skew_s: req_u64(sections, s, "checkin_reply_max_skew_s")?,
             checkin_key_id_max_chars: req_u32(sections, s, "checkin_key_id_max_chars")?,
+            fleet_key_rotation_max_validity_s: req_u64(
+                sections,
+                s,
+                "fleet_key_rotation_max_validity_s",
+            )?,
         },
     })
 }

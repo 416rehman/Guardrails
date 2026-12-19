@@ -38,6 +38,7 @@ mod grant_ops;
 mod grant_signer;
 mod intel_packs;
 mod ipc_server;
+mod key_rotation;
 mod ladder_codec;
 mod local_dispatch;
 mod local_queries;

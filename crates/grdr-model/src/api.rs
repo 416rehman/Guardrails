@@ -11,6 +11,7 @@ use crate::domain::{
     ActionClass, ApprovalGrade, AssuranceLevel, AssuranceRecord, ControlPoint, FindingLifecycle,
     GrantScope, InstallProfile, KillScope, KillSwitchState, Mode, SessionLabel, Verdict,
 };
+use crate::fleet_key_rotation::FleetKeyRotation;
 use crate::identity::UserProfile;
 use crate::key_purpose::KeyPurpose;
 use crate::policy::{ActionAttempt, CompiledFloorTable, DecisionReceipt, PolicyPack, RuleMatch};
@@ -278,6 +279,9 @@ pub struct DeviceCheckinResponse {
     pub tls_pins: Vec<String>,
     #[serde(default)]
     pub enrolment: Option<DeviceEnrolment>,
+    /// A successor to the fleet key that vouches for check-in replies, signed by that key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_key_rotation: Option<FleetKeyRotation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

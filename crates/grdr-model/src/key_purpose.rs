@@ -196,6 +196,26 @@ impl TrustedKeyInfo {
         self.purposes.contains(&purpose)
     }
 
+    /// The key that takes over from this check-in key: trusted for `checkin-reply` and for what
+    /// this key holds among the purposes a fleet key signs, never for more. `None` when this key
+    /// is not trusted for check-in replies, since it then has nothing to hand on.
+    pub fn successor(
+        &self,
+        key_id: impl Into<String>,
+        public_key_b64: impl Into<String>,
+    ) -> Option<Self> {
+        if !self.allows(KeyPurpose::CheckinReply) {
+            return None;
+        }
+        let inherited: Vec<KeyPurpose> = self
+            .purposes
+            .iter()
+            .copied()
+            .filter(|purpose| purpose.is_fleet_delegable())
+            .collect();
+        Some(Self::new(key_id, public_key_b64, &inherited))
+    }
+
     /// Reads `<purpose>[,<purpose>]:<key_id>=<base64>`, the form `--pinned-key` takes.
     pub fn parse_pinned(spec: &str) -> Result<Self, PinnedKeyError> {
         let (purposes, key) = spec
@@ -390,6 +410,35 @@ mod tests {
         assert_eq!(handed.len(), 1);
         assert_eq!(handed[0].key_id, "both");
         assert_eq!(handed[0].purposes, [KeyPurpose::Grant]);
+    }
+
+    #[test]
+    fn a_successor_holds_at_most_what_the_old_check_in_key_signs() {
+        let old = TrustedKeyInfo::new(
+            "old",
+            KEY,
+            &[
+                KeyPurpose::CheckinReply,
+                KeyPurpose::Grant,
+                KeyPurpose::KernelObject,
+                KeyPurpose::Envelope,
+            ],
+        );
+        let next = old
+            .successor("new", "BBBB")
+            .expect("a check-in key hands on");
+        assert_eq!(next.key_id, "new");
+        assert_eq!(next.public_key_b64, "BBBB");
+        assert_eq!(next.purposes, [KeyPurpose::CheckinReply, KeyPurpose::Grant]);
+
+        let narrow = TrustedKeyInfo::new("narrow", KEY, &[KeyPurpose::CheckinReply]);
+        assert_eq!(
+            narrow.successor("new", "BBBB").map(|key| key.purposes),
+            Some(vec![KeyPurpose::CheckinReply])
+        );
+
+        let not_check_in = TrustedKeyInfo::new("grant-only", KEY, &[KeyPurpose::Grant]);
+        assert_eq!(not_check_in.successor("new", "BBBB"), None);
     }
 
     #[test]
