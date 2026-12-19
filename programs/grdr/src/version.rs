@@ -15,6 +15,8 @@ use grdr_model::{InstallProfile, UpdateAuthority};
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
 use grdr_peer_os::win_registry::read_windows_update_authority;
 use grdr_wire::data_dirs::{current_platform, data_dirs};
+use grdr_wire::install_descriptor::packaged_update_authority;
+use grdr_wire::install_layout::UpdateAuthorityKind as WireAuthorityKind;
 use grdr_wire::install_settings::{default_update_authority, resolve_update_environment};
 use grdr_wire::peer_auth::Profile as WireProfile;
 use serde::{Deserialize, Serialize};
@@ -306,6 +308,12 @@ pub fn collect_version_report(
     {
         install_cfg.update_authority = Some(from_wire_authority(update_env.authority));
     }
+    if let Some(authority) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| packaged_update_authority(&exe))
+    {
+        install_cfg.update_authority = Some(from_wire_install_authority(authority));
+    }
     let slot_journal = load_slot_journal_summary(profile, state_dir);
     let manifest = load_release_manifest_summary(profile, state_dir);
     let bin_dir = std::env::current_exe()
@@ -381,6 +389,14 @@ pub fn resolve_update_authority(
         return journal.authority;
     }
     from_wire_authority(default_update_authority(profile, current_platform()))
+}
+
+const fn from_wire_install_authority(auth: WireAuthorityKind) -> UpdateAuthorityKind {
+    match auth {
+        WireAuthorityKind::SelfManaged => UpdateAuthorityKind::SelfManaged,
+        WireAuthorityKind::Managed => UpdateAuthorityKind::Managed,
+        WireAuthorityKind::Image => UpdateAuthorityKind::Image,
+    }
 }
 
 const fn from_wire_authority(auth: UpdateAuthority) -> UpdateAuthorityKind {

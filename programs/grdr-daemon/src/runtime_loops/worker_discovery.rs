@@ -6,17 +6,20 @@
 use std::path::{Path, PathBuf};
 
 use grdr_store_local::fs_hardening::redact_path_label;
+use grdr_wire::install_descriptor::{DescriptorState, InstallMethod, read_descriptor_beside};
 use grdr_wire::install_layout::{
     InstallLayout, UpdateAuthorityKind, install_layout_for, load_brand_install_names,
     resolve_active_slot, resolve_update_authority_for, worker_binary_filename, worker_search_dirs,
 };
 
+use crate::child_args::UpdaterAuthority;
 use crate::child_loop::pinned_binary::verify_binary_ancestors_and_file;
 
 pub(crate) struct WorkerLookupContext {
     pub(crate) layout: InstallLayout,
     pub(crate) authority: UpdateAuthorityKind,
     pub(crate) active_slot: Option<String>,
+    pub(crate) descriptor: DescriptorState,
 }
 
 pub(crate) struct WorkerOverrides<'a> {
@@ -35,6 +38,24 @@ pub(crate) struct WorkerBins {
     pub(crate) proxy: Option<PathBuf>,
 }
 
+impl WorkerLookupContext {
+    fn is_msix_package(&self) -> bool {
+        self.descriptor
+            .descriptor()
+            .is_some_and(|descriptor| descriptor.install_method == InstallMethod::Msix)
+    }
+
+    /// The package's own word when one sits beside the daemon, else what the settings resolve to.
+    pub(crate) fn updater_authority(&self) -> UpdaterAuthority {
+        match self.descriptor {
+            DescriptorState::Absent => UpdaterAuthority::Settings(self.authority),
+            DescriptorState::Present(_) | DescriptorState::Invalid => {
+                UpdaterAuthority::Package(self.authority)
+            }
+        }
+    }
+}
+
 fn canonicalize_exe_path(exe_path: &Path) -> PathBuf {
     #[cfg(unix)]
     {
@@ -51,15 +72,18 @@ fn current_daemon_exe() -> Option<PathBuf> {
     Some(canonicalize_exe_path(&raw))
 }
 
+/// Workers are found beside the daemon in an installed layout, in a Protected install, and in an
+/// MSIX package, whose folder Windows keeps read-only for the person it is installed for.
 pub(crate) fn allows_worker_auto_discovery(
     exe_path: &Path,
     is_protected: bool,
-    layout: &InstallLayout,
+    ctx: &WorkerLookupContext,
 ) -> bool {
     is_protected
+        || ctx.is_msix_package()
         || exe_path
             .parent()
-            .is_some_and(|dir| layout.is_installed_exe_dir(dir))
+            .is_some_and(|dir| ctx.layout.is_installed_exe_dir(dir))
 }
 
 pub(crate) fn resolve_worker_lookup_context_for_exe(
@@ -77,10 +101,17 @@ pub(crate) fn resolve_worker_lookup_context_for_exe(
     } else {
         None
     };
+    let descriptor = exe_path.map_or(DescriptorState::Absent, read_descriptor_beside);
+    if descriptor == DescriptorState::Invalid {
+        tracing::error!(
+            "the install descriptor beside the daemon is unreadable; its updates stay managed"
+        );
+    }
     Some(WorkerLookupContext {
         layout,
         authority,
         active_slot,
+        descriptor,
     })
 }
 
@@ -88,7 +119,7 @@ pub(crate) fn resolve_effective_update_authority(
     is_protected: bool,
     data_dir: &Path,
     state_dir: &Path,
-) -> UpdateAuthorityKind {
+) -> UpdaterAuthority {
     let exe = current_daemon_exe();
     resolve_worker_lookup_context_for_exe(
         exe.as_deref(),
@@ -97,8 +128,12 @@ pub(crate) fn resolve_effective_update_authority(
         Some(state_dir),
     )
     .map_or_else(
-        || UpdateAuthorityKind::default_for(grdr_wire::data_dirs::current_platform()),
-        |ctx| ctx.authority,
+        || {
+            UpdaterAuthority::Settings(UpdateAuthorityKind::default_for(
+                grdr_wire::data_dirs::current_platform(),
+            ))
+        },
+        |ctx| ctx.updater_authority(),
     )
 }
 
@@ -236,7 +271,7 @@ pub(crate) fn resolve_worker_bins_for_exe(
         Some(state_dir),
     );
     let auto_lookup = lookup.as_ref().filter(|ctx| {
-        exe_ref.is_some_and(|exe| allows_worker_auto_discovery(exe, is_protected, &ctx.layout))
+        exe_ref.is_some_and(|exe| allows_worker_auto_discovery(exe, is_protected, ctx))
     });
     WorkerBins {
         uplink: resolve_one(

@@ -9,10 +9,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::endpoint::PlatformKind;
+use crate::install_descriptor::packaged_update_authority;
 
 const WINDOWS_PROGRAM_FILES: &str = r"C:\Program Files";
 const WINDOWS_PROGRAM_DATA: &str = r"C:\ProgramData";
-const MAX_INSTALL_META_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_INSTALL_META_BYTES: u64 = 64 * 1024;
 const MAX_SLOT_POINTER_BYTES: u64 = 256;
 
 /// Brand directory segments read from `brand.toml` for install and binary layout resolution.
@@ -219,13 +220,18 @@ pub fn resolve_update_authority(
 }
 
 /// Read `update_authority` across state directory, optional user data directory, canonical install
-/// config paths, and package prefix `etc`/`share` metadata adjacent to `exe_path`.
+/// config paths, and package prefix `etc`/`share` metadata adjacent to `exe_path`. A package
+/// descriptor beside `exe_path` is the authority of that package and outranks every setting; one
+/// that cannot be read is treated as `managed`, so a damaged package never has its binaries rewritten.
 pub fn resolve_update_authority_for(
     layout: &InstallLayout,
     user_data_dir: Option<&Path>,
     exe_path: Option<&Path>,
     state_dir: Option<&Path>,
 ) -> UpdateAuthorityKind {
+    if let Some(authority) = exe_path.and_then(packaged_update_authority) {
+        return authority;
+    }
     let mut candidates = Vec::new();
     if let Some(dir) = state_dir {
         push_unique_dir(&mut candidates, dir.join("install.toml"));
@@ -386,7 +392,7 @@ fn is_confined_slot_target(target: &Path, slots_dir: &Path) -> bool {
     target.components().count() == 1
 }
 
-fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Option<String> {
+pub(crate) fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Option<String> {
     let meta = fs::symlink_metadata(path).ok()?;
     if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > max_bytes {
         return None;
@@ -411,7 +417,7 @@ fn parse_active_slot_from_journal_json(raw: &str) -> Option<String> {
     normalize_slot_pair(slot_raw).map(|(short_name, _)| short_name.to_owned())
 }
 
-fn strip_toml_comment(line: &str) -> &str {
+pub(crate) fn strip_toml_comment(line: &str) -> &str {
     let mut in_quotes = false;
     let mut quote_char = '\0';
     let mut escaped = false;
@@ -438,7 +444,7 @@ fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
-fn unquote_toml_scalar(raw: &str) -> String {
+pub(crate) fn unquote_toml_scalar(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
         return inner.to_owned();

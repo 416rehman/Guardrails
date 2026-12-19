@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use grdr_wire::endpoint::PlatformKind;
+use grdr_wire::install_descriptor::DESCRIPTOR_FILENAME;
 use grdr_wire::install_layout::{
     BrandInstallNames, InstallLayout, UpdateAuthorityKind, install_layout_for,
 };
@@ -15,6 +16,7 @@ use super::{
     discover_trusted_worker_with_layout, resolve_worker_bins_for_exe,
     resolve_worker_lookup_context_for_exe,
 };
+use crate::child_args::UpdaterAuthority;
 use crate::child_loop::build_child_command;
 use crate::supervisor::{ChildRole, RestartSpec};
 
@@ -519,6 +521,134 @@ fn unprotected_prefix_bin_discovers_engine_in_prefix_libexec() {
         &state_dir,
     );
     assert_eq!(resolved.engine.as_deref(), Some(engine_exe.as_path()));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+const MSIX_DESCRIPTOR: &str = "install_method = \"msix\"\n\n[updates]\nauthority = \"managed\"\n";
+
+fn no_overrides() -> WorkerOverrides<'static> {
+    WorkerOverrides {
+        uplink: None,
+        infer: None,
+        engine: None,
+        updater: None,
+        proxy: None,
+    }
+}
+
+#[test]
+fn msix_package_folder_finds_engine_and_updater_and_keeps_its_authority() {
+    let root = fresh_root("msix_package");
+    let package_dir = root.join("package");
+    let data_dir = root.join("data");
+    let state_dir = root.join("state");
+    create_private_dir(&package_dir);
+    create_private_dir(&data_dir);
+    create_private_dir(&state_dir);
+
+    let platform = grdr_wire::data_dirs::current_platform();
+    let bin_name = |base| grdr_wire::install_layout::worker_binary_filename(base, platform);
+    let daemon_exe = package_dir.join(bin_name("grdr-daemon"));
+    let engine_exe = package_dir.join(bin_name("grdr-engine"));
+    let updater_exe = package_dir.join(bin_name("grdr-updater"));
+    for (path, body) in [
+        (&daemon_exe, b"daemon".as_slice()),
+        (&engine_exe, b"engine".as_slice()),
+        (&updater_exe, b"updater".as_slice()),
+    ] {
+        write_fake_worker(path, body);
+    }
+
+    let without_descriptor = resolve_worker_bins_for_exe(
+        Some(&daemon_exe),
+        no_overrides(),
+        false,
+        &data_dir,
+        &state_dir,
+    );
+    assert_eq!(without_descriptor.engine, None);
+    assert_eq!(without_descriptor.updater, None);
+
+    std::fs::write(package_dir.join(DESCRIPTOR_FILENAME), MSIX_DESCRIPTOR).expect("descriptor");
+    let packaged = resolve_worker_bins_for_exe(
+        Some(&daemon_exe),
+        no_overrides(),
+        false,
+        &data_dir,
+        &state_dir,
+    );
+    assert_eq!(packaged.engine.as_deref(), Some(engine_exe.as_path()));
+    assert_eq!(packaged.updater.as_deref(), Some(updater_exe.as_path()));
+    assert_eq!(packaged.uplink, None);
+
+    std::fs::write(
+        data_dir.join("install.toml"),
+        "update_authority = \"self\"\n",
+    )
+    .expect("user install.toml");
+    let ctx = resolve_worker_lookup_context_for_exe(
+        Some(&daemon_exe),
+        false,
+        Some(&data_dir),
+        Some(&state_dir),
+    )
+    .expect("lookup context");
+    assert_eq!(
+        ctx.updater_authority(),
+        UpdaterAuthority::Package(UpdateAuthorityKind::Managed)
+    );
+    assert_eq!(ctx.active_slot, None);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_unreadable_package_descriptor_keeps_the_binaries_managed_and_finds_no_workers() {
+    let root = fresh_root("msix_invalid");
+    let package_dir = root.join("package");
+    let data_dir = root.join("data");
+    let state_dir = root.join("state");
+    create_private_dir(&package_dir);
+    create_private_dir(&data_dir);
+    create_private_dir(&state_dir);
+
+    let platform = grdr_wire::data_dirs::current_platform();
+    let daemon_exe = package_dir.join(grdr_wire::install_layout::worker_binary_filename(
+        "grdr-daemon",
+        platform,
+    ));
+    let engine_exe = package_dir.join(grdr_wire::install_layout::worker_binary_filename(
+        "grdr-engine",
+        platform,
+    ));
+    write_fake_worker(&daemon_exe, b"daemon");
+    write_fake_worker(&engine_exe, b"engine");
+    std::fs::write(
+        package_dir.join(DESCRIPTOR_FILENAME),
+        "install_method = \"msix\"\n",
+    )
+    .expect("partial descriptor");
+
+    let ctx = resolve_worker_lookup_context_for_exe(
+        Some(&daemon_exe),
+        false,
+        Some(&data_dir),
+        Some(&state_dir),
+    )
+    .expect("lookup context");
+    assert_eq!(
+        ctx.updater_authority(),
+        UpdaterAuthority::Package(UpdateAuthorityKind::Managed)
+    );
+    let resolved = resolve_worker_bins_for_exe(
+        Some(&daemon_exe),
+        no_overrides(),
+        false,
+        &data_dir,
+        &state_dir,
+    );
+    assert_eq!(resolved.engine, None);
 
     let _ = std::fs::remove_dir_all(&root);
 }
