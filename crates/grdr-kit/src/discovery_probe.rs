@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use grdr_discover::abom::{ObservedAgentState, PresenceState};
 use grdr_discover::catalogue::{AgentManifest, build_program_identity};
 use grdr_discover::discover::ProgramIdentity;
+use grdr_discover::route_probe::{
+    RoutePathRoot, display_path, json_contains_hook_command_with_depth, resolve_route_template_path,
+};
 use grdr_kit_schema::{AgentDiscoveryKind, PathClass, PathRef};
 use grdr_model::validate_safe_rel_path;
 use grdr_ports::LocalFsPort;
@@ -17,8 +20,6 @@ use serde_json::Value;
 
 use crate::config::DiscoveryRoots;
 use crate::declaration::VerifiedDeclaration;
-
-const MAX_JSON_INSPECT_DEPTH: usize = 64;
 
 #[derive(Debug, Clone)]
 pub(crate) struct SnapshotMeta {
@@ -28,15 +29,17 @@ pub(crate) struct SnapshotMeta {
     pub(crate) vendor_declared: bool,
     pub(crate) observed_signer: Option<String>,
     pub(crate) install_path: Option<PathRef>,
-    pub(crate) raw_exe_path: Option<String>,
+    pub(crate) executable_path: Option<String>,
     pub(crate) is_config_only: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn probe_catalogue_agent(
     fs: &dyn LocalFsPort,
     roots: &DiscoveryRoots,
     hook_command: &str,
     max_config_bytes: u64,
+    json_max_depth: usize,
     manifest: &AgentManifest,
     declared_ids: &BTreeSet<&str>,
 ) -> Option<(ObservedAgentState, SnapshotMeta)> {
@@ -72,6 +75,7 @@ pub(crate) fn probe_catalogue_agent(
                 &manifest.hook.root_key,
                 hook_command,
                 max_config_bytes,
+                json_max_depth,
             ) {
                 hook_installed = true;
             }
@@ -96,6 +100,7 @@ pub(crate) fn probe_catalogue_agent(
                 &manifest.hook.root_key,
                 hook_command,
                 max_config_bytes,
+                json_max_depth,
             ) {
                 hook_installed = true;
             }
@@ -127,6 +132,7 @@ pub(crate) fn probe_catalogue_agent(
                 &manifest.hook.root_key,
                 hook_command,
                 max_config_bytes,
+                json_max_depth,
             ) {
                 hook_installed = true;
             }
@@ -137,15 +143,13 @@ pub(crate) fn probe_catalogue_agent(
         return None;
     }
 
-    let (raw_exe_path, install_path, is_config_only) = build_path_ref(primary);
-    let exe_for_id = raw_exe_path.as_deref().unwrap_or("");
-    let program_identity = build_program_identity(manifest, exe_for_id);
+    let (primary_display, install_path, is_config_only) = build_path_ref(primary);
+    let id_hint_path = primary_display.as_deref().unwrap_or("");
+    let program_identity = build_program_identity(manifest, id_hint_path);
     let program_id = program_identity.canonical_id();
     let vendor_declared = declared_ids.contains(manifest.id.as_str());
     let discovery_kind = if hook_installed {
         AgentDiscoveryKind::Hook
-    } else if vendor_declared {
-        AgentDiscoveryKind::VendorDeclared
     } else {
         AgentDiscoveryKind::Config
     };
@@ -168,7 +172,7 @@ pub(crate) fn probe_catalogue_agent(
         vendor_declared,
         observed_signer: None,
         install_path,
-        raw_exe_path,
+        executable_path: None,
         is_config_only,
     };
     Some((obs, meta))
@@ -197,7 +201,7 @@ pub(crate) fn probe_vendor_declaration(
         matched_path.as_ref()?;
     }
 
-    let (raw_exe_path, install_path, is_config_only) = match matched_path {
+    let (_, install_path, is_config_only) = match matched_path {
         Some(entry) => build_path_ref(Some(entry)),
         None => (None, None, true),
     };
@@ -205,17 +209,13 @@ pub(crate) fn probe_vendor_declaration(
     let expected_id = decl
         .declaration
         .expected_program_id
-        .clone()
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
         .unwrap_or_else(|| format!("declared:{}", decl.declaration.agent_id));
-    let program_identity = ProgramIdentity::SourceTree {
-        workspace: decl.declaration.agent_id.clone(),
-        digest: expected_id,
-    };
-    let program_id = decl
-        .declaration
-        .expected_program_id
-        .clone()
-        .unwrap_or_else(|| program_identity.canonical_id());
+    let program_identity = ProgramIdentity::from_canonical_id(&expected_id);
+    let program_id = program_identity.canonical_id();
 
     let obs = ObservedAgentState {
         agent_id: decl.declaration.agent_id.clone(),
@@ -232,7 +232,7 @@ pub(crate) fn probe_vendor_declaration(
         vendor_declared: true,
         observed_signer: decl.declaration.expected_signer.clone(),
         install_path,
-        raw_exe_path,
+        executable_path: None,
         is_config_only,
     };
     Some((obs, meta))
@@ -256,7 +256,7 @@ fn build_path_ref(
 ) -> (Option<String>, Option<PathRef>, bool) {
     match entry {
         Some((path, template, path_class, is_file)) => {
-            let normalized = normalize_path(&path);
+            let normalized = display_path(&path);
             let ref_path = PathRef {
                 path_class: path_class as i32,
                 prefix_template: template,
@@ -270,22 +270,17 @@ fn build_path_ref(
 }
 
 fn resolve_template_path(roots: &DiscoveryRoots, rel: &str) -> Option<(PathBuf, PathClass)> {
-    if validate_safe_rel_path(rel, true, true, false).is_err() {
-        return None;
-    }
-    if let Some(ws_rel) = rel.strip_prefix("$WORKSPACE/") {
-        return roots
-            .workspace
-            .as_ref()
-            .map(|ws| (ws.join(ws_rel), PathClass::Workspace));
-    }
-    if let Some(app_rel) = rel.strip_prefix("$APPDATA/") {
-        return roots
-            .appdata
-            .as_ref()
-            .map(|app| (app.join(app_rel), PathClass::Home));
-    }
-    roots.home.as_ref().map(|h| (h.join(rel), PathClass::Home))
+    let (path, root) = resolve_route_template_path(
+        roots.home.as_deref(),
+        roots.appdata.as_deref(),
+        roots.workspace.as_deref(),
+        rel,
+    )?;
+    let class = match root {
+        RoutePathRoot::Workspace => PathClass::Workspace,
+        RoutePathRoot::Home | RoutePathRoot::AppData => PathClass::Home,
+    };
+    Some((path, class))
 }
 
 fn check_hook_in_json(
@@ -294,6 +289,7 @@ fn check_hook_in_json(
     root_key: &str,
     hook_command: &str,
     max_bytes: u64,
+    json_max_depth: usize,
 ) -> bool {
     let Ok(raw) = fs.read_bounded_regular_string(path, max_bytes) else {
         return false;
@@ -301,69 +297,5 @@ fn check_hook_in_json(
     let Ok(val) = serde_json::from_str::<Value>(&raw) else {
         return false;
     };
-    let key = if root_key.is_empty() {
-        "hooks"
-    } else {
-        root_key
-    };
-    let Some(section) = val.get(key) else {
-        return false;
-    };
-    let expected = command_basename_normalized(hook_command);
-    if expected.is_empty() {
-        return false;
-    }
-    let mut stack = vec![(section, 0usize)];
-    while let Some((node, depth)) = stack.pop() {
-        if depth > MAX_JSON_INSPECT_DEPTH {
-            continue;
-        }
-        match node {
-            Value::Array(items) => {
-                for item in items {
-                    stack.push((item, depth.saturating_add(1)));
-                }
-            }
-            Value::Object(map) => {
-                for (k, v) in map {
-                    if matches!(k.as_str(), "command" | "cmd" | "script") {
-                        if let Some(text) = v.as_str()
-                            && !text.contains("://")
-                            && command_basename_normalized(text) == expected
-                        {
-                            return true;
-                        }
-                        if k == "command"
-                            && let Some(items) = v.as_array()
-                            && let Some(text) = items.first().and_then(Value::as_str)
-                            && !text.contains("://")
-                            && command_basename_normalized(text) == expected
-                        {
-                            return true;
-                        }
-                    }
-                    if v.is_object() || v.is_array() {
-                        stack.push((v, depth.saturating_add(1)));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-fn command_basename_normalized(raw: &str) -> String {
-    let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
-    let first = trimmed.split_whitespace().next().unwrap_or("");
-    let base = first
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(first)
-        .to_ascii_lowercase();
-    base.strip_suffix(".exe").unwrap_or(&base).to_owned()
-}
-
-fn normalize_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    json_contains_hook_command_with_depth(&val, root_key, hook_command, json_max_depth)
 }

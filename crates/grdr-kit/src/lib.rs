@@ -49,6 +49,9 @@ pub use queue::KitReceiver;
 use os_fs::ReadOnlyOsFs;
 use runtime::{RuntimeInstance, SystemKitClock, spawn_runtime};
 
+/// Packed C/FFI ABI version (`(major << 16) | minor`) exported by `grdr-kit` (`docs/spec/telemetry-kit/c-abi.md`).
+pub const KIT_ABI_VERSION: u32 = 0x0000_0001;
+
 thread_local! {
     static ACTIVE_CALLBACK_RUNTIMES: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
@@ -67,6 +70,7 @@ pub struct SubscriptionHandle {
 }
 
 struct KitInner {
+    transition: Mutex<()>,
     lifecycle: Mutex<KitLifecycle>,
     runtime: Mutex<Option<RuntimeInstance>>,
     callbacks: Mutex<Vec<JoinHandle<()>>>,
@@ -111,6 +115,7 @@ impl Kit {
         let runtime = spawn_runtime(config, fs, clock)?;
         Ok(Self {
             inner: Arc::new(KitInner {
+                transition: Mutex::new(()),
                 lifecycle: Mutex::new(KitLifecycle::Running),
                 runtime: Mutex::new(Some(runtime)),
                 callbacks: Mutex::new(Vec::new()),
@@ -219,6 +224,8 @@ impl Kit {
                 detail: "callback thread list lock poisoned".to_owned(),
             })?;
         cbs.push(handle);
+        drop(cbs);
+        drop(state);
         Ok(SubscriptionHandle { _marker: () })
     }
 
@@ -237,6 +244,36 @@ impl Kit {
                 }
             }
         }
+        {
+            let state = self
+                .inner
+                .lifecycle
+                .lock()
+                .map_err(|_| KitError::Internal {
+                    detail: "lifecycle lock poisoned".to_owned(),
+                })?;
+            match *state {
+                KitLifecycle::Running => {}
+                KitLifecycle::Stopping => {
+                    return Err(KitError::InvalidState {
+                        detail: "kit is already stopping".to_owned(),
+                    });
+                }
+                KitLifecycle::Stopped => {
+                    return Err(KitError::InvalidState {
+                        detail: "kit is already stopped".to_owned(),
+                    });
+                }
+            }
+        }
+
+        let _transition = self
+            .inner
+            .transition
+            .lock()
+            .map_err(|_| KitError::Internal {
+                detail: "lifecycle transition lock poisoned".to_owned(),
+            })?;
 
         {
             let mut state = self
@@ -299,6 +336,29 @@ impl Kit {
             }
         }
 
+        let _transition = self
+            .inner
+            .transition
+            .lock()
+            .map_err(|_| KitError::Internal {
+                detail: "lifecycle transition lock poisoned".to_owned(),
+            })?;
+
+        {
+            let state = self
+                .inner
+                .lifecycle
+                .lock()
+                .map_err(|_| KitError::Internal {
+                    detail: "lifecycle lock poisoned".to_owned(),
+                })?;
+            if *state != KitLifecycle::Stopped {
+                return Err(KitError::InvalidState {
+                    detail: format!("concurrent state change during restart: {:?}", *state),
+                });
+            }
+        }
+
         let new_runtime = spawn_runtime(config, fs, clock)?;
         let mut state = self
             .inner
@@ -329,14 +389,7 @@ impl Kit {
             rt_guard.take()
         };
         if let Some(mut rt) = taken {
-            if let Ok(mut stop_flag) = rt.stop_state.0.lock() {
-                *stop_flag = true;
-                rt.stop_state.1.notify_all();
-            }
-            rt.hub.close_all();
-            if let Some(handle) = rt.worker.take() {
-                let _ = handle.join();
-            }
+            rt.shutdown();
         }
         let handles = {
             let mut cbs = self
@@ -383,4 +436,29 @@ impl Drop for Kit {
 #[must_use]
 pub const fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+/// Returns the packed `(major << 16) | minor` ABI version of `grdr-kit`.
+#[must_use]
+pub const fn abi_version() -> u32 {
+    KIT_ABI_VERSION
+}
+
+/// Validates a caller's compiled `expected_abi` constant (`0` disables the check).
+pub fn check_abi_version(expected_abi: u32) -> Result<(), KitError> {
+    if expected_abi == 0 {
+        return Ok(());
+    }
+    let lib_major = KIT_ABI_VERSION >> 16;
+    let lib_minor = KIT_ABI_VERSION & 0xFFFF;
+    let exp_major = expected_abi >> 16;
+    let exp_minor = expected_abi & 0xFFFF;
+    if exp_major != lib_major || exp_minor > lib_minor {
+        return Err(KitError::AbiMismatch {
+            detail: format!(
+                "caller expected ABI {exp_major}.{exp_minor} incompatible with runtime ABI {lib_major}.{lib_minor}"
+            ),
+        });
+    }
+    Ok(())
 }

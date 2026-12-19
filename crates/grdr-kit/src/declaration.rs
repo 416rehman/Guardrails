@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use grdr_crypto::{SigningKeypair, verify_bytes};
+use grdr_crypto::{SigningKeypair, public_key_id_b64, verify_bytes};
 use grdr_discover::abom::AgentDeclaration;
 use grdr_discover::abom_decl::AgentDeclarationToml;
 use grdr_discover::catalogue_parse::validate_slug_id;
@@ -13,7 +13,7 @@ use grdr_model::validate_safe_rel_path;
 use grdr_schema::limits::KitLimits;
 use serde::{Deserialize, Serialize};
 
-use crate::error::KitError;
+use crate::error::{CODE_DECLARATION_INVALID, CODE_INVALID_ARGUMENT, KitError};
 
 /// Domain separation string used when verifying signed vendor host agent declarations (`#386`).
 pub const AGENT_DECLARATION_SIGNING_DOMAIN: &str = "grdr.kit.agent_declaration.v1";
@@ -58,6 +58,18 @@ impl SignedAgentDeclaration {
         probe_paths: Vec<String>,
         keypair: &SigningKeypair,
     ) -> Result<Self, KitError> {
+        validate_slug_id(&declaration.agent_id, CODE_INVALID_ARGUMENT).map_err(|err| {
+            KitError::InvalidArgument {
+                detail: err.message,
+            }
+        })?;
+        for rel in &probe_paths {
+            validate_safe_rel_path(rel, true, true, false).map_err(|msg| {
+                KitError::InvalidArgument {
+                    detail: format!("unsafe declaration probe_path: {msg}"),
+                }
+            })?;
+        }
         let canonical = canonical_declaration_bytes(&declaration, &probe_paths)?;
         let signature_b64 = keypair.sign_bytes(AGENT_DECLARATION_SIGNING_DOMAIN, &canonical);
         Ok(Self {
@@ -81,8 +93,9 @@ impl SignedAgentDeclaration {
 pub(crate) fn verify_signed_declaration(
     signed: &SignedAgentDeclaration,
     limits: &KitLimits,
+    trusted_key_ids: Option<&BTreeSet<String>>,
 ) -> Result<VerifiedDeclaration, KitError> {
-    validate_slug_id(&signed.declaration.agent_id, "GRDR-KIT-0006").map_err(|err| {
+    validate_slug_id(&signed.declaration.agent_id, CODE_DECLARATION_INVALID).map_err(|err| {
         KitError::DeclarationInvalid {
             detail: err.message,
         }
@@ -109,6 +122,18 @@ pub(crate) fn verify_signed_declaration(
             detail: "signed vendor agent declaration requires non-empty public key and signature"
                 .to_owned(),
         });
+    }
+    if let Some(allowlist) = trusted_key_ids {
+        let key_id = public_key_id_b64(signed.public_key_b64.trim()).map_err(|err| {
+            KitError::DeclarationInvalid {
+                detail: format!("invalid Ed25519 verifying key: {err}"),
+            }
+        })?;
+        if !allowlist.contains(&key_id) {
+            return Err(KitError::DeclarationInvalid {
+                detail: "declaration signing key is not in trusted_declaration_keys".to_owned(),
+            });
+        }
     }
     verify_bytes(
         &signed.public_key_b64,

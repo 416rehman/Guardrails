@@ -7,10 +7,12 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::PathBuf;
 
+use grdr_crypto::public_key_id_b64;
 use grdr_kit_schema::CaptureLevel;
 use grdr_schema::capture::{DEFAULT_CAPTURE_LEVEL, find_capture_level};
-use grdr_schema::limits::KitLimits;
+use grdr_schema::limits::LimitsConfig;
 
+use crate::check_abi_version;
 use crate::declaration::{SignedAgentDeclaration, VerifiedDeclaration, verify_signed_declaration};
 use crate::error::KitError;
 
@@ -61,6 +63,10 @@ pub struct KitConfig {
     pub catalogue: CatalogueSource,
     /// Signed vendor host agent declarations (`#386`).
     pub host_declarations: Vec<SignedAgentDeclaration>,
+    /// Optional allowlist of Base64-encoded Ed25519 verifying keys trusted for `host_declarations`.
+    pub trusted_declaration_keys: Option<Vec<String>>,
+    /// Optional caller-compiled ABI version checked against `grdr_kit::abi_version()`.
+    pub expected_abi: Option<u32>,
     /// Reserved local IPC endpoint name for the out-of-process kit service.
     pub local_endpoint: Option<String>,
     /// Optional bounded per-subscriber queue capacity (`1..=[kit].queue_capacity`).
@@ -84,6 +90,7 @@ pub(crate) struct ValidatedKitConfig {
     pub(crate) max_subscribers: usize,
     pub(crate) default_discovery_interval_ms: u64,
     pub(crate) discovery_max_config_bytes: u64,
+    pub(crate) discovery_json_max_depth: usize,
     pub(crate) gap_report_cadence_ms: u64,
     pub(crate) device_id: String,
     pub(crate) user_id: Option<String>,
@@ -108,6 +115,8 @@ impl KitConfig {
             enabled_sources: vec![KitSourceSpec::Discovery(DiscoverySourceConfig::default())],
             catalogue: CatalogueSource::Embedded,
             host_declarations: Vec::new(),
+            trusted_declaration_keys: None,
+            expected_abi: None,
             local_endpoint: None,
             queue_capacity: None,
             gap_report_cadence_ms: None,
@@ -146,6 +155,20 @@ impl KitConfig {
         host_declarations: Vec<SignedAgentDeclaration>,
     ) -> Self {
         self.host_declarations = host_declarations;
+        self
+    }
+
+    /// Pins external `host_declarations` to the supplied Base64-encoded Ed25519 verifying keys.
+    #[must_use]
+    pub fn with_trusted_declaration_keys(mut self, keys: Vec<String>) -> Self {
+        self.trusted_declaration_keys = Some(keys);
+        self
+    }
+
+    /// Requires the caller's compiled ABI version to be compatible with this runtime.
+    #[must_use]
+    pub fn with_expected_abi(mut self, expected_abi: u32) -> Self {
+        self.expected_abi = Some(expected_abi);
         self
     }
 
@@ -202,6 +225,11 @@ impl fmt::Debug for KitConfig {
             .field("enabled_sources", &self.enabled_sources)
             .field("catalogue", &self.catalogue)
             .field("host_declarations_count", &self.host_declarations.len())
+            .field(
+                "trusted_declaration_keys_count",
+                &self.trusted_declaration_keys.as_ref().map(Vec::len),
+            )
+            .field("expected_abi", &self.expected_abi)
             .field("local_endpoint", &self.local_endpoint)
             .field("queue_capacity", &self.queue_capacity)
             .field("gap_report_cadence_ms", &self.gap_report_cadence_ms)
@@ -239,8 +267,13 @@ pub(crate) fn capture_level_name(level: CaptureLevel) -> Option<&'static str> {
 
 pub(crate) fn validate_kit_config(
     cfg: &KitConfig,
-    limits: &KitLimits,
+    limits: &LimitsConfig,
 ) -> Result<ValidatedKitConfig, KitError> {
+    if let Some(expected_abi) = cfg.expected_abi {
+        check_abi_version(expected_abi)?;
+    }
+
+    let kit_limits = &limits.kit;
     let Some(level_name) = capture_level_name(cfg.capture_level) else {
         return Err(KitError::ConfigRejected {
             detail: "capture_level cannot be unspecified".to_owned(),
@@ -252,21 +285,21 @@ pub(crate) fn validate_kit_config(
         });
     }
 
-    if cfg.pseudonym_key.len() < limits.min_key_bytes {
+    if cfg.pseudonym_key.len() < kit_limits.min_key_bytes {
         return Err(KitError::ConfigRejected {
             detail: format!(
                 "pseudonym_key length {} below minimum {} bytes",
                 cfg.pseudonym_key.len(),
-                limits.min_key_bytes
+                kit_limits.min_key_bytes
             ),
         });
     }
-    if cfg.digest_key.len() < limits.min_key_bytes {
+    if cfg.digest_key.len() < kit_limits.min_key_bytes {
         return Err(KitError::ConfigRejected {
             detail: format!(
                 "digest_key length {} below minimum {} bytes",
                 cfg.digest_key.len(),
-                limits.min_key_bytes
+                kit_limits.min_key_bytes
             ),
         });
     }
@@ -279,12 +312,12 @@ pub(crate) fn validate_kit_config(
         });
     }
 
-    if cfg.enabled_sources.len() > limits.max_sources {
+    if cfg.enabled_sources.len() > kit_limits.max_sources {
         return Err(KitError::ResourceExceeded {
             detail: format!(
                 "configured source count {} exceeds max_sources {}",
                 cfg.enabled_sources.len(),
-                limits.max_sources
+                kit_limits.max_sources
             ),
         });
     }
@@ -293,12 +326,12 @@ pub(crate) fn validate_kit_config(
         match source {
             KitSourceSpec::Discovery(disc) => {
                 if let Some(ms) = disc.interval_ms
-                    && ms < limits.discovery_min_interval_ms
+                    && ms < kit_limits.discovery_min_interval_ms
                 {
                     return Err(KitError::ConfigRejected {
                         detail: format!(
                             "discovery interval {ms}ms below discovery_min_interval_ms {}ms",
-                            limits.discovery_min_interval_ms
+                            kit_limits.discovery_min_interval_ms
                         ),
                     });
                 }
@@ -312,12 +345,12 @@ pub(crate) fn validate_kit_config(
     }
 
     let queue_capacity = match cfg.queue_capacity {
-        None => limits.queue_capacity,
-        Some(cap) if cap == 0 || cap > limits.queue_capacity => {
+        None => kit_limits.queue_capacity,
+        Some(cap) if cap == 0 || cap > kit_limits.queue_capacity => {
             return Err(KitError::ConfigRejected {
                 detail: format!(
                     "queue_capacity {cap} must be in 1..={}",
-                    limits.queue_capacity
+                    kit_limits.queue_capacity
                 ),
             });
         }
@@ -325,7 +358,7 @@ pub(crate) fn validate_kit_config(
     };
 
     let gap_report_cadence_ms = match cfg.gap_report_cadence_ms {
-        None => limits.gap_report_cadence_ms,
+        None => kit_limits.gap_report_cadence_ms,
         Some(0) => {
             return Err(KitError::ConfigRejected {
                 detail: "gap_report_cadence_ms must be positive".to_owned(),
@@ -334,10 +367,25 @@ pub(crate) fn validate_kit_config(
         Some(ms) => ms,
     };
 
+    let trusted_key_ids = match &cfg.trusted_declaration_keys {
+        None => None,
+        Some(keys) => {
+            let mut ids = BTreeSet::new();
+            for raw_key in keys {
+                let key_id =
+                    public_key_id_b64(raw_key).map_err(|err| KitError::ConfigRejected {
+                        detail: format!("invalid trusted declaration verifying key: {err}"),
+                    })?;
+                ids.insert(key_id);
+            }
+            Some(ids)
+        }
+    };
+
     let mut verified_declarations = Vec::with_capacity(cfg.host_declarations.len());
     let mut declared_ids = BTreeSet::new();
     for signed in &cfg.host_declarations {
-        let verified = verify_signed_declaration(signed, limits)?;
+        let verified = verify_signed_declaration(signed, kit_limits, trusted_key_ids.as_ref())?;
         if !declared_ids.insert(verified.declaration.agent_id.clone()) {
             return Err(KitError::DeclarationInvalid {
                 detail: format!(
@@ -369,9 +417,10 @@ pub(crate) fn validate_kit_config(
         sources: cfg.enabled_sources.clone(),
         declarations: verified_declarations,
         queue_capacity,
-        max_subscribers: limits.max_subscribers,
-        default_discovery_interval_ms: limits.discovery_interval_ms,
-        discovery_max_config_bytes: limits.discovery_max_config_bytes,
+        max_subscribers: kit_limits.max_subscribers,
+        default_discovery_interval_ms: kit_limits.discovery_interval_ms,
+        discovery_max_config_bytes: kit_limits.discovery_max_config_bytes,
+        discovery_json_max_depth: limits.endpoint.mcp.json_max_depth,
         gap_report_cadence_ms,
         device_id,
         user_id,

@@ -36,6 +36,7 @@ pub(crate) struct DiscoverySource {
     hook_command: String,
     interval: Duration,
     max_config_bytes: u64,
+    json_max_depth: usize,
     roots: DiscoveryRoots,
     catalogue: AgentCatalogue,
     declarations: Vec<VerifiedDeclaration>,
@@ -73,6 +74,7 @@ impl DiscoverySource {
             hook_command: cfg.hook_command.clone(),
             interval: Duration::from_millis(interval_ms),
             max_config_bytes: validated.discovery_max_config_bytes,
+            json_max_depth: validated.discovery_json_max_depth,
             roots,
             catalogue,
             declarations: validated.declarations.clone(),
@@ -99,6 +101,12 @@ impl DiscoverySource {
             .collect();
         let declared_ids: BTreeSet<&str> =
             declared_list.iter().map(|d| d.agent_id.as_str()).collect();
+        let catalogue_ids: BTreeSet<&str> = self
+            .catalogue
+            .agents()
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
 
         for manifest in self.catalogue.agents() {
             if let Some((obs, meta)) = probe_catalogue_agent(
@@ -106,15 +114,24 @@ impl DiscoverySource {
                 &self.roots,
                 &self.hook_command,
                 self.max_config_bytes,
+                self.json_max_depth,
                 manifest,
                 &declared_ids,
-            ) {
+            ) && !meta_map.contains_key(&obs.agent_id)
+            {
                 meta_map.insert(obs.agent_id.clone(), meta);
                 observed.push(obs);
             }
         }
 
         for decl in &self.declarations {
+            let agent_id = decl.declaration.agent_id.as_str();
+            if meta_map.contains_key(agent_id) {
+                continue;
+            }
+            if catalogue_ids.contains(agent_id) && decl.probe_paths.is_empty() {
+                continue;
+            }
             if let Some((obs, meta)) = probe_vendor_declaration(self.fs.as_ref(), &self.roots, decl)
             {
                 meta_map.insert(obs.agent_id.clone(), meta);
@@ -137,7 +154,7 @@ impl DiscoverySource {
         let vendor_declared = meta.is_some_and(|m| m.vendor_declared);
         let install_path = meta.and_then(|m| m.install_path.clone());
         let agent_version = meta.and_then(|m| m.agent_version.clone());
-        let raw_exe_path = meta.and_then(|m| m.raw_exe_path.clone());
+        let executable_path = meta.and_then(|m| m.executable_path.clone());
         let signer = meta.and_then(|m| m.observed_signer.clone());
         let instance_id = format!(
             "agi_{}",
@@ -156,7 +173,7 @@ impl DiscoverySource {
                     name: agent_id.to_owned(),
                     identity: program_id.to_owned(),
                     signer,
-                    executable_path: raw_exe_path,
+                    executable_path,
                 }),
                 user_pseudonym: self.user_id.clone(),
             },

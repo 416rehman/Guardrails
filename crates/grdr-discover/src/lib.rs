@@ -11,4 +11,5 @@ pub mod catalogue;
 pub mod catalogue_keys;
 pub mod catalogue_parse;
 pub mod discover;
+pub mod route_probe;
 pub mod yaml;

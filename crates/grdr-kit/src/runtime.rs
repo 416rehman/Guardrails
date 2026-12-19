@@ -9,7 +9,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use grdr_kit_schema::{
-    KIT_SCHEMA_REV, KitEnvelope, KitEvent, ProtoTimestamp, ProvenanceKind, Source,
+    GapReason, KIT_SCHEMA_REV, KitEnvelope, KitEvent, KitHealth, KitHealthKind,
+    KitSourceDegradationReason, KitSourceGap, KitSourceStatus, ProtoTimestamp, ProvenanceKind,
+    Source,
 };
 use grdr_ports::{Clock, LocalFsPort};
 use grdr_schema::limits::load_embedded_limits;
@@ -18,7 +20,9 @@ use jiff::Timestamp;
 use crate::config::{KitConfig, validate_kit_config};
 use crate::error::KitError;
 use crate::filter::CaptureFilter;
-use crate::queue::{HealthEnvelopeTemplate, SubscriberHub, SubscriberHubConfig};
+use crate::queue::{
+    HealthEnvelopeTemplate, SubscriberHub, SubscriberHubConfig, build_kit_health_event,
+};
 use crate::source::{TelemetrySource, build_sources};
 use crate::version;
 
@@ -42,9 +46,18 @@ struct SourceLoopArgs {
     filter: Arc<CaptureFilter>,
     clock: Arc<dyn Clock>,
     seq: Arc<AtomicU64>,
+    health_template: HealthEnvelopeTemplate,
     device_id: String,
     idle_wait_ms: u64,
     stop_state: Arc<(Mutex<bool>, Condvar)>,
+}
+
+struct SourceHealthCtx<'a> {
+    hub: &'a SubscriberHub,
+    filter: &'a CaptureFilter,
+    clock: &'a dyn Clock,
+    seq: &'a AtomicU64,
+    health_template: &'a HealthEnvelopeTemplate,
 }
 
 impl Clock for SystemKitClock {
@@ -57,6 +70,25 @@ impl Clock for SystemKitClock {
     }
 }
 
+impl RuntimeInstance {
+    pub(crate) fn shutdown(&mut self) {
+        if let Ok(mut stop_flag) = self.stop_state.0.lock() {
+            *stop_flag = true;
+            self.stop_state.1.notify_all();
+        }
+        self.hub.close_all();
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for RuntimeInstance {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 pub(crate) fn spawn_runtime(
     config: KitConfig,
     fs: Arc<dyn LocalFsPort>,
@@ -65,7 +97,7 @@ pub(crate) fn spawn_runtime(
     let limits = load_embedded_limits().map_err(|err| KitError::Limits {
         detail: err.to_string(),
     })?;
-    let validated = validate_kit_config(&config, &limits.kit)?;
+    let validated = validate_kit_config(&config, &limits)?;
     let filter = Arc::new(CaptureFilter::new(
         validated.capture_level,
         config.pseudonym_key(),
@@ -88,8 +120,7 @@ pub(crate) fn spawn_runtime(
         hub_cfg,
         Arc::clone(&filter),
         Arc::clone(&clock),
-        Arc::clone(&seq),
-        health_template,
+        health_template.clone(),
     );
 
     let mut sources = build_sources(&validated, &config.catalogue, &fs, &clock)?;
@@ -124,6 +155,7 @@ pub(crate) fn spawn_runtime(
         filter: worker_filter,
         clock: worker_clock,
         seq: worker_seq,
+        health_template,
         device_id,
         idle_wait_ms,
         stop_state: worker_stop,
@@ -165,20 +197,53 @@ fn source_loop(mut args: SourceLoopArgs) {
         .iter()
         .map(|s| now.checked_add(s.poll_interval()))
         .collect();
+    let mut source_errors: Vec<Option<&'static str>> = vec![None; args.sources.len()];
 
     loop {
         let now = Instant::now();
-        for (src, due_slot) in args.sources.iter_mut().zip(next_due.iter_mut()) {
+        for ((src, due_slot), prev_err) in args
+            .sources
+            .iter_mut()
+            .zip(next_due.iter_mut())
+            .zip(source_errors.iter_mut())
+        {
             let due = due_slot.unwrap_or(now);
             if now >= due {
-                let _ = run_single_source(
+                match run_single_source(
                     src.as_mut(),
                     &args.hub,
                     &args.filter,
                     args.clock.as_ref(),
                     &args.seq,
                     &args.device_id,
-                );
+                ) {
+                    Ok(()) => {
+                        if prev_err.take().is_some() {
+                            let ctx = SourceHealthCtx {
+                                hub: &args.hub,
+                                filter: &args.filter,
+                                clock: args.clock.as_ref(),
+                                seq: &args.seq,
+                                health_template: &args.health_template,
+                            };
+                            emit_source_health(&ctx, src.as_ref(), None);
+                        }
+                    }
+                    Err(err) => {
+                        let code = err.code();
+                        if *prev_err != Some(code) {
+                            *prev_err = Some(code);
+                            let ctx = SourceHealthCtx {
+                                hub: &args.hub,
+                                filter: &args.filter,
+                                clock: args.clock.as_ref(),
+                                seq: &args.seq,
+                                health_template: &args.health_template,
+                            };
+                            emit_source_health(&ctx, src.as_ref(), Some(&err));
+                        }
+                    }
+                }
                 *due_slot = Instant::now().checked_add(src.poll_interval());
             }
         }
@@ -204,6 +269,73 @@ fn source_loop(mut args: SourceLoopArgs) {
                 break;
             }
         }
+    }
+}
+
+fn emit_source_health(
+    ctx: &SourceHealthCtx<'_>,
+    src: &dyn TelemetrySource,
+    error: Option<&KitError>,
+) {
+    let ts = ctx.clock.now_timestamp();
+    let stamp = ProtoTimestamp {
+        seconds: ts.as_second(),
+        nanos: ts.subsec_nanosecond(),
+    };
+    let (kind, status, status_reason, gap_reason, gap_reason_other, drop_count) = match error {
+        Some(err) => (
+            KitHealthKind::SourceDegraded as i32,
+            KitSourceStatus::Degraded as i32,
+            KitSourceDegradationReason::SensorError as i32,
+            GapReason::CollectorLoss as i32,
+            Some(err.code().to_owned()),
+            u64::from(matches!(err, KitError::CaptureFilter { .. })),
+        ),
+        None => (
+            KitHealthKind::SourceRecovered as i32,
+            KitSourceStatus::Available as i32,
+            KitSourceDegradationReason::Unspecified as i32,
+            GapReason::Unspecified as i32,
+            None,
+            0,
+        ),
+    };
+
+    let seq = ctx.seq.fetch_add(1, Ordering::Relaxed);
+    let mono_ns = ctx.clock.monotonic_ms().saturating_mul(1_000_000);
+    let health = KitHealth {
+        kind,
+        total_drop_count: drop_count,
+        first_dropped_seq: None,
+        last_dropped_seq: None,
+        window_start: Some(stamp),
+        window_end: Some(stamp),
+        source_gaps: vec![KitSourceGap {
+            control_point: src.control_point() as i32,
+            channel: src.channel() as i32,
+            channel_other: Some(src.name().to_owned()),
+            status,
+            status_reason,
+            gap_reason,
+            gap_reason_other,
+            drop_count,
+            first_dropped_seq: None,
+            last_dropped_seq: None,
+            window_start: Some(stamp),
+            window_end: Some(stamp),
+        }],
+    };
+    let event = build_kit_health_event(
+        ctx.health_template,
+        ctx.clock,
+        format!("evt_kit_{mono_ns}_{seq}"),
+        seq,
+        health,
+    );
+    if let Ok(filtered) = ctx.filter.apply(event)
+        && let Err(_publish_err) = ctx.hub.publish_filtered(filtered)
+    {
+        ctx.hub.close_all();
     }
 }
 
@@ -271,4 +403,149 @@ fn run_single_source(
         hub.publish_filtered(filtered)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::SourceObservation;
+    use grdr_kit_schema::{CaptureLevel, kit_event};
+
+    struct StaticClock;
+
+    impl Clock for StaticClock {
+        fn now_timestamp(&self) -> Timestamp {
+            Timestamp::UNIX_EPOCH
+        }
+
+        fn monotonic_ms(&self) -> u64 {
+            100
+        }
+    }
+
+    struct FlakySource {
+        step: u64,
+        poll_interval: Duration,
+    }
+
+    impl TelemetrySource for FlakySource {
+        fn name(&self) -> &'static str {
+            "flaky-test"
+        }
+
+        fn poll_interval(&self) -> Duration {
+            self.poll_interval
+        }
+
+        fn poll(&mut self) -> Result<Vec<SourceObservation>, KitError> {
+            self.step = self.step.saturating_add(1);
+            match self.step {
+                1 => Err(KitError::Discovery {
+                    detail: "read failure".to_owned(),
+                }),
+                _ => Ok(Vec::new()),
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_instance_drop_shuts_down_and_joins_worker_thread() {
+        let cfg = KitConfig::new(vec![0x11u8; 32], vec![0x22u8; 32]).with_sources(Vec::new());
+        let rt = spawn_runtime(
+            cfg,
+            Arc::new(crate::os_fs::ReadOnlyOsFs),
+            Arc::new(StaticClock),
+        )
+        .expect("spawn empty runtime");
+        let stop_state = Arc::clone(&rt.stop_state);
+        drop(rt);
+        let stopped = *stop_state.0.lock().expect("lock stop_state");
+        assert!(stopped, "Drop for RuntimeInstance must signal worker stop");
+    }
+
+    #[test]
+    fn source_loop_emits_source_degraded_and_recovered_health_events() {
+        let filter = Arc::new(
+            CaptureFilter::new(CaptureLevel::Metadata, &[0x11u8; 32], &[0x22u8; 32])
+                .expect("capture filter"),
+        );
+        let clock: Arc<dyn Clock> = Arc::new(StaticClock);
+        let health_template = HealthEnvelopeTemplate {
+            kit_version: version().to_owned(),
+            host_id: "host".to_owned(),
+            user_id: None,
+        };
+        let hub = SubscriberHub::new(
+            SubscriberHubConfig {
+                capacity: 16,
+                max_subscribers: 4,
+                max_sources: 4,
+                gap_cadence_ms: 100,
+            },
+            Arc::clone(&filter),
+            Arc::clone(&clock),
+            health_template.clone(),
+        );
+        let rx = hub.subscribe().expect("subscribe");
+        let stop_state = Arc::new((Mutex::new(false), Condvar::new()));
+        let worker_stop = Arc::clone(&stop_state);
+        let worker_hub = hub.clone();
+
+        let worker = thread::spawn(move || {
+            source_loop(SourceLoopArgs {
+                sources: vec![Box::new(FlakySource {
+                    step: 0,
+                    poll_interval: Duration::from_millis(5),
+                })],
+                hub: worker_hub,
+                filter,
+                clock,
+                seq: Arc::new(AtomicU64::new(1)),
+                health_template,
+                device_id: "host".to_owned(),
+                idle_wait_ms: 10,
+                stop_state: worker_stop,
+            });
+        });
+
+        let mut degraded = None;
+        let mut recovered = None;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && (degraded.is_none() || recovered.is_none()) {
+            if let Some(ev) = rx
+                .recv_timeout(Duration::from_millis(50))
+                .expect("recv_timeout")
+                && let Some(kit_event::Payload::KitHealth(health)) = ev.payload
+            {
+                if health.kind == KitHealthKind::SourceDegraded as i32 {
+                    degraded = Some(health);
+                } else if health.kind == KitHealthKind::SourceRecovered as i32 {
+                    recovered = Some(health);
+                }
+            }
+        }
+
+        if let Ok(mut flag) = stop_state.0.lock() {
+            *flag = true;
+            stop_state.1.notify_all();
+        }
+        hub.close_all();
+        worker.join().expect("join worker");
+
+        let deg = degraded.expect("expected SourceDegraded event");
+        assert_eq!(deg.source_gaps.len(), 1);
+        assert_eq!(deg.source_gaps[0].status, KitSourceStatus::Degraded as i32);
+        assert_eq!(
+            deg.source_gaps[0].status_reason,
+            KitSourceDegradationReason::SensorError as i32
+        );
+        assert_eq!(
+            deg.source_gaps[0].gap_reason_other.as_deref(),
+            Some(crate::error::CODE_DISCOVERY)
+        );
+
+        let rec = recovered.expect("expected SourceRecovered event");
+        assert_eq!(rec.source_gaps.len(), 1);
+        assert_eq!(rec.source_gaps[0].status, KitSourceStatus::Available as i32);
+    }
 }

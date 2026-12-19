@@ -199,7 +199,7 @@ pub fn hook_status_with_catalogue(
             RegularEntryKind::Missing => continue,
             RegularEntryKind::File => {
                 let val = read_json(path, fs).map_err(|e| format!("GRDR-AGENTS-0002: {e}"))?;
-                if json_contains_hook_command(&val, &manifest.hook.root_key, hook_command) {
+                if json_contains_hook_command(&val, &manifest.hook.root_key, hook_command)? {
                     installed = true;
                     break;
                 }
@@ -465,7 +465,7 @@ pub fn uninstall_hook_with_catalogue(
     let raw = read_existing_regular_config(&config_path, fs)?;
     let mut root: Value = serde_json::from_str(&raw)
         .map_err(|e| format!("invalid JSON in {}: {e}", config_path.display()))?;
-    let changed = remove_grdr_entries(&mut root, manifest, cmd_to_strip);
+    let changed = remove_grdr_entries(&mut root, manifest, cmd_to_strip)?;
     let preview_json = serde_json::to_string_pretty(&root)
         .map_err(|e| format!("failed serializing config: {e}"))?;
     if changed {

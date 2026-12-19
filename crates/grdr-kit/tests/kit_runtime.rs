@@ -1,26 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! End-to-end runtime integration tests for `grdr-kit` covering lifecycle, discovery, signed
-//! vendor declarations, bounded queues with `KitHealth` gap events, and P8 capture redaction.
+//! End-to-end runtime integration tests for `grdr-kit` covering lifecycle, concurrency,
+//! `ReadOnlyOsFs`, discovery, signed vendor declarations, bounded queues with `KitHealth` gap
+//! events, and P8 capture levels.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, mpsc};
 use std::time::{Duration, Instant};
 
 use grdr_crypto::{SigningKeypair, encode_lower_hex, hmac_sha256};
+use grdr_discover::abom::{DiffState, ObservedAgentState, PresenceState, reconcile_inventory_diff};
 use grdr_discover::catalogue::AgentCatalogue;
 use grdr_discover::discover::{IdentityHints, ProgramIdentity};
 use grdr_kit::{
-    AgentDeclaration, AgentDeclarationToml, AgentDiscoveryKind, CODE_CAPTURE_FILTER,
-    CODE_CONFIG_REJECTED, CODE_DECLARATION_INVALID, CODE_INVALID_STATE, CODE_RESOURCE_EXCEEDED,
-    CaptureLevel, DiscoveryRoots, DiscoverySourceConfig, Kit, KitConfig, KitError, KitLifecycle,
-    KitSourceSpec, SignedAgentDeclaration, kit_event, version,
+    AgentDeclaration, AgentDeclarationToml, AgentDiscoveryKind, CODE_ABI_MISMATCH,
+    CODE_CAPTURE_FILTER, CODE_CONFIG_REJECTED, CODE_DECLARATION_INVALID, CODE_INVALID_ARGUMENT,
+    CODE_INVALID_STATE, CODE_RESOURCE_EXCEEDED, CaptureLevel, DiscoveryRoots,
+    DiscoverySourceConfig, Kit, KitConfig, KitError, KitLifecycle, KitSourceSpec,
+    SignedAgentDeclaration, abi_version, check_abi_version, kit_event, version,
 };
 use grdr_kit_schema::{KitEvent, KitHealthKind};
 use grdr_ports::{Clock, LocalFsPort, RegularEntryKind};
@@ -51,7 +55,11 @@ impl LocalFsPort for TestLocalFs {
         if self.inspect_nofollow(path)? != RegularEntryKind::File {
             return Err("not a regular file".into());
         }
-        let bytes = fs::read(path).map_err(|e| e.to_string())?;
+        let file = fs::File::open(path).map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
             return Err("file exceeds max_bytes".into());
         }
@@ -189,6 +197,21 @@ where
     }
 }
 
+fn assert_strictly_monotonic_seq(events: &[KitEvent]) {
+    let seqs: Vec<u64> = events
+        .iter()
+        .map(|ev| ev.envelope.as_ref().expect("envelope present").seq)
+        .collect();
+    for pair in seqs.windows(2) {
+        if let [prev, next] = pair {
+            assert!(
+                prev < next,
+                "expected strictly monotonic seq, observed {seqs:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn lifecycle_transitions_and_wrong_state_errors_behave_explicitly() {
     assert!(!version().is_empty());
@@ -233,7 +256,6 @@ fn lifecycle_transitions_and_wrong_state_errors_behave_explicitly() {
     assert_eq!(over_err.code(), CODE_RESOURCE_EXCEEDED);
     drop(subs);
 
-    let cb_err: Arc<Mutex<Option<KitError>>> = Arc::new(Mutex::new(None));
     let _rx = kit.subscribe().expect("resubscribe succeeds after drop");
     kit.stop().expect("stop transitions Running -> Stopped");
     assert_eq!(kit.state(), KitLifecycle::Stopped);
@@ -247,47 +269,85 @@ fn lifecycle_transitions_and_wrong_state_errors_behave_explicitly() {
         .expect("subscribe while Stopped must fail");
     assert_eq!(sub_stopped.code(), CODE_INVALID_STATE);
 
-    // Restart succeeds once Stopped.
+    // Restart succeeds once Stopped and empty queue returns Ok(None).
     kit.restart_with_ports(cfg, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
         .expect("restart from Stopped succeeds");
     assert_eq!(kit.state(), KitLifecycle::Running);
     let rx2 = kit.subscribe().expect("subscribe after restart");
-    assert!(rx2.recv_timeout(Duration::from_millis(20)).is_ok());
+    assert_eq!(rx2.try_recv().expect("try_recv succeeds"), None);
 
-    // Verify reentrant stop inside callback returns GRDR-KIT-0004 cleanly.
+    // Verify subscribe_callback delivers events and reentrant stop returns GRDR-KIT-0004 cleanly.
     let kit_arc = Arc::new(kit);
     let kit_cb = Arc::clone(&kit_arc);
-    let err_slot = Arc::clone(&cb_err);
+    let (cb_tx, cb_rx) = mpsc::channel::<(String, KitError)>();
     fs::create_dir_all(tmp.home().join(".claude")).expect("trigger discovery event");
     let _handle = kit_arc
-        .subscribe_callback(move |_ev| {
-            let mut guard = err_slot.lock().expect("lock cb_err");
-            if guard.is_none() {
-                *guard = Some(
-                    kit_cb
-                        .stop()
-                        .expect_err("stop from callback must return InvalidState"),
-                );
+        .subscribe_callback(move |ev| {
+            if let Some(kit_event::Payload::AgentDetected(d)) = &ev.payload {
+                let err = kit_cb
+                    .stop()
+                    .expect_err("stop from callback must return InvalidState");
+                let _ = cb_tx.send((d.agent_slug.clone(), err));
             }
         })
         .expect("subscribe_callback succeeds");
 
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        if cb_err.lock().expect("lock cb_err").is_some() {
-            break;
-        }
-        assert!(Instant::now() < deadline, "callback did not observe event");
-        std::thread::sleep(Duration::from_millis(15));
-    }
-    assert_eq!(
-        cb_err.lock().expect("lock").as_ref().map(KitError::code),
-        Some(CODE_INVALID_STATE)
-    );
+    let (slug, cb_err) = cb_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("callback did not deliver AgentDetected");
+    assert_eq!(slug, "claude-code");
+    assert_eq!(cb_err.code(), CODE_INVALID_STATE);
+
     kit_arc
         .stop()
         .expect("outer stop succeeds after callback returns");
     assert_eq!(kit_arc.state(), KitLifecycle::Stopped);
+}
+
+#[test]
+fn concurrent_restart_with_ports_serializes_without_leaking_workers() {
+    let tmp = TempWorkspace::new("concurrent-restart");
+    let cfg = fast_discovery_config(tmp.roots());
+    let kit = Arc::new(
+        Kit::start_with_ports(
+            cfg.clone(),
+            Arc::new(TestLocalFs),
+            Arc::new(TestClock::new()),
+        )
+        .expect("start kit"),
+    );
+    kit.stop().expect("stop kit");
+    assert_eq!(kit.state(), KitLifecycle::Stopped);
+
+    let workers = 4usize;
+    let barrier = Arc::new(Barrier::new(workers));
+    let mut handles = Vec::with_capacity(workers);
+    for _ in 0..workers {
+        let k = Arc::clone(&kit);
+        let b = Arc::clone(&barrier);
+        let c = cfg.clone();
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            k.restart_with_ports(c, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
+        }));
+    }
+
+    let mut ok_count = 0usize;
+    let mut invalid_state_count = 0usize;
+    for handle in handles {
+        match handle.join().expect("restart thread join") {
+            Ok(()) => ok_count += 1,
+            Err(err) => {
+                assert_eq!(err.code(), CODE_INVALID_STATE);
+                invalid_state_count += 1;
+            }
+        }
+    }
+
+    assert_eq!(ok_count, 1, "exactly one concurrent restart must succeed");
+    assert_eq!(invalid_state_count, workers - 1);
+    assert_eq!(kit.state(), KitLifecycle::Running);
+    kit.stop().expect("clean stop after concurrent restart");
 }
 
 #[test]
@@ -307,7 +367,6 @@ fn discovery_emits_initial_appear_and_disappear_events_read_only() {
         .expect("catalogue agent 2")
         .clone();
 
-    // Seed initial agent root before Kit::start so initial snapshot reports it.
     let initial_state_dir = tmp.home().join(&initial_agent.routes.state_dirs[0]);
     fs::create_dir_all(&initial_state_dir).expect("create initial agent dir");
 
@@ -325,9 +384,16 @@ fn discovery_emits_initial_appear_and_disappear_events_read_only() {
             Some(kit_event::Payload::AgentDetected(d)) if d.agent_slug == initial_agent.id
         )
     });
-    assert!(initial_ev.identity.is_some());
+    let initial_ident = initial_ev.identity.as_ref().expect("identity present");
+    assert_eq!(
+        initial_ident
+            .executable
+            .as_ref()
+            .expect("executable ref")
+            .executable_path,
+        None
+    );
 
-    // Create second agent config with hook command installed; verify Hook discovery kind & read-only.
     let dyn_cfg_rel = dynamic_agent
         .routes
         .config_paths
@@ -357,6 +423,7 @@ fn discovery_emits_initial_appear_and_disappear_events_read_only() {
         Some(kit_event::Payload::AgentDetected(d)) => {
             assert_eq!(d.discovery_kind, AgentDiscoveryKind::Hook as i32);
             assert!(!d.vendor_declared);
+            assert!(d.install_path.is_some());
         }
         other => panic!("expected AgentDetected, got {other:?}"),
     }
@@ -366,7 +433,6 @@ fn discovery_emits_initial_appear_and_disappear_events_read_only() {
         "discovery must remain strictly read-only"
     );
 
-    // Remove the dynamic agent root/config -> AgentRemoved.
     fs::remove_file(&dyn_cfg_path).expect("remove config");
     let dyn_state_dir = tmp.home().join(&dynamic_agent.routes.state_dirs[0]);
     if dyn_state_dir.exists() {
@@ -388,9 +454,10 @@ fn discovery_emits_initial_appear_and_disappear_events_read_only() {
 }
 
 #[test]
-fn signed_vendor_declaration_emits_events_and_tampered_declaration_fails_closed() {
+fn signed_vendor_declaration_preserves_canonical_id_and_fails_closed_on_tamper() {
     let tmp = TempWorkspace::new("vendor-decl");
     let keypair = SigningKeypair::from_seed([0x99u8; 32]);
+    let expected_program_id = "pkg:pypi:acme-invoice-triage@1.4.0";
     let toml_decl = AgentDeclarationToml {
         schema: "grdr.agent/v1alpha1".to_owned(),
         slug: "acme-invoice-bot".to_owned(),
@@ -411,6 +478,22 @@ fn signed_vendor_declaration_emits_events_and_tampered_declaration_fails_closed(
         identity_proof: grdr_discover::abom_decl::IdentityProofLevel::SelfAsserted,
     };
 
+    // Verify ProgramIdentity::from_canonical_id reconciles without drift.
+    let agent_decl = toml_decl.to_agent_declaration();
+    let obs = ObservedAgentState {
+        agent_id: agent_decl.agent_id.clone(),
+        program_identity: ProgramIdentity::from_canonical_id(expected_program_id),
+        presence: PresenceState::InstalledOnly,
+        observed_signer: None,
+        observed_hosts: BTreeSet::new(),
+        observed_artifacts: BTreeMap::new(),
+    };
+    let diff = reconcile_inventory_diff(&[agent_decl], &[obs]);
+    assert_eq!(diff.len(), 1);
+    assert_eq!(diff[0].diff_state, DiffState::DeclaredAndInstalled);
+    assert!(diff[0].drift_kinds.is_empty());
+    assert_eq!(diff[0].program_id, expected_program_id);
+
     let signed =
         SignedAgentDeclaration::sign_toml(&toml_decl, vec![".acme-invoice".to_owned()], &keypair)
             .expect("sign vendor declaration");
@@ -428,7 +511,7 @@ fn signed_vendor_declaration_emits_events_and_tampered_declaration_fails_closed(
     .expect("tampered signature must be refused");
     assert_eq!(err.code(), CODE_DECLARATION_INVALID);
 
-    // Valid signed declaration yields AgentDetected when its probe path appears and AgentRemoved when removed.
+    // Valid signed declaration yields AgentDetected and AgentRemoved with exact expected_program_id.
     let valid_cfg = fast_discovery_config(tmp.roots()).with_host_declarations(vec![signed]);
     let kit = Kit::start_with_ports(valid_cfg, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
         .expect("valid signed declaration starts");
@@ -449,26 +532,117 @@ fn signed_vendor_declaration_emits_events_and_tampered_declaration_fails_closed(
         }
         other => panic!("unexpected payload: {other:?}"),
     }
+    let detected_exe = ev
+        .identity
+        .as_ref()
+        .and_then(|i| i.executable.as_ref())
+        .expect("detected executable ref");
+    assert_eq!(detected_exe.identity, expected_program_id);
+    assert_eq!(detected_exe.executable_path, None);
 
     fs::remove_dir_all(tmp.home().join(".acme-invoice")).expect("remove declared agent path");
-    wait_for_event(&rx, Duration::from_secs(3), |ev| {
+    let removed = wait_for_event(&rx, Duration::from_secs(3), |ev| {
         matches!(
             &ev.payload,
             Some(kit_event::Payload::AgentRemoved(r)) if r.agent_slug == "acme-invoice-bot"
         )
     });
+    let removed_exe = removed
+        .identity
+        .as_ref()
+        .and_then(|i| i.executable.as_ref())
+        .expect("removed executable ref");
+    assert_eq!(removed_exe.identity, expected_program_id);
 
     kit.stop().expect("stop kit");
 }
 
 #[test]
-fn slow_subscriber_bounds_queue_to_capacity_and_emits_kit_health_gap_event() {
+fn catalogue_declaration_collision_preserves_catalogue_metadata_and_ignores_absent_agent() {
+    let keypair = SigningKeypair::from_seed([0x44u8; 32]);
+    let catalogue_decl = SignedAgentDeclaration::sign(
+        AgentDeclaration {
+            agent_id: "claude-code".to_owned(),
+            expected_program_id: None,
+            expected_signer: None,
+            allowed_hosts: BTreeSet::new(),
+            approved_artifacts: BTreeMap::new(),
+        },
+        Vec::new(),
+        &keypair,
+    )
+    .expect("sign catalogue declaration");
+
+    // 1. Absent catalogue agent with empty probe_paths must NOT emit false-positive AgentDetected.
+    let tmp_absent = TempWorkspace::new("collision-absent");
+    let absent_cfg = fast_discovery_config(tmp_absent.roots())
+        .with_host_declarations(vec![catalogue_decl.clone()]);
+    let kit_absent = Kit::start_with_ports(
+        absent_cfg,
+        Arc::new(TestLocalFs),
+        Arc::new(TestClock::new()),
+    )
+    .expect("start absent kit");
+    let rx_absent = kit_absent.subscribe().expect("subscribe");
+    assert_eq!(rx_absent.try_recv().expect("try_recv"), None);
+    kit_absent.stop().expect("stop absent kit");
+
+    // 2. Present catalogue agent preserves Hook/Config discovery_kind and install_path without duplicates.
+    let tmp_present = TempWorkspace::new("collision-present");
+    let claude_cfg = tmp_present.home().join(".claude/settings.json");
+    fs::create_dir_all(claude_cfg.parent().expect("parent")).expect("create .claude");
+    fs::write(
+        &claude_cfg,
+        r#"{"hooks":{"PreToolUse":[{"command":"grdr-hook"}]}}"#,
+    )
+    .expect("write claude settings");
+
+    let present_cfg =
+        fast_discovery_config(tmp_present.roots()).with_host_declarations(vec![catalogue_decl]);
+    let kit_present = Kit::start_with_ports(
+        present_cfg,
+        Arc::new(TestLocalFs),
+        Arc::new(TestClock::new()),
+    )
+    .expect("start present kit");
+    let rx_present = kit_present.subscribe().expect("subscribe");
+
+    let mut events = Vec::new();
+    while let Some(ev) = rx_present.try_recv().expect("try_recv") {
+        events.push(ev);
+    }
+    let claude_events: Vec<&KitEvent> = events
+        .iter()
+        .filter(|ev| {
+            matches!(
+                &ev.payload,
+                Some(kit_event::Payload::AgentDetected(d)) if d.agent_slug == "claude-code"
+            )
+        })
+        .collect();
+    assert_eq!(
+        claude_events.len(),
+        1,
+        "must emit exactly one AgentDetected without duplicating catalogue+declaration"
+    );
+    match &claude_events[0].payload {
+        Some(kit_event::Payload::AgentDetected(d)) => {
+            assert_eq!(d.discovery_kind, AgentDiscoveryKind::Hook as i32);
+            assert!(d.vendor_declared);
+            assert!(d.install_path.is_some());
+        }
+        other => panic!("unexpected payload: {other:?}"),
+    }
+    kit_present.stop().expect("stop present kit");
+}
+
+#[test]
+fn slow_subscriber_bounds_queue_to_capacity_and_emits_monotonic_kit_health() {
     let tmp = TempWorkspace::new("overflow");
     let keypair = SigningKeypair::from_seed([0x33u8; 32]);
     let capacity = 4usize;
     let total_agents = 9usize;
 
-    // Build 9 bare vendor declarations (no probe_paths -> all 9 emit immediately on start snapshot).
     let mut decls = Vec::with_capacity(total_agents);
     for idx in 0..total_agents {
         let decl = AgentDeclaration {
@@ -489,19 +663,25 @@ fn slow_subscriber_bounds_queue_to_capacity_and_emits_kit_health_gap_event() {
     let kit = Kit::start_with_ports(cfg, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
         .expect("start kit");
 
-    // Pre-subscribe queue saw 9 events and bounded to capacity = 4 -> 5 drops.
     let slow_rx = kit.subscribe().expect("subscribe");
-    assert!(
-        slow_rx.len() <= capacity,
-        "slow queue length {} exceeded capacity {capacity}",
-        slow_rx.len()
-    );
     assert_eq!(slow_rx.len(), capacity);
 
     let mut received = Vec::new();
     while let Some(ev) = slow_rx.try_recv().expect("try_recv succeeds") {
         received.push(ev);
     }
+
+    // Verify strict per-stream seq monotonicity [1, 2, 3, 4, 5] with KitHealth first.
+    assert_strictly_monotonic_seq(&received);
+    let seqs: Vec<u64> = received
+        .iter()
+        .map(|ev| ev.envelope.as_ref().expect("env").seq)
+        .collect();
+    assert_eq!(seqs, vec![1, 2, 3, 4, 5]);
+    assert!(matches!(
+        received[0].payload,
+        Some(kit_event::Payload::KitHealth(_))
+    ));
 
     let health = received
         .iter()
@@ -532,6 +712,412 @@ fn slow_subscriber_bounds_queue_to_capacity_and_emits_kit_health_gap_event() {
     assert_eq!(detected_count, capacity);
 
     kit.stop().expect("stop kit");
+}
+
+#[test]
+fn multi_subscriber_isolation_keeps_healthy_subscriber_gap_free() {
+    let tmp = TempWorkspace::new("multi-sub");
+    let catalogue = AgentCatalogue::embedded().expect("embedded catalogue");
+    let state_dirs: Vec<String> = catalogue
+        .agents()
+        .iter()
+        .filter_map(|a| a.routes.state_dirs.first().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .take(5)
+        .collect();
+    assert!(state_dirs.len() >= 5, "expected at least 5 distinct agents");
+
+    let cfg = fast_discovery_config(tmp.roots())
+        .with_queue_capacity(2)
+        .with_gap_report_cadence_ms(1);
+    let kit = Kit::start_with_ports(cfg, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
+        .expect("start kit");
+
+    let fast_rx = kit.subscribe().expect("subscribe fast");
+    let slow_rx = kit.subscribe().expect("subscribe slow");
+
+    let mut fast_events = Vec::new();
+    for dir in &state_dirs[..4] {
+        fs::create_dir_all(tmp.home().join(dir)).expect("create agent dir");
+        let ev = wait_for_event(&fast_rx, Duration::from_secs(2), |ev| {
+            matches!(ev.payload, Some(kit_event::Payload::AgentDetected(_)))
+        });
+        fast_events.push(ev);
+    }
+
+    // Wait until slow_rx has buffered the latest events before draining.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while slow_rx.len() < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let mut slow_events = Vec::new();
+    while let Some(ev) = slow_rx.try_recv().expect("try_recv slow") {
+        slow_events.push(ev);
+    }
+    assert_strictly_monotonic_seq(&slow_events);
+    let slow_health = slow_events
+        .iter()
+        .find_map(|ev| match &ev.payload {
+            Some(kit_event::Payload::KitHealth(h)) => Some(h.clone()),
+            _ => None,
+        })
+        .expect("slow subscriber observed overflow KitHealth");
+    assert_eq!(slow_health.total_drop_count, 2);
+    assert_eq!(slow_health.first_dropped_seq, Some(1));
+    assert_eq!(slow_health.last_dropped_seq, Some(2));
+
+    // Trigger one more event and confirm fast_rx stays contiguous with zero KitHealth phantom gaps.
+    fs::create_dir_all(tmp.home().join(&state_dirs[4])).expect("create 5th agent dir");
+    fast_events.push(wait_for_event(&fast_rx, Duration::from_secs(2), |ev| {
+        matches!(ev.payload, Some(kit_event::Payload::AgentDetected(_)))
+    }));
+    slow_events.push(wait_for_event(&slow_rx, Duration::from_secs(2), |ev| {
+        matches!(ev.payload, Some(kit_event::Payload::AgentDetected(_)))
+    }));
+
+    assert_strictly_monotonic_seq(&fast_events);
+    assert_strictly_monotonic_seq(&slow_events);
+    let fast_seqs: Vec<u64> = fast_events
+        .iter()
+        .map(|ev| ev.envelope.as_ref().expect("env").seq)
+        .collect();
+    assert_eq!(fast_seqs, vec![1, 2, 3, 4, 5]);
+    assert!(
+        fast_events
+            .iter()
+            .all(|ev| !matches!(ev.payload, Some(kit_event::Payload::KitHealth(_)))),
+        "healthy fast subscriber must never see KitHealth or phantom sequence gaps"
+    );
+
+    let slow_seqs: Vec<u64> = slow_events
+        .iter()
+        .map(|ev| ev.envelope.as_ref().expect("env").seq)
+        .collect();
+    assert_eq!(slow_seqs, vec![1, 2, 3, 4]);
+
+    kit.stop().expect("stop kit");
+}
+
+#[test]
+fn real_read_only_os_fs_kit_start_handles_regular_oversized_and_unsafe_paths() {
+    let tmp = TempWorkspace::new("osfs-e2e");
+    let limits = load_embedded_limits().expect("embedded limits");
+    let (p_key, d_key) = test_keys();
+
+    // Seed an agent with a normal config file and verify Kit::start uses ReadOnlyOsFs end-to-end.
+    let claude_cfg = tmp.home().join(".claude/settings.json");
+    fs::create_dir_all(claude_cfg.parent().expect("parent")).expect("create .claude");
+    fs::write(
+        &claude_cfg,
+        r#"{"hooks":{"PreToolUse":[{"command":"grdr-hook"}]}}"#,
+    )
+    .expect("write claude settings");
+
+    // Seed an oversized config file for cursor (> discovery_max_config_bytes); hook scan ignores it safely.
+    let cursor_cfg = tmp.home().join(".cursor/mcp.json");
+    fs::create_dir_all(cursor_cfg.parent().expect("parent")).expect("create .cursor");
+    let oversized_len =
+        usize::try_from(limits.kit.discovery_max_config_bytes).expect("fits usize") + 128;
+    let mut big = vec![b' '; oversized_len];
+    let prefix = br#"{"hooks":{"PreToolUse":[{"command":"grdr-hook"}]}}"#;
+    if let Some(head) = big.get_mut(..prefix.len()) {
+        head.copy_from_slice(prefix);
+    }
+    fs::write(&cursor_cfg, big).expect("write oversized cursor config");
+
+    // Seed an unsafe symlink/junction state dir for codex -> must NOT be detected via ReadOnlyOsFs.
+    let unsafe_target = tmp.root.join("codex-target");
+    fs::create_dir_all(&unsafe_target).expect("create codex target dir");
+    let codex_dir = tmp.home().join(".codex");
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&codex_dir)
+            .arg(&unsafe_target)
+            .output()
+            .expect("spawn mklink /J");
+        assert!(out.status.success(), "mklink /J failed");
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&unsafe_target, &codex_dir).expect("create symlink");
+    }
+
+    let cfg = KitConfig::new(p_key, d_key).with_sources(vec![KitSourceSpec::Discovery(
+        DiscoverySourceConfig {
+            interval_ms: Some(limits.kit.discovery_min_interval_ms),
+            hook_command: "grdr-hook".to_owned(),
+            root_overrides: Some(tmp.roots()),
+        },
+    )]);
+    let kit = Kit::start(cfg).expect("Kit::start with ReadOnlyOsFs succeeds");
+    let rx = kit.subscribe().expect("subscribe");
+
+    let claude_ev = wait_for_event(&rx, Duration::from_secs(2), |ev| {
+        matches!(
+            &ev.payload,
+            Some(kit_event::Payload::AgentDetected(d)) if d.agent_slug == "claude-code"
+        )
+    });
+    match claude_ev.payload {
+        Some(kit_event::Payload::AgentDetected(d)) => {
+            assert_eq!(d.discovery_kind, AgentDiscoveryKind::Hook as i32);
+        }
+        other => panic!("unexpected payload: {other:?}"),
+    }
+
+    let cursor_ev = wait_for_event(&rx, Duration::from_secs(2), |ev| {
+        matches!(
+            &ev.payload,
+            Some(kit_event::Payload::AgentDetected(d)) if d.agent_slug == "cursor"
+        )
+    });
+    match cursor_ev.payload {
+        Some(kit_event::Payload::AgentDetected(d)) => {
+            assert_ne!(
+                d.discovery_kind,
+                AgentDiscoveryKind::Hook as i32,
+                "oversized config must not be parsed as Hook"
+            );
+        }
+        other => panic!("unexpected payload: {other:?}"),
+    }
+
+    assert_eq!(
+        rx.try_recv().expect("try_recv after initial snapshot"),
+        None,
+        "unsafe symlink/junction .codex directory must not emit AgentDetected"
+    );
+
+    kit.stop().expect("stop kit");
+}
+
+#[test]
+fn config_and_declaration_pinning_boundaries_fail_closed() {
+    let limits = load_embedded_limits().expect("embedded limits");
+    let tmp = TempWorkspace::new("config-bounds");
+    let (p_key, d_key) = test_keys();
+    let keypair = SigningKeypair::from_seed([0x55u8; 32]);
+    let other_keypair = SigningKeypair::from_seed([0x66u8; 32]);
+
+    // 1. GRDR-KIT-0001 InvalidArgument on invalid sign() arguments.
+    let bad_slug = AgentDeclaration {
+        agent_id: "../bad".to_owned(),
+        expected_program_id: None,
+        expected_signer: None,
+        allowed_hosts: BTreeSet::new(),
+        approved_artifacts: BTreeMap::new(),
+    };
+    let sign_err = SignedAgentDeclaration::sign(bad_slug, Vec::new(), &keypair)
+        .expect_err("invalid slug must fail with InvalidArgument");
+    assert_eq!(sign_err.code(), CODE_INVALID_ARGUMENT);
+
+    let ok_decl = AgentDeclaration {
+        agent_id: "acme-bot".to_owned(),
+        expected_program_id: None,
+        expected_signer: None,
+        allowed_hosts: BTreeSet::new(),
+        approved_artifacts: BTreeMap::new(),
+    };
+    let bad_probe =
+        SignedAgentDeclaration::sign(ok_decl.clone(), vec!["../escape".to_owned()], &keypair)
+            .expect_err("unsafe probe path must fail with InvalidArgument");
+    assert_eq!(bad_probe.code(), CODE_INVALID_ARGUMENT);
+
+    // 2. GRDR-KIT-0002 AbiMismatch checks.
+    assert!(check_abi_version(0).is_ok());
+    assert!(check_abi_version(abi_version()).is_ok());
+    assert_eq!(
+        check_abi_version(0x0001_0000)
+            .expect_err("major mismatch")
+            .code(),
+        CODE_ABI_MISMATCH
+    );
+    assert_eq!(
+        check_abi_version(abi_version() + 1)
+            .expect_err("higher minor mismatch")
+            .code(),
+        CODE_ABI_MISMATCH
+    );
+    let abi_cfg = fast_discovery_config(tmp.roots()).with_expected_abi(0x0001_0000);
+    assert_eq!(
+        Kit::start_with_ports(abi_cfg, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
+            .err()
+            .expect("expected_abi mismatch fails")
+            .code(),
+        CODE_ABI_MISMATCH
+    );
+
+    // 3. Bounds: max_sources, discovery_min_interval_ms, gap_report_cadence_ms==0, queue_capacity,
+    //    local_endpoint, control-char hook_command.
+    let too_many_sources = KitConfig::new(p_key.clone(), d_key.clone()).with_sources(vec![
+        KitSourceSpec::Discovery(DiscoverySourceConfig::default());
+        limits.kit.max_sources + 1
+    ]);
+    assert_eq!(
+        Kit::start_with_ports(
+            too_many_sources,
+            Arc::new(TestLocalFs),
+            Arc::new(TestClock::new())
+        )
+        .err()
+        .expect("max_sources exceeded")
+        .code(),
+        CODE_RESOURCE_EXCEEDED
+    );
+
+    let too_fast_interval =
+        KitConfig::new(p_key.clone(), d_key.clone()).with_sources(vec![KitSourceSpec::Discovery(
+            DiscoverySourceConfig {
+                interval_ms: Some(limits.kit.discovery_min_interval_ms - 1),
+                hook_command: "grdr-hook".to_owned(),
+                root_overrides: Some(tmp.roots()),
+            },
+        )]);
+    assert_eq!(
+        Kit::start_with_ports(
+            too_fast_interval,
+            Arc::new(TestLocalFs),
+            Arc::new(TestClock::new())
+        )
+        .err()
+        .expect("below min interval")
+        .code(),
+        CODE_CONFIG_REJECTED
+    );
+
+    let zero_gap = fast_discovery_config(tmp.roots()).with_gap_report_cadence_ms(0);
+    assert_eq!(
+        Kit::start_with_ports(zero_gap, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
+            .err()
+            .expect("zero gap cadence")
+            .code(),
+        CODE_CONFIG_REJECTED
+    );
+
+    for bad_cap in [0usize, limits.kit.queue_capacity + 1] {
+        let bad_q = fast_discovery_config(tmp.roots()).with_queue_capacity(bad_cap);
+        assert_eq!(
+            Kit::start_with_ports(bad_q, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
+                .err()
+                .expect("invalid queue_capacity")
+                .code(),
+            CODE_CONFIG_REJECTED
+        );
+    }
+
+    for bad_ep in ["", "   ", "pipe\nbad"] {
+        let bad_ep_cfg = fast_discovery_config(tmp.roots()).with_local_endpoint(bad_ep);
+        assert_eq!(
+            Kit::start_with_ports(
+                bad_ep_cfg,
+                Arc::new(TestLocalFs),
+                Arc::new(TestClock::new())
+            )
+            .err()
+            .expect("invalid local_endpoint")
+            .code(),
+            CODE_CONFIG_REJECTED
+        );
+    }
+
+    // 4. Declaration limits: max_declaration_bytes, unsafe probe_paths, duplicate agent_id, pinning.
+    let signed_ok = SignedAgentDeclaration::sign(ok_decl.clone(), Vec::new(), &keypair).unwrap();
+    let mut forged_probe = signed_ok.clone();
+    forged_probe.probe_paths = vec!["../secret".to_owned()];
+    assert_eq!(
+        Kit::start_with_ports(
+            fast_discovery_config(tmp.roots()).with_host_declarations(vec![forged_probe]),
+            Arc::new(TestLocalFs),
+            Arc::new(TestClock::new()),
+        )
+        .err()
+        .expect("unsafe probe_paths")
+        .code(),
+        CODE_DECLARATION_INVALID
+    );
+
+    let huge_decl = SignedAgentDeclaration::sign(
+        AgentDeclaration {
+            agent_id: "huge-bot".to_owned(),
+            expected_program_id: Some("x".repeat(limits.kit.max_declaration_bytes + 64)),
+            expected_signer: None,
+            allowed_hosts: BTreeSet::new(),
+            approved_artifacts: BTreeMap::new(),
+        },
+        Vec::new(),
+        &keypair,
+    )
+    .expect("sign oversized declaration");
+    assert_eq!(
+        Kit::start_with_ports(
+            fast_discovery_config(tmp.roots()).with_host_declarations(vec![huge_decl]),
+            Arc::new(TestLocalFs),
+            Arc::new(TestClock::new()),
+        )
+        .err()
+        .expect("oversized declaration")
+        .code(),
+        CODE_DECLARATION_INVALID
+    );
+
+    let dup_decl = SignedAgentDeclaration::sign(ok_decl, Vec::new(), &other_keypair).unwrap();
+    assert_eq!(
+        Kit::start_with_ports(
+            fast_discovery_config(tmp.roots())
+                .with_host_declarations(vec![signed_ok.clone(), dup_decl]),
+            Arc::new(TestLocalFs),
+            Arc::new(TestClock::new()),
+        )
+        .err()
+        .expect("duplicate agent_id")
+        .code(),
+        CODE_DECLARATION_INVALID
+    );
+
+    // Trust pinning allowlist checks.
+    let bad_pin =
+        fast_discovery_config(tmp.roots()).with_trusted_declaration_keys(vec![" not-b64 ".into()]);
+    assert_eq!(
+        Kit::start_with_ports(bad_pin, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
+            .err()
+            .expect("malformed pinned key")
+            .code(),
+        CODE_CONFIG_REJECTED
+    );
+
+    let empty_pin = fast_discovery_config(tmp.roots())
+        .with_trusted_declaration_keys(Vec::new())
+        .with_host_declarations(vec![signed_ok.clone()]);
+    assert_eq!(
+        Kit::start_with_ports(empty_pin, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
+            .err()
+            .expect("empty pin allowlist must reject declarations")
+            .code(),
+        CODE_DECLARATION_INVALID
+    );
+
+    let wrong_pin = fast_discovery_config(tmp.roots())
+        .with_trusted_declaration_keys(vec![other_keypair.public_key_b64()])
+        .with_host_declarations(vec![signed_ok.clone()]);
+    assert_eq!(
+        Kit::start_with_ports(wrong_pin, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
+            .err()
+            .expect("untrusted key must fail")
+            .code(),
+        CODE_DECLARATION_INVALID
+    );
+
+    let valid_pin = fast_discovery_config(tmp.roots())
+        .with_trusted_declaration_keys(vec![keypair.public_key_b64()])
+        .with_host_declarations(vec![signed_ok]);
+    let pinned_kit =
+        Kit::start_with_ports(valid_pin, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
+            .expect("pinned key must succeed");
+    pinned_kit.stop().expect("stop pinned kit");
 }
 
 #[test]
@@ -596,7 +1182,7 @@ fn default_metadata_capture_level_withholds_content_and_pseudonymises_identifier
         redaction
             .withheld_fields
             .iter()
-            .any(|f| f.contains("display_path") || f.contains("executable_path"))
+            .any(|f| f.contains("display_path"))
     );
 
     let ident = ev.identity.as_ref().expect("identity present");
@@ -608,7 +1194,7 @@ fn default_metadata_capture_level_withholds_content_and_pseudonymises_identifier
     let exe = ident.executable.as_ref().expect("executable present");
     assert_eq!(
         exe.executable_path, None,
-        "executable_path is content.argument and must be withheld at metadata"
+        "config files must not populate executable_path"
     );
 
     match &ev.payload {
@@ -628,7 +1214,90 @@ fn default_metadata_capture_level_withholds_content_and_pseudonymises_identifier
         other => panic!("expected AgentDetected, got {other:?}"),
     }
 
-    // Also verify digest key sanity check stays distinct from error code regressions.
     let _ = (d_key, CODE_CAPTURE_FILTER);
     kit.stop().expect("stop kit");
+}
+
+#[test]
+fn capture_levels_redacted_arguments_redacted_content_and_full_content_enforce_p8() {
+    let tmp = TempWorkspace::new("privacy-levels");
+    let claude_cfg = tmp.home().join(".claude/settings.json");
+    fs::create_dir_all(claude_cfg.parent().expect("parent")).expect("create .claude");
+    fs::write(&claude_cfg, "{}").expect("write config");
+    let raw_norm = claude_cfg.to_string_lossy().replace('\\', "/");
+    let (p_key, _) = test_keys();
+    let expected_host_hmac = encode_lower_hex(&hmac_sha256(&p_key, b"dev-host-alpha"));
+    let expected_user_hmac = encode_lower_hex(&hmac_sha256(&p_key, b"alice"));
+    let expected_path_hmac = encode_lower_hex(&hmac_sha256(&p_key, raw_norm.as_bytes()));
+
+    for (level, level_str, expect_pseudo, expect_body_withheld) in [
+        (
+            CaptureLevel::RedactedArguments,
+            "redacted_arguments",
+            true,
+            true,
+        ),
+        (
+            CaptureLevel::RedactedContent,
+            "redacted_content",
+            true,
+            false,
+        ),
+        (CaptureLevel::FullContent, "full_content", false, false),
+    ] {
+        let cfg = fast_discovery_config(tmp.roots()).with_capture_level(level);
+        let kit = Kit::start_with_ports(cfg, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
+            .expect("start kit");
+        let rx = kit.subscribe().expect("subscribe");
+        let ev = wait_for_event(&rx, Duration::from_secs(2), |ev| {
+            matches!(
+                &ev.payload,
+                Some(kit_event::Payload::AgentDetected(d)) if d.agent_slug == "claude-code"
+            )
+        });
+        let env = ev.envelope.as_ref().expect("envelope");
+        let redaction = env.redaction.as_ref().expect("redaction");
+        assert_eq!(redaction.capture_level, level_str);
+        assert_eq!(
+            redaction
+                .withheld_classes
+                .contains(&"content.body".to_owned()),
+            expect_body_withheld
+        );
+        assert!(
+            !redaction
+                .withheld_classes
+                .contains(&"content.argument".to_owned())
+        );
+
+        let ident = ev.identity.as_ref().expect("identity");
+        let exe = ident.executable.as_ref().expect("executable");
+        assert_eq!(
+            exe.executable_path, None,
+            "config path must never leak into executable_path even at {level_str}"
+        );
+
+        let install = match &ev.payload {
+            Some(kit_event::Payload::AgentDetected(d)) => {
+                d.install_path.as_ref().expect("install_path")
+            }
+            other => panic!("expected AgentDetected, got {other:?}"),
+        };
+        assert_eq!(install.display_path.as_deref(), Some(raw_norm.as_str()));
+
+        if expect_pseudo {
+            assert_eq!(env.host_pseudonym, expected_host_hmac);
+            assert_eq!(
+                ident.user_pseudonym.as_deref(),
+                Some(expected_user_hmac.as_str())
+            );
+            assert_eq!(install.path_digest, expected_path_hmac);
+        } else {
+            assert_eq!(env.host_pseudonym, "dev-host-alpha");
+            assert_eq!(ident.user_pseudonym.as_deref(), Some("alice"));
+            assert_eq!(install.path_digest, raw_norm);
+        }
+
+        kit.stop().expect("stop kit");
+    }
 }

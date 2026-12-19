@@ -29,6 +29,14 @@ pub(crate) trait TelemetrySource: Send {
     fn name(&self) -> &'static str;
     fn poll_interval(&self) -> Duration;
     fn poll(&mut self) -> Result<Vec<SourceObservation>, KitError>;
+
+    fn control_point(&self) -> ControlPoint {
+        ControlPoint::Sensor
+    }
+
+    fn channel(&self) -> ChannelKind {
+        ChannelKind::Other
+    }
 }
 
 pub(crate) fn build_sources(
