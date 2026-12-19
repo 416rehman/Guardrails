@@ -9,6 +9,7 @@
 # server.api.listen                   GRDR_SERVER_BIND
 # server.api.web_dir                  GRDR_WEB_DIR
 # server.api.token_file               GRDR_API_TOKEN_FILE         GRDR_API_TOKEN carries the value
+# server.api.allowed_origins          GRDR_API_ALLOWED_ORIGINS    browser origins that may call the API; comma-separated in the environment
 # server.operator.host                GRDR_OPERATOR_HOST          Operator Plane TLS hostname
 # server.operator.listen              GRDR_OPERATOR_BIND
 # server.operator.web_dir             GRDR_OPERATOR_WEB_DIR
@@ -42,6 +43,7 @@ profile = "embedded"
 
 [server.api]
 listen = "127.0.0.1:8787"
+allowed_origins = []
 
 [server.operator]
 listen = "127.0.0.1:44444"
