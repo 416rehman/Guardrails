@@ -17,7 +17,7 @@ use grdr_proto::buffa::Enumeration as _;
 use grdr_proto::common::{
     ActionClass as ProtoActionClass, CollectionKind, ControlPoint as ProtoControlPoint,
 };
-use grdr_proto::wire_lookup::{enum_from_json_wire_or_proto, enum_from_wire_or_proto};
+use grdr_proto::wire_lookup::parse_enum_json;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
@@ -268,22 +268,13 @@ fn bad_action_class() -> Response {
 }
 
 fn parse_action_class(val: &Value) -> Option<ActionClass> {
-    enum_from_json_wire_or_proto::<ProtoActionClass>("grdr.common.v1alpha1.ActionClass", val)
+    parse_enum_json::<ProtoActionClass>(val)
         .filter(|&v| v != ProtoActionClass::Unspecified)
         .and_then(|v| proto_to_action_class(v.into()))
 }
 
 fn parse_control_point(val: &Value) -> Option<ControlPoint> {
-    if let Some(cp) =
-        enum_from_json_wire_or_proto::<ProtoControlPoint>("grdr.common.v1alpha1.ControlPoint", val)
-            .filter(|&v| v != ProtoControlPoint::Unspecified)
-    {
-        return proto_to_control_point(cp.into());
-    }
-    let raw = val.as_str()?.trim();
-    let alt = raw.replace('_', "-");
-    enum_from_wire_or_proto("grdr.common.v1alpha1.ControlPoint", &alt)
-        .and_then(ProtoControlPoint::from_i32)
+    parse_enum_json::<ProtoControlPoint>(val)
         .filter(|&v| v != ProtoControlPoint::Unspecified)
         .and_then(|v| proto_to_control_point(v.into()))
 }

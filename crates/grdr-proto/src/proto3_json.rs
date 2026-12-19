@@ -22,31 +22,34 @@ pub const DEFAULT_MAX_JSON_DEPTH: usize = 64;
 pub struct ProtoJsonOptions {
     pub reject_unknown_fields: bool,
     pub reject_legacy_wire_enums: bool,
+    /// Decode an enum name this build does not know as the field default (repeated entries are
+    /// dropped) instead of failing, so an older client survives an additive server enum value.
+    pub ignore_unknown_enum_values: bool,
     pub max_depth: usize,
 }
 
 /// Error returned when a JSON payload violates proto3 JSON mapping rules.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ProtoJsonError {
-    #[error("unknown JSON field `{field}` in `{message}`")]
+    #[error("GRDR-PROTO-0005: unknown JSON field `{field}` in `{message}`")]
     UnknownField { message: String, field: String },
-    #[error("duplicate JSON key `{key}`")]
+    #[error("GRDR-PROTO-0006: duplicate JSON key `{key}`")]
     DuplicateKey { key: String },
     #[error(
-        "non-canonical enum value `{value}` for `{enum_type}` on field `{field}`; use canonical protobuf enum names"
+        "GRDR-PROTO-0007: non-canonical enum value `{value}` for `{enum_type}` on field `{field}`; use canonical protobuf enum names"
     )]
     NonCanonicalEnum {
         enum_type: String,
         field: String,
         value: String,
     },
-    #[error("invalid JSON shape for `{context}`: {detail}")]
+    #[error("GRDR-PROTO-0008: invalid JSON shape for `{context}`: {detail}")]
     InvalidShape { context: String, detail: String },
-    #[error("JSON nesting depth exceeded {0}")]
+    #[error("GRDR-PROTO-0009: JSON nesting depth exceeded {0}")]
     DepthExceeded(usize),
-    #[error("malformed JSON payload: {0}")]
+    #[error("GRDR-PROTO-0010: malformed JSON payload: {0}")]
     MalformedJson(String),
-    #[error("embedded descriptor schema unavailable: {0}")]
+    #[error("GRDR-PROTO-0011: embedded descriptor schema unavailable: {0}")]
     SchemaUnavailable(#[from] ProtoError),
 }
 
@@ -57,25 +60,33 @@ impl ProtoJsonOptions {
         Self {
             reject_unknown_fields: true,
             reject_legacy_wire_enums: true,
+            ignore_unknown_enum_values: false,
             max_depth: DEFAULT_MAX_JSON_DEPTH,
         }
     }
 
     /// Server-side setting while `#941` console migration is open: enforces strict unknown-key
     /// rejection while translating legacy lowercase `(wire_name)` enum values to canonical names.
+    /// Exit: follow-up issue #1200 switches the server to `strict()` once the console sends
+    /// canonical names.
     pub const fn server_pre_941_compat() -> Self {
         Self {
             reject_unknown_fields: true,
             reject_legacy_wire_enums: false,
+            ignore_unknown_enum_values: false,
             max_depth: DEFAULT_MAX_JSON_DEPTH,
         }
     }
 
-    /// Disables unknown-field and legacy-enum checks (negative self-test control).
-    pub const fn lenient_for_test() -> Self {
+    /// First-party client decoding of server replies. Keeps the empty-body, duplicate-key and
+    /// depth checks but tolerates unknown fields and enum names, so an older device keeps working
+    /// after an additive server change (docs/design/23: first-party clients tolerate unknown
+    /// fields and enum values). Strict rejection (ADR-0058) applies to server input only.
+    pub const fn client_tolerant() -> Self {
         Self {
             reject_unknown_fields: false,
             reject_legacy_wire_enums: false,
+            ignore_unknown_enum_values: true,
             max_depth: DEFAULT_MAX_JSON_DEPTH,
         }
     }
@@ -112,13 +123,9 @@ where
         serde_json::from_slice(bytes).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))?;
 
     let msg_fqn = strip_leading_dot(M::FULL_NAME);
-    let mutated = validate_message_value(schema, msg_fqn, &mut val, opts, 1)?;
+    validate_message_value(schema, msg_fqn, &mut val, opts, 1)?;
 
-    if mutated {
-        serde_json::from_value(val).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))
-    } else {
-        serde_json::from_slice(bytes).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))
-    }
+    serde_json::from_value(val).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))
 }
 
 /// Encodes a generated `buffa` message as canonical proto3 JSON bytes (lowerCamelCase fields,
@@ -265,6 +272,11 @@ fn validate_field_value(
             })?;
         let next_depth = depth.saturating_add(1);
         let mut mutated = false;
+        if field.kind == FieldType::Enum && opts.ignore_unknown_enum_values {
+            let before = arr.len();
+            arr.retain(|item| !is_unknown_enum_name(schema, &field.type_name, item));
+            mutated = arr.len() != before;
+        }
         for item in arr.iter_mut() {
             if validate_singular_value(schema, field_key, field, item, opts, next_depth)? {
                 mutated = true;
@@ -310,6 +322,13 @@ fn validate_enum_value(
     if enum_schema.canonical_to_number.contains_key(raw_str) {
         return Ok(false);
     }
+    if !enum_schema.wire_to_canonical.contains_key(raw_str) {
+        if opts.ignore_unknown_enum_values {
+            *val = Value::from(0);
+            return Ok(true);
+        }
+        return Ok(false);
+    }
     if let Some(canonical) = enum_schema.wire_to_canonical.get(raw_str) {
         if opts.reject_legacy_wire_enums {
             return Err(ProtoJsonError::NonCanonicalEnum {
@@ -322,4 +341,12 @@ fn validate_enum_value(
         return Ok(true);
     }
     Ok(false)
+}
+
+fn is_unknown_enum_name(schema: &DescriptorSchema, enum_fqn: &str, val: &Value) -> bool {
+    let (Some(name), Some(enum_schema)) = (val.as_str(), schema.enums.get(enum_fqn)) else {
+        return false;
+    };
+    !enum_schema.canonical_to_number.contains_key(name)
+        && !enum_schema.wire_to_canonical.contains_key(name)
 }

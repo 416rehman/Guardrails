@@ -1695,7 +1695,7 @@ async fn connect_json_rejects_unknown_fields_with_invalid_argument_and_accepts_s
         decode_payload_with_options::<GetSessionRequest>(
             WireEncoding::Json,
             bad_raw.as_bytes(),
-            ProtoJsonOptions::lenient_for_test(),
+            ProtoJsonOptions::client_tolerant(),
         )
         .is_ok()
     );

@@ -183,7 +183,7 @@ pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse,
     }
     let message: pb::DeviceCheckinResponse = grdr_proto::proto3_json::decode_proto3_json_slice(
         reply_bytes,
-        grdr_proto::proto3_json::ProtoJsonOptions::strict(),
+        grdr_proto::proto3_json::ProtoJsonOptions::client_tolerant(),
     )
     .map_err(|e| WireError::Codec(format!("check-in reply is not Connect JSON: {e}")))?;
     let codec = |e: String| WireError::Codec(format!("check-in reply field invalid: {e}"));
@@ -297,6 +297,20 @@ mod tests {
             grdr_model::verify_pack(pack, &decoded.trusted_keys),
             grdr_model::SignatureStatus::Verified
         );
+    }
+
+    #[test]
+    fn decode_tolerates_fields_a_newer_server_adds() {
+        let fleet = SigningKeypair::generate().expect("fleet");
+        let reply = sample_reply(&fleet);
+        let mut json: serde_json::Value =
+            serde_json::to_value(checkin_reply_to_proto(&reply)).expect("encode");
+        let root = json.as_object_mut().expect("object");
+        root.insert("fieldFromNewerServer".into(), serde_json::json!({"a": 1}));
+        let bytes = serde_json::to_vec(&json).expect("encode");
+        assert_eq!(decode_checkin_reply(&bytes).expect("decode"), reply);
+        let dup = br#"{"device":{},"device":{}}"#;
+        assert!(decode_checkin_reply(dup).is_err());
     }
 
     #[test]

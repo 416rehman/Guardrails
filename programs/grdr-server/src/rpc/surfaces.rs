@@ -51,7 +51,7 @@ pub async fn list_review_queue(State(state): State<AppState>, request: Request<B
             let rev = revision_for_ctx(&state, &auth, CollectionKind::ReviewQueue, &req.bucket);
             let mut out = state
                 .list_review_queue(&auth.tenant_id, &req.bucket, &req.search)
-                .await;
+                .await?;
             out.revision = Some(rev.clone()).into();
             Ok((out, Some(rev)))
         },

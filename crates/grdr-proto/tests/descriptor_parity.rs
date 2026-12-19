@@ -29,7 +29,7 @@ use grdr_proto::proto3_json::{
 };
 use grdr_proto::unknown_fields::KnownFieldTags;
 use grdr_proto::wire_lookup::{
-    enum_from_json_wire_or_proto, enum_from_wire_exact, enum_from_wire_or_proto, enum_to_wire_name,
+    enum_from_wire_exact, enum_from_wire_or_proto, enum_to_wire_name, parse_enum_json,
 };
 
 fn audit_wire_to_rust(raw: u64) -> Result<AuditClass, String> {
@@ -1208,8 +1208,43 @@ fn proto3_json_rejects_unknown_fields_and_control_fails_when_lenient() {
     // Negative control proving toggling off unknown-field rejection allows the bad payload.
     let allowed_when_lenient = decode_proto3_json_slice::<
         grdr_proto::api::activity::GetSessionRequest,
-    >(bad, ProtoJsonOptions::lenient_for_test());
+    >(bad, ProtoJsonOptions::client_tolerant());
     assert!(allowed_when_lenient.is_ok());
+}
+
+#[test]
+fn proto3_json_client_tolerant_decodes_future_fields_and_enum_names() {
+    let future = br#"{"title":"t","description":"d","mode":"MODE_FROM_THE_FUTURE","reasonTemplate":"r","newField":{"x":1}}"#;
+    assert!(
+        decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+            future,
+            ProtoJsonOptions::strict(),
+        )
+        .is_err()
+    );
+    let decoded = decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+        future,
+        ProtoJsonOptions::client_tolerant(),
+    )
+    .expect("client_tolerant must accept unknown fields and enum names");
+    assert_eq!(decoded.mode.to_i32(), 0);
+    assert_eq!(decoded.title, "t");
+
+    let dup = br#"{"title":"a","title":"b"}"#;
+    assert!(matches!(
+        decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+            dup,
+            ProtoJsonOptions::client_tolerant(),
+        ),
+        Err(ProtoJsonError::DuplicateKey { .. })
+    ));
+    assert!(
+        decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+            b"",
+            ProtoJsonOptions::client_tolerant(),
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -1268,16 +1303,12 @@ fn proto3_json_strict_rejects_wire_name_enums_while_pre_941_compat_translates_th
         Some("block")
     );
     assert_eq!(
-        enum_from_json_wire_or_proto::<Verdict>(
-            "grdr.common.v1alpha1.Verdict",
-            &serde_json::json!("allow"),
+        parse_enum_json::<Verdict>(&serde_json::json!("allow"),
         ),
         Some(Verdict::Allow)
     );
     assert_eq!(
-        enum_from_json_wire_or_proto::<Verdict>(
-            "grdr.common.v1alpha1.Verdict",
-            &serde_json::json!(1),
+        parse_enum_json::<Verdict>(&serde_json::json!(1),
         ),
         Some(Verdict::Allow)
     );
@@ -1316,7 +1347,7 @@ fn proto3_json_rejects_empty_duplicate_keys_and_excess_depth() {
         for opts in [
             ProtoJsonOptions::strict(),
             ProtoJsonOptions::server_pre_941_compat(),
-            ProtoJsonOptions::lenient_for_test(),
+            ProtoJsonOptions::client_tolerant(),
         ] {
             let err = decode_proto3_json_slice::<grdr_proto::api::activity::GetSessionRequest>(
                 empty, opts,
@@ -1437,6 +1468,68 @@ fn generated_api_and_operator_messages_preserve_unknown_binary_wire_fields() {
     assert!(op_decoded.otlp_enabled);
     assert_eq!(op_decoded.__buffa_unknown_fields.len(), 2);
     assert_eq!(op_decoded.encode_to_vec(), op_wire);
+}
+
+/// Cross-realm field types that exist today; #1202 removes them and empties this list.
+const CROSS_REALM_FIELD_EXCEPTIONS: &[&str] = &[
+    "grdr.api.tenancy.v1alpha1.SupportGrant",
+    "grdr.api.overview.v1alpha1.InsightTile",
+    "grdr.api.overview.v1alpha1.SetupStep",
+    "grdr.api.overview.v1alpha1.GetHealthResponse",
+];
+
+fn realm_of(full_name: &str) -> Option<&'static str> {
+    if full_name.starts_with("grdr.api.") {
+        Some("api")
+    } else if full_name.starts_with("grdr.operator.") {
+        Some("operator")
+    } else {
+        None
+    }
+}
+
+fn walk_cross_realm_fields(
+    owner: &str,
+    msg: &MessageDescriptor,
+    found: &mut Vec<(String, String)>,
+) {
+    let owner_realm = realm_of(owner);
+    for field in &msg.fields {
+        let target = field.type_name.trim_start_matches('.');
+        if let (Some(a), Some(b)) = (owner_realm, realm_of(target))
+            && a != b
+        {
+            found.push((format!("{owner}.{}", field.name), target.to_owned()));
+        }
+    }
+    for nested in &msg.nested_messages {
+        walk_cross_realm_fields(&format!("{owner}.{}", nested.name), nested, found);
+    }
+}
+
+#[test]
+fn no_message_field_crosses_realms_beyond_the_tracked_exceptions() {
+    let set = load_embedded_descriptor_set().expect("embedded descriptor set");
+    let mut found = Vec::new();
+    for file in &set.files {
+        for msg in &file.messages {
+            walk_cross_realm_fields(&format!("{}.{}", file.package, msg.name), msg, &mut found);
+        }
+    }
+    let unexpected: Vec<_> = found
+        .iter()
+        .filter(|(_, target)| !CROSS_REALM_FIELD_EXCEPTIONS.contains(&target.as_str()))
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "fields embed a message of the other realm: {unexpected:?}"
+    );
+    for exception in CROSS_REALM_FIELD_EXCEPTIONS {
+        assert!(
+            found.iter().any(|(_, target)| target == exception),
+            "stale exception `{exception}`: remove it from CROSS_REALM_FIELD_EXCEPTIONS"
+        );
+    }
 }
 
 #[test]

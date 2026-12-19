@@ -17,11 +17,10 @@ use grdr_model::{
 };
 use grdr_proto::api::inventory::CreateDeploymentKeyRequest;
 use grdr_proto::api::response::{DecideApprovalRequest, UpdateFindingRequest};
-use grdr_proto::buffa::Enumeration as _;
 use grdr_proto::common::{
     CollectionKind, KillAction as ProtoKillAction, KillScope as ProtoKillScope,
 };
-use grdr_proto::wire_lookup::{enum_from_json_wire_or_proto, enum_from_wire_or_proto};
+use grdr_proto::wire_lookup::parse_enum_json;
 
 use crate::auth::AuthContext;
 use crate::store::AppState;
@@ -339,24 +338,13 @@ pub async fn operation_action(
 }
 
 pub(crate) fn parse_kill_action(val: &Value) -> Option<KillAction> {
-    enum_from_json_wire_or_proto::<ProtoKillAction>("grdr.common.v1alpha1.KillAction", val)
+    parse_enum_json::<ProtoKillAction>(val)
         .filter(|&v| v != ProtoKillAction::Unspecified)
         .and_then(|v| proto_to_kill_action(v.into()))
 }
 
 fn parse_kill_scope(val: &Value) -> Option<KillScope> {
-    if let Some(scope) =
-        enum_from_json_wire_or_proto::<ProtoKillScope>("grdr.common.v1alpha1.KillScope", val)
-            .filter(|&v| v != ProtoKillScope::Unspecified)
-    {
-        return proto_to_kill_scope(scope.into());
-    }
-    let raw = val.as_str()?.trim();
-    if raw.eq_ignore_ascii_case("organization") {
-        return enum_from_wire_or_proto("grdr.common.v1alpha1.KillScope", "organisation")
-            .and_then(ProtoKillScope::from_i32)
-            .filter(|&v| v != ProtoKillScope::Unspecified)
-            .and_then(|v| proto_to_kill_scope(v.into()));
-    }
-    None
+    parse_enum_json::<ProtoKillScope>(val)
+        .filter(|&v| v != ProtoKillScope::Unspecified)
+        .and_then(|v| proto_to_kill_scope(v.into()))
 }

@@ -105,7 +105,7 @@ pub(crate) fn apply_connect_ingest_ack(
     }
     let ack: IngestBatchResponse = grdr_proto::proto3_json::decode_proto3_json_slice(
         body,
-        grdr_proto::proto3_json::ProtoJsonOptions::strict(),
+        grdr_proto::proto3_json::ProtoJsonOptions::client_tolerant(),
     )
     .map_err(|e| UplinkError::AckUnverified {
         reason: format!("Connect IngestBatchResponse JSON invalid: {e}"),

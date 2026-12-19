@@ -28,7 +28,14 @@ pub fn enum_from_wire_or_proto(enum_fqn: &str, raw: &str) -> Option<i32> {
     if let Some(&n) = enm.canonical_lower_to_number.get(&lower) {
         return Some(n);
     }
-    enm.wire_lower_to_number.get(&lower).copied()
+    if let Some(&n) = enm.wire_lower_to_number.get(&lower) {
+        return Some(n);
+    }
+    let dashed = lower.replace('_', "-");
+    enm.wire_lower_to_number
+        .iter()
+        .find(|(wire, _)| wire.replace('_', "-") == dashed)
+        .map(|(_, &n)| n)
 }
 
 /// Resolves a protobuf enum variant number from an exact `(wire_name)` option spelling.
@@ -52,13 +59,81 @@ pub fn enum_to_proto_name(enum_fqn: &str, number: i32) -> Option<&'static str> {
     enm.number_to_canonical.get(&number).map(String::as_str)
 }
 
+/// A generated enum bound to its descriptor full name, so non-Connect edges never type the name
+/// as a string. `wire_lookup_binds_every_proto_enum_to_the_descriptor` checks each binding.
+pub trait ProtoEnum: Enumeration {
+    const FULL_NAME: &'static str;
+}
+
+macro_rules! bind_proto_enums {
+    ($($ty:ident),* $(,)?) => {$(
+        impl ProtoEnum for crate::common::$ty {
+            const FULL_NAME: &'static str = concat!("grdr.common.v1alpha1.", stringify!($ty));
+        }
+    )*};
+}
+
+bind_proto_enums!(ActionClass, ApprovalGrade, ControlPoint, KillAction, KillScope, Mode, Verdict);
+
+/// Parses a canonical proto name or `(wire_name)` string into the generated enum.
+pub fn parse_enum<E: ProtoEnum>(raw: &str) -> Option<E> {
+    enum_from_wire_or_proto(E::FULL_NAME, raw).and_then(E::from_i32)
+}
+
 /// Parses a JSON value (integer tag, canonical proto name, or `(wire_name)` string) into a
-/// generated `buffa::Enumeration` at a non-Connect edge (GitOps or `/v1` REST).
-pub fn enum_from_json_wire_or_proto<E: Enumeration>(enum_fqn: &str, val: &Value) -> Option<E> {
+/// generated enum at a non-Connect edge (GitOps or `/v1` REST).
+pub fn parse_enum_json<E: ProtoEnum>(val: &Value) -> Option<E> {
     if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
         return E::from_i32(n);
     }
-    let raw = val.as_str()?;
-    let num = enum_from_wire_or_proto(enum_fqn, raw)?;
-    E::from_i32(num)
+    parse_enum(val.as_str()?)
+}
+
+/// The `(wire_name)` option of a generated enum variant.
+pub fn wire_name_of<E: ProtoEnum>(value: E) -> Option<&'static str> {
+    enum_to_wire_name(E::FULL_NAME, value.to_i32())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::{ActionClass, ApprovalGrade, ControlPoint, KillAction, KillScope, Mode, Verdict};
+
+    fn check<E: ProtoEnum + 'static>() {
+        let schema = embedded_schema().expect("schema");
+        assert!(
+            schema.enums.contains_key(E::FULL_NAME),
+            "{} missing from proto.binpb",
+            E::FULL_NAME
+        );
+        for &value in E::values() {
+            let proto = value.proto_name();
+            assert_eq!(parse_enum::<E>(proto), Some(value), "{proto}");
+            if value.to_i32() != 0 {
+                let wire = wire_name_of(value).expect("wire name");
+                assert_eq!(parse_enum::<E>(wire), Some(value), "{wire}");
+            }
+        }
+    }
+
+    #[test]
+    fn wire_lookup_binds_every_proto_enum_to_the_descriptor() {
+        check::<ActionClass>();
+        check::<ApprovalGrade>();
+        check::<ControlPoint>();
+        check::<KillAction>();
+        check::<KillScope>();
+        check::<Mode>();
+        check::<Verdict>();
+    }
+
+    #[test]
+    fn separators_in_wire_names_match_either_spelling() {
+        assert_eq!(
+            parse_enum::<ControlPoint>("mcp_broker"),
+            Some(ControlPoint::McpBroker)
+        );
+        assert_eq!(parse_enum::<KillScope>("organization"), None);
+        assert_eq!(parse_enum::<Mode>("nonsense"), None);
+    }
 }

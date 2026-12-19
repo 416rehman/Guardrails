@@ -17,7 +17,7 @@ use grdr_model::{
 };
 use grdr_proto::api::policy::{CreateRuleRequest, UpdateRuleRequest};
 use grdr_proto::common::{CollectionKind, Mode as ProtoMode};
-use grdr_proto::wire_lookup::enum_from_json_wire_or_proto;
+use grdr_proto::wire_lookup::parse_enum_json;
 
 use crate::auth::AuthContext;
 use crate::rpc::revision_for_ctx;
@@ -332,7 +332,7 @@ pub async fn rule_action(
 }
 
 fn parse_mode_value(val: &Value) -> Option<grdr_model::Mode> {
-    enum_from_json_wire_or_proto::<ProtoMode>("grdr.common.v1alpha1.Mode", val)
+    parse_enum_json::<ProtoMode>(val)
         .filter(|&v| v != ProtoMode::Unspecified)
         .and_then(|v| proto_to_mode(v.into()))
 }

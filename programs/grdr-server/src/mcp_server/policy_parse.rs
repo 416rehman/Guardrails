@@ -6,11 +6,10 @@ use std::collections::BTreeSet;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::proto_conv::{proto_to_action_class, proto_to_approval_grade, proto_to_mode};
 use grdr_model::{ActionClass, ApprovalGrade, Mode, PolicyPack, PolicyRule, RuleMatch};
-use grdr_proto::buffa::Enumeration as _;
 use grdr_proto::common::{
     ActionClass as ProtoActionClass, ApprovalGrade as ProtoApprovalGrade, Mode as ProtoMode,
 };
-use grdr_proto::wire_lookup::enum_from_wire_or_proto;
+use grdr_proto::wire_lookup::parse_enum;
 use grdr_schema::limits::ServerRestLimits;
 use serde_json::{Map, Value};
 
@@ -216,24 +215,21 @@ fn parse_proposer_kind(raw: &str) -> Result<ProposerKind, ApiError> {
 }
 
 fn parse_mode(raw: &str) -> Result<Mode, ApiError> {
-    enum_from_wire_or_proto("grdr.common.v1alpha1.Mode", raw)
-        .and_then(ProtoMode::from_i32)
+    parse_enum::<ProtoMode>(raw)
         .filter(|&v| v != ProtoMode::Unspecified)
         .and_then(|v| proto_to_mode(v.into()))
         .ok_or_else(|| invalid_proposal(format!("invalid mode `{raw}`")))
 }
 
 fn parse_grade(raw: &str) -> Result<ApprovalGrade, ApiError> {
-    enum_from_wire_or_proto("grdr.common.v1alpha1.ApprovalGrade", raw)
-        .and_then(ProtoApprovalGrade::from_i32)
+    parse_enum::<ProtoApprovalGrade>(raw)
         .filter(|&v| v != ProtoApprovalGrade::Unspecified)
         .and_then(|v| proto_to_approval_grade(v.into()))
         .ok_or_else(|| invalid_proposal(format!("invalid min_grade `{raw}`")))
 }
 
 fn parse_action_class(raw: &str) -> Result<ActionClass, ApiError> {
-    enum_from_wire_or_proto("grdr.common.v1alpha1.ActionClass", raw)
-        .and_then(ProtoActionClass::from_i32)
+    parse_enum::<ProtoActionClass>(raw)
         .filter(|&v| v != ProtoActionClass::Unspecified)
         .and_then(|v| proto_to_action_class(v.into()))
         .ok_or_else(|| invalid_proposal(format!("invalid action_class `{raw}`")))

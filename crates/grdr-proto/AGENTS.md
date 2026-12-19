@@ -11,7 +11,7 @@ Generated Rust protobuf and Connect types for `grdr.common.v1alpha1`, `grdr.api.
 ## Invariants
 - Offline Cargo builds read only committed `src/gen/` and `descriptors/proto.binpb`; `build.rs` does not invoke `buf` or `protoc` (ADR-0052).
 - `api` and `operator` stay in separate modules (`grdr_proto::api` vs `grdr_proto::operator`) with no shared re-exports across realms.
-- `proto3_json` rejects unknown JSON fields unconditionally in production, accepts both `lowerCamelCase` and `snake_case` field keys, and preserves unknown binary protobuf fields via Buffa `UnknownFields`. While `#941` is open, `ProtoJsonOptions::server_pre_941_compat()` translates legacy `(wire_name)` enum strings; strict enum-only mode is enforced by `ProtoJsonOptions::strict()`.
+- `proto3_json` rejects unknown JSON fields unconditionally in production, accepts both `lowerCamelCase` and `snake_case` field keys, and preserves unknown binary protobuf fields via Buffa `UnknownFields`. While `#941` is open, `ProtoJsonOptions::server_pre_941_compat()` translates legacy `(wire_name)` enum strings (exit tracked by #1200); strict enum-only mode is enforced by `ProtoJsonOptions::strict()`.
 - Builds for `wasm32-unknown-unknown` (ARCH-003): `cargo check --locked --target wasm32-unknown-unknown -p grdr-proto`.
 - Checked or saturating arithmetic: `#![deny(clippy::arithmetic_side_effects)]` at the crate root (ADR-0022).
 - No panic path in non-test code: the workspace clippy deny lints (`unwrap_used`, `expect_used`, `panic`, `indexing_slicing` and the rest of the root table).

@@ -1437,7 +1437,10 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
             },
         });
         drop(g);
-        let queue = state.list_review_queue(other_org, "all", "").await;
+        let queue = state
+            .list_review_queue(other_org, "all", "")
+            .await
+            .expect("review queue");
         queue.clusters[0].id.clone()
     };
 
