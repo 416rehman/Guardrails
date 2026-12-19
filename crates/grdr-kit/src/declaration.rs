@@ -93,7 +93,7 @@ impl SignedAgentDeclaration {
 pub(crate) fn verify_signed_declaration(
     signed: &SignedAgentDeclaration,
     limits: &KitLimits,
-    trusted_key_ids: Option<&BTreeSet<String>>,
+    trusted_key_ids: &BTreeSet<String>,
 ) -> Result<VerifiedDeclaration, KitError> {
     validate_slug_id(&signed.declaration.agent_id, CODE_DECLARATION_INVALID).map_err(|err| {
         KitError::DeclarationInvalid {
@@ -123,17 +123,20 @@ pub(crate) fn verify_signed_declaration(
                 .to_owned(),
         });
     }
-    if let Some(allowlist) = trusted_key_ids {
-        let key_id = public_key_id_b64(signed.public_key_b64.trim()).map_err(|err| {
-            KitError::DeclarationInvalid {
-                detail: format!("invalid Ed25519 verifying key: {err}"),
-            }
-        })?;
-        if !allowlist.contains(&key_id) {
-            return Err(KitError::DeclarationInvalid {
-                detail: "declaration signing key is not in trusted_declaration_keys".to_owned(),
-            });
+    if trusted_key_ids.is_empty() {
+        return Err(KitError::DeclarationInvalid {
+            detail: "host declarations require a non-empty trusted_declaration_keys".to_owned(),
+        });
+    }
+    let key_id = public_key_id_b64(signed.public_key_b64.trim()).map_err(|err| {
+        KitError::DeclarationInvalid {
+            detail: format!("invalid Ed25519 verifying key: {err}"),
         }
+    })?;
+    if !trusted_key_ids.contains(&key_id) {
+        return Err(KitError::DeclarationInvalid {
+            detail: "declaration signing key is not in trusted_declaration_keys".to_owned(),
+        });
     }
     verify_bytes(
         &signed.public_key_b64,

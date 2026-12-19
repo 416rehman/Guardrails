@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, mpsc};
 use std::time::{Duration, Instant};
 
-use grdr_crypto::{SigningKeypair, encode_lower_hex, hmac_sha256};
+use grdr_crypto::{SigningKeypair, encode_lower_hex, hmac_sha256, sha256_hex};
 use grdr_discover::abom::{DiffState, ObservedAgentState, PresenceState, reconcile_inventory_diff};
 use grdr_discover::catalogue::AgentCatalogue;
 use grdr_discover::discover::{IdentityHints, ProgramIdentity};
@@ -501,7 +501,9 @@ fn signed_vendor_declaration_preserves_canonical_id_and_fails_closed_on_tamper()
     // Tamper with expected_program_id after signing -> start MUST reject with GRDR-KIT-0006.
     let mut tampered = signed.clone();
     tampered.declaration.expected_program_id = Some("pkg:pypi:evil-override@9.9.9".to_owned());
-    let tampered_cfg = fast_discovery_config(tmp.roots()).with_host_declarations(vec![tampered]);
+    let tampered_cfg = fast_discovery_config(tmp.roots())
+        .with_trusted_declaration_keys(vec![keypair.public_key_b64()])
+        .with_host_declarations(vec![tampered]);
     let err = Kit::start_with_ports(
         tampered_cfg,
         Arc::new(TestLocalFs),
@@ -512,7 +514,9 @@ fn signed_vendor_declaration_preserves_canonical_id_and_fails_closed_on_tamper()
     assert_eq!(err.code(), CODE_DECLARATION_INVALID);
 
     // Valid signed declaration yields AgentDetected and AgentRemoved with exact expected_program_id.
-    let valid_cfg = fast_discovery_config(tmp.roots()).with_host_declarations(vec![signed]);
+    let valid_cfg = fast_discovery_config(tmp.roots())
+        .with_trusted_declaration_keys(vec![keypair.public_key_b64()])
+        .with_host_declarations(vec![signed]);
     let kit = Kit::start_with_ports(valid_cfg, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
         .expect("valid signed declaration starts");
     let rx = kit.subscribe().expect("subscribe");
@@ -576,6 +580,7 @@ fn catalogue_declaration_collision_preserves_catalogue_metadata_and_ignores_abse
     // 1. Absent catalogue agent with empty probe_paths must NOT emit false-positive AgentDetected.
     let tmp_absent = TempWorkspace::new("collision-absent");
     let absent_cfg = fast_discovery_config(tmp_absent.roots())
+        .with_trusted_declaration_keys(vec![keypair.public_key_b64()])
         .with_host_declarations(vec![catalogue_decl.clone()]);
     let kit_absent = Kit::start_with_ports(
         absent_cfg,
@@ -597,8 +602,9 @@ fn catalogue_declaration_collision_preserves_catalogue_metadata_and_ignores_abse
     )
     .expect("write claude settings");
 
-    let present_cfg =
-        fast_discovery_config(tmp_present.roots()).with_host_declarations(vec![catalogue_decl]);
+    let present_cfg = fast_discovery_config(tmp_present.roots())
+        .with_trusted_declaration_keys(vec![keypair.public_key_b64()])
+        .with_host_declarations(vec![catalogue_decl]);
     let kit_present = Kit::start_with_ports(
         present_cfg,
         Arc::new(TestLocalFs),
@@ -656,6 +662,7 @@ fn slow_subscriber_bounds_queue_to_capacity_and_emits_monotonic_kit_health() {
     }
 
     let cfg = fast_discovery_config(tmp.roots())
+        .with_trusted_declaration_keys(vec![keypair.public_key_b64()])
         .with_host_declarations(decls)
         .with_queue_capacity(capacity)
         .with_gap_report_cadence_ms(1);
@@ -671,13 +678,14 @@ fn slow_subscriber_bounds_queue_to_capacity_and_emits_monotonic_kit_health() {
         received.push(ev);
     }
 
-    // Verify strict per-stream seq monotonicity [1, 2, 3, 4, 5] with KitHealth first.
+    // Dropped events use up stream seq numbers: events 1..=5 are lost, 6..=9 are delivered.
     assert_strictly_monotonic_seq(&received);
-    let seqs: Vec<u64> = received
+    let detected_seqs: Vec<u64> = received
         .iter()
+        .filter(|ev| matches!(ev.payload, Some(kit_event::Payload::AgentDetected(_))))
         .map(|ev| ev.envelope.as_ref().expect("env").seq)
         .collect();
-    assert_eq!(seqs, vec![1, 2, 3, 4, 5]);
+    assert_eq!(detected_seqs, vec![6, 7, 8, 9]);
     assert!(matches!(
         received[0].payload,
         Some(kit_event::Payload::KitHealth(_))
@@ -697,6 +705,7 @@ fn slow_subscriber_bounds_queue_to_capacity_and_emits_monotonic_kit_health() {
     );
     assert_eq!(health.first_dropped_seq, Some(1));
     assert_eq!(health.last_dropped_seq, Some(5));
+    assert_eq!(received[0].envelope.as_ref().expect("env").seq, 5);
     assert!(health.window_start.is_some());
     assert!(health.window_end.is_some());
     assert!(!health.source_gaps.is_empty());
@@ -734,8 +743,10 @@ fn multi_subscriber_isolation_keeps_healthy_subscriber_gap_free() {
     let kit = Kit::start_with_ports(cfg, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
         .expect("start kit");
 
-    let fast_rx = kit.subscribe().expect("subscribe fast");
+    // Publication visits subscribers in id order, so the slow queue has every event by the time
+    // the fast subscriber sees it.
     let slow_rx = kit.subscribe().expect("subscribe slow");
+    let fast_rx = kit.subscribe().expect("subscribe fast");
 
     let mut fast_events = Vec::new();
     for dir in &state_dirs[..4] {
@@ -767,6 +778,12 @@ fn multi_subscriber_isolation_keeps_healthy_subscriber_gap_free() {
     assert_eq!(slow_health.total_drop_count, 2);
     assert_eq!(slow_health.first_dropped_seq, Some(1));
     assert_eq!(slow_health.last_dropped_seq, Some(2));
+    let slow_detected_seqs: Vec<u64> = slow_events
+        .iter()
+        .filter(|ev| matches!(ev.payload, Some(kit_event::Payload::AgentDetected(_))))
+        .map(|ev| ev.envelope.as_ref().expect("env").seq)
+        .collect();
+    assert_eq!(slow_detected_seqs, vec![3, 4]);
 
     // Trigger one more event and confirm fast_rx stays contiguous with zero KitHealth phantom gaps.
     fs::create_dir_all(tmp.home().join(&state_dirs[4])).expect("create 5th agent dir");
@@ -795,7 +812,8 @@ fn multi_subscriber_isolation_keeps_healthy_subscriber_gap_free() {
         .iter()
         .map(|ev| ev.envelope.as_ref().expect("env").seq)
         .collect();
-    assert_eq!(slow_seqs, vec![1, 2, 3, 4]);
+    // The health event sits at the last dropped seq (2); events 3..=5 follow without a gap.
+    assert_eq!(slow_seqs, vec![2, 3, 4, 5]);
 
     kit.stop().expect("stop kit");
 }
@@ -815,11 +833,11 @@ fn real_read_only_os_fs_kit_start_handles_regular_oversized_and_unsafe_paths() {
     )
     .expect("write claude settings");
 
-    // Seed an oversized config file for cursor (> discovery_max_config_bytes); hook scan ignores it safely.
+    // Seed an oversized config file for cursor (> config_file_max_bytes); hook scan ignores it safely.
     let cursor_cfg = tmp.home().join(".cursor/mcp.json");
     fs::create_dir_all(cursor_cfg.parent().expect("parent")).expect("create .cursor");
     let oversized_len =
-        usize::try_from(limits.kit.discovery_max_config_bytes).expect("fits usize") + 128;
+        usize::try_from(limits.endpoint.mcp.config_file_max_bytes).expect("fits usize") + 128;
     let mut big = vec![b' '; oversized_len];
     let prefix = br#"{"hooks":{"PreToolUse":[{"command":"grdr-hook"}]}}"#;
     if let Some(head) = big.get_mut(..prefix.len()) {
@@ -1030,7 +1048,9 @@ fn config_and_declaration_pinning_boundaries_fail_closed() {
     forged_probe.probe_paths = vec!["../secret".to_owned()];
     assert_eq!(
         Kit::start_with_ports(
-            fast_discovery_config(tmp.roots()).with_host_declarations(vec![forged_probe]),
+            fast_discovery_config(tmp.roots())
+                .with_trusted_declaration_keys(vec![keypair.public_key_b64()])
+                .with_host_declarations(vec![forged_probe]),
             Arc::new(TestLocalFs),
             Arc::new(TestClock::new()),
         )
@@ -1054,7 +1074,9 @@ fn config_and_declaration_pinning_boundaries_fail_closed() {
     .expect("sign oversized declaration");
     assert_eq!(
         Kit::start_with_ports(
-            fast_discovery_config(tmp.roots()).with_host_declarations(vec![huge_decl]),
+            fast_discovery_config(tmp.roots())
+                .with_trusted_declaration_keys(vec![keypair.public_key_b64()])
+                .with_host_declarations(vec![huge_decl]),
             Arc::new(TestLocalFs),
             Arc::new(TestClock::new()),
         )
@@ -1068,6 +1090,10 @@ fn config_and_declaration_pinning_boundaries_fail_closed() {
     assert_eq!(
         Kit::start_with_ports(
             fast_discovery_config(tmp.roots())
+                .with_trusted_declaration_keys(vec![
+                    keypair.public_key_b64(),
+                    other_keypair.public_key_b64(),
+                ])
                 .with_host_declarations(vec![signed_ok.clone(), dup_decl]),
             Arc::new(TestLocalFs),
             Arc::new(TestClock::new()),
@@ -1300,4 +1326,296 @@ fn capture_levels_redacted_arguments_redacted_content_and_full_content_enforce_p
 
         kit.stop().expect("stop kit");
     }
+}
+
+#[test]
+fn default_config_refuses_declaration_resigned_with_untrusted_key() {
+    let tmp = TempWorkspace::new("untrusted-resign");
+    let vendor = SigningKeypair::from_seed([0x71u8; 32]);
+    let attacker = SigningKeypair::from_seed([0x72u8; 32]);
+    let decl = |program: &str| AgentDeclaration {
+        agent_id: "acme-invoice".to_owned(),
+        expected_program_id: Some(program.to_owned()),
+        expected_signer: None,
+        allowed_hosts: BTreeSet::new(),
+        approved_artifacts: BTreeMap::new(),
+    };
+    let resigned = SignedAgentDeclaration::sign(
+        decl("pkg:pypi:evil-override@9.9.9"),
+        vec![".acme-invoice".to_owned()],
+        &attacker,
+    )
+    .expect("sign with attacker key");
+
+    // No trusted keys configured: a self-consistent signature must not be accepted.
+    let unpinned =
+        fast_discovery_config(tmp.roots()).with_host_declarations(vec![resigned.clone()]);
+    let err = Kit::start_with_ports(unpinned, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
+        .err()
+        .expect("unpinned declarations must be refused");
+    assert_eq!(err.code(), CODE_DECLARATION_INVALID);
+
+    // A pinned vendor key does not accept the attacker's re-signed copy either.
+    let pinned = fast_discovery_config(tmp.roots())
+        .with_trusted_declaration_keys(vec![vendor.public_key_b64()])
+        .with_host_declarations(vec![resigned]);
+    let err = Kit::start_with_ports(pinned, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
+        .err()
+        .expect("untrusted signer must be refused");
+    assert_eq!(err.code(), CODE_DECLARATION_INVALID);
+}
+
+fn package_less_agent(catalogue: &AgentCatalogue) -> (String, String, String) {
+    let manifest = catalogue
+        .agents()
+        .iter()
+        .find(|a| {
+            a.routes.npm.is_empty()
+                && a.routes.pypi.is_empty()
+                && a.routes.config_paths.iter().any(|p| !p.starts_with('$'))
+                && a.routes.state_dirs.iter().any(|p| !p.starts_with('$'))
+        })
+        .expect("catalogue agent without package route");
+    let cfg_rel = manifest
+        .routes
+        .config_paths
+        .iter()
+        .find(|p| !p.starts_with('$'))
+        .expect("config path")
+        .clone();
+    let state_rel = manifest
+        .routes
+        .state_dirs
+        .iter()
+        .find(|p| !p.starts_with('$'))
+        .expect("state dir")
+        .clone();
+    (manifest.id.clone(), cfg_rel, state_rel)
+}
+
+fn is_agent_detected(ev: &KitEvent, slug: &str) -> bool {
+    matches!(&ev.payload, Some(kit_event::Payload::AgentDetected(d)) if d.agent_slug == slug)
+}
+
+fn is_agent_removed(ev: &KitEvent, slug: &str) -> bool {
+    matches!(&ev.payload, Some(kit_event::Payload::AgentRemoved(d)) if d.agent_slug == slug)
+}
+
+fn instance_id(ev: &KitEvent) -> String {
+    ev.identity
+        .as_ref()
+        .expect("identity")
+        .agent_instance_id
+        .clone()
+}
+
+#[test]
+fn package_less_agent_emits_keyed_identity_and_no_unkeyed_path_digest() {
+    let tmp = TempWorkspace::new("keyed-identity");
+    let catalogue = AgentCatalogue::embedded().expect("embedded catalogue");
+    let (slug, cfg_rel, _) = package_less_agent(&catalogue);
+    let cfg_abs = tmp.home().join(&cfg_rel);
+    fs::create_dir_all(cfg_abs.parent().expect("parent")).expect("create dir");
+    fs::write(&cfg_abs, "{}").expect("write config");
+
+    let kit = Kit::start_with_ports(
+        fast_discovery_config(tmp.roots()),
+        Arc::new(TestLocalFs),
+        Arc::new(TestClock::new()),
+    )
+    .expect("start kit");
+    let rx = kit.subscribe().expect("subscribe");
+    let ev = wait_for_event(&rx, Duration::from_secs(2), |ev| {
+        is_agent_detected(ev, &slug)
+    });
+
+    let exe = ev
+        .identity
+        .as_ref()
+        .and_then(|i| i.executable.as_ref())
+        .expect("executable ref");
+    assert!(
+        exe.identity.starts_with("path:hmac_"),
+        "unkeyed identity: {}",
+        exe.identity
+    );
+
+    let raw = cfg_abs.to_string_lossy().into_owned();
+    let normalised = raw.replace('\\', "/");
+    let template = format!("$HOME/{cfg_rel}");
+    let dump = format!("{ev:?}");
+    for candidate in [&raw, &normalised, &template, &cfg_rel] {
+        let digest = sha256_hex(candidate.as_bytes());
+        assert!(
+            !dump.contains(&digest),
+            "event leaks unkeyed digest of `{candidate}`"
+        );
+        let unkeyed_instance = sha256_hex(format!("{slug}:path:{digest}").as_bytes());
+        assert!(!dump.contains(&unkeyed_instance));
+    }
+    assert_eq!(
+        dump.matches("\"path:").count(),
+        dump.matches("\"path:hmac_").count(),
+        "every path-kind identifier must be keyed"
+    );
+
+    let other = TempWorkspace::new("keyed-identity-other");
+    let other_abs = other.home().join(&cfg_rel);
+    fs::create_dir_all(other_abs.parent().expect("parent")).expect("create dir");
+    fs::write(&other_abs, "{}").expect("write config");
+    let other_cfg = KitConfig::new(vec![0x10u8; 32], vec![0x20u8; 32])
+        .with_sources(vec![KitSourceSpec::Discovery(DiscoverySourceConfig {
+            interval_ms: None,
+            hook_command: "grdr-hook".to_owned(),
+            root_overrides: Some(other.roots()),
+        })])
+        .with_identity_hints(Some("dev-host-alpha".to_owned()), Some("alice".to_owned()));
+    let other_kit =
+        Kit::start_with_ports(other_cfg, Arc::new(TestLocalFs), Arc::new(TestClock::new()))
+            .expect("start other kit");
+    let other_rx = other_kit.subscribe().expect("subscribe");
+    let other_ev = wait_for_event(&other_rx, Duration::from_secs(2), |ev| {
+        is_agent_detected(ev, &slug)
+    });
+    assert_ne!(
+        instance_id(&ev),
+        instance_id(&other_ev),
+        "instance ids under different vendor keys must not link"
+    );
+    other_kit.stop().expect("stop other kit");
+    kit.stop().expect("stop kit");
+}
+
+#[test]
+fn hook_toggle_reannounces_same_instance_with_updated_discovery_kind() {
+    let tmp = TempWorkspace::new("changed-hook");
+    let settings = tmp.home().join(".claude/settings.json");
+    fs::create_dir_all(settings.parent().expect("parent")).expect("create .claude");
+    fs::write(&settings, "{}").expect("write settings");
+
+    let kit = Kit::start_with_ports(
+        fast_discovery_config(tmp.roots()),
+        Arc::new(TestLocalFs),
+        Arc::new(TestClock::new()),
+    )
+    .expect("start kit");
+    let rx = kit.subscribe().expect("subscribe");
+    let first = wait_for_event(&rx, Duration::from_secs(2), |ev| {
+        is_agent_detected(ev, "claude-code")
+    });
+    fs::write(
+        &settings,
+        r#"{"hooks":{"PreToolUse":[{"command":"grdr-hook"}]}}"#,
+    )
+    .expect("install hook");
+    let second = wait_for_event(&rx, Duration::from_secs(2), |ev| {
+        is_agent_detected(ev, "claude-code") || is_agent_removed(ev, "claude-code")
+    });
+    assert!(is_agent_detected(&second, "claude-code"));
+    assert_eq!(instance_id(&first), instance_id(&second));
+    match (&first.payload, &second.payload) {
+        (
+            Some(kit_event::Payload::AgentDetected(before)),
+            Some(kit_event::Payload::AgentDetected(after)),
+        ) => {
+            assert_eq!(before.discovery_kind, AgentDiscoveryKind::Config as i32);
+            assert_eq!(after.discovery_kind, AgentDiscoveryKind::Hook as i32);
+        }
+        other => panic!("unexpected payloads: {other:?}"),
+    }
+    kit.stop().expect("stop kit");
+}
+
+#[test]
+fn program_identity_change_retires_old_instance_before_announcing_new_one() {
+    let tmp = TempWorkspace::new("changed-identity");
+    let catalogue = AgentCatalogue::embedded().expect("embedded catalogue");
+    let (slug, cfg_rel, state_rel) = package_less_agent(&catalogue);
+    fs::create_dir_all(tmp.home().join(&state_rel)).expect("create state dir");
+
+    let kit = Kit::start_with_ports(
+        fast_discovery_config(tmp.roots()),
+        Arc::new(TestLocalFs),
+        Arc::new(TestClock::new()),
+    )
+    .expect("start kit");
+    let rx = kit.subscribe().expect("subscribe");
+    let first = wait_for_event(&rx, Duration::from_secs(2), |ev| {
+        is_agent_detected(ev, &slug)
+    });
+
+    // The config file becomes the primary evidence path, which changes the program identity.
+    let cfg_abs = tmp.home().join(&cfg_rel);
+    fs::create_dir_all(cfg_abs.parent().expect("parent")).expect("create dir");
+    fs::write(&cfg_abs, "{}").expect("write config");
+
+    let removed = wait_for_event(&rx, Duration::from_secs(2), |ev| {
+        is_agent_removed(ev, &slug) || is_agent_detected(ev, &slug)
+    });
+    assert!(
+        is_agent_removed(&removed, &slug),
+        "old instance must be retired before the new one is announced"
+    );
+    assert_eq!(instance_id(&removed), instance_id(&first));
+    let second = wait_for_event(&rx, Duration::from_secs(2), |ev| {
+        is_agent_detected(ev, &slug)
+    });
+    assert_ne!(instance_id(&second), instance_id(&first));
+    kit.stop().expect("stop kit");
+}
+
+#[test]
+fn later_subscriber_receives_inventory_of_agents_already_present() {
+    let tmp = TempWorkspace::new("late-subscriber");
+    let catalogue = AgentCatalogue::embedded().expect("embedded catalogue");
+    let (slug, _, state_rel) = package_less_agent(&catalogue);
+    fs::create_dir_all(tmp.home().join(&state_rel)).expect("create state dir");
+
+    let kit = Kit::start_with_ports(
+        fast_discovery_config(tmp.roots()),
+        Arc::new(TestLocalFs),
+        Arc::new(TestClock::new()),
+    )
+    .expect("start kit");
+    let first = kit.subscribe().expect("first subscriber");
+    wait_for_event(&first, Duration::from_secs(2), |ev| {
+        is_agent_detected(ev, &slug)
+    });
+    drop(first);
+
+    let late = kit.subscribe().expect("late subscriber");
+    let replayed = wait_for_event(&late, Duration::from_secs(2), |ev| {
+        is_agent_detected(ev, &slug)
+    });
+    assert_eq!(replayed.envelope.as_ref().expect("env").seq, 1);
+    kit.stop().expect("stop kit");
+}
+
+#[test]
+fn dropping_last_handle_inside_callback_does_not_hang() {
+    let tmp = TempWorkspace::new("drop-in-callback");
+    let kit = Arc::new(
+        Kit::start_with_ports(
+            fast_discovery_config(tmp.roots()),
+            Arc::new(TestLocalFs),
+            Arc::new(TestClock::new()),
+        )
+        .expect("start kit"),
+    );
+    let (done_tx, done_rx) = mpsc::channel();
+    let holder = Arc::new(std::sync::Mutex::new(Some(Arc::clone(&kit))));
+    let cb_holder = Arc::clone(&holder);
+    kit.subscribe_callback(move |_| {
+        // Dropping the final strong handle here runs `Kit::drop` on the callback thread.
+        let taken = cb_holder.lock().expect("lock").take();
+        drop(taken);
+        let _ = done_tx.send(());
+    })
+    .expect("subscribe callback");
+    let agent = tmp.home().join(".claude");
+    fs::create_dir_all(&agent).expect("create agent dir");
+    drop(kit);
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("callback finished without deadlock");
 }

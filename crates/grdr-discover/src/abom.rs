@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::discover::{ProgramIdentity, canonical_sha256_hex};
 
+/// Schema tag stamped on every [`AgentBom`].
+pub const ABOM_SCHEMA: &str = "grdr.abom.v1alpha1";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PresenceState {
@@ -194,7 +197,7 @@ pub fn build_agent_bom(
         .collect();
     let canonical = serde_json::to_vec(&(&device_id, &components)).unwrap_or_default();
     AgentBom {
-        schema: "grdr.abom.v1alpha1".into(),
+        schema: ABOM_SCHEMA.into(),
         device_id: device_id.into(),
         components,
         bom_digest: canonical_sha256_hex(&canonical),

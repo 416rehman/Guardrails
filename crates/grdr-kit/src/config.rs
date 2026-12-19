@@ -63,7 +63,7 @@ pub struct KitConfig {
     pub catalogue: CatalogueSource,
     /// Signed vendor host agent declarations (`#386`).
     pub host_declarations: Vec<SignedAgentDeclaration>,
-    /// Optional allowlist of Base64-encoded Ed25519 verifying keys trusted for `host_declarations`.
+    /// Base64-encoded Ed25519 verifying keys trusted for `host_declarations`; required when any declaration is supplied.
     pub trusted_declaration_keys: Option<Vec<String>>,
     /// Optional caller-compiled ABI version checked against `grdr_kit::abi_version()`.
     pub expected_abi: Option<u32>,
@@ -367,25 +367,18 @@ pub(crate) fn validate_kit_config(
         Some(ms) => ms,
     };
 
-    let trusted_key_ids = match &cfg.trusted_declaration_keys {
-        None => None,
-        Some(keys) => {
-            let mut ids = BTreeSet::new();
-            for raw_key in keys {
-                let key_id =
-                    public_key_id_b64(raw_key).map_err(|err| KitError::ConfigRejected {
-                        detail: format!("invalid trusted declaration verifying key: {err}"),
-                    })?;
-                ids.insert(key_id);
-            }
-            Some(ids)
-        }
-    };
+    let mut trusted_key_ids = BTreeSet::new();
+    for raw_key in cfg.trusted_declaration_keys.iter().flatten() {
+        let key_id = public_key_id_b64(raw_key).map_err(|err| KitError::ConfigRejected {
+            detail: format!("invalid trusted declaration verifying key: {err}"),
+        })?;
+        trusted_key_ids.insert(key_id);
+    }
 
     let mut verified_declarations = Vec::with_capacity(cfg.host_declarations.len());
     let mut declared_ids = BTreeSet::new();
     for signed in &cfg.host_declarations {
-        let verified = verify_signed_declaration(signed, kit_limits, trusted_key_ids.as_ref())?;
+        let verified = verify_signed_declaration(signed, kit_limits, &trusted_key_ids)?;
         if !declared_ids.insert(verified.declaration.agent_id.clone()) {
             return Err(KitError::DeclarationInvalid {
                 detail: format!(
@@ -403,7 +396,10 @@ pub(crate) fn validate_kit_config(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(detect_device_name);
+        .or_else(detect_device_name)
+        .ok_or_else(|| KitError::ConfigRejected {
+            detail: "device_id is required when COMPUTERNAME and HOSTNAME are unset".to_owned(),
+        })?;
     let user_id = cfg
         .user_id
         .as_deref()
@@ -419,7 +415,7 @@ pub(crate) fn validate_kit_config(
         queue_capacity,
         max_subscribers: kit_limits.max_subscribers,
         default_discovery_interval_ms: kit_limits.discovery_interval_ms,
-        discovery_max_config_bytes: kit_limits.discovery_max_config_bytes,
+        discovery_max_config_bytes: limits.endpoint.mcp.config_file_max_bytes,
         discovery_json_max_depth: limits.endpoint.mcp.json_max_depth,
         gap_report_cadence_ms,
         device_id,
@@ -427,13 +423,12 @@ pub(crate) fn validate_kit_config(
     })
 }
 
-fn detect_device_name() -> String {
+fn detect_device_name() -> Option<String> {
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "local-workstation".to_owned())
 }
 
 fn detect_user_name() -> Option<String> {

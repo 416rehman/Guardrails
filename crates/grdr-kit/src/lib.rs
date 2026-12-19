@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use grdr_ports::{Clock, LocalFsPort};
 
@@ -178,7 +178,7 @@ impl Kit {
                 ),
             });
         }
-        let (receiver, runtime_id, stop_signal, cb_poll_ms) = {
+        let (receiver, runtime_id, stop_signal) = {
             let rt_guard = self.inner.runtime.lock().map_err(|_| KitError::Internal {
                 detail: "runtime lock poisoned".to_owned(),
             })?;
@@ -188,15 +188,14 @@ impl Kit {
                 });
             };
             let rx = rt.hub.subscribe()?;
-            (rx, rt.id, Arc::clone(&rt.stop_state), rt.callback_poll_ms)
+            (rx, rt.id, Arc::clone(&rt.stop_state))
         };
-        let poll_slice = Duration::from_millis(cb_poll_ms);
 
         let handle = thread::Builder::new()
             .name("grdr-kit-callback".to_owned())
             .spawn(move || {
                 loop {
-                    match receiver.recv_timeout(poll_slice) {
+                    match receiver.recv() {
                         Ok(Some(event)) => {
                             ACTIVE_CALLBACK_RUNTIMES.with(|ids| ids.borrow_mut().push(runtime_id));
                             let _guard = CallbackRuntimeGuard { id: runtime_id };
@@ -401,7 +400,12 @@ impl Kit {
                 })?;
             std::mem::take(&mut *cbs)
         };
+        let current = thread::current().id();
         for handle in handles {
+            // A callback that drops the last `Kit` handle runs this on its own thread.
+            if handle.thread().id() == current {
+                continue;
+            }
             let _ = handle.join();
         }
         Ok(())

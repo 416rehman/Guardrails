@@ -7,17 +7,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use grdr_crypto::{domain_hmac_sha256, encode_lower_hex};
 use grdr_discover::abom::{
-    AgentBom, AgentDeclaration, ObservedAgentState, build_agent_bom, reconcile_inventory_diff,
+    ABOM_SCHEMA, AgentBom, AgentDeclaration, ObservedAgentState, build_agent_bom,
+    reconcile_inventory_diff,
 };
 use grdr_discover::abom_decl::{AbomChangeKind, diff_agent_boms};
 use grdr_discover::catalogue::AgentCatalogue;
-use grdr_discover::discover::canonical_sha256_hex;
 use grdr_kit_schema::{
     AgentDetected, AgentDiscoveryKind, AgentRemovalReason, AgentRemoved, ChannelKind, ControlPoint,
     ExecutableRef, KitIdentity, kit_event,
 };
-use grdr_ports::{Clock, LocalFsPort};
+use grdr_ports::LocalFsPort;
 
 use crate::config::{CatalogueSource, DiscoveryRoots, DiscoverySourceConfig, ValidatedKitConfig};
 use crate::declaration::VerifiedDeclaration;
@@ -28,6 +29,8 @@ use crate::error::KitError;
 use crate::source::{SourceObservation, TelemetrySource};
 
 const SOURCE_NAME: &str = "discovery";
+const IDENTITY_HMAC_DOMAIN: &str = "grdr.kit.identity.v1";
+const PUBLIC_PACKAGE_ID_PREFIX: &str = "pkg:";
 
 /// Periodic agent discovery collector emitting `AgentDetected` / `AgentRemoved` observations.
 pub(crate) struct DiscoverySource {
@@ -41,7 +44,7 @@ pub(crate) struct DiscoverySource {
     catalogue: AgentCatalogue,
     declarations: Vec<VerifiedDeclaration>,
     fs: Arc<dyn LocalFsPort>,
-    _clock: Arc<dyn Clock>,
+    pseudonym_key: Vec<u8>,
     previous_bom: Option<AgentBom>,
     previous_meta: BTreeMap<String, SnapshotMeta>,
 }
@@ -52,7 +55,7 @@ impl DiscoverySource {
         cfg: &DiscoverySourceConfig,
         catalogue_source: &CatalogueSource,
         fs: Arc<dyn LocalFsPort>,
-        clock: Arc<dyn Clock>,
+        pseudonym_key: &[u8],
     ) -> Result<Self, KitError> {
         let catalogue = match catalogue_source {
             CatalogueSource::Embedded => {
@@ -79,7 +82,7 @@ impl DiscoverySource {
             catalogue,
             declarations: validated.declarations.clone(),
             fs,
-            _clock: clock,
+            pseudonym_key: pseudonym_key.to_vec(),
             previous_bom: None,
             previous_meta: BTreeMap::new(),
         })
@@ -142,6 +145,32 @@ impl DiscoverySource {
         (observed, declared_list, meta_map)
     }
 
+    fn keyed_hex(&self, payload: &str) -> String {
+        let digest = domain_hmac_sha256(
+            &self.pseudonym_key,
+            IDENTITY_HMAC_DOMAIN,
+            payload.as_bytes(),
+        );
+        encode_lower_hex(&digest).chars().take(32).collect()
+    }
+
+    /// Package ids name public software and pass through; every other id (path, signer or
+    /// declared) leaves the kit only as a keyed digest so it cannot be matched offline.
+    fn outbound_program_id(&self, program_id: &str) -> String {
+        if program_id.starts_with(PUBLIC_PACKAGE_ID_PREFIX) {
+            return program_id.to_owned();
+        }
+        let kind = program_id.split_once(':').map_or("id", |(kind, _)| kind);
+        format!("{kind}:hmac_{}", self.keyed_hex(program_id))
+    }
+
+    fn instance_id(&self, agent_id: &str, program_id: &str) -> String {
+        format!(
+            "agi_{}",
+            self.keyed_hex(&format!("{agent_id}:{program_id}"))
+        )
+    }
+
     fn build_detected_observation(
         &self,
         agent_id: &str,
@@ -156,10 +185,7 @@ impl DiscoverySource {
         let agent_version = meta.and_then(|m| m.agent_version.clone());
         let executable_path = meta.and_then(|m| m.executable_path.clone());
         let signer = meta.and_then(|m| m.observed_signer.clone());
-        let instance_id = format!(
-            "agi_{}",
-            canonical_sha256_hex(format!("{agent_id}:{program_id}").as_bytes())
-        );
+        let instance_id = self.instance_id(agent_id, program_id);
 
         SourceObservation {
             identity: KitIdentity {
@@ -171,7 +197,7 @@ impl DiscoverySource {
                 parent_pid: None,
                 executable: Some(ExecutableRef {
                     name: agent_id.to_owned(),
-                    identity: program_id.to_owned(),
+                    identity: self.outbound_program_id(program_id),
                     signer,
                     executable_path,
                 }),
@@ -201,10 +227,7 @@ impl DiscoverySource {
             Some(m) if m.vendor_declared || m.is_config_only => AgentRemovalReason::ConfigRemoved,
             _ => AgentRemovalReason::Uninstalled,
         };
-        let instance_id = format!(
-            "agi_{}",
-            canonical_sha256_hex(format!("{agent_id}:{program_id}").as_bytes())
-        );
+        let instance_id = self.instance_id(agent_id, program_id);
         SourceObservation {
             identity: KitIdentity {
                 agent_type_id: format!("agt_{agent_id}"),
@@ -215,7 +238,7 @@ impl DiscoverySource {
                 parent_pid: None,
                 executable: Some(ExecutableRef {
                     name: agent_id.to_owned(),
-                    identity: program_id.to_owned(),
+                    identity: self.outbound_program_id(program_id),
                     signer: prev_meta.and_then(|m| m.observed_signer.clone()),
                     executable_path: None,
                 }),
@@ -231,6 +254,12 @@ impl DiscoverySource {
             channel: ChannelKind::Other,
             source_component: SOURCE_NAME.to_owned(),
         }
+    }
+}
+
+impl Drop for DiscoverySource {
+    fn drop(&mut self) {
+        self.pseudonym_key.fill(0);
     }
 }
 
@@ -254,7 +283,7 @@ impl TelemetrySource for DiscoverySource {
         let diff_records = reconcile_inventory_diff(&active_declared, &observed);
         let next_bom = build_agent_bom(&self.device_id, &diff_records, &observed);
         let empty_bom = AgentBom {
-            schema: "grdr.abom.v1alpha1".to_owned(),
+            schema: ABOM_SCHEMA.to_owned(),
             device_id: self.device_id.clone(),
             components: Vec::new(),
             bom_digest: String::new(),
@@ -272,6 +301,21 @@ impl TelemetrySource for DiscoverySource {
                         .as_deref()
                         .or_else(|| meta.map(|m| m.program_id.as_str()))
                         .unwrap_or("");
+                    // A changed program identity yields a new instance id, so the old instance is
+                    // retired first. An unchanged identity re-announces the same instance id and
+                    // consumers upsert it.
+                    if let Some(before) = entry
+                        .before_program_id
+                        .as_deref()
+                        .filter(|before| *before != pid)
+                    {
+                        let prev = self.previous_meta.get(&entry.agent_id);
+                        observations.push(self.build_removed_observation(
+                            &entry.agent_id,
+                            before,
+                            prev,
+                        ));
+                    }
                     observations.push(self.build_detected_observation(&entry.agent_id, pid, meta));
                 }
                 AbomChangeKind::Removed => {

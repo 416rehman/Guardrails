@@ -696,6 +696,8 @@ sse_stream_max_bytes = 16777216
 sse_chunk_idle_timeout_s = 30
 http_request_timeout_s = 30
 diagnostic_max_chars = 256
+# Largest agent config file the discovery scan and the hook installer will read.
+config_file_max_bytes = 1048576
 
 [cli]
 lineage_query_timeout_ms = 5000
@@ -832,4 +834,3 @@ max_sources = 16
 min_key_bytes = 32
 kit_hook_send_timeout_ms = 50
 mcp_dedupe_window_ms = 5000
-discovery_max_config_bytes = 1048576

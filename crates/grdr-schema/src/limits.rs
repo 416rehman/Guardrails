@@ -492,8 +492,9 @@ mod tests {
         assert_eq!(mcp.sse_chunk_idle_timeout_s, 30);
         assert_eq!(mcp.http_request_timeout_s, 30);
         assert_eq!(mcp.diagnostic_max_chars, 256);
+        assert_eq!(mcp.config_file_max_bytes, 1_048_576);
 
-        let all_keys: [(&str, &str, &str); 10] = [
+        let all_keys: [(&str, &str, &str); 11] = [
             (
                 "stdio_line_max_bytes = 1048576",
                 "stdio_line_max_bytes = 0",
@@ -543,6 +544,11 @@ mod tests {
                 "diagnostic_max_chars = 256",
                 "diagnostic_max_chars = 0",
                 "diagnostic_max_chars = 4097",
+            ),
+            (
+                "config_file_max_bytes = 1048576",
+                "config_file_max_bytes = 0",
+                "config_file_max_bytes = 268435457",
             ),
         ];
 

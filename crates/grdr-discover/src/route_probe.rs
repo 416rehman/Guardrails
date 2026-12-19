@@ -30,7 +30,7 @@ pub fn discovery_json_max_depth() -> Result<usize, CodedError> {
     Ok(limits.endpoint.mcp.json_max_depth)
 }
 
-/// Returns the contract-defined max discovery config size (`[kit].discovery_max_config_bytes`).
+/// Returns the contract-defined max discovery config size (`[endpoint.mcp].config_file_max_bytes`).
 pub fn discovery_max_config_bytes() -> Result<u64, CodedError> {
     let limits = embedded_limits().map_err(|err| {
         CodedError::new(
@@ -39,7 +39,7 @@ pub fn discovery_max_config_bytes() -> Result<u64, CodedError> {
             "Ensure contracts/limits.toml parses and validates cleanly.",
         )
     })?;
-    Ok(limits.kit.discovery_max_config_bytes)
+    Ok(limits.endpoint.mcp.config_file_max_bytes)
 }
 
 /// Resolves a validated relative route template (`$WORKSPACE/...`, `$APPDATA/...`, or home-relative)

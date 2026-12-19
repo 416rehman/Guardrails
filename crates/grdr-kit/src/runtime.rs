@@ -34,7 +34,6 @@ pub(crate) struct SystemKitClock {
 
 pub(crate) struct RuntimeInstance {
     pub(crate) id: u64,
-    pub(crate) callback_poll_ms: u64,
     pub(crate) hub: SubscriberHub,
     pub(crate) stop_state: Arc<(Mutex<bool>, Condvar)>,
     pub(crate) worker: Option<JoinHandle<()>>,
@@ -123,7 +122,7 @@ pub(crate) fn spawn_runtime(
         health_template.clone(),
     );
 
-    let mut sources = build_sources(&validated, &config.catalogue, &fs, &clock)?;
+    let mut sources = build_sources(&validated, &config.catalogue, &fs, config.pseudonym_key())?;
     let stop_state = Arc::new((Mutex::new(false), Condvar::new()));
 
     // Perform initial snapshot synchronously before returning Running so startup failures surface
@@ -144,10 +143,6 @@ pub(crate) fn spawn_runtime(
     let worker_seq = Arc::clone(&seq);
     let device_id = validated.device_id;
     let idle_wait_ms = validated.default_discovery_interval_ms;
-    let callback_poll_ms = limits
-        .kit
-        .discovery_min_interval_ms
-        .min(limits.kit.gap_report_cadence_ms);
 
     let worker_args = SourceLoopArgs {
         sources,
@@ -171,7 +166,6 @@ pub(crate) fn spawn_runtime(
 
     Ok(RuntimeInstance {
         id: NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed),
-        callback_poll_ms,
         hub,
         stop_state,
         worker: Some(worker),

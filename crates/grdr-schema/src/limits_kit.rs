@@ -22,7 +22,6 @@ pub(crate) const KIT_KEYS: &[&str] = &[
     "min_key_bytes",
     "kit_hook_send_timeout_ms",
     "mcp_dedupe_window_ms",
-    "discovery_max_config_bytes",
 ];
 
 /// Operational bounds enforced by `grdr-kit`.
@@ -39,7 +38,6 @@ pub struct KitLimits {
     pub min_key_bytes: usize,
     pub kit_hook_send_timeout_ms: u64,
     pub mcp_dedupe_window_ms: u64,
-    pub discovery_max_config_bytes: u64,
 }
 
 pub(crate) fn parse_kit(sections: &SectionMap<'_>) -> Result<KitLimits, LimitsError> {
@@ -56,7 +54,6 @@ pub(crate) fn parse_kit(sections: &SectionMap<'_>) -> Result<KitLimits, LimitsEr
         min_key_bytes: req_usize(sections, s, "min_key_bytes")?,
         kit_hook_send_timeout_ms: req_u64(sections, s, "kit_hook_send_timeout_ms")?,
         mcp_dedupe_window_ms: req_u64(sections, s, "mcp_dedupe_window_ms")?,
-        discovery_max_config_bytes: req_u64(sections, s, "discovery_max_config_bytes")?,
     })
 }
 
@@ -94,10 +91,6 @@ pub(crate) fn validate_kit(kit: &KitLimits) -> Result<(), LimitsError> {
         ),
         ("kit.kit_hook_send_timeout_ms", kit.kit_hook_send_timeout_ms),
         ("kit.mcp_dedupe_window_ms", kit.mcp_dedupe_window_ms),
-        (
-            "kit.discovery_max_config_bytes",
-            kit.discovery_max_config_bytes,
-        ),
     ] {
         ensure_positive_u64(key, val)?;
     }

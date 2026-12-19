@@ -143,9 +143,14 @@ pub(crate) fn probe_catalogue_agent(
         return None;
     }
 
-    let (primary_display, install_path, is_config_only) = build_path_ref(primary);
-    let id_hint_path = primary_display.as_deref().unwrap_or("");
-    let program_identity = build_program_identity(manifest, id_hint_path);
+    // The identity hint is the path template (`$HOME/...`), never the resolved absolute path,
+    // which carries the OS user name.
+    let id_hint_template = primary
+        .as_ref()
+        .map(|(_, template, _, _)| template.clone())
+        .unwrap_or_default();
+    let (_, install_path, is_config_only) = build_path_ref(primary);
+    let program_identity = build_program_identity(manifest, &id_hint_template);
     let program_id = program_identity.canonical_id();
     let vendor_declared = declared_ids.contains(manifest.id.as_str());
     let discovery_kind = if hook_installed {

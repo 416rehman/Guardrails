@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use grdr_kit_schema::{ChannelKind, ControlPoint, KitIdentity, kit_event};
-use grdr_ports::{Clock, LocalFsPort};
+use grdr_ports::LocalFsPort;
 
 use crate::config::{CatalogueSource, KitSourceSpec, ValidatedKitConfig};
 use crate::discovery::DiscoverySource;
@@ -43,7 +43,7 @@ pub(crate) fn build_sources(
     validated: &ValidatedKitConfig,
     catalogue_source: &CatalogueSource,
     fs: &Arc<dyn LocalFsPort>,
-    clock: &Arc<dyn Clock>,
+    pseudonym_key: &[u8],
 ) -> Result<Vec<Box<dyn TelemetrySource>>, KitError> {
     let mut out: Vec<Box<dyn TelemetrySource>> = Vec::with_capacity(validated.sources.len());
     for spec in &validated.sources {
@@ -54,7 +54,7 @@ pub(crate) fn build_sources(
                     disc_cfg,
                     catalogue_source,
                     Arc::clone(fs),
-                    Arc::clone(clock),
+                    pseudonym_key,
                 )?;
                 out.push(Box::new(source));
             }

@@ -69,7 +69,7 @@ struct QueueState {
     max_sources: usize,
     gap_cadence_ms: u64,
     last_gap_emitted_ms: Option<u64>,
-    next_delivery_seq: u64,
+    next_seq: u64,
     events: VecDeque<KitEvent>,
     gaps: GapTracker,
     closed: bool,
@@ -100,6 +100,8 @@ pub(crate) struct SubscriberHubInner {
 struct HubState {
     pre_subscribe: QueueState,
     pre_adopted: bool,
+    /// Latest `AgentDetected` per live agent instance, replayed to every later subscriber.
+    inventory: BTreeMap<String, KitEvent>,
     subscribers: BTreeMap<u64, Arc<SubscriberSlot>>,
     closed: bool,
 }
@@ -209,14 +211,20 @@ impl QueueState {
             max_sources,
             gap_cadence_ms,
             last_gap_emitted_ms: None,
-            next_delivery_seq: 1,
+            next_seq: 1,
             events: VecDeque::with_capacity(capacity),
             gaps: GapTracker::default(),
             closed: false,
         }
     }
 
-    fn push_bounded(&mut self, event: KitEvent) {
+    /// Stamps the per-subscriber stream sequence on enqueue, so dropped events use up numbers
+    /// and `KitHealth` ranges point at the real gap in the delivered stream.
+    fn push_bounded(&mut self, mut event: KitEvent) {
+        if let Some(env) = event.envelope.as_mut() {
+            env.seq = self.next_seq;
+        }
+        self.next_seq = self.next_seq.saturating_add(1);
         if self.events.len() >= self.capacity
             && let Some(dropped) = self.events.pop_front()
         {
@@ -262,6 +270,7 @@ impl SubscriberHub {
                         cfg.gap_cadence_ms,
                     ),
                     pre_adopted: false,
+                    inventory: BTreeMap::new(),
                     subscribers: BTreeMap::new(),
                     closed: false,
                 }),
@@ -286,7 +295,8 @@ impl SubscriberHub {
                 ),
             });
         }
-        let initial_state = if !guard.pre_adopted {
+        let replay = guard.pre_adopted;
+        let mut initial_state = if !guard.pre_adopted {
             guard.pre_adopted = true;
             std::mem::replace(
                 &mut guard.pre_subscribe,
@@ -303,6 +313,11 @@ impl SubscriberHub {
                 self.inner.gap_cadence_ms,
             )
         };
+        if replay {
+            for event in guard.inventory.values() {
+                initial_state.push_bounded(event.clone());
+            }
+        }
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let slot = Arc::new(SubscriberSlot {
             state: Mutex::new(initial_state),
@@ -325,6 +340,7 @@ impl SubscriberHub {
         if guard.closed {
             return Ok(());
         }
+        track_inventory(&mut guard.inventory, &event);
         if guard.subscribers.is_empty() && !guard.pre_adopted {
             guard.pre_subscribe.push_bounded(event);
             return Ok(());
@@ -361,6 +377,21 @@ impl SubscriberHub {
     }
 }
 
+fn track_inventory(inventory: &mut BTreeMap<String, KitEvent>, event: &KitEvent) {
+    let Some(identity) = event.identity.as_ref() else {
+        return;
+    };
+    match event.payload {
+        Some(kit_event::Payload::AgentDetected(_)) => {
+            inventory.insert(identity.agent_instance_id.clone(), event.clone());
+        }
+        Some(kit_event::Payload::AgentRemoved(_)) => {
+            inventory.remove(&identity.agent_instance_id);
+        }
+        _ => {}
+    }
+}
+
 impl KitReceiver {
     /// Returns the number of buffered events currently held in this subscriber's bounded queue.
     #[must_use]
@@ -380,6 +411,25 @@ impl KitReceiver {
             detail: "subscriber queue mutex poisoned".to_owned(),
         })?;
         self.pop_next_locked(&mut q)
+    }
+
+    /// Blocks until the next event arrives. Returns `Ok(None)` only once the kit has stopped and
+    /// the queue is drained.
+    pub fn recv(&self) -> Result<Option<KitEvent>, KitError> {
+        let mut q = self.slot.state.lock().map_err(|_| KitError::Internal {
+            detail: "subscriber queue mutex poisoned".to_owned(),
+        })?;
+        loop {
+            if let Some(ev) = self.pop_next_locked(&mut q)? {
+                return Ok(Some(ev));
+            }
+            if q.closed {
+                return Ok(None);
+            }
+            q = self.slot.wakeup.wait(q).map_err(|_| KitError::Internal {
+                detail: "subscriber queue condvar wait failed".to_owned(),
+            })?;
+        }
     }
 
     /// Blocks up to `timeout` waiting for the next event. Returns `Ok(None)` on timeout or after close once drained.
@@ -421,7 +471,7 @@ impl KitReceiver {
         if q.should_emit_gap(now_ms)
             && let Some(health) = q.gaps.peek_health_payload()
         {
-            let delivery_seq = q.next_delivery_seq;
+            let delivery_seq = q.gaps.last_dropped_seq.unwrap_or(q.next_seq);
             let mono_ns = now_ms.saturating_mul(1_000_000);
             let event = build_kit_health_event(
                 &self.hub.health_template,
@@ -433,18 +483,9 @@ impl KitReceiver {
             let filtered = self.hub.filter.apply(event)?;
             q.gaps.clear();
             q.last_gap_emitted_ms = Some(now_ms);
-            q.next_delivery_seq = q.next_delivery_seq.saturating_add(1);
             return Ok(Some(filtered));
         }
-        let Some(mut event) = q.events.pop_front() else {
-            return Ok(None);
-        };
-        let delivery_seq = q.next_delivery_seq;
-        if let Some(env) = event.envelope.as_mut() {
-            env.seq = delivery_seq;
-        }
-        q.next_delivery_seq = q.next_delivery_seq.saturating_add(1);
-        Ok(Some(event))
+        Ok(q.events.pop_front())
     }
 }
 
@@ -606,6 +647,6 @@ mod tests {
         assert_eq!(guard.gaps.first_dropped_seq, Some(1));
         assert_eq!(guard.gaps.last_dropped_seq, Some(3));
         assert_eq!(guard.last_gap_emitted_ms, None);
-        assert_eq!(guard.next_delivery_seq, 1);
+        assert_eq!(guard.next_seq, 6);
     }
 }
