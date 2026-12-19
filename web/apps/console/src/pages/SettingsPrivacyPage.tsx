@@ -28,6 +28,7 @@ import {
   VStack,
 } from "@grdr/ui";
 import { consoleQueryKeys } from "../queries";
+import { ConsolePasskeysCard, useConsolePasskeys } from "./ConsolePasskeysCard";
 import {
   PrivacyDisclosureSection,
   type PrivacyFeedbackPhase,
@@ -137,7 +138,9 @@ export function SettingsPrivacyPage({
   const isWideningCapture =
     Boolean(retention) && serverCaptureLevel === "metadata-only" && captureLevel !== "metadata-only";
   const requiresEthicalStepUp = isDowngradingWorksCouncil || isWideningCapture;
-  const usesPasskey = canUseBrowserPasskey();
+  const passkeys = useConsolePasskeys();
+  const noPasskeyRegistered = passkeys.kind === "ready" && passkeys.passkeys.length === 0;
+  const usesPasskey = canUseBrowserPasskey() && !noPasskeyRegistered;
 
   async function refreshWorkspace() {
     await wsQuery.refetch();
@@ -346,6 +349,8 @@ export function SettingsPrivacyPage({
         onCompleted={refreshWorkspace}
       />
 
+      <ConsolePasskeysCard />
+
       <SupportAccessSection />
 
       <WorkloadTrustSection streamVersion={streamVersion} />
@@ -362,7 +367,7 @@ export function SettingsPrivacyPage({
         }
         usesPasskey={usesPasskey}
         passkeyPrompt="Verify this privacy regime change with your browser passkey."
-        cliFallbackDescription="Use a browser session with a registered passkey or apply this privacy ceiling change via grdrctl --step-up with an Ed25519 approval key."
+        cliFallbackDescription="Register an approval passkey under Approval passkeys on this page, or apply this privacy ceiling change via grdrctl --step-up with an Ed25519 approval key."
         confirmPasskeyLabel="Verify with passkey and apply"
         confirmFallbackLabel="Confirm and apply"
         onClose={() => setPolicyDialog({ kind: "closed" })}
