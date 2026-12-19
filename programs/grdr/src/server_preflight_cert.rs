@@ -295,7 +295,7 @@ fn check_cert_dates(
             "PF-09",
             ProbeOutcomeKind::Fail,
             format!("Certificate #{idx} in `{label}` has expired."),
-            Some("Rotate expired certificate immediately (RB-11)."),
+            Some("Rotate expired certificate immediately (RB-07)."),
         ));
         return;
     }
@@ -327,7 +327,7 @@ fn cert_expiry_result(
                 "Certificate #{idx} in {label} expires in {days_left}d (< {}d minimum).",
                 thresholds.cert_min_validity_days
             ),
-            Some("Renew certificate before rotation threshold (RB-11)."),
+            Some("Renew certificate before rotation threshold (RB-07)."),
         )
     } else {
         RawProbeResult {

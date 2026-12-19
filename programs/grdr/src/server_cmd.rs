@@ -2035,6 +2035,13 @@ mod tests {
                 .iter()
                 .any(|c| c.outcome == CheckOutcome::Fail && c.detail.contains("expires in 5d"))
         );
+        assert!(
+            explicit_checks.iter().any(|c| c
+                .remedy
+                .as_deref()
+                .is_some_and(|r| r.contains("RB-07") && !r.contains("RB-11"))),
+            "{explicit_checks:?}"
+        );
 
         let leaf_only_pki = make_test_pki(now_s, 60, [127, 0, 0, 1], "localhost", true);
         let leaf_only_file = trust_dir.join("leaf-only.pem");

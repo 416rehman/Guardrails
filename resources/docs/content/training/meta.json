@@ -1,0 +1,8 @@
+{
+  "title": "Training",
+  "description": "Self-paced labs for developers and operators.",
+  "pages": [
+    "developer-lab",
+    "operator-lab"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "title": "How-to guides",
+  "description": "Short recipes for one task you already know you want to do.",
+  "pages": [
+    "configure-hooks-and-mcp",
+    "manage-packs-and-cedar"
+  ]
+}

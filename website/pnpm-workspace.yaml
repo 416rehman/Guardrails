@@ -1,7 +1,0 @@
-packages:
-  - "."
-
-strictDepBuilds: true
-ignoreDepScripts: true
-onlyBuiltDependencies: []
-strictPeerDependencies: true

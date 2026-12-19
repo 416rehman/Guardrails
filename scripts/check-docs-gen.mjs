@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(THIS_DIR, '..');
+export const DOCS_CONTENT_DIR = 'resources/docs/content';
 
 function normalizeLf(text) {
   return `${text.replace(/\r\n/g, '\n').trimEnd()}\n`;
@@ -309,7 +310,7 @@ function buildSurfacesDoc(root) {
 
 export function buildGeneratedArtifacts(root = REPO_ROOT) {
   const outputs = new Map();
-  const genDir = 'docs/product/reference/_generated';
+  const genDir = `${DOCS_CONTENT_DIR}/reference/_generated`;
   const genFiles = {
     [`${genDir}/error-codes.md`]: buildErrorCodesDoc(root),
     [`${genDir}/crate-layers.md`]: buildCrateLayersDoc(root),

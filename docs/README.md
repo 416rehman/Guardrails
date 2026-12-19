@@ -1,25 +1,22 @@
 # docs
 
-All of the project's documentation. The published documentation site ([`website/`](../website/)) is built from this folder.
+The project's internal documents: design, decisions, plans, audits and registers. The documentation site for people who use Guardrails lives in [`resources/docs`](../resources/docs/), and its pages are under [`resources/docs/content`](../resources/docs/content/).
 
 ## Start here
 
 | If you want to | Read |
 | --- | --- |
-| Try Guardrails | [Quickstart](product/tutorials/quickstart.md) |
-| Hook an agent or an Model Context Protocol (MCP) server | [Configure hooks and MCP](product/how-to/configure-hooks-and-mcp.md) |
-| Run a server | [Server profiles](product/operate/server-profiles.md) |
-| Add an agent, a rule, an adapter or a destination | [Extending Guardrails](extending/README.md) |
-| Work through a hands-on lab | [Training labs](training/README.md) |
+| Try Guardrails | [Quickstart](../resources/docs/content/tutorials/quickstart.md) |
+| Hook an agent or an Model Context Protocol (MCP) server | [Configure hooks and MCP](../resources/docs/content/how-to/configure-hooks-and-mcp.md) |
+| Run a server | [Server profiles](../resources/docs/content/guides/server-profiles.md) |
+| Add an agent, a rule, an adapter or a destination | [Extending Guardrails](../resources/docs/content/extending/index.md) |
+| Work through a hands-on lab | [Training labs](../resources/docs/content/training/index.md) |
 
 ## Sections
 
 | Folder | What it holds |
 | --- | --- |
-| [`product/`](product/) | Guides for customers: tutorials, how-to guides, concepts, operating guides, release and upgrade rules, and generated reference pages (error codes, crate layers) |
-| [`extending/`](extending/) | Step-by-step guides for adding an agent manifest, a rule or pack, a port adapter or an integration destination |
-| [`training/`](training/) | Developer and operator labs |
-| [`runbooks/`](runbooks/) | What an on-call operator does for twelve situations, such as restoring a cell, rolling back a release, rotating keys and using the kill switch |
+| [`product/`](product/) | The product mandate. The customer guides moved to the documentation site |
 | [`crates/`](crates/) | The workspace crate map. The README of each crate is in its own folder under [`crates/`](../crates/) |
 | [`compliance/`](compliance/) | Compliance documents: CRA (the EU Cyber Resilience Act) technical file and Annex I, SOC (security operations team) 2 readiness and a VPAT (accessibility report) accessibility report |
 | [`legal/`](legal/) | Sub-processors, model terms, export notes and other legal registers |
@@ -43,4 +40,4 @@ node scripts/check-docs.mjs
 node scripts/check-docs-gen.mjs --write
 ```
 
-Pages under `product/` need front matter (`id`, `type`, `personas`, `shapes`, `covers`, `owner_squad`, `stability`); the check reports a page that lacks it. Generated pages are under `product/reference/_generated/`: do not edit them, run the second command.
+Pages under `resources/docs/content/` need front matter (`id`, `type`, `personas`, `shapes`, `covers`, `owner_squad`, `stability`); the check reports a page that lacks it. Generated pages are under `resources/docs/content/reference/_generated/`: do not edit them, run the second command.

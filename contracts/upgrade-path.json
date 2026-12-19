@@ -41,7 +41,7 @@
     }
   ],
   "guidance": {
-    "runbook": "docs/runbooks/RB-02-release-upgrade-rollback.md",
+    "runbook": "resources/docs/content/runbooks/RB-02-release-upgrade-rollback.md",
     "preflight_command": "grdr server preflight --profile ha --target 0.1.0 --strict --json",
     "migrate_preview_command": "grdr server migrate --schema --dry-run --json",
     "migrate_apply_command": "grdr server migrate --schema",

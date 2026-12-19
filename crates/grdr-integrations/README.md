@@ -34,7 +34,7 @@ configured threshold for a coverage gap. The sandbox limits live in `contracts/l
 
 ## Use it
 
-Signed webhook notifications can be verified using the same Standard Webhooks headers as exports. The [delivery destination guide](../../docs/extending/adding-an-integration-destination.md) covers choosing a key and rotating it.
+Signed webhook notifications can be verified using the same Standard Webhooks headers as exports. The [delivery destination guide](../../resources/docs/content/extending/adding-an-integration-destination.md) covers choosing a key and rotating it.
 
 ```sh
 cargo test -p grdr-integrations --locked
@@ -48,4 +48,4 @@ A connector needs your own account with the vendor (Slack, a GRC tool, an SMTP s
 
 - [`grdr-export`](../grdr-export/): SIEM (security log platform) and log sinks.
 - [`grdr-server`](../../programs/grdr-server/): the caller.
-- [Extending Guardrails](../../docs/extending/).
+- [Extending Guardrails](../../resources/docs/content/extending/).

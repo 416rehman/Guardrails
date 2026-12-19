@@ -1,0 +1,18 @@
+{
+  "title": "أدلة التشغيل",
+  "description": "ما يفعله مشغّل المناوبة في حالة محددة.",
+  "pages": [
+    "RB-INDEX",
+    "RB-01-cell-restore-and-dr",
+    "RB-02-release-upgrade-rollback",
+    "RB-03-org-cell-migration-and-export",
+    "RB-04-cell-split-and-rebalance",
+    "RB-05-nats-jetstream-recovery",
+    "RB-06-postgres-failover-and-pitr",
+    "RB-07-key-rotation-and-custody",
+    "RB-08-kill-switch-and-emergency-contain",
+    "RB-10-slo-burn-rate-incident",
+    "RB-12-sigstore-and-supply-chain-alert",
+    "FLEET-VERIFY"
+  ]
+}

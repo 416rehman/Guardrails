@@ -21,7 +21,7 @@ cargo test -p grdr-core --locked
 cargo test -p grdr-conformance --locked
 ```
 
-To add or change a rule, see [Adding a rule or pack](../../docs/extending/adding-a-rule-or-pack.md).
+To add or change a rule, see [Adding a rule or pack](../../resources/docs/content/extending/adding-a-rule-or-pack.md).
 
 ## Related
 

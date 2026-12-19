@@ -403,7 +403,7 @@ No listener binds a non-loopback address; the privileged daemon binds no TCP lis
 - **Sensor and sandbox back ends** behind `SensorBackend` and `SandboxBackend` (03): a contributor adds a back end in a contrib crate and passes the sandbox conformance suite and probe kit.
 - **Slot probes** are a table in `grdr-sensor-*` keyed by slot id; a new incumbent's detection is a data row (process names, signer, service name) in the content repository, not code.
 - **Exclusion templates** for a new incumbent are files under `coexistence/templates/<vendor>/` with a golden-output test; generation fills in our identities.
-- **Health conditions** are added to `schema/health.toml` under RFC 0016's "Content, not surface" rule by the item that first raises them, with their severity, allowed scopes, surface mapping, stale flag, three `health.<code>.*` language tokens (D-69), generated `/codes/<code>` page, and a runbook under `docs/runbooks/` when severity is `degraded` or `critical` (design/34 F2, F7).
+- **Health conditions** are added to `schema/health.toml` under RFC 0016's "Content, not surface" rule by the item that first raises them, with their severity, allowed scopes, surface mapping, stale flag, three `health.<code>.*` language tokens (D-69), generated `/codes/<code>` page, and a runbook under `resources/docs/content/runbooks/` when severity is `degraded` or `critical` (design/34 F2, F7).
 - **Workloads** for the performance harness are declared in `lab/perf/*.toml` (inputs pinned by digest).
 
 ## Security and privacy

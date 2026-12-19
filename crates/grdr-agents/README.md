@@ -38,4 +38,4 @@ LLM clients that don't follow model tool requests.
 - [`grdr-discover`](../grdr-discover/): agent identity, behavioural discovery and the YAML parser.
 - [`packs/catalogue`](../../packs/catalogue/): the agent list.
 - [`grdr`](../../programs/grdr/): the command line that calls this crate.
-- [Adding an agent manifest](../../docs/extending/adding-an-agent-manifest.md): the walkthrough.
+- [Adding an agent manifest](../../resources/docs/content/extending/adding-an-agent-manifest.md): the walkthrough.

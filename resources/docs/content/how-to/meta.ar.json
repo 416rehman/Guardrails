@@ -1,0 +1,8 @@
+{
+  "title": "أدلة التنفيذ",
+  "description": "وصفات قصيرة لمهمة واحدة تعرف أنك تريد إنجازها.",
+  "pages": [
+    "configure-hooks-and-mcp",
+    "manage-packs-and-cedar"
+  ]
+}

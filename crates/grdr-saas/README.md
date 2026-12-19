@@ -26,5 +26,5 @@ This is a library with tests. No program in this repository calls it yet, and no
 
 ## Related
 
-- [SaaS cells guide](../../docs/product/operate/saas-cells.md).
+- [SaaS cells guide](../../docs/ops/saas-cells.md).
 - [`grdr-compat`](../grdr-compat/): version types used for cell compatibility.

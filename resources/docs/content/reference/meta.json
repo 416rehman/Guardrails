@@ -1,0 +1,7 @@
+{
+  "title": "Reference",
+  "description": "Generated lists of error codes, crate layers and supported surfaces.",
+  "pages": [
+    "..._generated"
+  ]
+}

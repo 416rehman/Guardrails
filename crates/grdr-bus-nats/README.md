@@ -32,4 +32,4 @@ The supported NATS version is listed in [`contracts/support.toml`](../../contrac
 ## Related
 
 - [`grdr-bus-log`](../grdr-bus-log/): the simpler bus for single-node installs.
-- [Server profiles](../../docs/product/operate/server-profiles.md).
+- [Server profiles](../../resources/docs/content/guides/server-profiles.md).

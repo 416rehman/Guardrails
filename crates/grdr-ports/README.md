@@ -26,7 +26,7 @@ grdr-ports = { workspace = true }
 cargo test -p grdr-ports --locked
 ```
 
-To write an adapter, implement a trait and run the matching `assert_*_contract` check from [`grdr-ports-testkit`](../grdr-ports-testkit/). The walkthrough is in [`docs/extending`](../../docs/extending/).
+To write an adapter, implement a trait and run the matching `assert_*_contract` check from [`grdr-ports-testkit`](../grdr-ports-testkit/). The walkthrough is in [`resources/docs/content/extending`](../../resources/docs/content/extending/).
 
 ## Status
 
