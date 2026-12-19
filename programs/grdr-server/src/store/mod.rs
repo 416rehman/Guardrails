@@ -45,6 +45,7 @@ mod receipt_dedup;
 mod response_ops;
 mod session_evidence;
 mod session_ops;
+pub(crate) mod setup_progress;
 mod state_types;
 pub(crate) mod support_access;
 pub(crate) mod support_access_audit;

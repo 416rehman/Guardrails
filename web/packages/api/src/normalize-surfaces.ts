@@ -235,6 +235,7 @@ export function normFirstRunState(raw: RawRecord): FirstRunState {
       label: str(s.label),
       done: Boolean(s.done),
       detail: str(s.detail),
+      action: str(s.action),
     })),
   };
 }

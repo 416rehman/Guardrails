@@ -414,6 +414,19 @@ fn ceremony_key(session: &Session, purpose: &str, id: &str) -> Result<String, Er
     ))
 }
 
+/// Whether any account of `tenant` has a stored passkey, or `NotChecked` when the store cannot say.
+pub(crate) fn tenant_passkey_reading(
+    kv: &crate::store::kv::DurableKv,
+    tenant: &str,
+) -> grdr_schema::setup::FactReading {
+    use grdr_schema::setup::FactReading;
+    match kv.list_records(super::CONSOLE_REALM, &format!("passkey/{tenant}/")) {
+        Ok(records) if records.is_empty() => FactReading::Unmet,
+        Ok(_) => FactReading::Met,
+        Err(_) => FactReading::NotChecked,
+    }
+}
+
 fn credential_key(account: &Account) -> String {
     format!(
         "passkey/{}/{}",

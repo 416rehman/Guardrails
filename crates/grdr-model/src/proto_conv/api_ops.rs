@@ -87,6 +87,7 @@ pub fn overview_to_proto(
                 label: s.label.clone(),
                 done: s.done,
                 detail: s.detail.clone(),
+                action: s.action.clone(),
             })
             .collect(),
         revision,
