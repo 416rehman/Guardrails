@@ -272,6 +272,12 @@ custom_role_summary_max_chars = 280
 # keeps. A change made on this replica applies at once; one made on another applies within this.
 custom_role_cache_secs = 5
 custom_role_cache_entries = 10000
+# Service accounts one organisation may hold, the longest name one carries, in characters, and
+# how many days its token lives by default and at most (design/23 section 5: at most 90).
+service_accounts_max = 500
+service_account_name_max_chars = 80
+service_account_token_default_days = 30
+service_account_token_max_days = 90
 
 [server.preflight]
 backup_max_age_hours = 24

@@ -422,6 +422,7 @@ async fn main() -> ExitCode {
         Err(code) => return code,
     };
     access::custom_roles::recover_pending_audit(&state).await;
+    access::service_accounts::recover_pending_audit(&state).await;
     access::custom_roles::warn_unresolved(&state);
     let bootstrap_notice = services.start(&state);
     if let Some(operator) = &browser.operator {

@@ -402,7 +402,11 @@ pub async fn require_console_auth(
         );
     }
 
-    if let Some(ctx) = resolve_console_principal(security, token, request.headers()) {
+    let configured = resolve_console_principal(security, token, request.headers());
+    let principal = configured.or_else(|| {
+        crate::access::authenticate_service_account(&auth_state.app.kv, token, request.headers())
+    });
+    if let Some(ctx) = principal {
         let (ctx, mut request) = match with_step_up_proof(&auth_state, ctx, request).await {
             Ok(proved) => proved,
             Err(refusal) => return *refusal,

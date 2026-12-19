@@ -9,19 +9,18 @@
 //! and kind of actor, the role's permission digests before and after and whether it widened
 //! (design/21 section 12).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use grdr_crypto::sha256_hex;
 use grdr_model::AuditEntry;
-use grdr_model::error::CODE_POLICY_DENIED;
-use grdr_proto::common::ErrorClass;
 use grdr_schema::access::catalogue;
 use jiff::Timestamp;
 use uuid::Uuid;
 
 use super::custom_roles::CustomRole;
+use super::refusal;
 use crate::auth::{AuthContext, PrincipalKind};
-use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
+use crate::connect_error::ApiError;
 use crate::step_up::require_step_up;
 use crate::store::AppState;
 
@@ -76,13 +75,22 @@ pub(crate) fn check(
     after: &[String],
 ) -> Result<(), ApiError> {
     if auth.roles.iter().any(|held| held == id) {
-        return Err(denied(
+        return Err(refusal::denied(
             "SELF_ROLE_CHANGE_FORBIDDEN",
             format!("You hold `{id}`, so you cannot change it."),
             "Ask another owner of your organisation to change this role.",
         ));
     }
-    let added = added(before, after);
+    require_authority(state, auth, &added(before, after))
+}
+
+/// Refuses granting `added` permissions unless the caller holds each one and none widens access;
+/// otherwise the caller needs a fresh step-up proof.
+pub(super) fn require_authority(
+    state: &AppState,
+    auth: &AuthContext,
+    added: &BTreeSet<&str>,
+) -> Result<(), ApiError> {
     if added.is_empty() {
         return Ok(());
     }
@@ -116,28 +124,34 @@ fn summary(auth: &AuthContext, change: &RoleChange<'_>) -> String {
     } else {
         format!("yes ({})", widening.join(", "))
     };
+    format!(
+        "Custom role `{}`: permissions {} -> {}; widening: {widening}; {}",
+        change.role_id(),
+        digest(change.before()),
+        digest(change.after()),
+        actor_suffix(auth),
+    )
+}
+
+/// The realm and kind of actor every access audit summary ends with.
+pub(super) fn actor_suffix(auth: &AuthContext) -> String {
     let actor_kind = match auth.kind {
         PrincipalKind::Person => "human",
         PrincipalKind::ServiceAccount | PrincipalKind::Device => "service",
         PrincipalKind::AgentSession => "agent",
     };
-    format!(
-        "Custom role `{}`: permissions {} -> {}; widening: {widening}; realm: organisation; actor kind: {actor_kind}",
-        change.role_id(),
-        digest(change.before()),
-        digest(change.after()),
-    )
+    format!("realm: organisation; actor kind: {actor_kind}")
 }
 
 /// The digest of a permission set, or `none` for no role.
-fn digest(permissions: &[String]) -> String {
+pub(super) fn digest(permissions: &[String]) -> String {
     if permissions.is_empty() {
         return "none".to_owned();
     }
     format!("sha256:{}", sha256_hex(permissions.join("\n").as_bytes()))
 }
 
-fn added<'a>(before: &[String], after: &'a [String]) -> BTreeSet<&'a str> {
+pub(super) fn added<'a>(before: &[String], after: &'a [String]) -> BTreeSet<&'a str> {
     after
         .iter()
         .filter(|p| !before.contains(p))
@@ -145,21 +159,9 @@ fn added<'a>(before: &[String], after: &'a [String]) -> BTreeSet<&'a str> {
         .collect()
 }
 
-fn widens(permission: &str) -> bool {
+pub(super) fn widens(permission: &str) -> bool {
     catalogue()
         .ok()
         .and_then(|c| c.permission(permission))
         .is_none_or(|p| p.widens)
-}
-
-fn denied(reason: &str, message: String, fix: &str) -> ApiError {
-    ApiError::new(ApiErrorInner {
-        code: ConnectCode::PermissionDenied,
-        grdr_code: CODE_POLICY_DENIED.into(),
-        reason: reason.into(),
-        class: ErrorClass::Permission,
-        message,
-        fix: fix.into(),
-        metadata: BTreeMap::new(),
-    })
 }
