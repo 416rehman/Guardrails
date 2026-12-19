@@ -369,6 +369,67 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
 }
 
 #[tokio::test]
+async fn a_browser_event_reaches_the_event_api_with_control_point_browser() {
+    use grdr_model::proto_conv::attempt_to_proto;
+    use grdr_model::{ActionAttempt, ControlPoint, ProvenanceSource};
+    use grdr_proto::api::verdict::IngestBatchResponse;
+    use serde_json::json;
+
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let app = routes::build_router(state.clone(), None);
+    let endpoint = crate::device_auth_tests::TestEndpoint::named(&state, "browser-origin");
+    endpoint.enrol(&app, &state, "browser-endpoint").await;
+    let attempt = ActionAttempt {
+        id: "att-browser-1".into(),
+        session_id: "sess-browser-chrome-test".into(),
+        device_id: endpoint.id.clone(),
+        agent_name: "browser-chrome".into(),
+        control_point: ControlPoint::Browser,
+        target: "chat.example.test".into(),
+        provenance: ProvenanceSource::Claimed,
+        timestamp: jiff::Timestamp::now(),
+        ..Default::default()
+    };
+    let (status, value) = crate::device_auth_tests::post(
+        &app,
+        endpoint.request(
+            grdr_wire::device_request::INGEST_PATH,
+            &json!({
+                "deviceId": endpoint.id,
+                "attempts": [attempt_to_proto(&attempt)],
+                "receipts": [],
+            }),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let ingested: IngestBatchResponse = serde_json::from_value(value).unwrap();
+    assert_eq!(ingested.accepted, 1);
+
+    let (status, detail): (_, GetSessionResponse) = rpc_post_json(
+        &app,
+        "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+        &GetSessionRequest {
+            id: "sess-browser-chrome-test".into(),
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let [step] = detail.attempts.as_slice() else {
+        panic!(
+            "expected one browser attempt, got {}",
+            detail.attempts.len()
+        );
+    };
+    assert_eq!(step.id, "att-browser-1");
+    assert_eq!(
+        step.control_point,
+        grdr_proto::common::ControlPoint::Browser as i32
+    );
+}
+
+#[tokio::test]
 async fn aip158_sealed_pagination_and_aip160_filtering() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
     let app = routes::build_router(state.clone(), None);
