@@ -56,6 +56,7 @@ pub mod floor_bin;
 mod floor_cursor;
 pub mod frame;
 pub mod limits;
+mod local_messages;
 pub mod messages;
 pub mod peer_auth;
 pub mod peer_policy;
