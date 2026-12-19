@@ -489,7 +489,16 @@ async fn start_with_a_poller(bootstrap_readable: bool) -> (AppState, bool, usize
         prepare_runtime_services(&state, browser.operator.as_deref(), None, integrations).await;
     let started = prepared.is_ok();
     if let Ok(services) = prepared {
-        services.start(&state);
+        services.start(
+            &state,
+            &crate::targets::TaskStarter::new(
+                std::sync::Arc::new(
+                    crate::targets::Selection::resolve(&crate::targets::TargetChoice::All, &[])
+                        .unwrap(),
+                ),
+                None,
+            ),
+        );
     }
     std::fs::remove_dir_all(&dir).unwrap();
     (state, started, running_tasks().saturating_sub(idle))

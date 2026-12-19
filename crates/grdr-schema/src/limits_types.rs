@@ -15,6 +15,9 @@ pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocatio
 use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 pub use crate::limits_rpc::ServerRpcLimits;
+pub use crate::limits_scale::{
+    ScaleProfile, ServerRouterLimits, ServerScaleLimits, ServerTierLimits, TierLimits,
+};
 pub use crate::limits_tls::ServerTlsLimits;
 pub use crate::limits_types_ops::{
     LimitsError, ServerEnrolmentLimits, ServerIntegrationsLimits, ServerOperatorLimits,
@@ -359,6 +362,9 @@ pub struct ServerLimits {
     pub rest: ServerRestLimits,
     pub mcp: ServerMcpLimits,
     pub rpc: ServerRpcLimits,
+    pub tiers: ServerTierLimits,
+    pub router: ServerRouterLimits,
+    pub scale: ServerScaleLimits,
     pub outbox: ServerOutboxLimits,
     pub integrations: ServerIntegrationsLimits,
 }

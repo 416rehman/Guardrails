@@ -18,6 +18,7 @@ use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::OpenedOutbox;
 use crate::store::outbox::store::SharedMetadata;
+use crate::targets::{Task, TaskStarter};
 use crate::vpa::{VpaInstanceSpec, declared_instances};
 
 /// The operator's integration files, read, checked and, for vendor hooks and chat callbacks,
@@ -54,22 +55,35 @@ pub(crate) struct SecurityOptions {
 
 impl RuntimeServices {
     /// Starts outbox delivery, the server certificate pin gate, the operator ceiling sync,
-    /// the stuck GitOps operation sweep, support retention and the pollers, and hands back where
-    /// to find the bootstrap credential, if one is open.
-    pub(crate) fn start(self, state: &AppState) -> Option<Notice> {
-        state.start_outbox_delivery(self.outbox.as_ref());
-        tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
-            state.clone(),
-        ));
-        tokio::spawn(crate::store::operator_ceiling::run_operator_ceiling_sync(
-            state.clone(),
-        ));
-        tokio::spawn(crate::routes::gitops::lock_sweep::run_stuck_operation_sweep(state.clone()));
-        tokio::spawn(crate::store::support_access_audit::run_support_retention(
-            state.clone(),
-        ));
+    /// the stuck GitOps operation sweep, support retention and the pollers, each only when its
+    /// target runs in this process, and hands back where to find the bootstrap credential, if
+    /// one is open.
+    pub(crate) fn start(self, state: &AppState, starter: &TaskStarter) -> Option<Notice> {
+        starter.start(Task::OutboxDelivery, || {
+            state.start_outbox_delivery(self.outbox.as_ref());
+        });
+        starter.start(Task::ServerCertificateGate, || {
+            tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
+                state.clone(),
+            ))
+        });
+        starter.start(Task::OperatorCeilingSync, || {
+            tokio::spawn(crate::store::operator_ceiling::run_operator_ceiling_sync(
+                state.clone(),
+            ))
+        });
+        starter.start(Task::GitopsSweep, || {
+            tokio::spawn(
+                crate::routes::gitops::lock_sweep::run_stuck_operation_sweep(state.clone()),
+            )
+        });
+        starter.start(Task::SupportRetention, || {
+            tokio::spawn(crate::store::support_access_audit::run_support_retention(
+                state.clone(),
+            ))
+        });
         if let Some(pollers) = self.pollers {
-            pollers.spawn();
+            starter.start(Task::Pollers, || pollers.spawn());
         }
         self.bootstrap_notice
     }
