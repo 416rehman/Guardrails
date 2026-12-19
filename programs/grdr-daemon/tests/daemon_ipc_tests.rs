@@ -4916,3 +4916,177 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
         "unmediated requests must never stamp Proxy/McpBroker/Gateway/Sandbox receipts: {wal_receipts:?}"
     );
 }
+
+fn write_fixture(home: &std::path::Path, rel: &str, body: &str) -> Result<(), Box<dyn Error>> {
+    let path = home.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, body)?;
+    Ok(())
+}
+
+/// The status reply once `ready` holds for it, polled until the deadline.
+fn status_when(
+    local_ep: &str,
+    daemon: &mut Child,
+    stderr_log: &std::path::Path,
+    ready: impl Fn(&serde_json::Value) -> bool,
+) -> Result<serde_json::Value, Box<dyn Error>> {
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
+    let mut last = serde_json::Value::Null;
+    while std::time::Instant::now() < deadline {
+        if let Ok(Some(exit)) = daemon.try_wait() {
+            return Err(format!(
+                "daemon exited early ({exit}); stderr:\n{}",
+                read_log_tail(stderr_log)
+            )
+            .into());
+        }
+        if let Ok((status, _)) = query_status_json_and_health(local_ep, 1) {
+            if ready(&status) {
+                return Ok(status);
+            }
+            last = status;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Err(format!(
+        "status never reached the expected state; last inventory: {}; stderr:\n{}",
+        last.get("inventory").unwrap_or(&serde_json::Value::Null),
+        read_log_tail(stderr_log)
+    )
+    .into())
+}
+
+/// Agents, MCP servers and artifacts the last scan found, from the status inventory.
+fn counts(status: &serde_json::Value) -> (u64, u64, u64) {
+    let of = |key: &str| {
+        status
+            .pointer(&format!("/inventory/scan/last/{key}"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    };
+    (of("agents"), of("mcp_servers"), of("artifacts"))
+}
+
+fn names_in(status: &serde_json::Value, list: &str) -> Vec<String> {
+    status
+        .pointer(&format!("/discovery/{list}"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("name").and_then(serde_json::Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn daemon_scans_its_machine_on_start_and_again_when_a_skill_is_added() {
+    let _turn = staged_engine_turn();
+    let daemon_exe = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
+    let Some(engine_exe) = daemon_exe
+        .parent()
+        .map(|p| p.join(format!("grdr-engine{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|p| p.is_file())
+    else {
+        return;
+    };
+    let base_id = std::process::id().saturating_add(731_000);
+    let root = test_root_dir(base_id);
+    let _ = std::fs::remove_dir_all(&root);
+    let _root_guard = TempDirGuard::new(root.clone());
+    let bin_dir = staged_bin_dir(base_id);
+    let _ = std::fs::remove_dir_all(&bin_dir);
+    let _bin_guard = TempDirGuard::new(bin_dir.clone());
+    let staged_engine = stage_trusted_test_bin(&bin_dir, &engine_exe)
+        .expect("stage trusted grdr-engine test binary");
+    let (decide, local, ingest) = test_endpoints(&root, base_id);
+
+    let home = root.join("home");
+    write_fixture(
+        &home,
+        ".claude/settings.json",
+        r#"{"mcpServers":{"github":{"command":"npx","env":{"GITHUB_TOKEN":"CANARY_E2E_SECRET"}}}}"#,
+    )
+    .expect("write settings fixture");
+    write_fixture(
+        &home,
+        ".claude/skills/review/SKILL.md",
+        "---\nname: review\n---\nCANARY_E2E_BODY\n",
+    )
+    .expect("write skill fixture");
+    write_fixture(
+        &home,
+        ".continue/config.yaml",
+        "mcpServers:\n  - name: postgres\n    command: uvx\n",
+    )
+    .expect("write yaml fixture");
+
+    let stderr_log = root.join("daemon.stderr");
+    let mut daemon = ChildGuard(
+        Command::new(&daemon_exe)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(root.join("data"))
+            .args(["--state-dir"])
+            .arg(root.join("state"))
+            .args(["--decide-endpoint", &decide])
+            .args(["--local-endpoint", &local])
+            .args(["--sensor-ingest-endpoint", &ingest])
+            .args(["--engine-bin"])
+            .arg(&staged_engine)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env_remove("APPDATA")
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(
+                std::fs::File::create(&stderr_log).expect("create daemon stderr log"),
+            ))
+            .spawn()
+            .expect("spawn daemon"),
+    );
+    wait_for_engine_alive_for_daemon(&local, &mut daemon.0, &stderr_log)
+        .unwrap_or_else(|err| panic!("engine readiness: {err}"));
+
+    let first = status_when(&local, &mut daemon.0, &stderr_log, |status| {
+        status.pointer("/inventory/scan/state") == Some(&serde_json::json!("succeeded"))
+    })
+    .expect("the first scan");
+    let agents = names_in(&first, "agents");
+    assert!(
+        agents.contains(&"Claude Code".to_owned()),
+        "{agents:?} in {first}"
+    );
+    assert!(agents.contains(&"Continue".to_owned()), "{agents:?}");
+    // The names of MCP servers and skills are shown to a privileged caller only; every caller
+    // sees how many there are.
+    let (_, mcp_servers, artifacts) = counts(&first);
+    assert_eq!((mcp_servers, artifacts), (2, 1), "{first}");
+    let device_name = first
+        .pointer("/discovery/device_name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    assert_eq!(
+        first.get("hostname").and_then(serde_json::Value::as_str),
+        Some(device_name)
+    );
+    assert_ne!(device_name, "localhost");
+    let text = first.to_string();
+    assert!(!text.contains("CANARY_E2E_SECRET") && !text.contains("CANARY_E2E_BODY"));
+    assert!(
+        !text.contains(&home.to_string_lossy().replace('\\', "\\\\")),
+        "no path of the home directory leaves its `~` form"
+    );
+
+    write_fixture(
+        &home,
+        ".claude/skills/deploy/SKILL.md",
+        "---\nname: deploy\n---\nDeploy.\n",
+    )
+    .expect("write new skill");
+    let second = status_when(&local, &mut daemon.0, &stderr_log, |status| {
+        counts(status).2 == 2
+    })
+    .expect("the rescan after the change");
+    assert_eq!(counts(&second).1, 2);
+}

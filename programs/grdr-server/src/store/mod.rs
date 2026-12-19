@@ -30,6 +30,7 @@ mod ingest_hardening_tests;
 mod integrity;
 #[cfg(test)]
 mod integrity_tests;
+mod inventory_merge;
 pub(crate) mod kv;
 pub(crate) mod operations;
 pub(crate) mod operator_ceiling;

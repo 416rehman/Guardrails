@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use grdr_model::ApprovalGrade;
 use grdr_wire::messages::{
-    DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame,
+    DecideRequestFrame, DecideVerdictFrame, EngineForwardFrame, EngineResultFrame, WireActionClass,
     WireProvenanceSource, WireVerdict,
 };
 
@@ -121,6 +121,12 @@ impl DaemonState {
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
+            if let Ok(class) = WireActionClass::try_from(req.action_class) {
+                let now_ms = u64::try_from(now.as_millisecond()).unwrap_or(0);
+                guard
+                    .inventory
+                    .observe(&req.agent, class, &req.target, now_ms);
+            }
             if origin == DecisionOrigin::Interactive {
                 crate::session_lineage::validate_decide_control_point(&guard, req, &principal)?;
             }
@@ -556,7 +562,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use grdr_model::{ControlPoint, InstallProfile, ProvenanceSource};
-    use grdr_wire::messages::{WireActionClass, WireControlPoint};
+    use grdr_wire::messages::WireControlPoint;
 
     use super::*;
     use crate::decision_outcome::{EngineOutcome, effective_model_control_point};

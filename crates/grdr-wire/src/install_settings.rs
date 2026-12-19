@@ -46,6 +46,9 @@ pub struct InstallSettings {
     pub update_sources: Vec<String>,
     pub network_mode: Option<InstallNetworkMode>,
     pub network_allow: Vec<String>,
+    /// Seconds between agent inventory scans, from `[discovery] scan_interval_s`; the daemon holds
+    /// it within the bounds of `endpoint.discovery` in `contracts/limits.toml`.
+    pub discovery_scan_interval_s: Option<u64>,
     pub project_root_path: Option<PathBuf>,
     pub pgp_keyring_path: Option<PathBuf>,
     pub config_path: Option<PathBuf>,
@@ -511,5 +514,16 @@ mod tests {
         assert_eq!(dist_resolved.pgp_keyring_path, Some(dist_rel));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_toml_sets_the_discovery_scan_interval_and_ignores_text() {
+        let set = parse_install_toml("[discovery]\nscan_interval_s = 600\n");
+        assert_eq!(set.discovery_scan_interval_s, Some(600));
+        let dotted = parse_install_toml("discovery.scan_interval_s = 90\n");
+        assert_eq!(dotted.discovery_scan_interval_s, Some(90));
+        let junk = parse_install_toml("[discovery]\nscan_interval_s = soon\n");
+        assert_eq!(junk.discovery_scan_interval_s, None);
+        assert_eq!(parse_install_toml("").discovery_scan_interval_s, None);
     }
 }

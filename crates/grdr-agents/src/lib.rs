@@ -14,6 +14,7 @@ pub mod canary;
 mod canary_exec;
 pub mod catalogue;
 mod catalogue_keys;
+mod catalogue_overlay;
 mod catalogue_parse;
 pub mod cred_inventory;
 pub mod derived_lists;
@@ -32,6 +33,8 @@ mod json_edit;
 pub mod lineage;
 pub mod mdm_render;
 mod parse;
+mod parse_yaml_mcp;
+pub mod snapshot_fs;
 #[cfg(test)]
 mod test_fs;
 pub mod triage;
@@ -67,9 +70,9 @@ pub use catalogue::{
     SandboxDelegation, TimeoutUnit,
 };
 pub use discover::{
-    FourPassDiscoveryInput, FourPassDiscoveryReport, Pass1CandidateSummary, detect_home_dir,
-    detect_hostname, discover_four_pass, discover_from_roots, discover_from_roots_with_workspace,
-    discover_local_agents,
+    FourPassDiscoveryInput, FourPassDiscoveryReport, ObservedProcessFacts, Pass1CandidateSummary,
+    detect_home_dir, detect_hostname, discover_four_pass, discover_from_roots,
+    discover_from_roots_with_workspace, discover_local_agents,
 };
 pub use discover_routes::{ContainmentTier, evaluate_hook_assurance};
 #[cfg(feature = "content-scan")]
@@ -79,6 +82,7 @@ pub use endpoints_creds::{
     ModelEndpointBasis, ModelEndpointRecord, ModelEndpointRegistry, ModelEndpointState,
     load_embedded_credential_locators,
 };
+pub use grdr_discover::discover::BehavioralObservation;
 pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
 pub use hook_dialects::{
     AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_CLASSIFICATION_SCHEMA,

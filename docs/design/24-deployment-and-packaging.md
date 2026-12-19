@@ -479,7 +479,7 @@ Above the `ha` ceiling a self-hoster runs `distributed` once its load test (S-24
 | `upgrade-path.json` | `{version, from[{range, direct_to}], required_stops[], stop_bundles[], min_backup_age_h, tested{kubernetes[], postgresql[], nats[], object_stores[]}}`, per bundle version | 20 (`preflight`), operator plane |
 | Boot configuration | `server.toml`, environment or Helm values: `profile`, listen addresses, relational store, object store and Keys references, `operator.*` (listener, `host`, `allowCidrs`, `clientCA`); everything else is a runtime setting (20) | 20, 03 §9 |
 | Operator plane | `grdr.operator.v1alpha1` on the `operator` listener, separate from `grdr.api`; management port `/livez`, `/readyz` | 23 (API), 21 (realm), 27 (screens) |
-| `install.toml` | Keys of `grdr.config.v1alpha1` with `install` section: `profile`, `first_run`, `update_authority`, `components`, `enrol_file`, `updates.enabled`, `updates.sources`, `updates.freshness_root`, `network.mode`, `network.allow`, `docs.base_url` | 03 §9, 22 |
+| `install.toml` | Keys of `grdr.config.v1alpha1` with `install` section: `profile`, `first_run`, `update_authority`, `components`, `enrol_file`, `updates.enabled`, `updates.sources`, `updates.freshness_root`, `network.mode`, `network.allow`, `discovery.scan_interval_s`, `docs.base_url` | 03 §9, 22 |
 | Install journal | Owned by 07; this document reads it at uninstall | 07 |
 | `grdr egress`, `grdr server egress`, `grdr doctor --json`, `support-bundle` | Schema-versioned JSON | 34 (support), 22 (health record) |
 | Helm values | `values.schema.json`, including `operator.*` and `global.imageRegistry` | Operators, marketplaces |

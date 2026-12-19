@@ -53,6 +53,7 @@ The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `
 
 ## Limits
 
+- `grdr status` also prints an `Inventory:` line with how many agents, MCP servers and skills the service found, when it last scanned and when it last delivered a check-in to the server, and a line with the code and reason when a scan or a check-in failed.
 - `check`, `status`, `run` and `mcp-proxy` talk to the local service over its peer-verified local socket or named pipe, never HTTP. `--endpoint` (or `GRDR_LOCAL_ENDPOINT` for `status`, `GRDR_DECIDE_ENDPOINT` for the rest) names another local socket or pipe; an `http://` or `https://` address is refused with exit code 2, and the Protected profile refuses any override. When nothing answers, `check` uses the built-in Essentials rules and prints `offline-essentials` as the source; `status` exits 5.
 - Exit codes follow `contracts/interface/cli.toml`: `check` exits 0 for Allow, 1 for any other verdict, 2 for invalid usage, 4 when refused, and 5 when the Protected service is unreachable.
 - `hook install` previews by default and only changes files with `--apply`.

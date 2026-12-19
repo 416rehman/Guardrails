@@ -61,6 +61,8 @@ key_purposes! {
     Receipt => "receipt", FleetDelegable;
     /// Organisation intel packs.
     OrgIntel => "org-intel", FleetDelegable;
+    /// Runtime agent catalogue packs.
+    CataloguePack => "catalogue-pack", FleetDelegable;
     /// The certificate chain and signature of a fleet check-in reply.
     CheckinReply => "checkin-reply", FleetDelegable;
     /// Signed update command directives addressed to enrolled endpoints.
@@ -302,6 +304,7 @@ mod tests {
             KeyPurpose::Grant,
             KeyPurpose::Receipt,
             KeyPurpose::OrgIntel,
+            KeyPurpose::CataloguePack,
             KeyPurpose::CheckinReply,
             KeyPurpose::UpdateCommand,
         ] {

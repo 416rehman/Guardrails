@@ -81,7 +81,7 @@ fn push_template_route(
     }
 }
 
-fn build_routes_from_catalogue(
+pub(crate) fn build_routes_from_catalogue(
     catalogue: &AgentCatalogue,
 ) -> (Vec<ArtifactRouteSpec>, Vec<ArtifactRouteSpec>) {
     let mut specs = BTreeMap::new();

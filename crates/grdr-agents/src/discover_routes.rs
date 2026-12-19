@@ -21,6 +21,7 @@ use crate::parse::{
     display_path, extract_mcp_servers_by_key, extract_toml_mcp_headers, json_contains_hook_command,
     read_json,
 };
+use crate::parse_yaml_mcp::extract_yaml_mcp_servers;
 use crate::windows_process_parse::{WindowsProcessEntry, executable_basename};
 
 const MAX_CONFIG_READ_BYTES: u64 = 1_048_576;
@@ -179,6 +180,23 @@ fn inspect_config_file(
     if ext.eq_ignore_ascii_case("toml") {
         if let Ok(raw) = fs.read_bounded_regular_string(path, MAX_CONFIG_READ_BYTES) {
             extract_toml_mcp_headers(&raw, &manifest.name, path, mcp_servers);
+        }
+        return;
+    }
+    if ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml") {
+        match fs.read_bounded_regular_string(path, MAX_CONFIG_READ_BYTES) {
+            Ok(raw) => {
+                if let Err(err) = extract_yaml_mcp_servers(
+                    &raw,
+                    &manifest.routes.mcp_config_key,
+                    &manifest.name,
+                    path,
+                    mcp_servers,
+                ) {
+                    warnings.push(format!("Could not parse {} ({err})", path.display()));
+                }
+            }
+            Err(err) => warnings.push(format!("Could not read {} ({err})", path.display())),
         }
         return;
     }

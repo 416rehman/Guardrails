@@ -135,6 +135,7 @@ pub struct DaemonData {
     pub sandbox_partial_reason: Option<String>,
     pub org_intel_degraded_reason: String,
     pub discovery: DiscoveryReport,
+    pub(crate) inventory: crate::inventory::InventoryState,
     pub packs: Vec<PolicyPack>,
     pub grants: Vec<Grant>,
     pub approvals: Vec<grdr_store_local::StoredLocalApproval>,

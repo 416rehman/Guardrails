@@ -15,7 +15,7 @@ use grdr_model::proto_conv::{
     capped_collect, proto_to_agent, proto_to_artifact, proto_to_install_profile, proto_to_key,
     proto_to_mcp, proto_to_refusal, proto_to_spki_pins,
 };
-use grdr_model::{DeviceCheckinRequest as ModelCheckinReq, ServerTlsReport};
+use grdr_model::{DeviceCheckinRequest as ModelCheckinReq, InventoryDelta, ServerTlsReport};
 use grdr_proto::api::inventory::{
     DeviceCheckinRequest, DeviceCheckinResponse, EnrolDeviceRequest, EnrolDeviceResponse,
 };
@@ -151,6 +151,10 @@ pub(crate) fn decode_checkin_request(
             "Provide fewer entries within device_mcp_servers limit.",
         )
     })?;
+    let inventory_delta = req
+        .inventory_delta
+        .map(|delta| decode_inventory_delta(item_limits, delta))
+        .transpose()?;
     let device_public_key = req.device_public_key.map(parse_enrol_key).transpose()?;
     let last_refusal = req
         .last_refusal
@@ -196,6 +200,28 @@ pub(crate) fn decode_checkin_request(
         last_refusal,
         server_tls,
         leaving: req.leaving,
+        inventory_delta,
+    })
+}
+
+fn decode_inventory_delta(
+    item_limits: &grdr_schema::limits::ModelRepeatedItemLimits,
+    delta: grdr_proto::api::inventory::InventoryDelta,
+) -> Result<InventoryDelta, ApiError> {
+    let cap = item_limits
+        .device_agents
+        .saturating_add(item_limits.device_mcp_servers)
+        .saturating_add(item_limits.device_artifacts);
+    if u64::try_from(delta.removed_item_keys.len()).map_or(true, |len| len > cap) {
+        return Err(bad_checkin_field(
+            "INVALID_INVENTORY_DELTA",
+            "inventory_delta.removed_item_keys exceeds the device inventory limits".to_owned(),
+            "Report fewer removed items, or send the full inventory.",
+        ));
+    }
+    Ok(InventoryDelta {
+        removed_item_keys: delta.removed_item_keys,
+        inventory_digest: delta.inventory_digest,
     })
 }
 

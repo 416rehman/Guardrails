@@ -173,6 +173,11 @@ fn apply_install_kv(cfg: &mut InstallSettings, section: &str, key: &str, val: &s
                 };
             }
         }
+        ("discovery", "scan_interval_s") | ("" | "install", "discovery.scan_interval_s") => {
+            if let Ok(secs) = val.trim().parse::<u64>() {
+                cfg.discovery_scan_interval_s = Some(secs);
+            }
+        }
         ("network", "allow") | ("" | "install", "network.allow") => {
             let items = parse_toml_string_array(val);
             if !items.is_empty() {

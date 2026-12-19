@@ -5,6 +5,8 @@ use std::sync::OnceLock;
 
 use crate::limits_airgap::parse_airgap;
 pub use crate::limits_connector_wasm::WasmComponentLimits;
+pub use crate::limits_discovery::EndpointDiscoveryLimits;
+use crate::limits_discovery::parse_discovery;
 pub use crate::limits_docs::DocsLimits;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
@@ -165,6 +167,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
         },
         local_identity: crate::limits_local_identity::parse_local_identity(sections)?,
         hook: crate::limits_hook::parse_hook(sections)?,
+        discovery: parse_discovery(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,
         mcp: parse_mcp(sections)?,
     })
