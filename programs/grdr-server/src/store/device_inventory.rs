@@ -5,8 +5,8 @@ use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
     ArtifactEntry, AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest,
-    DeviceCheckinResponse, Grant, IdentityMode, KillSwitchState, SignatureStatus, verify_grant,
-    verify_pack,
+    DeviceCheckinResponse, Grant, IdentityMode, Inventory, KillSwitchState, SignatureStatus,
+    verify_grant, verify_pack,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -21,6 +21,7 @@ use crate::rpc::check_filter_privacy;
 
 use super::device_admission::unaudited_change;
 use super::device_credentials::{DeviceCredentials, EnrolRollback, forbidden, invalid_proof};
+use super::inventory_merge::stored_inventory;
 use super::users::{collect_sorted_artifacts, mask_devices};
 use super::{AppState, StoreData};
 
@@ -124,6 +125,20 @@ impl AppState {
             (enrolled_key, None)
         };
 
+        let Inventory {
+            agents,
+            mcp_servers,
+            artifacts,
+        } = stored_inventory(
+            previous.as_ref(),
+            Inventory {
+                agents: req.agents,
+                mcp_servers: req.mcp_servers,
+                artifacts: req.artifacts,
+            },
+            req.inventory_delta.as_ref(),
+            &self.limits,
+        );
         let device = Device {
             id: device_id.clone(),
             hostname: req.hostname,
@@ -133,9 +148,9 @@ impl AppState {
             daemon_version: req.daemon_version,
             online: true,
             hook_effective: req.hook_effective,
-            agents: req.agents,
-            mcp_servers: req.mcp_servers,
-            artifacts: req.artifacts,
+            agents,
+            mcp_servers,
+            artifacts,
             user_id: req.user_id,
             user_display: req.user_display,
             last_seen: now,

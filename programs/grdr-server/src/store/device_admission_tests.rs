@@ -320,6 +320,7 @@ fn device_report(device: &TestEndpoint) -> grdr_model::DeviceCheckinRequest {
         ),
         last_refusal: None,
         leaving: false,
+        inventory_delta: None,
         server_tls: None,
     }
 }
@@ -1452,4 +1453,113 @@ async fn revoked_or_reenrolment_allowed_pending_devices_leave_waiting_queue_and_
         .console("ApproveDeviceAdmission", json!({ "deviceId": device.id }))
         .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+fn inventory_agent(id: &str) -> grdr_model::DiscoveredAgent {
+    grdr_model::DiscoveredAgent {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        kind: id.to_owned(),
+        config_path: format!("~/.{id}"),
+        hook_installed: false,
+        mcp_count: 0,
+        assurance: grdr_model::AssuranceRecord {
+            visibility: grdr_model::Visibility::Observed,
+            control: grdr_model::ControlStrength::None,
+            on_failure: grdr_model::OnFailure::Open,
+            tamper: grdr_model::TamperGrade::User,
+        },
+        assurance_level: grdr_model::AssuranceLevel::Al1Observed,
+        sponsor: None,
+        detected_at: jiff::Timestamp::from_second(1_700_000_000).expect("timestamp"),
+    }
+}
+
+fn agents_json(agents: &[grdr_model::DiscoveredAgent]) -> Vec<Value> {
+    agents
+        .iter()
+        .map(|agent| {
+            serde_json::to_value(grdr_model::proto_conv::agent_to_proto(agent)).expect("json")
+        })
+        .collect()
+}
+
+fn digest_of(agents: &[grdr_model::DiscoveredAgent]) -> String {
+    grdr_model::Inventory {
+        agents: agents.to_vec(),
+        ..grdr_model::Inventory::default()
+    }
+    .index()
+    .expect("index")
+    .digest()
+}
+
+async fn held_agent_ids(fleet: &Fleet, device: &TestEndpoint, report: Value) -> Vec<String> {
+    let (status, body) = post(&fleet.app, device.request(CHECKIN_PATH, &report, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = decode_checkin_reply(&serde_json::to_vec(&body).expect("json")).expect("reply");
+    let mut ids: Vec<String> = reply.device.agents.into_iter().map(|a| a.id).collect();
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn a_delta_check_in_changes_only_what_it_names_and_a_wrong_digest_changes_nothing() {
+    let fleet = Fleet::new();
+    let token = fleet.key(DEFAULT_TENANT, false, 5).await;
+    let device = TestEndpoint::named(&fleet.state, "delta-dev");
+    let (a, b, c) = (
+        inventory_agent("a"),
+        inventory_agent("b"),
+        inventory_agent("c"),
+    );
+
+    let mut join = device.report("delta-host");
+    join["agents"] = Value::Array(agents_json(&[a.clone(), b.clone()]));
+    let (status, _) = post(
+        &fleet.app,
+        device.request(ENROL_DEVICE_PATH, &join, Some(&token)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut unchanged = device.report("delta-host");
+    unchanged["inventoryDelta"] = json!({
+        "removedItemKeys": [],
+        "inventoryDigest": digest_of(&[a.clone(), b.clone()]),
+    });
+    assert_eq!(
+        held_agent_ids(&fleet, &device, unchanged).await,
+        ["a", "b"],
+        "an unchanged rescan carries no bodies and keeps the held inventory"
+    );
+
+    let mut as_the_daemon_sends_it = device_report(&device);
+    as_the_daemon_sends_it.agents = vec![c.clone()];
+    as_the_daemon_sends_it.inventory_delta = Some(grdr_model::InventoryDelta {
+        removed_item_keys: vec!["agent:b".to_owned()],
+        inventory_digest: digest_of(&[a.clone(), c.clone()]),
+    });
+    let changed = serde_json::to_value(&as_the_daemon_sends_it).expect("model json");
+    assert_eq!(held_agent_ids(&fleet, &device, changed).await, ["a", "c"]);
+
+    let mut forged = device.report("delta-host");
+    forged["agents"] = Value::Array(agents_json(&[b]));
+    forged["inventoryDelta"] = json!({
+        "removedItemKeys": [],
+        "inventoryDigest": digest_of(&[inventory_agent("zzz")]),
+    });
+    assert_eq!(
+        held_agent_ids(&fleet, &device, forged).await,
+        ["a", "c"],
+        "a merge that does not reach the reported digest is refused and the held inventory stays"
+    );
+
+    let mut full = device.report("delta-host");
+    full["agents"] = Value::Array(agents_json(&[a]));
+    assert_eq!(
+        held_agent_ids(&fleet, &device, full).await,
+        ["a"],
+        "a check-in without a delta replaces the inventory"
+    );
 }

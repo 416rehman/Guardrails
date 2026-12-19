@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::limits_activity::ActivityLimits;
 pub use crate::limits_airgap::AirgapLimits;
+use crate::limits_discovery::EndpointDiscoveryLimits;
 use crate::limits_egress::EgressLimits;
 pub use crate::limits_federation::ServerFederationLimits;
 pub use crate::limits_filter::FilterLimits;
@@ -82,6 +83,7 @@ pub struct EndpointLimits {
     pub local_identity: EndpointLocalIdentityLimits,
     pub hook: crate::limits_hook::EndpointHookLimits,
     pub sandbox: EndpointSandboxLimits,
+    pub discovery: EndpointDiscoveryLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
     pub mcp: crate::limits_mcp::EndpointMcpLimits,
 }

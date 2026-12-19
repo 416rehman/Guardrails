@@ -256,6 +256,9 @@ fn print_status_success(
         },
         health.receipts_total,
     );
+    for line in crate::status_inventory::lines(&details) {
+        println!("{line}");
+    }
     crate::update_cli::print_daemon_update_summary(&details);
     ExitCode::SUCCESS
 }

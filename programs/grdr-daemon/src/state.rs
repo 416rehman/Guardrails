@@ -23,7 +23,6 @@ use grdr_store_local::spool::{SegmentedSpool, SpoolPolicy};
 use jiff::Timestamp;
 
 use crate::brand::platform_hostname;
-use crate::catalogue_guard::discover_installed_agents;
 use crate::dir_guard::{
     DirTrust, derive_device_id, ensure_data_dir_for_state, ensure_dir_secure, key_scope_for_profile,
 };
@@ -222,7 +221,7 @@ impl DaemonState {
             )?;
         }
         let hostname = platform_hostname();
-        let discovery = discover_installed_agents(&hostname, profile, now_ts);
+        let discovery = crate::inventory::initial_report(&hostname, profile, now_ts);
         let operator_pinned_keys = if recovery.is_some() {
             Vec::new()
         } else {
@@ -278,6 +277,9 @@ impl DaemonState {
             sandbox_partial_reason: None,
             org_intel_degraded_reason: String::new(),
             discovery,
+            inventory: crate::inventory::InventoryState::new(
+                update_env.settings.discovery_scan_interval_s,
+            ),
             packs,
             grants,
             approvers,

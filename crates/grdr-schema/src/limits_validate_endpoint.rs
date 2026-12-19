@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_discovery::validate_discovery;
 use crate::limits_mcp::validate_mcp;
 use crate::limits_proxy_mitm::validate_proxy_mitm;
 use crate::limits_types::{EndpointLimits, LimitsError};
@@ -8,8 +9,28 @@ use crate::limits_validate::{bound_err, ensure_le, ensure_positive_u64};
 use crate::limits_validate_enrolment::validate_enrolment;
 use crate::limits_validate_windows::validate_windows_sensor;
 
+const PROBE_FILE_JSON_OVERHEAD_BYTES: u64 = 160;
+const DISCOVERY_REQUEST_FIXED_BYTES: u64 = 8_192;
+
+/// The most one discovery request can weigh once its file bytes are base64 text in JSON.
+fn discovery_request_bytes(limits: &crate::limits_discovery::EndpointDiscoveryLimits) -> u64 {
+    let content = (limits.max_probe_total_bytes as u64)
+        .div_ceil(3)
+        .saturating_mul(4);
+    let framing = (limits.max_probe_files as u64).saturating_mul(PROBE_FILE_JSON_OVERHEAD_BYTES);
+    content
+        .saturating_add(framing)
+        .saturating_add(DISCOVERY_REQUEST_FIXED_BYTES)
+}
+
 pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
     validate_mcp(&ep.mcp)?;
+    validate_discovery(&ep.discovery)?;
+    ensure_le(
+        "endpoint.discovery.max_probe_total_bytes",
+        discovery_request_bytes(&ep.discovery),
+        ep.ipc.max_frame_bytes as u64,
+    )?;
     validate_proxy_mitm(&ep.proxy_mitm)?;
     validate_enrolment(&ep.enrolment)?;
     let mem = &ep.memory_mb;

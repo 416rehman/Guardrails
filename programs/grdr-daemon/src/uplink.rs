@@ -87,12 +87,19 @@ pub(crate) fn build_checkin_payload_for(
     state: &DaemonState,
     intent: CheckinIntent,
 ) -> Result<Vec<u8>, String> {
-    let guard = state
+    let mut guard = state
         .inner
         .lock()
         .map_err(|_| "daemon state lock poisoned".to_string())?;
     let mut request = build_checkin_request(&guard);
     request.leaving = intent == CheckinIntent::Leave;
+    let now = now_wall_checked().map_err(|err| err.to_string())?;
+    crate::inventory::shape_checkin_inventory(
+        &mut request,
+        &mut guard.inventory,
+        intent,
+        now.as_second(),
+    );
     serde_json::to_vec(&UplinkCheckinCommand { intent, request }).map_err(|e| e.to_string())
 }
 
@@ -244,6 +251,7 @@ pub fn build_checkin_request(data: &DaemonData) -> DeviceCheckinRequest {
         last_refusal: data.last_refusal.clone(),
         server_tls: data.server_pins.report.clone(),
         leaving: false,
+        inventory_delta: None,
     }
 }
 
@@ -435,6 +443,7 @@ fn apply_validated_checkin_response(
     }
 
     data.last_checkin_server_s = Some(server_s);
+    data.inventory.note_server_copy(&resp.device);
     data.server_pins.published = Some(resp.tls_pins);
     if let Some(terms) = resp.enrolment.clone() {
         data.server_enrolment.observe(terms);
@@ -1253,6 +1262,57 @@ mod tests {
             refused_at >= released_at,
             "refused_at {refused_at} must be read after bundle_order released at {released_at}"
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test]
+    fn a_verified_reply_records_the_inventory_the_server_holds() {
+        use grdr_model::{
+            AssuranceLevel, AssuranceRecord, ControlStrength, DiscoveredAgent, OnFailure,
+            TamperGrade, Visibility,
+        };
+
+        let (state, base) = private_state("inventory-echo");
+        let mut data = state.inner.lock().expect("lock");
+        let now = Timestamp::from_second(NOW_S).expect("ts");
+        let chain = Chain::new(now);
+        let mut reply = reply_for(&data, now);
+        reply.device.agents = vec![DiscoveredAgent {
+            id: "agent-held".to_owned(),
+            name: "Held".to_owned(),
+            kind: "held".to_owned(),
+            config_path: "~/.held".to_owned(),
+            hook_installed: false,
+            mcp_count: 0,
+            assurance: AssuranceRecord {
+                visibility: Visibility::Observed,
+                control: ControlStrength::None,
+                on_failure: OnFailure::Open,
+                tamper: TamperGrade::User,
+            },
+            assurance_level: AssuranceLevel::Al1Observed,
+            sponsor: None,
+            detected_at: now,
+        }];
+        let bytes = reply_json(&reply);
+        let sig = chain.sign(&bytes);
+        assert!(matches!(
+            data.inventory.server_held,
+            crate::inventory::ServerHeld::Unknown
+        ));
+        apply_verified_checkin(
+            &mut data,
+            &bytes,
+            &chain.pinned(),
+            &sig,
+            &chain.cert_b64,
+            now,
+        )
+        .expect("verified reply");
+        assert!(matches!(
+            &data.inventory.server_held,
+            crate::inventory::ServerHeld::Echoed(held) if held.len() == 1
+        ));
+        drop(data);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

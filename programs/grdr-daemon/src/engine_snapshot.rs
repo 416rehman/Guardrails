@@ -321,6 +321,7 @@ pub(crate) fn initialize_engine_child(
     }
 
     sync_org_intel_packs(child, state, &data_dir, &trusted_keys);
+    crate::catalogue_packs::sync_catalogue_packs(child, state, &data_dir, &trusted_keys);
 
     let snapshot = load_encrypted_engine_snapshot(&data_dir, &state_dir, &signing_key, &device_id)?;
     let restore_env = SnapshotRestoreWire {

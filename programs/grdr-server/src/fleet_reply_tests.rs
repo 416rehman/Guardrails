@@ -229,6 +229,7 @@ impl Device {
             last_refusal,
             server_tls: None,
             leaving: false,
+            inventory_delta: None,
         })
         .expect("request json");
         let headers = self.endpoint.headers(CHECKIN_PATH, &body);
