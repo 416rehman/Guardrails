@@ -819,6 +819,23 @@ fn seed_mixed_org_and_local_policy(fixture: &Fixture, kill_switch: grdr_model::K
     guard.grants = vec![org_grant, local_owned_grant, local_queued_grant];
     guard.kill_switch = kill_switch;
     guard.fleet = crate::state::FleetEnrollment::Enrolled;
+    let intel_pack = grdr_intel::sign_org_intel_pack(
+        &fleet,
+        grdr_intel::OrgIntelPackDraft {
+            id: "org.intel.kept-out",
+            version: 7,
+            expires_at: exp,
+            mode: Mode::Ask,
+            signer_role: grdr_intel::OrgIntelSignerRole::Deployment,
+            pack: include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json"),
+        },
+    )
+    .expect("sign org intel pack");
+    guard.org_intel_watermarks.insert(
+        intel_pack.id.clone(),
+        grdr_intel::OrgIntelWatermark::active(&intel_pack),
+    );
+    guard.org_intel_packs = vec![intel_pack];
     fixture
         .state
         .prepare_engine_bundle_from_data(&mut guard)
@@ -841,6 +858,8 @@ fn assert_org_policy_and_floor_shed(fixture: &Fixture) {
         let guard = fixture.state.inner.lock().expect("lock");
         assert_eq!(guard.fleet, crate::state::FleetEnrollment::Unenrolled);
         assert_eq!(guard.kill_switch, KillSwitchState::Inactive);
+        assert!(guard.org_intel_packs.is_empty());
+        assert!(guard.org_intel_watermarks.is_empty());
         let pack_ids: Vec<&str> = guard.packs.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(pack_ids, ["pack-local-custom"]);
         let grant_ids: Vec<&str> = guard.grants.iter().map(|g| g.grant_id.as_str()).collect();

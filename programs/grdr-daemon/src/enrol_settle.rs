@@ -256,7 +256,7 @@ pub(crate) fn shed_org_policy_locally(
     Ok(())
 }
 
-/// Drops organisation packs, grants, kill switches, and compiled org floor rules when returning
+/// Drops organisation packs, organisation intel, grants, kill switches, and compiled org floor rules when returning
 /// to standalone, keeping locally signed packs and local approvals, then recompiles and pushes
 /// the standalone bundle to the engine.
 pub(crate) fn shed_org_policy_for_standalone(state: &DaemonState) -> Result<(), String> {
@@ -305,6 +305,8 @@ fn retain_local_policy_for_standalone(guard: &mut crate::state::DaemonData, now:
         guard.kill_switch = KillSwitchState::Inactive;
     }
     guard.prior_floor_rules.clear();
+    guard.org_intel_packs.clear();
+    guard.org_intel_watermarks.clear();
 }
 
 fn next_record(record: DeviceLifecycleState, terms: &DeviceEnrolment, history: usize) -> Next {

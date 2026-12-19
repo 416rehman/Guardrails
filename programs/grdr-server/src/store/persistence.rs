@@ -198,8 +198,21 @@ impl EmbeddedStorage {
         self.lease.set_for_test(lease::StoreWriter::Standby);
     }
 
+    pub(super) fn embedded_org_id(&self) -> &OrgId {
+        self.org_ctx.organisation_id()
+    }
+
     pub(crate) fn kv_get(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {
-        let ctx = TenantCtx::Single(self.org_ctx.clone());
+        self.kv_get_for_org(self.org_ctx.organisation_id(), namespace, key)
+    }
+
+    pub(crate) fn kv_get_for_org(
+        &self,
+        org_id: &OrgId,
+        namespace: &str,
+        key: &str,
+    ) -> Result<Option<String>, CodedError> {
+        let ctx = TenantCtx::Single(SingleCtx::new(org_id.clone()));
         self.relational.get_kv(&ctx, namespace, key)
     }
 
@@ -210,9 +223,27 @@ impl EmbeddedStorage {
         expected: Option<&str>,
         value: &str,
     ) -> Result<bool, CodedError> {
+        self.kv_put_if_unchanged_for_org(
+            self.org_ctx.organisation_id(),
+            namespace,
+            key,
+            expected,
+            value,
+        )
+    }
+
+    pub(crate) fn kv_put_if_unchanged_for_org(
+        &self,
+        org_id: &OrgId,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<bool, CodedError> {
         self.claim_store_writer()?;
+        let ctx = SingleCtx::new(org_id.clone());
         self.relational
-            .put_kv_if_unchanged(&self.org_ctx, namespace, key, expected, value)
+            .put_kv_if_unchanged(&ctx, namespace, key, expected, value)
     }
 
     /// Adds a record under a key nobody has used, on any replica. An insert that only succeeds
@@ -224,17 +255,46 @@ impl EmbeddedStorage {
         key: &str,
         value: &str,
     ) -> Result<bool, CodedError> {
+        self.kv_insert_for_org(self.org_ctx.organisation_id(), namespace, key, value)
+    }
+
+    pub(crate) fn kv_insert_for_org(
+        &self,
+        org_id: &OrgId,
+        namespace: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<bool, CodedError> {
+        let ctx = SingleCtx::new(org_id.clone());
         self.relational
-            .put_kv_if_unchanged(&self.org_ctx, namespace, key, None, value)
+            .put_kv_if_unchanged(&ctx, namespace, key, None, value)
     }
 
     pub(crate) fn kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        self.kv_delete_for_org(self.org_ctx.organisation_id(), namespace, key)
+    }
+
+    pub(crate) fn kv_delete_for_org(
+        &self,
+        org_id: &OrgId,
+        namespace: &str,
+        key: &str,
+    ) -> Result<(), CodedError> {
         self.claim_store_writer()?;
-        self.relational.delete_kv(&self.org_ctx, namespace, key)
+        let ctx = SingleCtx::new(org_id.clone());
+        self.relational.delete_kv(&ctx, namespace, key)
     }
 
     pub(crate) fn kv_list(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError> {
-        let ctx = TenantCtx::Single(self.org_ctx.clone());
+        self.kv_list_for_org(self.org_ctx.organisation_id(), namespace)
+    }
+
+    pub(crate) fn kv_list_for_org(
+        &self,
+        org_id: &OrgId,
+        namespace: &str,
+    ) -> Result<Vec<(String, String)>, CodedError> {
+        let ctx = TenantCtx::Single(SingleCtx::new(org_id.clone()));
         self.relational.list_kv(&ctx, namespace)
     }
 

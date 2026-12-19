@@ -134,6 +134,10 @@ pub struct DaemonData {
     pub degraded_reason: String,
     pub sandbox_partial_reason: Option<String>,
     pub org_intel_degraded_reason: String,
+    pub org_intel_packs: Vec<grdr_intel::SignedOrgIntelPack>,
+    pub org_intel_watermarks: std::collections::BTreeMap<String, grdr_intel::OrgIntelWatermark>,
+    pub org_intel_finding_keys: BTreeSet<String>,
+    pub org_intel_active_on_engine: bool,
     pub discovery: DiscoveryReport,
     pub packs: Vec<PolicyPack>,
     pub grants: Vec<Grant>,
@@ -207,6 +211,14 @@ pub(crate) enum ServerEnrolment {
 }
 
 impl ServerEnrolment {
+    /// The organisation the held terms name.
+    pub(crate) fn org_id(&self) -> Option<&str> {
+        match self {
+            Self::Unknown => None,
+            Self::Unapplied(terms) | Self::Applied(terms) => Some(terms.org_id.as_str()),
+        }
+    }
+
     /// Takes the terms of a verified reply; terms the record already holds stay applied.
     pub(crate) fn observe(&mut self, terms: grdr_model::DeviceEnrolment) {
         if !matches!(self, Self::Applied(held) if *held == terms) {
@@ -235,6 +247,9 @@ pub(crate) struct RuleStateBackup {
     pending_approvals: Vec<crate::approval_ops::PendingApproval>,
     kill_switch: KillSwitchState,
     trusted_keys: Vec<TrustedKeyInfo>,
+    org_intel_packs: Vec<grdr_intel::SignedOrgIntelPack>,
+    org_intel_watermarks: std::collections::BTreeMap<String, grdr_intel::OrgIntelWatermark>,
+    server_pins_published: Option<Vec<String>>,
     last_checkin_server_s: Option<i64>,
     epoch: u64,
     prior_floor_rules: Vec<FloorRuleRecord>,
@@ -508,6 +523,9 @@ impl RuleStateBackup {
             pending_approvals: guard.pending_approvals.clone(),
             kill_switch: guard.kill_switch.clone(),
             trusted_keys: guard.trusted_keys.clone(),
+            org_intel_packs: guard.org_intel_packs.clone(),
+            org_intel_watermarks: guard.org_intel_watermarks.clone(),
+            server_pins_published: guard.server_pins.published.clone(),
             last_checkin_server_s: guard.last_checkin_server_s,
             epoch: guard.epoch,
             prior_floor_rules: guard.prior_floor_rules.clone(),
@@ -526,6 +544,9 @@ impl RuleStateBackup {
         guard.pending_approvals = self.pending_approvals;
         guard.kill_switch = self.kill_switch;
         guard.trusted_keys = self.trusted_keys;
+        guard.org_intel_packs = self.org_intel_packs;
+        guard.org_intel_watermarks = self.org_intel_watermarks;
+        guard.server_pins.published = self.server_pins_published;
         guard.last_checkin_server_s = self.last_checkin_server_s;
         guard.epoch = self.epoch;
         guard.prior_floor_rules = self.prior_floor_rules;

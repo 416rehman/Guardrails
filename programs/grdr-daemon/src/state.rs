@@ -144,6 +144,10 @@ impl DaemonState {
             .as_ref()
             .map(|s| (s.approvals.clone(), s.approval_streaks.clone()))
             .unwrap_or_default();
+        let (org_intel_packs, org_intel_watermarks) = snap
+            .as_ref()
+            .map(|s| (s.org_intel_packs.clone(), s.org_intel_watermarks.clone()))
+            .unwrap_or_default();
         let (
             device_id,
             packs,
@@ -219,6 +223,7 @@ impl DaemonState {
                 &state_dir,
                 &signing_key,
                 &device_id,
+                dir_trust,
             )?;
         }
         let hostname = platform_hostname();
@@ -277,6 +282,10 @@ impl DaemonState {
             degraded_reason,
             sandbox_partial_reason: None,
             org_intel_degraded_reason: String::new(),
+            org_intel_packs,
+            org_intel_watermarks,
+            org_intel_finding_keys: Default::default(),
+            org_intel_active_on_engine: false,
             discovery,
             packs,
             grants,
