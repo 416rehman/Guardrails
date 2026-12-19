@@ -57,9 +57,13 @@ function readServerCaptureLevel(retention: RetentionStateSummary | undefined): s
   if ("capture_level" in retention && typeof retention.capture_level === "string") {
     return retention.capture_level;
   }
-  return retention.privacy_profile === "works-council" || retention.content_days === 0
-    ? "metadata-only"
-    : "metadata-and-signals";
+  return null;
+}
+
+// Capture levels arrive ordered from the most private to the most permissive.
+function captureRank(options: readonly ConfigOption[], value: string): number {
+  const position = options.findIndex((option) => option.value === value);
+  return position < 0 ? options.length : position;
 }
 
 function optionListWithCurrent(
@@ -108,9 +112,10 @@ export function SettingsPrivacyPage({
   const [policyDialog, setPolicyDialog] = useState<PolicyDialogState>({ kind: "closed" });
   const [phase, setPhase] = useState<PrivacyFeedbackPhase>({ kind: "idle" });
 
-  const serverCaptureLevel = readServerCaptureLevel(retention) ?? "metadata-only";
   const privacyProfile = policyDraft.privacyProfile ?? retention?.privacy_profile ?? "standard";
   const preset = policyDraft.preset ?? retention?.presets[0] ?? "default";
+  const serverCaptureLevel =
+    readServerCaptureLevel(retention) ?? ws?.config_options?.capture_levels[0]?.value ?? "";
   const captureLevel = policyDraft.captureLevel ?? serverCaptureLevel;
   const settingSources = policyDraft.latestSources ?? ws?.setting_sources ?? [];
   const privacySource = settingSourceMeta(settingSources, "privacy.profile");
@@ -123,7 +128,8 @@ export function SettingsPrivacyPage({
   const isDowngradingWorksCouncil =
     retention?.privacy_profile === "works-council" && privacyProfile === "standard";
   const isWideningCapture =
-    Boolean(retention) && serverCaptureLevel === "metadata-only" && captureLevel !== "metadata-only";
+    Boolean(retention) &&
+    captureRank(captureOptions, captureLevel) > captureRank(captureOptions, serverCaptureLevel);
   const requiresEthicalStepUp = isDowngradingWorksCouncil || isWideningCapture;
   const usesPasskey = canUseBrowserPasskey();
 

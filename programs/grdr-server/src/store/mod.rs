@@ -43,6 +43,7 @@ mod query_ir;
 mod receipt_audit;
 mod receipt_dedup;
 mod response_ops;
+mod session_capture;
 mod session_evidence;
 mod session_ops;
 mod state_types;

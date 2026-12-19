@@ -172,6 +172,7 @@ fn terms(admission: DeviceAdmission) -> DeviceEnrolment {
         admission,
         readers: vec!["Security team".into()],
         locked_rules: vec!["essentials.no-secret-exfil".into()],
+        capture_level: Default::default(),
     }
 }
 
@@ -336,6 +337,31 @@ fn admission_writes_the_server_terms_and_deletes_the_key() {
         fixture.progress(),
         Some(JoinProgress::Joined { .. })
     ));
+}
+
+#[test]
+fn the_capture_level_of_the_servers_reply_reaches_the_record_when_it_widens_and_when_it_narrows() {
+    let fixture = Fixture::new("capture-level");
+    assert!(!refused(&fixture.join(SERVER)));
+    let server_says_level = |level: CaptureLevel| {
+        let mut guard = fixture.state.inner.lock().expect("lock");
+        guard.server_enrolment.observe(DeviceEnrolment {
+            capture_level: level,
+            ..terms(DeviceAdmission::Admitted)
+        });
+    };
+    server_says_level(CaptureLevel::RedactedArguments);
+    drive(&fixture.state);
+    assert_eq!(
+        fixture.record().map(|record| record.capture_level()),
+        Some(CaptureLevel::RedactedArguments)
+    );
+    server_says_level(CaptureLevel::Metadata);
+    drive(&fixture.state);
+    assert_eq!(
+        fixture.record().map(|record| record.capture_level()),
+        Some(CaptureLevel::Metadata)
+    );
 }
 
 #[test]
@@ -563,7 +589,7 @@ fn a_hand_edited_record_changes_nothing_and_the_last_verified_one_stays() {
     fixture.edit_by_hand("\"profile\": \"user\"", "\"profile\": \"protected\"");
     fixture.edit_by_hand(
         "\"capture_level\": \"metadata\"",
-        "\"capture_level\": \"structural\"",
+        "\"capture_level\": \"redacted_arguments\"",
     );
 
     assert_eq!(fixture.record(), Some(joined.clone()));

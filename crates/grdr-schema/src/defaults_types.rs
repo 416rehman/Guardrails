@@ -8,6 +8,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::capture::CaptureLevel;
+
 pub const DEFAULTS_SCHEMA_V1ALPHA1: &str = "grdr.defaults.v1alpha1";
 pub const CODE_DEFAULTS_INVALID: &str = "GRDR-CFG-0040";
 
@@ -93,9 +95,9 @@ pub struct InstallDefaults {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureDefaults {
-    pub endpoint_level: String,
-    pub level: String,
-    pub operator_ceiling: String,
+    pub endpoint_level: CaptureLevel,
+    pub level: CaptureLevel,
+    pub operator_ceiling: CaptureLevel,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

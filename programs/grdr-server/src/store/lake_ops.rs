@@ -16,6 +16,15 @@ use grdr_ports::{
 };
 
 use super::{EVENTS_STREAM, EmbeddedStorage, STORE_CONSUMER_GROUP};
+use crate::store::session_capture::SealedContent;
+
+/// What one append writes: the bus messages, the archive of the whole batch, and the content the
+/// organisation's capture level allows, which the lake seals.
+struct EventsToStore<'a> {
+    messages: &'a [BusAppendMessage],
+    archive: &'a [u8],
+    sealed: &'a SealedContent,
+}
 
 impl EmbeddedStorage {
     pub(crate) fn append_and_commit_event(
@@ -23,12 +32,20 @@ impl EmbeddedStorage {
         device_id: &str,
         payload_bytes: &[u8],
     ) -> Result<(), CodedError> {
-        self.append_events(device_id, Vec::new(), payload_bytes)
+        self.append_events(
+            device_id,
+            Vec::new(),
+            payload_bytes,
+            &SealedContent::default(),
+        )
     }
 
-    pub(crate) fn append_and_commit_batch(
+    /// Appends the batch. What the organisation's capture level allows is not in `batch`: it
+    /// travels in `sealed` and the lake seals it under the session's content key.
+    pub(in crate::store) fn append_and_commit_batch(
         &self,
         batch: &BatchEventsInput,
+        sealed: &SealedContent,
     ) -> Result<(), CodedError> {
         let encode_error = |_| {
             CodedError::new(
@@ -43,7 +60,7 @@ impl EmbeddedStorage {
             .iter()
             .map(|attempt| serde_json::to_vec(attempt).map_err(encode_error))
             .collect::<Result<Vec<_>, _>>()?;
-        self.append_events(&batch.device_id, attempts, &archive)
+        self.append_events(&batch.device_id, attempts, &archive, sealed)
     }
 
     fn append_events(
@@ -51,6 +68,7 @@ impl EmbeddedStorage {
         device_id: &str,
         attempts: Vec<Vec<u8>>,
         archive: &[u8],
+        sealed: &SealedContent,
     ) -> Result<(), CodedError> {
         let now_ms = Timestamp::now().as_millisecond();
         let mut headers = BTreeMap::new();
@@ -69,15 +87,12 @@ impl EmbeddedStorage {
         let range = self
             .bus
             .append(&self.org_ctx, EVENTS_STREAM, 0, &messages, now_ms)?;
-        append_events_to_lake(
-            &self.lake,
-            &self.org_ctx,
-            fence,
-            range,
-            &messages,
+        let events = EventsToStore {
+            messages: &messages,
             archive,
-            now_ms,
-        )?;
+            sealed,
+        };
+        append_events_to_lake(&self.lake, &self.org_ctx, fence, range, &events, now_ms)?;
         self.bus.commit(
             STORE_CONSUMER_GROUP,
             EVENTS_STREAM,
@@ -95,8 +110,7 @@ fn append_events_to_lake(
     org_ctx: &SingleCtx,
     fence: FencingToken,
     offsets: BusOffsetRange,
-    messages: &[BusAppendMessage],
-    archive: &[u8],
+    events: &EventsToStore<'_>,
     now_ms: i64,
 ) -> Result<u64, CodedError> {
     let batch = LakeBatch {
@@ -104,12 +118,17 @@ fn append_events_to_lake(
         bus_offset: offsets.last_offset,
         lane: "decision".into(),
         records: (offsets.first_offset..=offsets.last_offset)
-            .zip(messages)
+            .zip(events.messages)
             .map(|(offset, message)| {
-                build_record_from_payload(offset, &message.key, &message.payload, now_ms)
+                let mut record =
+                    build_record_from_payload(offset, &message.key, &message.payload, now_ms);
+                if let Some(content) = events.sealed.for_attempt(&record.event_id) {
+                    record.content_fields.clone_from(content);
+                }
+                record
             })
             .collect(),
-        archive_bytes: archive.to_vec(),
+        archive_bytes: events.archive.to_vec(),
     };
     lake.append(org_ctx, fence, &batch)
 }

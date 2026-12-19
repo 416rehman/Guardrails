@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::net::IpAddr;
 
 use grdr_crypto::sha256_hex;
+use grdr_model::enrolment::CaptureLevel;
 use grdr_model::{DeviceCheckinRequest, TrustedKeyInfo};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::UplinkEventFrame;
@@ -87,6 +88,9 @@ pub(crate) struct FlushRecordWire {
 pub(crate) struct FlushSpoolDirective {
     #[serde(default)]
     pub(crate) records: Vec<FlushRecordWire>,
+    /// The most the organisation lets this machine upload; the strictest level when absent.
+    #[serde(default)]
+    pub(crate) capture_level: CaptureLevel,
     #[serde(default)]
     pub(crate) server_url: Option<String>,
     #[serde(default)]

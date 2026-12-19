@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::serde_kit::WireEnumCodec;
 use crate::wire_enum_codec;
 
 /// Control point boundary emitting a telemetry event.
@@ -114,34 +115,66 @@ wire_enum_codec!(
     ]
 );
 
-/// P8 capture ceiling controlling content redaction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
-#[repr(i32)]
-pub enum CaptureLevel {
-    /// Unspecified capture level.
-    Unspecified = 0,
-    /// Only structural, derived, and pseudonymised identifier metadata.
-    Metadata = 1,
-    /// Redacted command/tool arguments shipped alongside metadata.
-    RedactedArguments = 2,
-    /// Redacted arguments and redacted prompt/tool body text.
-    RedactedContent = 3,
-    /// Full prompt, argument, and response body capture.
-    FullContent = 4,
+/// Capture levels of the `CaptureLevel` wire enum as `(tag, wire_name, proto_name)`. The tag is the
+/// level's rank in `capture.toml`; this crate links no other crate, so `tests/descriptor_parity.rs`
+/// holds the table to `proto.binpb`, which `grdr-proto` holds to `capture.toml`.
+const CAPTURE_LEVEL_WIRE: &[(i32, &str, &str)] = &[
+    (0, "CAPTURE_LEVEL_UNSPECIFIED", "CAPTURE_LEVEL_UNSPECIFIED"),
+    (1, "metadata", "CAPTURE_LEVEL_METADATA"),
+    (2, "redacted_arguments", "CAPTURE_LEVEL_REDACTED_ARGUMENTS"),
+    (3, "redacted_content", "CAPTURE_LEVEL_REDACTED_CONTENT"),
+    (4, "full_content", "CAPTURE_LEVEL_FULL_CONTENT"),
+];
+
+/// Wire codec of the `capture_level` field (P8 capture ceiling controlling content redaction).
+pub struct CaptureLevelWire;
+
+impl WireEnumCodec for CaptureLevelWire {
+    const IS_CLOSED: bool = true;
+
+    fn all_variants() -> &'static [(i32, &'static str, &'static str)] {
+        CAPTURE_LEVEL_WIRE
+    }
+
+    fn to_wire_str(value: i32) -> Option<&'static str> {
+        CAPTURE_LEVEL_WIRE
+            .iter()
+            .find(|(tag, _, _)| *tag == value)
+            .map(|(_, wire, _)| *wire)
+    }
+
+    fn from_wire_str(raw: &str) -> Option<i32> {
+        let trimmed = raw.trim();
+        let upper = trimmed.to_ascii_uppercase().replace(['-', '.'], "_");
+        let lower = trimmed.to_ascii_lowercase();
+        CAPTURE_LEVEL_WIRE
+            .iter()
+            .find(|(tag, wire, proto)| {
+                trimmed == *proto
+                    || upper == *proto
+                    || (*tag != 0 && (trimmed == *wire || lower == *wire))
+                    || (*tag == 0 && trimmed.eq_ignore_ascii_case("unspecified"))
+            })
+            .map(|(tag, _, _)| *tag)
+    }
 }
 
-wire_enum_codec!(
-    closed,
-    CaptureLevel,
-    capture_level_serde,
-    CaptureLevel::Unspecified => "CAPTURE_LEVEL_UNSPECIFIED",
-    [
-        CaptureLevel::Metadata => "metadata" | "CAPTURE_LEVEL_METADATA",
-        CaptureLevel::RedactedArguments => "redacted_arguments" | "CAPTURE_LEVEL_REDACTED_ARGUMENTS",
-        CaptureLevel::RedactedContent => "redacted_content" | "CAPTURE_LEVEL_REDACTED_CONTENT",
-        CaptureLevel::FullContent => "full_content" | "CAPTURE_LEVEL_FULL_CONTENT",
-    ]
-);
+/// Serde helper serializing the `capture_level` tag as its `wire_name` string.
+pub mod capture_level_serde {
+    use serde::{Deserializer, Serializer};
+
+    use super::CaptureLevelWire;
+
+    /// Serializes the capture level as a `wire_name` string.
+    pub fn serialize<S: Serializer>(value: &i32, s: S) -> Result<S::Ok, S::Error> {
+        crate::serde_kit::serialize_enum::<CaptureLevelWire, S>(value, s)
+    }
+
+    /// Deserializes the capture level from a `wire_name`, proto name, or tag.
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
+        crate::serde_kit::deserialize_enum::<CaptureLevelWire, D>(d)
+    }
+}
 
 /// Action observation phase (pre-execution intent vs post-execution outcome).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]

@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use crate::LintError;
 use crate::capture_toml::{CaptureConfig, CaptureLevelRow, ReclassKind, ReclassificationEntry};
 use crate::codegen::{check_safe_ident, write_generated_header};
+use crate::codegen_capture_level::write_levels_and_type;
 
 pub fn generate_capture_rs(
     capture: &CaptureConfig,
@@ -32,18 +33,6 @@ pub fn generate_capture_rs(
             check_safe_ident(succ, "reclass.successor")?;
         }
     }
-    let default_spec = capture
-        .levels
-        .iter()
-        .find(|lvl| lvl.name == capture.default_level)
-        .ok_or_else(|| LintError::CaptureOrCodegenViolation {
-            target: "crates/grdr-schema/capture.toml".into(),
-            detail: format!(
-                "default capture level `{}` not found",
-                capture.default_level
-            ),
-        })?;
-
     let mut out = String::new();
     write_generated_header(&mut out)?;
     let _ = writeln!(out);
@@ -97,13 +86,7 @@ pub fn generate_capture_rs(
     let _ = writeln!(out, "    pub from_sealable: Option<bool>,");
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
-    let _ = writeln!(out, "pub const CAPTURE_LEVELS: &[CaptureLevelSpec] = &[");
-    for lvl in &capture.levels {
-        write_capture_level_spec(&mut out, lvl, "    ")?;
-        let _ = writeln!(out, ",");
-    }
-    let _ = writeln!(out, "];");
-    let _ = writeln!(out);
+    write_levels_and_type(&mut out, capture)?;
     let holds: Vec<&ReclassificationEntry> = reclass
         .iter()
         .filter(|r| matches!(r.kind, ReclassKind::Field | ReclassKind::Level))
@@ -220,7 +203,7 @@ pub fn generate_capture_rs(
     );
     let _ = writeln!(
         out,
-        "    CAPTURE_LEVELS.iter().find(|lvl| lvl.name == name)"
+        "    CaptureLevel::from_name(name).map(CaptureLevel::spec)"
     );
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
@@ -236,29 +219,16 @@ pub fn generate_capture_rs(
     );
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
-    let _ = write!(
-        out,
-        "pub const DEFAULT_CAPTURE_LEVEL_SPEC: CaptureLevelSpec = "
-    );
-    write_capture_level_spec(&mut out, default_spec, "")?;
-    let _ = writeln!(out, ";");
-    let _ = writeln!(out);
     let _ = writeln!(
         out,
         "pub fn default_capture_level() -> &'static CaptureLevelSpec {{"
     );
-    let _ = writeln!(
-        out,
-        "    match find_capture_level(DEFAULT_CAPTURE_LEVEL) {{"
-    );
-    let _ = writeln!(out, "        Some(spec) => spec,");
-    let _ = writeln!(out, "        None => &DEFAULT_CAPTURE_LEVEL_SPEC,");
-    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "    CaptureLevel::default().spec()");
     let _ = writeln!(out, "}}");
     Ok(out)
 }
 
-fn write_capture_level_spec(
+pub(crate) fn write_capture_level_spec(
     out: &mut String,
     lvl: &CaptureLevelRow,
     indent: &str,

@@ -136,7 +136,7 @@ async fn narrow_operator_baseline(operator_app: &Router, token: &str) {
         token,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-only".into(),
+            capture_level: "metadata".into(),
             privacy_profile: "works-council".into(),
             retention_preset: "default".into(),
             otlp_enabled: false,
@@ -642,7 +642,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         OP_TOK,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-and-signals".into(),
+            capture_level: "redacted_arguments".into(),
             privacy_profile: "standard".into(),
             retention_preset: "default".into(),
             otlp_enabled: baseline_otlp,
@@ -679,7 +679,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
         applied.runtime_config.expect("cfg").capture_level,
-        "metadata-and-signals"
+        "redacted_arguments"
     );
 
     let (st, rolled): (_, RollbackConfigRevisionResponse) = post_json(
@@ -696,7 +696,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
         rolled.runtime_config.expect("cfg").capture_level,
-        "metadata-only"
+        "metadata"
     );
 
     let (st, otlp_off_staged): (_, StageConfigRevisionResponse) = post_json(
@@ -705,7 +705,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         OP_TOK,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-only".into(),
+            capture_level: "metadata".into(),
             privacy_profile: "standard".into(),
             retention_preset: "default".into(),
             otlp_enabled: false,
@@ -737,7 +737,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         OP_TOK,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-only".into(),
+            capture_level: "metadata".into(),
             privacy_profile: "standard".into(),
             retention_preset: "default".into(),
             otlp_enabled: true,
@@ -869,7 +869,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         OP_TOK,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-only".into(),
+            capture_level: "metadata".into(),
             privacy_profile: "standard".into(),
             retention_preset: "default".into(),
             otlp_enabled: false,
@@ -921,7 +921,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         OP_TOK,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-only".into(),
+            capture_level: "metadata".into(),
             privacy_profile: "standard".into(),
             retention_preset: "default".into(),
             otlp_enabled: false,
@@ -1100,7 +1100,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
             Some(OP_TOK),
             true,
             &StageConfigRevisionRequest {
-                capture_level: "metadata-only".into(),
+                capture_level: "metadata".into(),
                 privacy_profile: "standard".into(),
                 retention_preset: "default".into(),
                 otlp_enabled: false,
@@ -1440,7 +1440,7 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
             OP_TOK,
             true,
             &StageConfigRevisionRequest {
-                capture_level: "metadata-and-signals".into(),
+                capture_level: "redacted_arguments".into(),
                 privacy_profile: "standard".into(),
                 retention_preset: "default".into(),
                 otlp_enabled: false,
@@ -1546,7 +1546,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         OP_TOK,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-and-signals".into(),
+            capture_level: "redacted_arguments".into(),
             privacy_profile: "works-council".into(),
             retention_preset: "default".into(),
             otlp_enabled: true,
@@ -1612,7 +1612,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         OP_TOK,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-only".into(),
+            capture_level: "metadata".into(),
             privacy_profile: "standard".into(),
             retention_preset: "default".into(),
             otlp_enabled: false,
@@ -2133,7 +2133,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         op_tok,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-only".into(),
+            capture_level: "metadata".into(),
             privacy_profile: "standard".into(),
             retention_preset: "default".into(),
             otlp_enabled: true,
@@ -2368,7 +2368,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         op_tok,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-only".into(),
+            capture_level: "metadata".into(),
             privacy_profile: "standard".into(),
             retention_preset: "pci-dss-4".into(),
             otlp_enabled: false,
@@ -2412,7 +2412,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         op_tok,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-only".into(),
+            capture_level: "metadata".into(),
             privacy_profile: "standard".into(),
             retention_preset: "sox-itgc".into(),
             otlp_enabled: false,
@@ -2483,7 +2483,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         op_tok,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-only".into(),
+            capture_level: "metadata".into(),
             privacy_profile: "standard".into(),
             retention_preset: "default".into(),
             otlp_enabled: false,
@@ -2579,7 +2579,7 @@ async fn operator_token_has_strictly_operator_scopes_and_operator_step_up_works_
         Some(op_tok),
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-only".into(),
+            capture_level: "metadata".into(),
             privacy_profile: "standard".into(),
             retention_preset: "default".into(),
             otlp_enabled: false,
@@ -2661,7 +2661,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         OP_TOK,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-only".into(),
+            capture_level: "metadata".into(),
             privacy_profile: "standard".into(),
             retention_preset: "default".into(),
             otlp_enabled: false,
@@ -2690,7 +2690,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         OP_TOK,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-only".into(),
+            capture_level: "metadata".into(),
             privacy_profile: "works-council".into(),
             retention_preset: "default".into(),
             otlp_enabled: false,
@@ -2720,7 +2720,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
             OP_TOK,
             true,
             &StageConfigRevisionRequest {
-                capture_level: "metadata-only".into(),
+                capture_level: "metadata".into(),
                 privacy_profile: "works-council".into(),
                 retention_preset: "default".into(),
                 otlp_enabled: false,
@@ -2778,7 +2778,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
             OP_TOK,
             true,
             &StageConfigRevisionRequest {
-                capture_level: "metadata-only".into(),
+                capture_level: "metadata".into(),
                 privacy_profile: "works-council".into(),
                 retention_preset: "default".into(),
                 otlp_enabled: false,
@@ -2888,7 +2888,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         OP_TOK,
         true,
         &StageConfigRevisionRequest {
-            capture_level: "metadata-only".into(),
+            capture_level: "metadata".into(),
             privacy_profile: "standard".into(),
             retention_preset: "default".into(),
             otlp_enabled: false,
@@ -2930,7 +2930,7 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
     );
 
     let stage_req_bytes = serde_json::to_vec(&StageConfigRevisionRequest {
-        capture_level: "metadata-only".into(),
+        capture_level: "metadata".into(),
         privacy_profile: "standard".into(),
         retention_preset: "default".into(),
         otlp_enabled: false,

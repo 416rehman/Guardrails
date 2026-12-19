@@ -143,7 +143,11 @@ export function OperatorRuntimeConfigPanel({
     privacy_profile: privacyProfile,
     otlp_enabled: otlpEnabled,
   };
-  const draftWeakensProtection = isRuntimeConfigWidening(cfg, draftCandidate);
+  const draftWeakensProtection = isRuntimeConfigWidening(
+    cfg,
+    draftCandidate,
+    schemaOpts?.operator_capture_levels,
+  );
 
   async function stageRevision() {
     setPhase({ kind: "busy", op: "stage" });
@@ -177,7 +181,11 @@ export function OperatorRuntimeConfigPanel({
       revisionId: rev.revision_id,
       summary: `Activate v${rev.version} (${rev.revision_id}): ${rev.summary}`,
       rollbackReason: "",
-      requiresStepUp: isRuntimeConfigWidening(cfg, rev.config),
+      requiresStepUp: isRuntimeConfigWidening(
+        cfg,
+        rev.config,
+        schemaOpts?.operator_capture_levels,
+      ),
       submitting: false,
     });
     void previewAction(CONNECT_PATHS.applyConfigRevision, { revisionId: rev.revision_id })
@@ -208,7 +216,11 @@ export function OperatorRuntimeConfigPanel({
         ? `Restore configuration v${candidateRev.version} (${candidateRev.revision_id})`
         : `Restore configuration from active v${cfg.version}`,
       rollbackReason: defaultReason,
-      requiresStepUp: isRuntimeConfigWidening(cfg, candidateRev?.config),
+      requiresStepUp: isRuntimeConfigWidening(
+        cfg,
+        candidateRev?.config,
+        schemaOpts?.operator_capture_levels,
+      ),
       submitting: false,
     });
     void previewAction(CONNECT_PATHS.rollbackConfigRevision, {

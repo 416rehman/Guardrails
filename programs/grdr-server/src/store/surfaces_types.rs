@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use grdr_comply::{Hold, PrivacyCeilingProfile, RetentionPreset};
+use grdr_comply::{CaptureLevel, Hold, PrivacyCeilingProfile, RetentionPreset};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -136,7 +136,7 @@ pub struct PendingLegalHoldRecord {
 pub struct PendingCaptureChange {
     #[serde(default)]
     pub organisation: Option<String>,
-    pub target_capture_level: String,
+    pub target_capture_level: CaptureLevel,
     pub requested_at: String,
     pub effective_at: String,
     pub notice_rule: String,
@@ -151,7 +151,7 @@ pub struct PendingProfileDowngrade {
     pub presets: Vec<RetentionPreset>,
     pub override_legal_basis: Option<String>,
     #[serde(default)]
-    pub requested_capture_level: Option<String>,
+    pub requested_capture_level: Option<CaptureLevel>,
     pub requested_at: String,
 }
 
@@ -169,7 +169,7 @@ pub struct ComplianceGovernanceState {
     pub privacy_profile: PrivacyCeilingProfile,
     pub presets: Vec<RetentionPreset>,
     pub override_legal_basis: Option<String>,
-    pub capture_level: String,
+    pub capture_level: CaptureLevel,
     pub legal_holds: Vec<Hold>,
     #[serde(default)]
     pub pending_holds: Vec<PendingLegalHoldRecord>,

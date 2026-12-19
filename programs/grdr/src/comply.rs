@@ -160,7 +160,7 @@ pub struct RopaArgs {
     pub(crate) org_region: String,
     #[arg(long, default_value = "eu-central-1")]
     pub(crate) judge_region: String,
-    #[arg(long, default_value = "metadata-only")]
+    #[arg(long, default_value = grdr_schema::capture::DEFAULT_CAPTURE_LEVEL)]
     pub(crate) capture_level: String,
     #[arg(long, value_enum, default_value_t = ProfileArg::WorksCouncil)]
     pub(crate) profile: ProfileArg,
@@ -176,7 +176,7 @@ pub struct NoticeArgs {
     pub(crate) organisation: String,
     #[arg(long, value_enum, default_value_t = LocaleArg::En)]
     pub(crate) locale: LocaleArg,
-    #[arg(long, default_value = "metadata-only")]
+    #[arg(long, default_value = grdr_schema::capture::DEFAULT_CAPTURE_LEVEL)]
     pub(crate) capture_level: String,
     #[arg(long, value_enum, default_value_t = ProfileArg::WorksCouncil)]
     pub(crate) profile: ProfileArg,

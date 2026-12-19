@@ -13,6 +13,7 @@ mod capture_filter_index;
 mod capture_filter_walk;
 mod catalogue_generated;
 pub mod connect;
+pub mod content_capture;
 pub mod content_recognisers;
 pub mod decode;
 pub mod decode_layers;

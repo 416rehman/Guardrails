@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    ActionOutcome, ActionPhase, CaptureLevel, ControlPoint, ExecutableRef, PathRef, Redaction,
+    ActionOutcome, ActionPhase, ControlPoint, ExecutableRef, PathRef, Redaction,
     action_outcome_serde, action_phase_serde, capture_level_serde, channel_kind_serde,
     control_point_serde, gap_reason_serde,
 };
@@ -22,7 +22,7 @@ use crate::kit_enums::{
 use crate::serde_time::ProtoTimestamp;
 
 /// Shared telemetry kit event header omitting tenant, lane, epoch, integrity chain, and verdict fields.
-// grdr:allow-s4 prost enum wire representation backed by CaptureLevel codec
+// grdr:allow-s4 prost wire representation of a capture level tag, decoded by the capture_level codec
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct KitEnvelope {
@@ -57,7 +57,7 @@ pub struct KitEnvelope {
     #[prost(message, optional, tag = "8")]
     pub source: Option<Source>,
     /// Effective P8 capture ceiling applied before queuing this event.
-    #[prost(enumeration = "CaptureLevel", tag = "9")]
+    #[prost(int32, tag = "9")]
     #[serde(with = "capture_level_serde")]
     pub capture_level: i32,
     /// Explicit redaction metadata recording withheld classes and field paths.

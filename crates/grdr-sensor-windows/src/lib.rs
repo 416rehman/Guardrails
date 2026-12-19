@@ -124,8 +124,7 @@ pub use eventlog::{
     LiveWindowsEventLogCollector, WinAiChannelRecord, parse_win_ai_event_xml,
 };
 pub use powershell::{
-    CaptureLevel, NormalizedScriptBlock, RawScriptBlockEvent, normalize_script_block_4104,
-    parse_ps4104_event_xml,
+    NormalizedScriptBlock, RawScriptBlockEvent, normalize_script_block_4104, parse_ps4104_event_xml,
 };
 pub use sensor_limits::windows_sensor_limits;
 pub use sysmon::{ParsedWindowsEventXml, SysmonNormalizationOutcome, parse_sysmon_event_xml};

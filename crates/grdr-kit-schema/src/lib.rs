@@ -16,8 +16,8 @@ pub mod serde_kit;
 pub mod serde_time;
 
 pub use common::{
-    ActionOutcome, ActionPhase, CaptureLevel, ChannelKind, ControlPoint, ExecutableRef, GapReason,
-    PathClass, PathRef, ProvenanceKind, Redaction,
+    ActionOutcome, ActionPhase, CaptureLevelWire, ChannelKind, ControlPoint, ExecutableRef,
+    GapReason, PathClass, PathRef, ProvenanceKind, Redaction,
 };
 pub use event_details::{CredAction, ExecAction, FileAction, McpAction, NetAction, Source};
 pub use kit::{

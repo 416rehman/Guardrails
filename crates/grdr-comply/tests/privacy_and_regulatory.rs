@@ -145,7 +145,7 @@ fn privacy_hierarchy_enforces_signed_strict_narrowing_works_council_locks_and_no
     let mut device = PrivacyArtefact {
         layer: PrivacyLayerKind::DeviceFloor,
         organisation: "org-wc".into(),
-        capture_level: CaptureLevel::MetadataAndSignals,
+        capture_level: CaptureLevel::RedactedArguments,
         profile: PrivacyCeilingProfile::WorksCouncil,
         identity_mode: IdentityMode::Pseudonymous,
         user_risk_scoring: UserRiskScoringState::Disabled,
@@ -167,7 +167,7 @@ fn privacy_hierarchy_enforces_signed_strict_narrowing_works_council_locks_and_no
 
     let mut narrowing_operator = device.clone();
     narrowing_operator.layer = PrivacyLayerKind::Operator;
-    narrowing_operator.capture_level = CaptureLevel::MetadataOnly;
+    narrowing_operator.capture_level = CaptureLevel::Metadata;
     narrowing_operator
         .exclusions
         .repositories
@@ -182,7 +182,7 @@ fn privacy_hierarchy_enforces_signed_strict_narrowing_works_council_locks_and_no
     );
     assert!(eff.is_ok());
     if let Ok(resolved) = eff {
-        assert_eq!(resolved.capture_level, CaptureLevel::MetadataOnly);
+        assert_eq!(resolved.capture_level, CaptureLevel::Metadata);
         assert!(
             resolved
                 .exclusions
@@ -193,7 +193,7 @@ fn privacy_hierarchy_enforces_signed_strict_narrowing_works_council_locks_and_no
 
     // Operator attempting to widen capture level is rejected (SR-26 strict narrowing).
     let mut widening_operator = narrowing_operator.clone();
-    widening_operator.capture_level = CaptureLevel::ContentGrantOnly;
+    widening_operator.capture_level = CaptureLevel::FullContent;
     assert!(sign_privacy_artefact(&parent_kp, &mut widening_operator).is_ok());
     assert!(matches!(
         verify_and_enforce_privacy_hierarchy(
@@ -222,8 +222,8 @@ fn privacy_hierarchy_enforces_signed_strict_narrowing_works_council_locks_and_no
     let t0 = ts(1_700_000_000);
     let std_up = schedule_capture_change(
         PrivacyCeilingProfile::Standard,
-        CaptureLevel::MetadataOnly,
-        CaptureLevel::MetadataAndSignals,
+        CaptureLevel::Metadata,
+        CaptureLevel::RedactedArguments,
         t0,
     );
     assert!(matches!(
@@ -232,8 +232,8 @@ fn privacy_hierarchy_enforces_signed_strict_narrowing_works_council_locks_and_no
     ));
     let wc_up = schedule_capture_change(
         PrivacyCeilingProfile::WorksCouncil,
-        CaptureLevel::MetadataOnly,
-        CaptureLevel::MetadataAndSignals,
+        CaptureLevel::Metadata,
+        CaptureLevel::RedactedArguments,
         t0,
     );
     assert!(matches!(
@@ -245,8 +245,8 @@ fn privacy_hierarchy_enforces_signed_strict_narrowing_works_council_locks_and_no
     ));
     let down = schedule_capture_change(
         PrivacyCeilingProfile::WorksCouncil,
-        CaptureLevel::MetadataAndSignals,
-        CaptureLevel::MetadataOnly,
+        CaptureLevel::RedactedArguments,
+        CaptureLevel::Metadata,
         t0,
     );
     assert!(matches!(
@@ -445,7 +445,7 @@ fn works_council_quorum_drill_down_and_dsar_ropa_end_to_end() {
                 dpo_contact: "dpo@acme.example".into(),
                 org_region: "eu-central-1".into(),
                 judge_region: "eu-central-1".into(),
-                capture_level: "metadata-only".into(),
+                capture_level: "metadata".into(),
                 data_categories: vec!["pseudonymous-session-metadata".into()],
                 recipients: vec!["security-team".into()],
                 subprocessors: vec!["Anthropic (optional model judge)".into()],
@@ -523,7 +523,7 @@ fn privacy_docs_diff_gate_oversight_p8_and_ncsc_five_eyes_work() {
     let cfg = PrivacyDocConfig {
         organisation: "org-eu".into(),
         profile: PrivacyCeilingProfile::WorksCouncil,
-        capture_level: "metadata-only".into(),
+        capture_level: "metadata".into(),
         retention_summary: "90d activity / 396d audit".into(),
         exclusions: vec!["repo:hr-secrets".into()],
         reader_roles: vec![("privacy-officer".into(), 2, "always".into())],
@@ -1053,7 +1053,7 @@ fn adversarial_security_hardening_invariants_hold() {
     let mut bad_root = PrivacyArtefact {
         layer: PrivacyLayerKind::Org,
         organisation: "org-a".into(),
-        capture_level: CaptureLevel::MetadataOnly,
+        capture_level: CaptureLevel::Metadata,
         profile: PrivacyCeilingProfile::WorksCouncil,
         identity_mode: IdentityMode::Pseudonymous,
         user_risk_scoring: UserRiskScoringState::Disabled,
@@ -1084,8 +1084,8 @@ fn adversarial_security_hardening_invariants_hold() {
     assert!(
         schedule_capture_change(
             PrivacyCeilingProfile::Standard,
-            CaptureLevel::MetadataOnly,
-            CaptureLevel::MetadataAndSignals,
+            CaptureLevel::Metadata,
+            CaptureLevel::RedactedArguments,
             Timestamp::MAX,
         )
         .is_err()
@@ -1133,7 +1133,7 @@ dependencies = ["ring 0.17.14", "md5"]
     let cfg = default_privacy_doc_config(
         "org-dyn",
         PrivacyCeilingProfile::WorksCouncil,
-        "metadata-only",
+        "metadata",
         "privacy@guardrailshq.com",
         now,
     )

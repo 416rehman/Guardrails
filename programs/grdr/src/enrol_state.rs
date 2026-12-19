@@ -67,10 +67,7 @@ pub fn load_or_init_state(dir: &Path) -> Result<DeviceLifecycleState, EnrolCliEr
             let profile =
                 grdr_wire::defaults::parse_install_profile(&defaults.config.install.profile)
                     .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
-            let capture_level = grdr_wire::defaults::parse_endpoint_capture_level(
-                &defaults.config.capture.endpoint_level,
-            )
-            .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
+            let capture_level = defaults.config.capture.endpoint_level;
             Ok(DeviceLifecycleState::Standalone {
                 profile,
                 capture_level,
@@ -190,7 +187,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("mkdir");
         std::fs::write(
             dir.join("install.toml"),
-            "[install]\nprofile = \"protected\"\nlocal_org_id = \"org_custom_override\"\n[capture]\nendpoint_level = \"structural\"\n",
+            "[install]\nprofile = \"protected\"\nlocal_org_id = \"org_custom_override\"\n[capture]\nendpoint_level = \"redacted_arguments\"\n",
         )
         .expect("write install.toml");
 
@@ -205,7 +202,7 @@ mod tests {
                 assert_eq!(profile, grdr_model::InstallProfile::Protected);
                 assert_eq!(
                     capture_level,
-                    grdr_model::enrolment::CaptureLevel::Structural
+                    grdr_model::enrolment::CaptureLevel::RedactedArguments
                 );
                 assert_eq!(local_org_id, "org_custom_override");
             }

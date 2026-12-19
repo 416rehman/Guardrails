@@ -13,10 +13,12 @@ export const RELEASE_CHANNEL_OPTIONS: readonly EnumSelectOption[] = [
   { value: "airgap", label: "Air-gapped" },
 ];
 
-const CAPTURE_RANK: Record<string, number> = {
-  "metadata-only": 0,
-  "metadata-and-signals": 1,
-};
+// Capture levels arrive ordered from the most private to the most permissive, so the position in
+// the list is the rank. A level the list does not know ranks as the most permissive.
+function captureRank(options: readonly ConfigOption[], value: string): number {
+  const position = options.findIndex((opt) => opt.value === value);
+  return position < 0 ? options.length : position;
+}
 
 function labelFrom(options: readonly ConfigOption[] | undefined, value: string): string {
   return options?.find((opt) => opt.value === value)?.label ?? value.replace(/-/g, " ");
@@ -54,14 +56,18 @@ export function isRuntimeConfigWidening(
     OperatorRuntimeConfig,
     "capture_level" | "privacy_profile" | "otlp_enabled"
   > | undefined,
+  captureLevels: readonly ConfigOption[] = [],
 ): boolean {
   if (!candidate) {
-    return current.privacy_profile === "works-council" || current.capture_level === "metadata-only";
+    return (
+      current.privacy_profile === "works-council" ||
+      captureRank(captureLevels, current.capture_level) === 0
+    );
   }
   const lowersPrivacy =
     current.privacy_profile === "works-council" && candidate.privacy_profile !== "works-council";
-  const currentRank = CAPTURE_RANK[current.capture_level] ?? 0;
-  const candidateRank = CAPTURE_RANK[candidate.capture_level] ?? 0;
+  const currentRank = captureRank(captureLevels, current.capture_level);
+  const candidateRank = captureRank(captureLevels, candidate.capture_level);
   const enablesOtlp = !current.otlp_enabled && candidate.otlp_enabled;
   return lowersPrivacy || candidateRank > currentRank || enablesOtlp;
 }

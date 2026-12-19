@@ -5,6 +5,7 @@
 //! Shared enrolment record and validation for `grdr join` and `grdr-daemon`. The service is the
 //! only writer of the record; the command line only reads it.
 
+pub use grdr_schema::capture::CaptureLevel;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -17,13 +18,6 @@ pub const LOCAL_ORG_ID: &str = "org_local_standalone";
 const HTTPS_SCHEME: &str = "https://";
 const SPKI_PIN_HEX_LEN: usize = 64;
 const MIN_PUBLIC_KEY_B64_LEN: usize = 32;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CaptureLevel {
-    Metadata,
-    Structural,
-}
 
 /// Where the server stands on one machine, as its signed check-in reply says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +126,16 @@ pub enum EnrolmentRecordError {
 }
 
 impl DeviceLifecycleState {
+    /// The most this machine may upload under the record.
+    #[must_use]
+    pub const fn capture_level(&self) -> CaptureLevel {
+        match self {
+            Self::Standalone { capture_level, .. }
+            | Self::Enrolling { capture_level, .. }
+            | Self::Enrolled { capture_level, .. } => *capture_level,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), EnrolmentRecordError> {
         match self {
             Self::Standalone { local_org_id, .. } => {
