@@ -22,6 +22,7 @@ use jiff::Timestamp;
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_sign::refuse_shared_key_file_directory;
 use crate::airgap::airgap_bundle_tuf::load_existing_private_keypair;
+use crate::airgap::airgap_custody::{CustodyArgs, KeyHolder, RootAccess};
 use crate::airgap_bundle::PATH_MANIFEST_JSON;
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
@@ -38,9 +39,11 @@ pub struct SignTargetsArgs {
     #[arg(long)]
     pub expected_manifest_sha256: String,
     /// This custodian's `targets` private key file (`release-signer-targets.key` or
-    /// `rebuilder-targets.key`).
+    /// `rebuilder-targets.key`), or its custody file with `--keys-config`.
     #[arg(long)]
     pub key: PathBuf,
+    #[command(flatten)]
+    pub custody: CustodyArgs,
     #[arg(long)]
     pub out: PathBuf,
 }
@@ -83,16 +86,18 @@ pub fn airgap_targets(
     })
 }
 
-/// Signs staged `targets` with one custodian's targets key. The file must list exactly the staged
-/// manifest, whose digest must equal `expected_sha256`; writes a single-signature document.
+/// Signs staged `targets` with one custodian's targets key, held the way `holder` says. The file
+/// must list exactly the staged manifest, whose digest must equal `expected_sha256`; writes a
+/// single-signature document.
 pub fn sign_targets_file(
     targets: &Path,
     manifest: &Path,
     expected_sha256: &str,
     key_path: &Path,
+    holder: &KeyHolder,
     out: &Path,
 ) -> Result<String, AirgapCliError> {
-    refuse_shared_key_file_directory(key_path)?;
+    holder.refuse_shared_directory(key_path)?;
     let max = airgap_limits()?.max_meta_json_bytes;
     let manifest_bytes =
         read_bounded_regular(manifest, max).map_err(|e| io_err(manifest, &e.to_string()))?;
@@ -123,7 +128,7 @@ pub fn sign_targets_file(
         ))
         .into());
     }
-    let key = load_existing_private_keypair(key_path)?;
+    let key = holder.load_existing(key_path)?.keypair;
     let signed = sign_metadata(staged, &[&key])?;
     let encoded = serde_json::to_vec_pretty(&signed).map_err(bad_input)?;
     atomic_write_bytes(out, &encoded, false).map_err(|e| io_err(out, &e.to_string()))?;
@@ -136,6 +141,7 @@ pub fn handle_sign_targets_args(args: &SignTargetsArgs) -> Result<ExitCode, Airg
         &args.manifest,
         &args.expected_manifest_sha256,
         &args.key,
+        &args.custody.holder(RootAccess::ExistingOnly)?,
         &args.out,
     )?;
     println!(

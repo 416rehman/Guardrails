@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_sign::{AssembleSigning, BuildSigning, sign_manifest_file};
+use crate::airgap::airgap_custody::{CustodyArgs, RootAccess};
 use crate::airgap::airgap_verify_flow::{
     AirgapVerifyRequest, inspect_bundle_root, verify_airgap_tar,
 };
@@ -146,9 +147,11 @@ pub struct SignManifestArgs {
     #[arg(long)]
     pub expected_manifest_sha256: String,
     /// This custodian's `binaries` private key file (`release-signer-binaries.key` or
-    /// `rebuilder-binaries.key`).
+    /// `rebuilder-binaries.key`), or its custody file with `--keys-config`.
     #[arg(long)]
     pub key: PathBuf,
+    #[command(flatten)]
+    pub custody: CustodyArgs,
     #[arg(long)]
     pub out: PathBuf,
 }
@@ -299,6 +302,7 @@ pub fn handle_sign_manifest_args(args: &SignManifestArgs) -> Result<ExitCode, Ai
         &args.manifest,
         &args.expected_manifest_sha256,
         &args.key,
+        &args.custody.holder(RootAccess::ExistingOnly)?,
         &args.out,
         &|summary| {
             println!(

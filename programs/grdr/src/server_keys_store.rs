@@ -17,7 +17,8 @@ use grdr_server_config::identity::{
 };
 use grdr_server_config::state_layout::{DEPLOYMENT_KEYS_FILE, DEPLOYMENT_KEYS_LOCK_FILE};
 use grdr_update::{
-    OnlineKeyContribution, SignatureAlgorithm, TufRole, tuf_role_name, validate_deployment_id,
+    KeyCustody, OnlineKeyContribution, SignatureAlgorithm, TufRole, tuf_role_name,
+    validate_deployment_id,
 };
 use jiff::Timestamp;
 
@@ -187,7 +188,7 @@ impl KeyStore {
     ) -> Result<PlacedKeys, AirgapCliError> {
         let names: Vec<&str> = roles.iter().map(|(_, name)| name.as_str()).collect();
         set.check_roles(&names)?;
-        let custody = self.port.backend().as_str();
+        let custody = KeyCustody::Keys(self.port.backend());
         let keys = set
             .keys
             .iter()
@@ -327,14 +328,14 @@ fn contribution(
     ceremony_id: &str,
     deployment_id: &str,
     role: TufRole,
-    custody: &str,
+    custody: KeyCustody,
     record: &OnlineKeyRecord,
 ) -> OnlineKeyContribution {
     OnlineKeyContribution {
         ceremony_id: ceremony_id.trim().to_owned(),
         deployment_id: deployment_id.to_owned(),
         role,
-        custody: custody.to_owned(),
+        custody,
         key_id: record.key_id.clone(),
         public_key_b64: record.public_key_b64.clone(),
         algorithm: SignatureAlgorithm::Ed25519,
