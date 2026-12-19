@@ -444,7 +444,9 @@ mod tests {
 
     #[test]
     fn runtime_instance_drop_shuts_down_and_joins_worker_thread() {
-        let cfg = KitConfig::new(vec![0x11u8; 32], vec![0x22u8; 32]).with_sources(Vec::new());
+        let cfg = KitConfig::new(vec![0x11u8; 32], vec![0x22u8; 32])
+            .with_sources(Vec::new())
+            .with_identity_hints(Some("test-host".to_owned()), None);
         let rt = spawn_runtime(
             cfg,
             Arc::new(crate::os_fs::ReadOnlyOsFs),
