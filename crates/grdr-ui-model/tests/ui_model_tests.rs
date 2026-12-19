@@ -335,7 +335,7 @@ fn rollback_failed_effect_restores_optimistic_rule_mode_and_grant() {
             .first_run
             .steps
             .iter()
-            .find(|s| s.id == "turn-on-protection")
+            .find(|s| s.id == "confirm-mode")
             .expect("step")
             .state,
         SetupStepState::Done
@@ -346,14 +346,14 @@ fn rollback_failed_effect_restores_optimistic_rule_mode_and_grant() {
             .first_run
             .steps
             .iter()
-            .find(|s| s.id == "turn-on-protection")
+            .find(|s| s.id == "confirm-mode")
             .expect("step")
             .state,
         prev_fr
             .first_run
             .steps
             .iter()
-            .find(|s| s.id == "turn-on-protection")
+            .find(|s| s.id == "confirm-mode")
             .expect("prev step")
             .state
     );

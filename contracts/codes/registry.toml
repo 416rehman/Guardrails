@@ -606,6 +606,8 @@ GRDR-SCHEMA-0005 = { owner = "grdr-schema", file = "crates/grdr-schema/src/codes
 GRDR-SCHEMA-0006 = { owner = "grdr-schema", file = "crates/grdr-schema/src/codes.rs" }
 GRDR-SCHEMA-0007 = { owner = "grdr-schema", file = "crates/grdr-schema/src/codes.rs" }
 GRDR-SCHEMA-0008 = { owner = "grdr-schema", file = "crates/grdr-schema/src/codes.rs" }
+GRDR-SCHEMA-0009 = { owner = "grdr-schema", file = "crates/grdr-schema/src/codes.rs" }
+GRDR-SCHEMA-0010 = { owner = "grdr-schema", file = "crates/grdr-schema/src/codes.rs" }
 GRDR-SCHEMA-0100 = { owner = "grdr-schema", file = "crates/grdr-schema/src/special_actions.rs" }
 GRDR-SENSOR-0001 = { owner = "grdr-sensor-linux", file = "crates/grdr-sensor-linux/src/lib.rs" }
 GRDR-SENSOR-0002 = { owner = "grdr-sensor-linux", file = "crates/grdr-sensor-linux/src/lib.rs" }

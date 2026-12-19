@@ -163,8 +163,7 @@ fn setup_never_marks_a_step_done_that_the_screen_cannot_read() {
             .find(|step| step.id == id)
             .map(|step| step.state)
     };
-    assert_eq!(state_of("baseline-pack"), Some(SetupStepState::NotChecked));
-    assert_eq!(state_of("local-receipts"), Some(SetupStepState::NotChecked));
+    assert_eq!(state_of("policy-reached"), Some(SetupStepState::NotChecked));
     let done = vm
         .first_run
         .steps

@@ -8,6 +8,7 @@ The desktop app ([`desktop/grdr-desktop`](../../desktop/grdr-desktop/)), the tra
 
 ## What it holds
 
+- The developer device setup list comes from [`contracts/interface/setup.toml`](../../contracts/interface/setup.toml), the same file the server reads for its organisation list. A step is done only when its fact reads true; when the daemon cannot be read, every step shows as not checked.
 - Screens and their view models: first run, home, activity, rules, privacy, settings, tray and notifications (`AppVm`, `HomeVm`, `RulesVm`, `TrayVm`, `PendingApprovalVm`, ...).
 - The common display states a screen can be in: loading, ready, empty, partial, stale, unreachable, error and others (`ViewState`).
 - User choices: theme, install profile, Mode level and rule presets (`Preferences`).
