@@ -32,8 +32,8 @@ type FirstRunPhase =
 const GOAL_GRADIENT_MIN_PCT = 20;
 
 const INSTALL_PROFILE_LABEL = new Map<string, MessageKey>([
-  ["protected", "console.first_run.install_profile_protected"],
-  ["user", "console.first_run.install_profile_user"],
+  ["protected", "console.first-run.install_profile_protected"],
+  ["user", "console.first-run.install_profile_user"],
 ]);
 
 const INSTALL_PROFILE_FALLBACK: ConfigOption[] = [
@@ -172,10 +172,10 @@ export function FirstRunPage({
           <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 12 }}>
             <VStack gap={1}>
               <Text size="sm" weight="semibold">
-                {t("console.first_run.install_profile")}
+                {t("console.first-run.install_profile")}
               </Text>
               <UiSdkSegmentedControl
-                ariaLabel={t("console.first_run.install_profile")}
+                ariaLabel={t("console.first-run.install_profile")}
                 value={profile}
                 onChange={(next) => setProfile(next === "user" ? "user" : "protected")}
                 options={(

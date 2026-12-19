@@ -34,7 +34,7 @@ export function ViewStateFrame({
       <StatusInline
         tone="neutral"
         icon={<GrdrIcon name="refresh" size={14} />}
-        label={title ?? t("kit.view_state.loading", undefined, locale)}
+        label={title ?? t("kit.view-state.loading", undefined, locale)}
       />
     );
   }
@@ -42,7 +42,7 @@ export function ViewStateFrame({
   if (state === "empty") {
     return (
       <EmptyState
-        title={title ?? t("kit.view_state.empty", undefined, locale)}
+        title={title ?? t("kit.view-state.empty", undefined, locale)}
         description={description}
         actions={actions}
       />
@@ -53,7 +53,7 @@ export function ViewStateFrame({
     return (
       <Banner
         status="error"
-        title={title ?? t("kit.view_state.error", undefined, locale)}
+        title={title ?? t("kit.view-state.error", undefined, locale)}
         description={description}
         collapsible={false}
         endContent={actions}
@@ -67,7 +67,7 @@ export function ViewStateFrame({
       <>
         <Banner
           status="warning"
-          title={title ?? t("kit.view_state.read_only", undefined, locale)}
+          title={title ?? t("kit.view-state.read_only", undefined, locale)}
           description={description}
         />
         {children}

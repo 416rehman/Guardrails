@@ -31,7 +31,7 @@ function OverviewCounts({ grant }: { grant: SupportGrant }) {
       <ViewStateFrame
         state="error"
         title={t("operator.support.overview_error")}
-        actions={<Button size="sm" label={t("kit.view_state.retry")} onClick={() => void overview.refetch()} />}
+        actions={<Button size="sm" label={t("kit.view-state.retry")} onClick={() => void overview.refetch()} />}
       />
     );
   }
@@ -63,7 +63,7 @@ function AuditLog({ grant }: { grant: SupportGrant }) {
       <ViewStateFrame
         state="error"
         title={t("operator.support.audit_error")}
-        actions={<Button size="sm" label={t("kit.view_state.retry")} onClick={() => void audit.refetch()} />}
+        actions={<Button size="sm" label={t("kit.view-state.retry")} onClick={() => void audit.refetch()} />}
       />
     );
   }

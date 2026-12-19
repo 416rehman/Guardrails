@@ -208,7 +208,7 @@ export function SupportAccessSection() {
           <ViewStateFrame
             state="error"
             title={t("console.support.load_error")}
-            actions={<Button size="sm" label={t("kit.view_state.retry")} onClick={() => void query.refetch()} />}
+            actions={<Button size="sm" label={t("kit.view-state.retry")} onClick={() => void query.refetch()} />}
           />
         )}
         {viewState === "empty" && (

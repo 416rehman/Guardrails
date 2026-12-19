@@ -138,19 +138,19 @@ max = 48
 risk = "safety"
 msg = "Confirm {$scopeLabel}"
 
-["kit.view_state.empty"]
+["kit.view-state.empty"]
 desc = "Default empty state heading"
 max = 48
 risk = "normal"
 msg = "Nothing recorded yet"
 
-["kit.view_state.error"]
+["kit.view-state.error"]
 desc = "Default error state heading"
 max = 48
 risk = "normal"
 msg = "Connection failed"
 
-["kit.view_state.read_only"]
+["kit.view-state.read_only"]
 desc = "Default read-only banner heading"
 max = 48
 risk = "normal"
@@ -801,31 +801,31 @@ max = 32
 risk = "normal"
 msg = "Source: {$source}"
 
-["console.first_run.install_profile"]
+["console.first-run.install_profile"]
 desc = "Console first run heading and accessible name of the protection install profile choice"
 max = 48
 risk = "normal"
 msg = "Protection install profile"
 
-["console.first_run.install_profile_protected"]
+["console.first-run.install_profile_protected"]
 desc = "Console first run install profile option: protected boundary"
 max = 32
 risk = "normal"
 msg = "Protected boundary"
 
-["console.first_run.install_profile_user"]
+["console.first-run.install_profile_user"]
 desc = "Console first run install profile option: user mode that only requests"
 max = 40
 risk = "normal"
 msg = "User mode (requests only)"
 
-["kit.view_state.loading"]
+["kit.view-state.loading"]
 desc = "Default label of a view that is waiting for its data"
 max = 16
 risk = "normal"
 msg = "Loading"
 
-["kit.view_state.retry"]
+["kit.view-state.retry"]
 desc = "Default label of the button that asks a failed view to load again"
 max = 16
 risk = "normal"

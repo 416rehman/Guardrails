@@ -221,7 +221,7 @@ export function OperatorSupportView({ snapshot }: { snapshot: Pick<OperatorSessi
   const activity = query.data?.activity ?? [];
   const grantsState = query.isPending ? "loading" : query.isError ? "error" : grants.length === 0 ? "empty" : "ready";
   const activityState = query.isPending ? "loading" : query.isError ? "error" : activity.length === 0 ? "empty" : "ready";
-  const retry = <Button size="sm" label={t("kit.view_state.retry")} onClick={() => void query.refetch()} />;
+  const retry = <Button size="sm" label={t("kit.view-state.retry")} onClick={() => void query.refetch()} />;
   const busy = request.isPending || act.isPending;
   const canSubmit = organisation.trim() !== "" && draft.ticket_ref.trim() !== "" && draft.reason.trim() !== "";
 

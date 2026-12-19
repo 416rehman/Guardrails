@@ -3075,9 +3075,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
             Some("Protection strength across agents and operating systems.")
         }
         "console.coverage.title" => Some("Coverage"),
-        "console.first_run.install_profile" => Some("Protection install profile"),
-        "console.first_run.install_profile_protected" => Some("Protected boundary"),
-        "console.first_run.install_profile_user" => Some("User mode (requests only)"),
+        "console.first-run.install_profile" => Some("Protection install profile"),
+        "console.first-run.install_profile_protected" => Some("Protected boundary"),
+        "console.first-run.install_profile_user" => Some("User mode (requests only)"),
         "console.notification.digest" => Some("Compliance digest"),
         "console.policy.history_after" => Some("After"),
         "console.policy.history_approver" => Some("Approved by {$value}"),
@@ -3218,11 +3218,11 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "kit.quoted.show_full" => Some("Show full ({$count} characters)"),
         "kit.quoted.show_less" => Some("Show less"),
         "kit.quoted.untrusted" => Some("Untrusted agent input"),
-        "kit.view_state.empty" => Some("Nothing recorded yet"),
-        "kit.view_state.error" => Some("Connection failed"),
-        "kit.view_state.loading" => Some("Loading"),
-        "kit.view_state.read_only" => Some("Read-only view"),
-        "kit.view_state.retry" => Some("Retry"),
+        "kit.view-state.empty" => Some("Nothing recorded yet"),
+        "kit.view-state.error" => Some("Connection failed"),
+        "kit.view-state.loading" => Some("Loading"),
+        "kit.view-state.read_only" => Some("Read-only view"),
+        "kit.view-state.retry" => Some("Retry"),
         "kit.why.agent_told" => Some("What the agent was told (max 600 chars)"),
         "kit.why.default_desc" => {
             Some("Inspect exact policy match, quoted target, and agent notice")
@@ -4523,9 +4523,9 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             }
             "kit.quoted.bidi_flagged" => Some("يحتوي على محارف تحكم مخفية أو ثنائية الاتجاه"),
             "kit.quoted.untrusted" => Some("مدخل وكيل غير موثوق"),
-            "kit.view_state.empty" => Some("لا توجد سجلات بعد"),
-            "kit.view_state.error" => Some("فشل الاتصال"),
-            "kit.view_state.read_only" => Some("عرض للقراءة فقط"),
+            "kit.view-state.empty" => Some("لا توجد سجلات بعد"),
+            "kit.view-state.error" => Some("فشل الاتصال"),
+            "kit.view-state.read_only" => Some("عرض للقراءة فقط"),
             "kit.why.agent_told" => Some("ما أُبلغ به الوكيل (بحد أقصى 600 حرف)"),
             "kit.why.default_desc" => Some("فحص تطابق السياسة الدقيق والهدف المقتبس وإشعار الوكيل"),
             "kit.why.default_title" => Some("تفسير القرار"),
