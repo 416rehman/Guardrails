@@ -92,15 +92,35 @@ pub struct JoinContext {
     pub process_boot_id: String,
     pub actor_user_id: String,
     pub provenance: ProvenanceKind,
-    pub host_sharing: HostSharingMode,
     pub process_role: ProcessRoleHint,
-    /// Set only by [`JoinContext::new`], so it always agrees with `host_sharing`.
+    /// `host_sharing` and `min_attribution_grade` are private and set only by
+    /// [`JoinContext::new`], so the floor always agrees with the host kind.
+    host_sharing: HostSharingMode,
     min_attribution_grade: EvidenceGrade,
 }
 
 impl JoinContext {
     /// The agent floor is the catalogue entry's `min_attribution_grade`, else the
     /// `[endpoint.session_join]` default for `host_sharing`.
+    ///
+    /// The host kind cannot be changed after construction, so the floor cannot go stale:
+    ///
+    /// ```compile_fail,E0616
+    /// use grdr_session_join::{
+    ///     HostSharingMode, JoinContext, ProcessRoleHint, ProvenanceKind,
+    /// };
+    /// let limits = grdr_model::session_join_limits().unwrap();
+    /// let mut ctx = JoinContext::new(
+    ///     &limits,
+    ///     HostSharingMode::IsolatedAgentTree,
+    ///     None,
+    ///     "boot".into(),
+    ///     "alice".into(),
+    ///     ProvenanceKind::ObservedKernel,
+    ///     ProcessRoleHint::AgentOrSubprocess,
+    /// );
+    /// ctx.host_sharing = HostSharingMode::SharedHostProcess;
+    /// ```
     #[must_use]
     pub fn new(
         limits: &EndpointSessionJoinLimits,
@@ -125,6 +145,11 @@ impl JoinContext {
     #[must_use]
     pub const fn min_attribution_grade(&self) -> EvidenceGrade {
         self.min_attribution_grade
+    }
+
+    #[must_use]
+    pub const fn host_sharing(&self) -> HostSharingMode {
+        self.host_sharing
     }
 }
 
@@ -343,7 +368,7 @@ pub fn resolve_correlation_join(candidates: &[JoinCandidate], ctx: &JoinContext)
     }
 
     // Shared hosts require positive corroboration beyond hook claims or heuristics (#665).
-    if ctx.host_sharing == HostSharingMode::SharedHostProcess
+    if ctx.host_sharing() == HostSharingMode::SharedHostProcess
         && matches!(
             best.key_kind,
             CorrelationKeyKind::K3HookMetadata | CorrelationKeyKind::K6HeuristicFallback
@@ -524,8 +549,10 @@ mod tests {
         let classify = |provenance, min_attribution_grade| {
             let ctx = JoinContext {
                 provenance,
-                min_attribution_grade,
-                ..shared_host_ctx()
+                ..ctx_for(
+                    HostSharingMode::SharedHostProcess,
+                    Some(min_attribution_grade),
+                )
             };
             match resolve_correlation_join(&candidates, &ctx) {
                 JoinResult::Matched { actor_kind, .. } => actor_kind,
