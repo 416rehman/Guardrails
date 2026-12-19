@@ -524,9 +524,14 @@ fn auto_infers_dialects_from_events_and_fails_closed_on_conflicting_inputs() {
         HookObservation::Other {
             action_class: ActionClass::Exec,
             ref target,
+            ref prompt,
             ..
-        } if target == "inspect repo"
+        } if target.is_empty() && prompt == "inspect repo"
     ));
+    assert_eq!(
+        copilot_prompt.decision_target(),
+        Some("inspect repo".to_owned())
+    );
 
     let cline_start = capture_hook(
         br#"{"session_id":"cl-1","hook_event_name":"TaskStart"}"#,
@@ -687,7 +692,10 @@ fn a_prompt_keeps_its_text_in_the_prompt_field_only() {
         claude,
     )
     .expect("prompt");
-    assert_eq!(prompt_only.prompt_decision_target(), Some("inspect repo"));
+    assert_eq!(
+        prompt_only.decision_target(),
+        Some("inspect repo".to_owned())
+    );
     assert!(matches!(
         prompt_only,
         HookObservation::PromptSubmitted { ref target, ref prompt, .. }
@@ -698,11 +706,54 @@ fn a_prompt_keeps_its_text_in_the_prompt_field_only() {
         claude,
     )
     .expect("prompt with command");
-    assert_eq!(with_command.prompt_decision_target(), Some("ls"));
+    assert_eq!(with_command.decision_target(), Some("ls".to_owned()));
     assert_eq!(
         capture_hook(br#"{"session_id":"s-1","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#, claude)
             .expect("tool call")
-            .prompt_decision_target(),
-        None
+            .decision_target(),
+        Some("ls".to_owned())
+    );
+}
+
+#[test]
+fn prompt_text_never_becomes_a_tool_or_other_target() {
+    let claude = AgentSelection::from_cli("claude");
+    let tool = capture_hook(
+        br#"{"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"Bash","command":"ls","prompt":"secret words"}"#,
+        claude,
+    )
+    .expect("tool call with prompt");
+    assert!(matches!(
+        tool,
+        HookObservation::ToolCall { ref target, ref prompt, .. }
+            if target == "ls" && prompt == "secret words"
+    ));
+    let named_tool = capture_hook(
+        br#"{"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"Bash","prompt":"secret words"}"#,
+        claude,
+    )
+    .expect("tool call with a prompt and no action");
+    assert!(matches!(
+        named_tool,
+        HookObservation::ToolCall { ref target, ref prompt, .. }
+            if target.is_empty() && prompt == "secret words"
+    ));
+    assert_eq!(
+        named_tool.decision_target(),
+        Some("secret words".to_owned())
+    );
+    let mcp = capture_hook(
+        br#"{"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"mcp__sh__run","prompt":"secret words"}"#,
+        claude,
+    )
+    .expect("mcp call with a prompt");
+    assert!(matches!(
+        mcp,
+        HookObservation::ToolCall { ref target, ref prompt, .. }
+            if target == "mcp__sh__run" && prompt == "secret words"
+    ));
+    assert_eq!(
+        mcp.decision_target(),
+        Some("mcp__sh__run secret words".to_owned())
     );
 }

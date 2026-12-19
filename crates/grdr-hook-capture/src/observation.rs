@@ -69,8 +69,12 @@ pub enum HookObservation {
         event_name: String,
         phase: ToolPhase,
         tool_name: String,
+        /// The action target the payload names (url, command or file path), never prompt text.
         target: String,
         command_line: String,
+        /// The prompt text the payload carries besides the action, unredacted: the one field of
+        /// this variant that holds prompt content, where the P8 capture filter redacts it.
+        prompt: String,
         cwd: String,
         payload_sha256: String,
         raw_payload: String,
@@ -83,8 +87,12 @@ pub enum HookObservation {
         session_id: String,
         event_name: String,
         tool_name: String,
+        /// The action target the payload names (url, command or file path), never prompt text.
         target: String,
         command_line: String,
+        /// The prompt text the payload carries besides the action, unredacted: the one field of
+        /// this variant that holds prompt content, where the P8 capture filter redacts it.
+        prompt: String,
         cwd: String,
         payload_sha256: String,
         raw_payload: String,
@@ -93,23 +101,51 @@ pub enum HookObservation {
 }
 
 impl HookObservation {
-    /// What a decision is made on for a prompt event: the action target, else the prompt text,
-    /// else the tool name.
+    /// What a decision is made on: the action target, else the prompt text, else the tool name.
+    /// An MCP call keeps its `tool argument` form when the argument is the prompt text. `None`
+    /// for session events, which are not decided.
     #[must_use]
-    pub fn prompt_decision_target(&self) -> Option<&str> {
-        let Self::PromptSubmitted {
-            target,
-            prompt,
-            tool_name,
-            ..
-        } = self
-        else {
-            return None;
+    pub fn decision_target(&self) -> Option<String> {
+        let (target, prompt, tool_name, mcp) = match self {
+            Self::PromptSubmitted {
+                target,
+                prompt,
+                tool_name,
+                ..
+            } => (target, prompt, tool_name, false),
+            Self::ToolCall {
+                target,
+                prompt,
+                tool_name,
+                action_class,
+                ..
+            }
+            | Self::Other {
+                target,
+                prompt,
+                tool_name,
+                action_class,
+                ..
+            } => (
+                target,
+                prompt,
+                tool_name,
+                matches!(action_class, ActionClass::McpCall | ActionClass::McpConnect),
+            ),
+            Self::SessionStarted { .. } | Self::SessionEnded { .. } => return None,
         };
+        let blank = |text: &str| text.trim().is_empty();
+        if mcp && !blank(tool_name) && !blank(prompt) && (blank(target) || target == tool_name) {
+            return Some(if prompt == tool_name {
+                tool_name.clone()
+            } else {
+                format!("{tool_name} {prompt}")
+            });
+        }
         [target, prompt, tool_name]
             .into_iter()
-            .map(String::as_str)
-            .find(|text| !text.trim().is_empty())
+            .find(|text| !blank(text))
+            .cloned()
     }
 
     #[must_use]

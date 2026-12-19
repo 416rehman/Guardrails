@@ -135,14 +135,12 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
     let resolved_target = if is_mcp {
         mcp_target(&fields)
     } else {
-        select_target(
-            action_class,
-            &fields.tool_name,
-            &command,
-            file_path,
-            url,
-            prompt,
-        )
+        select_target(action_class, &command, file_path, url)
+    };
+    let carried_prompt = if is_mcp {
+        fields.all_values(FieldSlot::Prompt)
+    } else {
+        prompt.to_owned()
     };
     let event = event_name.as_str();
     let is_tool_event = event.trim().is_empty()
@@ -156,7 +154,9 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
             .post_event_prefixes
             .iter()
             .any(|prefix| event.starts_with(*prefix));
-    let carries_target = !resolved_target.trim().is_empty();
+    let carries_target = [resolved_target.as_str(), &carried_prompt, &fields.tool_name]
+        .iter()
+        .any(|text| !text.trim().is_empty());
     let is_declared_event = dialect.events().contains(&event);
     if !is_tool_event && !(is_declared_event && carries_target) {
         return Ok(HookObservation::Other {
@@ -166,6 +166,7 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
             tool_name: fields.tool_name,
             target: resolved_target,
             command_line: command,
+            prompt: carried_prompt,
             cwd,
             payload_sha256,
             raw_payload,
@@ -184,6 +185,7 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
         tool_name: fields.tool_name,
         target: resolved_target,
         command_line: command,
+        prompt: carried_prompt,
         cwd,
         payload_sha256,
         raw_payload,
@@ -361,16 +363,11 @@ fn scan_array(
 /// An MCP call is matched as the tool name and its main argument. The argument names belong to
 /// the tool, so when it gives one fact under several keys every value is part of the target.
 fn mcp_target(fields: &ExtractedFields) -> String {
-    let arg = [
-        FieldSlot::Url,
-        FieldSlot::Command,
-        FieldSlot::FilePath,
-        FieldSlot::Prompt,
-    ]
-    .into_iter()
-    .map(|slot| fields.all_values(slot))
-    .find(|value| !value.trim().is_empty())
-    .unwrap_or_default();
+    let arg = [FieldSlot::Url, FieldSlot::Command, FieldSlot::FilePath]
+        .into_iter()
+        .map(|slot| fields.all_values(slot))
+        .find(|value| !value.trim().is_empty())
+        .unwrap_or_default();
     let tool_name = fields.tool_name.as_str();
     if tool_name.trim().is_empty() {
         return arg;
@@ -381,28 +378,20 @@ fn mcp_target(fields: &ExtractedFields) -> String {
     format!("{tool_name} {arg}")
 }
 
-fn select_target(
-    action_class: ActionClass,
-    tool_name: &str,
-    command: &str,
-    file_path: &str,
-    url: &str,
-    prompt: &str,
-) -> String {
+/// The action target a payload names: its url, command or file path, in the order the action
+/// class prefers. Prompt text and the tool name are not targets; a deciding adapter falls back to
+/// them through `HookObservation::decision_target`.
+fn select_target(action_class: ActionClass, command: &str, file_path: &str, url: &str) -> String {
     match action_class {
         ActionClass::FileRead
         | ActionClass::FileWrite
         | ActionClass::FileDelete
-        | ActionClass::ConfigChange => {
-            first_non_empty(&[file_path, command, url, prompt, tool_name]).to_string()
-        }
+        | ActionClass::ConfigChange => first_non_empty(&[file_path, command, url]).to_string(),
         ActionClass::NetConnect
         | ActionClass::NetRequest
         | ActionClass::LlmRequest
-        | ActionClass::DataFlow => {
-            first_non_empty(&[url, command, file_path, prompt, tool_name]).to_string()
-        }
-        _ => first_non_empty(&[command, file_path, url, prompt, tool_name]).to_string(),
+        | ActionClass::DataFlow => first_non_empty(&[url, command, file_path]).to_string(),
+        _ => first_non_empty(&[command, file_path, url]).to_string(),
     }
 }
 

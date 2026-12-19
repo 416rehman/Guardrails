@@ -53,25 +53,27 @@ pub fn scan_hook_json(
     raw: &[u8],
     agent_override: &str,
 ) -> Result<ScannedHookInput, HookCodecError> {
-    match capture_hook(raw, AgentSelection::from_cli(agent_override))? {
+    let observation = capture_hook(raw, AgentSelection::from_cli(agent_override))?;
+    let decided_target = observation.decision_target().unwrap_or_default();
+    match observation {
         HookObservation::ToolCall {
             dialect,
             session_id,
             event_name,
             phase,
             tool_name,
-            target,
             command_line,
             cwd,
             payload_sha256,
             raw_payload,
             action_class,
+            ..
         } => Ok(ScannedHookInput {
             dialect,
             session_id,
             event_name,
             tool_name,
-            target,
+            target: decided_target,
             command_line,
             cwd,
             payload_sha256,
@@ -79,77 +81,88 @@ pub fn scan_hook_json(
             action_class: to_fast_action_class(action_class),
             control_point: phase_to_point(phase),
         }),
-        observation @ HookObservation::PromptSubmitted { .. } => {
-            let target = observation
-                .prompt_decision_target()
-                .unwrap_or_default()
-                .to_owned();
-            if target.trim().is_empty() {
-                return Err(HookCodecError::MissingTarget);
-            }
-            let HookObservation::PromptSubmitted {
-                dialect,
-                session_id,
-                event_name,
-                tool_name,
-                command_line,
-                cwd,
-                payload_sha256,
-                raw_payload,
-                ..
-            } = observation
-            else {
-                return Err(HookCodecError::MissingTarget);
-            };
-            let control_point = classify_control_point(&event_name);
-            Ok(ScannedHookInput {
-                dialect,
-                session_id,
-                event_name,
-                tool_name,
-                target,
-                command_line,
-                cwd,
-                payload_sha256,
-                raw_payload,
-                action_class: FastActionClass::LlmRequest,
-                control_point,
-            })
-        }
+        HookObservation::PromptSubmitted {
+            dialect,
+            session_id,
+            event_name,
+            tool_name,
+            command_line,
+            cwd,
+            payload_sha256,
+            raw_payload,
+            ..
+        } => decided_input(
+            decided_target,
+            dialect,
+            session_id,
+            event_name,
+            tool_name,
+            command_line,
+            cwd,
+            payload_sha256,
+            raw_payload,
+            FastActionClass::LlmRequest,
+        ),
         HookObservation::Other {
             dialect,
             session_id,
             event_name,
             tool_name,
-            target,
             command_line,
             cwd,
             payload_sha256,
             raw_payload,
             action_class,
-        } => {
-            if target.trim().is_empty() {
-                return Err(HookCodecError::MissingTarget);
-            }
-            let control_point = classify_control_point(&event_name);
-            Ok(ScannedHookInput {
-                dialect,
-                session_id,
-                event_name,
-                tool_name,
-                target,
-                command_line,
-                cwd,
-                payload_sha256,
-                raw_payload,
-                action_class: to_fast_action_class(action_class),
-                control_point,
-            })
-        }
+            ..
+        } => decided_input(
+            decided_target,
+            dialect,
+            session_id,
+            event_name,
+            tool_name,
+            command_line,
+            cwd,
+            payload_sha256,
+            raw_payload,
+            to_fast_action_class(action_class),
+        ),
         HookObservation::SessionStarted { .. } | HookObservation::SessionEnded { .. } => {
             Err(HookCodecError::MissingTarget)
         }
     }
+}
+
+/// A non-tool event is decided on its event name's control point, and only when it names a target.
+#[allow(clippy::too_many_arguments)]
+fn decided_input(
+    target: String,
+    dialect: HookDialect,
+    session_id: String,
+    event_name: String,
+    tool_name: String,
+    command_line: String,
+    cwd: String,
+    payload_sha256: String,
+    raw_payload: String,
+    action_class: FastActionClass,
+) -> Result<ScannedHookInput, HookCodecError> {
+    if target.trim().is_empty() {
+        return Err(HookCodecError::MissingTarget);
+    }
+    let control_point = classify_control_point(&event_name);
+    Ok(ScannedHookInput {
+        dialect,
+        session_id,
+        event_name,
+        tool_name,
+        target,
+        command_line,
+        cwd,
+        payload_sha256,
+        raw_payload,
+        action_class,
+        control_point,
+    })
 }
 
 #[must_use]
