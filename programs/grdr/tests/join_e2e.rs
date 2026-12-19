@@ -47,6 +47,8 @@ struct InitOutput {
     fingerprint: String,
     console_token: String,
     ca_pem: Vec<u8>,
+    /// The signed `enrol.toml` that names the server and carries its enrolment key.
+    enrol_file: PathBuf,
 }
 
 #[test]
@@ -55,7 +57,27 @@ fn join_by_fingerprint_enrols_the_machine_and_it_appears_in_its_organisation() {
     run_join_by_fingerprint().expect("join by fingerprint");
 }
 
-fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
+#[test]
+#[ignore = "requires a non-agent host shell: grdr-daemon refuses local join/leave mutations under agent or script-interpreter lineage (GRDR-DAEM-0004)"]
+fn install_apply_enrols_from_the_install_file_and_removes_the_credential() {
+    run_install_apply().expect("install apply");
+}
+
+/// A real server and a service that is not yet joined.
+struct Fleet {
+    lab: Lab,
+    origin: String,
+    init: InitOutput,
+    console: reqwest::blocking::Client,
+    data_dir: PathBuf,
+    state_dir: PathBuf,
+    local_endpoint: String,
+    daemon_log: PathBuf,
+    _server: ChildGuard,
+    _daemon: ChildGuard,
+}
+
+fn start_fleet() -> Result<Fleet, Box<dyn Error>> {
     let lab = Lab::new()?;
     let api_port = free_port()?;
     let operator_port = free_port()?;
@@ -71,7 +93,7 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
         .output()?;
     let init = read_init(&init, &server_dir)?;
 
-    let _server = ChildGuard(
+    let server = ChildGuard(
         Command::new(lab.sibling("grdr-server"))
             .arg("--config")
             .arg(server_dir.join("server.toml"))
@@ -82,13 +104,13 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
     );
     wait_for_listener(SocketAddr::from(([127, 0, 0, 1], api_port)))?;
     let console = console_client(&init)?;
-    let enrol_key = issue_key_with_reader(&console, &origin, &init)?;
 
     let id = std::process::id();
     let local_endpoint = lab.endpoint("local", id);
     let data_dir = lab.root.join("data");
     let state_dir = lab.root.join("state");
-    let _daemon = ChildGuard(
+    let daemon_log = lab.root.join("daemon.log");
+    let daemon = ChildGuard(
         Command::new(lab.sibling("grdr-daemon"))
             .args(["--profile", "user", "--data-dir"])
             .arg(&data_dir)
@@ -100,11 +122,38 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
             .arg("--uplink-bin")
             .arg(lab.sibling("grdr-uplink"))
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create(&daemon_log)?))
             .spawn()?,
     );
+    Ok(Fleet {
+        lab,
+        origin,
+        init,
+        console,
+        data_dir,
+        state_dir,
+        local_endpoint,
+        daemon_log,
+        _server: server,
+        _daemon: daemon,
+    })
+}
 
-    let joined = join_when_service_answers(&lab, &origin, &init, &enrol_key, &local_endpoint)?;
+fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
+    let fleet = start_fleet()?;
+    let Fleet {
+        lab,
+        origin,
+        init,
+        console,
+        data_dir,
+        state_dir,
+        local_endpoint,
+        ..
+    } = &fleet;
+    let enrol_key = &issue_key_with_reader(console, origin, init)?;
+
+    let joined = join_when_service_answers(lab, origin, init, enrol_key, local_endpoint)?;
     let stderr = String::from_utf8_lossy(&joined.stderr);
     if !joined.status.success() {
         return Err(format!(
@@ -122,7 +171,7 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
         .and_then(|o| o.as_str())
         .ok_or("join reply names no organisation")?;
 
-    let record = read_record(&data_dir, &state_dir)?;
+    let record = read_record(data_dir, state_dir)?;
     let DeviceLifecycleState::Enrolled {
         server_url,
         server_org_id,
@@ -134,7 +183,7 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
     else {
         return Err(format!("the service did not record an enrolment: {record:?}").into());
     };
-    if server_url != origin || server_org_id != org {
+    if server_url != *origin || server_org_id != org {
         return Err(format!("record names {server_url} / {server_org_id}").into());
     }
     if readers != [KEY_READER] {
@@ -151,14 +200,14 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
         return Err("the machine must trust the server by the pinned key alone".into());
     }
 
-    let devices = list_devices_until_one(&console, &origin, &init)?;
+    let devices = list_devices_until_one(console, origin, init)?;
     if devices.len() != 1 {
         return Err(format!("expected the one joined machine, got {devices:?}").into());
     }
 
     let left = grdr(&lab.root)
         .args(["leave", "--json"])
-        .env("GRDR_LOCAL_ENDPOINT", &local_endpoint)
+        .env("GRDR_LOCAL_ENDPOINT", local_endpoint)
         .output()?;
     if !left.status.success() {
         return Err(format!(
@@ -168,9 +217,70 @@ fn run_join_by_fingerprint() -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
-    let after_leave = read_record(&data_dir, &state_dir)?;
+    let after_leave = read_record(data_dir, state_dir)?;
     if !matches!(after_leave, DeviceLifecycleState::Standalone { .. }) {
         return Err(format!("expected Standalone record after leave, got {after_leave:?}").into());
+    }
+    Ok(())
+}
+
+/// A silent install: the install file names the server and the signed enrolment file `grdr
+/// server init` wrote; `grdr install apply` enrols the machine through the service and deletes
+/// the enrolment file, and applying again changes nothing.
+fn run_install_apply() -> Result<(), Box<dyn Error>> {
+    let fleet = start_fleet()?;
+    let enrol_file = fleet.lab.root.join("enrol.toml");
+    std::fs::copy(&fleet.init.enrol_file, &enrol_file)?;
+    let install_file = fleet.lab.root.join("install.toml");
+    std::fs::write(
+        &install_file,
+        format!(
+            "schema = \"grdr.install.v1alpha1\"\n[enrolment]\nserver_origin = \"{}\"\nenrol_file = \"enrol.toml\"\n",
+            fleet.origin
+        ),
+    )?;
+    let apply = |label: &str| -> Result<serde_json::Value, Box<dyn Error>> {
+        let output = grdr(&fleet.lab.root)
+            .args(["install", "apply", "--json", "--install-file"])
+            .arg(&install_file)
+            .arg("--state-dir")
+            .arg(&fleet.state_dir)
+            .env("GRDR_LOCAL_ENDPOINT", &fleet.local_endpoint)
+            .output()?;
+        if !output.status.success() {
+            return Err(format!(
+                "{label}: grdr install apply failed: {}{}\nservice log: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+                std::fs::read_to_string(&fleet.daemon_log).unwrap_or_default()
+            )
+            .into());
+        }
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+
+    let first = apply("first")?;
+    if first.pointer("/applied/outcome").and_then(|o| o.as_str()) != Some("enrolled") {
+        return Err(format!("the first apply did not enrol: {first}").into());
+    }
+    if enrol_file.exists() {
+        return Err("the enrolment file must be deleted once the join is accepted".into());
+    }
+    let record = read_record(&fleet.data_dir, &fleet.state_dir)?;
+    let DeviceLifecycleState::Enrolled { server_url, .. } = record else {
+        return Err(format!("the service did not record an enrolment: {record:?}").into());
+    };
+    if server_url != fleet.origin {
+        return Err(format!("the record names {server_url}, not {}", fleet.origin).into());
+    }
+    let devices = list_devices_until_one(&fleet.console, &fleet.origin, &fleet.init)?;
+    if devices.len() != 1 {
+        return Err(format!("expected the one enrolled machine, got {devices:?}").into());
+    }
+
+    let second = apply("second")?;
+    if second.pointer("/applied/outcome").and_then(|o| o.as_str()) != Some("already_enrolled") {
+        return Err(format!("applying again must change nothing: {second}").into());
     }
     Ok(())
 }
@@ -245,6 +355,7 @@ fn read_init(output: &Output, server_dir: &Path) -> Result<InitOutput, Box<dyn E
             .trim()
             .to_owned(),
         ca_pem: std::fs::read(bootstrap.join("ca.pem"))?,
+        enrol_file: bootstrap.join("enrol.toml"),
     })
 }
 
