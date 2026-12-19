@@ -326,18 +326,17 @@ def classify_artefact_name(
         return os_k, arch_k
 
     # Check longest explicit suffixes first so compound suffixes (.o.manifest.json) precede .o.
-    suffix_pairs: list[tuple[str, str]] = []
+    suffix_pairs: list[tuple[str, dict[str, Any]]] = []
     for key, spec in cfg.get("artefact_kinds", {}).items():
         if key == "provenance":
             continue
-        kind_name = str(spec["kind"])
         for suf in spec.get("suffixes", []):
-            suffix_pairs.append((str(suf), kind_name))
+            suffix_pairs.append((str(suf), spec))
     suffix_pairs.sort(key=lambda item: len(item[0]), reverse=True)
-    for suf, kind_name in suffix_pairs:
+    for suf, spec in suffix_pairs:
         if name.endswith(suf):
-            os_k, arch_k = _infer_os_arch(name)
-            return kind_name, os_k, arch_k
+            inferred_os, inferred_arch = _infer_os_arch(name)
+            return str(spec["kind"]), str(spec.get("os", inferred_os)), str(spec.get("arch", inferred_arch))
 
     ver_prefix = re.escape(f"-{bundle_version}-")
     for spec in cfg.get("archives", {}).values():

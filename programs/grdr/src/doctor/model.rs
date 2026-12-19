@@ -11,6 +11,7 @@ use grdr_agents::{
     WindowsTelemetryAdvisory, WindowsTelemetryRegistryReader,
 };
 use grdr_model::{AssuranceLevel, DiscoveryReport, InstallProfile, TamperGrade};
+use grdr_wire::install_descriptor::{DescriptorState, InstallMethod};
 use jiff::Timestamp;
 use serde::Serialize;
 
@@ -130,6 +131,11 @@ pub enum DaemonProbeResult {
         error_code: String,
         detail: String,
     },
+    /// The daemon declined to run on this host and left its reason in the state directory.
+    HostRefused {
+        error_code: String,
+        detail: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -160,6 +166,22 @@ pub enum ServerTlsProbeResult {
         port: u16,
         detail: String,
     },
+}
+
+/// The A/B slot state of an install: none under `managed` authority, else the active slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InstallSlotState {
+    None,
+    Active { slot: String },
+}
+
+/// What this machine says about how the programs were installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallFacts {
+    pub install_method: InstallMethod,
+    pub descriptor: DescriptorState,
+    pub package_full_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -243,6 +265,13 @@ pub enum DoctorSectionDetails {
         security_floor: Option<u64>,
         pack_channels: Vec<PackDigestSummary>,
         components: Vec<ComponentVersionEntry>,
+    },
+    Install {
+        install_method: InstallMethod,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        package_full_name: Option<String>,
+        update_authority: UpdateAuthorityKind,
+        slot_state: InstallSlotState,
     },
     Net {
         network_mode: NetworkMode,
@@ -345,6 +374,7 @@ pub struct DoctorProbeContext<'a> {
     pub enrolment_result: &'a EnrolmentLoadResult,
     pub discovery: &'a DiscoveryReport,
     pub version_report: &'a VersionReport,
+    pub install: &'a InstallFacts,
     pub network_env: &'a NetworkEnvSnapshot,
     pub tls_probe: &'a dyn ServerTlsProbePort,
     pub telemetry_reader: &'a dyn WindowsTelemetryRegistryReader,

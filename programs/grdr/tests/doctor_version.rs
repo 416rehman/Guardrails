@@ -479,3 +479,97 @@ fn doctor_section_filters_net_hooks_and_unknown_section_behave_as_specified()
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+fn doctor_install_details(
+    program: &Path,
+    dir: &Path,
+    state_dir: &Path,
+) -> Result<Value, Box<dyn Error>> {
+    let out = Command::new(program)
+        .args(["doctor", "install", "--json", "--state-dir"])
+        .arg(state_dir)
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env("USERPROFILE", dir)
+        .env("LOCALAPPDATA", dir)
+        .env("APPDATA", dir)
+        .env("GRDR_TEST_CALLER", "person")
+        .output()?;
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "doctor install must not fail: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let envelope: Value = serde_json::from_slice(&out.stdout)?;
+    let schema: Value = serde_json::from_str(&fs::read_to_string(schema_path())?)?;
+    let data = envelope.get("data").ok_or("missing data")?;
+    validate_against_schema(&schema, data)?;
+    let sections = data
+        .get("sections")
+        .and_then(Value::as_array)
+        .ok_or("missing sections")?;
+    assert_eq!(sections.len(), 1);
+    let section = sections.first().ok_or("missing section")?;
+    assert_eq!(section.get("id").and_then(Value::as_str), Some("install"));
+    Ok(section.get("details").cloned().ok_or("missing details")?)
+}
+
+#[test]
+fn doctor_install_section_names_the_method_authority_and_slots() -> Result<(), Box<dyn Error>> {
+    let dir = scratch_dir("install-section")?;
+    let state_dir = dir.join("state");
+    fs::create_dir_all(&state_dir)?;
+    fs::write(
+        state_dir.join("install.toml"),
+        "profile = \"user\"\nupdate_authority = \"managed\"\n",
+    )?;
+
+    let details = doctor_install_details(Path::new(grdr_bin()), &dir, &state_dir)?;
+    assert_eq!(details["kind"], "install");
+    assert!(
+        ["msi", "archive", "source", "unknown"]
+            .contains(&details["install_method"].as_str().unwrap_or("")),
+        "an unpackaged test binary is never reported as msix: {details}"
+    );
+    assert_eq!(details["update_authority"], "managed");
+    assert_eq!(details["slot_state"]["kind"], "none");
+    assert!(details.get("package_full_name").is_none());
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn doctor_reads_the_package_descriptor_beside_the_program() -> Result<(), Box<dyn Error>> {
+    let dir = scratch_dir("install-descriptor")?;
+    let package_dir = dir.join("package");
+    fs::create_dir_all(&package_dir)?;
+    let program = package_dir.join(
+        Path::new(grdr_bin())
+            .file_name()
+            .ok_or("program file name")?,
+    );
+    fs::copy(grdr_bin(), &program)?;
+    fs::write(
+        package_dir.join("install-descriptor.toml"),
+        "install_method = \"msix\"\n\n[updates]\nauthority = \"managed\"\n",
+    )?;
+    let state_dir = dir.join("state");
+    fs::create_dir_all(&state_dir)?;
+    fs::write(
+        state_dir.join("install.toml"),
+        "profile = \"user\"\nupdate_authority = \"self\"\n",
+    )?;
+
+    let details = doctor_install_details(&program, &dir, &state_dir)?;
+    assert_eq!(details["install_method"], "msix");
+    assert_eq!(
+        details["update_authority"], "managed",
+        "the package decides, not the install settings"
+    );
+    assert_eq!(details["slot_state"]["kind"], "none");
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

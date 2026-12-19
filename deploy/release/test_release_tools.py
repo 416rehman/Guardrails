@@ -18,9 +18,11 @@ import re
 import shutil
 import struct
 import sys
+import tomllib
 import tempfile
 import unittest
 import unittest.mock
+import xml.etree.ElementTree as ET
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -28,6 +30,8 @@ import archive_tools as at
 import component_tools as ct
 import config_tools as cfg_tools
 import manifest_tools as mt
+import msix_build as mb
+import msix_tools as mx
 import release_tools as rt
 import sbom_tools as st
 import security_tools as sec_tools
@@ -1346,6 +1350,310 @@ class ReleaseToolsTests(unittest.TestCase):
             upgrade_doc = json.loads(upgrade_out.read_text("utf-8"))
             self.assertEqual(upgrade_doc["version"], "0.4.0")
             self.assertEqual(upgrade_doc["tested"]["postgresql_major"], 18)
+
+
+class MsixToolsTests(unittest.TestCase):
+    PUBLISHER = "CN=Test Publisher"
+    PROGRAMS = ("grdr", "grdr-hook", "grdr-daemon", "grdr-tray", "grdr-engine", "grdr-updater", "grdr-run")
+
+    def _manifest(self, arch: str = "x86_64", version: str = "1.2.3") -> ET.Element:
+        return ET.fromstring(mx.render_manifest(arch, self.PUBLISHER, version))
+
+    @staticmethod
+    def _find_all(root: ET.Element, local: str) -> list[ET.Element]:
+        return [el for el in root.iter() if el.tag.rsplit("}", 1)[-1] == local]
+
+    @staticmethod
+    def _attr(el: ET.Element, local: str) -> str | None:
+        for key, value in el.attrib.items():
+            if key.rsplit("}", 1)[-1] == local:
+                return value
+        return None
+
+    def test_manifest_names_come_from_the_brand_and_dist_files(self) -> None:
+        brand = ct.load_brand_contract()
+        root = self._manifest()
+        identity = self._find_all(root, "Identity")[0]
+        self.assertEqual(identity.get("Name"), brand["os_identity"]["windows_package_name"])
+        self.assertEqual(identity.get("Publisher"), self.PUBLISHER)
+        self.assertEqual(identity.get("Version"), "1.2.3.0")
+        self.assertEqual(identity.get("ProcessorArchitecture"), "x64")
+        self.assertEqual(self._manifest("aarch64").find(".//{*}Identity").get("ProcessorArchitecture"), "arm64")
+        self.assertEqual(self._find_all(root, "DisplayName")[0].text, brand["display"]["name"])
+        self.assertEqual(self._find_all(root, "PublisherDisplayName")[0].text, brand["identity"]["publisher"])
+        self.assertEqual([p.get("Name") for p in self._find_all(root, "Protocol")], [brand["identity"]["namespace"]])
+
+    def test_manifest_declares_aliases_startup_tasks_and_unvirtualised_writes(self) -> None:
+        root = self._manifest()
+        apps = {app.get("Id"): app for app in self._find_all(root, "Application")}
+        self.assertEqual(set(apps), {"Tray", "Daemon", "Cli", "Hook"})
+        self.assertEqual(
+            {i: self._attr(self._find_all(a, "VisualElements")[0], "AppListEntry") for i, a in apps.items()},
+            {"Tray": "default", "Daemon": "none", "Cli": "none", "Hook": "none"},
+        )
+        aliases = {a.get("Alias"): self._attr(parent, "Subsystem") for parent in self._find_all(root, "AppExecutionAlias") for a in parent}
+        self.assertEqual(aliases, {"grdr.exe": "console", "grdr-hook.exe": "console"})
+        for app_id in ("Cli", "Hook"):
+            self.assertEqual(self._attr(apps[app_id], "SupportsMultipleInstances"), "true")
+        tasks = {t.get("TaskId"): t.get("Enabled") for t in self._find_all(root, "StartupTask")}
+        self.assertEqual(tasks, {"TrayStartup": "true", "DaemonStartup": "true"})
+        self.assertEqual(len(self._find_all(apps["Tray"], "Protocol")), 1)
+        self.assertEqual([self._find_all(a, "Protocol") for i, a in apps.items() if i != "Tray"], [[], [], []])
+        self.assertEqual(self._find_all(root, "FileSystemWriteVirtualization")[0].text, "disabled")
+        self.assertEqual(self._find_all(root, "RegistryWriteVirtualization")[0].text, "disabled")
+        capabilities = {c.get("Name") for c in self._find_all(root, "Capability")}
+        self.assertEqual(capabilities, {"runFullTrust", "unvirtualizedResources"})
+
+    def test_a_rebranded_build_leaves_no_original_name_in_the_manifest(self) -> None:
+        brand = copy.deepcopy(ct.load_brand_contract())
+        brand["os_identity"]["windows_package_name"] = "Acme.Guard"
+        brand["identity"].update({"namespace": "acme", "publisher": "Acme Corp", "description": "Acme agent guard"})
+        brand["display"]["name"] = "Acme Guard"
+        brand["assets"]["icon_desktop_png"] = "contracts/interface/brand/acme-mark.png"
+        with unittest.mock.patch.object(mx, "load_brand_contract", return_value=brand), unittest.mock.patch.object(
+            ct, "load_brand_contract", return_value=brand
+        ):
+            text = mx.render_manifest("x86_64", self.PUBLISHER, "1.2.3")
+            installer = mx.render_app_installer(self.PUBLISHER, "1.2.3")
+        uncommented = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+        for original in ("Loonaro", "Guardrails", "Open-source"):
+            self.assertNotIn(original, uncommented)
+        self.assertNotIn("Loonaro", installer)
+        self.assertNotIn("grdr-v", installer)
+        self.assertIn("Assets\\acme-mark.png", text)
+        self.assertIn('Name="Acme.Guard"', text)
+        self.assertIn('<uap:Protocol Name="acme">', text)
+        self.assertIn("acme-v1.2.3/acme-1.2.3-windows.msixbundle", installer)
+
+    def test_version_is_three_release_numbers_plus_zero(self) -> None:
+        self.assertEqual(mx.msix_version("0.1.0"), "0.1.0.0")
+        for bad in ("1.2", "1.2.3-rc.1", "1.2.3.4", "01.2.3", "1.2.70000"):
+            with self.assertRaises(ValueError, msg=bad):
+                mx.msix_version(bad)
+
+    def test_publisher_comes_from_dist_subject_or_the_test_certificate(self) -> None:
+        dist = {"trust": {"windows_authenticode_subjects": []}}
+        with self.assertRaisesRegex(ValueError, "names no Authenticode subject"):
+            mx.resolve_publisher(dist, None)
+        self.assertEqual(mx.resolve_publisher(dist, " CN=Run Cert "), "CN=Run Cert")
+        with self.assertRaises(ValueError):
+            mx.resolve_publisher(dist, "  ")
+        dist["trust"]["windows_authenticode_subjects"] = ["CN=Signer"]
+        self.assertEqual(mx.resolve_publisher(dist, None), "CN=Signer")
+        dist["trust"]["windows_authenticode_subjects"] = ["CN=A", "CN=B"]
+        with self.assertRaisesRegex(ValueError, "several"):
+            mx.resolve_publisher(dist, None)
+
+    def test_app_installer_uris_come_from_the_targets_update_source(self) -> None:
+        dist = copy.deepcopy(ct.load_dist_contract())
+        dist["updates"]["sources"] = [
+            {"id": "slow", "role": "targets", "uri": "https://slow.example.test/dl", "priority": 90},
+            {"id": "fast", "role": "targets", "uri": "https://fast.example.test/rel/download", "priority": 5},
+            {"id": "meta", "role": "metadata", "uri": "https://meta.example.test/tuf", "priority": 1},
+        ]
+        with unittest.mock.patch.object(mx, "load_dist_contract", return_value=dist):
+            installer = ET.fromstring(mx.render_app_installer(self.PUBLISHER, "1.2.3"))
+        bundle = installer.find("{*}MainBundle")
+        self.assertEqual(installer.get("Uri"), "https://fast.example.test/rel/latest/download/grdr.appinstaller")
+        self.assertEqual(bundle.get("Uri"), "https://fast.example.test/rel/download/grdr-v1.2.3/grdr-1.2.3-windows.msixbundle")
+        self.assertEqual(installer.get("Version"), bundle.get("Version"))
+        self.assertEqual(bundle.get("Publisher"), self.PUBLISHER)
+        self.assertEqual(len(installer.findall(".//{*}AutomaticBackgroundTask")), 1)
+        self.assertEqual(installer.find(".//{*}OnLaunch").get("HoursBetweenUpdateChecks"), "24")
+
+    def test_app_installer_without_a_targets_source_is_refused(self) -> None:
+        dist = copy.deepcopy(ct.load_dist_contract())
+        dist["updates"]["sources"] = [s for s in dist["updates"]["sources"] if s["role"] != "targets"]
+        with unittest.mock.patch.object(mx, "load_dist_contract", return_value=dist):
+            with self.assertRaisesRegex(ValueError, "targets"):
+                mx.render_app_installer(self.PUBLISHER, "1.2.3")
+
+    def test_install_descriptor_declares_msix_and_managed_authority(self) -> None:
+        parsed = tomllib.loads(mx.render_install_descriptor(mx.load_msix_contents()))
+        self.assertEqual(parsed, {"install_method": "msix", "updates": {"authority": "managed"}})
+
+    def test_contents_that_break_a_rule_are_refused(self) -> None:
+        cfg = ct.load_components_config()
+        brand = ct.load_brand_contract()
+        dist = ct.load_dist_contract()
+
+        def refuse(mutate, pattern: str) -> None:
+            contents = copy.deepcopy(mx.load_msix_contents())
+            mutate(contents)
+            with self.assertRaisesRegex(ValueError, pattern):
+                mx.validate_msix_contents(contents, cfg, brand, dist)
+
+        refuse(lambda c: c["programs"].append(dict(c["programs"][0])), "twice")
+        refuse(lambda c: c["programs"].append({"stem": "grdr-server"}), "not Windows user-archive")
+        refuse(lambda c: c["applications"][1].update(program="grdr-infer"), "outside the contents list")
+        refuse(lambda c: c["applications"][1].update(id="Tray"), "invalid or repeated")
+        refuse(lambda c: c["applications"][2].update(multiple_instances=False), "multiple instances")
+        refuse(lambda c: c["applications"][1].update(app_list_entry="default"), "exactly one application")
+        refuse(lambda c: c["applications"][1].update(startup_task="TrayStartup"), "startup task id")
+        refuse(lambda c: c["descriptor"].update(update_authority="imaginary"), "update authority")
+        refuse(lambda c: c["architectures"].pop("aarch64"), "without an MSIX mapping")
+        refuse(lambda c: c["artefacts"].update(bundle="{namespace}.msixbundle"), "artefacts.bundle")
+        refuse(lambda c: c["latency_check"].update(program="grdr-daemon"), "console alias")
+        bad_brand = copy.deepcopy(brand)
+        bad_brand["os_identity"]["windows_package_name"] = "x"
+        with self.assertRaisesRegex(ValueError, "package identity name"):
+            mx.validate_msix_contents(mx.load_msix_contents(), cfg, bad_brand, dist)
+
+    def _program_dir(self, tmp_path: Path, skip: str | None = None) -> Path:
+        programs = tmp_path / "programs"
+        programs.mkdir()
+        for stem in self.PROGRAMS:
+            if stem != skip:
+                (programs / f"{stem}.exe").write_bytes(b"MZ")
+        return programs
+
+    def test_staged_layout_holds_every_listed_program_and_fails_without_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            written = mx.stage_msix_layout("x86_64", self._program_dir(tmp_path), tmp_path / "layout", self.PUBLISHER, "1.2.3")
+            names = {p.relative_to(tmp_path / "layout").as_posix() for p in written}
+            self.assertEqual(
+                names,
+                {f"{s}.exe" for s in self.PROGRAMS} | {"AppxManifest.xml", "install-descriptor.toml", "Assets/guardrails-mark.png"},
+            )
+            self.assertEqual(ET.parse(tmp_path / "layout" / "AppxManifest.xml").getroot().tag.rsplit("}", 1)[-1], "Package")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            with self.assertRaisesRegex(FileNotFoundError, "grdr-hook.exe"):
+                mx.stage_msix_layout("x86_64", self._program_dir(tmp_path, skip="grdr-hook"), tmp_path / "layout", self.PUBLISHER, "1.2.3")
+            self.assertFalse((tmp_path / "layout").exists())
+
+    def test_release_artefact_names_classify_and_the_bundle_carries_the_unsigned_label(self) -> None:
+        contents = mx.load_msix_contents()
+        names = {
+            kind: mx.artefact_name(contents, kind, namespace="grdr", version="0.1.0", arch="x86_64")
+            for kind in ("package", "bundle", "app_installer", "test_certificate")
+        }
+        expect = {
+            "bundle": ("windows-msixbundle", "windows", "multi"),
+            "app_installer": ("app-installer", "windows", "multi"),
+            "test_certificate": ("windows-test-certificate", "windows", "multi"),
+        }
+        for kind, triple in expect.items():
+            self.assertEqual(ct.classify_artefact_name(names[kind], "0.1.0"), triple, kind)
+        self.assertEqual(ct.classify_artefact_name(f"{names['bundle']}.sha256", "0.1.0")[0], "checksums")
+        self.assertIsNone(ct.classify_artefact_name(names["package"], "0.1.0"))
+        with tempfile.TemporaryDirectory() as tmp:
+            dist_dir = Path(tmp)
+            for name in (names["bundle"], names["app_installer"], names["test_certificate"]):
+                (dist_dir / name).write_bytes(name.encode("utf-8"))
+            items = {i["kind"]: i for i in mt.collect_release_artefacts(dist_dir, "0.1.0", "416rehman/Guardrails")}
+        self.assertEqual(items["windows-msixbundle"]["install_label"], "not-installable-without-developer-mode")
+        self.assertNotIn("install_label", items["app-installer"])
+        self.assertNotIn("install_label", items["windows-test-certificate"])
+        schema = json.loads((Path(__file__).resolve().parent / "release-manifest.schema.json").read_text("utf-8"))
+        _assert_matches_schema(list(items.values()), schema["properties"]["artefacts"])
+
+    def test_install_notes_name_every_labelled_artefact_and_the_certificate(self) -> None:
+        manifest = {
+            "artefacts": [
+                {"name": "pkg.msixbundle", "kind": "windows-msixbundle", "install_label": "not-installable-without-developer-mode"},
+                {"name": "pkg-test-certificate.cer", "kind": "windows-test-certificate"},
+                {"name": "x.tar.zst", "kind": "user-archive"},
+            ]
+        }
+        notes = mx.render_install_notes(manifest)
+        self.assertTrue(notes.startswith("## Install notes\n"))
+        self.assertIn("`pkg.msixbundle` is labelled `not-installable-without-developer-mode`", notes)
+        self.assertIn("Test certificate: `pkg-test-certificate.cer`", notes)
+        self.assertNotIn("x.tar.zst", notes)
+        self.assertEqual(mx.render_install_notes({"artefacts": manifest["artefacts"][2:]}), "")
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest_path = Path(tmp) / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest), "utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(rt.main(["render-install-notes", "--manifest", str(manifest_path), "--out", str(Path(tmp) / "n.md")]), 0)
+            self.assertEqual((Path(tmp) / "n.md").read_text("utf-8"), notes)
+
+    def test_cli_check_passes_and_refuses_incomplete_arguments(self) -> None:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(rt.main(["render-msix-manifest", "--check"]), 0)
+        self.assertIn("render-msix-manifest PASS (2 architectures)", buf.getvalue())
+        with self.assertRaisesRegex(ValueError, "--programs-dir"):
+            rt.main(["render-msix-manifest", "--arch", "x86_64", "--publisher", self.PUBLISHER])
+        with self.assertRaisesRegex(ValueError, "pass --check"):
+            rt.main(["render-msix-manifest", "--publisher", self.PUBLISHER])
+
+    def test_bundle_build_packs_each_architecture_then_signs_the_bundle(self) -> None:
+        calls: list[list[str]] = []
+        thumbprint = "A" * 40
+
+        def fake_run(argv: list[str], extra_env: dict[str, str] | None = None) -> str:
+            calls.append(argv)
+            if argv[0] == "powershell":
+                Path(extra_env["GRDR_CERT_PATH"]).write_bytes(b"cer")
+                return f"noise\n{thumbprint}\n"
+            if "pack" in argv:
+                Path(argv[argv.index("/p") + 1]).write_bytes(b"msix")
+            if "bundle" in argv:
+                self.assertEqual(sorted(p.name for p in Path(argv[argv.index("/d") + 1]).iterdir()), [
+                    "grdr-0.1.0-windows-aarch64.msix", "grdr-0.1.0-windows-x86_64.msix"])
+                Path(argv[argv.index("/p") + 1]).write_bytes(b"bundle")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            archives = tmp_path / "archives"
+            archives.mkdir()
+            cfg = ct.load_components_config()
+            for triple, fips in (("x86_64-pc-windows-msvc", True), ("aarch64-pc-windows-msvc", False)):
+                src = tmp_path / f"src-{triple}"
+                src.mkdir()
+                files = []
+                for stem in self.PROGRAMS:
+                    (src / f"{stem}.exe").write_bytes(b"MZ")
+                    files.append((f"{stem}.exe", src / f"{stem}.exe", 0o755))
+                stem_name = ct.archive_asset_stem("user", "0.1.0", triple, fips, components_cfg=cfg)
+                at.write_reproducible_archive(archives / f"{stem_name}.zip", "zip", stem_name, files, 1700000000)
+            with unittest.mock.patch.object(mb, "_run", fake_run), unittest.mock.patch.object(
+                mb, "find_sdk_tool", side_effect=lambda name: Path(name)
+            ):
+                written = mb.build_msix_bundle(
+                    "0.1.0",
+                    [("x86_64-pc-windows-msvc", True), ("aarch64-pc-windows-msvc", False)],
+                    archives,
+                    tmp_path / "out",
+                )
+            self.assertEqual(
+                sorted(p.name for p in written),
+                [
+                    "grdr-0.1.0-windows-test-certificate.cer",
+                    "grdr-0.1.0-windows.msixbundle",
+                    "grdr-0.1.0-windows.msixbundle.sha256",
+                    "grdr.appinstaller",
+                ],
+            )
+            digest = hashlib.sha256(b"bundle").hexdigest()
+            self.assertEqual((tmp_path / "out" / "grdr-0.1.0-windows.msixbundle.sha256").read_text("utf-8"), f"{digest}  grdr-0.1.0-windows.msixbundle\n")
+            installer = ET.parse(tmp_path / "out" / "grdr.appinstaller").getroot()
+            self.assertEqual(installer.find("{*}MainBundle").get("Publisher"), "CN=Loonaro MSIX test certificate")
+        tools = [Path(c[0]).name if c[0] != "powershell" else "powershell" for c in calls]
+        self.assertEqual(tools, ["powershell", "makeappx.exe", "makeappx.exe", "makeappx.exe", "signtool.exe"])
+        self.assertEqual(calls[-1][-3:-1], ["/sha1", thumbprint])
+
+    def test_bundle_build_refuses_when_dist_already_pins_a_production_subject(self) -> None:
+        dist = copy.deepcopy(ct.load_dist_contract())
+        dist["trust"]["windows_authenticode_subjects"] = ["CN=Production"]
+        with unittest.mock.patch.object(mx, "load_dist_contract", return_value=dist):
+            with self.assertRaisesRegex(ValueError, "#925"):
+                mb.build_msix_bundle("0.1.0", [], Path("unused"), Path("unused-out"))
+
+    def test_missing_archive_for_a_target_fails_before_any_tool_runs(self) -> None:
+        ran: list[list[str]] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with unittest.mock.patch.object(
+                mb, "_run", side_effect=lambda argv, extra_env=None: ran.append(argv) or ("B" * 40)
+            ):
+                with self.assertRaisesRegex(FileNotFoundError, "user archive missing"):
+                    mb.build_msix_bundle("0.1.0", [("x86_64-pc-windows-msvc", True)], Path(tmp), Path(tmp) / "out")
+        self.assertEqual([c[0] for c in ran], ["powershell"])
 
 
 if __name__ == "__main__":

@@ -5,6 +5,8 @@
 //! Peer-verified local and decide IPC daemon probes for `grdr doctor`.
 
 use grdr_model::InstallProfile;
+use grdr_wire::data_dirs::state_dir;
+use grdr_wire::host_refusal::read_host_refusal;
 use grdr_wire::messages::{EndpointServiceKind, LocalCommandKind};
 use grdr_wire::peer_auth::Profile;
 
@@ -103,7 +105,13 @@ fn probe_daemon_ipc(profile: InstallProfile, endpoint_override: Option<&str>) ->
             error_code: resp.error_code,
             detail: resp.message,
         },
-        Err(IpcCallError::Unreachable(detail)) => DaemonProbeResult::Unreachable { detail },
+        Err(IpcCallError::Unreachable(detail)) => read_host_refusal(&state_dir(wire_profile))
+            .map_or(DaemonProbeResult::Unreachable { detail }, |refusal| {
+                DaemonProbeResult::HostRefused {
+                    error_code: refusal.code,
+                    detail: refusal.detail,
+                }
+            }),
         Err(
             IpcCallError::InvalidUsage(detail)
             | IpcCallError::Refused(detail)
