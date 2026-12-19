@@ -9,7 +9,7 @@ use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::catalogue::{AgentCatalogue, AgentFlagMode, AgentManifest, HookEntryStyle, TimeoutUnit};
+use crate::catalogue::{AgentCatalogue, AgentManifest, HookEntryStyle, TimeoutUnit};
 use crate::json_edit::insert_array_entries_preserving_spans;
 use crate::parse::{json_value_contains_hook_command, runs_hook_command};
 
@@ -344,12 +344,7 @@ pub(crate) fn format_hook_command(
     hook_command: &str,
     event_key: &str,
 ) -> String {
-    match manifest.hook.agent_flag {
-        AgentFlagMode::Append => {
-            format!("{hook_command} --agent {} --event {event_key}", manifest.id)
-        }
-        AgentFlagMode::Omit => format!("{hook_command} --event {event_key}"),
-    }
+    format!("{hook_command} --agent {} --event {event_key}", manifest.id)
 }
 
 pub(crate) fn build_entry_for_manifest(

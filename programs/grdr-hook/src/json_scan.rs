@@ -94,6 +94,11 @@ pub fn scan_hook_json(
         });
     }
     let fields = state.fields;
+    if fields.tool_conflicts() {
+        return Err(HookCodecError::AmbiguousPayload {
+            detail: format!("two keys give the {}", FieldSlot::Tool.label()),
+        });
+    }
     let event_name = fields.resolved_event().to_owned();
 
     let dialect = match AgentSelection::from_cli(agent_override) {
@@ -301,14 +306,18 @@ fn mcp_target(fields: &ExtractedFields) -> String {
     .map(|slot| fields.all_values(slot))
     .find(|value| !value.trim().is_empty())
     .unwrap_or_default();
-    let tool_name = fields.tool_name.as_str();
-    if tool_name.trim().is_empty() {
+    let tool = [fields.mcp_server.as_str(), fields.tool_name.as_str()]
+        .into_iter()
+        .filter(|part| !part.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if tool.is_empty() {
         return arg;
     }
-    if arg.is_empty() || arg == tool_name {
-        return tool_name.to_owned();
+    if arg.is_empty() || arg == tool {
+        return tool;
     }
-    format!("{tool_name} {arg}")
+    format!("{tool} {arg}")
 }
 
 fn select_target(

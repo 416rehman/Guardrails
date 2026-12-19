@@ -42,11 +42,12 @@ pub const CLASSIFICATION_KEYS: [&str; 16] = [
 ];
 
 /// The facts a hook payload carries; `fields` in the classification document names the keys of each.
-pub const FIELD_SLOTS: [&str; 10] = [
+pub const FIELD_SLOTS: [&str; 11] = [
     "tool_input",
     "event",
     "fallback_event",
     "tool",
+    "mcp_server",
     "session",
     "command",
     "file_path",
@@ -72,6 +73,20 @@ pub enum HookResponseFormat {
     ContinuePermission,
     DecisionReason,
     PermissionDecision,
+    /// `{"cancel": true, "errorMessage": ...}`, the only answer Cline acts on.
+    CancelFlag,
+}
+
+/// How the agent learns that its action is blocked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlockSignal {
+    /// The agent blocks on exit status 2, so the shim ends with it; the reply is advisory.
+    #[default]
+    ExitCode,
+    /// The agent acts on the reply alone and reads a non-zero exit as a failed hook, so a block
+    /// ends with status 0 and only a hard shim failure ends with 2.
+    Reply,
 }
 
 /// One agent's hook format, keyed by its catalogue id and answering to its catalogue aliases.
@@ -84,6 +99,7 @@ pub struct HookDialectSpec {
     pub event_hints: Vec<String>,
     pub tool_hints: Vec<String>,
     pub response_format: HookResponseFormat,
+    pub block_signal: BlockSignal,
     pub modify_field: String,
     pub default_event: String,
 }
@@ -125,6 +141,18 @@ impl HookResponseFormat {
             "continue-permission" => Some(Self::ContinuePermission),
             "decision-reason" => Some(Self::DecisionReason),
             "permission-decision" => Some(Self::PermissionDecision),
+            "cancel-flag" => Some(Self::CancelFlag),
+            _ => None,
+        }
+    }
+}
+
+impl BlockSignal {
+    #[must_use]
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw {
+            "exit-code" => Some(Self::ExitCode),
+            "reply" => Some(Self::Reply),
             _ => None,
         }
     }
@@ -197,6 +225,7 @@ impl HookDialectTable {
                 event_hints: format.event_hints.clone(),
                 tool_hints: format.tool_hints.clone(),
                 response_format: format.response_format,
+                block_signal: format.block_signal,
                 modify_field: format.modify_field.clone(),
                 default_event: format.default_event.clone(),
             });
@@ -475,6 +504,41 @@ mod tests {
         assert!(AgentCatalogue::from_agent_yamls([stray.as_str()]).is_err());
         let unsupported = ACME.replace("supported: true", "supported: false");
         assert!(AgentCatalogue::from_agent_yamls([unsupported.as_str()]).is_err());
+    }
+
+    #[test]
+    fn the_block_signal_defaults_to_the_exit_status_and_is_checked() {
+        let table = table_for(&[ACME]).unwrap();
+        assert_eq!(
+            table.resolve("acme").unwrap().block_signal,
+            BlockSignal::ExitCode
+        );
+
+        let reply = format!("{ACME}  block_signal: reply\n");
+        let table = table_for(&[&reply]).unwrap();
+        assert_eq!(
+            table.resolve("acme").unwrap().block_signal,
+            BlockSignal::Reply
+        );
+
+        let unknown = format!("{ACME}  block_signal: shout\n");
+        let err = AgentCatalogue::from_agent_yamls([unknown.as_str()]).unwrap_err();
+        assert!(err.message.contains("shout"), "{}", err.message);
+
+        let without_format = ACME
+            .replace("  response_format: decision-reason\n", "")
+            .replace("  modify_field: rewrittenInput\n", "")
+            .replace("  default_event: AcmePreTool\n", "");
+        let stray = format!("{without_format}  block_signal: reply\n");
+        assert!(AgentCatalogue::from_agent_yamls([stray.as_str()]).is_err());
+    }
+
+    #[test]
+    fn a_listed_installed_event_is_not_listed_twice_in_all_events() {
+        let doc = format!("{ACME}  events: [PreA, PreB]\n  all_events: [PreB, PostA]\n");
+        let catalogue = AgentCatalogue::from_agent_yamls([doc.as_str()]).unwrap();
+        let hook = &catalogue.resolve("acme").unwrap().hook;
+        assert_eq!(hook.all_events, ["PreA", "PreB", "PostA"]);
     }
 
     #[test]

@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Embeds every `packs/catalogue/agents/*.yaml` entry, so adding an agent is one new file.
+//! Embeds every `packs/catalogue/agents/*.yaml` entry, so adding an agent is one new file, and
+//! every `packs/catalogue/hook-scripts/*` file an entry's `hook.script` can name.
 
 use std::env;
 use std::error::Error;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const AGENTS_REL: &str = "../../packs/catalogue/agents";
+const SCRIPTS_REL: &str = "../../packs/catalogue/hook-scripts";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     let agents_dir = fs::canonicalize(manifest_dir.join(AGENTS_REL))?;
+    let scripts_dir = fs::canonicalize(manifest_dir.join(SCRIPTS_REL))?;
     println!("cargo:rerun-if-changed={}", agents_dir.display());
+    println!("cargo:rerun-if-changed={}", scripts_dir.display());
     let mut paths = Vec::new();
     for entry in fs::read_dir(&agents_dir)? {
         let path = entry?.path();
@@ -35,8 +39,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let mut code = String::from("const EMBEDDED_AGENT_YAMLS: &[&str] = &[\n");
     for path in &paths {
-        let text = path.to_str().ok_or("agent entry path is not UTF-8")?;
-        writeln!(code, "    include_str!({text:?}),")?;
+        writeln!(code, "    include_str!({:?}),", utf8(path)?)?;
+    }
+    code.push_str("];\n");
+    code.push_str("const EMBEDDED_HOOK_SCRIPTS: &[(&str, &str)] = &[\n");
+    for path in script_paths(&scripts_dir)? {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("hook script name is not UTF-8")?;
+        writeln!(code, "    ({name:?}, include_str!({:?})),", utf8(&path)?)?;
     }
     code.push_str("];\n");
     fs::write(
@@ -44,4 +56,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         code,
     )?;
     Ok(())
+}
+
+fn script_paths(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        println!("cargo:rerun-if-changed={}", path.display());
+        paths.push(path);
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+fn utf8(path: &Path) -> Result<&str, Box<dyn Error>> {
+    path.to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", path.display()).into())
 }

@@ -17,8 +17,8 @@ use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::WireVerdict;
 
 use grdr_hook::dialect::{
-    AgentSelection, DecisionRenderExtras, HookDialect, PRE_ACTION_POINT, bound_control_point,
-    classify_action, is_shell_tool,
+    AgentSelection, BlockSignal, DecisionRenderExtras, HookDialect, PRE_ACTION_POINT,
+    bound_control_point, classify_action, is_shell_tool,
 };
 use grdr_hook::floor_fallback::HookVerdictOutcome;
 use grdr_hook::ipc_client::{evaluate_against_daemon_or_floor, is_protected_profile_active};
@@ -361,9 +361,12 @@ fn emit_evaluated(
     ) {
         return ExitCode::from(2);
     }
-    match outcome.verdict {
-        WireVerdict::Allow => ExitCode::SUCCESS,
-        WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified => ExitCode::from(2),
+    match (outcome.verdict, input.dialect.block_signal()) {
+        (WireVerdict::Allow, _) | (_, BlockSignal::Reply) => ExitCode::SUCCESS,
+        (
+            WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified,
+            BlockSignal::ExitCode,
+        ) => ExitCode::from(2),
     }
 }
 

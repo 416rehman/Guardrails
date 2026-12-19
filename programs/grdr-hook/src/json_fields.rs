@@ -29,6 +29,17 @@ pub(crate) struct ObjectKeys {
     slots: Vec<FieldSlot>,
 }
 
+/// Where `tool_name` came from. A name at the payload root wins; for agents that send none, the
+/// name inside the tool's input is used, and two different names there cannot be told apart.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum ToolSource {
+    #[default]
+    Unset,
+    Root,
+    Input,
+    Conflicting,
+}
+
 #[derive(Default)]
 pub(crate) struct ExtractedFields {
     pub(crate) session_id: String,
@@ -36,6 +47,8 @@ pub(crate) struct ExtractedFields {
     pub(crate) event_name: String,
     pub(crate) fallback_event: String,
     pub(crate) tool_name: String,
+    pub(crate) mcp_server: String,
+    tool_source: ToolSource,
     root: RootValues,
     input: InputValues,
     /// A fact the tool's input names under two keys.
@@ -68,6 +81,7 @@ impl FieldSlot {
             Self::Event => "event name",
             Self::FallbackEvent => "event",
             Self::Tool => "tool name",
+            Self::McpServer => "MCP server",
             Self::Session => "session",
             Self::Command => "command",
             Self::FilePath => "file path",
@@ -115,6 +129,10 @@ impl ExtractedFields {
             return;
         };
         if scope == ExtractScope::ToolInput {
+            if matches!(slot, FieldSlot::Tool | FieldSlot::McpServer) {
+                self.assign_input_name(slot, val);
+                return;
+            }
             if let Some(values) = self.input.values_mut(slot)
                 && !val.trim().is_empty()
             {
@@ -132,7 +150,11 @@ impl ExtractedFields {
             }
             FieldSlot::Event => &mut self.event_name,
             FieldSlot::FallbackEvent => &mut self.fallback_event,
-            FieldSlot::Tool => &mut self.tool_name,
+            FieldSlot::Tool => {
+                self.tool_source = ToolSource::Root;
+                &mut self.tool_name
+            }
+            FieldSlot::McpServer => &mut self.mcp_server,
             FieldSlot::Command => &mut self.root.command,
             FieldSlot::FilePath => &mut self.root.file_path,
             FieldSlot::Url => &mut self.root.url,
@@ -142,6 +164,26 @@ impl ExtractedFields {
         if !val.trim().is_empty() {
             *target = val;
         }
+    }
+
+    fn assign_input_name(&mut self, slot: FieldSlot, val: String) {
+        if val.trim().is_empty() {
+            return;
+        }
+        if slot == FieldSlot::McpServer {
+            if self.mcp_server.is_empty() {
+                self.mcp_server = val;
+            }
+        } else if self.tool_name.is_empty() {
+            self.tool_name = val;
+            self.tool_source = ToolSource::Input;
+        } else if self.tool_source == ToolSource::Input && self.tool_name != val {
+            self.tool_source = ToolSource::Conflicting;
+        }
+    }
+
+    pub(crate) fn tool_conflicts(&self) -> bool {
+        self.tool_source == ToolSource::Conflicting
     }
 
     /// The explicit hook event name, or the generic `event` key when the payload has no other.
@@ -184,6 +226,7 @@ impl RootValues {
             | FieldSlot::Event
             | FieldSlot::FallbackEvent
             | FieldSlot::Tool
+            | FieldSlot::McpServer
             | FieldSlot::Session => "",
         }
     }
@@ -201,6 +244,7 @@ impl InputValues {
             | FieldSlot::Event
             | FieldSlot::FallbackEvent
             | FieldSlot::Tool
+            | FieldSlot::McpServer
             | FieldSlot::Session => None,
         }
     }
@@ -216,6 +260,7 @@ impl InputValues {
             | FieldSlot::Event
             | FieldSlot::FallbackEvent
             | FieldSlot::Tool
+            | FieldSlot::McpServer
             | FieldSlot::Session => None,
         }
     }

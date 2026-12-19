@@ -11,13 +11,14 @@ use grdr_model::CodedError;
 use grdr_ports::LocalFsPort;
 
 use crate::catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentFlagMode, AgentIcon, AgentManifest, AgentRoutes,
-    AgentSupportTier, HookEntryStyle, HookFormat, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
-    SandboxDelegation, TimeoutUnit,
+    AdminConfigPaths, AgentArtifactRoutes, AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier,
+    HookEntryStyle, HookSpec, MacosSandbox, MdmIds, NativeSandbox, SandboxDelegation, TimeoutUnit,
+};
+use crate::catalogue_hook::{
+    all_registered_events, parse_hook_format, parse_hook_script, parse_install_layout,
 };
 use crate::catalogue_keys::check_entry_keys;
 use crate::fs_safe;
-use crate::hook_dialects::HookResponseFormat;
 
 const MAX_MANIFEST_BYTES: u64 = 1_048_576;
 
@@ -266,12 +267,9 @@ pub(crate) fn parse_agent_map(
     } else {
         TimeoutUnit::Milliseconds
     };
-    let agent_flag = if opt_bool(hook_map, "append_agent_flag", true, "GRDR-AGENTS-0004")? {
-        AgentFlagMode::Append
-    } else {
-        AgentFlagMode::Omit
-    };
-
+    let install_layout = parse_install_layout(hook_map, &id)?;
+    let script = parse_hook_script(hook_map, install_layout, &id)?;
+    let events = hook_event_list(hook_map, "events")?;
     let format = parse_hook_format(hook_map, &id)?;
     if format.is_some() && !supported {
         return Err(cat_err(
@@ -302,11 +300,13 @@ pub(crate) fn parse_agent_map(
             config_format: opt_str(hook_map, "config_format"),
             root_key: opt_clean_str(hook_map, "root_key", "GRDR-AGENTS-0004")?.unwrap_or_default(),
             version_field,
+            install_layout,
+            script,
             entry_style,
             matcher: opt_clean_str(hook_map, "matcher", "GRDR-AGENTS-0004")?,
             entry_name: opt_clean_str(hook_map, "entry_name", "GRDR-AGENTS-0004")?,
-            events: hook_event_list(hook_map, "events")?,
-            all_events: hook_event_list(hook_map, "all_events")?,
+            all_events: all_registered_events(&events, hook_event_list(hook_map, "all_events")?),
+            events,
             payload_session_keys: clean_str_list(
                 hook_map,
                 "payload_session_keys",
@@ -314,7 +314,6 @@ pub(crate) fn parse_agent_map(
             )?,
             timeout_ms,
             timeout_unit,
-            agent_flag,
             fail_mode: opt_str(hook_map, "fail_mode"),
             mdm_ids: MdmIds {
                 plist_domain,
@@ -391,45 +390,6 @@ fn parse_routes_map(
         artifacts,
         autonomy_flags: str_list(routes_map, "autonomy_flags"),
     })
-}
-
-fn parse_hook_format(
-    hook_map: &BTreeMap<String, YamlValue>,
-    id: &str,
-) -> Result<Option<HookFormat>, CodedError> {
-    let Some(raw) = opt_clean_str(hook_map, "response_format", "GRDR-AGENTS-0004")? else {
-        let stray = ["modify_field", "default_event", "event_hints", "tool_hints"]
-            .into_iter()
-            .find(|key| hook_map.contains_key(*key));
-        return match stray {
-            Some(key) => Err(cat_err(
-                "GRDR-AGENTS-0004",
-                format!("agent `{id}` sets hook.{key} without hook.response_format"),
-            )),
-            None => Ok(None),
-        };
-    };
-    let response_format = HookResponseFormat::from_id(&raw).ok_or_else(|| {
-        cat_err(
-            "GRDR-AGENTS-0004",
-            format!("agent `{id}` names unknown hook.response_format `{raw}`"),
-        )
-    })?;
-    let default_event =
-        opt_clean_str(hook_map, "default_event", "GRDR-AGENTS-0004")?.ok_or_else(|| {
-            cat_err(
-                "GRDR-AGENTS-0004",
-                format!("agent `{id}` sets hook.response_format without hook.default_event"),
-            )
-        })?;
-    Ok(Some(HookFormat {
-        response_format,
-        modify_field: opt_clean_str(hook_map, "modify_field", "GRDR-AGENTS-0004")?
-            .unwrap_or_default(),
-        default_event,
-        event_hints: clean_str_list(hook_map, "event_hints", "GRDR-AGENTS-0004")?,
-        tool_hints: clean_str_list(hook_map, "tool_hints", "GRDR-AGENTS-0004")?,
-    }))
 }
 
 fn parse_support_tier(
