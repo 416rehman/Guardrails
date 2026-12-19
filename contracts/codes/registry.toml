@@ -66,6 +66,7 @@ GRDR-API-0020 = { owner = "grdr-server", file = "programs/grdr-server/src/connec
 GRDR-API-0021 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
 GRDR-API-0022 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
 GRDR-API-0023 = { owner = "grdr-server", file = "programs/grdr-server/src/http_routes.rs" }
+GRDR-API-0024 = { owner = "grdr-server", file = "programs/grdr-server/src/cors.rs" }
 GRDR-API-0099 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
 GRDR-API-0429 = { owner = "grdr-server", file = "programs/grdr-server/src/connect_error.rs" }
 GRDR-API-0401 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
@@ -112,6 +113,7 @@ GRDR-BLOB-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" 
 GRDR-BLOB-0004 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" }
 GRDR-BLOB-0005 = { owner = "grdr-ports", file = "crates/grdr-ports/src/blob.rs" }
 GRDR-BOOT-0001 = { owner = "grdr-server", file = "programs/grdr-server/src/main.rs" }
+GRDR-BOOT-0002 = { owner = "grdr-server-config", file = "crates/grdr-server-config/src/allowed_origin.rs" }
 GRDR-BOOT-0003 = { owner = "grdr", file = "programs/grdr/src/server_init.rs" }
 GRDR-BOOT-0004 = { owner = "grdr-server", file = "programs/grdr-server/src/targets/declaration.rs" }
 GRDR-BOOT-0005 = { owner = "grdr-server", file = "programs/grdr-server/src/targets/selection.rs" }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use grdr_model::CodedError;
 use grdr_rel_postgres::PostgresRelationalStore;
-use grdr_server_config::{BootConfig, BootTokens, CODE_BOOT_CONFIG_INVALID};
+use grdr_server_config::{BootConfig, BootTokens, CODE_BOOT_CONFIG_INVALID, parse_allowed_origins};
 use tracing::{error, info};
 
 use crate::CODE_STARTUP_AUTH;
@@ -47,7 +47,6 @@ pub(super) struct IntegrationDeclarations {
 
 /// CLI network and request-body limits bound into `ServerSecurityConfig` at startup.
 pub(crate) struct SecurityOptions {
-    pub cors_origins: Vec<String>,
     pub operator_cors_origins: Vec<String>,
     pub trusted_proxies: Vec<String>,
     pub max_body_bytes: Option<usize>,
@@ -125,6 +124,14 @@ pub(crate) fn build_security_config(
         );
         return Err(ExitCode::FAILURE);
     }
+    let operator_cors_origins =
+        match parse_allowed_origins("--operator-cors-origins", &opts.operator_cors_origins) {
+            Ok(origins) => origins,
+            Err(err) => {
+                error!(code = %err.code, message = %err.message, "Invalid Operator Plane origin");
+                return Err(ExitCode::FAILURE);
+            }
+        };
     let rest_limits = &state.limits.server.rest;
     let max_body_bytes = opts.max_body_bytes.unwrap_or(rest_limits.max_body_bytes);
     if max_body_bytes < rest_limits.min_body_bytes {
@@ -142,8 +149,8 @@ pub(crate) fn build_security_config(
         bff: None,
         console_launch: None,
         enroll_token: tokens.enrolment.map(SecretToken::from_zeroizing),
-        cors_origins: opts.cors_origins,
-        operator_cors_origins: opts.operator_cors_origins,
+        allowed_origins: boot.api.allowed_origins.clone(),
+        operator_cors_origins,
         trusted_proxies: opts.trusted_proxies,
         max_body_bytes,
         principal_tokens: std::collections::BTreeMap::new(),

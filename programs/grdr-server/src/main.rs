@@ -25,6 +25,7 @@ mod connect_error;
 #[cfg(test)]
 mod connect_tests;
 mod console_launch;
+mod cors;
 #[cfg(any(test, feature = "demo-seed"))]
 mod demo;
 #[cfg(any(test, feature = "demo-seed"))]
@@ -75,6 +76,7 @@ mod tls_rotation_tests;
 mod tls_tests;
 mod tls_verify;
 mod vpa;
+mod wire_headers;
 
 use std::process::ExitCode;
 

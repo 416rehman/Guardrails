@@ -404,6 +404,7 @@ pub struct ServerRestLimits {
     pub step_up_challenge_secs: u64,
     pub confirmation_nonce_secs: u64,
     pub console_launch_secs: u64,
+    pub cors_preflight_max_age_secs: u64,
     pub shutdown_drain_ms: u64,
     pub console_session_secs: u64,
     pub console_session_idle_secs: u64,

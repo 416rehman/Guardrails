@@ -498,7 +498,7 @@ pub(crate) fn build_server_routers(
     state: &AppState,
     boot: &BootConfig,
     browser: Listeners,
-    mut security: ServerSecurityConfig,
+    security: ServerSecurityConfig,
     federation: crate::federation::FederationState,
     layers: &crate::targets::TargetLayers,
 ) -> Result<(Router, Router), ExitCode> {
@@ -519,11 +519,14 @@ pub(crate) fn build_server_routers(
         );
         ExitCode::FAILURE
     })?;
-    security.bff = browser.operator;
     let operator_router = crate::routes::try_build_operator_router_with_security(
         state.clone(),
         boot.operator.web_dir.clone(),
-        security,
+        ServerSecurityConfig {
+            bff: browser.operator,
+            allowed_origins: Vec::new(),
+            ..security
+        },
     )
     .map_err(|err| {
         error!(

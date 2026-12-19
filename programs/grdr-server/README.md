@@ -59,6 +59,7 @@ data_dir = "/var/lib/grdr-server"     # GRDR_DATA_DIR, --data-dir; unset keeps s
 [server.api]
 listen = "127.0.0.1:8787"             # GRDR_SERVER_BIND, --bind
 web_dir = "/usr/share/grdr/web"       # GRDR_WEB_DIR, --web-dir
+allowed_origins = ["https://docs.example.com"]  # GRDR_API_ALLOWED_ORIGINS (comma-separated), --allowed-origin (repeatable); empty by default
 
 [server.operator]
 listen = "127.0.0.1:44444"            # GRDR_OPERATOR_BIND, --operator-bind
@@ -84,7 +85,15 @@ Terminate external edge TLS at a reverse proxy or load balancer only on private/
 
 The S3 endpoint, bucket, region and path-style settings drive preflight checks. The running server uses the configured local object store directory.
 
-The server also accepts `--memory`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset; a value below `server.rest.min_body_bytes` stops the server at startup).
+The server also accepts `--memory`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset; a value below `server.rest.min_body_bytes` stops the server at startup).
+
+### Browser clients of the API
+
+List the web pages that may call the API from a browser in `server.api.allowed_origins`, for example an API playground or an internal tool. Those pages authenticate with an API token or a service-account token. The list is empty by default, and a page that is not on it gets no cross-origin access.
+
+Write each entry as an exact origin, such as `https://docs.example.com` or `https://tools.example.com:8443`: no path, trailing slash, wildcard or credentials, and `https` unless the host is `localhost` or a loopback address. The server refuses to start on any other entry, including `*`, and `GRDR-BOOT-0002` names the entry and the form it expects.
+
+A listed page can call with `Authorization: Bearer`. It can never use a console session cookie, because the API does not allow credentials. A request from any other origin gets `403` (`GRDR-API-0024`) before authentication, and requests without an `Origin` header, such as the CLI and SDKs, are unaffected. `/mcp` accepts the same browser origins. The Operator Plane has its own `--operator-cors-origins` list and never reads this one. Browsers cache a preflight answer for `server.rest.cors_preflight_max_age_secs` in [`contracts/limits.toml`](../../contracts/limits.toml).
 
 For containers and Kubernetes see [`deploy/`](../../deploy/).
 

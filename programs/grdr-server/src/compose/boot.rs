@@ -184,7 +184,6 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
         &boot,
         tokens,
         startup::SecurityOptions {
-            cors_origins: args.cors_origins,
             operator_cors_origins: args.operator_cors_origins,
             trusted_proxies: args.trusted_proxies,
             max_body_bytes: args.max_body_bytes,
