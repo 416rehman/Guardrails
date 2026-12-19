@@ -20,6 +20,10 @@ use grdr_wire::install_layout::UpdateAuthorityKind;
 use jiff::Timestamp;
 
 use self::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
+use self::slot_restart::{
+    RestartPoll, begin_restart, finish_and_stop, poll_restart, restarts_off_loop,
+    stop_in_background,
+};
 use crate::DaemonError;
 use crate::state::{ChildSlot, DaemonState, now_wall};
 use crate::supervisor::bundle_delivery::ResendAction;
@@ -30,6 +34,7 @@ use crate::supervisor::{ChildRole, RestartSpec, SupervisedChild, SupervisorError
 #[cfg(test)]
 mod containment_tests;
 pub(crate) mod pinned_binary;
+pub(crate) mod slot_restart;
 
 const SAFE_ENV_ALLOWLIST: &[&str] = &[
     "PATH",
@@ -170,6 +175,52 @@ fn read_active_digests(state: &DaemonState) -> Vec<String> {
     )
 }
 
+fn spawn_engine_child(
+    state: &DaemonState,
+    spec: &RestartSpec,
+    now: Timestamp,
+) -> Result<SupervisedChild, SupervisorError> {
+    let _in_order = state
+        .bundle_push
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    SupervisedChild::spawn(spec, now).and_then(|child| {
+        crate::engine_snapshot::initialize_engine_child(child.link(), state)
+            .map_err(SupervisorError::ChildError)?;
+        Ok(child)
+    })
+}
+
+fn apply_engine_respawn(
+    state: &DaemonState,
+    slot: &mut ChildSlot,
+    spawn_res: Result<SupervisedChild, SupervisorError>,
+    now_s: i64,
+) {
+    match spawn_res {
+        Ok(child) => {
+            let partial = child.sandbox_partial_reason.clone();
+            slot.child = Some(child);
+            slot.retry_not_before_s = 0;
+            if let Ok(mut data) = state.inner.lock() {
+                data.sandbox_partial_reason = partial;
+            }
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "engine respawn attempt failed; retaining spec for backoff");
+            if let Ok(mut data) = state.inner.lock()
+                && !data.lifecycle.is_recovery()
+            {
+                data.degraded_reason = format!(
+                    "engine-respawn-failed:{}",
+                    crate::p8_scrub::scrub_p8_text(&err.to_string())
+                );
+            }
+            slot.retry_not_before_s = now_s.saturating_add(2);
+        }
+    }
+}
+
 fn supervise_engine_slot(
     state: &DaemonState,
     hb_seq: u64,
@@ -181,6 +232,16 @@ fn supervise_engine_slot(
     let Ok(mut slot) = state.engine.lock() else {
         return;
     };
+    match poll_restart(&mut slot) {
+        RestartPoll::Running => return,
+        RestartPoll::Done(done) => {
+            if let Some(spawn_res) = *done {
+                apply_engine_respawn(state, &mut slot, spawn_res, now_s);
+            }
+            return;
+        }
+        RestartPoll::Idle => {}
+    }
     let mut respawn_needed = false;
     let mut resend_action = ResendAction::None;
     let mut owed_engine_epoch = None;
@@ -201,7 +262,6 @@ fn supervise_engine_slot(
                 let reason = fault.reason(child.role);
                 child.unhealthy_reason = Some(reason.clone());
                 child.link().close(fault);
-                child.kill_and_wait();
                 failed_child = slot.child.take().map(|c| (reason, c));
             }
         }
@@ -209,6 +269,7 @@ fn supervise_engine_slot(
         respawn_needed = true;
     }
 
+    let mut teardown = None;
     if let Some((reason, mut child)) = failed_child {
         let active_digests = read_active_digests(state);
         let transition = child.record_crash_event(now, &active_digests);
@@ -229,6 +290,11 @@ fn supervise_engine_slot(
             transition.action,
             LadderAction::StopServiceSuppressed { .. }
         );
+        teardown = Some(child);
+    }
+    let off_loop = restarts_off_loop(slot.spec.as_ref());
+    if !off_loop {
+        drop(teardown.take());
     }
 
     if resend_action == ResendAction::SendNow {
@@ -243,45 +309,40 @@ fn supervise_engine_slot(
         return;
     }
     if !respawn_needed || matches!(slot.last_ladder_rung, LadderRung::Stopped) {
+        if let Some(old) = teardown {
+            stop_in_background(&mut slot, old);
+        }
         return;
     }
     let Some(spec) = slot.spec.clone() else {
         return;
     };
+    if off_loop {
+        let state = state.clone();
+        begin_restart(&mut slot, teardown, move || {
+            spawn_engine_child(&state, &spec, now)
+        });
+        return;
+    }
     drop(slot);
 
-    let _in_order = state
-        .bundle_push
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let spawn_res = SupervisedChild::spawn(&spec, now).and_then(|child| {
-        crate::engine_snapshot::initialize_engine_child(child.link(), state)
-            .map_err(SupervisorError::ChildError)?;
-        Ok(child)
-    });
+    let spawn_res = spawn_engine_child(state, &spec, now);
     if let Ok(mut slot) = state.engine.lock() {
-        match spawn_res {
-            Ok(child) => {
-                let partial = child.sandbox_partial_reason.clone();
-                slot.child = Some(child);
-                slot.retry_not_before_s = 0;
-                if let Ok(mut data) = state.inner.lock() {
-                    data.sandbox_partial_reason = partial;
-                }
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "engine respawn attempt failed; retaining spec for backoff");
-                if let Ok(mut data) = state.inner.lock()
-                    && !data.lifecycle.is_recovery()
-                {
-                    data.degraded_reason = format!(
-                        "engine-respawn-failed:{}",
-                        crate::p8_scrub::scrub_p8_text(&err.to_string())
-                    );
-                }
-                slot.retry_not_before_s = now_s.saturating_add(2);
-            }
+        apply_engine_respawn(state, &mut slot, spawn_res, now_s);
+    }
+}
+
+fn apply_auxiliary_respawn(
+    slot: &mut ChildSlot,
+    spawn_res: Result<SupervisedChild, SupervisorError>,
+    now_s: i64,
+) {
+    match spawn_res {
+        Ok(child) => {
+            slot.child = Some(child);
+            slot.retry_not_before_s = 0;
         }
+        Err(_) => slot.retry_not_before_s = now_s.saturating_add(2),
     }
 }
 
@@ -296,7 +357,18 @@ fn supervise_auxiliary_slot(
     let Ok(mut slot) = slot_mutex.lock() else {
         return;
     };
+    match poll_restart(&mut slot) {
+        RestartPoll::Running => return,
+        RestartPoll::Done(done) => {
+            if let Some(spawn_res) = *done {
+                apply_auxiliary_respawn(&mut slot, spawn_res, now_s);
+            }
+            return;
+        }
+        RestartPoll::Idle => {}
+    }
     let mut respawn_needed = false;
+    let mut teardown = None;
     if let Some(child) = slot.child.as_mut() {
         let hb_epoch = epoch_opt.unwrap_or_else(|| child.acked_epoch().unwrap_or(1));
         if !child.heartbeat_tick(hb_seq, mono, hb_epoch, now) {
@@ -305,7 +377,7 @@ fn supervise_auxiliary_slot(
             if let LadderAction::EnterSafeMode { retry_after_secs } = transition.action {
                 slot.retry_not_before_s = now_s.saturating_add(retry_after_secs.max(1));
             }
-            slot.child = None;
+            teardown = slot.child.take();
             respawn_needed = !matches!(
                 transition.action,
                 LadderAction::StopServiceSuppressed { .. }
@@ -314,21 +386,30 @@ fn supervise_auxiliary_slot(
     } else if slot.spec.is_some() && now_s >= slot.retry_not_before_s {
         respawn_needed = true;
     }
+    let off_loop = restarts_off_loop(slot.spec.as_ref());
+    if !off_loop {
+        drop(teardown.take());
+    }
 
     if !respawn_needed || matches!(slot.last_ladder_rung, LadderRung::Stopped) {
+        if let Some(old) = teardown {
+            stop_in_background(&mut slot, old);
+        }
         return;
     }
     let Some(spec) = slot.spec.clone() else {
         return;
     };
+    if off_loop {
+        begin_restart(&mut slot, teardown, move || {
+            SupervisedChild::spawn(&spec, now)
+        });
+        return;
+    }
     drop(slot);
-    if let Ok(child) = SupervisedChild::spawn(&spec, now) {
-        if let Ok(mut slot) = slot_mutex.lock() {
-            slot.child = Some(child);
-            slot.retry_not_before_s = 0;
-        }
-    } else if let Ok(mut slot) = slot_mutex.lock() {
-        slot.retry_not_before_s = now_s.saturating_add(2);
+    let spawn_res = SupervisedChild::spawn(&spec, now);
+    if let Ok(mut slot) = slot_mutex.lock() {
+        apply_auxiliary_respawn(&mut slot, spawn_res, now_s);
     }
 }
 
@@ -338,9 +419,7 @@ fn kill_slot_inner(slot_mutex: &Arc<Mutex<ChildSlot>>, clear_spec: bool) {
             guard.spec = None;
             guard.retry_not_before_s = 0;
         }
-        if let Some(mut child) = guard.child.take() {
-            child.kill_and_wait();
-        }
+        finish_and_stop(&mut guard);
     }
 }
 

@@ -387,6 +387,7 @@ pub(crate) fn connect_verified_named_pipe(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use super::*;
 
     #[cfg(windows)]

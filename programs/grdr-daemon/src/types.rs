@@ -113,6 +113,8 @@ pub struct ChildSlot {
     pub child: Option<SupervisedChild>,
     pub retry_not_before_s: i64,
     pub last_ladder_rung: LadderRung,
+    /// A worker stop and respawn running off the main loop; supervision polls it.
+    pub(crate) pending_restart: Option<crate::child_loop::slot_restart::PendingRestart>,
 }
 
 pub(crate) struct ReceiptOwner {
@@ -442,6 +444,7 @@ impl ChildSlot {
             child: None,
             retry_not_before_s: 0,
             last_ladder_rung: LadderRung::Normal,
+            pending_restart: None,
         }
     }
 }

@@ -3538,3 +3538,111 @@ fn startup_handshake_budget_allows_slow_launch_before_restoring_frame_io() {
     assert!(started.elapsed() < Duration::from_secs(1));
     thread.join().expect("child thread");
 }
+
+#[test]
+fn a_slow_worker_restart_never_delays_another_workers_heartbeat() {
+    use crate::child_loop::slot_restart::{PendingRestart, RestartPoll, poll_restart};
+
+    let (base, state) = test_state("restart-off-loop");
+    let (uplink_chan, uplink) = connect_fake(
+        ChildRole::Uplink,
+        EngineBehaviour::Respond {
+            delay: Duration::ZERO,
+        },
+        Duration::from_secs(5),
+    );
+    let uplink_spec = child_spec(ChildRole::Uplink, &base);
+    let uplink_child = SupervisedChild::from_channel(
+        &uplink_spec,
+        idle_child_process(),
+        uplink_chan,
+        budget(Duration::from_secs(5)),
+        jiff::Timestamp::now(),
+    )
+    .expect("supervised uplink");
+    {
+        let mut slot = state.uplink_child.lock().expect("slot");
+        slot.spec = Some(uplink_spec);
+        slot.child = Some(uplink_child);
+    }
+    let slow_stop_and_start = Duration::from_millis(800);
+    {
+        let mut slot = state.engine.lock().expect("slot");
+        slot.spec = Some(child_spec(ChildRole::Engine, &base));
+        slot.pending_restart = PendingRestart::start(move || {
+            std::thread::sleep(slow_stop_and_start);
+            None
+        });
+        assert!(slot.pending_restart.is_some());
+    }
+
+    let clock = SystemClock::new();
+    let started = Instant::now();
+    for seq in 1..=4u64 {
+        let tick = Instant::now();
+        supervise_children(&state, &clock, seq);
+        assert!(
+            tick.elapsed() < SUPERVISION_PERIOD,
+            "tick {seq} waited {:?} on the engine restart",
+            tick.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        started.elapsed() < slow_stop_and_start,
+        "the ticks must finish while the restart is still running"
+    );
+    {
+        let mut slot = state.engine.lock().expect("slot");
+        assert!(matches!(poll_restart(&mut slot), RestartPoll::Running));
+        assert!(slot.child.is_none());
+    }
+    {
+        let slot = state.uplink_child.lock().expect("slot");
+        let child = slot.child.as_ref().expect("uplink child");
+        assert!(
+            child.awaiting_heartbeat || child.acked_epoch().is_some(),
+            "the uplink must keep getting heartbeats during the engine restart"
+        );
+    }
+
+    std::thread::sleep(slow_stop_and_start);
+    supervise_children(&state, &clock, 5);
+    {
+        let mut slot = state.engine.lock().expect("slot");
+        assert!(
+            matches!(poll_restart(&mut slot), RestartPoll::Idle),
+            "a finished restart is collected on the next tick"
+        );
+    }
+
+    state.uplink_child.lock().expect("slot").child = None;
+    uplink.thread.join().expect("uplink thread");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_failed_worker_is_stopped_by_the_caller_not_by_the_heartbeat_tick() {
+    let (base, state) = test_state("tick-no-stop");
+    let (channel, engine) = connect_fake_engine(EngineBehaviour::Frozen, Duration::from_secs(5));
+    let mut child = SupervisedChild::from_channel(
+        &child_spec(ChildRole::Engine, &base),
+        idle_child_process(),
+        channel,
+        budget(Duration::from_secs(5)),
+        jiff::Timestamp::now(),
+    )
+    .expect("supervised child");
+    child
+        .link()
+        .close(crate::supervisor::link_fault::LinkFault::Unresponsive);
+    assert!(!child.heartbeat_tick(1, 0, 1, jiff::Timestamp::now()));
+    assert!(
+        child.child.try_wait().expect("poll").is_none(),
+        "the tick reports the fault and leaves the stop to its caller"
+    );
+    drop(child);
+    drop(engine);
+    drop(state);
+    let _ = std::fs::remove_dir_all(&base);
+}

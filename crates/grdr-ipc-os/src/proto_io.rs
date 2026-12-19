@@ -227,10 +227,16 @@ impl<S: ProtoTransportIo> FrameStream for ProtoIpcStream<S> {
         }
         let read_dur = self
             .read_timeout_override
-            .unwrap_or_else(|| self.inner.read_timeout());
-        let deadline = Instant::now()
-            .checked_add(read_dur.max(Duration::from_millis(1)))
-            .unwrap_or_else(Instant::now);
+            .unwrap_or_else(|| self.inner.read_timeout())
+            .max(Duration::from_millis(1));
+        let after_read_dur = || {
+            Instant::now()
+                .checked_add(read_dur)
+                .unwrap_or_else(Instant::now)
+        };
+        // The first byte waits out the idle timeout; the rest of the frame gets its own full
+        // timeout from the moment that byte arrives, so a late-starting frame is not cut short.
+        let mut deadline = after_read_dur();
 
         let mut hdr = [0u8; IPC_FRAME_HEADER_LEN];
         let mut hdr_read = 0usize;
@@ -249,6 +255,9 @@ impl<S: ProtoTransportIo> FrameStream for ProtoIpcStream<S> {
                     expected: IPC_FRAME_HEADER_LEN,
                     available: hdr_read,
                 });
+            }
+            if hdr_read == 0 {
+                deadline = after_read_dur();
             }
             hdr_read = hdr_read.saturating_add(n);
         }
@@ -372,6 +381,71 @@ mod tests {
 
     fn timed_out() -> Result<Vec<u8>, IpcFrameError> {
         Err(IpcFrameError::TimedOut { timeout_ms: 1 })
+    }
+
+    /// Each read waits `delay` then returns its bytes, or times out when the deadline it was
+    /// given has already passed, like the OS transports do.
+    struct Paced {
+        steps: Vec<(Duration, Vec<u8>)>,
+        read_timeout: Duration,
+    }
+
+    impl ProtoTransportIo for Paced {
+        fn read_chunk_until(
+            &mut self,
+            buf: &mut [u8],
+            deadline: Instant,
+        ) -> Result<usize, IpcFrameError> {
+            if Instant::now() >= deadline || self.steps.is_empty() {
+                return Err(IpcFrameError::TimedOut { timeout_ms: 1 });
+            }
+            let (delay, bytes) = self.steps.remove(0);
+            std::thread::sleep(delay);
+            let n = bytes.len().min(buf.len());
+            buf[..n].copy_from_slice(&bytes[..n]);
+            Ok(n)
+        }
+        fn write_all_until(&mut self, _: &[u8], _: Instant) -> Result<(), IpcFrameError> {
+            Ok(())
+        }
+        fn read_timeout(&self) -> Duration {
+            self.read_timeout
+        }
+        fn write_timeout(&self) -> Duration {
+            self.read_timeout
+        }
+        fn set_timeouts(&mut self, _: Duration, _: Duration) -> Result<(), IpcFrameError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_frame_starting_at_the_end_of_the_idle_wait_is_still_read_in_full() {
+        let ms = Duration::from_millis;
+        let steps = vec![
+            (ms(380), vec![5, 0]),
+            (ms(60), vec![0, 0]),
+            (ms(0), vec![1, 2, 3, 4, 5]),
+        ];
+        let mut stream = ProtoIpcStream::new(Paced {
+            steps,
+            read_timeout: ms(400),
+        });
+        let frame = stream.recv_frame_bytes(1024).expect("the whole frame");
+        assert_eq!(frame, vec![1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_frame_that_stalls_after_it_started_still_times_out() {
+        let ms = Duration::from_millis;
+        let mut stream = ProtoIpcStream::new(Paced {
+            steps: vec![(ms(0), vec![5, 0, 0, 0]), (ms(150), vec![1, 2])],
+            read_timeout: ms(100),
+        });
+        assert!(matches!(
+            stream.recv_frame_bytes(1024),
+            Err(IpcFrameError::TruncatedFrame { .. })
+        ));
     }
 
     #[test]

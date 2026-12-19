@@ -601,9 +601,13 @@ mod tests {
         .expect("user floor compile");
         assert!(!floor.digest_hex.is_empty());
         let caller = grdr_peer_os::win_peer::current_process_sid().expect("caller sid");
-        if !grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()
-            .expect("ids")
-            .is_trusted_service_sid(&caller)
+        // An elevated admin's files are owned by Administrators, a privileged owner the grant accepts.
+        let elevated = grdr_peer_os::windows_pid_is_elevated_admin(std::process::id())
+            .expect("elevation probe");
+        if !elevated
+            && !grdr_wire::windows_identity::DeclaredWindowsIdentities::embedded()
+                .expect("ids")
+                .is_trusted_service_sid(&caller)
         {
             let err = grant_protected_floor_read_access(&dir.join("floor.bin"))
                 .expect_err("non-privileged owner must be rejected by Protected floor ACL grant");

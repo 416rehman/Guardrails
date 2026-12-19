@@ -24,9 +24,7 @@ use grdr_ipc_os::windows_pipe_server::{WindowsNamedPipeAcceptor, WindowsServerPi
 #[cfg(windows)]
 use grdr_os_service::pipe_dacl::build_declared_private_worker_pipe_dacl;
 #[cfg(windows)]
-use grdr_os_service::win_scm::{
-    demand_start_service_with_args, query_service_process, stop_service,
-};
+use grdr_os_service::win_scm::demand_start_service_with_args;
 #[cfg(windows)]
 use grdr_peer_os::win_job::KillOnCloseJob;
 #[cfg(windows)]
@@ -37,7 +35,7 @@ use grdr_peer_os::win_peer::{
 };
 #[cfg(windows)]
 use grdr_peer_os::win_worker_containment::{
-    open_worker_process_for_job, terminate_process_handle, worker_server_identity_policy,
+    open_worker_process_for_job, worker_server_identity_policy,
 };
 #[cfg(windows)]
 use grdr_sandbox_engine::spawn::ENGINE_SANDBOX_PARTIAL;
@@ -62,12 +60,15 @@ use grdr_wire::windows_identity::WindowsServiceRole;
 mod worker_process;
 
 #[cfg(windows)]
-pub(crate) use worker_process::ScmWorkerProcess;
-#[cfg(windows)]
-use worker_process::{FORCE_TERMINATE_WAIT_MS, StopServiceOnErr, WorkerLivenessProbe};
+#[path = "scm_stale_worker.rs"]
+mod stale_worker;
 
 #[cfg(windows)]
-const SERVICE_STOPPED_RAW: u32 = 1;
+use stale_worker::{ScmServiceControl, StaleStopWait, stop_stale_worker};
+#[cfg(windows)]
+pub(crate) use worker_process::ScmWorkerProcess;
+#[cfg(windows)]
+use worker_process::{StopServiceOnErr, WorkerLivenessProbe};
 
 #[cfg(windows)]
 #[derive(Clone, Copy)]
@@ -294,17 +295,13 @@ where
         .map_err(|e| SupervisorError::ChildError(format!("{service_name}: bind pipe: {e}")))?;
 
     let timeout_ms = limits.child_startup_timeout_ms;
-    if let Ok(Some(probe)) = query_service_process(&service_name)
-        && probe.state_code != SERVICE_STOPPED_RAW
-        && let Err(stop_err) = stop_service(&service_name, timeout_ms)
-    {
-        tracing::warn!(service = %service_name, %stop_err, "stale worker ignored SCM stop; terminating");
-        terminate_stale_worker(probe.pid).map_err(|e| {
-            SupervisorError::ChildError(format!(
-                "{service_name}: stop stale worker: {stop_err}; terminate: {e}"
-            ))
-        })?;
-    }
+    stop_stale_worker(
+        &ScmServiceControl {
+            service_name: &service_name,
+        },
+        StaleStopWait::from_limits(timeout_ms, limits.scm_poll_interval_ms),
+    )
+    .map_err(|e| SupervisorError::ChildError(format!("{service_name}: {e}")))?;
 
     let mut owned_args = Vec::with_capacity(req.role_args.len().saturating_add(2));
     owned_args.push("--ipc-pipe".to_owned());
@@ -427,19 +424,6 @@ where
         hello_capabilities: hello.capabilities,
         peer_started_at_100ns,
     })
-}
-
-/// Force-kills the process SCM reports for a stale worker service that ignored the stop control.
-#[cfg(windows)]
-fn terminate_stale_worker(pid: Option<u32>) -> Result<(), String> {
-    use std::os::windows::io::AsHandle as _;
-
-    let pid = pid.ok_or_else(|| "service reports no process id".to_owned())?;
-    let handle = open_worker_process_for_job(pid, None).map_err(|e| e.to_string())?;
-    terminate_process_handle(handle.as_handle(), 1, FORCE_TERMINATE_WAIT_MS)
-        .map_err(|e| e.to_string())?
-        .map(|_| ())
-        .ok_or_else(|| "process still running after TerminateProcess".to_owned())
 }
 
 #[cfg(windows)]

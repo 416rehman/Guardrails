@@ -313,7 +313,7 @@ impl SupervisedChild {
 
     /// One supervision tick. Reads the link's status, records the last heartbeat reply or a miss,
     /// enforces the memory rungs from the OS reading, and queues the next heartbeat. Never waits
-    /// on the child.
+    /// on the child and never stops it: on `false` the caller owns the stop, which dropping the child does.
     pub fn heartbeat_tick(&mut self, seq: u64, mono_ms: u64, epoch: u64, now: Timestamp) -> bool {
         if let Ok(Some(status)) = self.child.try_wait() {
             let exited = LinkFault::Exited(status);
@@ -324,7 +324,6 @@ impl SupervisedChild {
         let acked = match self.link.health(Instant::now()) {
             LinkHealth::Faulted(fault) => {
                 self.unhealthy_reason = Some(fault.reason(self.role));
-                self.kill_and_wait();
                 return false;
             }
             LinkHealth::Live { acked } => acked,
@@ -420,7 +419,6 @@ impl SupervisedChild {
                     .to_string(),
             );
             self.link.close(LinkFault::Unresponsive);
-            self.kill_and_wait();
             return false;
         }
         true
@@ -441,7 +439,6 @@ impl SupervisedChild {
             let fault = LinkFault::MemoryLimit(rung);
             self.unhealthy_reason = Some(fault.reason(self.role));
             self.link.close(fault);
-            self.kill_and_wait();
             return false;
         }
         if self.last_rss_bytes > soft_bytes {

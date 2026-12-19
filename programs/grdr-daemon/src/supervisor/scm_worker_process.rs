@@ -19,8 +19,8 @@ use grdr_peer_os::win_worker_containment::{process_handle_has_exited, terminate_
 #[cfg(windows)]
 const SERVICE_STOPPED_RAW: u32 = 1;
 
-/// Longest wait for exit after `TerminateProcess`, kept short so a forced stop fits inside the
-/// worker heartbeat watchdog.
+/// Longest wait for exit after `TerminateProcess`, kept short so a forced stop bounds the time a
+/// restart thread holds a slot.
 #[cfg(windows)]
 pub(crate) const FORCE_TERMINATE_WAIT_MS: u32 = 2_000;
 
