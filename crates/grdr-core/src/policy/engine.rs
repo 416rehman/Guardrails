@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_model::eval::CacheScope;
 use grdr_model::{ExecutedVerb, Grant, GrantScope, KillSwitchState, Mode, PolicyPack, Verdict};
+use grdr_schema::limits::embedded_limits;
 use jiff::Timestamp;
 
 use super::PolicyError;
@@ -24,7 +25,6 @@ use crate::session::baseline::WorkspaceBaselineTracker;
 use crate::session::file_labels::WrittenFileLabels;
 
 pub(crate) const MAX_ACTIVE_GRANTS: usize = 1024;
-pub(crate) const MAX_TRACKED_SESSIONS: usize = 4096;
 pub(crate) const MAX_SPENT_TOMBSTONES: usize = 4096;
 
 #[derive(Debug, Clone)]
@@ -56,6 +56,7 @@ pub struct Engine {
     pub(crate) session_label_epochs: BTreeMap<String, u64>,
     pub(crate) session_last_taint_at: BTreeMap<String, Timestamp>,
     pub(crate) spent_once_grants: BTreeMap<String, Timestamp>,
+    pub(crate) max_tracked_sessions: usize,
     pub(crate) sessions: BTreeMap<String, SessionRuleState>,
     pub(crate) session_lru_seq: BTreeMap<String, u64>,
     pub(crate) lru_counter: u64,
@@ -79,6 +80,7 @@ impl Engine {
                 detail: "snapshot_key must not be all zeros".into(),
             });
         }
+        let max_tracked_sessions = tracked_sessions_limit()?;
         let (effective_packs, compiled, interest, layer_overrides) =
             compile_verified_bundle(&bundle, now)?;
         Ok(Self {
@@ -94,6 +96,7 @@ impl Engine {
             session_label_epochs: BTreeMap::new(),
             session_last_taint_at: BTreeMap::new(),
             spent_once_grants: BTreeMap::new(),
+            max_tracked_sessions,
             sessions: BTreeMap::new(),
             session_lru_seq: BTreeMap::new(),
             lru_counter: 0,
@@ -303,7 +306,7 @@ impl Engine {
             &snapshot,
             snapshot_key,
             MAX_ACTIVE_GRANTS,
-            MAX_TRACKED_SESSIONS,
+            tracked_sessions_limit()?,
             MAX_SPENT_TOMBSTONES,
         )?;
         let mut engine = Self::load(bundle, *snapshot_key, now)?;
@@ -482,4 +485,12 @@ impl Engine {
             session_state_seq: self.session_state_seq,
         })
     }
+}
+
+fn tracked_sessions_limit() -> Result<usize, PolicyError> {
+    embedded_limits()
+        .map(|limits| limits.endpoint.session.hot_tracked_sessions)
+        .map_err(|err| PolicyError::LimitsUnavailable {
+            source: err.clone(),
+        })
 }

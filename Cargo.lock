@@ -3597,6 +3597,7 @@ dependencies = [
 name = "grdr-store-local"
 version = "0.1.0"
 dependencies = [
+ "grdr-core",
  "grdr-crypto",
  "grdr-model",
  "grdr-ports",

@@ -19,6 +19,7 @@ pub mod reconcile;
 pub mod replay;
 pub mod rules;
 mod rules_parse;
+pub mod spill;
 pub mod taint;
 mod taint_validate;
 
@@ -62,6 +63,7 @@ pub use reconcile::{
     reconcile_session_evidence, reconcile_session_evidence_v2,
 };
 pub use replay::{attach_session_labels, replay_session_states, replay_session_states_checked};
+pub use spill::{RefuseSpill, embedded_session_limits};
 
 use crate::analyze::TargetAnalysis;
 use crate::session::baseline::{MassChangeBreakerState, WorkspaceBaselineTracker};

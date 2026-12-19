@@ -269,6 +269,7 @@ GRDR-ENGINE-0005 = { owner = "grdr-engine", file = "programs/grdr-engine/src/mai
 GRDR-ENGINE-0006 = { owner = "grdr-engine", file = "programs/grdr-engine/src/main.rs" }
 GRDR-ENGINE-0007 = { owner = "grdr-engine", file = "programs/grdr-engine/src/infer_client.rs" }
 GRDR-ENGINE-0008 = { owner = "grdr-engine", file = "programs/grdr-engine/src/reply_fit.rs" }
+GRDR-ENGINE-0009 = { owner = "grdr-engine", file = "programs/grdr-engine/src/types.rs" }
 GRDR-EXT-0001 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }
 GRDR-EXT-0002 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }
 GRDR-EXT-0003 = { owner = "browser-ext", file = "platform/browser-ext/src/wasm-host.ts" }
@@ -464,6 +465,7 @@ GRDR-LSTORE-0016 = { owner = "grdr-store-local", file = "crates/grdr-store-local
 GRDR-LSTORE-0017 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/snapshot_seal.rs", shared_with = ["grdr-daemon"] }
 GRDR-LSTORE-0018 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/snapshot_seal.rs", shared_with = ["grdr-daemon"] }
 GRDR-LSTORE-0019 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/snapshot_seal.rs", shared_with = ["grdr-daemon"] }
+GRDR-LSTORE-0020 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/session_spill.rs" }
 GRDR-MACSENS-0001 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
 GRDR-MACSENS-0002 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
 GRDR-MACSENS-0003 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
@@ -617,6 +619,7 @@ GRDR-SESS-0001 = { owner = "grdr-core", file = "crates/grdr-core/src/session/lif
 GRDR-SESS-0002 = { owner = "grdr-core", file = "crates/grdr-core/src/session/lifecycle.rs" }
 GRDR-SESS-0003 = { owner = "grdr-core", file = "crates/grdr-core/src/session/graph.rs", shared_with = ["grdr-discover"] }
 GRDR-SESS-0004 = { owner = "grdr-core", file = "crates/grdr-core/src/session/reconcile.rs" }
+GRDR-SESS-0005 = { owner = "grdr-core", file = "crates/grdr-core/src/session/spill.rs" }
 GRDR-STORE-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
 GRDR-STORE-0002 = { owner = "grdr-model", file = "crates/grdr-model/src/error.rs" }
 GRDR-STORE-0003 = { owner = "grdr-server", file = "programs/grdr-server/src/store/profile.rs" }

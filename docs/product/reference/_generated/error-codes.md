@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (746 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (749 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -294,6 +294,7 @@ Generated automatically from `contracts/codes/registry.toml` (746 registered cod
 | `GRDR-ENGINE-0006` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0007` | `grdr-engine` | `programs/grdr-engine/src/infer_client.rs` |
 | `GRDR-ENGINE-0008` | `grdr-engine` | `programs/grdr-engine/src/reply_fit.rs` |
+| `GRDR-ENGINE-0009` | `grdr-engine` | `programs/grdr-engine/src/types.rs` |
 | `GRDR-ENROL-0001` | `grdr` | `programs/grdr/src/enrol.rs` |
 | `GRDR-ENROL-0002` | `grdr` | `programs/grdr/src/enrol_credential.rs` |
 | `GRDR-ENROL-0003` | `grdr-wire` | `crates/grdr-wire/src/device_request.rs` |
@@ -484,6 +485,7 @@ Generated automatically from `contracts/codes/registry.toml` (746 registered cod
 | `GRDR-LSTORE-0017` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
 | `GRDR-LSTORE-0018` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
 | `GRDR-LSTORE-0019` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
+| `GRDR-LSTORE-0020` | `grdr-store-local` | `crates/grdr-store-local/src/session_spill.rs` |
 | `GRDR-MACSENS-0001` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0002` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0003` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
@@ -637,6 +639,7 @@ Generated automatically from `contracts/codes/registry.toml` (746 registered cod
 | `GRDR-SESS-0002` | `grdr-core` | `crates/grdr-core/src/session/lifecycle.rs` |
 | `GRDR-SESS-0003` | `grdr-core` | `crates/grdr-core/src/session/graph.rs` |
 | `GRDR-SESS-0004` | `grdr-core` | `crates/grdr-core/src/session/reconcile.rs` |
+| `GRDR-SESS-0005` | `grdr-core` | `crates/grdr-core/src/session/spill.rs` |
 | `GRDR-STORE-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0003` | `grdr-server` | `programs/grdr-server/src/store/profile.rs` |

@@ -7,10 +7,11 @@ use grdr_core::session::{
     AttributionRecord, ChildSpawnRequest, CorrelationKeyKind, DivergenceKind, EdgeKind,
     EvidenceGrade, GraphNodeKind, HookObservation, HostSharingMode, JoinCandidate,
     JoinConsumptionState, JoinContext, JoinResult, K4MatchStrength, LineageEdge, LineageGraph,
-    ProcessRoleHint, ProvenanceKind, ReconciliationInput, SensorObservation, SessionActorKind,
-    SessionCloseTrigger, SessionConstraints, SessionLifecyclePhase, SessionRegistry, StartBasis,
-    grade_for_evidence, reconcile_session_evidence, resolve_correlation_join,
-    satisfies_unless_floor, supersede_attribution, try_format_outward_identity,
+    ProcessRoleHint, ProvenanceKind, ReconciliationInput, RefuseSpill, SensorObservation,
+    SessionActorKind, SessionCloseTrigger, SessionConstraints, SessionLifecyclePhase,
+    SessionRegistry, StartBasis, grade_for_evidence, reconcile_session_evidence,
+    resolve_correlation_join, satisfies_unless_floor, supersede_attribution,
+    try_format_outward_identity,
 };
 use grdr_discover::discover::{
     BehaviorVerdict, BehavioralObservation, ClassifierConfig, ExecutionEnvironmentSignal,
@@ -18,6 +19,11 @@ use grdr_discover::discover::{
     evaluate_pass1_routes,
 };
 use grdr_model::{ActionClass, ApprovalGrade, IdentityMode, Mode};
+use grdr_schema::limits::{EndpointSessionLimits, LimitsError, load_embedded_limits};
+
+fn session_limits() -> Result<EndpointSessionLimits, LimitsError> {
+    Ok(load_embedded_limits()?.endpoint.session)
+}
 
 #[test]
 fn doc05_program_identity_routes_classifier_and_abom_drift() {
@@ -94,7 +100,7 @@ fn doc05_program_identity_routes_classifier_and_abom_drift() {
 
 #[test]
 fn doc06_session_lifecycle_boot_isolation_and_resume_taint() {
-    let mut reg = SessionRegistry::new("boot-1");
+    let mut reg = SessionRegistry::new("boot-1", &session_limits().unwrap(), Box::new(RefuseSpill));
     let rec = reg
         .open_session(
             "s-1",
@@ -275,7 +281,7 @@ fn doc06_k1_k6_join_tie_breaks_provenance_floors_and_supersession() {
 
 #[test]
 fn doc06_lineage_graph_constraints_outward_identity_and_reconciliation() {
-    let mut graph = LineageGraph::new();
+    let mut graph = LineageGraph::new(&session_limits().unwrap(), Box::new(RefuseSpill));
     let parent_constraints = SessionConstraints {
         max_depth: 3,
         current_depth: 0,
@@ -327,7 +333,7 @@ fn doc06_lineage_graph_constraints_outward_identity_and_reconciliation() {
         })
         .unwrap();
     assert_eq!(
-        graph.descendants_bounded("sess-parent", 8),
+        graph.descendants_bounded("sess-parent", 8).unwrap(),
         vec!["sess-child"]
     );
 
@@ -348,7 +354,7 @@ fn doc06_lineage_graph_constraints_outward_identity_and_reconciliation() {
     assert!(p_pseudo.starts_with("ses_"));
     assert_ne!(p_pseudo, "sess-123");
 
-    let mut reg = SessionRegistry::new("boot-1");
+    let mut reg = SessionRegistry::new("boot-1", &session_limits().unwrap(), Box::new(RefuseSpill));
     reg.open_session(
         "sess-active",
         "claude-code",
@@ -399,7 +405,11 @@ fn doc06_lineage_graph_constraints_outward_identity_and_reconciliation() {
 #[test]
 fn doc05_doc06_security_invariants_freeze_downgrade_missing_hook_and_cycles() {
     // 1. Frozen session cannot be unfrozen by ProcessExit / SocketSilenceTimeout or resumed.
-    let mut reg = SessionRegistry::new("boot-sec");
+    let mut reg = SessionRegistry::new(
+        "boot-sec",
+        &session_limits().unwrap(),
+        Box::new(RefuseSpill),
+    );
     reg.open_session(
         "s-frozen",
         "codex",
@@ -455,7 +465,8 @@ fn doc05_doc06_security_invariants_freeze_downgrade_missing_hook_and_cycles() {
 
     // 3. Reconciler detects HookSilent when zero HookObservations exist past threshold,
     // and retains multiple HookObservations for the same session.
-    let mut reg2 = SessionRegistry::new("boot-2");
+    let mut reg2 =
+        SessionRegistry::new("boot-2", &session_limits().unwrap(), Box::new(RefuseSpill));
     reg2.open_session(
         "s-no-hooks",
         "claude-code",
@@ -506,7 +517,7 @@ fn doc05_doc06_security_invariants_freeze_downgrade_missing_hook_and_cycles() {
     assert!(cfg.validate().is_err());
 
     // 5. LineageGraph rejects self-edges, detects PidReuseMismatch, and avoids salt collision.
-    let mut g = LineageGraph::new();
+    let mut g = LineageGraph::new(&session_limits().unwrap(), Box::new(RefuseSpill));
     assert!(
         g.add_edge(LineageEdge {
             from_id: "p1".into(),
@@ -570,7 +581,8 @@ fn doc05_doc06_security_invariants_freeze_downgrade_missing_hook_and_cycles() {
 
     // Aggregating multiple HookObservations on the same session suppresses false
     // HookSilent/HookDark when one active hook record has recent calls.
-    let mut reg_agg = SessionRegistry::new("boot-h6");
+    let mut reg_agg =
+        SessionRegistry::new("boot-h6", &session_limits().unwrap(), Box::new(RefuseSpill));
     reg_agg
         .open_session(
             "s-agg",

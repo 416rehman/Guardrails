@@ -12,6 +12,7 @@ Contributors and anyone embedding the decision engine. Operators change values b
 - The permission catalogue and built-in roles from [`contracts/access/`](../../contracts/access/) (`access::catalogue`), and the Console and Operator Cedar built from them (`access_cedar`, under the `cedar` feature): one action and one permit per permission, plus the base forbids.
 - The operating limits (timeouts, size caps, retry budgets) embedded from [`contracts/limits.toml`](../../contracts/limits.toml), with a typed loader (`load_embedded_limits`) that rejects invalid files.
 - The only reader of the brand file [`contracts/interface/brand/brand.toml`](../../contracts/interface/brand/brand.toml): `brand::embedded()` returns the typed `BrandManifest` built into the binary, `BrandManifest::parse` reads a replacement brand and refuses one that changes the wire namespace, and every refusal carries a `GRDR-BRAND-NNNN` code naming the key at fault. `BrandManifest::literals` lists the names and domain the ARCH-009 scan looks for in source code, and `windows_scm_services` the Windows services the installer creates, the only names a client trusts to host the product's pipe.
+- The cold tier port (`cold_store::ColdStore`) that the session hot caches in `grdr-core` spill to and `grdr-store-local` implements, so neither crate links the other.
 - Data classes and capture levels that decide what a record may contain.
 - A registry of every field a rule can read.
 - `GRDR-SCHEMA-NNNN` error codes.

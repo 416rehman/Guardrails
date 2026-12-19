@@ -9,11 +9,13 @@ use grdr_crypto::{domain_hmac_sha256, encode_lower_hex};
 use grdr_model::{
     ActionClass, ApprovalGrade, CodedError, IdentityMode, Mode, sanitize_log_fragment,
 };
+use grdr_schema::cold_store::{ColdStore, ColdTable};
+use grdr_schema::limits::EndpointSessionLimits;
 use serde::{Deserialize, Serialize};
 
 use super::lifecycle::SessionConstraints;
+use super::spill::{cold_error, decode, encode_edge};
 
-const MAX_GRAPH_EDGES: usize = 8_192;
 const OUTWARD_PSEUDONYM_DOMAIN: &str = "grdr.session.outward.v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -87,20 +89,36 @@ pub struct ChildSpawnRequest<'a> {
     pub observed_at_ms: u64,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Recent lineage edges in memory, oldest first, with older ones in a cold store.
+#[derive(Debug)]
 pub struct LineageGraph {
-    edges: Vec<LineageEdge>,
+    hot: Vec<LineageEdge>,
+    hot_limit: usize,
+    spill_batch: usize,
+    cold: Box<dyn ColdStore>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LineageDirection {
+    Ancestors,
+    Descendants,
 }
 
 impl LineageGraph {
     #[must_use]
-    pub fn new() -> Self {
-        Self { edges: Vec::new() }
+    pub fn new(limits: &EndpointSessionLimits, cold: Box<dyn ColdStore>) -> Self {
+        Self {
+            hot: Vec::new(),
+            hot_limit: limits.hot_lineage_edges,
+            spill_batch: limits.spill_batch,
+            cold,
+        }
     }
 
+    /// The edges still in memory; older ones are in the cold store.
     #[must_use]
-    pub fn edges(&self) -> &[LineageEdge] {
-        &self.edges
+    pub fn hot_edges(&self) -> &[LineageEdge] {
+        &self.hot
     }
 
     pub fn add_edge(&mut self, edge: LineageEdge) -> Result<(), CodedError> {
@@ -118,15 +136,38 @@ impl LineageGraph {
                 "Ensure from_id/from_kind differs from to_id/to_kind.",
             ));
         }
-        if self.edges.len() >= MAX_GRAPH_EDGES {
-            return Err(CodedError::new(
-                "GRDR-SESS-0002",
-                "session lineage graph edge capacity limit reached",
-                "Prune archived session edges before appending new lineage.",
-            ));
+        if self.hot.len() >= self.hot_limit {
+            self.spill_oldest()?;
         }
-        self.edges.push(edge);
+        self.hot.push(edge);
         Ok(())
+    }
+
+    fn spill_oldest(&mut self) -> Result<(), CodedError> {
+        let count = self.spill_batch.min(self.hot.len());
+        let (oldest, _) = self.hot.split_at(count);
+        let rows = oldest
+            .iter()
+            .map(encode_edge)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.cold
+            .append(ColdTable::LineageEdges, &rows)
+            .map_err(cold_error)?;
+        self.hot.drain(..count);
+        Ok(())
+    }
+
+    fn spilled_adjacent(
+        &self,
+        node_id: &str,
+        direction: LineageDirection,
+    ) -> Result<Vec<LineageEdge>, CodedError> {
+        let payloads = match direction {
+            LineageDirection::Descendants => self.cold.by_key(ColdTable::LineageEdges, node_id),
+            LineageDirection::Ancestors => self.cold.by_link(ColdTable::LineageEdges, node_id),
+        }
+        .map_err(cold_error)?;
+        payloads.iter().map(|p| decode(p)).collect()
     }
 
     pub fn spawn_child_session(
@@ -175,16 +216,23 @@ impl LineageGraph {
         })
     }
 
-    #[must_use]
-    pub fn ancestors_bounded(&self, start_id: &str, max_hops: usize) -> Vec<String> {
-        self.walk_bounded(start_id, max_hops, false)
+    pub fn ancestors_bounded(
+        &self,
+        start_id: &str,
+        max_hops: usize,
+    ) -> Result<Vec<String>, CodedError> {
+        self.walk_bounded(start_id, max_hops, LineageDirection::Ancestors)
     }
 
-    #[must_use]
-    pub fn descendants_bounded(&self, start_id: &str, max_hops: usize) -> Vec<String> {
-        self.walk_bounded(start_id, max_hops, true)
+    pub fn descendants_bounded(
+        &self,
+        start_id: &str,
+        max_hops: usize,
+    ) -> Result<Vec<String>, CodedError> {
+        self.walk_bounded(start_id, max_hops, LineageDirection::Descendants)
     }
 
+    /// Breaks among the edges in memory; an edge already spilled is not compared again.
     #[must_use]
     pub fn detect_lineage_breaks(
         &self,
@@ -193,7 +241,7 @@ impl LineageGraph {
         let mut breaks = Vec::new();
         let mut spawn_parents: BTreeMap<&str, (&str, u64)> = BTreeMap::new();
         let mut exec_times: BTreeMap<&str, u64> = BTreeMap::new();
-        for edge in &self.edges {
+        for edge in &self.hot {
             if matches!(edge.kind, EdgeKind::Fork | EdgeKind::Exec) {
                 exec_times
                     .entry(edge.to_id.as_str())
@@ -219,7 +267,7 @@ impl LineageGraph {
                 ));
             }
         }
-        for edge in &self.edges {
+        for edge in &self.hot {
             if matches!(
                 edge.kind,
                 EdgeKind::Fork | EdgeKind::Exec | EdgeKind::ChildSession
@@ -232,7 +280,12 @@ impl LineageGraph {
         breaks
     }
 
-    fn walk_bounded(&self, start_id: &str, max_hops: usize, forward: bool) -> Vec<String> {
+    fn walk_bounded(
+        &self,
+        start_id: &str,
+        max_hops: usize,
+        direction: LineageDirection,
+    ) -> Result<Vec<String>, CodedError> {
         let mut visited = BTreeSet::new();
         let mut out = Vec::new();
         let mut queue = VecDeque::new();
@@ -243,13 +296,12 @@ impl LineageGraph {
             if depth >= max_hops {
                 continue;
             }
-            for edge in &self.edges {
-                let next = if forward && edge.from_id == cur {
-                    Some(&edge.to_id)
-                } else if !forward && edge.to_id == cur {
-                    Some(&edge.from_id)
-                } else {
-                    None
+            let spilled = self.spilled_adjacent(&cur, direction)?;
+            for edge in self.hot.iter().chain(&spilled) {
+                let next = match direction {
+                    LineageDirection::Descendants if edge.from_id == cur => Some(&edge.to_id),
+                    LineageDirection::Ancestors if edge.to_id == cur => Some(&edge.from_id),
+                    _ => None,
                 };
                 if let Some(target) = next
                     && visited.insert(target.clone())
@@ -259,7 +311,7 @@ impl LineageGraph {
                 }
             }
         }
-        out
+        Ok(out)
     }
 }
 

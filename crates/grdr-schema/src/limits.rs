@@ -19,6 +19,7 @@ use crate::limits_parse::{
 pub use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 use crate::limits_proxy_mitm::parse_proxy_mitm;
 use crate::limits_server::parse_server;
+pub use crate::limits_session::EndpointSessionLimits;
 pub use crate::limits_types::*;
 use crate::limits_updater::parse_updater;
 pub use crate::limits_validate::validate_limits;
@@ -167,6 +168,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
         hook: crate::limits_hook::parse_hook(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,
         mcp: parse_mcp(sections)?,
+        session: crate::limits_session::parse_session(sections)?,
     })
 }
 

@@ -6,9 +6,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_model::{ActionClass, CodedError, Mode, SessionFreezeState};
+use grdr_schema::cold_store::{ColdStore, ColdTable};
+use grdr_schema::limits::EndpointSessionLimits;
 use serde::{Deserialize, Serialize};
 
-const MAX_TRACKED_SESSIONS: usize = 4_096;
+use super::spill::{cold_error, decode, encode_session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -79,10 +81,14 @@ pub struct SessionRecord {
     pub ended_at_ms: Option<u64>,
 }
 
-#[derive(Debug, Default)]
+/// Live and recent sessions in memory, with older ended sessions in a cold store.
+#[derive(Debug)]
 pub struct SessionRegistry {
     active_boot_id: String,
     sessions: BTreeMap<String, SessionRecord>,
+    hot_limit: usize,
+    spill_batch: usize,
+    cold: Box<dyn ColdStore>,
 }
 
 impl Default for SessionConstraints {
@@ -147,10 +153,17 @@ impl SessionRecord {
 
 impl SessionRegistry {
     #[must_use]
-    pub fn new(boot_id: impl Into<String>) -> Self {
+    pub fn new(
+        boot_id: impl Into<String>,
+        limits: &EndpointSessionLimits,
+        cold: Box<dyn ColdStore>,
+    ) -> Self {
         Self {
             active_boot_id: boot_id.into(),
             sessions: BTreeMap::new(),
+            hot_limit: limits.hot_tracked_sessions,
+            spill_batch: limits.spill_batch,
+            cold,
         }
     }
 
@@ -159,9 +172,76 @@ impl SessionRegistry {
         &self.active_boot_id
     }
 
+    /// A session in memory; use [`Self::recall`] to reach one in the cold store.
     #[must_use]
     pub fn get(&self, session_id: &str) -> Option<&SessionRecord> {
         self.sessions.get(session_id)
+    }
+
+    /// Brings a spilled session back into memory; `false` when no such session exists.
+    pub fn recall(&mut self, session_id: &str) -> Result<bool, CodedError> {
+        if self.sessions.contains_key(session_id) {
+            return Ok(true);
+        }
+        if !self.spilled(session_id)? {
+            return Ok(false);
+        }
+        self.make_room()?;
+        let payloads = self
+            .cold
+            .take_by_key(ColdTable::Sessions, session_id)
+            .map_err(cold_error)?;
+        let Some(payload) = payloads.first() else {
+            return Ok(false);
+        };
+        let record: SessionRecord = decode(payload)?;
+        self.sessions.insert(record.session_id.clone(), record);
+        Ok(true)
+    }
+
+    fn spilled(&self, session_id: &str) -> Result<bool, CodedError> {
+        let rows = self
+            .cold
+            .by_key(ColdTable::Sessions, session_id)
+            .map_err(cold_error)?;
+        Ok(!rows.is_empty())
+    }
+
+    fn exists(&self, session_id: &str) -> Result<bool, CodedError> {
+        Ok(self.sessions.contains_key(session_id) || self.spilled(session_id)?)
+    }
+
+    /// Spills the oldest ended sessions once memory is full; live and frozen ones never leave.
+    fn make_room(&mut self) -> Result<(), CodedError> {
+        if self.sessions.len() < self.hot_limit {
+            return Ok(());
+        }
+        let mut ended: Vec<&SessionRecord> = self
+            .sessions
+            .values()
+            .filter(|rec| rec.phase == SessionLifecyclePhase::Ended)
+            .collect();
+        ended.sort_by_key(|rec| (rec.ended_at_ms, rec.opened_at_ms));
+        let oldest: Vec<SessionRecord> =
+            ended.into_iter().take(self.spill_batch).cloned().collect();
+        if oldest.is_empty() {
+            return Err(CodedError::new(
+                "GRDR-SESS-0002",
+                "session registry is full of sessions that have not ended",
+                "End or freeze sessions, or raise endpoint.session.hot_tracked_sessions.",
+            ));
+        }
+        let rows = oldest
+            .iter()
+            .map(encode_session)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.cold
+            .append(ColdTable::Sessions, &rows)
+            .map_err(cold_error)?;
+        for rec in &oldest {
+            self.sessions.remove(&rec.session_id);
+        }
+        Ok(())
     }
 
     pub fn open_session(
@@ -180,20 +260,14 @@ impl SessionRegistry {
                 "Provide a non-empty session identifier.",
             ));
         }
-        if self.sessions.contains_key(&sid) {
+        if self.exists(&sid)? {
             return Err(CodedError::new(
                 "GRDR-SESS-0001",
                 "session_id already exists",
                 "Choose a unique session identifier.",
             ));
         }
-        if self.sessions.len() >= MAX_TRACKED_SESSIONS {
-            return Err(CodedError::new(
-                "GRDR-SESS-0002",
-                "session registry capacity limit reached",
-                "Close or evict expired sessions before opening new ones.",
-            ));
-        }
+        self.make_room()?;
         let phase = match start_basis {
             StartBasis::Claimed => SessionLifecyclePhase::Opening,
             StartBasis::Launched
@@ -232,6 +306,7 @@ impl SessionRegistry {
         trigger: SessionCloseTrigger,
         now_ms: u64,
     ) -> Result<SessionLifecyclePhase, CodedError> {
+        self.recall(session_id)?;
         let rec = self.sessions.get_mut(session_id).ok_or_else(|| {
             CodedError::new(
                 "GRDR-SESS-0001",
@@ -281,6 +356,7 @@ impl SessionRegistry {
     }
 
     pub fn freeze_session(&mut self, session_id: &str) -> Result<(), CodedError> {
+        self.recall(session_id)?;
         let rec = self.sessions.get_mut(session_id).ok_or_else(|| {
             CodedError::new(
                 "GRDR-SESS-0001",
@@ -321,6 +397,7 @@ impl SessionRegistry {
         new_session_id: impl Into<String>,
         now_ms: u64,
     ) -> Result<&SessionRecord, CodedError> {
+        self.recall(prior_session_id)?;
         let prior = self
             .sessions
             .get(prior_session_id)
@@ -347,20 +424,14 @@ impl SessionRegistry {
                 "Provide a fresh non-empty session identifier.",
             ));
         }
-        if self.sessions.contains_key(&new_id) {
+        if self.exists(&new_id)? {
             return Err(CodedError::new(
                 "GRDR-SESS-0001",
                 "resumed session_id already exists",
                 "Choose a unique session identifier.",
             ));
         }
-        if self.sessions.len() >= MAX_TRACKED_SESSIONS {
-            return Err(CodedError::new(
-                "GRDR-SESS-0002",
-                "session registry capacity limit reached",
-                "Close or evict expired sessions before opening new ones.",
-            ));
-        }
+        self.make_room()?;
         let resumed = SessionRecord {
             session_id: new_id.clone(),
             boot_id: self.active_boot_id.clone(),
@@ -391,6 +462,7 @@ impl SessionRegistry {
         session_id: &str,
         label: impl Into<String>,
     ) -> Result<(), CodedError> {
+        self.recall(session_id)?;
         let rec = self.sessions.get_mut(session_id).ok_or_else(|| {
             CodedError::new(
                 "GRDR-SESS-0001",
@@ -403,6 +475,7 @@ impl SessionRegistry {
     }
 
     pub fn record_denial(&mut self, session_id: &str) -> Result<u32, CodedError> {
+        self.recall(session_id)?;
         let rec = self.sessions.get_mut(session_id).ok_or_else(|| {
             CodedError::new(
                 "GRDR-SESS-0001",
@@ -414,6 +487,7 @@ impl SessionRegistry {
         Ok(rec.prior_denials)
     }
 
+    /// The sessions in memory; spilled ones are not listed.
     #[must_use]
     pub fn sessions(&self) -> &BTreeMap<String, SessionRecord> {
         &self.sessions
