@@ -468,4 +468,28 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         false,
         None
     ),
+    rpc!(
+        INVENTORY_SVC,
+        "ListSuppressedAddresses",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListSuppressedAddresses",
+        IdempotencyLevel::NoSideEffects,
+        "integration.read",
+        AuditClass::Read,
+        RateClass::Standard,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    rpc!(
+        INVENTORY_SVC,
+        "DeleteSuppressedAddress",
+        "/grdr.api.inventory.v1alpha1.InventoryService/DeleteSuppressedAddress",
+        IdempotencyLevel::Unknown,
+        "integration.write",
+        AuditClass::Mutation,
+        RateClass::Interactive,
+        ConfirmClass::None,
+        false,
+        None
+    ),
 ];

@@ -104,7 +104,7 @@ async fn mailer_rejects_plaintext_auth_crlf_and_html_injection() {
             dkim_signing_enabled: false,
         },
         secrets: BTreeMap::from([("smtp_pass".to_owned(), "p".to_owned())]),
-        ledger: Arc::new(AddressSuppressionLedger::default()),
+        suppressions: Arc::new(AddressSuppressionLedger::default()),
         custom_tls_config: None,
         egress: strict_policy(),
     };
@@ -131,7 +131,7 @@ async fn mailer_rejects_plaintext_auth_crlf_and_html_injection() {
             dkim_signing_enabled: false,
         },
         secrets: BTreeMap::new(),
-        ledger: Arc::new(AddressSuppressionLedger::default()),
+        suppressions: Arc::new(AddressSuppressionLedger::default()),
         custom_tls_config: None,
         egress: strict_policy(),
     };
