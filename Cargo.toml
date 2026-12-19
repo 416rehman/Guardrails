@@ -84,7 +84,7 @@ prost = { version = "0.14", default-features = false, features = ["derive", "std
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem", "zeroize"] }
 regex = "1.13"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "charset"] }
-rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
 rustls-pki-types = { version = "1.16", default-features = false, features = ["std"] }
