@@ -141,13 +141,17 @@ fn opencode_loads_its_hook_as_a_plugin_module_that_blocks_by_throwing() {
     let module = fs::read_to_string(&report.config_path).unwrap();
     assert!(
         module.contains(
-            r#"const HOOK_COMMAND = "grdr-hook --agent opencode --event tool.execute.before""#
+            r#"const HOOK_ARGV = ["grdr-hook","--agent","opencode","--event","tool.execute.before"]"#
         ),
         "{module}"
     );
     assert!(module.contains(r#""tool.execute.before""#));
     assert!(module.contains("throw new Error"));
-    assert!(!module.contains("{command_json}"));
+    assert!(!module.contains("{argv_json}"));
+    assert!(
+        !module.contains("shell: true"),
+        "the plugin starts the hook without a shell"
+    );
 }
 
 #[test]
@@ -322,4 +326,30 @@ fn a_script_layout_without_its_script_or_with_a_json_script_is_refused() {
     let ok =
         format!("{base}  install_layout: per-event-executable\n  script: per-event-shell.sh\n");
     assert!(AgentCatalogue::from_agent_yamls([ok.as_str()]).is_ok());
+}
+
+#[test]
+fn a_hook_command_with_backslashes_is_recognised_as_ours_on_a_second_install() {
+    let home = Home::new("backslash");
+    let command = r"C:\Program Files\grdr\grdr-hook.exe";
+    let target = HookTargetKind::from_name("opencode").unwrap();
+    let install = || {
+        install_hook_in_state_dir(
+            target.clone(),
+            &home.root,
+            &home.state_dir,
+            command,
+            false,
+            &OsLocalFs,
+        )
+        .unwrap()
+    };
+    let first = install();
+    assert_eq!(first.outcome, InstallOutcome::Applied);
+    let module = fs::read_to_string(&first.config_path).unwrap();
+    assert!(
+        module.contains(r#""C:\\Program Files\\grdr\\grdr-hook.exe","--agent""#),
+        "{module}"
+    );
+    assert_eq!(install().outcome, InstallOutcome::AlreadyInstalled);
 }

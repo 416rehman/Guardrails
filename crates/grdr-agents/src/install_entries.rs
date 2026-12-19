@@ -344,7 +344,22 @@ pub(crate) fn format_hook_command(
     hook_command: &str,
     event_key: &str,
 ) -> String {
-    format!("{hook_command} --agent {} --event {event_key}", manifest.id)
+    hook_command_argv(manifest, hook_command, event_key).join(" ")
+}
+
+/// The same command as separate arguments, for an agent that starts it without a shell.
+pub(crate) fn hook_command_argv(
+    manifest: &AgentManifest,
+    hook_command: &str,
+    event_key: &str,
+) -> Vec<String> {
+    vec![
+        hook_command.to_owned(),
+        "--agent".to_owned(),
+        manifest.id.clone(),
+        "--event".to_owned(),
+        event_key.to_owned(),
+    ]
 }
 
 pub(crate) fn build_entry_for_manifest(

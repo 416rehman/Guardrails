@@ -13,12 +13,12 @@ use crate::canary::HookHealthState;
 use crate::catalogue::{AgentManifest, HookInstallLayout, embedded_hook_script};
 use crate::install::{HookDryRunDiff, HookInstallReport, HookTargetKind, InstallOutcome};
 use crate::install_entries::{
-    MAX_CONFIG_BYTES, format_hook_command, safe_join_home, validate_hook_command,
+    MAX_CONFIG_BYTES, format_hook_command, hook_command_argv, safe_join_home, validate_hook_command,
 };
 use crate::install_journal::{PriorFile, read_journal_hook_command, write_journal_if_absent};
 
 const COMMAND_PLACEHOLDER: &str = "{command}";
-const COMMAND_JSON_PLACEHOLDER: &str = "{command_json}";
+const ARGV_JSON_PLACEHOLDER: &str = "{argv_json}";
 #[cfg(unix)]
 const EXECUTABLE_MODE: u32 = 0o755;
 
@@ -37,13 +37,15 @@ struct OwnedFile {
     path: PathBuf,
     content: String,
     executable: bool,
+    /// Text that only a file written for this hook command holds.
+    needle: String,
     state: FileState,
     existing: String,
 }
 
 /// Whether a script says where the hook command goes, so the catalogue refuses one that cannot.
 pub(crate) fn script_places_command(text: &str) -> bool {
-    text.contains(COMMAND_PLACEHOLDER) || text.contains(COMMAND_JSON_PLACEHOLDER)
+    text.contains(COMMAND_PLACEHOLDER) || text.contains(ARGV_JSON_PLACEHOLDER)
 }
 
 pub(crate) fn status_installed(
@@ -194,6 +196,7 @@ fn plan_files(
                     location.join(event),
                     script.replace(COMMAND_PLACEHOLDER, &command),
                     true,
+                    hook_command.to_owned(),
                 ));
             }
         }
@@ -202,11 +205,14 @@ fn plan_files(
                 manifest.hook.events.first().ok_or_else(|| {
                     format!("GRDR-AGENTS-0001: `{}` registers no event", manifest.id)
                 })?;
-            let command = json_string(&format_hook_command(manifest, hook_command, event))?;
+            let argv = hook_command_argv(manifest, hook_command, event);
+            let argv_json = serde_json::to_string(&argv)
+                .map_err(|e| format!("failed encoding hook command: {e}"))?;
             files.push(blank(
                 location,
-                script.replace(COMMAND_JSON_PLACEHOLDER, &command),
+                script.replace(ARGV_JSON_PLACEHOLDER, &argv_json),
                 false,
+                json_string_body(hook_command)?,
             ));
         }
         HookInstallLayout::JsonFile => {
@@ -217,26 +223,23 @@ fn plan_files(
         }
     }
     for file in &mut files {
-        (file.state, file.existing) = inspect(file, hook_command, fs)?;
+        (file.state, file.existing) = inspect(file, fs)?;
     }
     Ok(files)
 }
 
-fn blank(path: PathBuf, content: String, executable: bool) -> OwnedFile {
+fn blank(path: PathBuf, content: String, executable: bool, needle: String) -> OwnedFile {
     OwnedFile {
         path,
         content,
         executable,
+        needle,
         state: FileState::Missing,
         existing: String::new(),
     }
 }
 
-fn inspect(
-    file: &OwnedFile,
-    hook_command: &str,
-    fs: &dyn LocalFsPort,
-) -> Result<(FileState, String), String> {
+fn inspect(file: &OwnedFile, fs: &dyn LocalFsPort) -> Result<(FileState, String), String> {
     match fs.inspect_nofollow(&file.path)? {
         RegularEntryKind::Missing => {
             fs.check_no_ancestor_symlinks(&file.path)?;
@@ -246,7 +249,7 @@ fn inspect(
             let existing = fs.read_bounded_regular_string(&file.path, MAX_CONFIG_BYTES)?;
             let state = if existing == file.content {
                 FileState::Current
-            } else if existing.contains(hook_command) {
+            } else if existing.contains(&file.needle) {
                 FileState::Stale
             } else {
                 FileState::Foreign
@@ -263,7 +266,7 @@ fn inspect(
 fn refuse_foreign(files: Vec<OwnedFile>) -> Result<Vec<OwnedFile>, String> {
     match files.iter().find(|file| file.state == FileState::Foreign) {
         Some(file) => Err(format!(
-            "GRDR-AGENTS-0002: refusing to replace {}: it is not a hook this installer wrote",
+            "GRDR-AGENTS-0002: refusing to replace {}: it is not a hook this installer wrote for this command; remove it or uninstall the existing hook first",
             file.path.display()
         )),
         None => Ok(files),
@@ -335,6 +338,13 @@ fn render_files(files: &[OwnedFile], text: impl Fn(&OwnedFile) -> &str) -> Strin
         .join("\n")
 }
 
-fn json_string(raw: &str) -> Result<String, String> {
-    serde_json::to_string(raw).map_err(|e| format!("failed encoding hook command: {e}"))
+/// `raw` as it appears between the quotes of a JSON string.
+fn json_string_body(raw: &str) -> Result<String, String> {
+    let quoted =
+        serde_json::to_string(raw).map_err(|e| format!("failed encoding hook command: {e}"))?;
+    quoted
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .map(str::to_owned)
+        .ok_or_else(|| "GRDR-AGENTS-0001: hook command did not encode as a JSON string".to_owned())
 }
