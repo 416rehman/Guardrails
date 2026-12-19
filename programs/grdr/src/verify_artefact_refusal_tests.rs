@@ -4,8 +4,8 @@
 
 use std::collections::BTreeSet;
 
-use sigstore_verify::types::MediaType;
-use sigstore_verify::{IdentityMatcher, TimestampError};
+use sigstore_verify::types::{LogKeyId, MediaType};
+use sigstore_verify::{ArtifactBinding, IdentityMatcher, SignedContent, TimestampError};
 
 use super::*;
 
@@ -32,8 +32,19 @@ fn table() -> Vec<(Error, SigstoreRefusal)> {
     let t = Default::default();
     let media = MediaType::Bundle0_3;
     vec![
-        (Error::ArtifactMismatch(s("x")), R::ArtefactMismatch),
-        (Error::SignatureInvalid(s("x")), R::ArtefactMismatch),
+        (
+            Error::ArtifactMismatch {
+                binding: ArtifactBinding::MessageDigest,
+            },
+            R::ArtefactMismatch,
+        ),
+        (
+            Error::SignatureInvalid {
+                content: SignedContent::Artifact,
+                source: sigstore_verify::crypto::Error::NoKeyVerified,
+            },
+            R::ArtefactMismatch,
+        ),
         (Error::UnsupportedArtifact(s("x")), R::Bundle),
         (
             Error::IdentityMismatch {
@@ -80,11 +91,16 @@ fn table() -> Vec<(Error, SigstoreRefusal)> {
             R::CertificateValidity,
         ),
         (
-            Error::TransparencyLog(TransparencyLogError::IntegratedTime(s("x"))),
+            Error::TransparencyLog(TransparencyLogError::IntegratedTimeInFuture {
+                time: t,
+                now: t,
+            }),
             R::CertificateValidity,
         ),
         (
-            Error::TransparencyLog(TransparencyLogError::UnknownLog { log_id: s("x") }),
+            Error::TransparencyLog(TransparencyLogError::UnknownLog {
+                log_id: LogKeyId::from_bytes(b"x"),
+            }),
             R::TransparencyLog,
         ),
         (
@@ -123,15 +139,17 @@ fn table() -> Vec<(Error, SigstoreRefusal)> {
         (Error::UnsupportedBundle(s("x")), R::Bundle),
         (Error::InvalidTrustRoot(s("x")), R::TrustedRoot),
         (
-            Error::Types(sigstore_verify::types::Error::Validation(s("x"))),
+            Error::Types(sigstore_verify::types::Error::InvalidLogIndex(s("x"))),
             R::Bundle,
         ),
         (
-            Error::Crypto(sigstore_verify::crypto::Error::Verification(s("x"))),
+            Error::Crypto(sigstore_verify::crypto::Error::NoKeyVerified),
             R::Bundle,
         ),
         (
-            Error::TrustRoot(sigstore_verify::trust_root::Error::Certificate(s("x"))),
+            Error::TrustRoot(sigstore_verify::trust_root::Error::UnsupportedMediaType(s(
+                "x",
+            ))),
             R::TrustedRoot,
         ),
         (Error::TrustedCertificate(s("x").into()), R::TrustedRoot),
