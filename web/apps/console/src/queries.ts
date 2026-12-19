@@ -38,6 +38,7 @@ export const consoleQueryKeys = {
   roles: () => [CONSOLE_SCOPE, "roles", {}] as const,
   devices: (params: Record<string, unknown> = {}) => [CONSOLE_SCOPE, "devices", params] as const,
   devicesPage: (params: Record<string, unknown>) => [CONSOLE_SCOPE, "devicesPage", params] as const,
+  inventorySummary: () => [CONSOLE_SCOPE, "inventorySummary", {}] as const,
   agentsPage: (params: Record<string, unknown>) => [CONSOLE_SCOPE, "agentsPage", params] as const,
   mcpServersPage: (params: Record<string, unknown>) =>
     [CONSOLE_SCOPE, "mcpServersPage", params] as const,

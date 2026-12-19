@@ -5,8 +5,8 @@ use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
     ArtifactEntry, AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest,
-    DeviceCheckinResponse, Grant, IdentityMode, KillSwitchState, SignatureStatus, verify_grant,
-    verify_pack,
+    DeviceCheckinResponse, Grant, IdentityMode, InventorySummary, KillSwitchState, SignatureStatus,
+    verify_grant, verify_pack,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -346,6 +346,13 @@ impl AppState {
                     })
             })
             .collect())
+    }
+
+    pub(crate) async fn inventory_summary_in(
+        &self,
+        org_id: &str,
+    ) -> Result<InventorySummary, CodedError> {
+        Ok(InventorySummary::of(&self.devices_in(org_id).await?))
     }
 
     pub(crate) async fn artifacts_in(
