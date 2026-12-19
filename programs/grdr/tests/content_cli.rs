@@ -67,44 +67,27 @@ fn copy_regular_files(src: &Path, dst: &Path, skip: &[&str]) -> Result<(), Box<d
     Ok(())
 }
 
-/// Copies the shipped detections pack into an organisation pack under its own pack id, plus one
-/// organisation rule. Rules whose fixtures still live in the legacy extension fixture file are left
-/// out and the shipped det-03 action class is corrected, so the copy loads through the unified
-/// fixture format. Returns the number of rules in the copy.
+/// Copies the shipped detections pack unmodified into an organisation pack under its own pack id,
+/// plus one organisation rule and its two fixtures. Returns the number of rules in the copy.
 fn build_org_pack(dst_pack: &Path, pack_id: &str) -> Result<usize, Box<dyn Error>> {
     let src_pack = repo_root().join("packs/detections");
     copy_regular_files(&src_pack, dst_pack, &["signature.json"])?;
     copy_regular_files(&src_pack.join("rules"), &dst_pack.join("rules"), &[])?;
     copy_regular_files(&src_pack.join("tests"), &dst_pack.join("tests"), &[])?;
 
-    let ext_path = dst_pack.join("tests/detection-fixtures-ext.yaml");
-    if ext_path.is_file() {
-        let ext_ids: Vec<String> = fs::read_to_string(&ext_path)?
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("- id: ").map(str::to_owned))
-            .collect();
-        fs::remove_file(&ext_path)?;
-        for entry in fs::read_dir(dst_pack.join("rules"))? {
-            let path = entry?.path();
-            let text = fs::read_to_string(&path)?;
-            if ext_ids.iter().any(|id| {
-                text.contains(&format!("positive: {id}"))
-                    || text.contains(&format!("negative: {id}"))
-            }) {
-                fs::remove_file(&path)?;
+    let fix_path = dst_pack.join("tests/detection-fixtures.yaml");
+    let mut fixtures = fs::read_to_string(&fix_path)?;
+    if pack_id != "grdr.det.core" {
+        for name in ["detection-fixtures.yaml", "detection-fixtures-ext.yaml"] {
+            let path = dst_pack.join("tests").join(name);
+            let text = fs::read_to_string(&path)?
+                .replace("pack_id: grdr.det.core", &format!("pack_id: {pack_id}"));
+            if name == "detection-fixtures.yaml" {
+                fixtures = text;
+            } else {
+                fs::write(&path, text)?;
             }
         }
-    }
-
-    let r03_path = dst_pack.join("rules/det-03-repo-carried-config.yaml");
-    fs::write(
-        &r03_path,
-        fs::read_to_string(&r03_path)?.replace("config.scan", "config.change"),
-    )?;
-    let fix_path = dst_pack.join("tests/detection-fixtures.yaml");
-    let mut fixtures = fs::read_to_string(&fix_path)?.replace("config.scan", "config.change");
-    if pack_id != "grdr.det.core" {
-        fixtures = fixtures.replace("pack_id: grdr.det.core", &format!("pack_id: {pack_id}"));
         let manifest_path = dst_pack.join("pack.toml");
         fs::write(
             &manifest_path,
@@ -328,8 +311,6 @@ fn content_lint_test_and_sign_work_end_to_end_with_file_and_os_keystore()
         &work,
         false,
     )?;
-    // The copy keeps the shipped pack.toml reads of the rules left out above, so that one
-    // unrelated check still fails; signing must not add any other failure.
     let signed_json: serde_json::Value = serde_json::from_slice(&signed_lint.stdout)?;
     let failing: Vec<&str> = signed_json["data"]["checks"]
         .as_array()
@@ -339,8 +320,8 @@ fn content_lint_test_and_sign_work_end_to_end_with_file_and_os_keystore()
         .filter_map(|c| c["id"].as_str())
         .collect();
     check(
-        failing == ["declared_reads_match"],
-        &format!("expected only declared_reads_match to fail after signing: {failing:?}"),
+        failing.is_empty(),
+        &format!("expected a signed copy of the shipped pack to lint clean: {failing:?}"),
     )?;
     for id in ["pack_signature", "response_ceiling"] {
         check(
@@ -629,6 +610,41 @@ fn content_output_strips_terminal_sequences_and_sarif_carries_setup_errors()
     check(
         stderr.matches("GRDR-CLI-0007").count() == 1,
         &format!("expected the error code once, got: {stderr}"),
+    )?;
+
+    let _ = fs::remove_dir_all(&work);
+    Ok(())
+}
+
+#[test]
+fn content_test_setup_error_prints_its_code_once_in_text_and_json() -> Result<(), Box<dyn Error>> {
+    let work = temp_work_dir("code-once");
+    let pack = work.join("broken-pack");
+    build_org_pack(&pack, ORG_PACK_ID)?;
+    let fix_path = pack.join("tests/detection-fixtures.yaml");
+    fs::write(
+        &fix_path,
+        fs::read_to_string(&fix_path)?.replace(
+            "format: grdr.detection-fixtures.v1",
+            "format: grdr.detection-fixtures.v0",
+        ),
+    )?;
+    let pack_arg = pack.to_str().ok_or("utf8")?;
+
+    let text = run_cli(&["content", "test", pack_arg], &work, false)?;
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    check(
+        !text.status.success() && stderr.matches("GRDR-CLI-0007").count() == 1,
+        &format!("expected the error code once in text output, got: {stderr}"),
+    )?;
+
+    let json = run_cli(&["content", "test", pack_arg, "--json"], &work, false)?;
+    let env: serde_json::Value = serde_json::from_slice(&json.stdout)?;
+    let error = &env["error"];
+    let message = error["message"].as_str().unwrap_or_default();
+    check(
+        error["code"] == serde_json::json!("GRDR-CLI-0007") && !message.contains("GRDR-CLI-0007"),
+        &format!("expected the code only in the code field, got: {env}"),
     )?;
 
     let _ = fs::remove_dir_all(&work);

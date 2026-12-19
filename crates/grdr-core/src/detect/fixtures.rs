@@ -17,6 +17,8 @@ use crate::detect::types::{DetectError, SigmaRule};
 use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 pub const UNIFIED_FIXTURE_FORMAT: &str = "grdr.detection-fixtures.v1";
+/// Shipped flat shape: event fields sit beside `id`, `rule_id` and `expect_match`; a sequence uses `events`.
+pub const FLAT_FIXTURE_FORMAT: &str = "grdr.detection-fixtures-ext.v1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixtureEventPayload {
@@ -87,9 +89,10 @@ pub fn parse_detection_fixtures_yaml(
         .get("format")
         .and_then(YamlValue::as_str)
         .ok_or_else(|| DetectError::InvalidRule(format!("missing `format` in `{source_label}`")))?;
-    if fmt != UNIFIED_FIXTURE_FORMAT {
+    let flat = fmt == FLAT_FIXTURE_FORMAT;
+    if !flat && fmt != UNIFIED_FIXTURE_FORMAT {
         return Err(DetectError::InvalidRule(format!(
-            "unsupported fixture format `{fmt}` in `{source_label}` (expected `{UNIFIED_FIXTURE_FORMAT}`)"
+            "unsupported fixture format `{fmt}` in `{source_label}` (expected `{UNIFIED_FIXTURE_FORMAT}` or `{FLAT_FIXTURE_FORMAT}`)"
         )));
     }
     let pack_id = doc
@@ -117,7 +120,7 @@ pub fn parse_detection_fixtures_yaml(
         let map = item.as_map().ok_or_else(|| {
             DetectError::InvalidRule(format!("fixture entry must be mapping in `{source_label}`"))
         })?;
-        for key in map.keys() {
+        for key in map.keys().filter(|_| !flat) {
             if !matches!(
                 key.as_str(),
                 "id" | "rule_id" | "expect_match" | "payload" | "events" | "description"
@@ -138,7 +141,11 @@ pub fn parse_detection_fixtures_yaml(
                 ))
             })?;
 
-        let events = parse_fixture_events(map, &id)?;
+        let events = if flat && !map.contains_key("events") {
+            vec![parse_flat_event(map, &id)?]
+        } else {
+            parse_fixture_events(map, &id)?
+        };
         out.push(DetectionFixtureSpec {
             id,
             rule_id,
@@ -261,6 +268,23 @@ fn parse_fixture_events(
     }
 }
 
+fn parse_flat_event(
+    map: &BTreeMap<String, YamlValue>,
+    fixture_id: &str,
+) -> Result<FixtureEventPayload, DetectError> {
+    let fields: BTreeMap<String, YamlValue> = map
+        .iter()
+        .filter(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "id" | "rule_id" | "expect_match" | "description"
+            )
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    parse_event_map(&YamlValue::Map(fields), fixture_id)
+}
+
 fn parse_event_map(val: &YamlValue, fixture_id: &str) -> Result<FixtureEventPayload, DetectError> {
     let map = val.as_map().ok_or_else(|| {
         DetectError::InvalidRule(format!(
@@ -310,7 +334,15 @@ fn yaml_scalar_str(v: &YamlValue) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_action_class_strict;
+    use super::{parse_action_class_strict, parse_detection_fixtures_yaml};
+
+    fn check(cond: bool, what: &str) -> Result<(), String> {
+        if cond {
+            Ok(())
+        } else {
+            Err(format!("expected {what}"))
+        }
+    }
     use grdr_model::ActionClass;
 
     #[test]
@@ -326,5 +358,37 @@ mod tests {
         assert_eq!(parse_action_class_strict("exec"), Ok(ActionClass::Exec));
         assert!(parse_action_class_strict("config.scan").is_err());
         assert!(parse_action_class_strict("FileWrite").is_err());
+    }
+
+    #[test]
+    fn shipped_flat_fixtures_parse_as_single_events_and_sequences() -> Result<(), String> {
+        let raw = "format: grdr.detection-fixtures-ext.v1\npack_id: p\nfixtures:\n  - id: a\n    rule_id: r\n    expect_match: true\n    action_class: exec\n    target.classes: [x, y]\n  - id: b\n    rule_id: r\n    expect_match: false\n    events:\n      - { action_class: exec }\n      - { action_class: file.read }\n";
+        let (pack_id, specs) =
+            parse_detection_fixtures_yaml(raw, Some("p"), "flat").map_err(|e| e.to_string())?;
+        check(pack_id == "p", "pack id")?;
+        check(specs.len() == 2, "two fixtures")?;
+        check(specs[0].events.len() == 1, "one event")?;
+        check(
+            specs[0].events[0]
+                .fields
+                .get("action_class")
+                .map(String::as_str)
+                == Some("exec"),
+            "action_class field",
+        )?;
+        check(
+            specs[0].events[0]
+                .list_fields
+                .get("target.classes")
+                .map(Vec::len)
+                == Some(2),
+            "list field",
+        )?;
+        check(
+            !specs[0].events[0].fields.contains_key("rule_id"),
+            "rule_id is not an event field",
+        )?;
+        check(specs[1].events.len() == 2, "sequence of two")?;
+        Ok(())
     }
 }

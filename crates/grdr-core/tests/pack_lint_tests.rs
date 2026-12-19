@@ -359,3 +359,46 @@ fn version_check_orders_versions_and_benchmark_covers_every_fixture() -> Result<
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[test]
+fn benchmark_measures_every_rule_of_a_large_pack_on_its_own() -> Result<(), Box<dyn Error>> {
+    const RULES: usize = 40;
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-pack-bench-test-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    write_sample_pack(&dir, "1.0.0", "1.0.0", "file.write")?;
+    let mut fixtures =
+        String::from("format: grdr.detection-fixtures.v1\npack_id: org.det.custom\nfixtures:\n");
+    for n in 1..=RULES {
+        fs::write(
+            dir.join(format!("rules/det-{n:02}-custom.yaml")),
+            format!(
+                "title: \"Custom {n}\"\nid: 11111111-2222-4333-8444-{n:012}\nstatus: test\nlicense: \"Apache-2.0\"\nauthor: \"Org SecOps\"\ndescription: \"Test rule.\"\nlogsource:\n  product: grdr\n  category: file\n  service: sensor\ndetection:\n  selection:\n    action_class: \"file.write\"\n    target.classes: \"secret-store-{n}\"\n  condition: selection\nx_grdr:\n  row: {n}\n  rule_id: org.det.custom.r{n:02}\n  version: \"1.0.0\"\n  finding_class: threat\n  ceiling: notify\n  atlas: [T0081]\n  owasp_asi: [ASI06]\n  mode_default: \"none\"\n  response:\n    mode: simulate\n    verbs: [capture-evidence]\n    max_scope: session\n    max_share_bp: 500\n  tests:\n    positive: fix-{n:02}-pos\n    negative: fix-{n:02}-neg\n"
+            ),
+        )?;
+        fixtures.push_str(&format!(
+            "  - {{ id: fix-{n:02}-pos, rule_id: org.det.custom.r{n:02}, expect_match: true, payload: {{ action_class: \"file.write\", \"target.classes\": \"secret-store-{n}\" }} }}\n  - {{ id: fix-{n:02}-neg, rule_id: org.det.custom.r{n:02}, expect_match: false, payload: {{ action_class: \"file.read\", \"target.classes\": \"workspace\" }} }}\n"
+        ));
+    }
+    fs::write(dir.join("tests/detection-fixtures.yaml"), fixtures)?;
+
+    let report = lint_detection_pack(
+        &dir,
+        &ContentLintOptions {
+            run_benchmark: true,
+            ..ContentLintOptions::default()
+        },
+    )?;
+    let cost = report
+        .checks
+        .iter()
+        .find(|c| c.id == "cost_target")
+        .ok_or("missing cost_target check")?;
+    check(
+        cost.status != CheckStatus::NotRun && cost.summary.starts_with("80 fixture(s)"),
+        &format!("expected every rule benchmarked on its own, got {cost:?}"),
+    )?;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

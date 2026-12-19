@@ -146,7 +146,7 @@ fn run_test(args: ContentTestArgs) -> ExitCode {
                 command_type: "content.test",
                 code: "GRDR-CLI-0007",
                 reason: "content_test_failed",
-                message: format!("GRDR-CLI-0007: {err}"),
+                message: err.to_string(),
                 fix: "Check rules/ and tests/*.yaml inside the detection pack directory.",
             },
             fmt,

@@ -89,6 +89,33 @@ impl SigmaDetectionEngine {
         &self.experimental_hits
     }
 
+    /// Position of a loaded rule, for `evaluate_rule_at`.
+    #[must_use]
+    pub fn rule_position(&self, rule_id: &str) -> Option<usize> {
+        self.rules.iter().position(|c| c.rule.rule_id == rule_id)
+    }
+
+    /// Evaluates the rule at `position` against one event the way `on_event` does, without the built-in rules or any other rule.
+    ///
+    /// The authoring latency benchmark measures each rule on its own against the per-rule p99 targets.
+    pub fn evaluate_rule_at(
+        &mut self,
+        position: usize,
+        ev: &EventView<'_>,
+        out: &mut DetectOutput,
+    ) {
+        let Some(compiled) = self.rules.get(position) else {
+            return;
+        };
+        if resolve_rule_effective_mode(&compiled.rule, self.pack_mode, &self.rule_overrides)
+            != Mode::Off
+            && evaluate_compiled_rule(compiled, ev)
+        {
+            let compiled = compiled.clone();
+            self.process_matched_rule(&compiled, ev, out);
+        }
+    }
+
     /// Clears deduplication, correlation, and circuit-breaker state between fixture executions.
     pub fn reset_runtime_state(&mut self) {
         self.experimental_hits.clear();

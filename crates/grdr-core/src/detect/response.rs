@@ -4,6 +4,7 @@
 //! Response action executor with mode ladder gating, strict verb allowlists, and fleet blast-radius circuit breakers (`D-09`, `D-55`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -78,16 +79,22 @@ pub struct ResponseExecutor {
 }
 
 impl ResponseBreakerLimits {
+    /// The embedded limits never change at run time, so they are read once for the hot response path.
     fn from_embedded() -> Result<Self, DetectError> {
-        let cfg = load_embedded_limits().map_err(|err| {
-            DetectError::StateRestore(format!("embedded operational limits unavailable: {err}"))
-        })?;
+        static LIMITS: OnceLock<Result<ResponseBreakerLimits, String>> = OnceLock::new();
+        LIMITS
+            .get_or_init(Self::read_embedded)
+            .clone()
+            .map_err(DetectError::StateRestore)
+    }
+
+    fn read_embedded() -> Result<Self, String> {
+        let cfg = load_embedded_limits()
+            .map_err(|err| format!("embedded operational limits unavailable: {err}"))?;
         let max_breaker_rules = MAX_BREAKER_RULES;
         let max_breaker_devices_per_rule = cfg.broker.circuit_breaker.max_outcomes;
         if max_breaker_rules == 0 || max_breaker_devices_per_rule == 0 {
-            return Err(DetectError::StateRestore(
-                "response breaker limits must be positive".into(),
-            ));
+            return Err("response breaker limits must be positive".into());
         }
         Ok(Self {
             max_breaker_rules,

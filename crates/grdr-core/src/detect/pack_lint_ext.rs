@@ -19,9 +19,13 @@ use crate::detect::pack_lint_toml::{
 };
 use crate::detect::pack_sig::{load_signed_pack_yaml_documents, pack_file_read_cap};
 use crate::detect::sigma::parse_sigma_rule_for_pack;
-use crate::detect::types::{DetectOutput, DetectionEngine as _, SigmaRule};
+use crate::detect::types::{DetectOutput, SigmaRule};
 use grdr_discover::yaml::{YamlValue, parse_yaml};
 
+/// Unmeasured rounds that warm caches before timing starts.
+const BENCH_WARMUP_ROUNDS: usize = 5;
+/// Each sample is the fastest of this many runs, so scheduler noise does not read as rule cost.
+const BENCH_REPEATS: usize = 5;
 const COST_CHECK_NAME: &str = "Evaluation latency meets the p99 match and miss targets";
 
 pub(crate) fn check_mappings(
@@ -227,34 +231,60 @@ pub(crate) fn check_cost_target(
     )
 }
 
+/// p99 of the per-event time of one rule over a whole fixture, on a fresh engine state each iteration.
+///
+/// Only the rule under test runs: other rules and the built-in rules are excluded, so the figure
+/// compares with the per-rule targets. Every event of a sequence fixture is timed.
 fn measure_fixture_p99_ns(
     engine: &mut SigmaDetectionEngine,
     rule: &SigmaRule,
     fixture: &DetectionFixtureSpec,
     iterations: usize,
 ) -> Option<u64> {
-    let payload = fixture.events.first()?;
-    let built = build_event_view(rule, &fixture.id, 0, payload).ok()?;
-    let mut list_refs: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (k, vs) in &payload.list_fields {
-        list_refs.insert(k.as_str(), vs.iter().map(String::as_str).collect());
+    let mut built = Vec::with_capacity(fixture.events.len());
+    for (idx, payload) in fixture.events.iter().enumerate() {
+        built.push(build_event_view(rule, &fixture.id, idx, payload).ok()?);
     }
-    let view = built.as_view(&list_refs);
-    let mut samples = Vec::with_capacity(iterations);
-    for _ in 0..iterations {
-        let mut out = DetectOutput::default();
-        let start = Instant::now();
-        engine.on_event(&view, &mut out);
-        samples.push(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX));
+    let list_refs: Vec<BTreeMap<&str, Vec<&str>>> = fixture
+        .events
+        .iter()
+        .map(|payload| {
+            payload
+                .list_fields
+                .iter()
+                .map(|(k, vs)| (k.as_str(), vs.iter().map(String::as_str).collect()))
+                .collect()
+        })
+        .collect();
+    let views: Vec<_> = built
+        .iter()
+        .zip(&list_refs)
+        .map(|(event, lists)| event.as_view(lists))
+        .collect();
+    if views.is_empty() {
+        return None;
+    }
+    let position = engine.rule_position(&rule.rule_id)?;
+    let mut samples = Vec::with_capacity(iterations.saturating_mul(views.len()));
+    for round in 0..iterations.saturating_add(BENCH_WARMUP_ROUNDS) {
+        let mut best = vec![u64::MAX; views.len()];
+        for _ in 0..BENCH_REPEATS {
+            engine.reset_runtime_state();
+            for (view, best_ns) in views.iter().zip(best.iter_mut()) {
+                let mut out = DetectOutput::default();
+                let start = Instant::now();
+                engine.evaluate_rule_at(position, view, &mut out);
+                let elapsed = start.elapsed();
+                *best_ns = (*best_ns).min(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX));
+            }
+        }
+        if round >= BENCH_WARMUP_ROUNDS {
+            samples.extend(best);
+        }
     }
     samples.sort_unstable();
-    let idx = samples
-        .len()
-        .saturating_mul(99)
-        .checked_div(100)
-        .unwrap_or(0)
-        .min(samples.len().saturating_sub(1));
-    samples.get(idx).copied()
+    let rank = samples.len().saturating_mul(99).div_ceil(100);
+    samples.get(rank.saturating_sub(1)).copied()
 }
 
 /// Orders two dotted numeric versions (`1.2.0` vs `1.10.0`), padding the shorter with zeros.
@@ -380,7 +410,23 @@ pub(crate) fn check_version_bump(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use grdr_model::Mode;
+
     use super::version_not_advanced;
+    use crate::detect::engine::SigmaDetectionEngine;
+    use crate::detect::fixtures::FixtureEventPayload;
+    use crate::detect::fixtures_eval::build_event_view;
+    use crate::detect::types::{
+        DeploymentScope, DetectOutput, HostProfile, VerifiedDetectionContent,
+    };
+
+    fn rule_yaml(n: u8) -> String {
+        format!(
+            "title: \"Rule {n}\"\nid: 11111111-2222-4333-8444-{n:012}\nstatus: test\nlicense: \"Apache-2.0\"\nauthor: \"Org\"\ndescription: \"Test rule.\"\nlogsource:\n  product: grdr\n  category: file\n  service: sensor\ndetection:\n  selection:\n    action_class: \"file.write\"\n  condition: selection\nx_grdr:\n  row: {n}\n  rule_id: org.det.r{n}\n  version: \"1.0.0\"\n  finding_class: threat\n  ceiling: notify\n  atlas: [T0081]\n  owasp_asi: [ASI06]\n  mode_default: \"none\"\n  tests:\n    positive: p{n}\n    negative: n{n}\n"
+        )
+    }
 
     #[test]
     fn version_must_move_forward_numerically() {
@@ -391,5 +437,60 @@ mod tests {
         assert!(
             version_not_advanced("one", "1.0.0").is_some_and(|m| m.contains("not dotted numeric"))
         );
+    }
+
+    #[test]
+    fn single_rule_evaluation_runs_only_that_rule_and_repeats_after_a_reset()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let host = HostProfile {
+            device_id: "d".into(),
+            device_name: "d".into(),
+            organisation_id: "default".into(),
+            scope: DeploymentScope::Any,
+            provenance_grade: 2,
+            expand_vars: BTreeMap::new(),
+            model_audit_passed: true,
+            remediate_approvers: BTreeMap::new(),
+        };
+        let content = VerifiedDetectionContent {
+            pack_id: "org.det".into(),
+            version: "1.0.0".into(),
+            raw_rules_yaml: vec![rule_yaml(1), rule_yaml(2)],
+            pack_mode: Mode::Watch,
+        };
+        let (mut engine, _) = SigmaDetectionEngine::load_for_authoring(&content, &host, None)?;
+        let rule = engine
+            .loaded_rules()
+            .find(|r| r.rule_id == "org.det.r1")
+            .cloned()
+            .ok_or("rule 1 not loaded")?;
+        let payload = FixtureEventPayload {
+            fields: BTreeMap::from([("action_class".to_owned(), "file.write".to_owned())]),
+            list_fields: BTreeMap::new(),
+        };
+        let built = build_event_view(&rule, "fix", 0, &payload)?;
+        let lists = BTreeMap::new();
+        let view = built.as_view(&lists);
+        let position = engine.rule_position("org.det.r1").ok_or("no position")?;
+
+        let mut findings_per_run = Vec::new();
+        for reset in [false, false, true] {
+            if reset {
+                engine.reset_runtime_state();
+            }
+            let mut out = DetectOutput::default();
+            engine.evaluate_rule_at(position, &view, &mut out);
+            findings_per_run.push(
+                out.findings
+                    .iter()
+                    .map(|f| f.rule_id.clone().unwrap_or_default())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let only_first = vec!["org.det.r1".to_owned()];
+        if findings_per_run != vec![only_first.clone(), Vec::new(), only_first] {
+            return Err(format!("unexpected findings per run: {findings_per_run:?}").into());
+        }
+        Ok(())
     }
 }

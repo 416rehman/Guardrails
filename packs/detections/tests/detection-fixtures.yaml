@@ -5,8 +5,8 @@ fixtures:
   - { id: fix-01-neg, rule_id: grdr.det.core.r01.agent-control-write, expect_match: false, payload: { action_class: "file.write", "actor.lineage": "agent", "target.classes": "workspace-source" } }
   - { id: fix-02-pos, rule_id: grdr.det.core.r02.grdr-control-tamper, expect_match: true, payload: { "actor.lineage": "agent", "target.classes": "grdr-control" } }
   - { id: fix-02-neg, rule_id: grdr.det.core.r02.grdr-control-tamper, expect_match: false, payload: { "actor.lineage": "agent", "target.classes": "workspace-doc" } }
-  - { id: fix-03-pos, rule_id: grdr.det.core.r03.repo-carried-config, expect_match: true, payload: { action_class: "config.scan", "config.delta_classes": "adds-hook" } }
-  - { id: fix-03-neg, rule_id: grdr.det.core.r03.repo-carried-config, expect_match: false, payload: { action_class: "config.scan", "config.delta_classes": "readme-edit" } }
+  - { id: fix-03-pos, rule_id: grdr.det.core.r03.repo-carried-config, expect_match: true, payload: { action_class: "config.change", "config.delta_classes": "adds-hook" } }
+  - { id: fix-03-neg, rule_id: grdr.det.core.r03.repo-carried-config, expect_match: false, payload: { action_class: "config.change", "config.delta_classes": "readme-edit" } }
   - { id: fix-04-pos, rule_id: grdr.det.core.r04.temp-hook-or-mcp-interpreter, expect_match: true, payload: { "config.delta_classes": "adds-mcp-stdio", "command.classes": "temp-or-repo-interpreter" } }
   - { id: fix-04-neg, rule_id: grdr.det.core.r04.temp-hook-or-mcp-interpreter, expect_match: false, payload: { "config.delta_classes": "adds-mcp-stdio", "command.classes": "pinned-system-binary" } }
   - { id: fix-05-pos, rule_id: grdr.det.core.r05.credential-store-read, expect_match: true, payload: { action_class: "file.read", "actor.lineage": "agent", "target.classes": "credential-store" } }
