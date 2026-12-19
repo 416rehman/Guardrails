@@ -170,6 +170,15 @@ SCIM 2.0 (RFC 7643, 7644) with cursor pagination (RFC 9865) provisions users and
 | `org:admin`, `provider:admin` | Organisation and provider lifecycle |
 | `mcp:read`, `mcp:propose`, `mcp:api-read` | The MCP server's ceilings (section 10) |
 
+#### Browser API clients
+
+An administrator names the pages that may call the Console API from a browser in `server.api.allowed_origins` of the boot settings (`--allowed-origin`, `GRDR_API_ALLOWED_ORIGINS`); the list is empty by default, and the operator list and the Operator Plane are separate and unchanged. The same list is the set of browser origins `/mcp` accepts.
+
+1. Every entry is an exact serialised origin: scheme, host and optional port, with no path, query, fragment, trailing slash, userinfo, wildcard or default port, in `https` unless the host is `localhost` or a loopback address. The server refuses to start on any other entry, including `*` and `null`, with `GRDR-BOOT-0002` naming the entry and the expected form. Scheme and host compare lower-cased, and duplicates merge.
+2. A listed origin gets cross-origin headers; credentials are never allowed. The server never sends `Access-Control-Allow-Credentials`, so a page can send only a bearer API token or service-account token. A request that carries the console session cookie from another origin fails the BFF same-origin check with `403`, as does a cookie sent together with an `Authorization` header (27, Test and evaluation strategy: no credential is accepted across origins).
+3. The preflight is built from one declared list per protocol the API listener serves, kept in `wire_headers.rs` beside the protocol code: the Connect request headers, the gRPC-Web request headers and the `grpc-status`, `grpc-message` and `grpc-status-details-bin` response headers, plus the Guardrails headers already in use (`grdr-request-id`, the confirmation and step-up headers, `Idempotency-Key`, `ETag`). Device enrolment headers are not on it, because devices never call from a browser. Methods are `GET`, `POST` and `OPTIONS`; `Access-Control-Max-Age` is `server.rest.cors_preflight_max_age_secs` in `contracts/limits.toml`.
+4. A request to the Connect and REST API routes whose `Origin` is neither the server's own origin nor listed is refused with `403` and `GRDR-API-0024` before authentication, and its preflight gets no cross-origin header. Requests without an `Origin` header (CLI, SDKs, devices) are unaffected. The refusal is logged with a bounded reason and never the origin value. The standards-fixed hand routes of `contracts/http-routes.toml` keep their own rules.
+
 ### 6. Console authorisation requests
 
 The role catalogue, permission catalogue, custom roles, the `Grdr::Console` schema and the D-55 invariants (eight base `forbid` policies proved with `cedar-policy-symcc`) are 21 section 7's; content grants, support grants (operator access, break-glass) and JIT elevation are 21 sections 8 and 9. This section fixes how the API builds each check.
