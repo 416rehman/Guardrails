@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
-use grdr_crypto::{KeyFileScope, SigningKeypair, write_private_key_bytes_no_clobber};
+use grdr_crypto::{
+    KeyFileScope, SigningKeypair, read_verified_key_bytes, write_private_key_bytes_no_clobber,
+};
 use grdr_keys::{CustodianKeyRecord, KeyBackendConfig, open_existing_key_port, open_key_port};
 use grdr_ports::KeyPort;
 use grdr_update::KeyCustody;
@@ -201,13 +203,22 @@ fn open_record(
     expected_role: Option<&str>,
 ) -> Result<HeldKey, AirgapCliError> {
     reject_symlinks_on_existing_prefixes(path).map_err(|e| io_err(path, &e.to_string()))?;
-    let max = airgap_limits()?.max_key_file_bytes;
-    let raw = read_bounded_regular(path, max).map_err(|e| {
-        AirgapCliError::InvalidInput(format!(
-            "GRDR-AIRGAP-0003: missing required custody file `{}` ({e}); create it with `grdr server keys init --ceremony --phase contribute --keys-config <file>`",
-            path.display()
-        ))
-    })?;
+    let max = usize::try_from(airgap_limits()?.max_key_file_bytes).unwrap_or(usize::MAX);
+    let raw = match read_verified_key_bytes(path, max, KeyFileScope::User) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => {
+            return Err(AirgapCliError::InvalidInput(format!(
+                "GRDR-AIRGAP-0003: missing required custody file `{}`; create it with `grdr server keys init --ceremony --phase contribute --keys-config <file>`",
+                path.display()
+            )));
+        }
+        Err(e) => {
+            return Err(AirgapCliError::InvalidInput(format!(
+                "GRDR-AIRGAP-0003: unreadable custody file `{}` ({e}); create it with `grdr server keys init --ceremony --phase contribute --keys-config <file>`",
+                path.display()
+            )));
+        }
+    };
     let record: CustodianKeyRecord = serde_json::from_slice(&raw).map_err(|e| {
         AirgapCliError::InvalidInput(format!("`{}` is not a custody file: {e}", path.display()))
     })?;

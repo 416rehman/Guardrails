@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use grdr_crypto::{KeyFileScope, write_private_key_bytes};
 use grdr_keys::OpenBaoTransit;
 use grdr_keys::testkit::TransitServer;
 use grdr_ports::{KeyBackendKind, KeyError, KeyPort, RootBinding, SecretBytes, WrappedRootSecret};
@@ -82,8 +83,7 @@ impl KeyPort for RacingKeyPort {
     ) -> Result<WrappedRootSecret, KeyError> {
         let wrapped = self.inner.root_wrap(binding, secret)?;
         if let Some((target, bytes)) = self.plant.lock().unwrap().take() {
-            fs::create_dir_all(target.parent().unwrap()).unwrap();
-            fs::write(target, bytes).unwrap();
+            write_private_key_bytes(&target, &bytes, KeyFileScope::User, false).unwrap();
         }
         Ok(wrapped)
     }
@@ -301,9 +301,12 @@ fn a_custody_file_moved_to_another_role_is_refused() {
     let held = transit_holder();
     run_contribute(&contribute_args(&site, "custodian-1", "vault-a"), &held).unwrap();
     let dir = site.path("keys/custodian-1");
-    fs::copy(
-        dir.join("custodian-1.custody.json"),
-        dir.join("custodian-2.custody.json"),
+    let copied = fs::read(dir.join("custodian-1.custody.json")).unwrap();
+    write_private_key_bytes(
+        &dir.join("custodian-2.custody.json"),
+        &copied,
+        KeyFileScope::User,
+        false,
     )
     .unwrap();
     let mut contribute = contribute_args(&site, "custodian-2", "vault-b");
@@ -511,11 +514,8 @@ fn run_sign_and_env_keys_refuse_custody_file_with_wrong_role() {
     let swapped_dir = site.path("swapped");
     fs::create_dir_all(&swapped_dir).unwrap();
     let swapped = swapped_dir.join("custodian-2.custody.json");
-    fs::copy(
-        site.path("keys/custodian-1/custodian-1.custody.json"),
-        &swapped,
-    )
-    .unwrap();
+    let copied = fs::read(site.path("keys/custodian-1/custodian-1.custody.json")).unwrap();
+    write_private_key_bytes(&swapped, &copied, KeyFileScope::User, false).unwrap();
 
     let direct_err = held
         .load_existing(&swapped, Some("custodian-2"))
