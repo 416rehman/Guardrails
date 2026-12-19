@@ -66,9 +66,6 @@ pub(crate) struct Args {
     #[arg(long, env = "GRDR_ENROLL_TOKEN", hide_env_values = true)]
     pub(crate) enroll_token: Option<SecretToken>,
 
-    #[arg(long, env = "GRDR_CORS_ORIGINS", value_delimiter = ',')]
-    pub(crate) cors_origins: Vec<String>,
-
     #[arg(long, env = "GRDR_OPERATOR_CORS_ORIGINS", value_delimiter = ',')]
     pub(crate) operator_cors_origins: Vec<String>,
 
