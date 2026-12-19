@@ -211,6 +211,7 @@ impl DaemonState {
             &signing_key,
         )
         .map_err(|e| e.to_string())?;
+        crate::browser_host::write_signed_browser_allowlist(&state_dir, &signing_key)?;
 
         // Startup integrity check: refuses a rolled-back or tampered snapshot before serving.
         if recovery.is_none() {

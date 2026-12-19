@@ -13,6 +13,7 @@ The daemon, the hook, the engine, the proxy, the uplink, the updater and the oth
 - **Floor file** (`floor_bin`): reads the signed binary rule table that [`grdr-fastpath`](../grdr-fastpath/) evaluates. Rules match a target by substring, prefix or any target; `OnEngineLoss` records carry a class verdict that applies only while the policy engine cannot answer. `strictest_floor_match` is the one evaluation every shim and the daemon share.
 - **Decision target** (`decision_target`): `resolved_decision_target` and `DecideRequestFrame::with_resolved_target` resolve a relative path-class target against the request's working directory once, so the engine, Grants, approvals and the floor judge the same path.
 - **Dialer** (`dialer`, `endpoint`): in isolated network mode, checks an outbound destination against an allow-list before a connection is opened.
+- **Browser native host** (`browser_native`, `browser_allowlist`, `browser_frames`): the `hello`, `decide`, `verdict` and `event` JSON messages of the browser extension and their length-prefixed framing (the `browser-native` feature, on by default); the signed list of extensions the host accepts; the signed policy summary a `hello` reply carries; and the frames the host relays to the daemon.
 - **Limits** (`limits`): the frame, credit and deadline limits, read from the embedded operating limits.
 - `GRDR-WIRE-NNNN` error codes.
 

@@ -1,0 +1,9 @@
+{
+  "name": "grdr.browser",
+  "description": "Local policy host for the browser extension",
+  "path": "grdr-hook.exe",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://grdrkjhmpfghijklmno/"
+  ]
+}

@@ -15,6 +15,10 @@ use grdr_fastpath::FastActionClass;
 use grdr_model::{ActionClass, ControlPoint};
 
 pub use crate::approval_frames::{AnswerApprovalFrame, ApprovalAnswer, GetApprovalFrame};
+pub use crate::browser_frames::{
+    BrowserEventAckFrame, BrowserEventFrame, BrowserHelloRequestFrame, BrowserHelloResponseFrame,
+    WireBrowser, WireBrowserEventKind,
+};
 pub use crate::decision_target::{decision_target, resolved_decision_target};
 pub use crate::uplink_frames::{
     CheckinIntent, UplinkCheckinCommand, UplinkCommandFrame, UplinkEventFrame,

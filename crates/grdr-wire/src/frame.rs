@@ -14,6 +14,7 @@ pub use crate::credit_flow::{
 };
 use crate::limits::embedded_limits;
 use crate::messages::{
+    BrowserEventAckFrame, BrowserEventFrame, BrowserHelloRequestFrame, BrowserHelloResponseFrame,
     BundleLoadFrame, CreditGrantFrame, DecideAckFrame, DecideRequestFrame, DecideVerdictFrame,
     EngineForwardFrame, EngineResultFrame, ErrorFrame, HeartbeatFrame, HelloFrame,
     LocalRequestFrame, LocalResponseFrame, ReadyFrame, UpdaterCommandFrame, UpdaterEventFrame,
@@ -75,6 +76,14 @@ pub enum WirePayload {
     UpdaterEvent(UpdaterEventFrame),
     #[prost(message, tag = "26")]
     Error(ErrorFrame),
+    #[prost(message, tag = "27")]
+    BrowserHelloRequest(BrowserHelloRequestFrame),
+    #[prost(message, tag = "28")]
+    BrowserHelloResponse(BrowserHelloResponseFrame),
+    #[prost(message, tag = "29")]
+    BrowserEvent(BrowserEventFrame),
+    #[prost(message, tag = "30")]
+    BrowserEventAck(BrowserEventAckFrame),
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -87,7 +96,7 @@ pub struct WireFrame {
     pub credit_delta: u32,
     #[prost(
         oneof = "WirePayload",
-        tags = "10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26"
+        tags = "10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30"
     )]
     pub payload: Option<WirePayload>,
 }
@@ -203,6 +212,10 @@ impl WireFrame {
                     | WirePayload::DecideRequest(_)
                     | WirePayload::DecideAck(_)
                     | WirePayload::DecideVerdict(_)
+                    | WirePayload::BrowserHelloRequest(_)
+                    | WirePayload::BrowserHelloResponse(_)
+                    | WirePayload::BrowserEvent(_)
+                    | WirePayload::BrowserEventAck(_)
                     | WirePayload::Error(_)
             )
         )

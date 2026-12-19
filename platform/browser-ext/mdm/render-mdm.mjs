@@ -6,11 +6,14 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-export const DEFAULT_CHROME_EXTENSION_ID = "grdrkjhmpfghijklmno";
-export const DEFAULT_EDGE_EXTENSION_ID = "grdrkjhmpfghijklmno";
-export const DEFAULT_FIREFOX_EXTENSION_ID = "adr@guardrails.dev";
-export const DEFAULT_NATIVE_HOST_NAME = "grdr.browser";
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+const NATIVE_HOST_DECLARATION = JSON.parse(
+  readFileSync(resolve(SCRIPT_DIR, "../../../contracts/browser/native-messaging-host.json"), "utf8"),
+);
+export const DEFAULT_CHROME_EXTENSION_ID = NATIVE_HOST_DECLARATION.allowed_extensions.chrome[0];
+export const DEFAULT_EDGE_EXTENSION_ID = NATIVE_HOST_DECLARATION.allowed_extensions.edge[0];
+export const DEFAULT_FIREFOX_EXTENSION_ID = NATIVE_HOST_DECLARATION.allowed_extensions.firefox[0];
+export const DEFAULT_NATIVE_HOST_NAME = NATIVE_HOST_DECLARATION.host_name;
 const PACKAGE_VERSION = JSON.parse(readFileSync(resolve(SCRIPT_DIR, "../package.json"), "utf8")).version;
 const DESTINATIONS_CATALOG = JSON.parse(
   readFileSync(resolve(SCRIPT_DIR, "../data/ai-destinations.json"), "utf8"),
@@ -114,7 +117,9 @@ function buildManagedStoragePayload(opts, origin) {
     profileScope: opts.profileScope,
     organizationDomain: opts.organizationDomain,
     serverOrigin: origin,
-    failClosedOnDegraded: Boolean(opts.failClosedOnDegraded),
+    ...(typeof opts.failClosedOnDegraded === "boolean"
+      ? { failClosedOnDegraded: opts.failClosedOnDegraded }
+      : {}),
     blockAnonymousSessions: opts.blockAnonymousSessions !== false,
     tenantRestrictions: validateTenantRestrictions(opts.tenantRestrictions),
     appModes: opts.appModes,
@@ -149,7 +154,7 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
   const hostPathWin = String(
     options.nativeHostPathWin || "C:\\Program Files\\Guardrails\\grdr-hook.exe",
   );
-  const hostPathUnix = String(options.nativeHostPathUnix || "/usr/local/bin/grdr-hook");
+  const hostPathUnix = String(options.nativeHostPathUnix || NATIVE_HOST_DECLARATION.install_targets.linux.binary_path);
 
   switch (format) {
     case "chrome_enterprise":
@@ -411,10 +416,23 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
       return JSON.stringify(
         {
           name: DEFAULT_NATIVE_HOST_NAME,
-          description: "Guardrails ADR native policy verdict host for Chromium browsers",
+          description: NATIVE_HOST_DECLARATION.description,
           path: hostPathUnix,
           type: "stdio",
           allowed_origins: [`chrome-extension://${chromeId}/`],
+        },
+        null,
+        2,
+      );
+
+    case "native_messaging_edge":
+      return JSON.stringify(
+        {
+          name: DEFAULT_NATIVE_HOST_NAME,
+          description: NATIVE_HOST_DECLARATION.description,
+          path: hostPathUnix,
+          type: "stdio",
+          allowed_origins: [`chrome-extension://${edgeId}/`],
         },
         null,
         2,
@@ -424,7 +442,7 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
       return JSON.stringify(
         {
           name: DEFAULT_NATIVE_HOST_NAME,
-          description: "Guardrails ADR native policy verdict host for Mozilla Firefox",
+          description: NATIVE_HOST_DECLARATION.description,
           path: hostPathUnix,
           type: "stdio",
           allowed_extensions: [firefoxId],
@@ -449,6 +467,7 @@ export const STATIC_MDM_OUTPUTS = [
   ["intune_oma_uri", "intune-oma-uri.json"],
   ["hexnode_policy", "hexnode-policy.json"],
   ["native_messaging_chrome", "grdr.browser.native-messaging.chrome.json"],
+  ["native_messaging_edge", "grdr.browser.native-messaging.edge.json"],
   ["native_messaging_firefox", "grdr.browser.native-messaging.firefox.json"],
 ];
 

@@ -26,6 +26,9 @@ use crate::session_claims::check_claims_and_record;
 use crate::state::{CallerPrincipal, DaemonData};
 use crate::types::{Containment, DecisionOrigin};
 
+/// The executables that may host a browser extension's native messaging session.
+pub(crate) const BROWSER_HOST_EXE_STEMS: [&str; 2] = ["grdr-hook", "grdr"];
+
 const MAX_PARENT_CHAIN_DEPTH: usize = 32;
 
 static BOOT_ID_CACHE: OnceLock<String> = OnceLock::new();
@@ -167,9 +170,18 @@ pub(crate) fn validate_decide_control_point(
         }
         Some(WireControlPoint::Proxy) => &["grdr-proxy"],
         Some(WireControlPoint::Sandbox) => &["grdr-run"],
-        Some(WireControlPoint::Browser) => &["grdr-browser", "grdr"],
+        Some(WireControlPoint::Browser) => &BROWSER_HOST_EXE_STEMS,
     };
+    require_trusted_sibling(guard, sibling_candidates, caller)
+}
 
+/// Accepts a caller only when the kernel-verified executable behind its peer is one of the
+/// Guardrails siblings named by `sibling_candidates`.
+pub(crate) fn require_trusted_sibling(
+    guard: &DaemonData,
+    sibling_candidates: &[&str],
+    caller: &CallerPrincipal,
+) -> Result<(), String> {
     if caller.containment != Containment::Standard {
         return Err(
             "GRDR-DAEM-0004: non-hook control points are restricted to uncontained sibling components"
@@ -834,6 +846,11 @@ mod tests {
             let err = validate_decide_control_point(&guard, &req, &caller).unwrap_err();
             assert!(err.starts_with("GRDR-DAEM-0004"), "{err}");
         }
+        let err = require_trusted_sibling(&guard, &BROWSER_HOST_EXE_STEMS, &caller).unwrap_err();
+        assert!(
+            err.starts_with("GRDR-DAEM-0004"),
+            "a process named like the browser host is not the host unless it is the verified sibling: {err}"
+        );
         for (wire_cp, model_cp) in [
             (WireControlPoint::Gateway, grdr_model::ControlPoint::Gateway),
             (

@@ -1976,6 +1976,53 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             "https://git.example.invalid/acme/shield",
         )
 
+    def test_browser_native_host_manifests_match_single_declaration(self) -> None:
+        decl = json.loads(
+            (ROOT / "contracts/browser/native-messaging-host.json").read_text("utf-8")
+        )
+        host_name = decl["host_name"]
+        expected = {
+            "chrome": ("allowed_origins", [f"chrome-extension://{i}/" for i in decl["allowed_extensions"]["chrome"]]),
+            "edge": ("allowed_origins", [f"chrome-extension://{i}/" for i in decl["allowed_extensions"]["edge"]]),
+            "firefox": ("allowed_extensions", list(decl["allowed_extensions"]["firefox"])),
+        }
+        for browser, (_, allowed) in expected.items():
+            self.assertTrue(allowed, f"no extension declared for {browser}")
+
+        for platform_name in ("windows", "macos", "linux"):
+            expected_path = decl["install_targets"][platform_name]["binary_path"]
+            for browser, (field, allowed) in expected.items():
+                manifest_file = (
+                    ROOT
+                    / "deploy/packaging/browser-native-hosts"
+                    / platform_name
+                    / f"{host_name}.{browser}.json"
+                )
+                self.assertTrue(manifest_file.is_file(), f"Missing manifest {manifest_file}")
+                manifest = json.loads(manifest_file.read_text("utf-8"))
+                self.assertEqual(manifest["name"], host_name)
+                self.assertEqual(manifest["description"], decl["description"])
+                self.assertEqual(manifest["path"], expected_path)
+                self.assertEqual(manifest["type"], "stdio")
+                self.assertEqual(manifest[field], allowed)
+
+        wxs_text = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
+        for browser, cfg in decl["install_targets"]["windows"]["browsers"].items():
+            self.assertIn(cfg["registry_key"].removeprefix("HKLM\\"), wxs_text)
+            self.assertIn(cfg["manifest_filename"], wxs_text)
+            self.assertEqual(cfg["manifest_filename"], f"{host_name}.{browser}.json")
+
+        for pkg in ("deb", "rpm"):
+            nfpm_text = (ROOT / f"deploy/packaging/{pkg}/nfpm.yaml").read_text("utf-8")
+            for browser, cfg in decl["install_targets"]["linux"]["browsers"].items():
+                self.assertIn(f"browser-native-hosts/linux/{host_name}.{browser}.json", nfpm_text)
+                self.assertIn(cfg["manifest_path"], nfpm_text)
+
+        macos_post = (ROOT / "deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
+        for browser, cfg in decl["install_targets"]["macos"]["browsers"].items():
+            self.assertIn(f"{host_name}.{browser}.json", macos_post)
+            self.assertIn(str(pathlib.PurePosixPath(cfg["manifest_path"]).parent), macos_post)
+
 
 if __name__ == "__main__":
     unittest.main()

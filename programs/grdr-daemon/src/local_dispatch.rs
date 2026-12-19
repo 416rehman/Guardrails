@@ -120,6 +120,32 @@ pub fn handle_authenticated_client<S: FrameStream>(
                     break;
                 }
             }
+            Some(WirePayload::BrowserHelloRequest(req))
+                if service == EndpointServiceKind::Decide =>
+            {
+                let reply = browser_reply(
+                    crate::browser_host::handle_browser_hello(state, &req, &client.principal),
+                    WirePayload::BrowserHelloResponse,
+                );
+                if chan
+                    .send_frame(WireFrame::with_payload(stream_id, 0, reply))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Some(WirePayload::BrowserEvent(req)) if service == EndpointServiceKind::Decide => {
+                let reply = browser_reply(
+                    crate::browser_host::handle_browser_event(state, &req, &client.principal),
+                    WirePayload::BrowserEventAck,
+                );
+                if chan
+                    .send_frame(WireFrame::with_payload(stream_id, 0, reply))
+                    .is_err()
+                {
+                    break;
+                }
+            }
             Some(WirePayload::LocalRequest(mut req)) if service == EndpointServiceKind::Local => {
                 let resp =
                     dispatch_with_access(&req, state, client.local_access, &client.principal);
@@ -152,6 +178,17 @@ pub fn handle_authenticated_client<S: FrameStream>(
             }
             None => break,
         }
+    }
+}
+
+fn browser_reply<T>(result: Result<T, String>, wrap: fn(T) -> WirePayload) -> WirePayload {
+    match result {
+        Ok(frame) => wrap(frame),
+        Err(err) => WirePayload::Error(ErrorFrame {
+            code: crate::browser_host::CODE_BROWSER_HOST.to_owned(),
+            message: scrub_p8_text(&err),
+            retryable: false,
+        }),
     }
 }
 

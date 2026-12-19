@@ -15,6 +15,7 @@ export const NATIVE_PROTOCOL_VERSION = 1;
 export const MAX_NATIVE_MESSAGE_BYTES = 1_048_576;
 export const DEFAULT_DECIDE_BUDGET_MS = 300;
 export const DEFAULT_HELLO_TIMEOUT_MS = 1_500;
+const EVENT_ACK_TIMEOUT_MS = 2_000;
 const MAX_ANNOTATION_BYTES = 4_096;
 
 export interface NativeHelloMessage {
@@ -62,7 +63,22 @@ export interface NativeHelloAckMessage {
   type: "hello";
   protocol_version?: number;
   host_version?: string;
+  device_id?: string;
+  policy_revision?: string;
+  policy_epoch?: number;
+  floor_digest?: string;
+  policy_digest?: string;
+  floor_signer_key_id?: string;
+  floor_signature_b64?: string;
+  fail_closed_on_degraded?: boolean;
   ui_locale?: string;
+}
+
+export interface NativeHostBridgeCallbacks {
+  onConnected?: (ack: NativeHelloAckMessage) => void;
+  onDisconnected?: (
+    reason: "host_missing" | "host_disconnected" | "timeout" | "protocol_error",
+  ) => void;
 }
 
 export interface NativeVerdictMessage {
@@ -143,23 +159,17 @@ export class NativeFrameDecoder {
   }
 }
 
+function optString(v: unknown): string | undefined {
+  return typeof v === "string" ? v : undefined;
+}
+
 export function validateNativeVerdictMessage(raw: unknown): NativeVerdictMessage | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return null;
-  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  if (obj.type !== "verdict") {
-    return null;
-  }
-  if (typeof obj.request_id !== "string" || obj.request_id.length === 0) {
-    return null;
-  }
-  if (obj.verdict !== "allow" && obj.verdict !== "step_up" && obj.verdict !== "deny") {
-    return null;
-  }
-  if (typeof obj.rule_id !== "string" || typeof obj.reason !== "string") {
-    return null;
-  }
+  if (obj.type !== "verdict") return null;
+  if (typeof obj.request_id !== "string" || obj.request_id.length === 0) return null;
+  if (obj.verdict !== "allow" && obj.verdict !== "step_up" && obj.verdict !== "deny") return null;
+  if (typeof obj.rule_id !== "string" || typeof obj.reason !== "string") return null;
   return {
     type: "verdict",
     request_id: obj.request_id,
@@ -167,24 +177,29 @@ export function validateNativeVerdictMessage(raw: unknown): NativeVerdictMessage
     rule_id: obj.rule_id,
     reason: obj.reason,
     ttl_ms: typeof obj.ttl_ms === "number" ? obj.ttl_ms : undefined,
-    ui_locale: typeof obj.ui_locale === "string" ? obj.ui_locale : undefined,
-    host_version: typeof obj.host_version === "string" ? obj.host_version : undefined,
+    ui_locale: optString(obj.ui_locale),
+    host_version: optString(obj.host_version),
   };
 }
 
-function validateNativeHelloAck(raw: unknown): NativeHelloAckMessage | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return null;
-  }
+export function validateNativeHelloAck(raw: unknown): NativeHelloAckMessage | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  if (obj.type !== "hello") {
-    return null;
-  }
+  if (obj.type !== "hello") return null;
   return {
     type: "hello",
     protocol_version: typeof obj.protocol_version === "number" ? obj.protocol_version : undefined,
-    host_version: typeof obj.host_version === "string" ? obj.host_version : undefined,
-    ui_locale: typeof obj.ui_locale === "string" ? obj.ui_locale : undefined,
+    host_version: optString(obj.host_version),
+    device_id: optString(obj.device_id),
+    policy_revision: optString(obj.policy_revision),
+    policy_epoch: typeof obj.policy_epoch === "number" ? obj.policy_epoch : undefined,
+    floor_digest: optString(obj.floor_digest),
+    policy_digest: optString(obj.policy_digest),
+    floor_signer_key_id: optString(obj.floor_signer_key_id),
+    floor_signature_b64: optString(obj.floor_signature_b64),
+    fail_closed_on_degraded:
+      typeof obj.fail_closed_on_degraded === "boolean" ? obj.fail_closed_on_degraded : undefined,
+    ui_locale: optString(obj.ui_locale),
   };
 }
 
@@ -253,6 +268,7 @@ export interface NativePortLike {
 export class NativeHostBridge {
   private port: NativePortLike | null = null;
   private helloTimer: ReturnType<typeof setTimeout> | null = null;
+  private callbacks: NativeHostBridgeCallbacks = {};
   private status: NativeHostStatus = {
     kind: "degraded",
     reason: "host_missing",
@@ -263,6 +279,15 @@ export class NativeHostBridge {
     string,
     { resolve: (verdict: NativeVerdictMessage | null) => void; timer: ReturnType<typeof setTimeout> }
   >();
+  private pendingEvent: {
+    id: string;
+    resolve: (accepted: boolean) => void;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+
+  setCallbacks(callbacks: NativeHostBridgeCallbacks): void {
+    this.callbacks = callbacks;
+  }
 
   getStatus(): NativeHostStatus {
     return this.status;
@@ -282,40 +307,37 @@ export class NativeHostBridge {
     try {
       nextPort = connector(NATIVE_HOST_NAME);
     } catch (err) {
-      this.status = {
-        kind: "degraded",
-        reason: "host_missing",
-        errorCode: "GRDR-EXT-0104",
-        message: err instanceof Error ? err.message : "Failed connecting to grdr.browser host.",
-      };
+      this.markDegraded(
+        "host_missing",
+        "GRDR-EXT-0104",
+        err instanceof Error ? err.message : "Failed connecting to grdr.browser host.",
+      );
       return this.status;
     }
 
     if (!nextPort) {
-      this.status = {
-        kind: "degraded",
-        reason: "host_missing",
-        errorCode: "GRDR-EXT-0104",
-        message: "Native messaging host API unavailable; running in local Wasm floor mode.",
-      };
+      this.markDegraded(
+        "host_missing",
+        "GRDR-EXT-0104",
+        "Native messaging host API unavailable; running in local Wasm floor mode.",
+      );
       return this.status;
     }
 
     this.port = nextPort;
     nextPort.onMessage.addListener((msg) => {
-      this.handleInbound(msg);
+      if (this.port === nextPort) {
+        this.handleInbound(msg);
+      }
     });
     nextPort.onDisconnect.addListener(() => {
+      if (this.port !== nextPort) return;
       this.clearHelloTimer();
       const reasonMsg = lastErrorMessage?.() || "Native messaging host disconnected.";
       this.port = null;
-      this.status = {
-        kind: "degraded",
-        reason: "host_disconnected",
-        errorCode: "GRDR-EXT-0105",
-        message: reasonMsg,
-      };
       this.flushPending(null);
+      this.finishEvent(false);
+      this.markDegraded("host_disconnected", "GRDR-EXT-0105", reasonMsg);
     });
 
     const hello: NativeHelloMessage = {
@@ -332,51 +354,59 @@ export class NativeHostBridge {
     try {
       nextPort.postMessage(hello);
       this.helloTimer = setTimeout(() => {
-        if (this.status.kind === "connecting") {
-          this.status = {
-            kind: "degraded",
-            reason: "timeout",
-            errorCode: "GRDR-EXT-0108",
-            message: "Native host grdr.browser hello handshake timed out; local Wasm floor active.",
-          };
+        if (this.port === nextPort && this.status.kind === "connecting") {
+          this.disconnect();
+          this.markDegraded(
+            "timeout",
+            "GRDR-EXT-0108",
+            "Native host grdr.browser hello handshake timed out; local Wasm floor active.",
+          );
         }
       }, helloTimeoutMs);
     } catch (err) {
       this.clearHelloTimer();
       this.port = null;
-      this.status = {
-        kind: "degraded",
-        reason: "protocol_error",
-        errorCode: "GRDR-EXT-0106",
-        message: err instanceof Error ? err.message : "Failed sending native hello.",
-      };
+      this.markDegraded(
+        "protocol_error",
+        "GRDR-EXT-0106",
+        err instanceof Error ? err.message : "Failed sending native hello.",
+      );
     }
     return this.status;
   }
 
   disconnect(): void {
     this.clearHelloTimer();
-    if (this.port?.disconnect) {
+    const current = this.port;
+    this.port = null;
+    if (current?.disconnect) {
       try {
-        this.port.disconnect();
+        current.disconnect();
       } catch {
         // Ignore teardown disconnect failure on closed port.
       }
     }
-    this.port = null;
     this.flushPending(null);
+    this.finishEvent(false);
   }
 
-  sendEvent(event: NativeEventMessage): boolean {
-    if (!this.port || this.status.kind !== "connected") {
-      return false;
+  sendEvent(event: NativeEventMessage, id: string): Promise<boolean> {
+    const port = this.port;
+    if (!port || this.status.kind !== "connected" || this.pendingEvent) {
+      return Promise.resolve(false);
     }
-    try {
-      this.port.postMessage(event);
-      return true;
-    } catch {
-      return false;
-    }
+    return new Promise((resolve) => {
+      this.pendingEvent = {
+        id,
+        resolve,
+        timer: setTimeout(() => this.retryEventDelivery(), EVENT_ACK_TIMEOUT_MS),
+      };
+      try {
+        port.postMessage({ ...event, event_id: id });
+      } catch {
+        this.retryEventDelivery();
+      }
+    });
   }
 
   requestDecision(
@@ -389,12 +419,6 @@ export class NativeHostBridge {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(message.request_id);
-        this.status = {
-          kind: "degraded",
-          reason: "timeout",
-          errorCode: "GRDR-EXT-0107",
-          message: `Native host decide exceeded ${budgetMs}ms budget; fallback to local Wasm floor.`,
-        };
         resolve(null);
       }, budgetMs);
       this.pending.set(message.request_id, { resolve, timer });
@@ -403,15 +427,24 @@ export class NativeHostBridge {
       } catch {
         clearTimeout(timer);
         this.pending.delete(message.request_id);
-        this.status = {
-          kind: "degraded",
-          reason: "host_disconnected",
-          errorCode: "GRDR-EXT-0105",
-          message: "Native host port threw during decide dispatch.",
-        };
+        this.disconnect();
+        this.markDegraded(
+          "host_disconnected",
+          "GRDR-EXT-0105",
+          "Native host port threw during decide dispatch.",
+        );
         resolve(null);
       }
     });
+  }
+
+  private markDegraded(
+    reason: "host_missing" | "host_disconnected" | "timeout" | "protocol_error",
+    errorCode: string,
+    message: string,
+  ): void {
+    this.status = { kind: "degraded", reason, errorCode, message };
+    this.callbacks.onDisconnected?.(reason);
   }
 
   private clearHelloTimer(): void {
@@ -422,6 +455,17 @@ export class NativeHostBridge {
   }
 
   private handleInbound(raw: unknown): void {
+    if (raw && typeof raw === "object" && "type" in raw && raw.type === "event_ack") {
+      if (this.pendingEvent && "event_id" in raw && raw.event_id === this.pendingEvent.id) {
+        if ("accepted" in raw && raw.accepted === true) {
+          this.finishEvent(true);
+        } else {
+          this.retryEventDelivery();
+        }
+      }
+      return;
+    }
+
     const helloAck = validateNativeHelloAck(raw);
     if (helloAck) {
       this.clearHelloTimer();
@@ -431,7 +475,14 @@ export class NativeHostBridge {
         protocolVersion: helloAck.protocol_version ?? NATIVE_PROTOCOL_VERSION,
         uiLocale: helloAck.ui_locale ?? "en",
         connectedAtMs: Date.now(),
+        deviceId: helloAck.device_id ?? null,
+        policyRevision: helloAck.policy_revision ?? null,
+        policyEpoch: helloAck.policy_epoch ?? null,
+        floorDigest: helloAck.floor_digest ?? null,
+        policyDigest: helloAck.policy_digest ?? null,
+        failClosedOnDegraded: helloAck.fail_closed_on_degraded,
       };
+      this.callbacks.onConnected?.(helloAck);
       return;
     }
 
@@ -469,5 +520,23 @@ export class NativeHostBridge {
       waiter.resolve(value);
       this.pending.delete(id);
     }
+  }
+
+  private finishEvent(accepted: boolean): void {
+    const pending = this.pendingEvent;
+    if (pending) {
+      this.pendingEvent = null;
+      clearTimeout(pending.timer);
+      pending.resolve(accepted);
+    }
+  }
+
+  private retryEventDelivery(): void {
+    this.disconnect();
+    this.markDegraded(
+      "host_disconnected",
+      "GRDR-EXT-0105",
+      "Native messaging host did not accept the browser event.",
+    );
   }
 }
