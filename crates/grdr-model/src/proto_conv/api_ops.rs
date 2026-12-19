@@ -15,7 +15,7 @@ use super::enums::{
 use super::resources::{
     artifact_to_proto, attempt_to_proto, device_to_proto, receipt_to_proto, session_to_proto,
 };
-use super::resources_ops::{finding_to_proto, kill_switch_to_proto, user_to_proto};
+use super::resources_ops::{finding_to_proto, user_to_proto};
 use crate::{
     BrowserAppPolicy, ConnectConfigResponse, DeploymentKey, HealthResponse, IntegrationEntry,
     LiveEvent, MdmRenderResponse, OverviewResponse, QueryCellValue, QuerySampleResponse,
@@ -65,7 +65,7 @@ pub fn overview_to_proto(
         pending_approvals: u64::try_from(o.pending_approvals).unwrap_or(u64::MAX),
         open_findings: u64::try_from(o.open_findings).unwrap_or(u64::MAX),
         open_incidents: u64::try_from(o.open_incidents).unwrap_or(u64::MAX),
-        kill_switch: Some(kill_switch_to_proto(&o.kill_switch)),
+        active_containments: u64::try_from(o.active_containments).unwrap_or(u64::MAX),
         tiles: o
             .tiles
             .iter()

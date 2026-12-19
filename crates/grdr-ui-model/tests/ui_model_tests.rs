@@ -43,7 +43,7 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
         device_name: "mbp-dev".to_owned(),
         daemon_version: Some("0.2.0".to_owned()),
         organization_name: Some("Acme Security".to_owned()),
-        kill_switch_active: false,
+        contained: false,
         daemon_degraded_reason: None,
         stale_bundle: Some(false),
         spool_backlog: 0,

@@ -202,7 +202,12 @@ fn manifest_confirm_classes_match_rest_routes_and_proto_descriptors() {
         assert_eq!(ep.confirm_class(), ConfirmClass::None, "op `{op_id}`");
     }
 
-    for op_id in ["put_kill_switch", "delete_rule", "delete_deployment_key"] {
+    for op_id in [
+        "create_containment",
+        "release_containment",
+        "delete_rule",
+        "delete_deployment_key",
+    ] {
         let ep = endpoints
             .iter()
             .find(|e| e.operation_id == op_id)

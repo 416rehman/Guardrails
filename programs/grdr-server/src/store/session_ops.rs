@@ -57,12 +57,12 @@ impl AppState {
                 .unwrap_or_else(|| session::SessionRuleState::new(attempt.session_id.clone()));
             let mut receipt = {
                 let packs = guard.packs_for(&org_id).to_vec();
-                let kill_switch = guard.kill_switch_for(&org_id).clone();
+                let containments = guard.containments_for(&org_id).to_vec();
                 policy::evaluate_with_session(
                     &attempt,
                     &packs,
                     &mut guard.grants,
-                    &kill_switch,
+                    &containments,
                     &mut sess_state,
                     now,
                 )

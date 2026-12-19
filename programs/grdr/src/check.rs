@@ -9,9 +9,7 @@ use std::process::ExitCode;
 
 use grdr_agents::detect_hostname;
 use grdr_core::policy;
-use grdr_model::{
-    ActionAttempt, ActionClass, ControlPoint, DecisionReceipt, KillSwitchState, Verdict,
-};
+use grdr_model::{ActionAttempt, ActionClass, ControlPoint, DecisionReceipt, Verdict};
 use grdr_wire::messages::{
     EndpointServiceKind, LocalCommandKind, LocalResponseFrame, RuleModeAppliedFrame,
     SetRuleModeFrame,
@@ -118,13 +116,7 @@ pub(crate) fn evaluate_via_daemon_or_offline(
         Err(IpcCallError::Unreachable(_)) if profile == Profile::User => {
             let packs = vec![policy::essentials_pack()];
             Ok((
-                policy::evaluate(
-                    attempt,
-                    &packs,
-                    &[],
-                    &KillSwitchState::Inactive,
-                    attempt.timestamp,
-                ),
+                policy::evaluate(attempt, &packs, &[], &[], attempt.timestamp),
                 "offline-essentials",
             ))
         }

@@ -13,7 +13,6 @@ export type SessionLabel =
   | "repeated_denials"
   | "tainted_exfil_risk";
 export type KillScope = "session" | "device" | "organisation";
-export type KillAction = "freeze" | "kill" | "release";
 export type IdentityMode = "named" | "pseudonymous";
 export type RiskTier = "low" | "elevated" | "high" | "critical";
 export type ArtifactKind = "skill" | "rule" | "plugin" | "command" | "subagent";
@@ -344,11 +343,6 @@ export interface Incident {
   last_seen: string;
 }
 
-export type KillSwitchState =
-  | { state: "inactive" }
-  | { state: "frozen"; scope: KillScope; target_id: string; reason: string; issued_at: string; expires_at: string }
-  | { state: "killed"; scope: KillScope; target_id: string; reason: string; issued_at: string };
-
 export interface ReplaySample {
   attempt_id: string;
   session_id: string;
@@ -416,7 +410,7 @@ export interface OverviewResponse {
   pending_approvals: number;
   open_findings: number;
   open_incidents?: number;
-  kill_switch: KillSwitchState;
+  active_containments: number;
   tiles: InsightTile[];
   setup_steps: SetupStep[];
 }

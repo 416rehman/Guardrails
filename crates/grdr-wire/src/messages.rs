@@ -355,9 +355,9 @@ pub struct DaemonHealthSummary {
     pub rss_bytes: u64,
     #[prost(uint64, tag = "11")]
     pub receipts_total: u64,
-    /// True while the daemon's kill switch holds the device frozen or killed.
+    /// True while a containment record holds this device frozen or killed.
     #[prost(bool, tag = "12")]
-    pub kill_switch_active: bool,
+    pub contained: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

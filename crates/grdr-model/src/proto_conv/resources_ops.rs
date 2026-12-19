@@ -6,15 +6,15 @@ use grdr_proto::common as pb;
 use super::enums::{
     action_class_to_proto, approval_grade_to_proto, finding_class_to_proto,
     finding_lifecycle_to_proto, finding_severity_to_proto, grant_scope_to_proto,
-    identity_mode_to_proto, kill_scope_to_proto, proto_to_action_class, proto_to_approval_grade,
-    proto_to_finding_class, proto_to_finding_lifecycle, proto_to_finding_severity,
-    proto_to_grant_scope, risk_tier_to_proto, session_label_to_proto, validate_other_label,
+    identity_mode_to_proto, proto_to_action_class, proto_to_approval_grade, proto_to_finding_class,
+    proto_to_finding_lifecycle, proto_to_finding_severity, proto_to_grant_scope,
+    risk_tier_to_proto, session_label_to_proto, validate_other_label,
 };
 use super::pack::rule_to_proto;
 use super::resources::parse_ts;
 use crate::{
     ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry, Finding, FindingClass,
-    FindingLifecycle, Grant, GrantScope, Incident, KillSwitchState, OrgPrivacyConfig, UserProfile,
+    FindingLifecycle, Grant, GrantScope, Incident, OrgPrivacyConfig, UserProfile,
 };
 
 pub fn grant_to_proto(g: &Grant) -> pb::Grant {
@@ -208,72 +208,6 @@ pub fn audit_to_proto(a: &AuditEntry) -> pb::AuditEntry {
                 after: change.after.as_ref().map(rule_to_proto),
             })
         }),
-    }
-}
-
-pub fn kill_switch_to_proto(k: &KillSwitchState) -> pb::KillSwitchState {
-    match k {
-        KillSwitchState::Inactive => pb::KillSwitchState {
-            state: pb::KillState::Inactive as i32,
-            scope: None,
-            target_id: None,
-            reason: None,
-            issued_at: None,
-            expires_at: None,
-        },
-        KillSwitchState::Frozen {
-            scope,
-            target_id,
-            reason,
-            issued_at,
-            expires_at,
-        } => pb::KillSwitchState {
-            state: pb::KillState::Frozen as i32,
-            scope: Some(kill_scope_to_proto(*scope)),
-            target_id: Some(target_id.clone()),
-            reason: Some(reason.clone()),
-            issued_at: Some(issued_at.to_string()),
-            expires_at: Some(expires_at.to_string()),
-        },
-        KillSwitchState::Killed {
-            scope,
-            target_id,
-            reason,
-            issued_at,
-        } => pb::KillSwitchState {
-            state: pb::KillState::Killed as i32,
-            scope: Some(kill_scope_to_proto(*scope)),
-            target_id: Some(target_id.clone()),
-            reason: Some(reason.clone()),
-            issued_at: Some(issued_at.to_string()),
-            expires_at: None,
-        },
-    }
-}
-
-pub fn proto_to_kill_switch(k: pb::KillSwitchState) -> Result<KillSwitchState, String> {
-    let state = pb::KillState::try_from(k.state).unwrap_or(pb::KillState::Inactive);
-    match state {
-        pb::KillState::Frozen => Ok(KillSwitchState::Frozen {
-            scope: k
-                .scope
-                .and_then(super::enums::proto_to_kill_scope)
-                .unwrap_or(crate::KillScope::Organisation),
-            target_id: k.target_id.unwrap_or_default(),
-            reason: k.reason.unwrap_or_default(),
-            issued_at: parse_ts(k.issued_at.as_deref().unwrap_or_default())?,
-            expires_at: parse_ts(k.expires_at.as_deref().unwrap_or_default())?,
-        }),
-        pb::KillState::Killed => Ok(KillSwitchState::Killed {
-            scope: k
-                .scope
-                .and_then(super::enums::proto_to_kill_scope)
-                .unwrap_or(crate::KillScope::Organisation),
-            target_id: k.target_id.unwrap_or_default(),
-            reason: k.reason.unwrap_or_default(),
-            issued_at: parse_ts(k.issued_at.as_deref().unwrap_or_default())?,
-        }),
-        _ => Ok(KillSwitchState::Inactive),
     }
 }
 

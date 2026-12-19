@@ -13,6 +13,10 @@ pub(crate) mod connect_demo;
 mod connect_mdm;
 pub(crate) mod connect_mdm_scripts;
 mod connector_ingest;
+pub(crate) mod containment_delivery;
+mod containment_ops;
+#[cfg(test)]
+mod containment_tests;
 mod decision_state;
 #[cfg(test)]
 pub(crate) use decision_state::record_attempt_and_receipt;

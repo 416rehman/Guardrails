@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useContext, useMemo, useState } from "react";
-import type {
-  Device,
-  KillScope,
-  KillSwitchState,
-  SessionSummary,
-} from "@grdr/api";
-import { capitalizeLabel, pluralize, presentAgentName } from "@grdr/i18n";
+import type { Device, KillScope, SessionSummary } from "@grdr/api";
+import { presentAgentName } from "@grdr/i18n";
 import {
-  Badge,
-  Banner,
   Button,
   Card,
   GrdrIcon,
@@ -31,7 +24,6 @@ import {
 } from "../consoleState";
 import {
   isTriggerConfirmed,
-  KillSwitchReleaseDialog,
   ScopedKillSwitchDialog,
   type KillSwitchTriggerResult,
 } from "./KillSwitchDialogs";
@@ -57,7 +49,6 @@ export type KillSwitchFlow =
     };
 
 export function KillSwitchSection({
-  killSwitch,
   devices,
   sessions,
   savedSelection = EMPTY_KILL_SELECTION,
@@ -71,7 +62,6 @@ export function KillSwitchSection({
   onFlowChange,
   onTrigger,
 }: {
-  killSwitch: KillSwitchState;
   devices?: Device[];
   sessions?: SessionSummary[];
   savedSelection?: KillSwitchSelection;
@@ -84,7 +74,7 @@ export function KillSwitchSection({
   onKillReasonChange: (reason: string) => void;
   onFlowChange: (next: KillSwitchFlow) => void;
   onTrigger: (
-    action: "freeze" | "kill" | "release",
+    action: "freeze" | "kill",
     selection?: KillSwitchSelection,
     typedText?: string,
   ) => Promise<KillSwitchTriggerResult>;
@@ -93,9 +83,6 @@ export function KillSwitchSection({
   const resolvedDevices = devices ?? workspace?.snapshot.devices ?? [];
   const resolvedSessions = sessions ?? workspace?.snapshot.sessions ?? [];
   const [inlinePhrase, setInlinePhrase] = useState("");
-  const [releaseDialog, setReleaseDialog] = useState<
-    { kind: "closed" } | { kind: "open"; phrase: string }
-  >({ kind: "closed" });
   const catalog = useMemo(
     () => deriveKillSwitchCatalog(resolvedDevices, resolvedSessions),
     [resolvedDevices, resolvedSessions],
@@ -141,13 +128,6 @@ export function KillSwitchSection({
     }
     return [];
   }, [scope, resolvedSessions, resolvedDevices, targetId]);
-
-  const activeBannerTitle =
-    killSwitch.state === "inactive"
-      ? ""
-      : killSwitch.scope === "organisation"
-        ? `Active fleet-wide organisation containment (${pluralize(resolvedDevices.length, "enrolled endpoint")}): ${killSwitch.reason}`
-        : `Active ${killSwitch.scope} containment (target ${killSwitch.target_id}): ${killSwitch.reason}`;
 
   function openModal() {
     const savedCount =
@@ -204,24 +184,10 @@ export function KillSwitchSection({
     <>
       <Card padding={3}>
         <VStack gap={3}>
-          <HStack justify="between" align="center">
-            <HStack gap={2} align="center">
-              <GrdrIcon name="shield-off" size={16} />
-              <Heading level={2}>Scoped kill switch</Heading>
-            </HStack>
-            <Badge
-              variant={killSwitch.state === "inactive" ? "success" : "error"}
-              label={capitalizeLabel(killSwitch.state)}
-            />
+          <HStack gap={2} align="center">
+            <GrdrIcon name="shield-off" size={16} />
+            <Heading level={2}>Contain a target</Heading>
           </HStack>
-
-          {killSwitch.state !== "inactive" && (
-            <Banner
-              status="error"
-              title={activeBannerTitle}
-              collapsible={false}
-            />
-          )}
 
           <div className="form-grid">
             <GrdrSelect
@@ -306,13 +272,6 @@ export function KillSwitchSection({
                 label="Lock down controls"
                 onClick={openModal}
               />
-              {killSwitch.state !== "inactive" && (
-                <Button
-                  variant="primary"
-                  label="Release"
-                  onClick={() => setReleaseDialog({ kind: "open", phrase: "" })}
-                />
-              )}
             </div>
           </div>
         </VStack>
@@ -333,15 +292,6 @@ export function KillSwitchSection({
         onFlowChange={onFlowChange}
         onUpdateSelections={updateSelections}
         onTriggerKill={(selection, typedText) => onTrigger("kill", selection, typedText)}
-      />
-
-      <KillSwitchReleaseDialog
-        isOpen={releaseDialog.kind === "open"}
-        killSwitch={killSwitch}
-        phrase={releaseDialog.kind === "open" ? releaseDialog.phrase : ""}
-        onChangePhrase={(phrase) => setReleaseDialog({ kind: "open", phrase })}
-        onClose={() => setReleaseDialog({ kind: "closed" })}
-        onConfirmRelease={(typedText) => onTrigger("release", undefined, typedText)}
       />
     </>
   );

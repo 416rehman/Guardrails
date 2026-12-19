@@ -14,9 +14,9 @@ rpo: 0m
 
 ## Actions
 
-1. Issue bounded kill-switch activation via Response RPC (`KillSwitchState`), verifying epoch increment (`kill_switch_epoch`) in endpoint receipts.
+1. Freeze or kill each target with the Response RPC `SetContainment`. Every target gets its own containment record, so containing a second machine never ends the first. Watch the record move from `pending` to `in_force` once the endpoint confirms it; a record still `pending` after `kill_delivery_max_s` raises a Finding for the device that has not confirmed it.
 2. Confirm hook and MCP proxy fail closed (`Block`) across targeted sessions.
-3. Preserve forensic audit chains and collect a support bundle (`grdr support-bundle`) prior to clearing containment state.
+3. Preserve forensic audit chains and collect a support bundle (`grdr support-bundle`) prior to releasing a record with `ReleaseContainment`. A release ends one record and leaves the others in force.
 
 ## Verification
 

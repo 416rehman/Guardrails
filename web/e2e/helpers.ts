@@ -245,3 +245,28 @@ export async function rpcConfirmedPost(
   }
   return Object.fromEntries(Object.entries(parsed));
 }
+
+/** Releases every pending or in-force containment record of the console's organisation. */
+export async function releaseAllContainments(
+  request: APIRequestContext,
+  reason: string,
+): Promise<void> {
+  const listed = await rpcPost(
+    request,
+    "/grdr.api.response.v1alpha1.ResponseService/ListContainments",
+    { pageSize: 200 },
+  );
+  const records = Array.isArray(listed.containments) ? listed.containments : [];
+  for (const item of records) {
+    const record = item as Record<string, unknown>;
+    const status = String(record.status ?? "");
+    if (typeof record.id === "string" && /pending|in_force/i.test(status)) {
+      await rpcConfirmedPost(
+        request,
+        "/grdr.api.response.v1alpha1.ResponseService/ReleaseContainment",
+        { id: record.id, reason },
+        "release",
+      );
+    }
+  }
+}

@@ -2,7 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, type Device, type PolicyPack, type SessionDetailResponse, type SessionSummary } from "@grdr/api";
+import {
+  api,
+  type ContainmentRecord,
+  type Device,
+  type PolicyPack,
+  type SessionDetailResponse,
+  type SessionSummary,
+} from "@grdr/api";
 import { GrdrThemeProvider } from "@grdr/ui";
 import { QueryClient, QueryClientProvider } from "../apps/console/src/queries";
 import {
@@ -572,7 +579,7 @@ describe("W4-2 console state, policy projection, kill-switch, and clustering hel
     });
   });
 
-  it("discards cancelled kill-switch modal drafts and keeps inline scope edits across SSE killSwitch object refreshes", async () => {
+  it("discards cancelled kill-switch modal drafts and keeps inline scope edits across SSE containment refreshes", async () => {
     const emptyPaged = {
       items: [],
       page_info: {
@@ -608,12 +615,21 @@ describe("W4-2 console state, policy projection, kill-switch, and clustering hel
       }),
     ];
 
-    const killV1 = {
-      state: "killed" as const,
-      scope: "device" as const,
+    const killV1: ContainmentRecord = {
+      id: "cnt-1",
+      scope: "device",
       target_id: "dev-1",
+      action: "kill",
       reason: "Containment",
+      actor: "responder",
       issued_at: "2026-11-27T10:00:00Z",
+      expires_at: null,
+      status: "pending",
+      enforced_at: null,
+      released_at: null,
+      released_by: null,
+      expired_at: null,
+      device_acks: [],
     };
 
     const { rerender } = render(
@@ -625,7 +641,7 @@ describe("W4-2 console state, policy projection, kill-switch, and clustering hel
             incidents={[]}
             findings={[]}
             devices={devices}
-            killSwitch={killV1}
+            containments={[killV1]}
             defaultSessionId="sess-1"
             onUpdated={() => {}}
           />
@@ -647,7 +663,7 @@ describe("W4-2 console state, policy projection, kill-switch, and clustering hel
             incidents={[]}
             findings={[]}
             devices={devices}
-            killSwitch={{ ...killV1 }}
+            containments={[{ ...killV1 }]}
             defaultSessionId="sess-1"
             onUpdated={() => {}}
           />

@@ -184,21 +184,36 @@
       "confirm": "consequence"
     },
     {
-      "operation_id": "get_kill_switch",
+      "operation_id": "list_containments",
       "method": "get",
-      "path": "/kill-switch",
-      "summary": "Get kill switch state",
+      "path": "/containments",
+      "summary": "List freeze and kill records with their state",
       "permission": "finding.read",
-      "etag": "kill_switch"
+      "items_field": "containments",
+      "paginated": true,
+      "etag": "containments",
+      "rpc_method": "/grdr.api.response.v1alpha1.ResponseService/ListContainments"
     },
     {
-      "operation_id": "put_kill_switch",
-      "method": "put",
-      "path": "/kill-switch",
-      "summary": "Update kill switch state",
+      "operation_id": "create_containment",
+      "method": "post",
+      "path": "/containments",
+      "summary": "Freeze or kill one session, device or organisation",
       "permission": "response.execute",
       "idempotent": true,
-      "etag": "kill_switch",
+      "etag": "containments",
+      "confirm": "typed"
+    },
+    {
+      "operation_id": "release_containment",
+      "method": "post",
+      "path": "/containments/{id}:release",
+      "summary": "Release one containment record",
+      "permission": "response.execute",
+      "idempotent": true,
+      "route": "/containments/{action_path}",
+      "handler": "containment_action",
+      "etag": "containments",
       "confirm": "typed"
     },
     {

@@ -98,7 +98,8 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
     let mut scoped = StoreData {
         packs: data.packs_for(org).to_vec(),
         privacy: data.org_privacy(org).clone(),
-        kill_switch: data.kill_switch_for(org).clone(),
+        containments_by_org: std::iter::once((org.to_owned(), data.containments_for(org).to_vec()))
+            .collect(),
         integrations: data.integrations_for(org).to_vec(),
         held_ceiling: data.held_ceiling,
         ..StoreData::default()

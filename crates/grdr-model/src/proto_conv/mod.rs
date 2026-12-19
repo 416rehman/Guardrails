@@ -3,6 +3,7 @@
 
 pub mod api_ops;
 pub mod bounds;
+pub mod containment;
 pub mod enums;
 pub mod enums_ops;
 pub mod pack;
@@ -13,6 +14,7 @@ pub mod workload;
 pub use crate::MAX_OTHER_LABEL_CHARS;
 pub use api_ops::*;
 pub use bounds::{capped_collect, proto_to_spki_pins};
+pub use containment::*;
 pub use enums::*;
 pub use pack::*;
 pub use resources::*;

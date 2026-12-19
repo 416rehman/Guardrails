@@ -303,12 +303,16 @@ pub(crate) fn try_build_console_router_with_federation(
             get(rpc::response::list_incidents).post(rpc::response::list_incidents),
         )
         .route(
-            "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
-            get(rpc::response::get_kill_switch).post(rpc::response::get_kill_switch),
+            "/grdr.api.response.v1alpha1.ResponseService/ListContainments",
+            get(rpc::response::list_containments).post(rpc::response::list_containments),
         )
         .route(
-            "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
-            post(rpc::response::set_kill_switch),
+            "/grdr.api.response.v1alpha1.ResponseService/SetContainment",
+            post(rpc::response::set_containment),
+        )
+        .route(
+            "/grdr.api.response.v1alpha1.ResponseService/ReleaseContainment",
+            post(rpc::response::release_containment),
         )
         .route(
             "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",

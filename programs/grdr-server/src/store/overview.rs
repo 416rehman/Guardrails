@@ -68,7 +68,11 @@ impl AppState {
             .map(|id| tenant_evidence(&guard, &SingleCtx::new(id), local))
             .unwrap_or_default();
         let packs = guard.packs_for(org_id);
-        let kill_switch = guard.kill_switch_for(org_id).clone();
+        let active_containments = guard
+            .containments_for(org_id)
+            .iter()
+            .filter(|record| record.is_enforcing(Timestamp::now()))
+            .count();
         let now = Timestamp::now();
         let coverage = discover::summarize_coverage(&owned.devices);
         let online_devices = owned.devices.iter().filter(|d| d.online).count();
@@ -235,7 +239,7 @@ impl AppState {
             pending_approvals,
             open_findings,
             open_incidents,
-            kill_switch,
+            active_containments,
             tiles,
             setup_steps,
         }

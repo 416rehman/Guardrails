@@ -8,9 +8,9 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use grdr_model::{
-    ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, DecisionReceipt, Device, Finding,
-    Grant, IntegrationEntry, KillSwitchState, OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack,
-    UpdateReport,
+    ActionAttempt, ApprovalRequest, AuditEntry, BrowserAppPolicy, ContainmentRecord,
+    DecisionReceipt, Device, Finding, Grant, IntegrationEntry, OrgPrivacyConfig, OtlpFanoutConfig,
+    PolicyPack, UpdateReport,
 };
 use grdr_ports::{ErasureReceipt, LakeManifest};
 #[cfg(test)]
@@ -110,9 +110,8 @@ pub struct StoreData {
     pub device_owners: BTreeMap<String, DeviceOwner>,
     #[serde(default)]
     pub rule_authors: BTreeMap<String, RuleAuthor>,
-    pub kill_switch: KillSwitchState,
     #[serde(default)]
-    pub kill_switch_by_org: BTreeMap<String, KillSwitchState>,
+    pub containments_by_org: BTreeMap<String, Vec<ContainmentRecord>>,
     pub audit: Vec<AuditEntry>,
     #[serde(default)]
     pub retained: RetainedHorizons,
@@ -181,11 +180,11 @@ impl StoreData {
         self.operator_ceiling().privacy(self.org_privacy(org_id))
     }
 
-    /// The effective kill-switch state for `org_id`.
-    pub fn kill_switch_for(&self, org_id: &str) -> &KillSwitchState {
-        self.kill_switch_by_org
+    /// Every containment record of `org_id`, newest first.
+    pub fn containments_for(&self, org_id: &str) -> &[ContainmentRecord] {
+        self.containments_by_org
             .get(org_id)
-            .unwrap_or(&self.kill_switch)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The effective integrations slice for `org_id`.
@@ -385,8 +384,7 @@ impl Default for StoreData {
             update_reports: Vec::new(),
             device_owners: BTreeMap::new(),
             rule_authors: BTreeMap::new(),
-            kill_switch: KillSwitchState::Inactive,
-            kill_switch_by_org: BTreeMap::new(),
+            containments_by_org: BTreeMap::new(),
             audit: Vec::new(),
             retained: RetainedHorizons::default(),
             surfaces: surfaces_types::SurfacesGovernanceState::default(),

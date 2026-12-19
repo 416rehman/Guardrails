@@ -563,7 +563,7 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         );
     }
 
-    // New REST endpoints: /v1/ingest, /v1/browser-policies, PUT /v1/kill-switch, and quoted ETags.
+    // New REST endpoints: /v1/ingest, /v1/browser-policies, POST /v1/containments, and quoted ETags.
     let bp_list = console_app
         .clone()
         .oneshot(
@@ -663,7 +663,7 @@ line2"
 }
 
 #[tokio::test]
-async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions() {
+async fn rest_ingest_browser_policy_containment_webhook_gitops_and_rule_actions() {
     let mut principal_tokens = BTreeMap::new();
     principal_tokens.insert(
         "human-admin".into(),
@@ -729,7 +729,7 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
         .unwrap();
     assert_eq!(ingest_resp.status(), StatusCode::UNAUTHORIZED);
 
-    // 2. Invalid update_browser_policy, put_kill_switch, and webhook :send-test payloads rejected.
+    // 2. Invalid update_browser_policy, create_containment, and webhook :send-test payloads rejected.
     let bp_bad = oneshot_confirmed(
         &app,
         axum::http::Method::PUT,
@@ -746,8 +746,8 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
 
     let ks_bad = oneshot_confirmed(
         &app,
-        axum::http::Method::PUT,
-        "/v1/kill-switch",
+        axum::http::Method::POST,
+        "/v1/containments",
         "responder",
         &[
             ("idempotency-key", "idem-ks-bad"),
@@ -904,7 +904,7 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
 }
 
 #[tokio::test]
-async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_hardening() {
+async fn rest_confirmation_bypasses_containment_release_idempotency_and_hardening() {
     let signer = SigningKeypair::from_seed(sha256_digest(b"rest-alice-stepup"));
     let mut principal_tokens = BTreeMap::new();
     principal_tokens.insert(
@@ -1009,14 +1009,14 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
         CODE_CONFIRM_CONSEQUENCE_REQUIRED
     );
 
-    // B1 (Typed REST): PUT /v1/kill-switch, DELETE /v1/rules/{id}, DELETE /v1/deployment-keys/{id}
+    // B1 (Typed REST): POST /v1/containments, DELETE /v1/rules/{id}, DELETE /v1/deployment-keys/{id}
     // all refuse StepUpVerified when X-Grdr-Confirm-Nonce/Typed are absent.
     for (method, uri, body) in [
         (
-            axum::http::Method::PUT,
-            "/v1/kill-switch",
+            axum::http::Method::POST,
+            "/v1/containments",
             serde_json::to_vec(
-                &json!({"action": 2, "scope": 3, "targetId": "*", "reason": "test"}),
+                &json!({"action": "kill", "scope": "organisation", "targetId": "*", "reason": "test"}),
             )
             .unwrap(),
         ),
@@ -1031,7 +1031,7 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
             Vec::new(),
         ),
     ] {
-        let caller = if uri == "/v1/kill-switch" {
+        let caller = if uri == "/v1/containments" {
             "responder"
         } else {
             "human-admin"
@@ -1232,16 +1232,16 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
         .unwrap();
     assert_eq!(pk_bypass.status(), StatusCode::PRECONDITION_FAILED);
 
-    // B2: PUT /v1/kill-switch numeric {"action":3,"scope":3,...} resolves expected_typed_name == "release",
-    // rejects "fleet-kill" with GRDR-AUTH-0012, and executes Release when typed "release".
+    // B2: POST /v1/containments/{id}:release resolves expected_typed_name == "release",
+    // rejects "fleet-kill" with GRDR-AUTH-0012, and executes the release when typed "release".
     let engage_body = serde_json::to_vec(
         &json!({"action": "kill", "scope": "organisation", "targetId": "*", "reason": "drill"}),
     )
     .unwrap();
     let engage_resp = oneshot_confirmed(
         &app,
-        axum::http::Method::PUT,
-        "/v1/kill-switch",
+        axum::http::Method::POST,
+        "/v1/containments",
         "responder",
         &[
             ("idempotency-key", "idem-b2-engage"),
@@ -1251,14 +1251,22 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
     )
     .await;
     assert_eq!(engage_resp.status(), StatusCode::OK);
+    let engage_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(engage_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let release_uri = format!(
+        "/v1/containments/{}:release",
+        engage_json["containment"]["id"].as_str().unwrap()
+    );
 
-    let release_numeric_body =
-        serde_json::to_vec(&json!({"action": 3, "scope": 3, "targetId": "*", "reason": "done"}))
-            .unwrap();
+    let release_numeric_body = serde_json::to_vec(&json!({"reason": "done"})).unwrap();
     let rel_preview = app
         .clone()
         .oneshot(
-            Request::put("/v1/kill-switch")
+            Request::post(&release_uri)
                 .header(header::AUTHORIZATION, "Bearer responder")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(PREVIEW_HEADER, "true")
@@ -1281,7 +1289,7 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
     let rel_wrong = app
         .clone()
         .oneshot(
-            Request::put("/v1/kill-switch")
+            Request::post(&release_uri)
                 .header(header::AUTHORIZATION, "Bearer responder")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header("idempotency-key", "idem-b2-release")
@@ -1307,8 +1315,8 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
     // Retry with same Idempotency-Key + fresh nonce + "release" executes cleanly!
     let rel_ok = oneshot_confirmed(
         &app,
-        axum::http::Method::PUT,
-        "/v1/kill-switch",
+        axum::http::Method::POST,
+        &release_uri,
         "responder",
         &[
             ("idempotency-key", "idem-b2-release"),
@@ -1323,7 +1331,7 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
     let rel_replay = app
         .clone()
         .oneshot(
-            Request::put("/v1/kill-switch")
+            Request::post(&release_uri)
                 .header(header::AUTHORIZATION, "Bearer responder")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header("idempotency-key", "idem-b2-release")

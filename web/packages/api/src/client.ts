@@ -28,7 +28,7 @@ import {
   normHealth,
   normIncident,
   normIntegration,
-  normKillSwitch,
+  normContainmentRecord,
   normMcpServer,
   normMdmRender,
   normOverview,
@@ -64,9 +64,7 @@ import type {
   HealthResponse,
   IdentityMode,
   Incident,
-  KillAction,
   KillScope,
-  KillSwitchState,
   McpInventoryItem,
   McpServerEntry,
   Mode,
@@ -83,6 +81,11 @@ import type {
   UserDetailResponse,
   UserProfile,
 } from "./types";
+import type {
+  ContainmentRecord,
+  ReleaseContainmentRequest,
+  SetContainmentRequest,
+} from "./types-containment";
 import type {
   BrowserAppPolicy,
   BrowserDlpClass,
@@ -383,27 +386,35 @@ export const api = {
     return normFinding(rec(res.finding ?? res));
   },
 
-  getKillSwitch: async (): Promise<KillSwitchState> => {
-    const res = await connectGet<Raw>(CONNECT_PATHS.getKillSwitch);
-    return normKillSwitch(rec(res.killSwitch ?? res.kill_switch ?? res));
+  listContainmentsPage: async (query?: PageQuery): Promise<PagedResult<ContainmentRecord>> => {
+    const res = await connectPost<Raw>(CONNECT_PATHS.listContainments, pageReqBody(query));
+    return {
+      items: recArr(res.containments).map(normContainmentRecord),
+      page_info: normPageInfo(res.pageInfo ?? res.page_info),
+      etag: optStr(rec(res.revision).etag) ?? undefined,
+    };
   },
 
-  setKillSwitch: async (body: {
-    action: KillAction;
-    scope: KillScope;
-    target_id: string;
-    reason: string;
-    duration_minutes?: number;
-    typed_text?: string;
-  }): Promise<KillSwitchState> => {
-    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.setKillSwitch, {
+  getContainments: async (): Promise<ContainmentRecord[]> =>
+    (await api.listContainmentsPage({ page_size: 200 })).items,
+
+  setContainment: async (body: SetContainmentRequest): Promise<ContainmentRecord> => {
+    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.setContainment, {
       action: body.action,
       scope: body.scope,
       targetId: body.target_id,
       reason: body.reason,
       durationMinutes: body.duration_minutes,
     }, "confirmed", { typedText: body.typed_text });
-    return normKillSwitch(rec(res.killSwitch ?? res.kill_switch ?? res));
+    return normContainmentRecord(rec(res.containment ?? res));
+  },
+
+  releaseContainment: async (body: ReleaseContainmentRequest): Promise<ContainmentRecord> => {
+    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.releaseContainment, {
+      id: body.id,
+      reason: body.reason,
+    }, "confirmed", { typedText: body.typed_text });
+    return normContainmentRecord(rec(res.containment ?? res));
   },
 
   listAuditEventsPage: async (query?: PageQuery): Promise<PagedResult<AuditEntry>> => {

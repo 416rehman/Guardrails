@@ -6,8 +6,8 @@ use std::path::Path;
 
 use grdr_core::policy::evaluate;
 use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, KillSwitchState, Mode, PolicyPack,
-    PolicyRule, RuleMatch, Verdict,
+    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, Mode, PolicyPack, PolicyRule,
+    RuleMatch, Verdict,
 };
 use jiff::Timestamp;
 
@@ -53,7 +53,7 @@ pub fn execute_essentials_vectors(
             timestamp: now,
             ..Default::default()
         };
-        let receipt = evaluate(&attempt, &packs, &[], &KillSwitchState::Inactive, now);
+        let receipt = evaluate(&attempt, &packs, &[], &[], now);
         if receipt.verdict != vec_item.expect_verdict {
             return Err(conf_err(
                 "ess-vectors",

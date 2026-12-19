@@ -93,8 +93,8 @@ message GetOverviewResponse {
   uint64 open_findings = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Open correlated security incidents.
   uint64 open_incidents = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Current emergency kill-switch state.
-  grdr.common.v1alpha1.KillSwitchState kill_switch = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Freeze and kill records currently in effect.
+  uint64 active_containments = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Operational summary insight tiles.
   repeated InsightTile tiles = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Onboarding setup checklist steps.

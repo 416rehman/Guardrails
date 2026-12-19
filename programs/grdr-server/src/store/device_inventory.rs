@@ -5,8 +5,7 @@ use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
     ArtifactEntry, AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest,
-    DeviceCheckinResponse, Grant, IdentityMode, KillSwitchState, SignatureStatus, verify_grant,
-    verify_pack,
+    DeviceCheckinResponse, Grant, IdentityMode, SignatureStatus, verify_grant, verify_pack,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -19,6 +18,7 @@ use crate::connect_error::ApiError;
 use crate::device_auth::EndpointRequest;
 use crate::rpc::check_filter_privacy;
 
+use super::containment_delivery;
 use super::device_admission::unaudited_change;
 use super::device_credentials::{DeviceCredentials, EnrolRollback, forbidden, invalid_proof};
 use super::users::{collect_sorted_artifacts, mask_devices};
@@ -163,7 +163,23 @@ impl AppState {
             .get(&device_id)
             .cloned()
             .unwrap_or_else(|| enrolment.org_id.clone());
-        let (packs, grants, kill_switch) = {
+        let confirmed = if admitted {
+            match self.confirm_containments(
+                &mut guard,
+                &device_org,
+                &device_id,
+                &req.containment_acks,
+                now,
+            ) {
+                Ok(confirmed) => confirmed,
+                Err(err) => {
+                    return Err(self.undo_checkin(&device_id, rollback.as_ref(), left_from, err));
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let (packs, grants, containments) = {
             let code_before = previous
                 .as_ref()
                 .and_then(|d| d.last_refusal.as_ref().map(|r| r.code.as_str()));
@@ -251,14 +267,17 @@ impl AppState {
                     .cloned()
                     .collect(),
                 if admitted {
-                    guard.kill_switch_for(&device_org).clone()
+                    containment_delivery::records_for_device(&guard, &device_org, &device_id, now)
                 } else {
-                    KillSwitchState::Inactive
+                    Vec::new()
                 },
             )
         };
 
         drop(guard);
+        for record in &confirmed {
+            self.announce_containment(&device_org, record);
+        }
         if let Err(err) = self.record_device_tls_pins(&device.id, server_tls.as_ref()) {
             tracing::warn!(code = %err.code, message = %err.message, "Could not store the server certificate keys a device accepts");
         }
@@ -278,7 +297,7 @@ impl AppState {
             device,
             packs,
             grants,
-            kill_switch,
+            containments,
             server_time: now,
             trusted_keys,
             tls_pins: self.tls_rotation.published_pins(),

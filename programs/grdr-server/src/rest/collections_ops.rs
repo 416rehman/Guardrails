@@ -7,15 +7,17 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 use grdr_model::proto_conv::{
-    approval_to_proto, audit_to_proto, finding_to_proto, incident_to_proto, user_to_proto,
+    approval_to_proto, audit_to_proto, containment_to_proto, finding_to_proto, incident_to_proto,
+    user_to_proto,
 };
 use grdr_proto::common::CollectionKind;
 
 use crate::aip::collections::{USER_DEFAULT_ORDER, USER_FILTERS, USER_SORT};
 use crate::aip::collections_ops::{
     APPROVAL_DEFAULT_ORDER, APPROVAL_FILTERS, APPROVAL_SORT, AUDIT_DEFAULT_ORDER, AUDIT_FILTERS,
-    AUDIT_SORT, FINDING_DEFAULT_ORDER, FINDING_FILTERS, FINDING_SORT, INCIDENT_DEFAULT_ORDER,
-    INCIDENT_FILTERS, INCIDENT_SORT,
+    AUDIT_SORT, CONTAINMENT_DEFAULT_ORDER, CONTAINMENT_FILTERS, CONTAINMENT_SORT,
+    FINDING_DEFAULT_ORDER, FINDING_FILTERS, FINDING_SORT, INCIDENT_DEFAULT_ORDER, INCIDENT_FILTERS,
+    INCIDENT_SORT,
 };
 use crate::auth::AuthContext;
 use crate::rpc::{PageParams, page_collection_ctx};
@@ -136,6 +138,48 @@ pub async fn list_approvals(
             with_tag(
                 Json(json!({ "approvals": items, "pageInfo": paged.page_info, "revision": rev }))
                     .into_response(),
+                &tag,
+            )
+        }
+        Err(err) => api_error_json_response(&err),
+    }
+}
+
+pub async fn list_containments(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Query(q): Query<CollectionQuery>,
+) -> Response {
+    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
+        return api_error_json_response(&err);
+    }
+    let rows = state.list_containments_for(&auth.tenant_id).await;
+    match page_collection_ctx(
+        &state,
+        &auth,
+        rows,
+        PageParams {
+            page_size: q.page_size.unwrap_or_default(),
+            page_token: q.page_token.as_deref().unwrap_or(""),
+            filter: q.filter.as_deref().unwrap_or(""),
+            order_by: q.order_by.as_deref().unwrap_or(""),
+        },
+        crate::rpc::CollectionPageSpec {
+            collection: CollectionKind::Containments,
+            method: "ListContainments",
+            allowed_filters: CONTAINMENT_FILTERS,
+            allowed_sort: CONTAINMENT_SORT,
+            default_order: CONTAINMENT_DEFAULT_ORDER,
+        },
+    ) {
+        Ok((paged, rev)) => {
+            let items: Vec<_> = paged.items.iter().map(containment_to_proto).collect();
+            let tag = source_etag(&state, &auth, EtagSource::Containments);
+            with_tag(
+                Json(
+                    json!({ "containments": items, "pageInfo": paged.page_info, "revision": rev }),
+                )
+                .into_response(),
                 &tag,
             )
         }

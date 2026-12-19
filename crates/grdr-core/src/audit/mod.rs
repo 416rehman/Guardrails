@@ -355,7 +355,7 @@ pub fn verify_receipt_wal_digests_with_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grdr_model::{ActionAttempt, ActionClass, ControlPoint, KillSwitchState};
+    use grdr_model::{ActionAttempt, ActionClass, ControlPoint};
     use jiff::Timestamp;
 
     fn sample_receipt() -> DecisionReceipt {
@@ -376,7 +376,7 @@ mod tests {
             &attempt,
             &[crate::policy::essentials_pack()],
             &[],
-            &KillSwitchState::Inactive,
+            &[],
             attempt.timestamp,
         )
     }

@@ -14,7 +14,8 @@ RenderMdmConfig
 CheckIntegrationReadiness
 SampleQuery
 DecideApproval
-SetKillSwitch
+SetContainment
+ReleaseContainment
 ExportOcsf
 ExportAuditJsonl
 ExplainReceipt

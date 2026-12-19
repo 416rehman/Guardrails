@@ -4,7 +4,9 @@
 use std::time::Instant;
 
 use grdr_crypto::{fill_random, sha256_hex};
-use grdr_model::{ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, KillSwitchState};
+use grdr_model::{
+    ActionClass, ApprovalGrade, ContainmentRecord, Grant, GrantScope, InstallProfile, holds_equal,
+};
 use grdr_store_local::daemon_codecs::decode_grant_json;
 use grdr_wire::approval::{
     ApprovalStatement, FREEZE_TARGET, RELOAD_TARGET, RESUME_TARGET, SpecialActionClass,
@@ -30,7 +32,7 @@ pub(crate) struct PendingApproval {
     expires_at_s: i64,
     expires_at_mono: Instant,
     not_before: Instant,
-    kill_switch: Option<KillSwitchState>,
+    containments: Option<Vec<ContainmentRecord>>,
 }
 
 pub(crate) fn approval_action_digest(req: &DecideRequestFrame) -> String {
@@ -124,7 +126,7 @@ pub(crate) fn prepare_approval(
         return Err(INVALID_APPROVAL.to_owned());
     }
 
-    let kill_switch = match statement.purpose {
+    let containments = match statement.purpose {
         StatementPurpose::Grant => {
             if !statement.receipt_id.is_empty()
                 || statement.action_class != ActionClass::ConfigChange
@@ -141,7 +143,7 @@ pub(crate) fn prepare_approval(
             {
                 return Err(INVALID_APPROVAL.to_owned());
             }
-            Some(guard.kill_switch.clone())
+            Some(guard.containments.clone())
         }
         StatementPurpose::Reload => {
             if !statement.rule_id.is_empty() || statement.target_pattern != RELOAD_TARGET {
@@ -172,7 +174,7 @@ pub(crate) fn prepare_approval(
             None
         }
     };
-    prepare_challenge(guard, statement, caller, now, kill_switch)
+    prepare_challenge(guard, statement, caller, now, containments)
 }
 
 pub(crate) fn prepare_challenge(
@@ -180,7 +182,7 @@ pub(crate) fn prepare_challenge(
     mut statement: ApprovalStatement,
     caller: &CallerPrincipal,
     now: Timestamp,
-    kill_switch: Option<KillSwitchState>,
+    containments: Option<Vec<ContainmentRecord>>,
 ) -> Result<Vec<u8>, String> {
     let monotonic_now = Instant::now();
     guard.pending_approvals.retain(|entry| {
@@ -251,7 +253,7 @@ pub(crate) fn prepare_challenge(
         expires_at_s,
         expires_at_mono,
         not_before,
-        kill_switch,
+        containments,
     });
     Ok(reply)
 }
@@ -389,9 +391,9 @@ fn accept_proof(
                 && entry.not_before <= monotonic_now
                 && entry.expires_at_mono > monotonic_now
                 && entry
-                    .kill_switch
+                    .containments
                     .as_ref()
-                    .is_none_or(|old| old == &guard.kill_switch)
+                    .is_none_or(|old| holds_equal(old, &guard.containments))
         })
         .ok_or_else(|| INVALID_APPROVAL.to_owned())?;
     let statement = &guard
@@ -523,6 +525,19 @@ pub(crate) mod tests {
     use grdr_model::{KeyPurpose, SigningKeypairExt as _};
     use grdr_wire::approval::{EnrolledApprover, ProofAlgorithm, StepUpProof, VerificationMethod};
 
+    fn test_local_freeze(device_id: &str, now: Timestamp) -> grdr_model::ContainmentRecord {
+        let mut record = grdr_model::ContainmentRecord::freeze(
+            "local-test".to_owned(),
+            grdr_model::ContainmentOrigin::Local,
+            (grdr_model::KillScope::Device, device_id.to_owned()),
+            String::new(),
+            now,
+            Timestamp::MAX,
+        );
+        record.state = grdr_model::ContainmentState::InForce { enforced_at: now };
+        record
+    }
+
     use crate::grant_ops::{validate_and_insert_grant, verify_matching_active_grant};
 
     pub(crate) fn has_pending_challenge(
@@ -650,13 +665,8 @@ pub(crate) mod tests {
                     .expect("device signature");
                 let device_key = guard.signing_key.public_info_for(&[KeyPurpose::Grant]);
                 guard.trusted_keys.push(device_key);
-                guard.kill_switch = KillSwitchState::Frozen {
-                    scope: grdr_model::KillScope::Device,
-                    target_id: guard.device_id.clone(),
-                    reason: String::new(),
-                    issued_at: now,
-                    expires_at: Timestamp::MAX,
-                };
+                let device_id = guard.device_id.clone();
+                guard.containments = vec![test_local_freeze(&device_id, now)];
             }
             let signed = encode_grant_json(&grant).expect("device-signed grant");
             for (kind, argument, payload) in [
@@ -688,7 +698,12 @@ pub(crate) mod tests {
             }
             let guard = state.inner.lock().expect("lock");
             assert!(guard.grants.is_empty());
-            assert!(matches!(guard.kill_switch, KillSwitchState::Frozen { .. }));
+            assert!(
+                guard
+                    .containments
+                    .iter()
+                    .any(|r| r.is_enforcing(Timestamp::now()))
+            );
             drop(guard);
             drop(state);
             let _ = std::fs::remove_dir_all(root);
@@ -1010,7 +1025,12 @@ pub(crate) mod tests {
         assert!(state.set_kill_switch(&argument, &caller).is_err());
         {
             let mut guard = state.inner.lock().expect("lock");
-            assert!(matches!(guard.kill_switch, KillSwitchState::Frozen { .. }));
+            assert!(
+                guard
+                    .containments
+                    .iter()
+                    .any(|r| r.is_enforcing(Timestamp::now()))
+            );
             let pending = guard
                 .pending_approvals
                 .last_mut()
@@ -1021,7 +1041,12 @@ pub(crate) mod tests {
         assert!(state.set_kill_switch(&argument, &caller).is_err());
         {
             let mut guard = state.inner.lock().expect("lock");
-            assert!(matches!(guard.kill_switch, KillSwitchState::Frozen { .. }));
+            assert!(
+                guard
+                    .containments
+                    .iter()
+                    .any(|r| r.is_enforcing(Timestamp::now()))
+            );
             guard.fleet = FleetEnrollment::Unenrolled;
             let pair = install_approver(&mut guard, ApprovalGrade::G1);
             let release = command_statement(

@@ -52,12 +52,12 @@ impl AppState {
                         .org_for_record(&attempt.session_id, &attempt.device_id)
                         .to_owned();
                     let packs = guard.packs_for(&org_id).to_vec();
-                    let kill_switch = guard.kill_switch_for(&org_id).clone();
+                    let containments = guard.containments_for(&org_id).to_vec();
                     policy::evaluate_with_session(
                         &attempt,
                         &packs,
                         &mut [],
-                        &kill_switch,
+                        &containments,
                         &mut state,
                         now,
                     )

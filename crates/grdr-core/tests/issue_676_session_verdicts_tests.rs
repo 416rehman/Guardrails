@@ -18,8 +18,7 @@ use grdr_crypto::sha256_hex;
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, Grant, GrantScope, IdentityMode,
-    InstallProfile, KillSwitchState, Mode, PolicyPack, PolicyRule, RuleMatch, SessionLabel,
-    Verdict,
+    InstallProfile, Mode, PolicyPack, PolicyRule, RuleMatch, SessionLabel, Verdict,
 };
 use jiff::Timestamp;
 
@@ -186,14 +185,7 @@ fn session_deny_and_higher_grades_never_masked_by_cedar_step_up_or_g1_grant() {
                 now,
             ),
         ];
-        let rcpt = evaluate_with_session(
-            &att,
-            &packs,
-            &mut grants,
-            &KillSwitchState::Inactive,
-            &mut sess,
-            now,
-        );
+        let rcpt = evaluate_with_session(&att, &packs, &mut grants, &[], &mut sess, now);
         assert_eq!(rcpt.verdict, Verdict::Deny);
         assert_eq!(
             rcpt.rule_id.as_deref(),
@@ -732,7 +724,7 @@ fn extra_enforcing_labels_propagate_to_cedar_context_and_trigger_cedar_rules() {
             &cfg_att,
             &[essentials_pack(), pack],
             &mut grants,
-            &KillSwitchState::Inactive,
+            &[],
             &mut sess,
             now,
         );
@@ -787,7 +779,7 @@ fn extra_enforcing_labels_propagate_to_cedar_context_and_trigger_cedar_rules() {
         &df_att,
         &[essentials_pack(), df_pack],
         &mut grants,
-        &KillSwitchState::Inactive,
+        &[],
         &mut df_sess,
         now,
     );
@@ -852,7 +844,7 @@ fn denied_credential_read_does_not_taint_while_allowed_write_propagates_to_read_
         &denied_read,
         &[essentials_pack(), block_cred],
         &mut g_none,
-        &KillSwitchState::Inactive,
+        &[],
         &mut s_denied,
         now,
     );
@@ -873,7 +865,7 @@ fn denied_credential_read_does_not_taint_while_allowed_write_propagates_to_read_
         ),
         &[essentials_pack()],
         &mut g_none,
-        &KillSwitchState::Inactive,
+        &[],
         &mut s_denied,
         add_seconds(now, 1),
     );
@@ -1226,13 +1218,7 @@ fn issue_676_unresolved_file_paths_do_not_trigger_opaque_command_and_match_evalu
         att.target = target.into();
         att.summary = target.into();
 
-        let eval_out = evaluate(
-            &att,
-            &packs,
-            &[],
-            &KillSwitchState::Inactive,
-            Timestamp::UNIX_EPOCH,
-        );
+        let eval_out = evaluate(&att, &packs, &[], &[], Timestamp::UNIX_EPOCH);
         let EngineOutput::Evaluated { receipt, .. } = engine
             .step(
                 EngineInput::Evaluate {

@@ -2126,7 +2126,7 @@ fn signed_checkin_fixture(
             },
             packs: vec![pack],
             grants: Vec::new(),
-            kill_switch: grdr_model::KillSwitchState::Inactive,
+            containments: Vec::new(),
             server_time: now,
             trusted_keys: vec![fleet.public_info()],
             tls_pins: Vec::new(),
@@ -2894,7 +2894,7 @@ fn enrol_settle_clears_running_uplink_token_and_invalidates_lease_before_retire(
             },
             packs: Vec::new(),
             grants: Vec::new(),
-            kill_switch: grdr_model::KillSwitchState::Inactive,
+            containments: Vec::new(),
             server_time: now,
             trusted_keys: vec![fleet.public_info()],
             tls_pins: Vec::new(),
@@ -3106,8 +3106,8 @@ fn standalone_cleanup_pushes_bundle_without_org_packs_grants_or_kill_switch_to_e
         CaptureLevel, DeviceAdmission, DeviceLifecycleState, FleetTrust, LOCAL_ORG_ID,
     };
     use grdr_model::{
-        ActionClass, ApprovalGrade, DeviceEnrolment, Grant, GrantScope, KillScope, KillSwitchState,
-        Mode, PolicyPack, PolicyRule, RuleMatch, SigningKeypairExt as _,
+        ActionClass, ApprovalGrade, ContainmentOrigin, ContainmentRecord, DeviceEnrolment, Grant,
+        GrantScope, KillScope, Mode, PolicyPack, PolicyRule, RuleMatch, SigningKeypairExt as _,
     };
 
     let (base, state) = test_state("standalone-engine-push");
@@ -3231,13 +3231,14 @@ fn standalone_cleanup_pushes_bundle_without_org_packs_grants_or_kill_switch_to_e
             vec![fleet.public_info_for(&grdr_model::KeyPurpose::fleet_delegable())];
         guard.packs = vec![local_pack, org_pack];
         guard.grants = vec![org_grant, local_grant];
-        guard.kill_switch = KillSwitchState::Frozen {
-            scope: KillScope::Organisation,
-            target_id: "*".into(),
-            reason: "org freeze".into(),
-            issued_at: now,
-            expires_at: exp,
-        };
+        guard.containments = vec![ContainmentRecord::freeze(
+            "cnt-org-freeze".into(),
+            ContainmentOrigin::Server,
+            (KillScope::Organisation, "*".into()),
+            "org freeze".into(),
+            now,
+            exp,
+        )];
         guard.fleet = crate::state::FleetEnrollment::Enrolled;
         guard.server_enrolment.observe(DeviceEnrolment {
             org_id: "org-a".into(),
@@ -3253,8 +3254,7 @@ fn standalone_cleanup_pushes_bundle_without_org_packs_grants_or_kill_switch_to_e
         .bundle_frames
         .recv_timeout(Duration::from_secs(5))
         .expect("engine bundle pushed on release");
-    assert!(!pushed.kill_switch_active);
-    assert!(pushed.kill_switch_reason.is_empty());
+    assert!(pushed.containment_blobs.is_empty());
     let pushed_packs: Vec<String> = pushed
         .pack_blobs
         .iter()
@@ -3380,7 +3380,7 @@ fn forced_leave_retry_when_standalone_pushes_unconfirmed_standalone_bundle_to_en
         CaptureLevel, DeviceAdmission, DeviceLifecycleState, FleetTrust, LOCAL_ORG_ID,
     };
     use grdr_model::enrolment_join::LeaveRequest;
-    use grdr_model::{KillScope, KillSwitchState};
+    use grdr_model::{ContainmentOrigin, ContainmentRecord, KillScope};
     use grdr_wire::messages::{LocalCommandKind, LocalRequestFrame};
 
     let (base, state) = test_state("forced-leave-retry-engine");
@@ -3421,12 +3421,13 @@ fn forced_leave_retry_when_standalone_pushes_unconfirmed_standalone_bundle_to_en
     crate::enrol_files::write_record(&state, &enrolled).expect("seed enrolled");
     {
         let mut guard = state.inner.lock().expect("state");
-        guard.kill_switch = KillSwitchState::Killed {
-            scope: KillScope::Organisation,
-            target_id: "*".into(),
-            reason: "org kill".into(),
-            issued_at: now,
-        };
+        guard.containments = vec![ContainmentRecord::kill(
+            "cnt-org-kill".into(),
+            ContainmentOrigin::Server,
+            (KillScope::Organisation, "*".into()),
+            "org kill".into(),
+            now,
+        )];
         guard.fleet = crate::state::FleetEnrollment::Enrolled;
     }
 
@@ -3472,7 +3473,7 @@ fn forced_leave_retry_when_standalone_pushes_unconfirmed_standalone_bundle_to_en
         .bundle_frames
         .recv_timeout(Duration::from_secs(5))
         .expect("standalone bundle delivered on forced-leave retry");
-    assert!(!pushed.kill_switch_active);
+    assert!(pushed.containment_blobs.is_empty());
     assert!(!engine_owes_bundle(&state));
 
     state.engine.lock().expect("slot").child = None;

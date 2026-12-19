@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::{
-    CheckinRefusal, DecisionReceipt, DiscoveryReport, Grant, InstallProfile, KillSwitchState,
+    CheckinRefusal, ContainmentRecord, DecisionReceipt, DiscoveryReport, Grant, InstallProfile,
     PolicyPack, TrustedKeyInfo,
 };
 use grdr_os_service::ladder::LadderRung;
@@ -155,7 +155,7 @@ pub struct DaemonData {
     pub operator_pinned_keys: Vec<TrustedKeyInfo>,
     /// Pins read from the enrolment record on each start, kept out of the snapshot.
     pub fleet_pinned_keys: Vec<TrustedKeyInfo>,
-    pub kill_switch: KillSwitchState,
+    pub containments: Vec<ContainmentRecord>,
     pub last_checkin_server_s: Option<i64>,
     pub last_state_reset_id: Option<String>,
     pub last_refusal: Option<CheckinRefusal>,
@@ -233,7 +233,7 @@ pub(crate) struct RuleStateBackup {
     approval_targets: std::collections::BTreeMap<String, String>,
     approval_streaks: std::collections::BTreeMap<String, grdr_store_local::StoredApprovalStreak>,
     pending_approvals: Vec<crate::approval_ops::PendingApproval>,
-    kill_switch: KillSwitchState,
+    containments: Vec<ContainmentRecord>,
     trusted_keys: Vec<TrustedKeyInfo>,
     last_checkin_server_s: Option<i64>,
     epoch: u64,
@@ -506,7 +506,7 @@ impl RuleStateBackup {
             approval_targets: guard.approval_targets.clone(),
             approval_streaks: guard.approval_streaks.clone(),
             pending_approvals: guard.pending_approvals.clone(),
-            kill_switch: guard.kill_switch.clone(),
+            containments: guard.containments.clone(),
             trusted_keys: guard.trusted_keys.clone(),
             last_checkin_server_s: guard.last_checkin_server_s,
             epoch: guard.epoch,
@@ -524,7 +524,7 @@ impl RuleStateBackup {
         guard.approval_targets = self.approval_targets;
         guard.approval_streaks = self.approval_streaks;
         guard.pending_approvals = self.pending_approvals;
-        guard.kill_switch = self.kill_switch;
+        guard.containments = self.containments;
         guard.trusted_keys = self.trusted_keys;
         guard.last_checkin_server_s = self.last_checkin_server_s;
         guard.epoch = self.epoch;

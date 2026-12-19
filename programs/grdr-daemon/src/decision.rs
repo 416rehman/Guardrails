@@ -138,8 +138,8 @@ impl DaemonState {
                 }
             }
             let ancestors = resolved.ancestor_lineage_ids();
-            let ks = crate::session_claims::kill_switch_block_reason(
-                &guard.kill_switch,
+            let ks = crate::session_claims::containment_block_reason(
+                &guard.containments,
                 &resolved.session_id,
                 &ancestors,
                 &guard.device_id,
@@ -200,8 +200,8 @@ impl DaemonState {
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
             let now = now_wall_checked()?;
             let ancestors = resolved.ancestor_lineage_ids();
-            let live_ks = crate::session_claims::kill_switch_block_reason(
-                &guard.kill_switch,
+            let live_ks = crate::session_claims::containment_block_reason(
+                &guard.containments,
                 &resolved.session_id,
                 &ancestors,
                 &guard.device_id,

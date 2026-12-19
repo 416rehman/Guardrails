@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use grdr_crypto::{constant_time_eq, domain_hmac_sha256};
 use grdr_model::{
     APPROVAL_STREAK_LIMIT, ActionAttempt, DecisionReceipt, FindingLifecycle, FindingSeverity,
-    GrantScope, Incident, KillSwitchState, Mode, Verdict,
+    GrantScope, Incident, Mode, Verdict,
 };
 use jiff::Timestamp;
 
@@ -41,37 +41,18 @@ fn canonical_snapshot_bytes(snap: &EngineSnapshot) -> Vec<u8> {
     push_len(&mut buf, &snap.bundle_hash);
     push_len(&mut buf, &snap.effective_hash);
     buf.push_str(&format!("{};", snap.session_state_seq));
-    match &snap.kill_switch {
-        KillSwitchState::Inactive => push_len(&mut buf, "inactive"),
-        KillSwitchState::Frozen {
-            scope,
-            target_id,
-            reason,
-            issued_at,
-            expires_at,
-        } => {
-            push_len(&mut buf, "frozen");
-            push_len(&mut buf, &format!("{scope:?}"));
-            push_len(&mut buf, target_id);
-            push_len(&mut buf, reason);
-            buf.push_str(&format!(
-                "{}:{};",
-                issued_at.as_nanosecond(),
-                expires_at.as_nanosecond(),
-            ));
-        }
-        KillSwitchState::Killed {
-            scope,
-            target_id,
-            reason,
-            issued_at,
-        } => {
-            push_len(&mut buf, "killed");
-            push_len(&mut buf, &format!("{scope:?}"));
-            push_len(&mut buf, target_id);
-            push_len(&mut buf, reason);
-            buf.push_str(&format!("{};", issued_at.as_nanosecond()));
-        }
+    buf.push_str(&format!("C{};", snap.containments.len()));
+    for record in &snap.containments {
+        push_len(&mut buf, &record.id);
+        push_len(&mut buf, record.action.as_str());
+        push_len(&mut buf, record.scope.as_str());
+        push_len(&mut buf, &record.target_id);
+        push_len(&mut buf, &record.reason);
+        buf.push_str(&format!(
+            "{}:{};",
+            record.issued_at.as_nanosecond(),
+            record.expires_at.map_or(0, |at| at.as_nanosecond()),
+        ));
     }
     buf.push_str(&format!("G{};", snap.grants.len()));
     for g in &snap.grants {

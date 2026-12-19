@@ -13,6 +13,7 @@ mod capture_filter_index;
 mod capture_filter_walk;
 mod catalogue_generated;
 pub mod connect;
+pub mod containment;
 pub mod content_recognisers;
 pub mod decode;
 pub mod decode_layers;
@@ -63,6 +64,7 @@ pub use capture_filter::{
     CaptureOutcome, apply_capture, apply_capture_with_pack,
 };
 pub use connect::*;
+pub use containment::*;
 pub use domain::*;
 pub use error::*;
 pub use identity::*;

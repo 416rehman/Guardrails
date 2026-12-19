@@ -611,20 +611,56 @@ message PolicyAuditChange {
   reserved 900 to 999;
 }
 
-// Active emergency kill-switch or freeze state.
-message KillSwitchState {
-  // Current emergency switch state.
-  KillState state = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
-  // Target scope when frozen or killed.
-  optional KillScope scope = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
-  // Target entity id when frozen or killed.
-  optional string target_id = 3 [(data_class) = DATA_CLASS_STRUCTURAL];
-  // Operator rationale when frozen or killed.
-  optional string reason = 4 [(data_class) = DATA_CLASS_DERIVED];
-  // RFC 3339 activation timestamp.
-  optional string issued_at = 5 [(data_class) = DATA_CLASS_STRUCTURAL];
-  // RFC 3339 automatic expiration timestamp when frozen.
-  optional string expires_at = 6 [(data_class) = DATA_CLASS_STRUCTURAL];
+// One endpoint's confirmation that it enforces a containment record.
+message ContainmentDeviceAck {
+  // Endpoint device identifier.
+  string device_id = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time the endpoint started enforcing the record.
+  string enforced_at = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// A device's report, sent with check-in, that it enforces a containment record.
+message ContainmentAck {
+  // Containment record identifier the device enforces.
+  string record_id = 1 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time the device started enforcing the record.
+  string enforced_at = 2 [(data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// A freeze or kill for one session, device or organisation, with its lifecycle.
+message ContainmentRecord {
+  // Unique record identifier.
+  string id = 1 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
+  // What the record targets.
+  KillScope scope = 2 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
+  // Session, device or organisation identifier the record targets.
+  string target_id = 3 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
+  // Freeze or kill.
+  ContainmentAction action = 4 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
+  // Operator rationale recorded for the audit trail.
+  string reason = 5 [(data_class) = DATA_CLASS_DERIVED];
+  // Principal that issued the record.
+  string actor = 6 [(data_class) = DATA_CLASS_IDENTIFIER, (filterable) = true, (sealable) = true];
+  // Where the record came from.
+  ContainmentOrigin origin = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 issue time.
+  string issued_at = 8 [(data_class) = DATA_CLASS_STRUCTURAL, (sortable) = true];
+  // RFC 3339 time a freeze ends by itself; absent for a kill.
+  optional string expires_at = 9 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Lifecycle state.
+  ContainmentStatus status = 10 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
+  // RFC 3339 time the first endpoint confirmed enforcement.
+  optional string enforced_at = 11 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time the record was released.
+  optional string released_at = 12 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Principal that released the record.
+  optional string released_by = 13 [(data_class) = DATA_CLASS_IDENTIFIER, (sealable) = true];
+  // RFC 3339 time the record expired.
+  optional string expired_at = 14 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Endpoints that confirmed enforcement.
+  repeated ContainmentDeviceAck device_acks = 15 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

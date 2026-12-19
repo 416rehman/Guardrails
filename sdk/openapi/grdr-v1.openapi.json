@@ -962,10 +962,45 @@
         }
       }
     },
-    "/kill-switch": {
+    "/containments": {
       "get": {
-        "summary": "Get kill switch state",
-        "operationId": "get_kill_switch",
+        "summary": "List freeze and kill records with their state",
+        "operationId": "list_containments",
+        "parameters": [
+          {
+            "name": "page_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 50
+            }
+          },
+          {
+            "name": "page_token",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order_by",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-grdr-items-field": "containments",
+        "x-grdr-paginated": true,
         "x-grdr-permission": "finding.read",
         "responses": {
           "200": {
@@ -995,10 +1030,63 @@
           }
         }
       },
-      "put": {
-        "summary": "Update kill switch state",
-        "operationId": "put_kill_switch",
+      "post": {
+        "summary": "Freeze or kill one session, device or organisation",
+        "operationId": "create_containment",
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "x-grdr-permission": "response.execute",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "412": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/containments/{id}:release": {
+      "post": {
+        "summary": "Release one containment record",
+        "operationId": "release_containment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "Idempotency-Key",
             "in": "header",
@@ -3530,16 +3618,24 @@
     },
     {
       "service": "grdr.api.response.v1alpha1.ResponseService",
-      "method": "GetKillSwitch",
-      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
+      "method": "ListContainments",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/ListContainments",
       "permission": "finding.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
     {
       "service": "grdr.api.response.v1alpha1.ResponseService",
-      "method": "SetKillSwitch",
-      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
+      "method": "SetContainment",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/SetContainment",
+      "permission": "response.execute",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.response.v1alpha1.ResponseService",
+      "method": "ReleaseContainment",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/ReleaseContainment",
       "permission": "response.execute",
       "idempotency": "Unknown",
       "mcpExposed": false

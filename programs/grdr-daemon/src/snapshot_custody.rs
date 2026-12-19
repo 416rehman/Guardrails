@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use grdr_crypto::{AeadKey, KeyFileScope, SigningKeypair};
 use grdr_identity::{SnapshotSealingRequest, resolve_snapshot_sealing_key};
-use grdr_model::KillSwitchState;
+use grdr_model::ContainmentRecord;
 use grdr_store_local::{
     LocalStore, PersistedDaemonSnapshot, PersistedSnapshotState, SNAPSHOT_SCHEMA_VERSION,
     SnapshotSealConfig, StoreError, persisted_snapshot_state,
@@ -151,23 +151,20 @@ pub(crate) fn seal_fresh_daemon_state(
     if let Some(saved) = saved {
         fresh.revoked_grant_ids.clone_from(&saved.revoked_grant_ids);
         fresh.last_checkin_server_s = saved.last_checkin_server_s;
-        fresh.kill_switch = preserved_kill_switch(&saved.kill_switch);
+        fresh.containments = still_enforcing(&saved.containments);
     }
     store.save_snapshot(&fresh)
 }
 
-fn preserved_kill_switch(saved: &KillSwitchState) -> KillSwitchState {
-    match saved {
-        KillSwitchState::Inactive => KillSwitchState::Inactive,
-        KillSwitchState::Killed { .. } => saved.clone(),
-        KillSwitchState::Frozen { expires_at, .. } => {
-            if now_wall_checked().is_ok_and(|now| *expires_at <= now) {
-                KillSwitchState::Inactive
-            } else {
-                saved.clone()
-            }
-        }
-    }
+fn still_enforcing(saved: &[ContainmentRecord]) -> Vec<ContainmentRecord> {
+    let Ok(now) = now_wall_checked() else {
+        return saved.to_vec();
+    };
+    saved
+        .iter()
+        .filter(|record| record.is_enforcing(now))
+        .cloned()
+        .collect()
 }
 
 /// Names the first file still on disk that the daemon writes only after its first sealed snapshot
@@ -263,7 +260,7 @@ fn first_start_snapshot(
         revoked_grant_ids: Vec::new(),
         trusted_keys: Vec::new(),
         operator_pins: Vec::new(),
-        kill_switch: KillSwitchState::Inactive,
+        containments: Vec::new(),
         attempts: Vec::new(),
         receipts: Vec::new(),
         pending_attempts: Vec::new(),

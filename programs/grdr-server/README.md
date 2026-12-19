@@ -12,6 +12,21 @@ Use `ListAuditEvents` with `target = "RULE_ID"` to look up a rule by ID, includi
 after deletion. Add a `kind` filter to narrow the result. The audit JSONL and OCSF
 exports include the same change details.
 
+## Containment
+
+Freezing or killing a session, a device or the organisation creates one containment record for that
+target. Records are independent: containing a second machine never ends the first, and releasing one
+leaves the rest in force. Setting a target that already has a record replaces that record, and the
+audit entry names the record it replaced.
+
+Each record is `pending` until an endpoint confirms it, then `in_force` with the time the endpoint
+began enforcing it. It ends as `released` or `expired`. An endpoint receives only the records that
+apply to it (its device, its sessions, the organisation) and confirms each one on its next check-in.
+A record still `pending` after `kill_delivery_max_s` raises a Finding for each device that has not
+confirmed it, and a record past its expiry time is moved to `expired` and audited without waiting for
+a check-in. Use `ListContainments`, `SetContainment` and `ReleaseContainment`, or `GET`/`POST
+/v1/containments` and `POST /v1/containments/{id}:release`.
+
 The Guardrails server. It serves the web Console for your organisation and a separate Operator interface for whoever runs the deployment, and stores the events, findings, policies and users behind them.
 
 ## Who uses it

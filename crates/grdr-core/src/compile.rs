@@ -380,7 +380,7 @@ fn from_fast_verdict(verdict: FastVerdict) -> Verdict {
 mod tests {
     use super::*;
     use crate::policy::{essentials_pack, evaluate};
-    use grdr_model::{ActionAttempt, ControlPoint, KillSwitchState};
+    use grdr_model::{ActionAttempt, ControlPoint};
 
     #[test]
     fn compiled_floor_matches_core_evaluator_on_block_rules() {
@@ -465,7 +465,7 @@ mod tests {
                     timestamp: now,
                     ..Default::default()
                 };
-                let full = evaluate(&attempt, &packs, &[], &KillSwitchState::Inactive, now);
+                let full = evaluate(&attempt, &packs, &[], &[], now);
                 if expect_deny {
                     assert_eq!(full.verdict, Verdict::Deny, "core deny on {target}");
                     assert_eq!(floor_hit.unwrap().rule_id, full.rule_id.unwrap());

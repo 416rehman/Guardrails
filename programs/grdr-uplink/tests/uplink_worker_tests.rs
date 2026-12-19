@@ -587,6 +587,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         last_refusal: None,
         server_tls: None,
         leaving: false,
+        containment_acks: Vec::new(),
     };
     let wrap_checkin_directive = |req: &DeviceCheckinRequest,
                                   hdr: &serde_json::Value,
@@ -954,6 +955,7 @@ fn run_daemon_schema_and_live_dialer_test() -> Result<(), Box<dyn Error>> {
         last_refusal: None,
         server_tls: None,
         leaving: false,
+        containment_acks: Vec::new(),
     })?;
 
     let ev = st.handle_command(

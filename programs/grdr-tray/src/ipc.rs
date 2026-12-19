@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use grdr_agents::{AgentCatalogue, discover_local_agents};
-use grdr_model::{AssuranceLevel, GrantScope, KillSwitchState, Mode, Verdict};
+use grdr_model::{AssuranceLevel, ContainmentRecord, GrantScope, Mode, Verdict};
 use grdr_schema::special_actions::{SpecialActionClass, special_action_class};
 use grdr_store_local::daemon_codecs::decode_receipt_list_json;
 use grdr_strings::MessageKey;
@@ -20,6 +20,7 @@ use grdr_ui_model::{detect_locale, say};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{DaemonHealthSummary, LocalCommandKind, WireEnforcementMode};
 use grdr_wire::peer_auth::Profile;
+use jiff::Timestamp;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -55,7 +56,7 @@ struct StatusSnapshotWire {
     #[serde(default)]
     grants: Vec<StatusGrantWire>,
     #[serde(default)]
-    kill_switch: Option<KillSwitchState>,
+    containments: Option<Vec<ContainmentRecord>>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -277,7 +278,7 @@ fn query_daemon_snapshot(
     let locale = detect_locale();
     let status_doc: StatusSnapshotWire =
         serde_json::from_slice(&status.payload).unwrap_or_default();
-    let status_kill_switch = status_doc.kill_switch.clone();
+    let status_containments = status_doc.containments.clone();
     let (rules, grants) = project_rules_and_grants(status_doc, install_profile);
     let mut receipts = Vec::with_capacity(raw_receipts.len());
     let mut candidates: Vec<_> = approvals
@@ -354,10 +355,11 @@ fn query_daemon_snapshot(
     } else {
         Some(health.degraded_reason.clone())
     };
-    let kill_switch_active = status_kill_switch
+    let now = Timestamp::now();
+    let contained = status_containments
         .as_ref()
-        .map_or(receipt_kill_active, |ks| {
-            !matches!(ks, KillSwitchState::Inactive)
+        .map_or(receipt_kill_active, |records| {
+            records.iter().any(|record| record.is_enforcing(now))
         });
     let sync = LiveSyncInput {
         install_profile,
@@ -367,7 +369,7 @@ fn query_daemon_snapshot(
         organization_name: health
             .uplink_alive
             .then(|| say(detect_locale(), MessageKey::ManagedOrgUnnamed, &[])),
-        kill_switch_active,
+        contained,
         daemon_degraded_reason: degraded_reason,
         stale_bundle: None,
         spool_backlog: health.spool_bytes,

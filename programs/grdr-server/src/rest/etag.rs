@@ -28,7 +28,7 @@ pub fn source_etag(state: &AppState, auth: &AuthContext, source: EtagSource) -> 
 pub fn source_collection(source: EtagSource) -> (CollectionKind, &'static str) {
     match source {
         EtagSource::Packs => (CollectionKind::Packs, "packs"),
-        EtagSource::KillSwitch => (CollectionKind::KillSwitch, "kill-switch"),
+        EtagSource::Containments => (CollectionKind::Containments, "containments"),
         EtagSource::BrowserPolicies => (CollectionKind::BrowserPolicies, "browser-policies"),
         EtagSource::Findings => (CollectionKind::Findings, "findings"),
         EtagSource::Approvals => (CollectionKind::Approvals, "approvals"),

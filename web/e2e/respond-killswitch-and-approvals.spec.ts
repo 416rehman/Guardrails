@@ -6,6 +6,7 @@ import {
   attachDiagnostics,
   captureVerifiedScreenshot,
   expect,
+  releaseAllContainments,
   rpcConfirmedPost,
   rpcPost,
   test,
@@ -145,7 +146,7 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
       await captureVerifiedScreenshot(page, testInfo.project.name, "03-respond-killswitch");
 
       await releaseBtn.click();
-      const releaseDialog = page.getByRole("alertdialog", { name: "Confirm kill switch release" });
+      const releaseDialog = page.getByRole("alertdialog", { name: "Confirm containment release" });
       await expect(releaseDialog).toBeVisible();
       await releaseDialog.getByLabel("Type release to confirm").fill("release");
       await releaseDialog.getByRole("button", { name: "Confirm release" }).click();
@@ -217,12 +218,7 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
         }
       }
     } finally {
-      await rpcConfirmedPost(request, "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch", {
-        action: "KILL_ACTION_RELEASE",
-        scope: "KILL_SCOPE_SESSION",
-        targetId: "sess-demo-refactor",
-        reason: "E2E cleanup",
-      }, "release").catch(() => {});
+      await releaseAllContainments(request, "E2E cleanup").catch(() => {});
     }
 
     await waitRpcsSettled();

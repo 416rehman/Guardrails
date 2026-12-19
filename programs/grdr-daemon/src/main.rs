@@ -20,6 +20,7 @@ mod catalogue_guard;
 mod child_loop;
 mod cli_args;
 mod cli_startup;
+mod containment;
 mod daemon_runtime;
 mod data_dir_lock;
 mod decision;
