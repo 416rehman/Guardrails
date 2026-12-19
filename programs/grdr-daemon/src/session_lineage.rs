@@ -9,13 +9,13 @@ use std::sync::OnceLock;
 
 use grdr_crypto::sha256_hex;
 use grdr_model::InstallProfile;
-use grdr_model::session_join::{
-    CorrelationKeyKind, HostSharingMode, JoinCandidate, JoinConsumptionState, JoinContext,
-    JoinResult, K4MatchStrength, ProcessRoleHint, ProvenanceKind, resolve_correlation_join,
-};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_peer_os::decision::ProcessKey;
 use grdr_peer_os::lineage_probe::cmdline_reader;
+use grdr_session_join::join::{
+    CorrelationKeyKind, HostSharingMode, JoinCandidate, JoinConsumptionState, JoinContext,
+    JoinResult, K4MatchStrength, ProcessRoleHint, ProvenanceKind, resolve_correlation_join,
+};
 use grdr_wire::messages::{DecideRequestFrame, WireControlPoint};
 use jiff::Timestamp;
 
@@ -511,16 +511,26 @@ fn join_with_correlation(
             user_id: owner_scope.to_owned(),
         });
     }
-    let ctx = JoinContext {
-        process_boot_id: boot_id.to_owned(),
-        actor_user_id: owner_scope.to_owned(),
-        provenance: ProvenanceKind::ObservedKernel,
-        host_sharing: HostSharingMode::IsolatedAgentTree,
-        process_role: ProcessRoleHint::AgentOrSubprocess,
-    };
-    let matched_sid = match resolve_correlation_join(&candidates, &ctx) {
-        JoinResult::Matched { session_id, .. } => session_id,
-        JoinResult::Ambiguous { .. } | JoinResult::Unmatched { .. } => k4_sid.to_owned(),
+    let matched_sid = match grdr_model::session_join_limits() {
+        Ok(limits) => {
+            let ctx = JoinContext::new(
+                &limits,
+                HostSharingMode::IsolatedAgentTree,
+                None,
+                boot_id.to_owned(),
+                owner_scope.to_owned(),
+                ProvenanceKind::ObservedKernel,
+                ProcessRoleHint::AgentOrSubprocess,
+            );
+            match resolve_correlation_join(&candidates, &ctx) {
+                JoinResult::Matched { session_id, .. } => session_id,
+                JoinResult::Ambiguous { .. } | JoinResult::Unmatched { .. } => k4_sid.to_owned(),
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "session join limits unavailable; keeping the process-lineage session");
+            k4_sid.to_owned()
+        }
     };
     let root_sid = tracked
         .map_or(derived_root, |e| e.root_session_id.as_str())
