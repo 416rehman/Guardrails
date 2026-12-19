@@ -169,6 +169,10 @@ pub async fn run_server(args: ServerLaunchArgs, ready_banner: &str) -> ExitCode 
     };
     let _release_writer = state.release_store_writer_on_return();
     state.ephemeral_outbox = args.ephemeral_outbox;
+    state.device_endpoint = crate::store::DeviceEndpoint {
+        origin: boot.public_url_https().map(str::to_owned),
+        tls_anchors: ca_pem.as_deref().map(str::to_owned),
+    };
     state.outbox_key_file = boot.outbox_key_file.clone();
     if args.apply_outbox_config {
         return match state.apply_shared_outbox_config().await {
@@ -182,6 +186,7 @@ pub async fn run_server(args: ServerLaunchArgs, ready_banner: &str) -> ExitCode 
     info!(
         deployment_id = %state.fleet_replies.deployment_id(),
         fleet_key_id = %state.signing_key.key_id(),
+        fleet_key_fingerprint = %grdr_wire::enrolment_file::key_fingerprint(&state.signing_key.public_key_b64()).unwrap_or_default(),
         pinned_key = %state
             .signing_key
             .public_info_for(&KeyPurpose::fleet_delegable())

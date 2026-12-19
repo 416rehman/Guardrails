@@ -34,6 +34,7 @@ mod device_auth;
 mod device_auth_hardening_tests;
 #[cfg(test)]
 mod device_auth_tests;
+mod enrolment_verify;
 #[cfg(test)]
 mod enum_filter_tests;
 mod exports;

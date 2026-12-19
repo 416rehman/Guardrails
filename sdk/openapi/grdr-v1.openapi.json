@@ -3354,6 +3354,30 @@
     },
     {
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "ListDeviceAdmissions",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListDeviceAdmissions",
+      "permission": "inventory.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "ApproveDeviceAdmission",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ApproveDeviceAdmission",
+      "permission": "device.enrol",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "ReleaseDevice",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ReleaseDevice",
+      "permission": "device.manage",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "DeviceCheckin",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin",
       "permission": "device.self.checkin",
@@ -3430,54 +3454,6 @@
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
       "permission": "integration.write",
       "idempotency": "Unknown",
-      "mcpExposed": false
-    },
-    {
-      "service": "grdr.api.activity.v1alpha1.SessionService",
-      "method": "ListSessions",
-      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
-      "permission": "session.metadata.read",
-      "idempotency": "NoSideEffects",
-      "mcpExposed": true
-    },
-    {
-      "service": "grdr.api.activity.v1alpha1.SessionService",
-      "method": "GetSession",
-      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetSession",
-      "permission": "session.metadata.read",
-      "idempotency": "NoSideEffects",
-      "mcpExposed": true
-    },
-    {
-      "service": "grdr.api.activity.v1alpha1.SessionService",
-      "method": "GetQuerySchema",
-      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetQuerySchema",
-      "permission": "session.metadata.read",
-      "idempotency": "NoSideEffects",
-      "mcpExposed": false
-    },
-    {
-      "service": "grdr.api.activity.v1alpha1.SessionService",
-      "method": "GetQueryEntities",
-      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetQueryEntities",
-      "permission": "session.metadata.read",
-      "idempotency": "NoSideEffects",
-      "mcpExposed": false
-    },
-    {
-      "service": "grdr.api.activity.v1alpha1.SessionService",
-      "method": "GetQueryUserIntent",
-      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetQueryUserIntent",
-      "permission": "session.metadata.read",
-      "idempotency": "NoSideEffects",
-      "mcpExposed": false
-    },
-    {
-      "service": "grdr.api.activity.v1alpha1.SessionService",
-      "method": "SampleQuery",
-      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/SampleQuery",
-      "permission": "session.metadata.read",
-      "idempotency": "NoSideEffects",
       "mcpExposed": false
     },
     {
@@ -3701,6 +3677,54 @@
       "method": "ListOperatorAudit",
       "connectPath": "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit",
       "permission": "operator_audit.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SessionService",
+      "method": "ListSessions",
+      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/ListSessions",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": true
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SessionService",
+      "method": "GetSession",
+      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": true
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SessionService",
+      "method": "GetQuerySchema",
+      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetQuerySchema",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SessionService",
+      "method": "GetQueryEntities",
+      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetQueryEntities",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SessionService",
+      "method": "GetQueryUserIntent",
+      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/GetQueryUserIntent",
+      "permission": "session.metadata.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.activity.v1alpha1.SessionService",
+      "method": "SampleQuery",
+      "connectPath": "/grdr.api.activity.v1alpha1.SessionService/SampleQuery",
+      "permission": "session.metadata.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },

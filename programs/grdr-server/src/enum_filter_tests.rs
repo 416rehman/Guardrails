@@ -506,6 +506,7 @@ async fn seed_exhaustive_state() -> AppState {
         },
     ];
 
+    state.seed_demo_credentials(&devices).unwrap();
     {
         let mut guard = state.inner.write().await;
         guard.user_directory = directory;

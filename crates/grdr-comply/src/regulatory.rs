@@ -11,6 +11,7 @@ use crate::pack_loader::{load_yaml_checked, yaml_req_seq, yaml_req_str, yaml_req
 use crate::registry::CapabilityRegistry;
 use crate::{ComplyError, markdown_safe};
 
+pub const REGULATORY_PACK_REL_PATH: &str = "crates/grdr-comply/data/regulatory-pack.yaml";
 const EMBEDDED_REGULATORY_PACK_YAML: &str = include_str!("../data/regulatory-pack.yaml");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +36,15 @@ pub struct CryptoAllowlistReport {
     pub approved_crates: Vec<String>,
     pub unapproved_crates: Vec<String>,
     pub export_doc_missing_markers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CraAnnexIEntry {
+    pub id: String,
+    pub part: String,
+    pub obligation: String,
+    pub capabilities: Vec<String>,
+    pub artifact: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,25 +151,44 @@ pub fn verify_crypto_allowlist(
     })
 }
 
+pub fn parse_cra_annex_i_yaml(raw_yaml: &str) -> Result<Vec<CraAnnexIEntry>, ComplyError> {
+    let doc = load_yaml_checked(raw_yaml, "regulatory-pack.yaml")?;
+    let seq = yaml_req_seq(&doc, "cra_annex_i", "regulatory-pack.yaml")?;
+    let mut entries = Vec::with_capacity(seq.len());
+    for node in seq {
+        let id = yaml_req_str(node, "id", "cra_annex_i")?.to_owned();
+        entries.push(CraAnnexIEntry {
+            part: yaml_req_str(node, "part", &id)?.to_owned(),
+            obligation: yaml_req_str(node, "obligation", &id)?.to_owned(),
+            capabilities: yaml_req_str_list(node, "capabilities", &id)?,
+            artifact: yaml_req_str(node, "artifact", &id)?.to_owned(),
+            id,
+        });
+    }
+    Ok(entries)
+}
+
 pub fn generate_cra_annex_i_matrix(
     registry: &CapabilityRegistry,
 ) -> Result<CraAnnexIMatrixReport, ComplyError> {
-    let doc = load_yaml_checked(EMBEDDED_REGULATORY_PACK_YAML, "regulatory-pack.yaml")?;
-    let seq = yaml_req_seq(&doc, "cra_annex_i", "regulatory-pack.yaml")?;
-    let mut rows = Vec::with_capacity(seq.len());
-    for node in seq {
-        let id = yaml_req_str(node, "id", "cra_annex_i")?.to_owned();
-        let caps = yaml_req_str_list(node, "capabilities", &id)?;
-        let all_ok = caps.iter().all(|c| registry.capabilities.contains_key(c));
-        rows.push(CraAnnexIRow {
-            id: id.clone(),
-            part: yaml_req_str(node, "part", &id)?.to_owned(),
-            obligation: yaml_req_str(node, "obligation", &id)?.to_owned(),
-            capabilities: caps,
-            artifact: yaml_req_str(node, "artifact", &id)?.to_owned(),
-            all_capabilities_registered: all_ok,
-        });
-    }
+    let entries = parse_cra_annex_i_yaml(EMBEDDED_REGULATORY_PACK_YAML)?;
+    let rows = entries
+        .into_iter()
+        .map(|entry| {
+            let all_capabilities_registered = entry
+                .capabilities
+                .iter()
+                .all(|c| registry.capabilities.contains_key(c));
+            CraAnnexIRow {
+                id: entry.id,
+                part: entry.part,
+                obligation: entry.obligation,
+                capabilities: entry.capabilities,
+                artifact: entry.artifact,
+                all_capabilities_registered,
+            }
+        })
+        .collect();
     Ok(CraAnnexIMatrixReport {
         regulation: "Regulation (EU) 2024/2847 Annex I".into(),
         rows,

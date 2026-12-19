@@ -14,8 +14,13 @@ use grdr_server::server_run::{ServerLaunchArgs, run_server};
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let brand = grdr_schema::brand::embedded().map_or(grdr_strings::BRAND_NAME, |b| {
+        b.identity.product_name.as_str()
+    });
     let matches = Args::command()
-        .about("Guardrails ADR API server and isolated Operator Plane host")
+        .about(format!(
+            "{brand} API server and isolated Operator Plane host"
+        ))
         .get_matches();
     let args = match Args::from_arg_matches(&matches) {
         Ok(args) => args,
@@ -23,7 +28,7 @@ async fn main() -> ExitCode {
     };
     run_server(
         ServerLaunchArgs::from(args),
-        "Guardrails ADR Console and isolated Operator Plane listeners ready",
+        &format!("{brand} Console and isolated Operator Plane listeners ready"),
     )
     .await
 }

@@ -101,15 +101,8 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
     ),
     (FEDERATION_SECTION, FEDERATION_KEYS),
     (
-        "server.enrolment",
-        &[
-            "default_rate_per_hour",
-            "vdi_pool_rate_per_hour",
-            "max_devices_default",
-            "token_ttl_hours",
-            "verify_rate_per_min_per_ip",
-            "device_request_nonces",
-        ],
+        crate::limits_validate_enrolment::SERVER_ENROLMENT_SECTION,
+        crate::limits_validate_enrolment::SERVER_ENROLMENT_KEYS,
     ),
     (crate::limits_tls::TLS_SECTION, crate::limits_tls::TLS_KEYS),
     (LOCAL_IDENTITY_SECTION, LOCAL_IDENTITY_KEYS),
