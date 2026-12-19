@@ -389,6 +389,9 @@ bootstrap_ttl_s = 86400
 bootstrap_holder_lease_s = 90
 max_config_revisions = 32
 max_backup_drills = 64
+# Release manifests the upgrade preflight reads from the state directory, and the size of each.
+max_release_manifests = 256
+max_release_manifest_bytes = 1048576
 max_operator_note_chars = 512
 # The operator audit ledger keeps its newest max_audit_entries in one signed row. Past that, the
 # oldest audit_archive_segment_entries move to a chained archive segment; archived entries are
