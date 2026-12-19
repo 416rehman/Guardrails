@@ -13,9 +13,8 @@ use grdr_os_clock::{Clock, SystemClock};
 use grdr_peer_os::decision::ProcessKey;
 use grdr_peer_os::lineage_probe::cmdline_reader;
 use grdr_session_join::join::{
-    CorrelationKeyKind, EvidenceGrade, HostSharingMode, JoinCandidate, JoinConsumptionState,
-    JoinContext, JoinResult, K4MatchStrength, ProcessRoleHint, ProvenanceKind,
-    resolve_correlation_join,
+    CorrelationKeyKind, HostSharingMode, JoinCandidate, JoinConsumptionState, JoinContext,
+    JoinResult, K4MatchStrength, ProcessRoleHint, ProvenanceKind, resolve_correlation_join,
 };
 use grdr_wire::messages::{DecideRequestFrame, WireControlPoint};
 use jiff::Timestamp;
@@ -512,17 +511,26 @@ fn join_with_correlation(
             user_id: owner_scope.to_owned(),
         });
     }
-    let ctx = JoinContext {
-        process_boot_id: boot_id.to_owned(),
-        actor_user_id: owner_scope.to_owned(),
-        provenance: ProvenanceKind::ObservedKernel,
-        host_sharing: HostSharingMode::IsolatedAgentTree,
-        process_role: ProcessRoleHint::AgentOrSubprocess,
-        min_attribution_grade: session_exclusive_agent_floor(),
-    };
-    let matched_sid = match resolve_correlation_join(&candidates, &ctx) {
-        JoinResult::Matched { session_id, .. } => session_id,
-        JoinResult::Ambiguous { .. } | JoinResult::Unmatched { .. } => k4_sid.to_owned(),
+    let matched_sid = match grdr_model::session_join_limits() {
+        Ok(limits) => {
+            let ctx = JoinContext::new(
+                &limits,
+                HostSharingMode::IsolatedAgentTree,
+                None,
+                boot_id.to_owned(),
+                owner_scope.to_owned(),
+                ProvenanceKind::ObservedKernel,
+                ProcessRoleHint::AgentOrSubprocess,
+            );
+            match resolve_correlation_join(&candidates, &ctx) {
+                JoinResult::Matched { session_id, .. } => session_id,
+                JoinResult::Ambiguous { .. } | JoinResult::Unmatched { .. } => k4_sid.to_owned(),
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "session join limits unavailable; keeping the process-lineage session");
+            k4_sid.to_owned()
+        }
     };
     let root_sid = tracked
         .map_or(derived_root, |e| e.root_session_id.as_str())
@@ -535,21 +543,6 @@ fn join_with_correlation(
         .map_or(derived_ancestors, |e| e.ancestor_session_ids.clone());
     ancestors.retain(|id| !id.is_empty() && id != &matched_sid);
     (matched_sid, root_sid, parent_sid, ancestors)
-}
-
-/// The `[endpoint.session_join]` default floor for a session-exclusive agent. Unreadable limits
-/// fail closed to the top grade.
-fn session_exclusive_agent_floor() -> EvidenceGrade {
-    grdr_schema::limits::embedded_limits()
-        .ok()
-        .and_then(|cfg| {
-            EvidenceGrade::from_u8(
-                cfg.endpoint
-                    .session_join
-                    .min_attribution_grade_session_exclusive,
-            )
-        })
-        .unwrap_or(EvidenceGrade::Grade4)
 }
 
 fn synthetic_obs_id(boot_id: &str, pid: u32, started_at_ticks: u64, qualifier: &str) -> String {

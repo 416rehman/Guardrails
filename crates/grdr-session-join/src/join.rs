@@ -5,6 +5,7 @@
 //! actor classification, and late attribution supersession (`docs/design/06`).
 
 use grdr_model::{ActorKind, ApprovalGrade};
+use grdr_schema::limits::EndpointSessionJoinLimits;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -93,9 +94,52 @@ pub struct JoinContext {
     pub provenance: ProvenanceKind,
     pub host_sharing: HostSharingMode,
     pub process_role: ProcessRoleHint,
-    /// Lowest grade at which a match counts as `agent`: the catalogue entry's
-    /// `min_attribution_grade`, else the `[endpoint.session_join]` default for its host kind.
-    pub min_attribution_grade: EvidenceGrade,
+    /// Set only by [`JoinContext::new`], so it always agrees with `host_sharing`.
+    min_attribution_grade: EvidenceGrade,
+}
+
+impl JoinContext {
+    /// The agent floor is the catalogue entry's `min_attribution_grade`, else the
+    /// `[endpoint.session_join]` default for `host_sharing`.
+    #[must_use]
+    pub fn new(
+        limits: &EndpointSessionJoinLimits,
+        host_sharing: HostSharingMode,
+        catalogue_floor: Option<EvidenceGrade>,
+        process_boot_id: String,
+        actor_user_id: String,
+        provenance: ProvenanceKind,
+        process_role: ProcessRoleHint,
+    ) -> Self {
+        Self {
+            process_boot_id,
+            actor_user_id,
+            provenance,
+            host_sharing,
+            process_role,
+            min_attribution_grade: catalogue_floor
+                .unwrap_or_else(|| default_attribution_floor(limits, host_sharing)),
+        }
+    }
+
+    #[must_use]
+    pub const fn min_attribution_grade(&self) -> EvidenceGrade {
+        self.min_attribution_grade
+    }
+}
+
+/// The `[endpoint.session_join]` default floor for a host kind. Limits validation bounds the
+/// values to 1..=4, so an unreadable value fails closed to the top grade.
+#[must_use]
+pub fn default_attribution_floor(
+    limits: &EndpointSessionJoinLimits,
+    host_sharing: HostSharingMode,
+) -> EvidenceGrade {
+    let raw = match host_sharing {
+        HostSharingMode::IsolatedAgentTree => limits.min_attribution_grade_session_exclusive,
+        HostSharingMode::SharedHostProcess => limits.min_attribution_grade_shared_host,
+    };
+    EvidenceGrade::from_u8(raw).unwrap_or(EvidenceGrade::Grade4)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -312,7 +356,7 @@ pub fn resolve_correlation_join(candidates: &[JoinCandidate], ctx: &JoinContext)
     }
 
     let grade = grade_for_evidence(ctx.provenance, best.key_kind, best.k4_strength, true);
-    let actor_kind = if grade < ctx.min_attribution_grade
+    let actor_kind = if grade < ctx.min_attribution_grade()
         || best.key_kind == CorrelationKeyKind::K6HeuristicFallback
     {
         SessionActorKind::Undetermined
@@ -391,15 +435,37 @@ const fn consumption_rank(c: JoinConsumptionState) -> u8 {
 mod tests {
     use super::*;
 
+    fn limits() -> EndpointSessionJoinLimits {
+        grdr_model::session_join_limits().expect("embedded limits load")
+    }
+
+    fn ctx_for(host: HostSharingMode, catalogue_floor: Option<EvidenceGrade>) -> JoinContext {
+        JoinContext::new(
+            &limits(),
+            host,
+            catalogue_floor,
+            "boot-shared".into(),
+            "alice".into(),
+            ProvenanceKind::ObservedKernel,
+            ProcessRoleHint::AgentOrSubprocess,
+        )
+    }
+
     fn shared_host_ctx() -> JoinContext {
-        JoinContext {
-            process_boot_id: "boot-shared".into(),
-            actor_user_id: "alice".into(),
-            provenance: ProvenanceKind::ObservedKernel,
-            host_sharing: HostSharingMode::SharedHostProcess,
-            process_role: ProcessRoleHint::AgentOrSubprocess,
-            min_attribution_grade: EvidenceGrade::Grade2,
-        }
+        ctx_for(HostSharingMode::SharedHostProcess, None)
+    }
+
+    #[test]
+    fn default_floor_follows_the_host_kind_and_catalogue_overrides_it() {
+        let isolated = ctx_for(HostSharingMode::IsolatedAgentTree, None);
+        let shared = ctx_for(HostSharingMode::SharedHostProcess, None);
+        assert_eq!(isolated.min_attribution_grade(), EvidenceGrade::Grade1);
+        assert_eq!(shared.min_attribution_grade(), EvidenceGrade::Grade2);
+        let pinned = ctx_for(
+            HostSharingMode::SharedHostProcess,
+            Some(EvidenceGrade::Grade3),
+        );
+        assert_eq!(pinned.min_attribution_grade(), EvidenceGrade::Grade3);
     }
 
     fn candidate(session_id: &str, key_kind: CorrelationKeyKind) -> JoinCandidate {
@@ -532,10 +598,8 @@ mod tests {
         }
 
         let isolated_reported = JoinContext {
-            host_sharing: HostSharingMode::IsolatedAgentTree,
             provenance: ProvenanceKind::Reported,
-            min_attribution_grade: EvidenceGrade::Grade1,
-            ..shared_host_ctx()
+            ..ctx_for(HostSharingMode::IsolatedAgentTree, None)
         };
         assert!(matches!(
             resolve_correlation_join(
@@ -550,10 +614,8 @@ mod tests {
         ));
 
         let isolated_claimed = JoinContext {
-            host_sharing: HostSharingMode::IsolatedAgentTree,
             provenance: ProvenanceKind::Claimed,
-            min_attribution_grade: EvidenceGrade::Grade1,
-            ..shared_host_ctx()
+            ..ctx_for(HostSharingMode::IsolatedAgentTree, None)
         };
         assert!(matches!(
             resolve_correlation_join(

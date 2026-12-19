@@ -55,14 +55,19 @@ fn doc06_session_lifecycle_boot_isolation_and_started_before_install() {
 
 #[test]
 fn doc06_k1_k6_join_tie_breaks_provenance_floors_and_supersession() {
-    let ctx = JoinContext {
-        process_boot_id: "boot-a".into(),
-        actor_user_id: "alice".into(),
-        provenance: ProvenanceKind::ObservedKernel,
-        host_sharing: HostSharingMode::IsolatedAgentTree,
-        process_role: ProcessRoleHint::AgentOrSubprocess,
-        min_attribution_grade: EvidenceGrade::Grade1,
+    let limits = grdr_model::session_join_limits().expect("embedded limits load");
+    let join_ctx = |host_sharing| {
+        JoinContext::new(
+            &limits,
+            host_sharing,
+            None,
+            "boot-a".into(),
+            "alice".into(),
+            ProvenanceKind::ObservedKernel,
+            ProcessRoleHint::AgentOrSubprocess,
+        )
     };
+    let ctx = join_ctx(HostSharingMode::IsolatedAgentTree);
     let candidates = vec![
         JoinCandidate {
             session_id: "sess-k3".into(),
@@ -160,10 +165,7 @@ fn doc06_k1_k6_join_tie_breaks_provenance_floors_and_supersession() {
     ));
 
     // Shared-host K3 claim never defaults to Human without positive corroboration (#665).
-    let shared_ctx = JoinContext {
-        host_sharing: HostSharingMode::SharedHostProcess,
-        ..ctx.clone()
-    };
+    let shared_ctx = join_ctx(HostSharingMode::SharedHostProcess);
     assert_eq!(
         resolve_correlation_join(&candidates[..1], &shared_ctx),
         JoinResult::Unmatched {
