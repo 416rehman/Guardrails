@@ -8,5 +8,4 @@ Schemas for hosted operational feeds.
 
 ## Related
 
-- [`../ops-bounds.toml`](../ops-bounds.toml): safety limits enforced on hosted maintenance steps and usage ledgers.
-- [`../../crates/grdr-saas/`](../../crates/grdr-saas/): the crate enforcing hosted operational bounds.
+- [`../ops-bounds.toml`](../ops-bounds.toml): safety limits for hosted maintenance steps and usage ledgers.
