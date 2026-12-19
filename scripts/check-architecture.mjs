@@ -11,6 +11,7 @@ import { posix, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { BRAND_ALLOW_FILE, BRAND_LITERALS_FILE, isScannedSource, loadBrandScan, validateBrandLiterals } from "./brand-literals.mjs";
+import { validateTier0NoPort } from "./arch-tier0.mjs";
 import { stripTestItems } from "./rust-scan.mjs";
 import { parseSimpleToml } from "./toml-parse.mjs";
 import { planUnsafeRegister, rewriteUnsafeRanges } from "./unsafe-register.mjs";
@@ -349,6 +350,12 @@ function runNegativeSelfTests(archCfg, registryCfg, brandScan) {
   const planted = `pub const NAME: &str = "${brandScan.literals[0].value}";\n`;
   const brokenBrand = validateBrandLiterals([{ file: "programs/rogue/src/main.rs", content: planted }], brandScan);
   assert.ok(brokenBrand.some((e) => e.includes("ARCH-009")), "self-test must reject a planted brand literal");
+
+  const brokenTier0 = validateTier0NoPort(
+    { forbidden: ["grdr_lake"], handler: [{ file: "programs/rogue/src/decide.rs", name: "decide" }] },
+    [{ file: "programs/rogue/src/decide.rs", content: "fn decide() {\n    grdr_lake::open();\n}\n" }],
+  );
+  assert.ok(brokenTier0.some((e) => e.includes("ARCH-014")), "self-test must reject a tier 0 handler that names a port");
 }
 
 function loadExtensionSources() {
@@ -391,7 +398,7 @@ function main() {
 
   runNegativeSelfTests(archCfg, registryCfg, brandScan);
   if (process.argv.includes("--self-test")) {
-    console.log("check-architecture self-tests: OK (15 assertions)");
+    console.log("check-architecture self-tests: OK (16 assertions)");
     return;
   }
 
@@ -422,6 +429,7 @@ function main() {
     ...validateErrorCodes([...sources, ...loadExtensionSources()], registryCfg),
     ...validateSurfacesAndUnsafe(wsPackages, surfacesCfg, unsafeCfg, sources),
     ...validateNativeSources(trackedFiles),
+    ...validateTier0NoPort(archCfg.tier0_no_port, sources),
     ...validateBrandLiterals(
       trackedFiles
         .filter((file) => isScannedSource(file, brandScan))

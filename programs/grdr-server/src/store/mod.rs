@@ -141,7 +141,7 @@ mod write_revision;
 
 #[cfg(test)]
 pub(crate) use persistence::LeaseConfig;
-pub(crate) use persistence::{CODE_STORE_WRITER_STANDBY, EmbeddedStorage};
+pub(crate) use persistence::{CODE_STORE_WRITER_STANDBY, EmbeddedStorage, StoreWriterRelease};
 pub(crate) use surfaces_operator::OperatorView;
 
 use std::collections::BTreeMap;

@@ -695,6 +695,23 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             "grdr.fleet.v1alpha1.ReportUpdateResponse",
             fleet::ReportUpdateResponse::KNOWN_TAGS,
         ),
+        ("grdr.fleet.v1alpha1.Route", fleet::Route::KNOWN_TAGS),
+        (
+            "grdr.fleet.v1alpha1.LookupOrganisationRouteRequest",
+            fleet::LookupOrganisationRouteRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.fleet.v1alpha1.LookupOrganisationRouteResponse",
+            fleet::LookupOrganisationRouteResponse::KNOWN_TAGS,
+        ),
+        (
+            "grdr.fleet.v1alpha1.LookupProviderRoutesRequest",
+            fleet::LookupProviderRoutesRequest::KNOWN_TAGS,
+        ),
+        (
+            "grdr.fleet.v1alpha1.LookupProviderRoutesResponse",
+            fleet::LookupProviderRoutesResponse::KNOWN_TAGS,
+        ),
         ("grdr.ingest.v1alpha1.LaneAck", ingest::LaneAck::KNOWN_TAGS),
         (
             "grdr.ingest.v1alpha1.FlowControl",

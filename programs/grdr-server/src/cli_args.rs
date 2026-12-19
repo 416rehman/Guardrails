@@ -3,10 +3,12 @@
 
 use std::path::PathBuf;
 
-use crate::SecretToken;
+use crate::auth::SecretToken;
 use clap::Parser;
 
 use crate::boot_config::BootFlags;
+use crate::router::RouterFlags;
+use crate::targets::TargetChoice;
 
 #[derive(Parser)]
 #[command(
@@ -17,6 +19,15 @@ use crate::boot_config::BootFlags;
 pub(crate) struct Args {
     #[command(flatten)]
     pub(crate) boot: BootFlags,
+
+    /// The target this process runs: `all`, or one of the targets declared in
+    /// `contracts/architecture.toml` (decide, approve, ingest, control, store, notify, operator,
+    /// query, api, router).
+    #[arg(long, env = "GRDR_TARGET", default_value = "all", value_parser = TargetChoice::parse)]
+    pub(crate) target: TargetChoice,
+
+    #[command(flatten)]
+    pub(crate) router: RouterFlags,
 
     /// Optional runtime limits contract for federation.
     #[arg(long, env = "GRDR_FEDERATION_LIMITS_FILE")]

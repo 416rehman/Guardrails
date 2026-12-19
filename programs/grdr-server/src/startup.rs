@@ -24,11 +24,13 @@ use crate::bff::Bff;
 use crate::bff::config::{Listeners, console_public_url};
 use crate::listeners::ListenAddress;
 use crate::store::AppState;
+use crate::targets::ListenerRole;
 use crate::tls_identity::KeyPairFiles;
 use crate::tls_listener::Transport;
 use crate::{CODE_BOOT_TRANSPORT, CODE_STARTUP_AUTH};
 pub(crate) use services::{
-    SecurityOptions, build_security_config, prepare_integrations, prepare_runtime_services,
+    RuntimeServices, SecurityOptions, build_security_config, prepare_integrations,
+    prepare_runtime_services,
 };
 
 /// Which realms offer a browser sign-in.
@@ -327,6 +329,47 @@ pub(crate) fn configure_transports(
     Ok((console_transport, operator_transport))
 }
 
+/// The transport of the router listener: it presents the Console's certificate, as it is the
+/// other listener users and agents reach.
+pub(crate) fn configure_router_transport(
+    boot: &BootConfig,
+    address: SocketAddr,
+    fips_report: &FipsSelfTestReport,
+    tls_policy: &FipsTlsPolicy,
+) -> Result<Transport, ExitCode> {
+    let names = boot
+        .console_tls_name()
+        .and_then(|console| boot.operator_tls_name().map(|operator| (console, operator)));
+    let (console_name, operator_name) = names.map_err(|err| {
+        error!(code = %err.code, message = %err.message, "Invalid TLS hostname");
+        ExitCode::FAILURE
+    })?;
+    let (cert, key) = split_tls_files(&boot.tls.server);
+    let transport = Transport::configure(
+        address,
+        cert,
+        key,
+        None,
+        console_name,
+        operator_name,
+        fips_report.startup_mode,
+    )
+    .map_err(|err| {
+        error!(code = CODE_BOOT_TRANSPORT, error = %err, "Invalid router listener transport configuration");
+        ExitCode::FAILURE
+    })?;
+    info!(
+        tls_suites = tls_policy.allowed_cipher_suites.len(),
+        router_tls = if transport.is_tls() {
+            "https"
+        } else {
+            "loopback-http"
+        },
+        "Router listener transport initialized"
+    );
+    Ok(transport)
+}
+
 pub(crate) fn read_bounded_stdin(reader: impl std::io::Read) -> Result<Zeroizing<String>, String> {
     let max_bytes = grdr_schema::limits::load_embedded_limits()
         .map_err(|err| format!("failed loading limits: {err}"))?
@@ -457,6 +500,7 @@ pub(crate) fn build_server_routers(
     browser: Listeners,
     security: ServerSecurityConfig,
     federation: crate::federation::FederationState,
+    layers: &crate::targets::TargetLayers,
 ) -> Result<(Router, Router), ExitCode> {
     let console_router = crate::routes::try_build_console_router_with_federation(
         state.clone(),
@@ -492,7 +536,10 @@ pub(crate) fn build_server_routers(
         );
         ExitCode::FAILURE
     })?;
-    Ok((console_router, operator_router))
+    Ok((
+        layers.wrap(console_router, ListenerRole::Api),
+        layers.wrap(operator_router, ListenerRole::Operator),
+    ))
 }
 
 #[cfg(test)]
