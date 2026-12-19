@@ -161,7 +161,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "kind", "os", "arch", "uri", "sha256", "size_bytes", "platform_signature_present"],
+        "required": ["name", "kind", "os", "arch", "uri", "sha256", "size_bytes", "platform_signature_present", "binaries_target"],
         "properties": {
           "name": { "type": "string" },
           "kind": {
@@ -191,7 +191,9 @@
           "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
           "size_bytes": { "type": "integer", "minimum": 1 },
           "sigstore_bundle": { "type": "string" },
-          "platform_signature_present": { "type": "boolean" }
+          "platform_signature_present": { "type": "boolean" },
+          "binaries_target": { "type": "boolean" },
+          "component": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" }
         }
       }
     },

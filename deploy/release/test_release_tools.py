@@ -19,12 +19,14 @@ import shutil
 import struct
 import sys
 import tempfile
+import tomllib
 import unittest
 import unittest.mock
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import archive_tools as at
+import asset_kind_tools as ak
 import component_tools as ct
 import config_tools as cfg_tools
 import manifest_tools as mt
@@ -758,6 +760,123 @@ class ReleaseToolsTests(unittest.TestCase):
             )
             self.assertEqual(verified, 3)
 
+    def test_asset_kinds_say_whether_they_are_binaries_targets(self) -> None:
+        cfg = ct.load_components_config()
+        self.assertEqual(ak.validate_binaries_targets(cfg), ["user-archive", "server-binary"])
+        self.assertEqual(ak.binaries_target_component(cfg, "user-archive"), "grdr-endpoint")
+        self.assertEqual(ak.binaries_target_component(cfg, "server-binary"), "grdr-server")
+        for kind in ("sbom", "provenance", "checksums", "helm-chart", "kernel-object", "binary-tarball", "unknown"):
+            self.assertIsNone(ak.binaries_target_component(cfg, kind), kind)
+
+        def broken(change) -> dict:
+            doc = copy.deepcopy(cfg)
+            change(doc)
+            return doc
+
+        cases = {
+            "an archive without the field": lambda d: d["archives"]["user"].pop("binaries_target"),
+            "an artefact kind without the field": lambda d: d["artefact_kinds"]["sbom"].pop("binaries_target"),
+            "a field that is not a boolean": lambda d: d["archives"]["user"].update(binaries_target="yes"),
+            "a target without a component": lambda d: d["archives"]["user"].pop("component"),
+            "a component that is not a name": lambda d: d["archives"]["user"].update(component="Grdr Endpoint"),
+            "a component on a kind that is no target": lambda d: d["artefact_kinds"]["sbom"].update(component="x"),
+            "one component for two kinds": lambda d: d["archives"]["server"].update(component="grdr-endpoint"),
+            "no target at all": lambda d: [
+                (spec.update(binaries_target=False), spec.pop("component", None)) for spec in d["archives"].values()
+            ],
+        }
+        for name, change in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                ak.validate_binaries_targets(broken(change))
+
+    def test_the_release_manifest_states_which_assets_a_self_updating_install_may_install(self) -> None:
+        schema = json.loads((rt.ROOT / "deploy" / "release" / "release-manifest.schema.json").read_text("utf-8"))
+        def artefact(name: str, kind: str) -> dict:
+            return {
+                "name": name, "kind": kind, "os": "linux", "arch": "x86_64", "uri": f"https://example.invalid/{name}",
+                "sha256": "a" * 64, "size_bytes": 1, "platform_signature_present": False,
+            }
+        manifest = rt.build_release_manifest("0.4.0", "1" * 40, "stable", [
+            artefact("grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst", "user-archive"),
+            artefact("grdr-server-0.4.0-x86_64-unknown-linux-musl", "server-binary"),
+            artefact("grdr-0.4.0-x86_64-unknown-linux-musl-user.cdx.json", "sbom"),
+            artefact("grdr-0.4.0-x86_64-unknown-linux-musl-user.bins.sha256", "checksums"),
+        ])
+        _assert_matches_schema(manifest, schema)
+        by_kind = {a["kind"]: a for a in manifest["artefacts"]}
+        self.assertEqual((by_kind["user-archive"]["binaries_target"], by_kind["user-archive"]["component"]), (True, "grdr-endpoint"))
+        self.assertEqual((by_kind["server-binary"]["binaries_target"], by_kind["server-binary"]["component"]), (True, "grdr-server"))
+        for kind in ("sbom", "checksums"):
+            self.assertIs(by_kind[kind]["binaries_target"], False)
+            self.assertNotIn("component", by_kind[kind])
+        stale = artefact("x.cdx.json", "sbom") | {"binaries_target": True, "component": "grdr-server"}
+        remarked = mt.mark_binaries_target(stale, ct.load_components_config())
+        self.assertEqual((remarked["binaries_target"], "component" in remarked), (False, False))
+        lacking = {key: value for key, value in manifest["artefacts"][0].items() if key != "binaries_target"}
+        with self.assertRaises(AssertionError):
+            _assert_matches_schema({**manifest, "artefacts": [lacking]}, schema)
+
+    def test_the_target_template_of_the_distribution_gives_the_release_asset_url(self) -> None:
+        dist = tomllib.loads((rt.ROOT / "deploy" / "release" / "dist.toml").read_text("utf-8"))
+        brand = ct.load_brand_contract()
+        sources = [s for s in dist["updates"]["sources"] if s["role"] == "targets"]
+        self.assertEqual(len(sources), 1)
+        template = sources[0]["target_template"]
+        self.assertEqual(set(re.findall(r"\{([a-z0-9_]+)\}", template)) - {"namespace", "version", "os", "arch", "component", "sha256", "file"}, set())
+        name = "grdr-0.4.0-x86_64-unknown-linux-musl-user.tar.zst"
+        url = sources[0]["uri"].rstrip("/") + "/" + template.format(
+            namespace=brand["identity"]["namespace"], version="0.4.0", os="linux", arch="x86_64",
+            component="grdr-endpoint", sha256="0" * 64, file=name,
+        )
+        self.assertEqual(url, ct.release_uri_for_asset(name, "0.4.0", "416rehman/Guardrails"))
+
+    def test_rebuilder_attestation_lists_the_assets_it_reproduced_byte_for_byte(self) -> None:
+        cfg = ct.load_components_config()
+        triple = "x86_64-pc-windows-msvc"
+        epoch = 1700000000
+
+        def build_binaries(base: Path, seed: bytes) -> dict[str, Path]:
+            targets = {"workspace": base / "ws-target", "desktop/grdr-desktop/Cargo.toml": base / "desk-target"}
+            for comp in ct.components_for_os(cfg, "windows"):
+                rel = targets["workspace" if comp["workspace"] else comp["manifest_path"]] / triple / "release"
+                rel.mkdir(parents=True, exist_ok=True)
+                (rel / ct.component_filename(comp, "windows", cfg)).write_bytes(seed + comp["package"].encode())
+            return targets
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            primary = tmp_path / "primary"
+            at.pack_release_assets(
+                "windows", triple, "0.4.0", False, epoch, primary, target_dir_override=build_binaries(tmp_path / "a", b"x")
+            )
+            rebuilt = build_binaries(tmp_path / "b", b"x")
+            out = tmp_path / "attestation.json"
+            attestation = at.verify_rebuilder_pairs(
+                "0.4.0", [(triple, False, primary)], source_date_epoch=epoch, out_file=out,
+                target_dir_overrides={triple: rebuilt},
+            )
+            self.assertEqual(json.loads(out.read_text("utf-8")), attestation)
+            archives = {
+                "grdr-0.4.0-x86_64-pc-windows-msvc-user.zip",
+                "grdr-server-0.4.0-x86_64-pc-windows-msvc.exe",
+            }
+            self.assertTrue(archives <= set(attestation["assets"]))
+            for name, digest in attestation["assets"].items():
+                self.assertEqual(digest, ct.sha256_file(primary / name))
+
+            skewed = at.verify_rebuilder_pairs(
+                "0.4.0", [(triple, False, primary)], source_date_epoch=epoch + 86400,
+                target_dir_overrides={triple: rebuilt},
+            )
+            self.assertNotIn("grdr-0.4.0-x86_64-pc-windows-msvc-user.zip", skewed["assets"])
+            self.assertIn("grdr-server-0.4.0-x86_64-pc-windows-msvc.exe", skewed["assets"])
+
+            with self.assertRaisesRegex(ValueError, "rebuilder SHA-256 mismatch"):
+                at.verify_rebuilder_pairs(
+                    "0.4.0", [(triple, False, primary)], source_date_epoch=epoch,
+                    target_dir_overrides={triple: build_binaries(tmp_path / "c", b"y")},
+                )
+
     def test_reproducible_windows_pack_manifest_and_completeness_checks(self) -> None:
         cfg = ct.load_components_config()
         win_comps = ct.components_for_os(cfg, "windows")
@@ -1298,6 +1417,8 @@ class ReleaseToolsTests(unittest.TestCase):
             calls: list[tuple[list[str], str]] = [
                 (["check-config"], "release config PASS"),
                 (["bundle-tag", "--version", "0.4.0"], "grdr-v0.4.0"),
+                (["dist-value", "--key", "trust.initial_root_path"], "deploy/release/tuf/1.root.json"),
+                (["dist-value", "--key", "endpoints.tuf_metadata_origin"], "https://"),
                 (["list-packages", "--os", "linux", "--archive", "server"], "grdr-server"),
                 (["list-manifests", "--os", "windows", "--archive", "user"], "desktop/grdr-desktop/Cargo.toml"),
                 (

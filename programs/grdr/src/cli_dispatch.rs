@@ -10,7 +10,7 @@ use grdr_wire::peer_auth::Profile;
 use crate::{
     AuditCommand, Command, HookCommand, PolicyCommand, ProfileArg, airgap, audit, check,
     cli_commands, cli_inspect, cli_ops, comply, dispatch_hooks, doctor, egress, enrol, import,
-    mcp_proxy, runner, server_cmd, status, support_bundle, uninstall, version,
+    mcp_proxy, release_tuf, runner, server_cmd, status, support_bundle, uninstall, version,
 };
 
 /// The name and verb the contract table lists this command under.
@@ -41,6 +41,7 @@ pub(crate) fn contract_key(command: &Command) -> (&'static str, Option<&'static 
             action: import::ImportCommand::Run { .. },
         } => ("import", Some("run")),
         Command::Airgap { .. } => ("airgap", None),
+        Command::Release { .. } => ("release", None),
         Command::VerifyArtefact(_) => ("verify-artefact", None),
         Command::Update { action } => ("update", Some(action.contract_verb())),
         Command::Join(_) => ("join", None),
@@ -174,6 +175,7 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
         Command::Comply { action } => comply::handle_comply_command(action),
         Command::Import { action } => import::handle_import_command(action),
         Command::Airgap { action } => airgap::handle_airgap_command(action),
+        Command::Release { action } => release_tuf::handle_release_command(action),
         Command::VerifyArtefact(args) => {
             airgap::verify_artefact::handle_verify_artefact_args(*args)
         }

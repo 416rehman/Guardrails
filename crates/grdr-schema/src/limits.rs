@@ -18,6 +18,8 @@ use crate::limits_parse::{
 };
 pub use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 use crate::limits_proxy_mitm::parse_proxy_mitm;
+pub use crate::limits_release_tuf::ReleaseTufLimits;
+use crate::limits_release_tuf::parse_release_tuf;
 use crate::limits_server::parse_server;
 pub use crate::limits_types::*;
 use crate::limits_updater::parse_updater;
@@ -57,6 +59,7 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         filter: crate::limits_filter::parse_filter_limits(&sections)?,
         model: parse_model(&sections)?,
         docs: crate::limits_docs::parse_docs(&sections)?,
+        release_tuf: parse_release_tuf(&sections)?,
     };
     validate_limits(&cfg)?;
     Ok(cfg)
