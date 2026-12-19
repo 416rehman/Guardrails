@@ -346,7 +346,7 @@ pub fn run_sign(
     let keys = online.as_ref().map_or(&[][..], |f| f.keys.as_slice());
     let expires_days = resolve_root_expires_days(args.expires_days)?;
     let expected = draft_from_terms(args, kind, &draft.contributions, keys, draft.created_at)?;
-    let held = holder.load_existing(&key_path)?;
+    let held = holder.load_existing(&key_path, Some(role))?;
     let env_digests = collect_env_digests(args, root_kind, role, environment, &held, holder)?;
     let signature = sign_draft(&SignDraftRequest {
         draft: &draft,
@@ -479,7 +479,7 @@ fn collect_env_digests(
         validate_safe_path_segment(env_role, "env-key role")?;
         let key_path = Path::new(path_str);
         holder.refuse_shared_directory(key_path)?;
-        let env_key = holder.load_existing(key_path)?;
+        let env_key = holder.load_existing(key_path, Some(env_role))?;
         let digest = contribute_with_custody(
             &args.ceremony_id,
             root_kind,

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
-use grdr_crypto::SigningKeypair;
+use grdr_crypto::{KeyFileScope, SigningKeypair, write_private_key_bytes_no_clobber};
 use grdr_keys::{CustodianKeyRecord, KeyBackendConfig, open_existing_key_port, open_key_port};
 use grdr_ports::KeyPort;
 use grdr_update::KeyCustody;
@@ -20,7 +20,7 @@ use crate::airgap::airgap_bundle_tuf::load_existing_private_keypair;
 use crate::airgap::server_keys::keys_limits;
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{
-    atomic_write_bytes, load_or_create_private_keypair, path_exists_nofollow, read_bounded_regular,
+    load_or_create_private_keypair, path_exists_nofollow, read_bounded_regular,
     reject_symlinks_on_existing_prefixes,
 };
 
@@ -50,7 +50,10 @@ pub struct HeldKey {
 
 pub enum KeyHolder {
     File,
-    Keys(Arc<dyn KeyPort>),
+    Keys {
+        port: Arc<dyn KeyPort>,
+        local_root_key: Option<PathBuf>,
+    },
 }
 
 impl CustodyArgs {
@@ -91,23 +94,42 @@ impl KeyHolder {
             RootAccess::CreateIfMissing => open_key_port(&config, path, &limits)?,
             RootAccess::ExistingOnly => open_existing_key_port(&config, path, &limits)?,
         };
-        Ok(Self::Keys(port))
+        let local_root_key = match &config {
+            KeyBackendConfig::Local {
+                key_file: Some(key_file),
+                systemd_credential: None,
+            } => Some(
+                std::fs::canonicalize(key_file).map_err(|e| io_err(key_file, &e.to_string()))?,
+            ),
+            _ => None,
+        };
+        Ok(Self::Keys {
+            port,
+            local_root_key,
+        })
     }
 
     /// Where this holder keeps `role`'s key inside `dir`.
     pub fn key_path(&self, dir: &Path, role: &str) -> PathBuf {
         match self {
             Self::File => dir.join(format!("{role}.key")),
-            Self::Keys(_) => dir.join(format!("{role}.{CUSTODY_FILE_SUFFIX}")),
+            Self::Keys { .. } => dir.join(format!("{role}.{CUSTODY_FILE_SUFFIX}")),
         }
     }
 
-    /// Two custodians never share a key directory when their keys are files; a custody file is
-    /// useless without the back end, so no such rule applies to it.
+    /// Two custodians never share a key directory when their keys are files. A custody file may
+    /// share a directory with other custody files, except with a `local` root key that unwraps it.
     pub fn refuse_shared_directory(&self, key_path: &Path) -> Result<(), AirgapCliError> {
         match self {
             Self::File => refuse_shared_key_file_directory(key_path),
-            Self::Keys(_) => Ok(()),
+            Self::Keys {
+                local_root_key: Some(root_key),
+                ..
+            } => refuse_local_root_overlap(key_path, root_key),
+            Self::Keys {
+                local_root_key: None,
+                ..
+            } => Ok(()),
         }
     }
 
@@ -122,22 +144,25 @@ impl KeyHolder {
                     custody: KeyCustody::File,
                 })
             }
-            Self::Keys(port) => {
+            Self::Keys {
+                port,
+                local_root_key,
+            } => {
+                if let Some(root_key) = local_root_key {
+                    refuse_local_root_overlap(&path, root_key)?;
+                }
                 if path_exists_nofollow(&path).map_err(|e| io_err(&path, &e.to_string()))? {
-                    let (found_role, held) = open_record(port.as_ref(), &path)?;
-                    if found_role != role {
-                        return Err(AirgapCliError::InvalidInput(format!(
-                            "GRDR-AIRGAP-0003: custody file `{}` holds the key of `{found_role}`, not `{role}`",
-                            path.display()
-                        )));
-                    }
-                    return Ok(held);
+                    return open_record(port.as_ref(), &path, Some(role));
                 }
                 let (record, keypair) = CustodianKeyRecord::place(port.as_ref(), role)?;
                 let encoded = serde_json::to_vec_pretty(&record)
                     .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-                atomic_write_bytes(&path, &encoded, true)
-                    .map_err(|e| io_err(&path, &e.to_string()))?;
+                let written =
+                    write_private_key_bytes_no_clobber(&path, &encoded, KeyFileScope::User)
+                        .map_err(|e| io_err(&path, &e.to_string()))?;
+                if !written {
+                    return open_record(port.as_ref(), &path, Some(role));
+                }
                 Ok(HeldKey {
                     keypair,
                     custody: KeyCustody::Keys(record.backend()),
@@ -146,19 +171,35 @@ impl KeyHolder {
         }
     }
 
-    pub fn load_existing(&self, path: &Path) -> Result<HeldKey, AirgapCliError> {
+    pub fn load_existing(
+        &self,
+        path: &Path,
+        expected_role: Option<&str>,
+    ) -> Result<HeldKey, AirgapCliError> {
         match self {
             Self::File => Ok(HeldKey {
                 keypair: load_existing_private_keypair(path)?,
                 custody: KeyCustody::File,
             }),
-            Self::Keys(port) => open_record(port.as_ref(), path).map(|(_, held)| held),
+            Self::Keys {
+                port,
+                local_root_key,
+            } => {
+                if let Some(root_key) = local_root_key {
+                    refuse_local_root_overlap(path, root_key)?;
+                }
+                open_record(port.as_ref(), path, expected_role)
+            }
         }
     }
 }
 
-/// The custody file's role and key, unwrapped by `port`.
-fn open_record(port: &dyn KeyPort, path: &Path) -> Result<(String, HeldKey), AirgapCliError> {
+/// The custody file's key, unwrapped by `port` after checking `expected_role` when given.
+fn open_record(
+    port: &dyn KeyPort,
+    path: &Path,
+    expected_role: Option<&str>,
+) -> Result<HeldKey, AirgapCliError> {
     reject_symlinks_on_existing_prefixes(path).map_err(|e| io_err(path, &e.to_string()))?;
     let max = airgap_limits()?.max_key_file_bytes;
     let raw = read_bounded_regular(path, max).map_err(|e| {
@@ -170,12 +211,68 @@ fn open_record(port: &dyn KeyPort, path: &Path) -> Result<(String, HeldKey), Air
     let record: CustodianKeyRecord = serde_json::from_slice(&raw).map_err(|e| {
         AirgapCliError::InvalidInput(format!("`{}` is not a custody file: {e}", path.display()))
     })?;
+    if let Some(expected) = expected_role
+        && record.role != expected
+    {
+        return Err(AirgapCliError::InvalidInput(format!(
+            "GRDR-AIRGAP-0003: custody file `{}` holds the key of `{}`, not `{expected}`",
+            path.display(),
+            record.role
+        )));
+    }
     let keypair = record.open(port)?;
-    let held = HeldKey {
+    Ok(HeldKey {
         keypair,
         custody: KeyCustody::Keys(record.backend()),
+    })
+}
+
+fn refuse_local_root_overlap(
+    custody_path: &Path,
+    local_root_key: &Path,
+) -> Result<(), AirgapCliError> {
+    let parent = match custody_path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
     };
-    Ok((record.role, held))
+    let custody_dir = canonicalize_dir(parent)?;
+    let root_dir = local_root_key.parent().unwrap_or(local_root_key);
+    if local_root_key.starts_with(&custody_dir) || custody_dir.starts_with(root_dir) {
+        return Err(AirgapCliError::InvalidInput(format!(
+            "GRDR-AIRGAP-0003: local root key `{}` must not share or overlap custody directory `{}`",
+            local_root_key.display(),
+            custody_dir.display()
+        )));
+    }
+    Ok(())
+}
+
+fn canonicalize_dir(path: &Path) -> Result<PathBuf, AirgapCliError> {
+    let mut current = path;
+    let mut tail = Vec::new();
+    loop {
+        let probe = if current.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            current
+        };
+        match std::fs::canonicalize(probe) {
+            Ok(mut base) => {
+                for segment in tail.into_iter().rev() {
+                    base.push(segment);
+                }
+                return Ok(base);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = current.file_name() else {
+                    return Err(io_err(path, &err.to_string()));
+                };
+                tail.push(name.to_os_string());
+                current = current.parent().unwrap_or_else(|| Path::new(""));
+            }
+            Err(err) => return Err(io_err(path, &err.to_string())),
+        }
+    }
 }
 
 fn io_err(path: &Path, detail: &str) -> AirgapCliError {

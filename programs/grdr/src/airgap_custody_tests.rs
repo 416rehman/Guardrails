@@ -5,11 +5,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use grdr_keys::OpenBaoTransit;
 use grdr_keys::testkit::TransitServer;
-use grdr_ports::KeyBackendKind;
+use grdr_ports::{KeyBackendKind, KeyError, KeyPort, RootBinding, SecretBytes, WrappedRootSecret};
 use grdr_update::{
     AirgapBundleManifest, CeremonyContribution, CeremonyTranscript, DsseEnvelope, KeyCustody,
     TargetsMetadata, canonical_sha256,
@@ -47,11 +47,58 @@ impl Drop for Site {
     }
 }
 
-fn transit_holder() -> KeyHolder {
+fn transit_port() -> Arc<dyn KeyPort> {
     let port =
         OpenBaoTransit::new(TransitServer::new().unwrap(), None, "transit", "grdr-root").unwrap();
     port.verify().unwrap();
-    KeyHolder::Keys(Arc::new(port))
+    Arc::new(port)
+}
+
+fn transit_holder() -> KeyHolder {
+    KeyHolder::Keys {
+        port: transit_port(),
+        local_root_key: None,
+    }
+}
+
+struct RacingKeyPort {
+    inner: Arc<dyn KeyPort>,
+    plant: Mutex<Option<(PathBuf, Vec<u8>)>>,
+}
+
+impl KeyPort for RacingKeyPort {
+    fn backend(&self) -> KeyBackendKind {
+        self.inner.backend()
+    }
+
+    fn key_ref(&self) -> &str {
+        self.inner.key_ref()
+    }
+
+    fn root_wrap(
+        &self,
+        binding: &RootBinding<'_>,
+        secret: &[u8],
+    ) -> Result<WrappedRootSecret, KeyError> {
+        let wrapped = self.inner.root_wrap(binding, secret)?;
+        if let Some((target, bytes)) = self.plant.lock().unwrap().take() {
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, bytes).unwrap();
+        }
+        Ok(wrapped)
+    }
+
+    fn root_unwrap(
+        &self,
+        binding: &RootBinding<'_>,
+        wrapped: &WrappedRootSecret,
+    ) -> Result<SecretBytes, KeyError> {
+        self.inner.root_unwrap(binding, wrapped)
+    }
+
+    fn rotate_root(&self) -> Result<u32, KeyError> {
+        self.inner.rotate_root()
+    }
 }
 
 fn args(phase: CeremonyPhase) -> KeysCeremonyArgs {
@@ -384,4 +431,165 @@ fn sign_manifest_and_sign_targets_sign_with_a_held_key() {
         &|_| {},
     );
     assert!(as_file.is_err(), "a custody file is not a key file");
+}
+
+#[test]
+fn local_root_key_overlapping_custody_directory_is_refused() {
+    let site = Site::new();
+    let root_dir = site.path("root");
+    fs::create_dir_all(&root_dir).unwrap();
+    let root_key = root_dir.join("custody-root.key");
+    let config = write_config(
+        &site,
+        &serde_json::json!({
+            "backend": "local",
+            "key_file": root_dir.join(".").join("custody-root.key"),
+        }),
+    );
+    let holder = KeyHolder::open(Some(&config), RootAccess::CreateIfMissing).unwrap();
+    assert!(root_key.is_file());
+
+    for bad_dir in [root_dir.clone(), site.0.clone(), root_dir.join("nested")] {
+        let direct_create = holder
+            .load_or_create(&bad_dir, "custodian-1")
+            .err()
+            .unwrap();
+        assert!(
+            matches!(&direct_create, AirgapCliError::InvalidInput(m) if m.starts_with("GRDR-AIRGAP-0003")),
+            "{direct_create:?}"
+        );
+        let direct_load = holder
+            .load_existing(
+                &holder.key_path(&bad_dir, "custodian-1"),
+                Some("custodian-1"),
+            )
+            .err()
+            .unwrap();
+        assert!(
+            matches!(&direct_load, AirgapCliError::InvalidInput(m) if m.starts_with("GRDR-AIRGAP-0003")),
+            "{direct_load:?}"
+        );
+        let mut contribute = contribute_args(&site, "custodian-1", "vault-a");
+        contribute.key_dir = Some(bad_dir.clone());
+        let err = run_contribute(&contribute, &holder).err().unwrap();
+        assert!(
+            matches!(&err, AirgapCliError::InvalidInput(m) if m.starts_with("GRDR-AIRGAP-0003")),
+            "expected GRDR-AIRGAP-0003 for {}: {err:?}",
+            bad_dir.display()
+        );
+        assert!(!bad_dir.join("custodian-1.custody.json").exists());
+    }
+
+    #[cfg(unix)]
+    {
+        let alias = site.path("root-alias");
+        std::os::unix::fs::symlink(&root_dir, &alias).unwrap();
+        let err = holder
+            .refuse_shared_directory(&holder.key_path(&alias, "custodian-1"))
+            .unwrap_err();
+        assert!(
+            matches!(&err, AirgapCliError::InvalidInput(m) if m.starts_with("GRDR-AIRGAP-0003")),
+            "{err:?}"
+        );
+    }
+
+    let sibling = site.path("root2");
+    let mut allowed = contribute_args(&site, "custodian-1", "vault-a");
+    allowed.key_dir = Some(sibling.clone());
+    run_contribute(&allowed, &holder).unwrap();
+    assert!(sibling.join("custodian-1.custody.json").is_file());
+}
+
+#[test]
+fn run_sign_and_env_keys_refuse_custody_file_with_wrong_role() {
+    let site = Site::new();
+    let held = transit_holder();
+    run_contribute(&contribute_args(&site, "custodian-1", "vault-a"), &held).unwrap();
+    run_contribute(&contribute_args(&site, "custodian-2", "vault-a"), &held).unwrap();
+    let draft = draft(&site, &["custodian-1", "custodian-2"]);
+
+    let swapped_dir = site.path("swapped");
+    fs::create_dir_all(&swapped_dir).unwrap();
+    let swapped = swapped_dir.join("custodian-2.custody.json");
+    fs::copy(
+        site.path("keys/custodian-1/custodian-1.custody.json"),
+        &swapped,
+    )
+    .unwrap();
+
+    let direct_err = held
+        .load_existing(&swapped, Some("custodian-2"))
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&direct_err, AirgapCliError::InvalidInput(m) if m.starts_with("GRDR-AIRGAP-0003") && m.contains("custodian-1") && m.contains("custodian-2")),
+        "{direct_err:?}"
+    );
+
+    let mut wrong_signer = sign_args(&site, "custodian-2", "vault-a", &draft);
+    wrong_signer.key_dir = Some(swapped_dir);
+    let sign_err = run_sign(&wrong_signer, &held).unwrap_err();
+    assert!(
+        matches!(&sign_err, AirgapCliError::InvalidInput(m) if m.starts_with("GRDR-AIRGAP-0003") && m.contains("custodian-1") && m.contains("custodian-2")),
+        "{sign_err:?}"
+    );
+
+    let mut wrong_env = sign_args(&site, "custodian-1", "vault-a", &draft);
+    wrong_env.env_keys = vec![format!("custodian-2={}", swapped.display())];
+    let env_err = run_sign(&wrong_env, &held).unwrap_err();
+    assert!(
+        matches!(&env_err, AirgapCliError::InvalidInput(m) if m.starts_with("GRDR-AIRGAP-0003") && m.contains("custodian-1") && m.contains("custodian-2")),
+        "{env_err:?}"
+    );
+}
+
+#[test]
+fn load_or_create_does_not_clobber_raced_custody_file() {
+    let site = Site::new();
+    let inner = transit_port();
+    let winner_holder = KeyHolder::Keys {
+        port: Arc::clone(&inner),
+        local_root_key: None,
+    };
+
+    let winner_dir = site.path("winner");
+    let winner_key = winner_holder
+        .load_or_create(&winner_dir, "custodian-1")
+        .unwrap();
+    let winner_path = winner_holder.key_path(&winner_dir, "custodian-1");
+    let winner_bytes = fs::read(&winner_path).unwrap();
+
+    let race_dir = site.path("race-same-role");
+    let race_path = race_dir.join("custodian-1.custody.json");
+    let racing_same = KeyHolder::Keys {
+        port: Arc::new(RacingKeyPort {
+            inner: Arc::clone(&inner),
+            plant: Mutex::new(Some((race_path.clone(), winner_bytes.clone()))),
+        }),
+        local_root_key: None,
+    };
+    let loaded = racing_same
+        .load_or_create(&race_dir, "custodian-1")
+        .unwrap();
+    assert_eq!(loaded.keypair.key_id(), winner_key.keypair.key_id());
+    assert_eq!(fs::read(&race_path).unwrap(), winner_bytes);
+
+    let wrong_role_dir = site.path("race-wrong-role");
+    let wrong_role_path = wrong_role_dir.join("custodian-2.custody.json");
+    let racing_wrong = KeyHolder::Keys {
+        port: Arc::new(RacingKeyPort {
+            inner,
+            plant: Mutex::new(Some((wrong_role_path.clone(), winner_bytes.clone()))),
+        }),
+        local_root_key: None,
+    };
+    let err = racing_wrong
+        .load_or_create(&wrong_role_dir, "custodian-2")
+        .err()
+        .unwrap();
+    assert!(
+        matches!(&err, AirgapCliError::InvalidInput(m) if m.starts_with("GRDR-AIRGAP-0003") && m.contains("custodian-1") && m.contains("custodian-2")),
+        "{err:?}"
+    );
+    assert_eq!(fs::read(&wrong_role_path).unwrap(), winner_bytes);
 }

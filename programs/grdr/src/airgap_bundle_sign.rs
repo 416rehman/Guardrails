@@ -163,7 +163,7 @@ pub fn sign_manifest_file(
         bundle_version: parsed.bundle_version,
         sha256,
     });
-    let key = holder.load_existing(key_path)?.keypair;
+    let key = holder.load_existing(key_path, None)?.keypair;
     let payload_type = airgap_manifest_payload_type()?;
     let envelope = sign_dsse_envelope(&payload_type, &bytes, &[&key])?;
     let encoded = serde_json::to_vec_pretty(&envelope)

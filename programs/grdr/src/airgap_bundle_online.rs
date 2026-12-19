@@ -128,7 +128,7 @@ pub fn sign_targets_file(
         ))
         .into());
     }
-    let key = holder.load_existing(key_path)?.keypair;
+    let key = holder.load_existing(key_path, None)?.keypair;
     let signed = sign_metadata(staged, &[&key])?;
     let encoded = serde_json::to_vec_pretty(&signed).map_err(bad_input)?;
     atomic_write_bytes(out, &encoded, false).map_err(|e| io_err(out, &e.to_string()))?;
