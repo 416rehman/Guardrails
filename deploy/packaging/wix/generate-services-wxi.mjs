@@ -219,7 +219,28 @@ function requireBrandField(sectionMap, sectionName, key) {
   return value;
 }
 
-export function generateIncludes(brandPath, servicesPath, outDir) {
+function wslGuestFileName(osId) {
+  const guestPath = requireBrandField(osId, "os_identity", "windows_wsl_guest_path");
+  const fileName = guestPath.slice(guestPath.lastIndexOf("/") + 1);
+  if (!guestPath.startsWith("/") || !fileName) {
+    throw new Error("brand.toml os_identity.windows_wsl_guest_path must be an absolute file path");
+  }
+  return fileName;
+}
+
+function wslGuestBuild(decl, platform) {
+  const guest = decl.wsl_guest ?? {};
+  const targets = guest.targets ?? {};
+  const target = Object.hasOwn(targets, platform) ? targets[platform] : null;
+  if (!guest.package || typeof target !== "string" || !target) {
+    throw new Error(
+      `grdr-services.json must define wsl_guest.package and a wsl_guest.targets entry for platform \`${platform}\``
+    );
+  }
+  return { packageName: guest.package, target };
+}
+
+export function generateIncludes(brandPath, servicesPath, outDir, platform) {
   const brand = parseBrandToml(readFileSync(brandPath, "utf8"));
   const identity = brand.get("identity");
   const display = brand.get("display");
@@ -247,12 +268,20 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
   const windowsTrayRunName = osId?.get("windows_tray_run_name") || compactProductId + "Tray";
   const wslPlugin = decl.wsl_plugin ?? {};
   const windowsWslPluginDll = wslPlugin.dll_name;
+  const windowsWslPluginName = wslPlugin.name;
   const windowsWslPluginRegistryKey = wslPlugin.registry_key
     ? stripHklmRoot(wslPlugin.registry_key)
     : null;
-  if (!windowsWslPluginDll || !windowsWslPluginRegistryKey) {
-    throw new Error("grdr-services.json must define wsl_plugin.dll_name and wsl_plugin.registry_key");
+  if (!windowsWslPluginDll || !windowsWslPluginName || !windowsWslPluginRegistryKey) {
+    throw new Error("grdr-services.json must define wsl_plugin.name, dll_name and registry_key");
   }
+  const windowsAmsiProviderDll = decl.amsi_provider?.dll_name;
+  if (!windowsAmsiProviderDll) {
+    throw new Error("grdr-services.json must define amsi_provider.dll_name");
+  }
+  const windowsWslGuestInstallDir = requireBrandField(osId, "os_identity", "windows_wsl_guest_install_dir");
+  const windowsWslGuestFile = wslGuestFileName(osId);
+  const { packageName: wslGuestPackage, target: wslGuestTarget } = wslGuestBuild(decl, platform);
 
   const services = decl.services;
   if (!Array.isArray(services) || services.length === 0) {
@@ -275,6 +304,12 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
     wixDefine("WindowsProductRegistryKey", windowsProductRegistryKey),
     wixDefine("WindowsWslPluginRegistryKey", windowsWslPluginRegistryKey),
     wixDefine("WindowsWslPluginDll", windowsWslPluginDll),
+    wixDefine("WindowsWslPluginName", windowsWslPluginName),
+    wixDefine("WindowsWslGuestInstallDir", windowsWslGuestInstallDir),
+    wixDefine("WindowsWslGuestFile", windowsWslGuestFile),
+    wixDefine("WslGuestPackage", wslGuestPackage),
+    wixDefine("WslGuestTarget", wslGuestTarget),
+    wixDefine("WindowsAmsiProviderDll", windowsAmsiProviderDll),
     wixDefine("WindowsTrayRunName", windowsTrayRunName),
   ];
   const coreDataDirAces = [];
@@ -362,17 +397,22 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
   return written;
 }
 
-function nextCliArg(argv, index, flag) {
+function nextRawArg(argv, index, flag) {
   if (index >= argv.length) {
     throw new Error(`missing value for ${flag}`);
   }
-  return resolve(argv[index]);
+  return argv[index];
+}
+
+function nextCliArg(argv, index, flag) {
+  return resolve(nextRawArg(argv, index, flag));
 }
 
 function parseCliArgs(argv) {
   let brand = DEFAULT_BRAND;
   let services = DEFAULT_SERVICES;
   let outDir = null;
+  let platform = null;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--brand") {
@@ -381,6 +421,8 @@ function parseCliArgs(argv) {
       services = nextCliArg(argv, ++i, arg);
     } else if (arg === "--out-dir") {
       outDir = nextCliArg(argv, ++i, arg);
+    } else if (arg === "--platform") {
+      platform = nextRawArg(argv, ++i, arg);
     } else {
       throw new Error(`unknown argument: ${arg}`);
     }
@@ -388,10 +430,13 @@ function parseCliArgs(argv) {
   if (!outDir) {
     throw new Error("--out-dir is required");
   }
-  return { brand, services, outDir };
+  if (!platform) {
+    throw new Error("--platform is required");
+  }
+  return { brand, services, outDir, platform };
 }
 
 if (resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1] ?? "")) {
-  const { brand, services, outDir } = parseCliArgs(process.argv.slice(2));
-  generateIncludes(brand, services, outDir);
+  const { brand, services, outDir, platform } = parseCliArgs(process.argv.slice(2));
+  generateIncludes(brand, services, outDir, platform);
 }

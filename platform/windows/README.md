@@ -25,6 +25,15 @@ cargo build --release -p grdr-wsl-guest --target x86_64-unknown-linux-musl
 cargo test --manifest-path platform/windows/grdr-driver/Cargo.toml
 ```
 
+The MSI (`deploy/packaging/wix`) installs `grdr_wsl.dll`, registers it as a value of the WSL `Lxss\Plugins` key, and places the guest helper in the `windows_wsl_guest_install_dir` folder beside it. Build the helper for the installer's architecture first, then point the MSI build at it:
+
+```powershell
+node deploy/packaging/wix/build-wsl-guest.mjs --out-dir <stage> --platform x64
+dotnet build deploy/packaging/wix/Package.wixproj -p:BinDir=<release binaries> -p:WslGuestStageDir=<stage> -p:InstallerPlatform=x64
+```
+
+`grdr_amsi.dll` is in the MSI as the `Amsi` feature, which is off by default. Select it with `ADDLOCAL=Core,Amsi`: the installer then registers the provider with `regsvr32` and unregisters it on removal. The targets for each platform are listed under `wsl_guest` in `deploy/packaging/windows/grdr-services.json`.
+
 Inside an Enterprise WDK environment (`%WDKContentRoot%` configured):
 
 ```powershell

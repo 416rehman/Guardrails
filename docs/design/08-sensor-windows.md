@@ -212,7 +212,7 @@ Kernel-grade tamper resistance comes from a host EDR in embedded mode (W3, D-22)
 | Services | Protected: `grdr-daemon` (auto start); `grdr-engine`, `grdr-uplink`, `grdr-proxy` as demand-start services the daemon starts (section 2); updater is a daemon child. User: MSIX `StartupTask` starts `grdr-daemon` and the tray; tray also carries package identity for Toast notifications; engine runs as an AppContainer child of the daemon |
 | Event Log | Provider and channels of 04 section 15, installed by the MSI, ACL write by the service SID only |
 | Pipes | `\\.\pipe\grdr-decide`, `\\.\pipe\grdr-local` (Protected); `\\.\pipe\grdr-decide-<user SID>` (User) |
-| WSL plug-in | `grdr-wsl.dll` in the binaries directory and its `HKLM` `Lxss\Plugins` value (Protected only) |
+| WSL plug-in | `grdr_wsl.dll` in the binaries directory, the guest helper in the folder beside it, and the plug-in's value under `HKLM` `Lxss\Plugins` (Protected only) |
 | Enrolment | Enrolment file delivered by MDM or `grdr join`; MSI property values are never logged; nothing secret on the command line (D-59) |
 | Distribution | Protected: Intune Win32 or LOB, Configuration Manager, GPO, `winget` (`msi`). User: `.appinstaller`, `winget` (`msix`), direct `.msixbundle` (plus zip fallback while `pre-win-authenticode` is unmet) |
 

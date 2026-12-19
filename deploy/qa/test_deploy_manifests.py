@@ -445,6 +445,8 @@ class DeployManifestTests(unittest.TestCase):
                 [
                     "node",
                     str(ROOT / "deploy/packaging/wix/generate-services-wxi.mjs"),
+                    "--platform",
+                    "x64",
                     "--out-dir",
                     tmpdir,
                 ],
@@ -471,6 +473,12 @@ class DeployManifestTests(unittest.TestCase):
                 win_svc["wsl_plugin"]["registry_key"].removeprefix("HKLM\\"),
             )
             self.assertEqual(flat_defines["WindowsWslPluginDll"], win_svc["wsl_plugin"]["dll_name"])
+            self.assertEqual(flat_defines["WindowsWslPluginName"], win_svc["wsl_plugin"]["name"])
+            self.assertEqual(flat_defines["WindowsAmsiProviderDll"], win_svc["amsi_provider"]["dll_name"])
+            self.assertEqual(flat_defines["WindowsWslGuestInstallDir"], os_id["windows_wsl_guest_install_dir"])
+            self.assertEqual(flat_defines["WindowsWslGuestFile"], os_id["windows_wsl_guest_path"].rsplit("/", 1)[1])
+            self.assertEqual(flat_defines["WslGuestPackage"], win_svc["wsl_guest"]["package"])
+            self.assertEqual(flat_defines["WslGuestTarget"], win_svc["wsl_guest"]["targets"]["x64"])
             self.assertEqual(flat_defines["WindowsTrayRunName"], "GuardrailsADRTray")
             for svc in win_svc["services"]:
                 p = svc["var_prefix"]
@@ -614,14 +622,21 @@ windows_proxy_service = "acme-proxy"
 windows_program_dir = "Acme$Dir"
 windows_data_dir = "acme"
 windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
+windows_wsl_guest_path = "/mnt/wsl/acme-guest/acme-wsl-guest"
+windows_wsl_guest_install_dir = "acme-guest"
 """
         custom_services = {
             "schema": "grdr.windows.services.v1alpha1",
             "wsl_plugin": {
                 "name": "acme-wsl",
                 "dll_name": "acme-wsl.dll",
-                "registry_key": r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\Plugins\AcmeGuard",
+                "registry_key": r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\Plugins",
             },
+            "wsl_guest": {
+                "package": "acme-wsl-guest",
+                "targets": {"x64": "x86_64-unknown-linux-musl", "arm64": "aarch64-unknown-linux-musl"},
+            },
+            "amsi_provider": {"dll_name": "acme_amsi.dll"},
             "services": [
                 {
                     "role": "proxy",
@@ -712,6 +727,8 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                     str(brand_path),
                     "--services",
                     str(services_path),
+                    "--platform",
+                    "arm64",
                     "--out-dir",
                     str(out_dir),
                 ],
@@ -720,6 +737,28 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                 text=True,
             )
             wxi_text = (out_dir / "grdr-services.wxi").read_text("utf-8")
+            self.assertIn('<?define WslGuestTarget = "aarch64-unknown-linux-musl" ?>', wxi_text)
+            self.assertIn('<?define WindowsWslGuestFile = "acme-wsl-guest" ?>', wxi_text)
+            self.assertIn('<?define WindowsAmsiProviderDll = "acme_amsi.dll" ?>', wxi_text)
+            for platform in ("ia64", "__proto__"):
+                refused = subprocess.run(
+                    [
+                        "node",
+                        str(ROOT / "deploy/packaging/wix/generate-services-wxi.mjs"),
+                        "--brand",
+                        str(brand_path),
+                        "--services",
+                        str(services_path),
+                        "--platform",
+                        platform,
+                        "--out-dir",
+                        str(tmp / "refused"),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(refused.returncode, 0, platform)
+                self.assertIn("wsl_guest.targets", refused.stderr)
             self.assertIn('<?define ProductName = "Acme$$Guard" ?>', wxi_text)
             self.assertIn('<?define Manufacturer = "Acme$$(Corp)" ?>', wxi_text)
             self.assertIn('<?define WindowsProgramDir = "Acme$$Dir" ?>', wxi_text)
@@ -768,7 +807,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                     "-e",
                     (
                         f"import {{ generateIncludes }} from {json.dumps(gen_uri)};\n"
-                        f"generateIncludes({json.dumps(str(brand_path))}, {json.dumps(str(services_path))}, {json.dumps(str(out_dir / 'inproc'))});\n"
+                        f"generateIncludes({json.dumps(str(brand_path))}, {json.dumps(str(services_path))}, {json.dumps(str(out_dir / 'inproc'))}, 'x64');\n"
                         "if (Object.prototype.polluted !== undefined) throw new Error('prototype polluted');\n"
                     ),
                 ],
@@ -1556,13 +1595,118 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         self.assertIn("Core", features)
         self.assertEqual(features["Core"].attrib.get("Level"), "1")
         self.assertEqual(features["Core"].attrib.get("AllowAbsent"), "no")
-        for opt_id in ("Proxy", "Tray", "Desktop"):
+        for opt_id in ("Amsi", "Proxy", "Tray", "Desktop"):
             self.assertIn(opt_id, features)
             self.assertGreater(
                 int(features[opt_id].attrib["Level"]),
                 1,
                 f"WiX feature {opt_id} must be opt-in (Level > 1)",
             )
+
+    def test_wix_installs_wsl_plugin_guest_helper_and_opt_in_amsi_provider(self) -> None:
+        ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
+        wxs_path = ROOT / "deploy/packaging/wix/Package.wxs"
+        wxs = ET.parse(wxs_path).getroot()
+        win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
+
+        def component(comp_id: str) -> ET.Element:
+            found = wxs.find(f".//w:Component[@Id='{comp_id}']", ns)
+            self.assertIsNotNone(found, comp_id)
+            return found
+
+        def feature_of(comp_id: str) -> set[str]:
+            groups = {
+                g.attrib["Id"]
+                for g in wxs.iter("{%s}ComponentGroup" % ns["w"])
+                if g.find(f"w:Component[@Id='{comp_id}']", ns) is not None
+            }
+            return {
+                f.attrib["Id"]
+                for f in wxs.iter("{%s}Feature" % ns["w"])
+                if any(r.attrib["Id"] in groups for r in f.findall("w:ComponentGroupRef", ns))
+            }
+
+        plugin = component("WslPlugin")
+        self.assertEqual(
+            plugin.find("w:File", ns).attrib["Source"], r"$(var.BinDir)\$(var.WindowsWslPluginDll)"
+        )
+        reg = plugin.find("w:RegistryKey", ns)
+        self.assertEqual(reg.attrib["Key"], "$(var.WindowsWslPluginRegistryKey)")
+        value = reg.find("w:RegistryValue", ns)
+        self.assertEqual(value.attrib["Name"], "$(var.WindowsWslPluginName)")
+        self.assertEqual(value.attrib["Value"], "[BinDir]$(var.WindowsWslPluginDll)")
+        self.assertTrue(
+            win_svc["wsl_plugin"]["registry_key"].endswith(r"\Lxss\Plugins"),
+            "WSL reads one value per plug-in from the Plugins key, not a subkey",
+        )
+        self.assertEqual(feature_of("WslPlugin"), {"Core"})
+
+        guest_dir = wxs.find(".//w:Directory[@Id='WslGuestDir']", ns)
+        self.assertEqual(guest_dir.attrib["Name"], "$(var.WindowsWslGuestInstallDir)")
+        self.assertEqual(wxs.find(".//w:Directory[@Id='BinDir']", ns).find("w:Directory", ns), guest_dir)
+        guest = component("WslGuest")
+        self.assertEqual(guest.attrib["Directory"], "WslGuestDir")
+        guest_file = guest.find("w:File", ns)
+        self.assertEqual(guest_file.attrib["Name"], "$(var.WindowsWslGuestFile)")
+        self.assertEqual(
+            guest_file.attrib["Source"],
+            r"$(var.WslGuestStageDir)\$(var.WslGuestTarget)\$(var.WslGuestPackage)",
+        )
+        self.assertEqual(feature_of("WslGuest"), {"Core"})
+
+        guest_decl = win_svc["wsl_guest"]
+        guest_manifest = tomllib.loads(
+            (ROOT / "programs" / guest_decl["package"] / "Cargo.toml").read_text("utf-8")
+        )
+        self.assertEqual(guest_manifest["package"]["name"], guest_decl["package"])
+        self.assertEqual(
+            guest_decl["targets"],
+            {"x64": "x86_64-unknown-linux-musl", "arm64": "aarch64-unknown-linux-musl"},
+        )
+
+        amsi = component("AmsiProvider")
+        self.assertEqual(
+            amsi.find("w:File", ns).attrib["Source"], r"$(var.BinDir)\$(var.WindowsAmsiProviderDll)"
+        )
+        self.assertEqual(feature_of("AmsiProvider"), {"Amsi"})
+        wxs_text = wxs_path.read_text("utf-8")
+        for action, condition in (
+            ("GrdrAmsiRegister", "&amp;Amsi = 3"),
+            ("GrdrAmsiRegisterRollback", "&amp;Amsi = 3"),
+            ("GrdrAmsiUnregister", "(&amp;Amsi = 2) AND (!Amsi = 3)"),
+            ("GrdrAmsiUnregisterRollback", "(&amp;Amsi = 2) AND (!Amsi = 3)"),
+        ):
+            custom = wxs.find(f".//w:InstallExecuteSequence/w:Custom[@Action='{action}']", ns)
+            self.assertIsNotNone(custom, action)
+            self.assertEqual(custom.attrib["Condition"], condition.replace("&amp;", "&"))
+            set_command = wxs.find(f".//w:SetProperty[@Id='{action}']", ns)
+            self.assertIn("regsvr32.exe", set_command.attrib["Value"])
+            self.assertIn("[BinDir]$(var.WindowsAmsiProviderDll)", set_command.attrib["Value"])
+        self.assertEqual(
+            wxs.find(".//w:CustomAction[@Id='GrdrAmsiRegister']", ns).attrib["Return"], "check"
+        )
+        self.assertEqual(
+            wxs.find(".//w:CustomAction[@Id='GrdrAmsiUnregister']", ns).attrib["Return"], "ignore"
+        )
+
+        packaging_text = wxs_text + (ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8")
+        self.assertNotIn("grdr-wsl.dll", packaging_text, "Cargo emits grdr_wsl.dll")
+
+    def test_wsl_guest_build_script_refuses_unknown_platforms_and_missing_output(self) -> None:
+        import subprocess
+        import tempfile
+
+        script = str(ROOT / "deploy/packaging/wix/build-wsl-guest.mjs")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for args, expected in (
+                ([], "--out-dir is required"),
+                (["--out-dir", tmpdir, "--platform", "ia64"], "no entry for platform `ia64`"),
+                (["--out-dir", tmpdir, "--platform", "__proto__"], "no entry for platform `__proto__`"),
+                (["--out-dir", tmpdir, "--unknown"], "unknown argument: --unknown"),
+            ):
+                run = subprocess.run(["node", script, *args], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 1, args)
+                self.assertIn(expected, run.stderr)
 
     def test_macos_entitlements_use_systemextension_and_team_prefix_app_group(self) -> None:
         expected_group = "$(TeamIdentifierPrefix)com.guardrailshq.grdr"

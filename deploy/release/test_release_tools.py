@@ -559,8 +559,8 @@ class ReleaseToolsTests(unittest.TestCase):
 
     def test_components_config_and_packaging_manifest_drift(self) -> None:
         summary = ct.validate_components_config()
-        self.assertEqual(summary["component_count"], 16)
-        self.assertEqual(summary["user_count"], 15)
+        self.assertEqual(summary["component_count"], 17)
+        self.assertEqual(summary["user_count"], 16)
         self.assertEqual(summary["server_count"], 1)
 
         cfg = ct.load_components_config()
@@ -568,10 +568,12 @@ class ReleaseToolsTests(unittest.TestCase):
         linux_pkgs = set(ct.list_packages_for(cfg, "linux", archive="user"))
         self.assertIn("grdr-tray", win_pkgs)
         self.assertIn("grdr-wsl-plugin", win_pkgs)
+        self.assertIn("grdr-amsi", win_pkgs)
         self.assertIn("grdr-desktop", win_pkgs)
         self.assertIn("grdr-desktop", linux_pkgs)
         self.assertNotIn("grdr-tray", linux_pkgs)
         self.assertNotIn("grdr-wsl-plugin", linux_pkgs)
+        self.assertNotIn("grdr-amsi", linux_pkgs)
         self.assertEqual(ct.list_packages_for(cfg, "linux", archive="server"), ["grdr-server"])
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -616,13 +618,16 @@ class ReleaseToolsTests(unittest.TestCase):
                 dst = fake_root / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_text((rt.ROOT / rel).read_text("utf-8"), "utf-8")
-            self.assertIn("grdr-wsl.dll", ct.check_component_manifest_drift(root=fake_root))
+            referenced = ct.check_component_manifest_drift(root=fake_root)
+            self.assertIn("grdr_wsl.dll", referenced)
+            self.assertIn("grdr_amsi.dll", referenced)
             svc_path = fake_root / "deploy" / "packaging" / "windows" / "grdr-services.json"
-            svc_doc = json.loads(svc_path.read_text("utf-8"))
-            svc_doc["wsl_plugin"]["dll_name"] = "grdr-bogus-wsl.dll"
-            svc_path.write_text(json.dumps(svc_doc), "utf-8")
-            with self.assertRaisesRegex(ValueError, "grdr-bogus-wsl\\.dll"):
-                ct.check_component_manifest_drift(root=fake_root)
+            for section, bogus in (("wsl_plugin", "grdr-bogus-wsl.dll"), ("amsi_provider", "grdr-bogus-amsi.dll")):
+                svc_doc = json.loads(svc_path.read_text("utf-8"))
+                svc_doc[section]["dll_name"] = bogus
+                svc_path.write_text(json.dumps(svc_doc), "utf-8")
+                with self.assertRaisesRegex(ValueError, re.escape(bogus)):
+                    ct.check_component_manifest_drift(root=fake_root)
 
     def test_brand_and_dist_contracts_drive_release_uris_and_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -21,6 +21,7 @@ COMPONENTS_REL = "deploy/release/components.toml"
 WINDOWS_SERVICES_REL = "deploy/packaging/windows/grdr-services.json"
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 NFPM_BIN_SRC_RE = re.compile(r"\$\{GRDR_BIN_DIR\}/([A-Za-z0-9_.-]+)")
+WIX_DLL_VARS = {"WindowsWslPluginDll": "wsl_plugin", "WindowsAmsiProviderDll": "amsi_provider"}
 WIX_VAR_REF_RE = re.compile(r"\$\(var\.([A-Za-z0-9_]+)\)")
 REQUIRED_COMPONENT_FIELDS = (
     "package",
@@ -432,11 +433,13 @@ def load_wix_service_vars(root: Path = ROOT) -> dict[str, str]:
     if not services_path.is_file():
         return {}
     decl = json.loads(services_path.read_text("utf-8"))
-    wsl_plugin = decl.get("wsl_plugin", {})
-    dll_name = wsl_plugin.get("dll_name")
-    if not isinstance(dll_name, str) or not dll_name.strip():
-        raise ValueError(f"{WINDOWS_SERVICES_REL} missing wsl_plugin.dll_name")
-    return {"WindowsWslPluginDll": dll_name.strip()}
+    wix_vars: dict[str, str] = {}
+    for wix_var, section in WIX_DLL_VARS.items():
+        dll_name = decl.get(section, {}).get("dll_name")
+        if not isinstance(dll_name, str) or not dll_name.strip():
+            raise ValueError(f"{WINDOWS_SERVICES_REL} missing {section}.dll_name")
+        wix_vars[wix_var] = dll_name.strip()
+    return wix_vars
 
 
 def extract_wix_binaries(path: Path, wix_vars: dict[str, str] | None = None) -> set[str]:
