@@ -6,10 +6,10 @@
 
 use std::collections::BTreeMap;
 
-use grdr_discover::yaml::YamlValue;
 use grdr_model::CodedError;
 
 use crate::catalogue_parse::cat_err;
+use crate::yaml::YamlValue;
 
 pub const CATALOGUE_SCHEMA: &str = "grdr.catalogue/v1alpha1";
 
@@ -87,7 +87,7 @@ const MDM_KEYS: [&str; 2] = ["plist_domain", "registry_subkey"];
 
 /// Refuses an entry with a wrong schema, an unknown field at any level, or a nested block that is
 /// not a map.
-pub(crate) fn check_entry_keys(entry: &BTreeMap<String, YamlValue>) -> Result<(), CodedError> {
+pub fn check_entry_keys(entry: &BTreeMap<String, YamlValue>) -> Result<(), CodedError> {
     let schema = entry
         .get("schema")
         .and_then(YamlValue::as_str)

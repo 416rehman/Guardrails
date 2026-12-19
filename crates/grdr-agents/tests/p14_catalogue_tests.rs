@@ -13,9 +13,10 @@ use grdr_agents::{
     MdmTemplateFormat, ObservedAgentState, PresenceState, WindowsProcessEntry, build_agent_bom,
     classify_process_entry_with_catalogue, discover_four_pass, discover_from_roots,
     dry_run_hook_diff, install_hook_in_state_dir, install_hook_with_catalogue,
-    parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect, reconcile_inventory_diff,
-    recorded_hook_command, render_mdm_snippet, scan_artifacts_for_roots_with_catalogue,
-    uninstall_hook_in_state_dir, uninstall_hook_with_catalogue, verify_hook_canary,
+    load_agent_catalogue_from_dir, parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect,
+    reconcile_inventory_diff, recorded_hook_command, render_mdm_snippet,
+    scan_artifacts_for_roots_with_catalogue, uninstall_hook_in_state_dir,
+    uninstall_hook_with_catalogue, verify_hook_canary,
 };
 use grdr_discover::discover::{
     BehaviorVerdict, BehavioralObservation, ExecutionEnvironmentSignal, IdentityHints,
@@ -106,7 +107,7 @@ fn embedded_catalogue_and_blocks_match_directory_manifests_with_17_plus_agents()
         embedded_cat.agents().len()
     );
 
-    let dir_cat = AgentCatalogue::load_from_dir(&repo_root().join("packs/catalogue"), &TestFs)
+    let dir_cat = load_agent_catalogue_from_dir(&repo_root().join("packs/catalogue"), &TestFs)
         .expect("load packs/catalogue directory");
     assert_eq!(embedded_cat.agents(), dir_cat.agents());
     for agent in embedded_cat.agents() {
@@ -241,7 +242,7 @@ hook:
     fs::write(ws.join("NOVABOT.md"), "# rules\n").unwrap();
     fs::write(ws.join("requirements.txt"), "langgraph==0.2.0\nmcp>=1.0\n").unwrap();
 
-    let custom_cat = AgentCatalogue::load_from_dir(&pack_dir, &TestFs).unwrap();
+    let custom_cat = load_agent_catalogue_from_dir(&pack_dir, &TestFs).unwrap();
     let blocks = BuildingBlockCatalogue::embedded().unwrap();
     let procs = vec![WindowsProcessEntry {
         pid: 909,
@@ -2029,7 +2030,7 @@ hook:
     )
     .unwrap();
     let local_fs = grdr_peer_os::OsLocalFs;
-    let err = AgentCatalogue::load_from_dir(&tmp, &local_fs).unwrap_err();
+    let err = load_agent_catalogue_from_dir(&tmp, &local_fs).unwrap_err();
     assert!(
         err.message.contains("expected `wrong-stem`"),
         "{}",

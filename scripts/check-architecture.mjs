@@ -150,6 +150,61 @@ export function validateArchitectureGraph(packages, archCfg, trustCoreText) {
   return errors;
 }
 
+function matchesForbiddenKitPattern(name, pattern) {
+  if (typeof pattern !== "string" || !pattern) return false;
+  if (pattern.endsWith("*")) {
+    return name.startsWith(pattern.slice(0, -1));
+  }
+  return name === pattern;
+}
+
+export function validateKitClosure(packages, archCfg) {
+  const errors = [];
+  const kitCfg = archCfg?.kit;
+  const roots = Array.isArray(kitCfg?.roots) ? kitCfg.roots : [];
+  const forbidden = Array.isArray(kitCfg?.forbidden) ? kitCfg.forbidden : [];
+  if (roots.length === 0) {
+    errors.push("ARCH-KIT-0002: contracts/architecture.toml [kit] must define non-empty roots");
+    return errors;
+  }
+
+  const pkgByName = new Map(packages.map((p) => [p.name, p]));
+  for (const root of roots) {
+    if (!pkgByName.has(root)) {
+      errors.push(`ARCH-KIT-0002: [kit].roots references unknown workspace package ${root}`);
+      continue;
+    }
+    if (forbidden.some((pat) => matchesForbiddenKitPattern(root, pat))) {
+      errors.push(`ARCH-KIT-0001: kit root ${root} is itself listed in [kit].forbidden via ${root}`);
+      continue;
+    }
+
+    const visited = new Set([root]);
+    const queue = [[root]];
+    while (queue.length > 0) {
+      const path = queue.shift();
+      const curr = path[path.length - 1];
+      const pkg = pkgByName.get(curr);
+      if (!pkg) continue;
+      const normalDeps = (pkg.dependencies || []).filter((d) => !d.kind || d.kind === "normal");
+      for (const dep of normalDeps) {
+        const nextPath = [...path, dep.name];
+        if (forbidden.some((pat) => matchesForbiddenKitPattern(dep.name, pat))) {
+          errors.push(
+            `ARCH-KIT-0001: kit root ${root} reaches forbidden crate ${dep.name} via ${nextPath.join(" -> ")}`,
+          );
+          continue;
+        }
+        if (pkgByName.has(dep.name) && !visited.has(dep.name)) {
+          visited.add(dep.name);
+          queue.push(nextPath);
+        }
+      }
+    }
+  }
+  return errors;
+}
+
 export function validatePlansConfig(plansCfg) {
   const errors = [];
   const plans = plansCfg.plans || {};
@@ -349,6 +404,31 @@ function runNegativeSelfTests(archCfg, registryCfg, brandScan) {
   const planted = `pub const NAME: &str = "${brandScan.literals[0].value}";\n`;
   const brokenBrand = validateBrandLiterals([{ file: "programs/rogue/src/main.rs", content: planted }], brandScan);
   assert.ok(brokenBrand.some((e) => e.includes("ARCH-009")), "self-test must reject a planted brand literal");
+
+  const brokenKitTransitive = validateKitClosure(
+    [
+      { name: "grdr-kit", dependencies: [{ name: "grdr-discover", kind: null }] },
+      { name: "grdr-discover", dependencies: [{ name: "grdr-core", kind: null }] },
+      { name: "grdr-core", dependencies: [] },
+    ],
+    archCfg,
+  );
+  assert.ok(
+    brokenKitTransitive.some((e) => e.includes("ARCH-KIT-0001") && e.includes("grdr-kit -> grdr-discover -> grdr-core")),
+    "self-test must reject transitive [kit] forbidden dependency with full path",
+  );
+
+  const brokenKitGlob = validateKitClosure(
+    [
+      { name: "grdr-kit", dependencies: [{ name: "grdr-bus-nats", kind: null }] },
+      { name: "grdr-bus-nats", dependencies: [] },
+    ],
+    archCfg,
+  );
+  assert.ok(
+    brokenKitGlob.some((e) => e.includes("ARCH-KIT-0001") && e.includes("grdr-kit -> grdr-bus-nats")),
+    "self-test must reject prefix glob match in [kit].forbidden",
+  );
 }
 
 function loadExtensionSources() {
@@ -391,7 +471,7 @@ function main() {
 
   runNegativeSelfTests(archCfg, registryCfg, brandScan);
   if (process.argv.includes("--self-test")) {
-    console.log("check-architecture self-tests: OK (15 assertions)");
+    console.log("check-architecture self-tests: OK (17 assertions)");
     return;
   }
 
@@ -418,6 +498,7 @@ function main() {
 
   const errors = [
     ...validateArchitectureGraph(wsPackages, archCfg, trustCoreText),
+    ...validateKitClosure(wsPackages, archCfg),
     ...validatePlansConfig(plansCfg),
     ...validateErrorCodes([...sources, ...loadExtensionSources()], registryCfg),
     ...validateSurfacesAndUnsafe(wsPackages, surfacesCfg, unsafeCfg, sources),

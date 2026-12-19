@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import test from "node:test";
 
 import { BRAND_ALLOW_SCHEMA, loadBrandScan, validateBrandLiterals } from "./brand-literals.mjs";
-import { validateErrorCodes, validateNativeSources, validateSurfacesAndUnsafe } from "./check-architecture.mjs";
+import { validateErrorCodes, validateKitClosure, validateNativeSources, validateSurfacesAndUnsafe } from "./check-architecture.mjs";
 import { findUnsafeOccurrences, maskRust } from "./rust-scan.mjs";
 import { planUnsafeRegister, rewriteUnsafeRanges } from "./unsafe-register.mjs";
 
@@ -429,4 +429,53 @@ test("retired engine embedding crates and fastpath host module are absent", () =
 
   const brandLiterals = readFileSync(resolve(root, "contracts/interface/generated/brand-literals.json"), "utf8");
   assert.equal(brandLiterals.includes("essentials-pack.json"), false, "brand-literals.json must not list retired wasm essentials pack");
+});
+
+test("validateKitClosure enforces forbidden crates, prefix globs, and full dependency paths", () => {
+  const cfg = {
+    kit: {
+      roots: ["grdr-kit"],
+      forbidden: ["grdr-core", "grdr-rel-*", "grdr-bus-*"],
+    },
+  };
+
+  assert.deepEqual(
+    validateKitClosure(
+      [
+        { name: "grdr-kit", dependencies: [{ name: "grdr-discover", kind: null }, { name: "grdr-core", kind: "dev" }] },
+        { name: "grdr-discover", dependencies: [{ name: "grdr-model", kind: null }] },
+        { name: "grdr-model", dependencies: [] },
+        { name: "grdr-core", dependencies: [] },
+      ],
+      cfg,
+    ),
+    [],
+  );
+
+  const transitive = validateKitClosure(
+    [
+      { name: "grdr-kit", dependencies: [{ name: "grdr-discover", kind: null }] },
+      { name: "grdr-discover", dependencies: [{ name: "grdr-core", kind: null }] },
+      { name: "grdr-core", dependencies: [] },
+    ],
+    cfg,
+  );
+  assert.equal(transitive.length, 1);
+  assert.match(transitive[0], /ARCH-KIT-0001/);
+  assert.match(transitive[0], /grdr-kit -> grdr-discover -> grdr-core/);
+
+  const globMatch = validateKitClosure(
+    [
+      { name: "grdr-kit", dependencies: [{ name: "grdr-rel-postgres", kind: null }] },
+      { name: "grdr-rel-postgres", dependencies: [] },
+    ],
+    cfg,
+  );
+  assert.equal(globMatch.length, 1);
+  assert.match(globMatch[0], /ARCH-KIT-0001/);
+  assert.match(globMatch[0], /grdr-kit -> grdr-rel-postgres/);
+
+  const missingRoot = validateKitClosure([], cfg);
+  assert.equal(missingRoot.length, 1);
+  assert.match(missingRoot[0], /ARCH-KIT-0002/);
 });

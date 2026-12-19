@@ -13,7 +13,6 @@ pub mod blocks_scan;
 pub mod canary;
 mod canary_exec;
 pub mod catalogue;
-mod catalogue_keys;
 mod catalogue_parse;
 pub mod cred_inventory;
 pub mod derived_lists;
@@ -21,7 +20,6 @@ pub mod discover;
 pub mod discover_routes;
 pub mod endpoints_creds;
 mod endpoints_pack;
-mod fs_safe;
 pub mod hook_codec;
 pub mod hook_dialects;
 pub mod importers;
@@ -64,7 +62,7 @@ pub use catalogue::{
     AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentFlagMode, AgentIcon, AgentManifest,
     AgentRoutes, AgentSupportTier, BuildingBlockCatalogue, BuildingBlockManifest,
     EcosystemPackages, HookEntryStyle, HookFormat, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
-    SandboxDelegation, TimeoutUnit,
+    SandboxDelegation, TimeoutUnit, load_agent_catalogue_from_dir,
 };
 pub use discover::{
     FourPassDiscoveryInput, FourPassDiscoveryReport, Pass1CandidateSummary, detect_home_dir,

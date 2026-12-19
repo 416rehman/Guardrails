@@ -182,7 +182,9 @@ pub fn generate_org_catalogue_entry(
         ProgramIdentity::ImageDigest { sha256 } => {
             (None, None, sha256.contains('/').then(|| sha256.clone()))
         }
-        ProgramIdentity::SourceTree { .. } | ProgramIdentity::RawPath { .. } => (None, None, None),
+        ProgramIdentity::SourceTree { .. }
+        | ProgramIdentity::RawPath { .. }
+        | ProgramIdentity::Declared { .. } => (None, None, None),
     };
     Ok(OrgCatalogueEntry {
         id: format!("agt_x_{short}"),

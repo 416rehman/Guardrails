@@ -11,7 +11,9 @@ use serde_json::{Map, Value, json};
 
 use crate::catalogue::{AgentCatalogue, AgentFlagMode, AgentManifest, HookEntryStyle, TimeoutUnit};
 use crate::json_edit::insert_array_entries_preserving_spans;
-use crate::parse::{json_value_contains_hook_command, runs_hook_command};
+use crate::parse::{
+    discovery_json_max_depth, json_value_contains_hook_command_with_depth, runs_hook_command,
+};
 
 pub(crate) const MAX_CONFIG_BYTES: u64 = 1_048_576;
 const COMMAND_KEYS: [&str; 3] = ["command", "cmd", "script"];
@@ -167,6 +169,7 @@ fn plan_event_entries(
         None => None,
     };
 
+    let max_depth = discovery_json_max_depth().map_err(|e| e.to_string())?;
     let mut plan = Vec::with_capacity(manifest.hook.events.len());
     for event_key in &manifest.hook.events {
         let items = match hooks_obj.and_then(|hooks| hooks.get(event_key.as_str())) {
@@ -179,7 +182,9 @@ fn plan_event_entries(
         let expected = format_hook_command(manifest, hook_command, event_key);
         let mut ours = items
             .iter()
-            .filter(|item| json_value_contains_hook_command(item, hook_command))
+            .filter(|item| {
+                json_value_contains_hook_command_with_depth(item, hook_command, max_depth)
+            })
             .peekable();
         let state = if ours.peek().is_none() {
             EntryState::Missing
@@ -247,6 +252,7 @@ fn rewrite_event_entries(
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
         .ok_or_else(|| format!("`{root_key}` field must be a JSON object"))?;
+    let max_depth = discovery_json_max_depth().map_err(|e| e.to_string())?;
     for (event_key, state) in plan {
         let arr = match state {
             EntryState::Current => continue,
@@ -261,10 +267,9 @@ fn rewrite_event_entries(
             continue;
         }
         let expected = format_hook_command(manifest, hook_command, event_key);
-        for item in arr
-            .iter_mut()
-            .filter(|item| json_value_contains_hook_command(item, hook_command))
-        {
+        for item in arr.iter_mut().filter(|item| {
+            json_value_contains_hook_command_with_depth(item, hook_command, max_depth)
+        }) {
             rewrite_our_commands(item, hook_command, &expected);
         }
     }
@@ -312,14 +317,15 @@ pub(crate) fn remove_grdr_entries(
     root: &mut Value,
     manifest: &AgentManifest,
     hook_command: &str,
-) -> bool {
+) -> Result<bool, String> {
+    let max_depth = discovery_json_max_depth().map_err(|e| e.to_string())?;
     let root_key = if manifest.hook.root_key.is_empty() {
         "hooks"
     } else {
         manifest.hook.root_key.as_str()
     };
     let Some(hooks_obj) = root.get_mut(root_key).and_then(Value::as_object_mut) else {
-        return false;
+        return Ok(false);
     };
     let mut changed = false;
     for key in &manifest.hook.events {
@@ -328,13 +334,15 @@ pub(crate) fn remove_grdr_entries(
             .and_then(Value::as_array_mut)
         {
             let before = arr.len();
-            arr.retain(|item| !json_value_contains_hook_command(item, hook_command));
+            arr.retain(|item| {
+                !json_value_contains_hook_command_with_depth(item, hook_command, max_depth)
+            });
             if arr.len() != before {
                 changed = true;
             }
         }
     }
-    changed
+    Ok(changed)
 }
 
 /// The command one hook entry runs; `--event` binds the entry's phase so the shim never has to

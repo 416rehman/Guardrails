@@ -41,6 +41,7 @@ pub struct LimitsConfig {
     pub filter: FilterLimits,
     pub model: ModelLimits,
     pub docs: crate::limits_docs::DocsLimits,
+    pub kit: crate::limits_kit::KitLimits,
 }
 
 /// Bounds of the `grdr` command line program.

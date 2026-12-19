@@ -33,6 +33,7 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     crate::limits_filter::validate_filter_limits(&cfg.filter)?;
     crate::limits_model::validate_model(&cfg.model)?;
     crate::limits_docs::validate_docs(&cfg.docs)?;
+    crate::limits_kit::validate_kit(&cfg.kit)?;
     Ok(())
 }
 

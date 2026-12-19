@@ -52,6 +52,8 @@ pub enum AgentRemovalReason {
     IdleTimeout = 4,
     /// Telemetry kit shutdown closed tracking for remaining instances.
     KitStopped = 5,
+    /// Program identity changed in place; a new instance replaces this one.
+    Superseded = 6,
 }
 
 wire_enum_codec!(
@@ -65,6 +67,7 @@ wire_enum_codec!(
         AgentRemovalReason::ConfigRemoved => "config_removed" | "AGENT_REMOVAL_REASON_CONFIG_REMOVED",
         AgentRemovalReason::IdleTimeout => "idle_timeout" | "AGENT_REMOVAL_REASON_IDLE_TIMEOUT",
         AgentRemovalReason::KitStopped => "kit_stopped" | "AGENT_REMOVAL_REASON_KIT_STOPPED",
+        AgentRemovalReason::Superseded => "superseded" | "AGENT_REMOVAL_REASON_SUPERSEDED",
     ]
 );
 

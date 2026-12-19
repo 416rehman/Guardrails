@@ -3,7 +3,13 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Sans-IO 4-pass agent discovery and bounded pure-Rust YAML 1.2 subset parser.
+//! Sans-IO 4-pass agent discovery, agent catalogue, ABOM diffing, and bounded pure-Rust YAML 1.2 subset parser.
 
+pub mod abom;
+pub mod abom_decl;
+pub mod catalogue;
+pub mod catalogue_keys;
+pub mod catalogue_parse;
 pub mod discover;
+pub mod route_probe;
 pub mod yaml;

@@ -41,6 +41,7 @@ grdr-intel = { version = "0.1.0", path = "crates/grdr-intel" }
 grdr-ipc-os = { version = "0.1.0", path = "crates/grdr-ipc-os" }
 grdr-jobs = { version = "0.1.0", path = "crates/grdr-jobs" }
 grdr-keys = { version = "0.1.0", path = "crates/grdr-keys" }
+grdr-kit = { version = "0.1.0", path = "crates/grdr-kit" }
 grdr-kit-schema = { version = "0.1.0", path = "crates/grdr-kit-schema" }
 grdr-lake = { version = "0.1.0", path = "crates/grdr-lake" }
 grdr-llm-proto = { version = "0.1.0", path = "crates/grdr-llm-proto" }
@@ -85,6 +86,7 @@ rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"
 regex = "1.13"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "charset"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+rustix = { version = "1.1", default-features = false, features = ["std", "system"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
 rustls-pki-types = { version = "1.16", default-features = false, features = ["std"] }
