@@ -58,6 +58,7 @@ fn device(id: &str, user_id: Option<&str>) -> Device {
         last_seen: Timestamp::now(),
         public_key: None,
         last_refusal: None,
+        telemetry: Default::default(),
     }
 }
 
@@ -468,18 +469,18 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
     };
     device_key.sign_receipt(&mut receipt).expect("sign receipt");
     let ingest_proof =
-        endpoint.endpoint_request(&state, grdr_wire::device_request::INGEST_PATH, b"{}");
-    state
-        .ingest_batch(
-            &ingest_proof,
-            BatchEventsInput {
-                device_id: "dev-laptop-7".to_owned(),
-                attempts: Vec::new(),
-                receipts: vec![receipt],
-            },
-        )
-        .await
-        .expect("ingest");
+        endpoint.endpoint_request(&state, grdr_wire::device_request::PUSH_BATCH_PATH, b"{}");
+    crate::store::push_test_support::push_next(
+        &state,
+        &ingest_proof,
+        BatchEventsInput {
+            device_id: "dev-laptop-7".to_owned(),
+            attempts: Vec::new(),
+            receipts: vec![receipt],
+        },
+    )
+    .await
+    .expect("ingest");
     let approval_id = {
         let guard = state.inner.read().await;
         assert_eq!(

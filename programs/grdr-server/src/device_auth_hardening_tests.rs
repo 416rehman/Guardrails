@@ -13,7 +13,7 @@ use grdr_uplink::auth::{
     FleetTrustAnchor, RequestKind, ResponseVerifier, Rfc9421RequestHeaders, SignedResponse,
 };
 use grdr_wire::device_request::{
-    CHECKIN_PATH, DEVICE_NOT_ENROLLED, ENROL_DEVICE_PATH, INGEST_PATH, ROTATE_DEVICE_KEY_PATH,
+    CHECKIN_PATH, DEVICE_NOT_ENROLLED, ENROL_DEVICE_PATH, PUSH_BATCH_PATH, ROTATE_DEVICE_KEY_PATH,
     next_device_key_payload,
 };
 use grdr_wire::fleet_response::{
@@ -25,7 +25,9 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use crate::auth::ServerSecurityConfig;
-use crate::device_auth_tests::{HOST, TestEndpoint, deployment_key, post, request_with_proof};
+use crate::device_auth_tests::{
+    HOST, TestEndpoint, deployment_key, next_window, post, request_with_proof,
+};
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
@@ -48,7 +50,7 @@ fn security_with_proxy() -> ServerSecurityConfig {
 fn forged_body_for_path(path: &str, victim: &TestEndpoint) -> Value {
     match path {
         CHECKIN_PATH => victim.report("victim-host"),
-        INGEST_PATH => json!({ "deviceId": victim.id, "attempts": [], "receipts": [] }),
+        PUSH_BATCH_PATH => json!({ "deviceId": victim.id, "attempts": [], "receipts": [] }),
         ROTATE_DEVICE_KEY_PATH => {
             let next_key = SigningKeypair::generate().unwrap();
             json!({
@@ -82,7 +84,7 @@ async fn spoofed_device_proofs_charge_unauth_limiter_and_never_throttle_victim()
     let attacker_key = SigningKeypair::generate().unwrap();
     let spoofed = TestEndpoint::with_key(&state, attacker_key, victim.id.clone());
 
-    for (ip_idx, path) in [CHECKIN_PATH, INGEST_PATH, ROTATE_DEVICE_KEY_PATH]
+    for (ip_idx, path) in [CHECKIN_PATH, PUSH_BATCH_PATH, ROTATE_DEVICE_KEY_PATH]
         .into_iter()
         .enumerate()
     {
@@ -136,8 +138,12 @@ async fn spoofed_device_proofs_charge_unauth_limiter_and_never_throttle_victim()
             &app,
             routed_from_ip(
                 victim.request(
-                    INGEST_PATH,
-                    &json!({ "deviceId": victim.id, "attempts": [], "receipts": [] }),
+                    PUSH_BATCH_PATH,
+                    &next_window(
+                        &state,
+                        &victim.id,
+                        json!({ "deviceId": victim.id, "attempts": [], "receipts": [] })
+                    ),
                     None
                 ),
                 victim_ip

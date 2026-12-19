@@ -6,7 +6,9 @@
 
 use grdr_model::proto_conv::{attempt_to_proto, receipt_to_proto};
 use grdr_model::{ActionAttempt, DecisionReceipt, TrustedKeyInfo};
-use grdr_proto::api::verdict::IngestBatchRequest;
+use grdr_proto::canonical::common_types::Lane as ProtoLane;
+use grdr_proto::canonical::feed::GapRecord;
+use grdr_proto::canonical::ingest::PushBatchRequest;
 use grdr_proto::common as pb;
 use grdr_wire::fleet_response::{
     HEADER_CHECKIN_SIGNATURE, HEADER_CONTENT_DIGEST, HEADER_RESPONSE_CERT, HEADER_SERVER_TIME,
@@ -22,7 +24,7 @@ use crate::auth::{
     Rfc9421RequestHeaders,
 };
 use crate::error::UplinkError;
-use crate::lanes::QueuedRecord;
+use crate::lanes::{Lane, QueuedRecord};
 use crate::tls_pin::TlsPinPolicy;
 
 #[derive(Deserialize)]
@@ -41,35 +43,93 @@ pub(crate) struct SignedResponseHeaders {
     pub(crate) server_time_unix_s: i64,
 }
 
-pub(crate) fn build_ingest_batch_request(
-    device_id: &str,
-    records: &[QueuedRecord],
-) -> Result<IngestBatchRequest, UplinkError> {
-    let mut attempts = Vec::new();
-    let mut receipts = Vec::new();
-    for rec in records {
-        if let Ok(r) = serde_json::from_slice::<DecisionReceipt>(&rec.payload) {
-            receipts.push(receipt_to_proto(&r));
-        } else if let Ok(a) = serde_json::from_slice::<ActionAttempt>(&rec.payload) {
-            attempts.push(attempt_to_proto(&a));
-        } else if let Ok(pr) = serde_json::from_slice::<pb::DecisionReceipt>(&rec.payload) {
-            receipts.push(pr);
-        } else if let Ok(pa) = serde_json::from_slice::<pb::ActionAttempt>(&rec.payload) {
-            attempts.push(pa);
-        } else {
-            return Err(UplinkError::InvalidEndpoint {
-                detail: format!(
-                    "flush_spool record seq={} is neither valid DecisionReceipt nor ActionAttempt JSON",
-                    rec.seq
-                ),
-            });
+/// Files one spooled record under the part of the push it belongs to; each is one sequence number.
+fn add_record(request: &mut PushBatchRequest, rec: &QueuedRecord) -> Result<(), UplinkError> {
+    let payload = rec.payload.as_slice();
+    if let Ok(receipt) = serde_json::from_slice::<DecisionReceipt>(payload) {
+        request.receipts.push(receipt_to_proto(&receipt));
+    } else if let Ok(attempt) = serde_json::from_slice::<ActionAttempt>(payload) {
+        request.attempts.push(attempt_to_proto(&attempt));
+    } else if let Ok(receipt) = serde_json::from_slice::<pb::DecisionReceipt>(payload)
+        && !receipt.receipt_id.is_empty()
+    {
+        request.receipts.push(receipt);
+    } else if let Ok(attempt) = serde_json::from_slice::<pb::ActionAttempt>(payload)
+        && !attempt.id.is_empty()
+    {
+        request.attempts.push(attempt);
+    } else if let Ok(gap) = serde_json::from_slice::<GapRecord>(payload)
+        && gap.start_seq > 0
+        && gap.end_seq >= gap.start_seq
+    {
+        request.gaps.push(gap);
+    } else {
+        return Err(UplinkError::InvalidEndpoint {
+            detail: format!(
+                "flush_spool record seq={} is not a DecisionReceipt, ActionAttempt or GapRecord JSON",
+                rec.seq
+            ),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn lane_to_proto(lane: Lane) -> i32 {
+    match lane {
+        Lane::Decision => ProtoLane::Decision as i32,
+        Lane::Spine => ProtoLane::Spine as i32,
+        Lane::Evidence => ProtoLane::Evidence as i32,
+        Lane::Bulk => ProtoLane::Bulk as i32,
+    }
+}
+
+pub(crate) fn lane_from_proto(raw: i32) -> Option<Lane> {
+    match ProtoLane::try_from(raw).ok()? {
+        ProtoLane::Decision => Some(Lane::Decision),
+        ProtoLane::Spine => Some(Lane::Spine),
+        ProtoLane::Evidence => Some(Lane::Evidence),
+        ProtoLane::Bulk => Some(Lane::Bulk),
+        ProtoLane::Unspecified | ProtoLane::Local => None,
+    }
+}
+
+/// The first unbroken run of `lane`'s sequence numbers in `records`: what one push can carry.
+/// Records of other lanes, and those after a break in the numbering, wait for a later push, so
+/// the window the server sees always matches what it carries.
+pub(crate) fn lane_run(records: &[QueuedRecord], lane: Lane) -> Vec<&QueuedRecord> {
+    let mut lane_records: Vec<&QueuedRecord> = records.iter().filter(|r| r.lane == lane).collect();
+    lane_records.sort_by_key(|r| r.seq);
+    let mut run: Vec<&QueuedRecord> = Vec::with_capacity(lane_records.len());
+    for rec in lane_records {
+        match run.last() {
+            Some(prev) if prev.seq.checked_add(1) != Some(rec.seq) => break,
+            _ => run.push(rec),
         }
     }
-    Ok(IngestBatchRequest {
-        device_id: device_id.to_string(),
-        attempts,
-        receipts,
-    })
+    run
+}
+
+pub(crate) fn build_push_batch_request(
+    device_id: &str,
+    epoch: u64,
+    lane: Lane,
+    records: &[QueuedRecord],
+) -> Result<PushBatchRequest, UplinkError> {
+    let run = lane_run(records, lane);
+    let mut request = PushBatchRequest {
+        device_id: device_id.to_owned(),
+        epoch,
+        lane: lane_to_proto(lane),
+        ..PushBatchRequest::default()
+    };
+    if let (Some(first), Some(last)) = (run.first(), run.last()) {
+        request.first_seq = first.seq;
+        request.last_seq = last.seq;
+    }
+    for rec in run {
+        add_record(&mut request, rec)?;
+    }
+    Ok(request)
 }
 
 pub(crate) fn build_bound_request_headers(
@@ -271,8 +331,9 @@ mod tests {
             enqueued_mono_ms: 0,
             payload: serde_json::to_vec(&attempt).expect("spool json"),
         };
-        let request = build_ingest_batch_request("dev_node", &[spooled]).expect("batch");
-        let wire = IngestBatchRequest::decode(request.encode_to_vec().as_slice()).expect("decode");
+        let request =
+            build_push_batch_request("dev_node", 1, Lane::Spine, &[spooled]).expect("batch");
+        let wire = PushBatchRequest::decode(request.encode_to_vec().as_slice()).expect("decode");
         let received = wire
             .attempts
             .into_iter()
@@ -282,5 +343,89 @@ mod tests {
         assert_eq!(received.len(), 1);
         assert_eq!(received[0].workload, attempt.workload);
         assert_eq!(received[0].device_id, "dev_node");
+    }
+
+    fn receipt_record(seq: u64, lane: Lane) -> QueuedRecord {
+        let attempt = ActionAttempt {
+            id: format!("att-{seq}"),
+            session_id: "sess".into(),
+            device_id: "dev_node".into(),
+            ..ActionAttempt::default()
+        };
+        QueuedRecord {
+            seq,
+            lane,
+            enqueued_mono_ms: 0,
+            payload: serde_json::to_vec(&attempt).expect("attempt json"),
+        }
+    }
+
+    #[test]
+    fn a_push_carries_the_first_unbroken_run_of_one_lane() {
+        let records = [
+            receipt_record(1, Lane::Decision),
+            receipt_record(2, Lane::Decision),
+            receipt_record(7, Lane::Spine),
+            receipt_record(3, Lane::Decision),
+            receipt_record(5, Lane::Decision),
+        ];
+        let request =
+            build_push_batch_request("dev_node", 4, Lane::Decision, &records).expect("batch");
+        assert_eq!(request.epoch, 4);
+        assert_eq!((request.first_seq, request.last_seq), (1, 3));
+        assert_eq!(request.attempts.len(), 3);
+        let run_seqs: Vec<u64> = lane_run(&records, Lane::Decision)
+            .iter()
+            .map(|r| r.seq)
+            .collect();
+        assert_eq!(run_seqs, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_gap_record_takes_its_own_sequence_number_in_the_window() {
+        let gap = GapRecord {
+            start_seq: 2,
+            end_seq: 4,
+            reason: grdr_proto::canonical::common_types::GapReason::SpoolFull as i32,
+            ..GapRecord::default()
+        };
+        let records = [
+            receipt_record(1, Lane::Spine),
+            QueuedRecord {
+                seq: 2,
+                lane: Lane::Spine,
+                enqueued_mono_ms: 0,
+                payload: serde_json::to_vec(&gap).expect("gap json"),
+            },
+        ];
+        let request =
+            build_push_batch_request("dev_node", 1, Lane::Spine, &records).expect("batch");
+        assert_eq!(request.gaps.len(), 1);
+        assert_eq!(request.attempts.len(), 1);
+        assert_eq!((request.first_seq, request.last_seq), (1, 2));
+    }
+
+    #[test]
+    fn a_lane_with_nothing_queued_sends_an_empty_push() {
+        let request = build_push_batch_request(
+            "dev_node",
+            1,
+            Lane::Bulk,
+            &[receipt_record(1, Lane::Decision)],
+        )
+        .expect("batch");
+        assert_eq!((request.first_seq, request.last_seq), (0, 0));
+        assert!(request.attempts.is_empty() && request.receipts.is_empty());
+    }
+
+    #[test]
+    fn a_record_that_is_no_telemetry_is_refused() {
+        let junk = QueuedRecord {
+            seq: 1,
+            lane: Lane::Decision,
+            enqueued_mono_ms: 0,
+            payload: b"{}".to_vec(),
+        };
+        assert!(build_push_batch_request("dev_node", 1, Lane::Decision, &[junk]).is_err());
     }
 }

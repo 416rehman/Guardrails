@@ -8,7 +8,6 @@
 use std::collections::VecDeque;
 use std::net::IpAddr;
 
-use grdr_crypto::sha256_hex;
 use grdr_model::{DeviceCheckinRequest, TrustedKeyInfo};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::UplinkEventFrame;
@@ -24,6 +23,7 @@ use crate::error::UplinkError;
 use crate::lanes::{Lane, WatermarkAdvance};
 use crate::tls_pin::{TlsPinPolicy, bounded_async_dns_resolve};
 use crate::watermark::WatermarkTracker;
+use crate::worker_connect::apply_push_ack;
 
 const MAX_REPLAY_DIGESTS: usize = 1_024;
 const DEFAULT_MAX_RESPONSE_BYTES: usize = 1_048_576;
@@ -85,6 +85,8 @@ pub(crate) struct FlushRecordWire {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct FlushSpoolDirective {
+    /// The device telemetry epoch the records' sequence numbers belong to; at least 1.
+    pub(crate) epoch: u64,
     #[serde(default)]
     pub(crate) records: Vec<FlushRecordWire>,
     #[serde(default)]
@@ -103,20 +105,6 @@ pub(crate) struct SignedFlushAck {
     pub(crate) response_cert: Option<ResponseKeyCertificate>,
     pub(crate) server_time_unix_s: i64,
     pub(crate) response_body: Vec<u8>,
-}
-
-#[derive(Debug, Deserialize)]
-struct SignedFlushAckBody {
-    #[serde(alias = "ackedThrough")]
-    acked_through: u64,
-    #[serde(alias = "durableThrough")]
-    durable_through: u64,
-    #[serde(default, alias = "serverEpoch")]
-    server_epoch: String,
-    #[serde(default, alias = "deviceId")]
-    device_id: Option<String>,
-    #[serde(default)]
-    lane: Option<String>,
 }
 
 pub(crate) fn validate_checkin_p8(req: &DeviceCheckinRequest) -> Result<(), UplinkError> {
@@ -215,36 +203,8 @@ pub(crate) fn verify_flush_ack_and_advance(
         return Err(err);
     }
 
-    let body: SignedFlushAckBody =
-        serde_json::from_slice(&ack.response_body).map_err(|e| UplinkError::AckUnverified {
-            reason: format!("verified PushAck response_body invalid JSON: {e}"),
-        })?;
-    if let Some(ref body_dev) = body.device_id
-        && body_dev != expected_device_id
-    {
-        return Err(UplinkError::AckUnverified {
-            reason: format!(
-                "verified PushAck device_id '{}' != '{expected_device_id}'",
-                body_dev
-            ),
-        });
-    }
-    if let Some(ref body_lane) = body.lane
-        && parse_lane_str(body_lane) != Some(lane)
-    {
-        return Err(UplinkError::AckUnverified {
-            reason: format!("verified PushAck lane '{body_lane}' does not match '{lane:?}'"),
-        });
-    }
     check_and_record_replay(seen_digests, &ack.request_headers.request_sig_digest_b64)?;
-
-    let advance = watermarks.apply_verified_ack_for_lane(
-        lane,
-        body.acked_through,
-        body.durable_through,
-        &body.server_epoch,
-    );
-    Ok((advance, sha256_hex(&ack.response_body)))
+    apply_push_ack(watermarks, expected_device_id, lane, &ack.response_body)
 }
 
 pub(crate) fn prevalidate_checkin_directive(
@@ -310,6 +270,11 @@ pub(crate) fn parse_and_validate_flush_directive(
         serde_json::from_slice(raw).map_err(|e| UplinkError::InvalidEndpoint {
             detail: format!("malformed flush_spool directive JSON: {e}"),
         })?;
+    if dir.epoch == 0 {
+        return Err(UplinkError::InvalidEndpoint {
+            detail: "flush_spool epoch must be >= 1".to_string(),
+        });
+    }
     for rec in &dir.records {
         if rec.seq == 0 {
             return Err(UplinkError::InvalidEndpoint {
@@ -460,16 +425,6 @@ pub(crate) fn check_and_record_replay(
 
 fn max_response_bytes() -> usize {
     embedded_limits().map_or(DEFAULT_MAX_RESPONSE_BYTES, |l| l.max_frame_bytes)
-}
-
-fn parse_lane_str(raw: &str) -> Option<Lane> {
-    match raw.to_ascii_lowercase().as_str() {
-        "decision" => Some(Lane::Decision),
-        "spine" => Some(Lane::Spine),
-        "evidence" => Some(Lane::Evidence),
-        "bulk" => Some(Lane::Bulk),
-        _ => None,
-    }
 }
 
 fn is_valid_sha256_hex(raw: &str) -> bool {

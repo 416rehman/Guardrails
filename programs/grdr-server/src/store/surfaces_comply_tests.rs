@@ -271,6 +271,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             last_seen: now,
             public_key: None,
             last_refusal: None,
+            telemetry: Default::default(),
         });
         g.attempts.push(ActionAttempt {
             id: "att-eva-1".into(),
@@ -901,6 +902,7 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             last_seen: now,
             public_key: None,
             last_refusal: None,
+            telemetry: Default::default(),
         });
         g.attempts.push(ActionAttempt {
             id: "att-bob-1".into(),
@@ -1798,6 +1800,7 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
                 last_seen: now,
                 public_key: None,
                 last_refusal: None,
+                telemetry: Default::default(),
             });
             g.attempts.push(ActionAttempt {
                 id: att_id.into(),

@@ -19,7 +19,6 @@ import type {
   DecideInput,
   DecisionReceipt,
   FailurePolicy,
-  Verdict,
 } from "./types.ts";
 
 export interface ClientConfig {
@@ -128,39 +127,6 @@ export class GrdrClient {
       }
     }
     return receipt;
-  }
-
-  async report(
-    agentName: string,
-    actionClass: string,
-    target: string,
-    verdict: Verdict,
-    options?: { sessionId?: string; summary?: string },
-  ): Promise<{ accepted: number }> {
-    const body = {
-      device_id: process.env.GRDR_DEVICE_ID ?? "sdk-local",
-      attempts: [
-        {
-          id: `att_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
-          session_id: options?.sessionId ?? "",
-          agent_name: agentName,
-          action_class: actionClass,
-          target,
-          summary: options?.summary ?? "",
-        },
-      ],
-      receipts: [
-        {
-          id: `rcpt_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
-          verdict,
-          rule_id: "sdk.post-report",
-          reason: options?.summary ?? "post-action telemetry",
-        },
-      ],
-    };
-    const res = await this.postJson(AGENT_ENDPOINTS.ingest, body);
-    const acceptedRaw = res.accepted;
-    return { accepted: typeof acceptedRaw === "number" ? acceptedRaw : 0 };
   }
 
   guardFn<TArgs extends unknown[], TResult>(

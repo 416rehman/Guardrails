@@ -14,6 +14,7 @@ use crate::domain::{
 use crate::identity::UserProfile;
 use crate::key_purpose::KeyPurpose;
 use crate::policy::{ActionAttempt, CompiledFloorTable, DecisionReceipt, PolicyPack, RuleMatch};
+use crate::telemetry_gap::DeviceTelemetry;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerEntry {
@@ -77,6 +78,8 @@ pub struct Device {
     pub public_key: Option<TrustedKeyInfo>,
     #[serde(default)]
     pub last_refusal: Option<CheckinRefusal>,
+    #[serde(default)]
+    pub telemetry: DeviceTelemetry,
 }
 
 /// The server's word on one machine's enrolment, carried in every signed check-in reply.
@@ -297,12 +300,6 @@ pub struct BatchEventsInput {
     pub device_id: String,
     pub attempts: Vec<ActionAttempt>,
     pub receipts: Vec<DecisionReceipt>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BatchEventsResponse {
-    pub accepted: usize,
-    pub findings_created: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

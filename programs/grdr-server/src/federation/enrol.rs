@@ -8,7 +8,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use grdr_identity::attest::BootKeyCertificate;
 use grdr_identity::jwt_keys::MAX_FEDERATION_TOKEN_TTL_SECS;
 use grdr_model::enrolment::DeviceAdmission;
-use grdr_model::{AuditEntry, CodedError, DeploymentKey, Device, InstallProfile};
+use grdr_model::{AuditEntry, CodedError, DeploymentKey, Device, DeviceTelemetry, InstallProfile};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -177,6 +177,7 @@ pub async fn admit_deployment_key(
         last_seen: now,
         public_key: Some(trusted_key),
         last_refusal: None,
+        telemetry: DeviceTelemetry::default(),
     });
     store_guard.bind_device_owner(&req.device_id, req.owner_user_id.as_deref(), now);
     if let Err(err) = st.app.persist_store(&store_guard) {

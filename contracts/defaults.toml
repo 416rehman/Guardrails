@@ -40,6 +40,9 @@ detect_mode = "watch"
 protected_detect_mode = "block"
 release_channel = "stable"
 
+[telemetry]
+gap_finding_after_s = 900
+
 [deployment_key]
 default_profile = "standard"
 default_wave = "wave-1"

@@ -12,6 +12,7 @@ pub mod cedar;
 pub mod codes;
 pub mod defaults;
 mod defaults_parse;
+mod defaults_telemetry;
 pub mod defaults_types;
 pub mod json_scan;
 pub mod limits;

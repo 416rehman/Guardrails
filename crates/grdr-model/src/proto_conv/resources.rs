@@ -19,11 +19,13 @@ use super::enums::{
     proto_to_verdict, proto_to_visibility, provenance_to_proto, span_kind_to_proto,
     tamper_grade_to_proto, validate_other_label, verdict_to_proto, visibility_to_proto,
 };
+use super::telemetry::{proto_to_telemetry_gap, telemetry_gap_to_proto};
 use super::workload::{proto_to_workload, workload_to_proto};
 use crate::{
     ActionAttempt, ActionClass, ArtifactEntry, ArtifactKind, AssuranceRecord, CheckinRefusal,
-    ControlPoint, DecisionReceipt, Device, DiscoveredAgent, McpServerEntry, SecondaryAction,
-    SessionSummary, TrustedKeyInfo, TurnSummary, UpdateReport, Verdict, purposes_from_names,
+    ControlPoint, DecisionReceipt, Device, DeviceTelemetry, DiscoveredAgent, McpServerEntry,
+    SecondaryAction, SessionSummary, TrustedKeyInfo, TurnSummary, UpdateReport, Verdict,
+    purposes_from_names,
 };
 
 pub fn parse_ts(raw: &str) -> Result<Timestamp, String> {
@@ -198,6 +200,14 @@ pub fn device_to_proto(d: &Device) -> pb::Device {
         last_seen: d.last_seen.to_string(),
         public_key: d.public_key.as_ref().map(key_to_proto),
         last_refusal: d.last_refusal.as_ref().map(refusal_to_proto),
+        telemetry_complete_through: d.telemetry.complete_through,
+        open_gap_count: d.telemetry.open_gap_count(),
+        telemetry_gaps: d
+            .telemetry
+            .gaps
+            .iter()
+            .map(telemetry_gap_to_proto)
+            .collect(),
     }
 }
 
@@ -252,6 +262,14 @@ pub fn proto_to_device(d: pb::Device) -> Result<Device, String> {
         last_seen: parse_ts(&d.last_seen)?,
         public_key: d.public_key.map(proto_to_key).transpose()?,
         last_refusal: d.last_refusal.map(proto_to_refusal).transpose()?,
+        telemetry: DeviceTelemetry {
+            complete_through: d.telemetry_complete_through,
+            gaps: d
+                .telemetry_gaps
+                .into_iter()
+                .map(proto_to_telemetry_gap)
+                .collect::<Result<_, _>>()?,
+        },
     })
 }
 

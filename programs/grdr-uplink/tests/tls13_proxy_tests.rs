@@ -697,7 +697,7 @@ fn run_outbound_auth_file_test() -> TestResult {
     )?;
     let rec_hash = sha256_hex(b"{}");
     let flush_payload = format!(
-        r#"{{"server_url":"https://fleet.example.com","records":[{{"seq":1,"entry_hash_hex":"{rec_hash}","payload":[123,125]}}]}}"#
+        r#"{{"epoch":1,"server_url":"https://fleet.example.com","records":[{{"seq":1,"entry_hash_hex":"{rec_hash}","payload":[123,125]}}]}}"#
     );
     let flush_ev = protected_no_srv.handle_command(
         &UplinkCommandFrame {

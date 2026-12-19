@@ -145,18 +145,6 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         None
     ),
     rpc!(
-        VERDICT_SVC,
-        "IngestBatch",
-        "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch",
-        IdempotencyLevel::Unknown,
-        "device.self.ingest",
-        AuditClass::None,
-        RateClass::Ingest,
-        ConfirmClass::None,
-        false,
-        None
-    ),
-    rpc!(
         POLICY_SVC,
         "ListPacks",
         "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",

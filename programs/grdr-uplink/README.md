@@ -24,6 +24,7 @@ cargo run -p grdr-uplink -- herd-sim --devices 1000000 --cells 100 --duration-se
 - Runs without elevated privileges and talks only to the server address it is given.
 - Signs requests with HTTP message signatures (RFC 9421), spreads reconnect times with jitter and back-off, and keeps separate lanes for different kinds of traffic.
 - Uses an allow-list and pinned server keys.
+- Sends spooled records to the server's `IngestService/PushBatch`, one lane and one unbroken run of sequence numbers at a time, with the device epoch the daemon names in `flush_spool`. A record is a decision receipt, an action attempt or a gap record that explains a range the spool lost. The uplink moves a lane's watermark only to the contiguous `acked_through` of a signed reply for its own device, so a reply that reports `gap_detected` leaves the spool holding what the server has not confirmed.
 
 ## Managed endpoint setup
 

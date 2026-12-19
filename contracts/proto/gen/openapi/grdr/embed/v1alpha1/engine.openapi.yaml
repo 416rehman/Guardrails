@@ -560,6 +560,8 @@ components:
         - GAP_REASON_RECORDER_EXPIRED
         - GAP_REASON_COLLECTOR_LOSS
         - GAP_REASON_CLOCK_JUMP
+        - GAP_REASON_SPOOL_FULL
+        - GAP_REASON_REINSTALL
         - GAP_REASON_OTHER
       description: Explicit reason documenting a missing or expired sequence range on an audit lane (P9).
     grdr.common.v1alpha1.IdentityProof:

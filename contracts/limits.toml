@@ -223,6 +223,11 @@ freshness_p99_s = 60
 ha_endpoint_ceiling_5k = 50000
 ha_endpoint_ceiling_100k = 10000
 distributed_tls_conn_per_sec_per_cell = 2000
+gap_finding_after_min_s = 60
+gap_finding_after_max_s = 86400
+gap_sweep_interval_s = 60
+max_streams_per_device = 16
+max_gaps_per_stream = 64
 
 [server.lake]
 small_org_day_max_objects = 9

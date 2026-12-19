@@ -36,7 +36,6 @@ CONFORMANCE_DIR = REPO_ROOT / "sdk" / "conformance"
 
 class _MockGatewayHandler(BaseHTTPRequestHandler):
     rules: list[dict[str, str]] = []
-    ingested: list[dict[str, object]] = []
 
     def log_message(self, format: str, *args: object) -> None:
         return
@@ -44,16 +43,6 @@ class _MockGatewayHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length).decode("utf-8"))
-        if self.path == "/v1/ingest":
-            type(self).ingested.append(payload)
-            body = json.dumps({"accepted": len(payload.get("attempts", []))}).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-            return
-
         if self.path != "/v1/guard":
             self.send_response(404)
             self.end_headers()
@@ -244,7 +233,6 @@ class PythonAgentSdkTests(unittest.TestCase):
                 os.environ["GRDR_ON_UNREACHABLE"] = prev_policy
 
     def test_framework_middlewares_and_guard_decorator(self) -> None:
-        _MockGatewayHandler.ingested.clear()
         client = GrdrClient(ClientConfig(endpoint=self.endpoint))
 
         @client.guard(
@@ -294,9 +282,6 @@ class PythonAgentSdkTests(unittest.TestCase):
         crew_guard = crewai_tool_guard(client, agent_name="crew-agent", action_class="file.read")
         self.assertEqual(crew_guard("read_file", {"path": "Cargo.toml"}).verdict, Verdict.ALLOW)
 
-        res = client.report("lg-agent", "file.read", "README.md", Verdict.ALLOW)
-        self.assertEqual(res["accepted"], 1)
-        self.assertEqual(len(_MockGatewayHandler.ingested), 1)
         self.assertIn("openai:web_search_preview", client._declarations[-1].uncovered_hosted_tools)
         os.environ.pop("GRDR_ON_UNREACHABLE", None)
 

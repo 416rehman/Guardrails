@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::device_credentials::{forbidden, invalid_proof, storage_error};
 use super::kv::Expect;
+use super::lane_sequence::StagedStreams;
 use super::{AppState, StoreData};
 
 const RECEIPT_DEDUP_NS: &str = "receipt_dedup";
@@ -91,6 +92,7 @@ impl AppState {
         guard: &StoreData,
         staged: &StoreData,
         dedup: &StagedReceiptDedup,
+        streams: &StagedStreams,
     ) {
         if let Err(err) = self.persist_store_snapshot(guard) {
             tracing::error!(code = %err.code, "failed to restore persisted snapshot during ingest rollback");
@@ -119,6 +121,7 @@ impl AppState {
             }
         }
         dedup.rollback(self);
+        streams.rollback(self);
     }
 }
 

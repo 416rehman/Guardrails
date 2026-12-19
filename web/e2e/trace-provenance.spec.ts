@@ -25,8 +25,12 @@ test("shows steps with missing origin as unverified", async ({ page, request }, 
     turnIndex: 1,
     spanKind: "SPAN_KIND_EXECUTE_TOOL",
   };
-  await device.post("/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch", {
+  await device.post("/grdr.ingest.v1alpha1.IngestService/PushBatch", {
     deviceId: attempt.deviceId,
+    epoch: 1,
+    lane: "LANE_SPINE",
+    firstSeq: 1,
+    lastSeq: 2,
     attempts: [
       { ...attempt, id: `${sessionId}-missing`, target: "Read release notes" },
       {

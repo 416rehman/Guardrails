@@ -3785,6 +3785,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
                 last_seen: now,
                 public_key: None,
                 last_refusal: None,
+                telemetry: Default::default(),
             });
         }
         g.attempts.push(ActionAttempt {

@@ -141,6 +141,10 @@ impl AppState {
             last_seen: now,
             public_key: Some(key),
             last_refusal,
+            telemetry: previous
+                .as_ref()
+                .map(|device| device.telemetry.clone())
+                .unwrap_or_default(),
         };
 
         let terms = match self.device_enrolment(&guard, &device_id, req.leaving) {

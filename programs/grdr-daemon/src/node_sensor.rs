@@ -153,6 +153,7 @@ mod tests {
                     last_seen: now,
                     public_key: None,
                     last_refusal: None,
+                    telemetry: Default::default(),
                 },
                 packs: Vec::new(),
                 grants: Vec::new(),

@@ -1,29 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::HashMap;
-
 use jiff::Timestamp;
 
 use grdr_core::{detect, policy, session};
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_model::{
-    ActionAttempt, ApprovalRequest, BatchEventsInput, BatchEventsResponse, CodedError, DecideInput,
-    DecisionReceipt, Grant, GrantScope, Incident, SignatureStatus, SigningKeypairExt as _,
-    TrustedKeyInfo, receipt_target_fingerprint, verify_grant, verify_receipt,
+    ActionAttempt, ApprovalRequest, CodedError, DecideInput, DecisionReceipt, Grant, GrantScope,
+    Incident, SigningKeypairExt as _, TrustedKeyInfo,
 };
 #[cfg(test)]
 use grdr_model::{SessionDetailResponse, SessionSummary};
 
 use super::AppState;
-use super::decision_state::{
-    expire_pending_approvals, record_attempt_and_receipt, record_receipt_side_effects,
-    trim_retained,
-};
-use super::device_credentials::{forbidden, invalid_proof};
+use super::decision_state::{expire_pending_approvals, record_attempt_and_receipt};
 use super::device_inventory::grant_applies_to;
 use super::integrity::server_keys;
-use crate::device_auth::EndpointRequest;
 
 impl AppState {
     pub async fn evaluate_and_record(
@@ -96,238 +88,6 @@ impl AppState {
         );
 
         Ok(receipt)
-    }
-
-    pub async fn ingest_batch(
-        &self,
-        endpoint: &EndpointRequest,
-        mut batch: BatchEventsInput,
-    ) -> Result<BatchEventsResponse, CodedError> {
-        let now = Timestamp::now();
-        // `grdr-uplink` counts both new and idempotent records toward watermark advancement.
-        let accepted = batch.attempts.len().saturating_add(batch.receipts.len());
-        let mut findings_created: usize = 0;
-        let committed_records: usize;
-        let org_id: String;
-
-        {
-            let mut guard = self.inner.write().await;
-            let (_, device_keys) = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
-            let device_id = endpoint.proof.device_id.as_str();
-            org_id = guard.org_for_device(device_id).to_owned();
-            if batch.device_id != device_id
-                || batch
-                    .attempts
-                    .iter()
-                    .any(|attempt| attempt.device_id != device_id)
-                || batch
-                    .receipts
-                    .iter()
-                    .any(|receipt| receipt.device_id != device_id)
-            {
-                return Err(forbidden("Ingest device ID does not match the credential."));
-            }
-            let foreign_session = batch
-                .attempts
-                .iter()
-                .map(|attempt| attempt.session_id.as_str())
-                .chain(
-                    batch
-                        .receipts
-                        .iter()
-                        .map(|receipt| receipt.session_id.as_str()),
-                )
-                .any(|sid| {
-                    guard
-                        .respond
-                        .session_orgs
-                        .get(sid)
-                        .is_some_and(|owner| owner != org_id.as_str())
-                });
-            if foreign_session {
-                return Err(forbidden(
-                    "Ingest session ID belongs to a different organisation.",
-                ));
-            }
-            let mut staged = guard.clone();
-            let mut staged_dedup = self.load_receipt_dedup(device_id)?;
-            let raw_attempts = std::mem::take(&mut batch.attempts);
-            let mut validated_attempts = Vec::with_capacity(raw_attempts.len());
-            let mut new_attempts = Vec::with_capacity(raw_attempts.len());
-            for attempt in raw_attempts {
-                if !staged_dedup.check_and_stage_attempt(&attempt, &self.limits, now)? {
-                    new_attempts.push(attempt.clone());
-                }
-                validated_attempts.push(attempt);
-            }
-            batch.attempts = new_attempts;
-            let mut new_receipts = Vec::new();
-            let mut updated_grants = HashMap::new();
-            let mut signing_keys_to_pin: HashMap<String, TrustedKeyInfo> = HashMap::new();
-            let grant_keys = self.trusted_keys();
-            let max_skew_secs = self.limits.server.ingest.max_skew_seconds;
-            {
-                let mut known_receipts: HashMap<_, _> = staged
-                    .receipts
-                    .iter()
-                    .map(|receipt| (receipt.receipt_id.as_str(), receipt))
-                    .collect();
-                for receipt in &batch.receipts {
-                    let Some(matched_key) = device_keys.iter().find(|candidate| {
-                        verify_receipt(receipt, std::slice::from_ref(*candidate))
-                            == SignatureStatus::Verified
-                    }) else {
-                        return Err(invalid_proof());
-                    };
-                    if let Some(previous) = known_receipts.insert(&receipt.receipt_id, receipt) {
-                        if previous.signature == receipt.signature
-                            && previous.device_id == device_id
-                        {
-                            let _ = staged_dedup.check_and_stage(receipt, &self.limits, now)?;
-                            continue;
-                        }
-                        return Err(forbidden(
-                            "Receipt ID is already assigned to different evidence.",
-                        ));
-                    }
-                    if staged_dedup.check_and_stage(receipt, &self.limits, now)? {
-                        continue;
-                    }
-                    signing_keys_to_pin
-                        .entry(matched_key.key_id.clone())
-                        .or_insert_with(|| matched_key.clone());
-                    if let Some(id) = &receipt.grant_id {
-                        let (position, original) = staged
-                            .grants
-                            .iter()
-                            .enumerate()
-                            .find(|(_, grant)| {
-                                grant.grant_id == *id && grant_applies_to(grant, device_id)
-                            })
-                            .filter(|(_, grant)| {
-                                verify_grant(grant, &grant_keys) == SignatureStatus::Verified
-                            })
-                            .ok_or_else(|| {
-                                forbidden(
-                                    "Receipt grant is unavailable to the authenticated device.",
-                                )
-                            })?;
-                        let active_grant = updated_grants.get(&position).unwrap_or(original);
-                        let linked_attempt = validated_attempts
-                            .iter()
-                            .chain(&staged.attempts)
-                            .find(|attempt| {
-                                attempt.id == receipt.attempt_id
-                                    && attempt.device_id == device_id
-                                    && attempt.session_id == receipt.session_id
-                                    && attempt.action_class == receipt.action_class
-                                    && (receipt.target == attempt.target
-                                        || receipt.target
-                                            == receipt_target_fingerprint(&attempt.target))
-                            });
-                        if !receipt_matches_grant(
-                            active_grant,
-                            receipt,
-                            linked_attempt,
-                            max_skew_secs,
-                            now,
-                        ) {
-                            return Err(forbidden(
-                                "Receipt grant is unavailable to the authenticated device.",
-                            ));
-                        }
-                        let grant = updated_grants
-                            .entry(position)
-                            .or_insert_with(|| original.clone());
-                        let remaining = grant.remaining_uses;
-                        grant.consume_use();
-                        if grant.remaining_uses != remaining {
-                            self.signing_key.sign_grant(grant).map_err(|_| {
-                                CodedError::new(
-                                    CODE_STORE_IO,
-                                    "Could not sign the updated grant.",
-                                    "Retry ingest.",
-                                )
-                            })?;
-                        }
-                    }
-                    let mut receipt = receipt.clone();
-                    receipt.signature_verified = Some(true);
-                    new_receipts.push(receipt);
-                }
-            }
-            batch.receipts = new_receipts;
-            if !batch.receipts.is_empty()
-                && let Some(storage) = &self.storage
-            {
-                for signing_key in signing_keys_to_pin.into_values() {
-                    storage.pin_receipt_key(&self.signing_key, device_id, &signing_key)?;
-                }
-            }
-            let device_name = staged
-                .devices
-                .iter()
-                .find(|d| d.id == batch.device_id)
-                .map(|d| d.hostname.clone())
-                .unwrap_or_else(|| batch.device_id.clone());
-
-            super::session_evidence::resolve_batch_provenance(
-                &mut staged,
-                &mut batch,
-                &device_keys,
-            );
-            for (position, grant) in staged.grants.iter_mut().enumerate() {
-                if let Some(updated) = updated_grants.remove(&position) {
-                    *grant = updated;
-                }
-            }
-            for receipt in &batch.receipts {
-                let findings_before = staged.findings.len();
-                let rec_org = staged
-                    .org_for_record(&receipt.session_id, device_id)
-                    .to_owned();
-                record_receipt_side_effects(&mut staged, &rec_org, &device_name, receipt, now);
-                if staged.findings.len() > findings_before {
-                    findings_created = findings_created.saturating_add(1);
-                }
-                staged.receipts.push(receipt.clone());
-            }
-            committed_records = batch.attempts.len().saturating_add(batch.receipts.len());
-            if committed_records > 0 {
-                if let Some(storage) = &self.storage {
-                    storage.claim_store_writer()?;
-                }
-                trim_retained(&mut staged);
-                staged_dedup.commit(self)?;
-                if let Err(err) = self.persist_store_snapshot(&staged) {
-                    self.rollback_ingest_store(&guard, &staged, &staged_dedup);
-                    return Err(err);
-                }
-                if let Some(storage) = &self.storage
-                    && let Err(err) = storage.append_and_commit_batch(&batch)
-                {
-                    self.rollback_ingest_store(&guard, &staged, &staged_dedup);
-                    return Err(err);
-                }
-                *guard = staged;
-                self.observe_live_feed(&guard);
-            }
-        }
-
-        if committed_records > 0 {
-            self.emit_live(
-                &org_id,
-                crate::access::perm::SESSION_METADATA_READ,
-                "uplink.batch",
-                format!("Ingested {committed_records} endpoint trace record(s)"),
-                None,
-            );
-        }
-
-        Ok(BatchEventsResponse {
-            accepted,
-            findings_created,
-        })
     }
 
     #[cfg(test)]
@@ -427,7 +187,7 @@ impl AppState {
     }
 }
 
-fn receipt_matches_grant(
+pub(super) fn receipt_matches_grant(
     grant: &Grant,
     receipt: &DecisionReceipt,
     linked_attempt: Option<&ActionAttempt>,

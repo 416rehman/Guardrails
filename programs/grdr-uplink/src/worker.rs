@@ -31,6 +31,7 @@ use crate::worker_stage::{boot_mono_ms, handle_stage_artifact_command, parse_lan
 use crate::worker_verify::{
     degraded_event, parse_and_validate_flush_directive, verify_flush_ack_and_advance,
 };
+use crate::worker_wire::lane_run;
 
 pub use crate::worker_ipc::{run_stdio_daemon_worker, run_stdio_daemon_worker_with_config};
 
@@ -417,6 +418,7 @@ impl UplinkWorkerState {
                     &mut self.seen_request_digests,
                     &FlushRequest {
                         lane,
+                        epoch: directive.epoch,
                         server_url: &srv,
                         resolved_ips: &directive.resolved_ips,
                         batch,
@@ -439,6 +441,16 @@ impl UplinkWorkerState {
             Ok((advance, _resp_hash)) => {
                 let durable = self.watermarks.durable_through_for(lane);
                 let _pruned = self.batcher.prune_durable_for_lane(lane, durable);
+                if let Some(batch) = &packed {
+                    let sent_through = lane_run(&batch.records, lane).last().map_or(0, |r| r.seq);
+                    if batch
+                        .records
+                        .iter()
+                        .any(|r| r.lane == lane && r.seq > sent_through)
+                    {
+                        let _requeued = self.batcher.requeue_backfill_for_lane(lane, sent_through);
+                    }
+                }
                 if let WatermarkAdvance::ServerEpochChanged { backfill_from_seq } = advance {
                     let _requeued = self
                         .batcher

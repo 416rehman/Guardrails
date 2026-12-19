@@ -14,7 +14,7 @@ use crate::fleet_response::{compute_rfc9530_sha256_digest, is_valid_rfc9421_toke
 
 pub const ENROL_DEVICE_PATH: &str = "/grdr.api.inventory.v1alpha1.InventoryService/EnrolDevice";
 pub const CHECKIN_PATH: &str = "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin";
-pub const INGEST_PATH: &str = "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch";
+pub const PUSH_BATCH_PATH: &str = "/grdr.ingest.v1alpha1.IngestService/PushBatch";
 pub const ROTATE_DEVICE_KEY_PATH: &str =
     "/grdr.api.inventory.v1alpha1.InventoryService/RotateDeviceKey";
 pub const REPORT_UPDATE_PATH: &str = "/grdr.fleet.v1alpha1.FleetService/ReportUpdate";
