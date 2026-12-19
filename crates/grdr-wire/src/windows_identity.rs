@@ -17,6 +17,11 @@ pub const SID_NETWORK_SERVICE: &str = "S-1-5-20";
 /// Built-in Windows Modules Installer (`NT SERVICE\TrustedInstaller`) SID that owns `System32` binaries and OS ancestors; trusted only for filesystem ACL checks, never as a Guardrails service peer.
 pub const SID_TRUSTED_INSTALLER: &str =
     "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+/// Access a worker's service or AppContainer SID gets on its working directory: read, write,
+/// delete and traverse, and no right to change its permissions.
+pub const WORKER_DIR_MODIFY_MASK: u32 = 0x0013_01bf;
+/// SACL that labels a worker directory Low integrity, inherited by what it holds, so a Low worker can write.
+pub const WORKER_DIR_LOW_LABEL_SDDL: &str = "S:(ML;OICI;NW;;;LW)";
 const SDDL_ALIAS_SYSTEM: &str = "SY";
 const SDDL_ALIAS_LOCAL_SERVICE: &str = "LS";
 const SDDL_ALIAS_NETWORK_SERVICE: &str = "NS";

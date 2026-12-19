@@ -22,10 +22,13 @@ use crate::{ContainmentMode, SandboxError, limits};
 const ENGINE_KEPT_ENV: &[&str] = &["RUST_LOG"];
 
 /// The spec of `grdr-engine`, writing only to `data_dir` and running programs from
-/// `install_dirs` (its own folder and the folder of every helper it starts).
+/// `install_dirs` (its own folder and the folder of every helper it starts). `helper_count` is
+/// the number of helper programs it may start; on Windows the job allows the engine plus those
+/// helpers and no other process.
 pub fn engine_worker_spec(
     data_dir: PathBuf,
     install_dirs: Vec<PathBuf>,
+    helper_count: usize,
 ) -> Result<OsContainmentSpec, SandboxError> {
     let profile = WorkerProfiles::embedded()?.named(ENGINE_PROFILE)?;
     let macos_seatbelt_sbpl = engine_seatbelt_profile(&data_dir, &install_dirs)?;
@@ -41,7 +44,7 @@ pub fn engine_worker_spec(
         strip_secret_env: true,
         extra_env: Vec::new(),
         memory_limit_bytes: 0,
-        active_process_limit: 0,
+        active_process_limit: windows_process_limit(helper_count),
         privilege: PrivilegePolicy::DropAll,
         linux_namespace: LinuxNamespaceMode::Direct,
         cgroup_dir: None,
@@ -52,6 +55,16 @@ pub fn engine_worker_spec(
         windows_sandbox_sid: None,
         windows_token: WindowsTokenMode::Restricted,
     })
+}
+
+/// The job's process cap for the engine and its helpers. A Windows job counts processes, so the
+/// cap is exact; on Linux and macOS a process cap counts threads and needs a launcher, so it is 0.
+fn windows_process_limit(helper_count: usize) -> u32 {
+    if cfg!(windows) {
+        u32::try_from(helper_count.saturating_add(1)).unwrap_or(u32::MAX)
+    } else {
+        0
+    }
 }
 
 /// The spec of the MCP server `grdr-mcp` wraps over stdio for `agent_name` in `session_id`,
@@ -167,6 +180,7 @@ mod tests {
         let engine = engine_worker_spec(
             std::env::temp_dir(),
             vec![PathBuf::from("/opt/guardrails/bin")],
+            0,
         )
         .unwrap();
         assert_eq!(engine.mode, ContainmentMode::WorkspaceContained);

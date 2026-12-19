@@ -21,13 +21,6 @@ use crate::doctor::model::{
     ServiceProbeResult, SubsystemRunState, tamper_grade_for_profile, tamper_grade_label,
 };
 
-const BASELINE_TIER1_SENSOR_CODES: &[&str] = &[
-    "ring_buffer_not_attached",
-    "procfs_poll_only",
-    "endpoint_security_not_attached",
-    "etw_session_degraded",
-];
-
 pub fn probe_service(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
     let requirement = match ctx.requested_profile {
         InstallProfile::Protected => AssuranceRequirement::Required,
@@ -155,6 +148,7 @@ pub fn probe_daemon(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
             uplink,
             updater,
             sensor_gaps,
+            sensor_gaps_all_baseline,
             ..
         } => {
             let has_degraded = !degraded_reason.trim().is_empty()
@@ -162,7 +156,11 @@ pub fn probe_daemon(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                 || !sensor_gaps.is_empty();
             if has_degraded {
                 if *engine == SubsystemRunState::Running
-                    && is_baseline_tier1_sensor_only(degraded_reason, sensor_gaps)
+                    && is_baseline_tier1_sensor_only(
+                        degraded_reason,
+                        sensor_gaps,
+                        *sensor_gaps_all_baseline,
+                    )
                 {
                     let detail = if !sensor_gaps.is_empty() {
                         sensor_gaps.join(", ")
@@ -460,49 +458,18 @@ fn service_start_fix(manager: ServiceManagerKind, service_name: &str) -> String 
     }
 }
 
-fn is_baseline_tier1_code(code: &str) -> bool {
-    BASELINE_TIER1_SENSOR_CODES.contains(&code)
-}
+/// The health code prefix of a reason that came from a sensor report.
+const SENSOR_REASON_PREFIX: &str = "sensor-";
 
-fn is_baseline_tier1_reason(degraded_reason: &str) -> bool {
-    let trimmed = degraded_reason.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let Some(rest) = trimmed
-        .strip_prefix("sensor-reduced:")
-        .or_else(|| trimmed.strip_prefix("sensor-unavailable:"))
-    else {
-        return false;
-    };
-    let mut parts = rest.split(':');
-    let Some(source) = parts.next() else {
-        return false;
-    };
-    let Some(code) = parts.next() else {
-        return false;
-    };
-    parts.next().is_none() && !source.is_empty() && is_baseline_tier1_code(code)
-}
-
-fn is_baseline_tier1_gap(gap: &str) -> bool {
-    let mut parts = gap.split(':');
-    let Some(source) = parts.next() else {
-        return false;
-    };
-    let Some(state) = parts.next() else {
-        return false;
-    };
-    let Some(code) = parts.next() else {
-        return false;
-    };
-    parts.next().is_none()
-        && !source.is_empty()
-        && matches!(state, "reduced" | "unavailable")
-        && is_baseline_tier1_code(code)
-}
-
-fn is_baseline_tier1_sensor_only(degraded_reason: &str, sensor_gaps: &[String]) -> bool {
-    is_baseline_tier1_reason(degraded_reason)
-        && sensor_gaps.iter().all(|gap| is_baseline_tier1_gap(gap))
+/// Whether the daemon's degradation is nothing but baseline sensor gaps. The daemon marks each
+/// gap `baseline` in its status; a reason that did not come from a sensor is always a fault.
+fn is_baseline_tier1_sensor_only(
+    degraded_reason: &str,
+    sensor_gaps: &[String],
+    gaps_all_baseline: bool,
+) -> bool {
+    let reason = degraded_reason.trim();
+    let from_sensors =
+        reason.is_empty() || (reason.starts_with(SENSOR_REASON_PREFIX) && !sensor_gaps.is_empty());
+    from_sensors && gaps_all_baseline
 }

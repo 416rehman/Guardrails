@@ -9,6 +9,10 @@ on:
     paths:
       - deploy/**
       - programs/**
+      - crates/**
+      - contracts/**
+      - Cargo.toml
+      - Cargo.lock
       - desktop/grdr-desktop/**
       - security/supply-chain/build-tools.toml
       - .github/workflows/install-smoke.yml
@@ -19,6 +23,10 @@ on:
     paths:
       - deploy/**
       - programs/**
+      - crates/**
+      - contracts/**
+      - Cargo.toml
+      - Cargo.lock
       - desktop/grdr-desktop/**
       - security/supply-chain/build-tools.toml
       - .github/workflows/install-smoke.yml
@@ -162,7 +170,7 @@ jobs:
             pkg="${pkg//$'\r'/}"
             [ -n "$mpath" ] && cargo build --release --locked --manifest-path "$mpath" -p "$pkg" --target "$target" --target-dir target
           done < <(python3 -I -B deploy/release/release_tools.py list-packages --installer deb --scope standalone)
-      - name: Build N-1 and N .deb and .rpm installers
+      - name: Build the smoke and next-patch .deb and .rpm installers from this tree
         env:
           NFPM_DIR: ${{ steps.nfpm.outputs.path }}
           VERSION_OLD: ${{ steps.meta.outputs.version_old }}
@@ -254,7 +262,7 @@ jobs:
             pkg="${pkg//$'\r'/}"
             [ -n "$mpath" ] && cargo build --release --locked --manifest-path "$mpath" -p "$pkg" --target "$target" --target-dir target
           done < <("$PY" -I -B deploy/release/release_tools.py list-packages --installer msi --scope standalone)
-      - name: Build N-1 and N .msi installers with pinned WiX v5
+      - name: Build the smoke and next-patch .msi installers from this tree with pinned WiX v5
         env:
           PY: ${{ steps.meta.outputs.py_bin }}
           VERSION_OLD: ${{ steps.meta.outputs.version_old }}
@@ -343,7 +351,7 @@ jobs:
             pkg="${pkg//$'\r'/}"
             [ -n "$mpath" ] && cargo build --release --locked --manifest-path "$mpath" -p "$pkg" --target "$target" --target-dir target
           done < <("$PY" -I -B deploy/release/release_tools.py list-packages --installer pkg --scope standalone)
-      - name: Build N-1 and N unsigned .pkg installers
+      - name: Build the smoke and next-patch unsigned .pkg installers from this tree
         env:
           PY: ${{ steps.meta.outputs.py_bin }}
           VERSION_OLD: ${{ steps.meta.outputs.version_old }}

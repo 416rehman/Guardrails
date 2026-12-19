@@ -41,7 +41,7 @@ pub(crate) enum WfpCallError {
     ConversionFailed { op: &'static str, detail: String },
 }
 
-trait WfpTxOps {
+pub(crate) trait WfpTxOps {
     fn commit_tx(&self) -> u32;
     fn abort_tx(&self) -> u32;
 }
@@ -55,7 +55,7 @@ struct WfpEnumGuard<'a> {
     enum_handle: HANDLE,
 }
 
-struct WfpTxGuard<'a, B: WfpTxOps = WfpEngineGuard> {
+pub(crate) struct WfpTxGuard<'a, B: WfpTxOps = WfpEngineGuard> {
     ops: &'a B,
     active: bool,
 }
@@ -146,7 +146,7 @@ impl Drop for WfpEnumGuard<'_> {
 }
 
 impl<'a> WfpTxGuard<'a, WfpEngineGuard> {
-    fn begin(engine: &'a WfpEngineGuard) -> Result<Self, u32> {
+    pub(crate) fn begin(engine: &'a WfpEngineGuard) -> Result<Self, u32> {
         #[allow(unsafe_code, reason = "Begin atomic BFE WFP transaction.")]
         // SAFETY: engine holds a live opened WFP engine handle.
         let rc = unsafe { FwpmTransactionBegin0(engine.handle, 0) };
@@ -161,7 +161,7 @@ impl<'a> WfpTxGuard<'a, WfpEngineGuard> {
 }
 
 impl<'a, B: WfpTxOps> WfpTxGuard<'a, B> {
-    fn commit(mut self) -> Result<(), u32> {
+    pub(crate) fn commit(mut self) -> Result<(), u32> {
         let rc = self.ops.commit_tx();
         if rc == 0 {
             self.active = false;
@@ -493,7 +493,7 @@ fn check_sublayer_present(engine: HANDLE, sub_guid: &GUID) -> Result<bool, WfpCa
     Err(WfpCallError::from_status("FwpmSubLayerGetByKey0", sub_rc))
 }
 
-const fn tier_guids(persistent: bool) -> (GUID, GUID) {
+pub(crate) const fn tier_guids(persistent: bool) -> (GUID, GUID) {
     if persistent {
         (
             GRDR_WFP_PROVIDER_PERSISTENT_GUID,
@@ -512,7 +512,7 @@ pub(crate) const fn is_access_denied(code: u32) -> bool {
     code == ERROR_ACCESS_DENIED || code == hresult_to_u32(E_ACCESSDENIED)
 }
 
-const fn hresult_to_u32(hr: windows_sys::core::HRESULT) -> u32 {
+pub(crate) const fn hresult_to_u32(hr: windows_sys::core::HRESULT) -> u32 {
     u32::from_ne_bytes(hr.to_ne_bytes())
 }
 

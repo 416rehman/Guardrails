@@ -111,7 +111,7 @@ pub fn bind_platform_endpoint(
         use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 
         prepare_unix_socket_parent(&sock_path, profile)?;
-        let sock_mode = unix_socket_mode(service, profile, cfg!(target_os = "macos"));
+        let sock_mode = unix_socket_mode(service, profile);
         let bound = UnixDomainAcceptor::bind_with_mode(
             LocalEndpointAddress::UnixSocket {
                 path: sock_path.clone(),
@@ -327,13 +327,14 @@ fn prepare_unix_socket_parent(
     Ok(())
 }
 
-const fn unix_socket_mode(service: EndpointServiceKind, profile: Profile, macos_host: bool) -> u32 {
+/// The mode of a socket this process binds itself. Management stays group-only on every
+/// platform; a socket the service manager opens carries its group in the unit or the plist.
+const fn unix_socket_mode(service: EndpointServiceKind, profile: Profile) -> u32 {
     if !matches!(profile, Profile::Protected) {
         return 0o600;
     }
     match service {
         EndpointServiceKind::Decide => 0o666,
-        EndpointServiceKind::Local if macos_host => 0o666,
         _ => 0o660,
     }
 }
@@ -449,25 +450,21 @@ mod tests {
     }
 
     #[test]
-    fn protected_unix_socket_mode_opens_macos_local_to_peer_auth() {
+    fn protected_management_sockets_stay_group_only_and_decide_is_peer_authenticated() {
         assert_eq!(
-            unix_socket_mode(EndpointServiceKind::Decide, Profile::Protected, false),
+            unix_socket_mode(EndpointServiceKind::Decide, Profile::Protected),
             0o666
         );
         assert_eq!(
-            unix_socket_mode(EndpointServiceKind::Local, Profile::Protected, false),
+            unix_socket_mode(EndpointServiceKind::Local, Profile::Protected),
             0o660
         );
         assert_eq!(
-            unix_socket_mode(EndpointServiceKind::Local, Profile::Protected, true),
-            0o666
-        );
-        assert_eq!(
-            unix_socket_mode(EndpointServiceKind::SensorIngest, Profile::Protected, true),
+            unix_socket_mode(EndpointServiceKind::SensorIngest, Profile::Protected),
             0o660
         );
         assert_eq!(
-            unix_socket_mode(EndpointServiceKind::Local, Profile::User, true),
+            unix_socket_mode(EndpointServiceKind::Local, Profile::User),
             0o600
         );
     }

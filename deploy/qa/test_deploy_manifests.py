@@ -1675,6 +1675,18 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                     nfpm_bin=tmp_path / "missing-nfpm",
                 )
 
+    def test_daemon_unit_memory_follows_the_endpoint_budget(self) -> None:
+        # The unit's cgroup holds the daemon and the engine it starts; the ceiling is the whole
+        # endpoint target, so both come from contracts/limits.toml.
+        budget = tomllib.loads((ROOT / "contracts/limits.toml").read_text("utf-8"))["endpoint"]["memory_mb"]
+        unit = (ROOT / "deploy/packaging/systemd/grdr-daemon.service").read_text("utf-8")
+        high = re.search(r"^MemoryHigh=(\d+)M$", unit, re.MULTILINE)
+        ceiling = re.search(r"^MemoryMax=(\d+)M$", unit, re.MULTILINE)
+        self.assertIsNotNone(high)
+        self.assertIsNotNone(ceiling)
+        self.assertEqual(int(high.group(1)), budget["daemon"] + budget["engine"])
+        self.assertEqual(int(ceiling.group(1)), budget["total_resident_target"])
+
     def test_package_smoke_doctor_payload_and_linux_scripts(self) -> None:
         qa_dir = str(ROOT / "deploy" / "qa")
         if qa_dir not in sys.path:
@@ -1788,7 +1800,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                 diagnostic_fn=lambda: "launchctl print details",
             )
         self.assertIn("launchctl print details", str(wait_ctx.exception))
-        ps_src = (ROOT / "deploy/qa/package_smoke.py").read_text("utf-8")
+        ps_src = (ROOT / "deploy/qa/smoke_windows.py").read_text("utf-8")
         self.assertIn("ConvertTo-Json -Compress -InputObject @(", ps_src)
 
     def test_homebrew_formula_template_release_tap_and_smoke_cell(self) -> None:

@@ -9,7 +9,6 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::process::{ChildStdin, ChildStdout};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::{
     FALSE, GENERIC_READ, GENERIC_WRITE, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
@@ -32,7 +31,6 @@ use crate::spawn::ContainedStdio;
 use crate::windows_sys_rt::last_win32_error;
 
 const PIPE_BUFFER_BYTES: u32 = 65_536;
-static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct PreparedPipes {
     pub(crate) parent_stdin: Option<ChildStdin>,
@@ -112,15 +110,24 @@ fn push_nul_handle(
     Ok(raw)
 }
 
+/// A pipe name an unprivileged local user cannot guess and pre-create to block the launch.
+fn stdio_pipe_name(child_reads: bool) -> Result<String, SandboxError> {
+    let nonce = getrandom::u64()
+        .map_err(|err| SandboxError::ContainmentSetup(format!("pipe name entropy: {err}")))?;
+    let dir_tag = if child_reads { "in" } else { "out" };
+    Ok(format!(
+        r"\\.\pipe\grdr-sbx-{}-{nonce:016x}-{dir_tag}",
+        std::process::id()
+    ))
+}
+
 #[allow(
     unsafe_code,
     reason = "Creates overlapped parent / synchronous child Win32 pipe pair for std and tokio ChildStdio"
 )]
 fn create_stdio_pipe(child_reads: bool) -> Result<(OwnedHandle, OwnedHandle), SandboxError> {
-    let seq = PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pipe_name = stdio_pipe_name(child_reads)?;
     let pid = std::process::id();
-    let dir_tag = if child_reads { "in" } else { "out" };
-    let pipe_name = format!(r"\\.\pipe\grdr-sbx-{pid}-{seq}-{dir_tag}");
     let pipe_wide: Vec<u16> = OsStr::new(&pipe_name).encode_wide().chain([0]).collect();
 
     let mut sa_server = SECURITY_ATTRIBUTES {
@@ -261,4 +268,18 @@ fn inheritable_stderr_handle() -> Option<HANDLE> {
     // SAFETY: `flags` is stack u32 and `h` is non-null.
     let ok = unsafe { GetHandleInformation(h, &raw mut flags) };
     (ok != FALSE && (flags & HANDLE_FLAG_INHERIT) != 0).then_some(h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stdio_pipe_name;
+
+    #[test]
+    fn pipe_names_are_not_predictable_from_the_process_id() {
+        let first = stdio_pipe_name(true).unwrap();
+        let second = stdio_pipe_name(true).unwrap();
+        assert_ne!(first, second);
+        assert!(first.ends_with("-in") && stdio_pipe_name(false).unwrap().ends_with("-out"));
+        assert!(!first.contains("-1-in"));
+    }
 }

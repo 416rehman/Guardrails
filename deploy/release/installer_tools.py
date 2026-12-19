@@ -315,6 +315,11 @@ def validate_components_config(
                 raise ValueError(f"component {pkg} declares unknown archive {arc!r}")
         for inst in comp.get("installers", []):
             inst_spec = installer_spec(cfg, str(inst))
+            if str(inst_spec["os"]) not in comp["os"]:
+                raise ValueError(
+                    f"component {pkg} ships in installer {inst!r} for {inst_spec['os']!r} "
+                    f"but declares os {list(comp['os'])}"
+                )
             _ = component_filename(comp, str(inst_spec["os"]), cfg)
         if "user" in comp["archives"]:
             user_count += 1

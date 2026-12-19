@@ -394,6 +394,9 @@ def build_macos_pkg(
 
 
 def compute_smoke_versions(root: Path = _ROOT) -> tuple[str, str]:
+    """The manifest version and its next patch. Both packages come from the same tree, so the
+    smoke proves the package manager accepts a version bump over a running install, not an
+    upgrade from a published release (none exists before the first release)."""
     manifest_path = root / "deploy" / "release" / ".release-please-manifest.json"
     manifest = json.loads(manifest_path.read_text("utf-8"))
     base = str(manifest.get("programs/grdr") or manifest.get(".") or "").strip()

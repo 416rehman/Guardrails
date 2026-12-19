@@ -637,6 +637,7 @@ mod tests {
             uplink_health: UplinkHealthKind::Connected,
             daemon_version: Some("0.1.0".into()),
             sensor_gaps: Vec::new(),
+            sensor_gaps_all_baseline: true,
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled {
             server_url: "https://server.airgap.test:8443".into(),
@@ -751,6 +752,7 @@ mod tests {
             uplink_health: UplinkHealthKind::Connected,
             daemon_version: Some("0.1.0".into()),
             sensor_gaps: Vec::new(),
+            sensor_gaps_all_baseline: true,
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled {
             server_url: "https://server.outside.example:8443".into(),
@@ -836,6 +838,7 @@ mod tests {
                 "linux-ebpf:unavailable:ring_buffer_not_attached".into(),
                 "linux-procfs:reduced:procfs_poll_only".into(),
             ],
+            sensor_gaps_all_baseline: true,
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
             profile: InstallProfile::Protected,
@@ -891,6 +894,7 @@ mod tests {
             uplink_health: UplinkHealthKind::Standalone,
             daemon_version: Some("0.1.0".into()),
             sensor_gaps: vec!["macos-tier1:reduced:endpoint_security_not_attached".into()],
+            sensor_gaps_all_baseline: true,
         };
         let stopped_ctx = DoctorProbeContext {
             daemon_result: &stopped_engine,
@@ -915,6 +919,7 @@ mod tests {
             uplink_health: UplinkHealthKind::Standalone,
             daemon_version: Some("0.1.0".into()),
             sensor_gaps: vec!["linux-ebpf:unavailable:kernel_object_failed".into()],
+            sensor_gaps_all_baseline: false,
         };
         let fault_ctx = DoctorProbeContext {
             daemon_result: &kernel_fail,
@@ -1006,6 +1011,7 @@ mod tests {
             uplink_health: UplinkHealthKind::Standalone,
             daemon_version: Some("0.1.0".into()),
             sensor_gaps: Vec::new(),
+            sensor_gaps_all_baseline: true,
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolling {
             server_url: "https://127.0.0.1:8443".into(),

@@ -644,9 +644,11 @@ mod win_impl {
 
 #[cfg(windows)]
 pub use crate::win_acl::{
-    apply_service_workdir_acl, restrict_windows_dir_handle_dacl, restrict_windows_file_handle_dacl,
+    restrict_windows_dir_handle_dacl, restrict_windows_file_handle_dacl,
     verify_windows_path_security,
 };
+#[cfg(windows)]
+pub use crate::win_acl_workdir::apply_service_workdir_acl;
 #[cfg(windows)]
 pub use win_impl::{
     current_filetime_100ns, current_process_sid, read_process_image_path_by_pid,

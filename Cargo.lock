@@ -2407,6 +2407,7 @@ dependencies = [
  "grdr-rel-sqlite",
  "grdr-sandbox-engine",
  "grdr-schema",
+ "grdr-sensor-windows",
  "grdr-server-config",
  "grdr-store-local",
  "grdr-strings",
@@ -3396,6 +3397,7 @@ dependencies = [
 name = "grdr-sandbox-engine"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.3",
  "grdr-model",
  "grdr-schema",
  "grdr-sensor-macos",

@@ -108,8 +108,11 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
             .to_string_lossy()
             .into_owned();
         let install_dirs = install_dirs(spec);
-        let sandbox = engine_worker_spec(spec.work_dir.clone(), install_dirs)
-            .map_err(|err| SupervisorError::ChildError(format!("engine sandbox spec: {err}")))?;
+        let sandbox =
+            engine_worker_spec(spec.work_dir.clone(), install_dirs, spec.helper_bins.len())
+                .map_err(|err| {
+                    SupervisorError::ChildError(format!("engine sandbox spec: {err}"))
+                })?;
         let mut contained =
             prepare_contained_spawn(&prog_str, &spec.extra_args, &sandbox, &safe_env).map_err(
                 |err| SupervisorError::ChildError(format!("sandbox prepare failed: {err}")),

@@ -108,6 +108,25 @@ fn launchd_plist_declares_decide_and_local_matching_resolved_endpoints()
 }
 
 #[test]
+fn launchd_local_socket_is_group_only_for_the_admin_group() -> Result<(), Box<dyn Error>> {
+    let plist = repo_file("deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist")?
+        .replace("\r\n", "\n");
+    let local = plist
+        .split("<key>local</key>")
+        .nth(1)
+        .ok_or("launchd plist has no local socket")?;
+    assert!(
+        local.contains("<key>SockPathMode</key>\n      <integer>432</integer>"),
+        "the local management socket must be 0660"
+    );
+    assert!(
+        local.contains("<key>SockPathGroup</key>\n      <integer>80</integer>"),
+        "the local management socket must belong to the macOS admin group"
+    );
+    Ok(())
+}
+
+#[test]
 fn only_unix_platforms_have_socket_units_and_every_profile_resolves() -> Result<(), Box<dyn Error>>
 {
     for platform in [

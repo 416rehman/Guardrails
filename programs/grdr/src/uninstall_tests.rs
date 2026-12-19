@@ -102,6 +102,13 @@ impl Host for FakeHost {
         self.registry_product_code.clone()
     }
 
+    fn remove_network_fences(&self) -> Result<usize, String> {
+        self.log
+            .borrow_mut()
+            .push("remove-network-fences".to_owned());
+        Ok(0)
+    }
+
     fn device_key_id(&self, _data_dir: &Path) -> Result<String, String> {
         Ok(self.device_key.to_owned())
     }
@@ -902,4 +909,17 @@ fn windows_open_handle_in_data_dir_aborts_before_deleting_device_key() {
     assert!(matches!(err, UninstallError::Step(_)));
     assert!(!host.log.borrow().iter().any(|e| e == "delete-device-key"));
     drop(_open_handle);
+}
+
+#[test]
+fn removing_the_network_fences_asks_the_host_to_delete_them() {
+    let host = FakeHost::new();
+    let mut report = UninstallReport::default();
+    run_step(&Step::RemoveNetworkFences, &host, &mut report).expect("fence removal");
+    assert!(
+        host.log
+            .borrow()
+            .iter()
+            .any(|e| e == "remove-network-fences")
+    );
 }

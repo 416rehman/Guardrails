@@ -344,7 +344,7 @@ pub fn apply_worker_dir_acls(
 ) -> Result<Vec<AclJournalEntry>, WindowsSensorError> {
     #[cfg(windows)]
     {
-        crate::win_acl_sys::apply_win_worker_dir_acls(workdir, writable, read_only, package_sid)
+        crate::win_acl_worker::apply_win_worker_dir_acls(workdir, writable, read_only, package_sid)
     }
     #[cfg(not(windows))]
     {
@@ -356,7 +356,7 @@ pub fn apply_worker_dir_acls(
 pub fn restore_worker_dir_acls(entries: &[AclJournalEntry]) -> Result<usize, WindowsSensorError> {
     #[cfg(windows)]
     {
-        crate::win_acl_sys::restore_win_allow_aces(entries)
+        crate::win_acl_worker::restore_win_allow_aces(entries)
     }
     #[cfg(not(windows))]
     {

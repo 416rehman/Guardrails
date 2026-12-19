@@ -571,7 +571,7 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertIn("grdr-wsl-plugin", win_pkgs)
         self.assertIn("grdr-desktop", win_pkgs)
         self.assertIn("grdr-desktop", linux_pkgs)
-        self.assertNotIn("grdr-tray", linux_pkgs)
+        self.assertIn("grdr-tray", linux_pkgs)
         self.assertNotIn("grdr-wsl-plugin", linux_pkgs)
         self.assertEqual(ct.list_packages_for(cfg, "linux", archive="server"), ["grdr-server"])
 
@@ -618,6 +618,16 @@ class ReleaseToolsTests(unittest.TestCase):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_text((rt.ROOT / rel).read_text("utf-8"), "utf-8")
             self.assertIn("grdr-wsl.dll", it.check_component_manifest_drift(root=fake_root))
+            comp_text = (rt.ROOT / "deploy" / "release" / "components.toml").read_text("utf-8")
+            tray_at = comp_text.index('package = "grdr-tray"')
+            os_at = comp_text.index('os = ["linux", "macos", "windows"]', tray_at)
+            tray_windows_only = tmp_path / "components-tray-windows-only.toml"
+            tray_windows_only.write_text(
+                comp_text[:os_at] + 'os = ["windows"]' + comp_text[os_at + len('os = ["linux", "macos", "windows"]'):],
+                "utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "grdr-tray.*declares os"):
+                it.validate_components_config(components_path=tray_windows_only)
             svc_path = fake_root / "deploy" / "packaging" / "windows" / "grdr-services.json"
             svc_doc = json.loads(svc_path.read_text("utf-8"))
             svc_doc["wsl_plugin"]["dll_name"] = "grdr-bogus-wsl.dll"

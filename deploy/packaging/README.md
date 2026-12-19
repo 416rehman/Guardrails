@@ -33,6 +33,8 @@ To stage installer inputs from `deploy/release/components.toml` (verifying archi
 
 All endpoint packages bundle or expect the release ceremony TUF root (`deploy/release/tuf/1.root.json`) installed as `project-root.json` (`/etc/grdr/project-root.json` on deb/rpm, `C:\ProgramData\<Brand>\project-root.json` on Windows MSI, and `/Library/Application Support/grdr/project-root.json` when staging the macOS `.pkg` root).
 
+On macOS the local management socket is `0660` and belongs to the `admin` group (gid 80), so only administrators and root reach it; on Linux it belongs to the `grdr` group. The decide socket stays peer-authenticated and open to every local account.
+
 This needs [`nfpm`](https://nfpm.goreleaser.com/) (pinned in `security/supply-chain/build-tools.toml`) and built release binaries.
 
 ## Linux user install

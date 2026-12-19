@@ -332,6 +332,7 @@ mod tests {
         let missing = engine_worker_spec(
             std::env::temp_dir().join("grdr-no-such-dir-669"),
             Vec::new(),
+            0,
         )
         .unwrap();
         assert!(matches!(
@@ -355,7 +356,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn limits_a_spawned_worker_cannot_apply_lower_the_assurance() {
-        let mut spec = engine_worker_spec(std::env::temp_dir(), Vec::new()).unwrap();
+        let mut spec = engine_worker_spec(std::env::temp_dir(), Vec::new(), 0).unwrap();
         spec.memory_limit_bytes = 1 << 30;
         let contained = prepare_contained_spawn("/bin/sh", &[], &spec, &[]).unwrap();
         let report = &contained.launch.sandbox_report;
@@ -431,7 +432,7 @@ mod tests {
         std::fs::create_dir_all(&work_dir).expect("create workdir");
         std::fs::create_dir_all(&outside_dir).expect("create outside dir");
 
-        let spec = engine_worker_spec(work_dir.clone(), Vec::new()).expect("engine spec");
+        let spec = engine_worker_spec(work_dir.clone(), Vec::new(), 0).expect("engine spec");
         let exe = std::env::current_exe().expect("test exe");
         let bin_exe = bin_dir.join(exe.file_name().expect("exe name"));
         std::fs::copy(&exe, &bin_exe).expect("copy test exe into private bin dir");
@@ -509,10 +510,30 @@ mod tests {
         assert!(output.contains("INSIDE_OK"), "{output}");
         assert!(output.contains("OUTSIDE_DENIED"), "{output}");
         assert!(output.contains("NET_DENIED"), "{output}");
+        assert!(output.contains("CHILD_DENIED"), "{output}");
         assert!(!outside_target.exists());
         assert!(work_dir.join("inside.txt").is_file());
         drop(_launch);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_engine_worker_without_a_process_cap_is_reported_partial() {
+        let mut spec = engine_worker_spec(std::env::temp_dir(), Vec::new(), 0).unwrap();
+        assert_eq!(spec.active_process_limit, 1);
+        let helpers = engine_worker_spec(std::env::temp_dir(), Vec::new(), 2).unwrap();
+        assert_eq!(helpers.active_process_limit, 3);
+        spec.active_process_limit = 0;
+        let contained = prepare_contained_spawn("grdr-engine.exe", &[], &spec, &[]).unwrap();
+        let report = &contained.launch.sandbox_report;
+        assert_eq!(report.effective_assurance, AssuranceLevel::Al2Guided);
+        assert!(
+            report
+                .partial_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("child processes"))
+        );
     }
 
     #[cfg(windows)]
@@ -549,13 +570,24 @@ mod tests {
             "AppContainer zero-cap child unexpectedly reached outbound TCP: {wan_res:?}"
         );
         println!("NET_DENIED");
+        let child_res = std::process::Command::new(std::env::current_exe().expect("own exe"))
+            .arg("--list")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        assert!(
+            child_res.as_ref().map_or(true, |status| !status.success()),
+            "contained worker started a child process: {child_res:?}"
+        );
+        println!("CHILD_DENIED");
         let _ = std::io::Write::flush(&mut std::io::stdout());
     }
 
     /// Runs `sh -c script` as a contained engine worker in `data_dir` and returns its exit code.
     #[cfg(target_os = "linux")]
     fn run_engine_worker(data_dir: &std::path::Path, script: &str) -> i32 {
-        let spec = engine_worker_spec(data_dir.to_path_buf(), vec!["/usr/bin".into()]).unwrap();
+        let spec = engine_worker_spec(data_dir.to_path_buf(), vec!["/usr/bin".into()], 0).unwrap();
         let env = vec![("PATH".to_string(), "/usr/bin:/bin".to_string())];
         let contained =
             prepare_contained_spawn("/bin/sh", &["-c".into(), script.into()], &spec, &env).unwrap();

@@ -245,7 +245,7 @@ workspace = true
 artifact_stem = "grdr-tray"
 kind = "bin"
 fips_capable = false
-os = ["windows"]
+os = ["linux", "macos", "windows"]
 archives = ["user"]
 installers = ["deb", "rpm", "msi", "pkg"]
 

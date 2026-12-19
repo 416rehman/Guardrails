@@ -26,6 +26,7 @@ libc = "0.2"
 grdr-sensor-macos = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+getrandom = { workspace = true }
 grdr-sensor-windows = { workspace = true }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",

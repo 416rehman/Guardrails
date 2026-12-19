@@ -70,7 +70,7 @@ fn probe_daemon_ipc(profile: InstallProfile, endpoint_override: Option<&str>) ->
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            let sensor_gaps = extract_sensor_gaps(&details);
+            let (sensor_gaps, sensor_gaps_all_baseline) = extract_sensor_gaps(&details);
 
             if endpoint_override.is_none()
                 && let Err(err) = probe_decide_listener(wire_profile, timeout_ms)
@@ -97,6 +97,7 @@ fn probe_daemon_ipc(profile: InstallProfile, endpoint_override: Option<&str>) ->
                 uplink_health,
                 daemon_version,
                 sensor_gaps,
+                sensor_gaps_all_baseline,
             }
         }
         Ok(resp) => DaemonProbeResult::Refused {
@@ -152,11 +153,14 @@ fn parse_uplink_health(details: &serde_json::Value) -> UplinkHealthKind {
     }
 }
 
-fn extract_sensor_gaps(details: &serde_json::Value) -> Vec<String> {
+/// The sensors below full coverage as `<source>:<state>[:<code>]`, and whether the daemon marked
+/// every one of them a baseline gap.
+fn extract_sensor_gaps(details: &serde_json::Value) -> (Vec<String>, bool) {
     let Some(sensors) = details.get("sensors").and_then(|v| v.as_array()) else {
-        return Vec::new();
+        return (Vec::new(), true);
     };
     let mut gaps = Vec::new();
+    let mut all_baseline = true;
     for sensor in sensors {
         let state = sensor
             .pointer("/coverage/state")
@@ -169,6 +173,10 @@ fn extract_sensor_gaps(details: &serde_json::Value) -> Vec<String> {
                 .or_else(|| sensor.get("sensor"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("sensor");
+            all_baseline &= sensor
+                .pointer("/coverage/reason/baseline")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
             let code = sensor
                 .pointer("/coverage/reason/code")
                 .and_then(|v| v.as_str())
@@ -179,5 +187,40 @@ fn extract_sensor_gaps(details: &serde_json::Value) -> Vec<String> {
             }
         }
     }
-    gaps
+    (gaps, all_baseline)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_sensor_gaps;
+
+    fn sensor(source: &str, state: &str, code: &str, baseline: bool) -> serde_json::Value {
+        serde_json::json!({
+            "source": source,
+            "coverage": {"state": state, "reason": {"code": code, "detail": "", "baseline": baseline}},
+        })
+    }
+
+    #[test]
+    fn a_gap_is_baseline_only_when_the_daemon_marks_it_so() {
+        let marked = serde_json::json!({"sensors": [
+            sensor("linux-ebpf", "unavailable", "ring_buffer_not_attached", true),
+        ]});
+        assert_eq!(
+            extract_sensor_gaps(&marked),
+            (
+                vec!["linux-ebpf:unavailable:ring_buffer_not_attached".to_owned()],
+                true
+            )
+        );
+        let unmarked = serde_json::json!({"sensors": [
+            sensor("linux-ebpf", "unavailable", "ring_buffer_not_attached", true),
+            sensor("linux-ebpf", "reduced", "a_future_code", false),
+        ]});
+        assert!(!extract_sensor_gaps(&unmarked).1);
+        let old_daemon = serde_json::json!({"sensors": [
+            {"source": "s", "coverage": {"state": "reduced", "reason": {"code": "procfs_poll_only"}}},
+        ]});
+        assert!(!extract_sensor_gaps(&old_daemon).1);
+    }
 }

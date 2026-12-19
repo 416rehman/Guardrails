@@ -69,6 +69,11 @@ fn unix_unenforced(spec: &OsContainmentSpec, missing: &mut Vec<String>) {
     }
 }
 
+/// Why an AppContainer engine worker without a job process cap is reported as partial.
+#[cfg(windows)]
+pub(crate) const CHILD_PROCESS_UNLIMITED: &str =
+    "an AppContainer engine worker may start any number of child processes";
+
 #[cfg(target_os = "linux")]
 pub(crate) fn contain_for_platform(
     program: &str,
@@ -263,6 +268,13 @@ pub(crate) fn contain_for_platform(
         if spec.privilege == PrivilegePolicy::DropAll {
             missing.push("privileges of the starting account are kept".into());
         }
+    }
+
+    if use_ac
+        && spec.active_process_limit == 0
+        && crate::windows::is_strict_engine_child(program, spec)
+    {
+        missing.push(CHILD_PROCESS_UNLIMITED.into());
     }
 
     Ok(PlatformOutcome {

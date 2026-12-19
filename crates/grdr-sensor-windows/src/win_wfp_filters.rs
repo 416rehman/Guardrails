@@ -15,7 +15,7 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWPM_DISPLAY_DATA0, FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_PERSISTENT, FWPM_FILTER0,
     FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
     FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FwpmFilterAdd0,
-    FwpmFilterGetByKey0, FwpmFreeMemory0,
+    FwpmFilterDeleteById0, FwpmFilterGetByKey0, FwpmFreeMemory0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
@@ -348,7 +348,14 @@ pub(crate) fn deterministic_persistent_filter_key(rule: &WfpFilterRule) -> GUID 
     }
 }
 
-fn find_existing_filter_id(engine: HANDLE, filter_key: &GUID) -> Option<u64> {
+/// A persistent filter BFE already holds under a key: its id and the content digest the
+/// installer stored in its provider data.
+struct ExistingFilter {
+    id: u64,
+    content_digest: Vec<u8>,
+}
+
+fn find_existing_filter(engine: HANDLE, filter_key: &GUID) -> Option<ExistingFilter> {
     let mut existing = std::mem::MaybeUninit::<*mut FWPM_FILTER0>::uninit();
     #[allow(
         unsafe_code,
@@ -367,15 +374,44 @@ fn find_existing_filter_id(engine: HANDLE, filter_key: &GUID) -> Option<u64> {
     let existing_ptr = std::ptr::NonNull::new(unsafe { existing.assume_init() })?;
     #[allow(
         unsafe_code,
-        reason = "Read filterId from validated non-null FWPM_FILTER0 and free BFE allocation."
+        reason = "Read filterId and provider data from validated non-null FWPM_FILTER0 and free BFE allocation."
     )]
-    // SAFETY: existing_ptr is non-null from FwpmFilterGetByKey0 success and freed once below.
+    // SAFETY: existing_ptr is non-null from FwpmFilterGetByKey0 success and freed once below;
+    // providerData describes `size` readable bytes inside that allocation.
     unsafe {
-        let id = existing_ptr.as_ref().filterId;
+        let filter = existing_ptr.as_ref();
+        let blob = &filter.providerData;
+        let content_digest = if blob.data.is_null() {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(blob.data, usize::try_from(blob.size).unwrap_or(0)).to_vec()
+        };
+        let id = filter.filterId;
         let mut free_target = existing_ptr.as_ptr().cast::<core::ffi::c_void>();
         FwpmFreeMemory0(&mut free_target);
-        Some(id)
+        Some(ExistingFilter { id, content_digest })
     }
+}
+
+/// Digest of everything a rule installs: its fields, its provider and its sublayer. A stored
+/// filter with another digest is out of date and is replaced, not reused.
+pub(crate) fn rule_content_digest(
+    rule: &WfpFilterRule,
+    provider_guid: &GUID,
+    sublayer_guid: &GUID,
+) -> Result<[u8; 32], WfpCallError> {
+    let encoded = serde_json::to_vec(rule)
+        .map_err(|err| WfpCallError::InvalidInput(format!("encode WFP rule: {err}")))?;
+    let mut hasher = grdr_crypto::Sha256Hasher::new();
+    hasher.update(b"grdr.wfp.content.v1\0");
+    hasher.update(&encoded);
+    for guid in [provider_guid, sublayer_guid] {
+        hasher.update(&guid.data1.to_be_bytes());
+        hasher.update(&guid.data2.to_be_bytes());
+        hasher.update(&guid.data3.to_be_bytes());
+        hasher.update(&guid.data4);
+    }
+    Ok(hasher.finalize_digest())
 }
 
 pub(crate) fn install_single_filter(
@@ -387,10 +423,22 @@ pub(crate) fn install_single_filter(
     let deterministic_key = rule
         .persistent
         .then(|| deterministic_persistent_filter_key(rule));
+    let mut content_digest = rule_content_digest(rule, &provider_guid, &sublayer_guid)?;
     if let Some(ref key) = deterministic_key
-        && let Some(existing_id) = find_existing_filter_id(engine, key)
+        && let Some(existing) = find_existing_filter(engine, key)
     {
-        return Ok(existing_id);
+        if existing.content_digest == content_digest {
+            return Ok(existing.id);
+        }
+        #[allow(unsafe_code, reason = "Delete an out-of-date persistent filter.")]
+        // SAFETY: engine is open and existing.id came from FwpmFilterGetByKey0 just now.
+        let delete_rc = unsafe { FwpmFilterDeleteById0(engine, existing.id) };
+        if delete_rc != 0 {
+            return Err(WfpCallError::from_status(
+                "FwpmFilterDeleteById0",
+                delete_rc,
+            ));
+        }
     }
 
     let brand = crate::brand_config::load_windows_brand_config()
@@ -437,6 +485,12 @@ pub(crate) fn install_single_filter(
             0
         };
         filter.providerKey = &mut prov_key;
+        if rule.persistent {
+            filter.providerData = FWP_BYTE_BLOB {
+                size: u32::try_from(content_digest.len()).unwrap_or(0),
+                data: content_digest.as_mut_ptr(),
+            };
+        }
         filter.layerKey = map_layer_guid(rule.layer);
         filter.subLayerKey = sublayer_guid;
         filter.weight = FWP_VALUE0 {
@@ -456,9 +510,10 @@ pub(crate) fn install_single_filter(
     drop(bufs);
     if rc == u32::from_ne_bytes(FWP_E_ALREADY_EXISTS.to_ne_bytes())
         && let Some(ref key) = deterministic_key
-        && let Some(existing_id) = find_existing_filter_id(engine, key)
+        && let Some(existing) = find_existing_filter(engine, key)
+        && existing.content_digest == content_digest
     {
-        return Ok(existing_id);
+        return Ok(existing.id);
     }
     if rc != 0 {
         return Err(WfpCallError::from_status("FwpmFilterAdd0", rc));
@@ -630,5 +685,35 @@ mod tests {
         let k1 = guid_parts(deterministic_persistent_filter_key(&plan.rules[1]));
         assert_eq!(k0, k0_repeat);
         assert_ne!(k0, k1);
+    }
+
+    #[test]
+    fn any_changed_rule_field_changes_the_content_digest_but_not_the_key() {
+        let plan = crate::wfp::plan_service_wfp_filters(&["S-1-5-80-123-456".to_string()])
+            .expect("service wfp plan");
+        let rule = plan.rules[0].clone();
+        let provider = GUID::from_u128(1);
+        let sublayer = GUID::from_u128(2);
+        let base = rule_content_digest(&rule, &provider, &sublayer).expect("digest");
+        let mut heavier = rule.clone();
+        heavier.weight = heavier.weight.saturating_add(1);
+        let mut other_port = rule.clone();
+        other_port.remote_port = Some(443);
+        assert_ne!(
+            base,
+            rule_content_digest(&heavier, &provider, &sublayer).unwrap()
+        );
+        assert_ne!(
+            base,
+            rule_content_digest(&other_port, &provider, &sublayer).unwrap()
+        );
+        assert_ne!(
+            base,
+            rule_content_digest(&rule, &provider, &provider).unwrap()
+        );
+        assert_eq!(
+            guid_parts(deterministic_persistent_filter_key(&rule)),
+            guid_parts(deterministic_persistent_filter_key(&heavier))
+        );
     }
 }

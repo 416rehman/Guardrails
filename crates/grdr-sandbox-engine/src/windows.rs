@@ -433,6 +433,9 @@ pub fn execute_windows(
     } else if spec.windows_token == WindowsTokenMode::StandardJobOnly && !is_appcontainer_sid {
         partial_parts.push("standard-job launch without restricted token or AppContainer".into());
     }
+    if is_engine_child && is_appcontainer_sid && spec.active_process_limit == 0 {
+        partial_parts.push(crate::spawn_os::CHILD_PROCESS_UNLIMITED.into());
+    }
     if !spec.unshare_network && !is_appcontainer_sid {
         partial_parts.push("direct outbound network permitted (unshare_network=false)".into());
     }

@@ -55,6 +55,8 @@ mod win_acl;
 #[cfg(any(windows, test))]
 mod win_acl_sddl;
 #[cfg(windows)]
+mod win_acl_workdir;
+#[cfg(windows)]
 mod win_cmdline;
 #[cfg(windows)]
 pub mod win_job;
