@@ -34,6 +34,7 @@ mod limits_mcp;
 mod limits_model;
 mod limits_parse;
 mod limits_proxy_mitm;
+mod limits_release_tuf;
 mod limits_rest;
 mod limits_rpc;
 mod limits_sections;
