@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (744 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (746 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -86,6 +86,7 @@ Generated automatically from `contracts/codes/registry.toml` (744 registered cod
 | `GRDR-API-0021` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0022` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0023` | `grdr-server` | `programs/grdr-server/src/http_routes.rs` |
+| `GRDR-API-0024` | `grdr-server` | `programs/grdr-server/src/cors.rs` |
 | `GRDR-API-0099` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0401` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-API-0404` | `grdr-model` | `crates/grdr-model/src/error.rs` |
@@ -127,6 +128,7 @@ Generated automatically from `contracts/codes/registry.toml` (744 registered cod
 | `GRDR-BLOB-0004` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BLOB-0005` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BOOT-0001` | `grdr-server` | `programs/grdr-server/src/main.rs` |
+| `GRDR-BOOT-0002` | `grdr-server-config` | `crates/grdr-server-config/src/allowed_origin.rs` |
 | `GRDR-BOOT-0003` | `grdr` | `programs/grdr/src/server_init.rs` |
 | `GRDR-BRAND-0001` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
 | `GRDR-BRAND-0002` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |

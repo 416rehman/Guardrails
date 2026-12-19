@@ -61,7 +61,13 @@ const GRANTS: &[(&str, &str, &str, &str)] = &[
 fn mcp_security() -> ServerSecurityConfig {
     ServerSecurityConfig {
         api_token: Some("admin".into()),
-        cors_origins: vec!["https://console.acme.example:8787".into()],
+        allowed_origins: vec![
+            grdr_server_config::AllowedOrigin::parse(
+                "server.api.allowed_origins",
+                "https://console.acme.example:8787",
+            )
+            .unwrap(),
+        ],
         ..Default::default()
     }
 }

@@ -1461,7 +1461,11 @@ mod tests {
         let mut security = ServerSecurityConfig {
             api_token: Some("primary-console".into()),
             bff: Some(primary_bff.clone()),
-            cors_origins: vec![console_origin.clone()],
+            allowed_origins: grdr_server_config::parse_allowed_origins(
+                "test",
+                std::slice::from_ref(&console_origin),
+            )
+            .unwrap(),
             ..Default::default()
         };
         security.principal_tokens.insert(

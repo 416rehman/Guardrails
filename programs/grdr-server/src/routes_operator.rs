@@ -10,6 +10,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Router, middleware};
 
 use crate::auth::{self, AuthLayerState, ServerSecurityConfig, require_dedicated_operator_auth};
+use crate::cors::{BrowserOrigins, apply_cors};
 use crate::routes::{gitops, rest};
 use crate::rpc;
 use crate::startup::attach_static_dir;
@@ -31,7 +32,7 @@ pub(crate) fn try_build_operator_router_with_security(
     mut security: ServerSecurityConfig,
 ) -> Result<Router, crate::http_routes::RouteTableError> {
     security.console_launch = None;
-    let cors = auth::build_operator_cors_layer(&security);
+    let origins = BrowserOrigins::new(&security.operator_cors_origins, &state.limits.server.rest)?;
     let mut op_state = (*state.operator_plane).clone();
     op_state.limits = state.limits.clone();
     let op_auth_state = AuthLayerState::for_operator(security.clone(), op_state.clone());
@@ -158,7 +159,7 @@ pub(crate) fn try_build_operator_router_with_security(
         .merge(gitops_op_routes)
         .layer(Extension(op_rpc_contract))
         .layer(DefaultBodyLimit::max(security.max_body_bytes))
-        .layer(cors);
+        .layer(middleware::from_fn_with_state(origins, apply_cors));
 
     let api = if let Some(bff) = security.bff {
         api.merge(bff.try_router(auth::AuthPlane::Operator)?)

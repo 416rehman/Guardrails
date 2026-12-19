@@ -1659,7 +1659,11 @@ async fn replacement_disk_primary_preserves_role_bindings_across_bff_mcp_authzen
     let mut console_security = ServerSecurityConfig {
         api_token: Some("console".into()),
         bff: Some(startup_bff),
-        cors_origins: vec![console_origin.clone()],
+        allowed_origins: grdr_server_config::parse_allowed_origins(
+            "test",
+            std::slice::from_ref(&console_origin),
+        )
+        .unwrap(),
         ..Default::default()
     };
     console_security.principal_tokens.insert(
