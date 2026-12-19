@@ -1,0 +1,253 @@
+# German (de-DE) health messages (D-69).
+
+["health.sensor-reduced.meaning"]
+msg = "Eingeschränkte Sensorabdeckung"
+
+["health.sensor-reduced.cause"]
+msg = "Der Sensor kann nur einen Teil der Ereignisse erfassen."
+
+["health.sensor-reduced.fix"]
+msg = "Führen Sie grdr doctor auf dem betroffenen Gerät aus, um die Erfassungslücke zu ermitteln."
+
+["health.sensor-unavailable.meaning"]
+msg = "Sensor nicht verfügbar"
+
+["health.sensor-unavailable.cause"]
+msg = "Der Sensor kann keine Ereignisse erfassen."
+
+["health.sensor-unavailable.fix"]
+msg = "Führen Sie grdr doctor auf dem betroffenen Gerät aus und prüfen Sie die Sensor-Diagnose."
+
+["health.adopted_listener_path_mismatch.meaning"]
+msg = "Übernommener Socket an unerwartetem Pfad"
+
+["health.adopted_listener_path_mismatch.cause"]
+msg = "Der lokale Dienst hat einen Socket übernommen, der nicht an seinem konfigurierten Pfad liegt."
+
+["health.adopted_listener_path_mismatch.fix"]
+msg = "Starten Sie den Dienst neu, damit er seinen eigenen Socket anlegt, und prüfen Sie die Socket-Einstellungen des Dienstmanagers."
+
+["health.bpf_lsm_inactive.meaning"]
+msg = "Kernel-Dateiprüfungen inaktiv"
+
+["health.bpf_lsm_inactive.cause"]
+msg = "Der Linux-Kernel hat das BPF-Sicherheitsmodul nicht aktiviert, daher kann der Sensor Dateizugriffe nicht im Kernel prüfen."
+
+["health.bpf_lsm_inactive.fix"]
+msg = "Nehmen Sie bpf in die aktivierten Sicherheitsmodule des Kernels auf und starten Sie das Gerät neu."
+
+["health.cri_listing_failed.meaning"]
+msg = "Container-Auflistung fehlgeschlagen"
+
+["health.cri_listing_failed.cause"]
+msg = "Der Sensor konnte die Container der Container-Laufzeit nicht auflisten, daher lässt sich Container-Aktivität möglicherweise keinem Agenten zuordnen."
+
+["health.cri_listing_failed.fix"]
+msg = "Prüfen Sie, ob der Dienst den Socket der Container-Laufzeit erreichen kann."
+
+["health.dispatch_failed.meaning"]
+msg = "Verarbeitung von Sensorereignissen fehlgeschlagen"
+
+["health.dispatch_failed.cause"]
+msg = "Der Dienst konnte Sensorbeobachtungen nicht zur Verarbeitung weiterleiten."
+
+["health.dispatch_failed.fix"]
+msg = "Suchen Sie in der Dienstdiagnose nach Fehlern bei der Weiterleitung von Sensorbeobachtungen."
+
+["health.dns_front_failed.meaning"]
+msg = "DNS-Überwachung konnte nicht starten"
+
+["health.dns_front_failed.cause"]
+msg = "Der Sensor konnte die Überwachung von DNS-Abfragen auf diesem Gerät nicht starten."
+
+["health.dns_front_failed.fix"]
+msg = "Suchen Sie in der Dienstdiagnose nach dem Startfehler der DNS-Überwachung."
+
+["health.endpoint_security_not_attached.meaning"]
+msg = "Endpoint Security nicht verbunden"
+
+["health.endpoint_security_not_attached.cause"]
+msg = "Der macOS-Sensor ist nicht mit Endpoint Security verbunden."
+
+["health.endpoint_security_not_attached.fix"]
+msg = "Prüfen Sie, ob die Endpoint-Security-Systemerweiterung aktiviert ist und Festplattenvollzugriff hat."
+
+["health.etw_providers_failed.meaning"]
+msg = "Einige Windows-Ereignisanbieter sind ausgefallen"
+
+["health.etw_providers_failed.cause"]
+msg = "Mindestens eine Windows-Ereignisquelle konnte nicht aktiviert werden."
+
+["health.etw_providers_failed.fix"]
+msg = "Prüfen Sie in der Windows-Dienstdiagnose, welche ETW-Anbieter (Event Tracing for Windows) nicht gestartet wurden."
+
+["health.etw_session_degraded.meaning"]
+msg = "Windows-Ereignisverfolgung mit eingeschränkten Rechten"
+
+["health.etw_session_degraded.cause"]
+msg = "Die Windows-Ereignisverfolgung erfasst weniger Aktivität, weil dem Dienst nötige Rechte fehlen."
+
+["health.etw_session_degraded.fix"]
+msg = "Prüfen Sie, ob das Windows-Dienstkonto die Rechte für die vollständige ETW-Erfassung (Event Tracing for Windows) hat."
+
+["health.etw_session_not_running.meaning"]
+msg = "Windows-Ereignisverfolgung ist inaktiv"
+
+["health.etw_session_not_running.cause"]
+msg = "Die Sitzung der Windows-Ereignisverfolgung läuft nicht."
+
+["health.etw_session_not_running.fix"]
+msg = "Prüfen Sie den Windows-Dienststatus und die ETW-Diagnose (Event Tracing for Windows)."
+
+["health.etw_start_failed.meaning"]
+msg = "Windows-Ereignisverfolgung konnte nicht starten"
+
+["health.etw_start_failed.cause"]
+msg = "Die Sitzung der Windows-Ereignisverfolgung konnte nicht gestartet werden."
+
+["health.etw_start_failed.fix"]
+msg = "Suchen Sie in der Windows-Dienstdiagnose nach dem ETW-Startfehler (Event Tracing for Windows)."
+
+["health.fanotify_failed.meaning"]
+msg = "Dateiüberwachung konnte nicht starten"
+
+["health.fanotify_failed.cause"]
+msg = "Der Sensor konnte die Überwachung von Dateizugriffen mit fanotify nicht starten."
+
+["health.fanotify_failed.fix"]
+msg = "Prüfen Sie, ob der Dienst die für fanotify nötigen Rechte hat, und sehen Sie in der Dienstdiagnose nach."
+
+["health.fanotify_pids_unmapped.meaning"]
+msg = "Dateiereignisse lassen sich keinen Host-Prozessen zuordnen"
+
+["health.fanotify_pids_unmapped.cause"]
+msg = "Der Dienst läuft außerhalb des Prozess-Namensraums des Hosts, daher lassen sich Dateiereignisse keinen Host-Prozessen zuordnen."
+
+["health.fanotify_pids_unmapped.fix"]
+msg = "Führen Sie den Dienst im Prozess-Namensraum des Hosts aus."
+
+["health.kernel_object_failed.meaning"]
+msg = "Kernel-Sensor konnte nicht geladen werden"
+
+["health.kernel_object_failed.cause"]
+msg = "Der Linux-Kernel-Sensor konnte nicht geladen werden, daher wird keine Live-Aktivität erfasst."
+
+["health.kernel_object_failed.fix"]
+msg = "Prüfen Sie Kernel-Version, Signaturschlüssel des Sensors und Dienstrechte und sehen Sie dann in der Dienstdiagnose nach."
+
+["health.kernel_programs_skipped.meaning"]
+msg = "Einige Kernel-Hooks wurden übersprungen"
+
+["health.kernel_programs_skipped.cause"]
+msg = "Dem Kernel fehlen ein oder mehrere Hooks, die der Linux-Sensor nutzt, daher wird ein Teil der Aktivität nicht erfasst."
+
+["health.kernel_programs_skipped.fix"]
+msg = "Aktualisieren Sie den Kernel oder prüfen Sie, welche Hooks die Dienstdiagnose als übersprungen aufführt."
+
+["health.limits_unavailable.meaning"]
+msg = "Sensorgrenzwerte nicht verfügbar"
+
+["health.limits_unavailable.cause"]
+msg = "Der Dienst konnte die für Linux-Prozessabfragen erforderlichen Grenzwerte nicht laden."
+
+["health.limits_unavailable.fix"]
+msg = "Prüfen Sie, ob die Grenzwertkonfiguration der Installation lesbar und gültig ist."
+
+["health.not_started_observe_mode.meaning"]
+msg = "Überwachung im Beobachtungsmodus nicht gestartet"
+
+["health.not_started_observe_mode.cause"]
+msg = "Diese Überwachung startet nur, wenn der Dienst Agentenaktionen vermittelt, und der Dienst beobachtet nur."
+
+["health.not_started_observe_mode.fix"]
+msg = "Führen Sie den Dienst im vermittelnden Modus aus, wenn Sie diese Überwachung benötigen."
+
+["health.poll_failed.meaning"]
+msg = "Sensorabfrage fehlgeschlagen"
+
+["health.poll_failed.cause"]
+msg = "Der Dienst konnte keine neuen Ereignisse vom Sensor lesen."
+
+["health.poll_failed.fix"]
+msg = "Suchen Sie in der Sensor-Diagnose nach Fehlern beim Lesen von Ereignissen."
+
+["health.procfs_poll_only.meaning"]
+msg = "Nur periodische Prozessprüfungen"
+
+["health.procfs_poll_only.cause"]
+msg = "Der Linux-Sensor prüft Prozesse nur in Abständen und kann dadurch kurzlebige Aktivitäten verpassen."
+
+["health.procfs_poll_only.fix"]
+msg = "Stellen Sie den Linux-eBPF-Kollektor wieder her. Bis dahin fragt der Sensor procfs ab und die Abdeckung bleibt eingeschränkt."
+
+["health.ring_buffer_drops.meaning"]
+msg = "Sensorereignisse gingen verloren"
+
+["health.ring_buffer_drops.cause"]
+msg = "Der Kernel-Sensor hat Ereignisse verloren, weil sein Puffer schneller voll lief, als der Dienst ihn las."
+
+["health.ring_buffer_drops.fix"]
+msg = "Prüfen Sie die Auslastung des Geräts und die Sensor-Diagnose auf die Zahl der verlorenen Ereignisse."
+
+["health.ring_buffer_not_attached.meaning"]
+msg = "Live-Aktivitätsquelle nicht verbunden"
+
+["health.ring_buffer_not_attached.cause"]
+msg = "Der Linux-Sensor erhält keine Live-Aktivität vom Betriebssystem."
+
+["health.ring_buffer_not_attached.fix"]
+msg = "Prüfen Sie, ob der Linux-eBPF-Kollektor installiert ist und sich an den Kernel-Ringpuffer anbinden darf."
+
+["health.seccheck_drops.meaning"]
+msg = "gVisor-Ereignisse gingen verloren"
+
+["health.seccheck_drops.cause"]
+msg = "Eine gVisor-Sandbox hat Trace-Punkte verloren, bevor der Dienst sie gelesen hat."
+
+["health.seccheck_drops.fix"]
+msg = "Prüfen Sie die Auslastung der gVisor-Pods und die Dienstdiagnose."
+
+["health.seccheck_front_failed.meaning"]
+msg = "gVisor-Überwachung konnte nicht starten"
+
+["health.seccheck_front_failed.cause"]
+msg = "Der Sensor konnte die Überwachung von gVisor-Sandboxes nicht starten."
+
+["health.seccheck_front_failed.fix"]
+msg = "Prüfen Sie, ob die gVisor-Trace-Sitzung eingerichtet ist und der Dienst sie erreichen kann."
+
+["health.seccheck_unattributed.meaning"]
+msg = "gVisor-Ereignisse keinem Container zugeordnet"
+
+["health.seccheck_unattributed.cause"]
+msg = "Einige gVisor-Ereignisse nannten keinen Container ihres Pods und lassen sich daher keinem Agenten zuordnen."
+
+["health.seccheck_unattributed.fix"]
+msg = "Prüfen Sie die Namen von Pod und Containern sowie die Dienstdiagnose."
+
+["health.seccheck_unconnected.meaning"]
+msg = "gVisor-Pods senden keine Daten"
+
+["health.seccheck_unconnected.cause"]
+msg = "Einige gVisor-Pods senden keine Trace-Punkte an den Sensor."
+
+["health.seccheck_unconnected.fix"]
+msg = "Prüfen Sie, ob für jeden gVisor-Pod die Trace-Sitzung konfiguriert ist."
+
+["health.self_protection_unavailable.meaning"]
+msg = "Selbstschutz nicht verfügbar"
+
+["health.self_protection_unavailable.cause"]
+msg = "Der Dienst läuft außerhalb des Prozess-Namensraums des Hosts und kann sich daher nicht davor schützen, gestoppt oder verändert zu werden."
+
+["health.self_protection_unavailable.fix"]
+msg = "Führen Sie den Dienst direkt auf dem Host im ursprünglichen Prozess-Namensraum aus."
+
+["health.session_cgroup_mark_failed.meaning"]
+msg = "Sitzungsmarkierung fehlgeschlagen"
+
+["health.session_cgroup_mark_failed.cause"]
+msg = "Der Sensor konnte die Kontrollgruppe einer Agentensitzung nicht markieren, daher lassen sich manche Kernel-Ereignisse ihr eventuell nicht zuordnen."
+
+["health.session_cgroup_mark_failed.fix"]
+msg = "Prüfen Sie die Cgroup-Einstellungen des Kernels und die Dienstdiagnose."

@@ -16,8 +16,8 @@ mod types;
 
 pub use approval_args::{FREEZE_TARGET, RESUME_TARGET, kill_switch_approval_args};
 pub use message::{
-    MessageRef, detect_locale, fill, format_clock, format_duration, format_list, locale_from_tag,
-    say, set_active_locale, set_os_locale_tag,
+    MessageRef, detect_locale, fill, format_clock, format_duration, format_list, health_text,
+    locale_from_tag, say, set_active_locale, set_os_locale_tag,
 };
 pub use present::{
     DegradedText, action_class_id, action_label, action_label_key, approval_expiry_label,

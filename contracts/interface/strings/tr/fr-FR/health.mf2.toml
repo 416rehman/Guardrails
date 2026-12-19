@@ -1,0 +1,253 @@
+# French (fr-FR) health messages (D-69).
+
+["health.sensor-reduced.meaning"]
+msg = "Couverture du capteur réduite"
+
+["health.sensor-reduced.cause"]
+msg = "Le capteur ne peut collecter qu’une partie des événements."
+
+["health.sensor-reduced.fix"]
+msg = "Exécutez grdr doctor sur l’appareil concerné pour identifier le manque de couverture."
+
+["health.sensor-unavailable.meaning"]
+msg = "Capteur indisponible"
+
+["health.sensor-unavailable.cause"]
+msg = "Le capteur ne peut pas collecter d’événements."
+
+["health.sensor-unavailable.fix"]
+msg = "Exécutez grdr doctor sur l’appareil concerné et consultez le diagnostic des capteurs."
+
+["health.adopted_listener_path_mismatch.meaning"]
+msg = "Socket hérité à un emplacement inattendu"
+
+["health.adopted_listener_path_mismatch.cause"]
+msg = "Le service local a repris un socket qui ne se trouve pas à son chemin configuré."
+
+["health.adopted_listener_path_mismatch.fix"]
+msg = "Redémarrez le service pour qu’il crée son propre socket et vérifiez les réglages de socket du gestionnaire de services."
+
+["health.bpf_lsm_inactive.meaning"]
+msg = "Contrôles de fichiers du noyau inactifs"
+
+["health.bpf_lsm_inactive.cause"]
+msg = "Le noyau Linux n’a pas activé le module de sécurité BPF, le capteur ne peut donc pas contrôler l’accès aux fichiers dans le noyau."
+
+["health.bpf_lsm_inactive.fix"]
+msg = "Ajoutez bpf aux modules de sécurité activés du noyau et redémarrez l’appareil."
+
+["health.cri_listing_failed.meaning"]
+msg = "Échec de l’énumération des conteneurs"
+
+["health.cri_listing_failed.cause"]
+msg = "Le capteur n’a pas pu lister les conteneurs du moteur d’exécution, l’activité des conteneurs peut donc ne pas être rattachée à son agent."
+
+["health.cri_listing_failed.fix"]
+msg = "Vérifiez que le service peut atteindre le socket du moteur d’exécution de conteneurs."
+
+["health.dispatch_failed.meaning"]
+msg = "Échec du traitement des événements du capteur"
+
+["health.dispatch_failed.cause"]
+msg = "Le service n’a pas pu transmettre les observations du capteur pour traitement."
+
+["health.dispatch_failed.fix"]
+msg = "Consultez le diagnostic du service pour repérer les erreurs de transmission des observations."
+
+["health.dns_front_failed.meaning"]
+msg = "Échec du démarrage de la surveillance DNS"
+
+["health.dns_front_failed.cause"]
+msg = "Le capteur n’a pas pu démarrer la surveillance des requêtes DNS sur cet appareil."
+
+["health.dns_front_failed.fix"]
+msg = "Consultez le diagnostic du service pour trouver l’erreur de démarrage de la surveillance DNS."
+
+["health.endpoint_security_not_attached.meaning"]
+msg = "Endpoint Security non connecté"
+
+["health.endpoint_security_not_attached.cause"]
+msg = "Le capteur macOS n’est pas connecté à Endpoint Security."
+
+["health.endpoint_security_not_attached.fix"]
+msg = "Vérifiez que l’extension système Endpoint Security est activée et dispose de l’accès complet au disque."
+
+["health.etw_providers_failed.meaning"]
+msg = "Échec de certains fournisseurs d’événements Windows"
+
+["health.etw_providers_failed.cause"]
+msg = "Une ou plusieurs sources d’événements Windows n’ont pas pu être activées."
+
+["health.etw_providers_failed.fix"]
+msg = "Consultez les diagnostics du service Windows pour les fournisseurs ETW (Event Tracing for Windows) qui n’ont pas démarré."
+
+["health.etw_session_degraded.meaning"]
+msg = "Autorisations limitées pour le suivi Windows"
+
+["health.etw_session_degraded.cause"]
+msg = "Le suivi des événements Windows enregistre moins d’activité, car le service ne dispose pas des privilèges requis."
+
+["health.etw_session_degraded.fix"]
+msg = "Vérifiez que le compte du service Windows dispose des privilèges requis pour une couverture ETW (Event Tracing for Windows) complète."
+
+["health.etw_session_not_running.meaning"]
+msg = "Suivi Windows inactif"
+
+["health.etw_session_not_running.cause"]
+msg = "La session de suivi des événements Windows n’est pas en cours d’exécution."
+
+["health.etw_session_not_running.fix"]
+msg = "Vérifiez l’état du service Windows et ses diagnostics ETW (Event Tracing for Windows)."
+
+["health.etw_start_failed.meaning"]
+msg = "Échec du démarrage du suivi Windows"
+
+["health.etw_start_failed.cause"]
+msg = "La session de suivi des événements Windows n’a pas pu démarrer."
+
+["health.etw_start_failed.fix"]
+msg = "Consultez les diagnostics du service Windows pour l’erreur de démarrage ETW (Event Tracing for Windows)."
+
+["health.fanotify_failed.meaning"]
+msg = "Échec du démarrage de la surveillance des fichiers"
+
+["health.fanotify_failed.cause"]
+msg = "Le capteur n’a pas pu démarrer la surveillance des accès aux fichiers avec fanotify."
+
+["health.fanotify_failed.fix"]
+msg = "Vérifiez que le service dispose des privilèges requis par fanotify et consultez le diagnostic du service."
+
+["health.fanotify_pids_unmapped.meaning"]
+msg = "Événements de fichiers non rattachés aux processus de l’hôte"
+
+["health.fanotify_pids_unmapped.cause"]
+msg = "Le service s’exécute hors de l’espace de noms de processus de l’hôte, les événements de fichiers ne peuvent donc pas être rattachés aux processus de l’hôte."
+
+["health.fanotify_pids_unmapped.fix"]
+msg = "Exécutez le service dans l’espace de noms de processus de l’hôte."
+
+["health.kernel_object_failed.meaning"]
+msg = "Échec du chargement du capteur du noyau"
+
+["health.kernel_object_failed.cause"]
+msg = "Le capteur du noyau Linux n’a pas pu être chargé, l’activité en direct n’est donc pas collectée."
+
+["health.kernel_object_failed.fix"]
+msg = "Vérifiez la version du noyau, la clé de signature du capteur et les privilèges du service, puis consultez le diagnostic du service."
+
+["health.kernel_programs_skipped.meaning"]
+msg = "Certains points d’accroche du noyau ont été ignorés"
+
+["health.kernel_programs_skipped.cause"]
+msg = "Il manque au noyau un ou plusieurs points d’accroche utilisés par le capteur Linux, une partie de l’activité n’est donc pas visible."
+
+["health.kernel_programs_skipped.fix"]
+msg = "Mettez à jour le noyau ou vérifiez quels points d’accroche le diagnostic du service indique comme ignorés."
+
+["health.limits_unavailable.meaning"]
+msg = "Limites du capteur indisponibles"
+
+["health.limits_unavailable.cause"]
+msg = "Le service n’a pas pu charger les limites requises pour interroger les processus Linux."
+
+["health.limits_unavailable.fix"]
+msg = "Vérifiez que la configuration des limites de cette installation est lisible et valide."
+
+["health.not_started_observe_mode.meaning"]
+msg = "Surveillance non démarrée en mode observation"
+
+["health.not_started_observe_mode.cause"]
+msg = "Cette surveillance ne démarre que lorsque le service arbitre les actions des agents, et le service se contente d’observer."
+
+["health.not_started_observe_mode.fix"]
+msg = "Exécutez le service en mode arbitrage si vous avez besoin de cette surveillance."
+
+["health.poll_failed.meaning"]
+msg = "Échec de l’interrogation du capteur"
+
+["health.poll_failed.cause"]
+msg = "Le service n’a pas pu lire les nouveaux événements du capteur."
+
+["health.poll_failed.fix"]
+msg = "Consultez le diagnostic du capteur pour repérer les erreurs de lecture des événements."
+
+["health.procfs_poll_only.meaning"]
+msg = "Contrôles périodiques des processus uniquement"
+
+["health.procfs_poll_only.cause"]
+msg = "Le capteur Linux ne contrôle les processus qu’à intervalles et peut manquer des activités de courte durée."
+
+["health.procfs_poll_only.fix"]
+msg = "Rétablissez le collecteur eBPF Linux. D’ici là, le capteur interroge procfs et la couverture reste réduite."
+
+["health.ring_buffer_drops.meaning"]
+msg = "Des événements du capteur ont été perdus"
+
+["health.ring_buffer_drops.cause"]
+msg = "Le capteur du noyau a perdu des événements car son tampon s’est rempli plus vite que le service ne le lisait."
+
+["health.ring_buffer_drops.fix"]
+msg = "Vérifiez la charge de l’appareil et le diagnostic du capteur pour connaître le nombre d’événements perdus."
+
+["health.ring_buffer_not_attached.meaning"]
+msg = "Flux d’activité en direct non connecté"
+
+["health.ring_buffer_not_attached.cause"]
+msg = "Le capteur Linux ne reçoit pas l’activité en direct du système d’exploitation."
+
+["health.ring_buffer_not_attached.fix"]
+msg = "Vérifiez que le collecteur eBPF Linux est installé et autorisé à se connecter au tampon circulaire du noyau."
+
+["health.seccheck_drops.meaning"]
+msg = "Des événements gVisor ont été perdus"
+
+["health.seccheck_drops.cause"]
+msg = "Un bac à sable gVisor a perdu des points de trace avant que le service ne les lise."
+
+["health.seccheck_drops.fix"]
+msg = "Vérifiez la charge des pods gVisor et le diagnostic du service."
+
+["health.seccheck_front_failed.meaning"]
+msg = "Échec du démarrage de la surveillance gVisor"
+
+["health.seccheck_front_failed.cause"]
+msg = "Le capteur n’a pas pu démarrer la surveillance des bacs à sable gVisor."
+
+["health.seccheck_front_failed.fix"]
+msg = "Vérifiez que la session de trace gVisor est configurée et que le service peut l’atteindre."
+
+["health.seccheck_unattributed.meaning"]
+msg = "Événements gVisor non rattachés à un conteneur"
+
+["health.seccheck_unattributed.cause"]
+msg = "Certains événements gVisor ne désignaient aucun conteneur de leur pod et ne peuvent donc pas être rattachés à un agent."
+
+["health.seccheck_unattributed.fix"]
+msg = "Vérifiez les noms du pod et des conteneurs ainsi que le diagnostic du service."
+
+["health.seccheck_unconnected.meaning"]
+msg = "Pods gVisor sans transmission"
+
+["health.seccheck_unconnected.cause"]
+msg = "Certains pods gVisor ne transmettent pas de points de trace au capteur."
+
+["health.seccheck_unconnected.fix"]
+msg = "Vérifiez que la session de trace est configurée pour chaque pod gVisor."
+
+["health.self_protection_unavailable.meaning"]
+msg = "Autoprotection indisponible"
+
+["health.self_protection_unavailable.cause"]
+msg = "Le service s’exécute hors de l’espace de noms de processus de l’hôte et ne peut donc pas se protéger contre un arrêt ou une modification."
+
+["health.self_protection_unavailable.fix"]
+msg = "Exécutez le service sur l’hôte, dans l’espace de noms de processus initial."
+
+["health.session_cgroup_mark_failed.meaning"]
+msg = "Échec du marquage de la session"
+
+["health.session_cgroup_mark_failed.cause"]
+msg = "Le capteur n’a pas pu marquer le groupe de contrôle d’une session d’agent, certains événements du noyau peuvent donc ne pas lui être rattachés."
+
+["health.session_cgroup_mark_failed.fix"]
+msg = "Vérifiez les réglages des groupes de contrôle du noyau et le diagnostic du service."

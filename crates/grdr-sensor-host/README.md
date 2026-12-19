@@ -17,6 +17,8 @@ The host operates under `SensorMode`:
 - `SensorMode::Observe`: Observes host activity only. Never starts the fanotify hold, DNS interposer, or kernel-object enforcement modes, and requires no open decider. If fanotify or DNS settings are supplied while in `Observe`, neither front starts and coverage reports them as not started due to mode.
 - `SensorMode::Mediate(decider)`: Enables the interactive Linux mediation fronts using the supplied `OpenDecider`.
 
+A report below full coverage names its condition (`sensor-reduced` or `sensor-unavailable`) and a `SensorReasonCode`. Both come from the health registry in [`schema/health.toml`](../../schema/health.toml) through `grdr-schema`, so each has the language tokens the CLI and console show.
+
 Callers create a `SensorHost`, invoke `poll(max)` to retrieve `grdr_model::ActionAttempt` telemetry events, inspect `reports()` for `SensorReport` coverage status, and receive findings through `FindingsSink`.
 
 ## Verification

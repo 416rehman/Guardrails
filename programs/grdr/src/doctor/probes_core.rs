@@ -7,6 +7,7 @@
 
 use grdr_agents::{AgentCatalogue, HookDialectTable, HookFormatState, HookHealthState};
 use grdr_model::InstallProfile;
+use grdr_ui_model::detect_locale;
 
 use crate::doctor::codes::{
     CODE_DOC_DAEMON_DEGRADED, CODE_DOC_DAEMON_REACHABLE, CODE_DOC_DAEMON_UNREACHABLE,
@@ -161,8 +162,14 @@ pub fn probe_daemon(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                 if !degraded_reason.trim().is_empty() {
                     problems.push(format!("degraded: {}", degraded_reason.trim()));
                 }
-                if !sensor_gaps.is_empty() {
-                    problems.push(format!("sensor coverage gaps ({})", sensor_gaps.len()));
+                let locale = detect_locale();
+                let mut fix = vec![
+                    "Run `grdr status` and inspect daemon logs to resolve the degraded subsystem."
+                        .to_owned(),
+                ];
+                for gap in sensor_gaps {
+                    problems.push(gap.summary(locale));
+                    fix.push(gap.fix(locale));
                 }
                 (
                     DoctorSectionState::Fail,
@@ -171,10 +178,7 @@ pub fn probe_daemon(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                         "Daemon (pid {pid}) is reachable over {profile_label} IPC but degraded: {}.",
                         problems.join("; ")
                     ),
-                    Some(
-                        "Run `grdr status` and inspect daemon logs to resolve the degraded subsystem."
-                            .to_owned(),
-                    ),
+                    Some(fix.join(" ")),
                 )
             } else {
                 (

@@ -34,6 +34,7 @@ mod import;
 mod lineage;
 mod mcp_proxy;
 mod runner;
+mod sensor_coverage;
 mod server_cmd;
 mod server_init;
 mod server_migrate;

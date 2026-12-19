@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+schema = "grdr.health.v1alpha1"
+
+# Conditions the daemon reports. Each code has the language tokens
+# health.<code>.meaning, health.<code>.cause and health.<code>.fix.
+[[condition]]
+code = "sensor-reduced"
+severity = "warn"
+scopes = ["collector"]
+owner = "design/11"
+
+[[condition]]
+code = "sensor-unavailable"
+severity = "degraded"
+scopes = ["collector"]
+owner = "design/11"
+
+# Why a sensor is below full coverage. Each has the same three language tokens.
+[[sensor_reason]]
+code = "adopted_listener_path_mismatch"
+
+[[sensor_reason]]
+code = "bpf_lsm_inactive"
+
+[[sensor_reason]]
+code = "cri_listing_failed"
+
+[[sensor_reason]]
+code = "dispatch_failed"
+
+[[sensor_reason]]
+code = "dns_front_failed"
+
+[[sensor_reason]]
+code = "endpoint_security_not_attached"
+
+[[sensor_reason]]
+code = "etw_providers_failed"
+
+[[sensor_reason]]
+code = "etw_session_degraded"
+
+[[sensor_reason]]
+code = "etw_session_not_running"
+
+[[sensor_reason]]
+code = "etw_start_failed"
+
+[[sensor_reason]]
+code = "fanotify_failed"
+
+[[sensor_reason]]
+code = "fanotify_pids_unmapped"
+
+[[sensor_reason]]
+code = "kernel_object_failed"
+
+[[sensor_reason]]
+code = "kernel_programs_skipped"
+
+[[sensor_reason]]
+code = "limits_unavailable"
+
+[[sensor_reason]]
+code = "not_started_observe_mode"
+
+[[sensor_reason]]
+code = "poll_failed"
+
+[[sensor_reason]]
+code = "procfs_poll_only"
+
+[[sensor_reason]]
+code = "ring_buffer_drops"
+
+[[sensor_reason]]
+code = "ring_buffer_not_attached"
+
+[[sensor_reason]]
+code = "seccheck_drops"
+
+[[sensor_reason]]
+code = "seccheck_front_failed"
+
+[[sensor_reason]]
+code = "seccheck_unattributed"
+
+[[sensor_reason]]
+code = "seccheck_unconnected"
+
+[[sensor_reason]]
+code = "self_protection_unavailable"
+
+[[sensor_reason]]
+code = "session_cgroup_mark_failed"

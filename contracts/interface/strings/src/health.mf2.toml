@@ -1,0 +1,506 @@
+# Health condition and sensor reason messages (D-69). Each code in schema/health.toml has
+# a meaning, a cause and a fix.
+
+["health.sensor-reduced.meaning"]
+desc = "Short label for health code sensor-reduced, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Reduced sensor coverage"
+
+["health.sensor-reduced.cause"]
+desc = "Why the device reports health code sensor-reduced, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The sensor can collect only some events."
+
+["health.sensor-reduced.fix"]
+desc = "What to check or do about health code sensor-reduced, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Run grdr doctor on the affected device to identify the coverage gap."
+
+["health.sensor-unavailable.meaning"]
+desc = "Short label for health code sensor-unavailable, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Sensor unavailable"
+
+["health.sensor-unavailable.cause"]
+desc = "Why the device reports health code sensor-unavailable, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The sensor cannot collect events."
+
+["health.sensor-unavailable.fix"]
+desc = "What to check or do about health code sensor-unavailable, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Run grdr doctor on the affected device and review the sensor checks."
+
+["health.adopted_listener_path_mismatch.meaning"]
+desc = "Short label for health code adopted_listener_path_mismatch, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Inherited socket at an unexpected path"
+
+["health.adopted_listener_path_mismatch.cause"]
+desc = "Why the device reports health code adopted_listener_path_mismatch, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The local service took over a socket that is not at its configured path."
+
+["health.adopted_listener_path_mismatch.fix"]
+desc = "What to check or do about health code adopted_listener_path_mismatch, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Restart the service so that it creates its own socket, and check the socket settings of the service manager."
+
+["health.bpf_lsm_inactive.meaning"]
+desc = "Short label for health code bpf_lsm_inactive, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Kernel file checks inactive"
+
+["health.bpf_lsm_inactive.cause"]
+desc = "Why the device reports health code bpf_lsm_inactive, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The Linux kernel has not enabled the BPF security module, so the sensor cannot check file access in the kernel."
+
+["health.bpf_lsm_inactive.fix"]
+desc = "What to check or do about health code bpf_lsm_inactive, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Add bpf to the kernel's enabled security modules and restart the device."
+
+["health.cri_listing_failed.meaning"]
+desc = "Short label for health code cri_listing_failed, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Container listing failed"
+
+["health.cri_listing_failed.cause"]
+desc = "Why the device reports health code cri_listing_failed, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The sensor could not list containers from the container runtime, so container activity may not be tied to its agent."
+
+["health.cri_listing_failed.fix"]
+desc = "What to check or do about health code cri_listing_failed, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check that the service can reach the container runtime socket."
+
+["health.dispatch_failed.meaning"]
+desc = "Short label for health code dispatch_failed, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Sensor event processing failed"
+
+["health.dispatch_failed.cause"]
+desc = "Why the device reports health code dispatch_failed, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The service could not dispatch sensor observations for processing."
+
+["health.dispatch_failed.fix"]
+desc = "What to check or do about health code dispatch_failed, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Review the service diagnostics for errors forwarding sensor observations."
+
+["health.dns_front_failed.meaning"]
+desc = "Short label for health code dns_front_failed, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "DNS monitoring failed to start"
+
+["health.dns_front_failed.cause"]
+desc = "Why the device reports health code dns_front_failed, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The sensor could not start monitoring DNS lookups on this device."
+
+["health.dns_front_failed.fix"]
+desc = "What to check or do about health code dns_front_failed, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Review the service diagnostics for the DNS monitor start error."
+
+["health.endpoint_security_not_attached.meaning"]
+desc = "Short label for health code endpoint_security_not_attached, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Endpoint Security not connected"
+
+["health.endpoint_security_not_attached.cause"]
+desc = "Why the device reports health code endpoint_security_not_attached, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The macOS sensor is not connected to Endpoint Security."
+
+["health.endpoint_security_not_attached.fix"]
+desc = "What to check or do about health code endpoint_security_not_attached, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check that the Endpoint Security system extension is enabled and has Full Disk Access."
+
+["health.etw_providers_failed.meaning"]
+desc = "Short label for health code etw_providers_failed, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Some Windows event providers failed"
+
+["health.etw_providers_failed.cause"]
+desc = "Why the device reports health code etw_providers_failed, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "One or more Windows event sources could not be turned on."
+
+["health.etw_providers_failed.fix"]
+desc = "What to check or do about health code etw_providers_failed, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check the Windows service diagnostics for Event Tracing for Windows (ETW) providers that failed to start."
+
+["health.etw_session_degraded.meaning"]
+desc = "Short label for health code etw_session_degraded, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Windows tracing has limited permissions"
+
+["health.etw_session_degraded.cause"]
+desc = "Why the device reports health code etw_session_degraded, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "Windows event tracing records less activity because the service lacks required privileges."
+
+["health.etw_session_degraded.fix"]
+desc = "What to check or do about health code etw_session_degraded, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check that the Windows service account has the privileges needed for full Event Tracing for Windows (ETW) coverage."
+
+["health.etw_session_not_running.meaning"]
+desc = "Short label for health code etw_session_not_running, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Windows tracing is inactive"
+
+["health.etw_session_not_running.cause"]
+desc = "Why the device reports health code etw_session_not_running, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The Windows event tracing session is not running."
+
+["health.etw_session_not_running.fix"]
+desc = "What to check or do about health code etw_session_not_running, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check the Windows service status and its Event Tracing for Windows (ETW) diagnostics."
+
+["health.etw_start_failed.meaning"]
+desc = "Short label for health code etw_start_failed, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Windows tracing failed to start"
+
+["health.etw_start_failed.cause"]
+desc = "Why the device reports health code etw_start_failed, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The Windows event tracing session could not start."
+
+["health.etw_start_failed.fix"]
+desc = "What to check or do about health code etw_start_failed, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Review the Windows service diagnostics for the Event Tracing for Windows (ETW) startup error."
+
+["health.fanotify_failed.meaning"]
+desc = "Short label for health code fanotify_failed, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "File monitoring failed to start"
+
+["health.fanotify_failed.cause"]
+desc = "Why the device reports health code fanotify_failed, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The sensor could not start monitoring file access with fanotify."
+
+["health.fanotify_failed.fix"]
+desc = "What to check or do about health code fanotify_failed, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check that the service has the privileges fanotify needs, and review the service diagnostics."
+
+["health.fanotify_pids_unmapped.meaning"]
+desc = "Short label for health code fanotify_pids_unmapped, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "File events cannot be tied to host processes"
+
+["health.fanotify_pids_unmapped.cause"]
+desc = "Why the device reports health code fanotify_pids_unmapped, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The service runs outside the host process namespace, so file events cannot be matched to host processes."
+
+["health.fanotify_pids_unmapped.fix"]
+desc = "What to check or do about health code fanotify_pids_unmapped, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Run the service in the host process namespace."
+
+["health.kernel_object_failed.meaning"]
+desc = "Short label for health code kernel_object_failed, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Kernel sensor failed to load"
+
+["health.kernel_object_failed.cause"]
+desc = "Why the device reports health code kernel_object_failed, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The Linux kernel sensor could not be loaded, so live activity is not collected."
+
+["health.kernel_object_failed.fix"]
+desc = "What to check or do about health code kernel_object_failed, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check the kernel version, the sensor signing key and the service privileges, then review the service diagnostics."
+
+["health.kernel_programs_skipped.meaning"]
+desc = "Short label for health code kernel_programs_skipped, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Some kernel hooks were skipped"
+
+["health.kernel_programs_skipped.cause"]
+desc = "Why the device reports health code kernel_programs_skipped, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The kernel lacks one or more hooks the Linux sensor uses, so part of the activity is not seen."
+
+["health.kernel_programs_skipped.fix"]
+desc = "What to check or do about health code kernel_programs_skipped, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Update the kernel, or review which hooks the service diagnostics list as skipped."
+
+["health.limits_unavailable.meaning"]
+desc = "Short label for health code limits_unavailable, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Sensor limits unavailable"
+
+["health.limits_unavailable.cause"]
+desc = "Why the device reports health code limits_unavailable, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The service could not load the limits required for Linux process polling."
+
+["health.limits_unavailable.fix"]
+desc = "What to check or do about health code limits_unavailable, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check that the limits configuration for this installation can be read and is valid."
+
+["health.not_started_observe_mode.meaning"]
+desc = "Short label for health code not_started_observe_mode, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Monitor not started in observe mode"
+
+["health.not_started_observe_mode.cause"]
+desc = "Why the device reports health code not_started_observe_mode, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "This monitor starts only when the service mediates agent actions, and the service is only observing."
+
+["health.not_started_observe_mode.fix"]
+desc = "What to check or do about health code not_started_observe_mode, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Run the service in mediating mode if you need this monitor."
+
+["health.poll_failed.meaning"]
+desc = "Short label for health code poll_failed, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Sensor poll failed"
+
+["health.poll_failed.cause"]
+desc = "Why the device reports health code poll_failed, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The service could not read new events from the sensor."
+
+["health.poll_failed.fix"]
+desc = "What to check or do about health code poll_failed, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Review the sensor diagnostics for errors reading events."
+
+["health.procfs_poll_only.meaning"]
+desc = "Short label for health code procfs_poll_only, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Periodic process checks only"
+
+["health.procfs_poll_only.cause"]
+desc = "Why the device reports health code procfs_poll_only, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The Linux sensor checks processes only at intervals, so it may miss short-lived activity."
+
+["health.procfs_poll_only.fix"]
+desc = "What to check or do about health code procfs_poll_only, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Restore the Linux eBPF collector. Until then the sensor polls procfs and coverage stays reduced."
+
+["health.ring_buffer_drops.meaning"]
+desc = "Short label for health code ring_buffer_drops, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Sensor events were dropped"
+
+["health.ring_buffer_drops.cause"]
+desc = "Why the device reports health code ring_buffer_drops, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The kernel sensor lost events because its buffer filled faster than the service read it."
+
+["health.ring_buffer_drops.fix"]
+desc = "What to check or do about health code ring_buffer_drops, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check the load on the device and the sensor diagnostics for the dropped counts."
+
+["health.ring_buffer_not_attached.meaning"]
+desc = "Short label for health code ring_buffer_not_attached, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Live activity feed not connected"
+
+["health.ring_buffer_not_attached.cause"]
+desc = "Why the device reports health code ring_buffer_not_attached, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The Linux sensor is not receiving live activity from the operating system."
+
+["health.ring_buffer_not_attached.fix"]
+desc = "What to check or do about health code ring_buffer_not_attached, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check that the Linux eBPF collector is installed and allowed to attach to the kernel ring buffer."
+
+["health.seccheck_drops.meaning"]
+desc = "Short label for health code seccheck_drops, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "gVisor events were lost"
+
+["health.seccheck_drops.cause"]
+desc = "Why the device reports health code seccheck_drops, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "A gVisor sandbox lost trace points before the service read them."
+
+["health.seccheck_drops.fix"]
+desc = "What to check or do about health code seccheck_drops, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check the load on the gVisor pods and the service diagnostics."
+
+["health.seccheck_front_failed.meaning"]
+desc = "Short label for health code seccheck_front_failed, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "gVisor monitoring failed to start"
+
+["health.seccheck_front_failed.cause"]
+desc = "Why the device reports health code seccheck_front_failed, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The sensor could not start monitoring gVisor sandboxes."
+
+["health.seccheck_front_failed.fix"]
+desc = "What to check or do about health code seccheck_front_failed, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check that the gVisor trace session is set up and that the service can reach it."
+
+["health.seccheck_unattributed.meaning"]
+desc = "Short label for health code seccheck_unattributed, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "gVisor events not matched to a container"
+
+["health.seccheck_unattributed.cause"]
+desc = "Why the device reports health code seccheck_unattributed, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "Some gVisor events named no container of their pod, so they cannot be tied to an agent."
+
+["health.seccheck_unattributed.fix"]
+desc = "What to check or do about health code seccheck_unattributed, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Review the pod and container names and the service diagnostics."
+
+["health.seccheck_unconnected.meaning"]
+desc = "Short label for health code seccheck_unconnected, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "gVisor pods not streaming"
+
+["health.seccheck_unconnected.cause"]
+desc = "Why the device reports health code seccheck_unconnected, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "Some gVisor pods are not streaming trace points to the sensor."
+
+["health.seccheck_unconnected.fix"]
+desc = "What to check or do about health code seccheck_unconnected, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check that each gVisor pod has the trace session configured."
+
+["health.self_protection_unavailable.meaning"]
+desc = "Short label for health code self_protection_unavailable, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Self-protection unavailable"
+
+["health.self_protection_unavailable.cause"]
+desc = "Why the device reports health code self_protection_unavailable, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The service runs outside the host process namespace, so it cannot protect itself from being stopped or altered."
+
+["health.self_protection_unavailable.fix"]
+desc = "What to check or do about health code self_protection_unavailable, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Run the service on the host, in the initial process namespace."
+
+["health.session_cgroup_mark_failed.meaning"]
+desc = "Short label for health code session_cgroup_mark_failed, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Session marking failed"
+
+["health.session_cgroup_mark_failed.cause"]
+desc = "Why the device reports health code session_cgroup_mark_failed, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The sensor could not mark the control group of an agent session, so some kernel events may not be tied to it."
+
+["health.session_cgroup_mark_failed.fix"]
+desc = "What to check or do about health code session_cgroup_mark_failed, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check the kernel control group settings and the service diagnostics."

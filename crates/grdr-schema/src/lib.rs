@@ -13,6 +13,7 @@ pub mod codes;
 pub mod defaults;
 mod defaults_parse;
 pub mod defaults_types;
+pub mod health;
 pub mod json_scan;
 pub mod limits;
 mod limits_activity;
