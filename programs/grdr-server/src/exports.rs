@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use grdr_model::{
-    ActionAttempt, AuditEntry, DecisionReceipt, Finding, FindingClass, FindingSeverity, Incident,
+    ActionAttempt, AuditEntry, DecisionReceipt, Finding, FindingClass, FindingSeverity,
     PolicyAuditChange, Verdict,
 };
 
@@ -151,26 +151,11 @@ pub struct OcsfEvent {
     pub unmapped: OcsfUnmapped,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(tag = "record_type", rename_all = "snake_case")]
-pub enum AuditJsonlRecord<'a> {
-    DecisionReceipt {
-        receipt: &'a DecisionReceipt,
-        attempt_summary: Option<&'a str>,
-    },
-    Incident {
-        incident: &'a Incident,
-    },
-    AuditEntry {
-        entry: &'a AuditEntry,
-    },
-}
-
-fn receipt_attempt_key(receipt: &DecisionReceipt) -> (&str, &str, &str) {
+pub(crate) fn receipt_attempt_key(receipt: &DecisionReceipt) -> (&str, &str, &str) {
     (&receipt.device_id, &receipt.session_id, &receipt.attempt_id)
 }
 
-fn attempt_key(attempt: &ActionAttempt) -> (&str, &str, &str) {
+pub(crate) fn attempt_key(attempt: &ActionAttempt) -> (&str, &str, &str) {
     (&attempt.device_id, &attempt.session_id, &attempt.id)
 }
 
@@ -202,53 +187,6 @@ pub fn build_ocsf_events(data: &StoreData, audit: &[AuditEntry]) -> Vec<OcsfEven
             .map(|change| policy_to_ocsf(entry, change))
     }));
     events
-}
-
-pub fn build_audit_jsonl(data: &StoreData, incidents: &[Incident], audit: &[AuditEntry]) -> String {
-    let summary_by_attempt: HashMap<_, _> = data
-        .attempts
-        .iter()
-        .map(|attempt| (attempt_key(attempt), attempt.summary.as_str()))
-        .collect();
-
-    let mut lines = Vec::with_capacity(
-        data.receipts
-            .len()
-            .saturating_add(incidents.len())
-            .saturating_add(audit.len()),
-    );
-
-    for receipt in &data.receipts {
-        let record = AuditJsonlRecord::DecisionReceipt {
-            receipt,
-            attempt_summary: summary_by_attempt
-                .get(&receipt_attempt_key(receipt))
-                .copied(),
-        };
-        if let Ok(line) = serde_json::to_string(&record) {
-            lines.push(line);
-        }
-    }
-
-    for incident in incidents {
-        let record = AuditJsonlRecord::Incident { incident };
-        if let Ok(line) = serde_json::to_string(&record) {
-            lines.push(line);
-        }
-    }
-
-    for entry in audit {
-        let record = AuditJsonlRecord::AuditEntry { entry };
-        if let Ok(line) = serde_json::to_string(&record) {
-            lines.push(line);
-        }
-    }
-
-    let mut output = lines.join("\n");
-    if !output.is_empty() {
-        output.push('\n');
-    }
-    output
 }
 
 fn attempt_to_ocsf(attempt: &ActionAttempt, receipt: Option<&DecisionReceipt>) -> OcsfEvent {

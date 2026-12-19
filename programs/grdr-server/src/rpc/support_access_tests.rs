@@ -615,7 +615,7 @@ async fn reads_and_other_records_cannot_push_the_approval_out_of_either_log() {
             .state
             .audit_endpoint(
                 "device.enrolled",
-                "acc_admin",
+                &crate::store::AuditActor::person("acc_admin"),
                 &format!("dev_{n}"),
                 "enrolled",
             )
@@ -843,6 +843,9 @@ async fn request_churn_cannot_push_an_opened_break_glass_out() {
                 timestamp: Timestamp::now(),
                 kind: "support.access.withdrawn".into(),
                 actor: "opr_alice".into(),
+                actor_kind: grdr_model::AuditActorKind::Person,
+                acting_as: None,
+                repeat_count: None,
                 summary: "churn".into(),
                 target: format!("sgr_churn_{n}"),
                 policy_change: None,

@@ -7,15 +7,14 @@
 
 use grdr_model::enrolment::{CaptureLevel, DeviceAdmission};
 use grdr_model::{
-    AuditEntry, CodedError, DeviceEnrolment, SignatureStatus, error::CODE_NOT_FOUND, verify_pack,
+    CodedError, DeviceEnrolment, SignatureStatus, error::CODE_NOT_FOUND, verify_pack,
 };
 use grdr_wire::device_request::{CHECKIN_PATH, ENROL_DEVICE_PATH, ROTATE_DEVICE_KEY_PATH};
 use grdr_wire::enrolment_file::{EnrolmentOffer, SignedEnrolmentOffer};
 use jiff::Timestamp;
-use uuid::Uuid;
 
 use super::device_credentials::{CredentialStatus, forbidden, not_enrolled};
-use super::{AppState, StoreData};
+use super::{AppState, AuditActor, StoreData};
 use crate::bff::OPERATOR_TENANT;
 
 pub(crate) const CODE_ADMISSION_STATE: &str = "GRDR-ENROL-0010";
@@ -351,7 +350,7 @@ impl AppState {
         device_id: &str,
         actor: &str,
     ) -> Result<WaitingDevice, CodedError> {
-        self.approve_device_admission_with_auth(org_id, None, device_id, actor)
+        self.approve_device_admission_with_auth(org_id, None, device_id, AuditActor::person(actor))
             .await
     }
 
@@ -364,7 +363,7 @@ impl AppState {
             &auth.tenant_id,
             Some(auth),
             device_id,
-            &auth.principal_id,
+            AuditActor::from_auth(auth)?,
         )
         .await
     }
@@ -374,7 +373,7 @@ impl AppState {
         org_id: &str,
         auth: Option<&crate::auth::AuthContext>,
         device_id: &str,
-        actor: &str,
+        actor: AuditActor,
     ) -> Result<WaitingDevice, CodedError> {
         let waiting = self
             .waiting_devices(org_id)
@@ -392,7 +391,7 @@ impl AppState {
             org_id,
             auth,
             device_id,
-            actor,
+            &actor,
             &[DeviceAdmission::Pending],
             DeviceAdmission::Admitted,
         )
@@ -408,7 +407,7 @@ impl AppState {
         device_id: &str,
         actor: &str,
     ) -> Result<(), CodedError> {
-        self.release_device_with_auth(org_id, None, device_id, actor)
+        self.release_device_with_auth(org_id, None, device_id, AuditActor::person(actor))
             .await
     }
 
@@ -417,8 +416,13 @@ impl AppState {
         auth: &crate::auth::AuthContext,
         device_id: &str,
     ) -> Result<(), CodedError> {
-        self.release_device_with_auth(&auth.tenant_id, Some(auth), device_id, &auth.principal_id)
-            .await
+        self.release_device_with_auth(
+            &auth.tenant_id,
+            Some(auth),
+            device_id,
+            AuditActor::from_auth(auth)?,
+        )
+        .await
     }
 
     async fn release_device_with_auth(
@@ -426,13 +430,13 @@ impl AppState {
         org_id: &str,
         auth: Option<&crate::auth::AuthContext>,
         device_id: &str,
-        actor: &str,
+        actor: AuditActor,
     ) -> Result<(), CodedError> {
         self.set_admission(
             org_id,
             auth,
             device_id,
-            actor,
+            &actor,
             &[DeviceAdmission::Pending, DeviceAdmission::Admitted],
             DeviceAdmission::Released,
         )
@@ -444,7 +448,7 @@ impl AppState {
         org_id: &str,
         auth: Option<&crate::auth::AuthContext>,
         device_id: &str,
-        actor: &str,
+        actor: &AuditActor,
         from: &[DeviceAdmission],
         to: DeviceAdmission,
     ) -> Result<(), CodedError> {
@@ -486,16 +490,13 @@ impl AppState {
             Some(ctx) => ctx.with_confirm_note(base_summary),
             None => base_summary,
         };
-        let entry = AuditEntry {
-            id: format!("aud-{}", Uuid::now_v7().simple()),
-            kind: kind.into(),
-            actor: actor.to_owned(),
+        let entry = actor.entry(
+            Timestamp::now(),
+            kind,
+            device_id,
             summary,
-            target: device_id.to_owned(),
-            org_id: Some(org_id.to_owned()),
-            timestamp: Timestamp::now(),
-            policy_change: None,
-        };
+            Some(org_id.to_owned()),
+        );
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
             return Err(match self.restore_admission(device_id, previous) {
                 Ok(()) => err,

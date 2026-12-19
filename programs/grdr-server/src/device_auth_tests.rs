@@ -188,8 +188,8 @@ pub(crate) fn request_with_proof(
 
 pub(crate) async fn deployment_key(state: &AppState, max_uses: u32) -> CreateDeploymentKeyResponse {
     state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             CreateDeploymentKeyRequest {
                 label: "Fleet".into(),
                 wave: String::new(),
@@ -1917,7 +1917,7 @@ async fn device_routes_throttle_unauthenticated_flood_without_evicting_authentic
         guard
             .audit
             .iter()
-            .any(|entry| entry.kind == "device.checkin_denied" && entry.actor == "device")
+            .any(|entry| entry.kind == "device.checkin_denied" && entry.actor == a.id)
     );
 }
 
@@ -2092,7 +2092,12 @@ async fn audit_endpoint_preserves_concurrent_in_memory_audit_entries() {
     let dir = std::env::temp_dir().join(format!("grdr-audit-merge-{}", uuid::Uuid::now_v7()));
     let state = AppState::init(crate::store::StorageBackend::Disk(dir.clone()), false).unwrap();
     state
-        .audit_endpoint("device.seed", "a", "a", "seed")
+        .audit_endpoint(
+            "device.seed",
+            &crate::store::AuditActor::person("a"),
+            "a",
+            "seed",
+        )
         .await
         .unwrap();
     state.inner.write().await.audit.insert(
@@ -2102,6 +2107,9 @@ async fn audit_endpoint_preserves_concurrent_in_memory_audit_entries() {
             timestamp: Timestamp::now(),
             kind: "policy.rule.mode_updated".into(),
             actor: "console-admin".into(),
+            actor_kind: grdr_model::AuditActorKind::Person,
+            acting_as: None,
+            repeat_count: None,
             summary: "concurrent in-memory mutation".into(),
             target: "rule-1".into(),
             org_id: None,
@@ -2109,7 +2117,12 @@ async fn audit_endpoint_preserves_concurrent_in_memory_audit_entries() {
         },
     );
     state
-        .audit_endpoint("device.after", "a", "a", "after")
+        .audit_endpoint(
+            "device.after",
+            &crate::store::AuditActor::person("a"),
+            "a",
+            "after",
+        )
         .await
         .unwrap();
     let guard = state.inner.read().await;

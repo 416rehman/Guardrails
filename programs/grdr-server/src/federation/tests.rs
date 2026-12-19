@@ -1646,8 +1646,8 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     let dev_kp_m1 = SigningKeypair::generate().expect("dev kp m1");
     let dev_kp_m2 = SigningKeypair::generate().expect("dev kp m2");
     let user_key = state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             CreateDeploymentKeyRequest {
                 label: "UserProfile".into(),
                 wave: "w1".into(),
@@ -1716,8 +1716,8 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     assert_eq!(st_key_reuse, StatusCode::FORBIDDEN);
 
     let prot_key = state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             CreateDeploymentKeyRequest {
                 label: "Protected-1".into(),
                 wave: "w1".into(),
@@ -2520,8 +2520,8 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
     let tok = Some("console-secret");
 
     let key = state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             CreateDeploymentKeyRequest {
                 label: "Fed-Auth".into(),
                 wave: "w1".into(),
@@ -2697,8 +2697,8 @@ async fn admit_deployment_key_rejects_cross_tenant_and_operator_realm() {
     );
 
     let key = app_state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             grdr_model::CreateDeploymentKeyRequest {
                 label: "FedIso".into(),
                 wave: String::new(),
@@ -3142,7 +3142,7 @@ async fn federation_multi_org_audit_entries_never_leak_to_default_tenant() {
     fed.append_audit(
         "org-acme",
         "federation.cross_tenant.check",
-        "usr_acme",
+        &crate::store::AuditActor::person("usr_acme"),
         "Scoped federation check".into(),
         "tgt-acme".into(),
     )

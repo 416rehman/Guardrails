@@ -14,6 +14,7 @@ use crate::store::surfaces_exports::tenant_evidence_for_org;
 use crate::store::surfaces_types::DisclosureRecord;
 
 const REDACTED_SUBJECT_LABEL: &str = "[erased under GDPR Art. 17]";
+const ERASURE_ACTOR: &str = "dsar-engine";
 
 pub(super) fn collect_subject_targets(
     data: &StoreData,
@@ -236,7 +237,7 @@ pub(super) fn apply_store_erasure_cascade(
                 id: format!("disc_{}", Uuid::now_v7().simple()),
                 organisation: organisation.to_owned(),
                 kind: "erasure".to_owned(),
-                actor: "dsar-engine".to_owned(),
+                actor: ERASURE_ACTOR.to_owned(),
                 target_ref: format!("request:{req_id}"),
                 legal_basis: "GDPR Art. 17(3)(b)".to_owned(),
                 timestamp: now.to_string(),

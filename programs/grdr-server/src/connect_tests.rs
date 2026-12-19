@@ -534,7 +534,6 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
             approve: true,
             scope: Some(grant_scope_to_proto(GrantScope::Session)),
             note: Some("Verified CI key read".into()),
-            actor: Some("tester".into()),
         },
     )
     .await;
@@ -1021,7 +1020,6 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
         &UpdatePrivacyConfigRequest {
             identity_mode: Some(identity_mode_to_proto(IdentityMode::Pseudonymous)),
             user_risk_scoring: Some(false),
-            actor: Some("admin".into()),
         },
     )
     .await;

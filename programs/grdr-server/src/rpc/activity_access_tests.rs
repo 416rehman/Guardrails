@@ -406,7 +406,12 @@ async fn reads_never_push_changes_out_of_the_audit_log() {
     let dir = std::env::temp_dir().join(format!("grdr-audit-budget-{}", uuid::Uuid::now_v7()));
     let (state, app) = app_on(StorageBackend::Disk(dir.clone())).await;
     state
-        .audit_endpoint("policy.rule.mode_updated", "acc_admin", "rule-1", "Changed")
+        .audit_endpoint(
+            "policy.rule.mode_updated",
+            &crate::store::AuditActor::person("acc_admin"),
+            "rule-1",
+            "Changed",
+        )
         .await
         .unwrap();
     let view = create_view(&app, ALICE, "Kept", "organisation").await;
@@ -415,7 +420,7 @@ async fn reads_never_push_changes_out_of_the_audit_log() {
             .audit_org_endpoint(
                 crate::auth::DEFAULT_TENANT,
                 crate::store::AUDIT_ACCESS,
-                "acc_reader",
+                &crate::store::AuditActor::person("acc_reader"),
                 "SearchEvents",
                 "Read Activity",
             )
@@ -446,11 +451,7 @@ async fn reads_never_push_changes_out_of_the_audit_log() {
             "a saved view change survives the reads"
         );
         let reads = audit.iter().filter(|e| e.kind == "audit.access").count();
-        assert_eq!(
-            reads,
-            MAX_RETAINED_EVENTS / 4,
-            "reads keep their own budget"
-        );
+        assert_eq!(reads, 601, "every read stays in the log");
     }
     drop(app);
     drop(state);
@@ -1589,7 +1590,7 @@ async fn noisy_organisation_audit_burst_never_evicts_other_organisations_audit_l
             .audit_org_endpoint(
                 "org_other",
                 crate::store::AUDIT_ACCESS,
-                "acc_carol",
+                &crate::store::AuditActor::person("acc_carol"),
                 "SearchEvents",
                 &format!("read {i}"),
             )
@@ -1637,7 +1638,8 @@ async fn noisy_organisation_audit_burst_never_evicts_other_organisations_audit_l
             .iter()
             .filter(|e| e.kind == crate::store::AUDIT_ACCESS)
             .count(),
-        MAX_RETAINED_EVENTS / 4,
+        135,
+        "the noisy organisation keeps every entry too"
     );
     drop(app);
     drop(state);

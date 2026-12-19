@@ -5,14 +5,13 @@
 mod cascade;
 
 use jiff::Timestamp;
-use uuid::Uuid;
 
 use grdr_comply::{
     HoldsLedger, SubjectRequestExecution, SubjectRequestKind,
     SubjectRequestLifecycle as ComplySubjectLifecycle,
 };
+use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
-use grdr_model::{AuditEntry, CodedError};
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::AuthContext;
@@ -22,7 +21,7 @@ use crate::store::surfaces_exports::{OutboxMode, tenant_evidence_for_org};
 use crate::store::surfaces_types::{
     CollectionExclusionRecord, SubjectReqRecord, SubjectRequestLifecycle,
 };
-use crate::store::{AppState, StoreData};
+use crate::store::{AppState, AuditActor, StoreData};
 
 use self::cascade::{apply_store_erasure_cascade, collect_subject_targets};
 
@@ -143,19 +142,16 @@ impl AppState {
         if !exec.exclusion_added.is_empty() {
             guard.audit.insert(
                 0,
-                AuditEntry {
-                    policy_change: None,
-                    id: format!("aud_{}", Uuid::now_v7().simple()),
-                    timestamp: now,
-                    kind: "compliance.dsar.exclusion_recorded".to_owned(),
-                    actor: auth.principal_id.clone(),
-                    summary: format!(
+                AuditActor::from_auth(auth)?.entry(
+                    now,
+                    "compliance.dsar.exclusion_recorded".to_owned(),
+                    exec.record.id.clone(),
+                    format!(
                         "Recorded {} collection exclusion(s) under GDPR Art. 18/21",
                         exec.exclusion_added.len()
                     ),
-                    target: exec.record.id.clone(),
-                    org_id: Some(auth.tenant_id.clone()),
-                },
+                    Some(auth.tenant_id.clone()),
+                ),
             );
         }
 
@@ -172,19 +168,16 @@ impl AppState {
             );
             guard.audit.insert(
                 0,
-                AuditEntry {
-                    policy_change: None,
-                    id: format!("aud_{}", Uuid::now_v7().simple()),
-                    timestamp: now,
-                    kind: "compliance.dsar.erased".to_owned(),
-                    actor: auth.principal_id.clone(),
-                    summary: format!(
+                AuditActor::from_auth(auth)?.entry(
+                    now,
+                    "compliance.dsar.erased".to_owned(),
+                    exec.record.id.clone(),
+                    format!(
                         "GDPR Art. 17 erasure executed across {scrubbed} record(s) and {} session(s)",
                         cascade.destroyed_session_content_keys.len()
                     ),
-                    target: exec.record.id.clone(),
-                    org_id: Some(auth.tenant_id.clone()),
-                },
+                    Some(auth.tenant_id.clone()),
+                ),
             );
         }
 
@@ -288,19 +281,16 @@ impl AppState {
             }
             guard.audit.insert(
                 0,
-                AuditEntry {
-                    policy_change: None,
-                    id: format!("aud_{}", Uuid::now_v7().simple()),
-                    timestamp: now,
-                    kind: "compliance.dsar.erased".to_owned(),
-                    actor: auth.principal_id.clone(),
-                    summary: format!(
+                AuditActor::from_auth(auth)?.entry(
+                    now,
+                    "compliance.dsar.erased".to_owned(),
+                    item.exec.record.id,
+                    format!(
                         "Post-hold GDPR Art. 17 erasure executed across {scrubbed} record(s) and {} session(s)",
                         cascade.destroyed_session_content_keys.len()
                     ),
-                    target: item.exec.record.id,
-                    org_id: Some(auth.tenant_id.clone()),
-                },
+                    Some(auth.tenant_id.clone()),
+                ),
             );
             self.persist_store(guard)?;
             executed_count = executed_count.saturating_add(1);

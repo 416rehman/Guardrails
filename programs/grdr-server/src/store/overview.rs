@@ -16,7 +16,8 @@ use grdr_model::{
 use grdr_ports::SingleCtx;
 
 use super::{AppState, OutboxMode, surfaces_exports::tenant_evidence};
-use crate::exports::{OcsfEvent, build_audit_jsonl, build_ocsf_events};
+use crate::audit_export::{ExportPage, ExportWindow, build_audit_jsonl};
+use crate::exports::{OcsfEvent, build_ocsf_events};
 
 impl AppState {
     pub async fn storage_mode(&self) -> Result<StorageMode, CodedError> {
@@ -257,13 +258,14 @@ impl AppState {
         &self,
         tenant: &SingleCtx,
         tenant_id: &str,
-    ) -> Result<String, CodedError> {
+        window: &ExportWindow,
+    ) -> Result<ExportPage, CodedError> {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
         let owned = tenant_evidence(&guard, tenant, local);
         let audit = self.audit_snapshot_for(&guard, tenant_id)?;
         let states = session::replay_session_states(&owned.attempts, &owned.receipts);
         let incidents = detect::correlate_incidents(&owned.findings, &states);
-        Ok(build_audit_jsonl(&owned, &incidents, &audit))
+        Ok(build_audit_jsonl(&owned, &incidents, &audit, window))
     }
 }

@@ -90,7 +90,7 @@ pub async fn put_kill_switch(
         reason,
         duration_minutes,
     };
-    match state.set_kill_switch_as(&auth, input).await {
+    match state.set_kill_switch(&auth, input).await {
         Ok(ks) => {
             state.bump_revision(CollectionKind::KillSwitch);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -114,12 +114,12 @@ pub async fn update_finding(
     };
     match state
         .update_finding(
-            &auth.tenant_id,
             &id,
             UpdateFindingInput {
                 lifecycle,
                 note: req.note,
             },
+            &auth,
         )
         .await
     {
@@ -149,15 +149,13 @@ pub async fn decide_approval(
     if let Err(err) = state.require_approval_decider(&auth, id).await {
         return api_error_json_response(&err);
     }
-    let actor = auth.principal_id.clone();
     match state
-        .decide_approval_as(
+        .decide_approval(
             id,
             DecideApprovalInput {
                 approve: req.approve,
                 scope: Some(GrantScope::Once),
                 note: req.note,
-                actor: Some(actor),
             },
             &auth,
         )

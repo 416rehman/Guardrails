@@ -782,7 +782,7 @@ export const CONSOLE_ROUTES = {
     title: "route.settings", titleByScope: {  }, purpose: "route.settings.purpose", icon: "nav.settings", objectType: null,
     scopes: ["device", "organisation"], requires: "daemon", permission: "inventory.read", defaultChild: "settings.privacy", timeScoped: false,
     search: [], views: [], liveTopics: [], attention: null, palette: true,
-    renderers: ["web", "desktop", "tray"], trail: ["settings"], subNav: ["settings.privacy", "settings.frameworks"], web: "redirect",
+    renderers: ["web", "desktop", "tray"], trail: ["settings"], subNav: ["settings.privacy", "settings.audit_log", "settings.frameworks"], web: "redirect",
   },
   "settings.general": {
     kind: "settings-page", parent: "settings", path: "/settings/general", template: "settings",
@@ -852,7 +852,7 @@ export const CONSOLE_ROUTES = {
     title: "route.settings.audit_log", titleByScope: {  }, purpose: "route.settings.audit_log.purpose", icon: null, objectType: null,
     scopes: ["organisation"], requires: "server", permission: "audit.read", defaultChild: null, timeScoped: false,
     search: [], views: [], liveTopics: [], attention: null, palette: true,
-    renderers: [], trail: ["settings", "settings.audit_log"], subNav: [], web: null,
+    renderers: ["web"], trail: ["settings", "settings.audit_log"], subNav: [], web: "screen",
   },
   "settings.frameworks": {
     kind: "settings-page", parent: "settings", path: "/settings/frameworks", template: "settings",
@@ -963,7 +963,7 @@ export const CONSOLE_ROUTES = {
 
 export type ConsoleRouteId = keyof typeof CONSOLE_ROUTES;
 export const CONSOLE_HOME = "home" as const;
-export type ConsoleWebScreenId = "home" | "setup" | "why" | "activity.sessions" | "respond.approvals" | "respond.review_queue" | "respond.findings" | "respond.incidents" | "respond.kill_switch" | "protect.rules" | "protect.browser" | "protect.test" | "inventory.devices" | "inventory.agents" | "inventory.mcp_servers" | "inventory.skills" | "inventory.users" | "inventory.devices.add" | "coverage.overview" | "settings.privacy" | "settings.frameworks" | "workbench";
+export type ConsoleWebScreenId = "home" | "setup" | "why" | "activity.sessions" | "respond.approvals" | "respond.review_queue" | "respond.findings" | "respond.incidents" | "respond.kill_switch" | "protect.rules" | "protect.browser" | "protect.test" | "inventory.devices" | "inventory.agents" | "inventory.mcp_servers" | "inventory.skills" | "inventory.users" | "inventory.devices.add" | "coverage.overview" | "settings.privacy" | "settings.audit_log" | "settings.frameworks" | "workbench";
 export type ConsoleWebRedirectId = "activity" | "respond" | "protect" | "inventory" | "coverage" | "settings";
 
 export const CONSOLE_RAIL: readonly RouteGroup<ConsoleRouteId>[] = [
@@ -977,11 +977,11 @@ export const CONSOLE_RAIL: readonly RouteGroup<ConsoleRouteId>[] = [
 export const CONSOLE_SETTINGS_NAV: Partial<Record<ConsoleRouteId, readonly RouteGroup<ConsoleRouteId>[]>> = {
   "settings": [
     { id: "trust_privacy", title: "route.group.trust_privacy", items: ["settings.privacy"] },
-    { id: "compliance_audit", title: "route.group.compliance_audit", items: ["settings.frameworks"] },
+    { id: "compliance_audit", title: "route.group.compliance_audit", items: ["settings.audit_log", "settings.frameworks"] },
   ],
 };
 
-export const CONSOLE_PALETTE: readonly ConsoleRouteId[] = ["home", "setup", "activity", "activity.sessions", "respond", "respond.approvals", "respond.review_queue", "respond.findings", "respond.incidents", "respond.kill_switch", "protect", "protect.rules", "protect.browser", "protect.test", "inventory", "inventory.devices", "inventory.agents", "inventory.mcp_servers", "inventory.skills", "inventory.users", "inventory.devices.add", "coverage", "coverage.overview", "settings", "settings.privacy", "settings.frameworks", "workbench"];
+export const CONSOLE_PALETTE: readonly ConsoleRouteId[] = ["home", "setup", "activity", "activity.sessions", "respond", "respond.approvals", "respond.review_queue", "respond.findings", "respond.incidents", "respond.kill_switch", "protect", "protect.rules", "protect.browser", "protect.test", "inventory", "inventory.devices", "inventory.agents", "inventory.mcp_servers", "inventory.skills", "inventory.users", "inventory.devices.add", "coverage", "coverage.overview", "settings", "settings.privacy", "settings.audit_log", "settings.frameworks", "workbench"];
 
 export const OPERATOR_ROUTES = {
   "op.overview": {

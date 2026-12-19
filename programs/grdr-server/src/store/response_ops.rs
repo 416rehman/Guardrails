@@ -16,9 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthContext;
 
-use super::AppState;
 use super::kv::{Expect, tenant_key, tenant_prefix};
 use super::surfaces_exports::{OutboxMode, org_owns_device, org_owns_record, owns_unassigned};
+use super::{AppState, AuditActor};
 
 const NS_SESSION_SPONSORS: &str = "access.session_sponsors";
 
@@ -142,40 +142,41 @@ impl AppState {
         Some(ApprovalRequester { session_id, person })
     }
 
-    pub async fn decide_approval(
+    /// Decides an approval on behalf of an authenticated console or API principal.
+    pub(crate) async fn decide_approval(
         &self,
-        org_id: &str,
         approval_id: &str,
         input: DecideApprovalInput,
-    ) -> Result<ApprovalRequest, CodedError> {
-        self.decide_approval_with_auth(org_id, approval_id, input, None)
-            .await
-    }
-
-    pub(crate) async fn decide_approval_as(
-        &self,
-        approval_id: &str,
-        mut input: DecideApprovalInput,
         auth: &AuthContext,
     ) -> Result<ApprovalRequest, CodedError> {
-        input.actor = Some(auth.principal_id.clone());
-        self.decide_approval_with_auth(&auth.tenant_id, approval_id, input, Some(auth))
+        let actor = AuditActor::from_auth(auth)?;
+        self.decide_approval_by(&auth.tenant_id, approval_id, input, actor, Some(auth))
             .await
     }
 
-    async fn decide_approval_with_auth(
+    /// Decides an approval for a principal the caller already verified outside the console, such
+    /// as a signed chat callback.
+    pub(crate) async fn decide_approval_verified(
         &self,
         org_id: &str,
         approval_id: &str,
         input: DecideApprovalInput,
+        actor: AuditActor,
+    ) -> Result<ApprovalRequest, CodedError> {
+        self.decide_approval_by(org_id, approval_id, input, actor, None)
+            .await
+    }
+
+    async fn decide_approval_by(
+        &self,
+        org_id: &str,
+        approval_id: &str,
+        input: DecideApprovalInput,
+        actor: AuditActor,
         auth: Option<&AuthContext>,
     ) -> Result<ApprovalRequest, CodedError> {
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
-        let actor = auth
-            .map(|a| a.principal_id.clone())
-            .or(input.actor)
-            .unwrap_or_else(|| "console-operator".into());
         let note = input.note.unwrap_or_default();
         let scope = input.scope.unwrap_or(GrantScope::Session);
 
@@ -291,7 +292,10 @@ impl AppState {
                         } else {
                             "approval.denied".into()
                         },
-                        actor,
+                        actor: actor.id,
+                        actor_kind: actor.kind,
+                        acting_as: actor.acting_as,
+                        repeat_count: None,
                         summary,
                         target: decided.id.clone(),
                         org_id: Some(org_id.to_owned()),
@@ -315,12 +319,14 @@ impl AppState {
         Ok(updated)
     }
 
-    pub async fn update_finding(
+    pub(crate) async fn update_finding(
         &self,
-        org_id: &str,
         finding_id: &str,
         input: UpdateFindingInput,
+        auth: &AuthContext,
     ) -> Result<Finding, CodedError> {
+        let actor = AuditActor::from_auth(auth)?;
+        let org_id = auth.tenant_id.as_str();
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let finding = {
@@ -355,7 +361,10 @@ impl AppState {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "finding.lifecycle_updated".into(),
-                    actor: "console-operator".into(),
+                    actor: actor.id,
+                    actor_kind: actor.kind,
+                    acting_as: actor.acting_as,
+                    repeat_count: None,
                     summary: format!(
                         "Updated finding `{}` to {:?}{}",
                         updated.title,
@@ -385,37 +394,17 @@ impl AppState {
         Ok(finding)
     }
 
-    #[allow(dead_code)]
-    pub async fn set_kill_switch(
-        &self,
-        org_id: &str,
-        input: KillSwitchInput,
-    ) -> Result<KillSwitchState, CodedError> {
-        self.set_kill_switch_with_auth(org_id, None, input).await
-    }
-
-    pub(crate) async fn set_kill_switch_as(
+    pub(crate) async fn set_kill_switch(
         &self,
         auth: &AuthContext,
         input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
-        self.set_kill_switch_with_auth(&auth.tenant_id, Some(auth), input)
-            .await
-    }
-
-    async fn set_kill_switch_with_auth(
-        &self,
-        org_id: &str,
-        auth: Option<&AuthContext>,
-        input: KillSwitchInput,
-    ) -> Result<KillSwitchState, CodedError> {
+        let actor = AuditActor::from_auth(auth)?;
+        let org_id = auth.tenant_id.as_str();
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let target_id = input.target_id.clone();
         let scope = input.scope;
-        let actor = auth
-            .map(|a| a.principal_id.clone())
-            .unwrap_or_else(|| "console-operator".into());
         let next = match input.action {
             KillAction::Release => KillSwitchState::Inactive,
             KillAction::Freeze => {
@@ -437,10 +426,7 @@ impl AppState {
             },
         };
         let base_summary = format!("Updated kill switch state: {next:?}");
-        let summary = match auth {
-            Some(ctx) => ctx.with_confirm_note(base_summary),
-            None => base_summary,
-        };
+        let summary = auth.with_confirm_note(base_summary);
 
         {
             let mut guard = self.inner.write().await;
@@ -472,16 +458,17 @@ impl AppState {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "kill_switch.updated".into(),
-                    actor,
+                    actor: actor.id,
+                    actor_kind: actor.kind,
+                    acting_as: actor.acting_as,
+                    repeat_count: None,
                     summary,
                     target: "kill-switch".into(),
                     org_id: Some(org_id.to_owned()),
                 },
             );
             self.persist_store(&guard)?;
-            if let Some(ctx) = auth {
-                ctx.mark_confirm_audit_recorded();
-            }
+            auth.mark_confirm_audit_recorded();
         }
 
         self.emit_live(
@@ -497,18 +484,22 @@ impl AppState {
     /// Records a fallback audit entry when a confirmed tenant call succeeded without emitting one.
     pub(crate) async fn record_confirmed_action_audit(
         &self,
-        org_id: &str,
-        principal_id: &str,
+        auth: &AuthContext,
         method: &str,
         evidence_note: &str,
     ) -> Result<(), CodedError> {
+        let actor = AuditActor::from_auth(auth)?;
+        let org_id = auth.tenant_id.as_str();
         let now = Timestamp::now();
         let entry = AuditEntry {
             policy_change: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: "action.confirmed".into(),
-            actor: principal_id.to_owned(),
+            actor: actor.id,
+            actor_kind: actor.kind,
+            acting_as: actor.acting_as,
+            repeat_count: None,
             summary: format!("{method} confirmed [confirm: {evidence_note}]"),
             target: method.to_owned(),
             org_id: Some(org_id.to_owned()),
@@ -518,7 +509,6 @@ impl AppState {
             storage.upsert_audit_entry(&entry)?;
         }
         guard.audit.insert(0, entry);
-        guard.audit.truncate(super::MAX_RETAINED_EVENTS);
         self.observe_live_feed(&guard);
         self.bump_revision(CollectionKind::AuditEvents);
         Ok(())

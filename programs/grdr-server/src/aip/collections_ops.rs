@@ -179,6 +179,10 @@ pub const AUDIT_FILTERS: &[FilterFieldSpec] = &[
         ty: FilterFieldType::Text,
     },
     FilterFieldSpec {
+        name: "actor_kind",
+        ty: FilterFieldType::Text,
+    },
+    FilterFieldSpec {
         name: "target",
         ty: FilterFieldType::Identifier,
     },
@@ -318,6 +322,7 @@ impl FilterRecord for AuditEntry {
             "timestamp" => Some(FilterValue::Timestamp(self.timestamp)),
             "kind" => Some(FilterValue::Text(self.kind.clone())),
             "actor" => Some(FilterValue::Text(self.actor.clone())),
+            "actor_kind" => Some(FilterValue::Text(self.actor_kind.as_str().to_owned())),
             "target" => Some(FilterValue::Identifier(self.target.clone())),
             _ => None,
         }

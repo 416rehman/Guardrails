@@ -296,6 +296,18 @@ pub struct AuditEntry {
     #[prost(message, optional, boxed, tag = "7")]
     #[serde(alias = "policy_change", skip_serializing_if = "Option::is_none")]
     pub policy_change: Option<Box<PolicyAuditChange>>,
+    #[prost(string, tag = "8")]
+    #[serde(alias = "actor_kind")]
+    pub actor_kind: String,
+    #[prost(string, optional, tag = "9")]
+    #[serde(alias = "acting_as", skip_serializing_if = "Option::is_none")]
+    pub acting_as: Option<String>,
+    #[prost(uint32, tag = "10")]
+    #[serde(alias = "repeat_count")]
+    pub repeat_count: u32,
+    #[prost(string, tag = "11")]
+    #[serde(alias = "target_kind")]
+    pub target_kind: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

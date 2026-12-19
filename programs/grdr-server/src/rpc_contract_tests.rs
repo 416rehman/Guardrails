@@ -1027,7 +1027,6 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
                 approve: true,
                 scope: Some(grant_scope_to_proto(GrantScope::Once)),
                 note: Some("cross-tenant hijack".into()),
-                actor: None,
             })
             .unwrap(),
         ),
@@ -1302,7 +1301,6 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             approve: true,
             scope: Some(grant_scope_to_proto(GrantScope::Once)),
             note: Some("alpha approved".into()),
-            actor: None,
         })
         .unwrap(),
         &[],
@@ -1775,7 +1773,7 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
     state
         .audit_endpoint(
             "device.enrol_denied",
-            "unauthenticated",
+            &crate::store::AuditActor::unauthenticated(),
             "",
             grdr_wire::device_request::DEVICE_NOT_ENROLLED,
         )

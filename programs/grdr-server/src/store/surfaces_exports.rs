@@ -28,7 +28,7 @@ use super::surfaces_comply_seed::ensure_compliance_seeded_for;
 use super::surfaces_holds::push_compliance_audit;
 use super::surfaces_respond_hunts::record_belongs_to_org;
 use super::surfaces_types::DisclosureRecord;
-use super::{AppState, StorageBackend, StoreData};
+use super::{AppState, AuditActor, StorageBackend, StoreData};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OutboxMode {
@@ -344,7 +344,7 @@ impl AppState {
             &auth.tenant_id,
             now,
             "compliance.artifact.exported",
-            actor_label,
+            AuditActor::from_auth(auth)?,
             format!("Exported {filename}"),
             format_norm.clone(),
         );
@@ -478,7 +478,7 @@ impl AppState {
             &auth.tenant_id,
             now,
             "compliance.grc.requested",
-            auth.principal_id.clone(),
+            AuditActor::from_auth(auth)?,
             auth.with_confirm_note(format!(
                 "GRC evidence delivery requested for envelope {envelope_id}"
             )),

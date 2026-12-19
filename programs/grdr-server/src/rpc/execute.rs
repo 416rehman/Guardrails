@@ -233,12 +233,7 @@ impl Call {
             && !call_auth.confirmation.was_audit_recorded()
         {
             state
-                .record_confirmed_action_audit(
-                    &call_auth.tenant_id,
-                    &call_auth.principal_id,
-                    desc.method,
-                    &ev.audit_note(),
-                )
+                .record_confirmed_action_audit(&call_auth, desc.method, &ev.audit_note())
                 .await
                 .map_err(|err| ExecuteFailure::Handler(err.into()))?;
         }

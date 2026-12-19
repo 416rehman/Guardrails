@@ -48,8 +48,6 @@ pub struct DecideApprovalRequest {
     pub scope: Option<i32>,
     #[prost(string, optional, tag = "4")]
     pub note: Option<String>,
-    #[prost(string, optional, tag = "5")]
-    pub actor: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

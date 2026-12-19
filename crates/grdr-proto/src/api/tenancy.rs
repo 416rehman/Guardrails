@@ -90,8 +90,6 @@ pub struct UpdatePrivacyConfigRequest {
     #[prost(bool, optional, tag = "2")]
     #[serde(alias = "user_risk_scoring")]
     pub user_risk_scoring: Option<bool>,
-    #[prost(string, optional, tag = "3")]
-    pub actor: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

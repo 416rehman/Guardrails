@@ -444,14 +444,35 @@ export interface PolicyAuditChange {
   after?: PolicyRuleSnapshot;
 }
 
+export type AuditActorKind =
+  | "person"
+  | "service_account"
+  | "agent_session"
+  | "device"
+  | "anonymous"
+  | "system";
+
 export interface AuditEntry {
   id: string;
   timestamp: string;
   kind: string;
   actor: string;
+  actor_kind: AuditActorKind;
+  /** The organisation a provider member was acting as. */
+  acting_as?: string;
+  /** How many identical routine events this entry stands for; 1 when it stands for one. */
+  repeat_count: number;
   summary: string;
   target: string;
+  /** The console object kind the target names; empty when the target opens no page. */
+  target_kind: string;
   policy_change?: PolicyAuditChange;
+}
+
+/** The period an audit export covers, as RFC 3339 times; an omitted end is open. */
+export interface AuditExportPeriod {
+  from?: string;
+  until?: string;
 }
 
 export interface TrustedKeyInfo {

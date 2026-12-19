@@ -20,7 +20,7 @@ use crate::auth::AuthContext;
 use super::surfaces_exports::{OutboxMode, org_owns_record};
 use super::surfaces_types::{ReviewDecisionOverride, ReviewDecisionState};
 use super::surfaces_why::resolve_rule_meta;
-use super::{AppState, StoreData, is_baseline_rule, resolve_rule_author};
+use super::{AppState, AuditActor, StoreData, is_baseline_rule, resolve_rule_author};
 
 struct ClusterAccum {
     id: String,
@@ -247,7 +247,7 @@ impl AppState {
         }
 
         let now = Timestamp::now();
-        let actor = auth.principal_id.clone();
+        let audit_actor = AuditActor::from_auth(auth)?;
         let note = sanitize_inert_text(req.note.as_deref().unwrap_or(&decision_norm));
 
         let mut guard = self.inner.write().await;
@@ -266,7 +266,10 @@ impl AppState {
                 id: format!("aud_rev_{}", sha256_prefix(&format!("{cluster_id}:{now}"))),
                 timestamp: now,
                 kind: format!("review.{decision_norm}"),
-                actor,
+                actor: audit_actor.id,
+                actor_kind: audit_actor.kind,
+                acting_as: audit_actor.acting_as,
+                repeat_count: None,
                 summary: auth.with_confirm_note(format!(
                     "Review cluster `{}` ({}) marked {}",
                     existing.rule_title, existing.observable_digest, decision_norm

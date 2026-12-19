@@ -11,22 +11,21 @@ use grdr_identity::jwt_keys::{MAX_ACCESS_TOKEN_TTL_SECS, TokenKeyRing};
 use grdr_identity::registry_correlation::Agent365LicenseState;
 use grdr_identity::spiffe::AgentLifecycle;
 use grdr_identity::standards_adapters::{SecurityEventToken, TokenStatusList};
+use grdr_model::CodedError;
 use grdr_model::error::{
     CODE_CONFLICT, CODE_NOT_FOUND, CODE_POLICY_DENIED, CODE_STORE_CORRUPT, CODE_STORE_IO,
     CODE_UNAUTHORIZED,
 };
-use grdr_model::{AuditEntry, CodedError};
 use grdr_proto::common::ErrorClass;
 use jiff::Timestamp;
 use tokio::sync::RwLock;
-use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::auth::{AuthContext, AuthPlane};
 use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, CODE_API_INTERNAL, ConnectCode,
 };
-use crate::store::AppState;
+use crate::store::{AppState, AuditActor};
 
 use super::ledger::TokenUseLedger;
 use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
@@ -149,23 +148,20 @@ impl FederationState {
         &self,
         org_id: &str,
         kind: &str,
-        actor: &str,
+        actor: &AuditActor,
         summary: String,
         target: String,
     ) -> Result<(), FedError> {
         let mut guard = self.app.inner.write().await;
         guard.audit.insert(
             0,
-            AuditEntry {
-                policy_change: None,
-                id: format!("aud-{}", Uuid::now_v7().simple()),
-                kind: kind.to_owned(),
-                actor: actor.to_owned(),
-                summary,
+            actor.entry(
+                Timestamp::now(),
+                kind,
                 target,
-                timestamp: Timestamp::now(),
-                org_id: Some(org_id.to_owned()),
-            },
+                summary,
+                Some(org_id.to_owned()),
+            ),
         );
         self.app.persist_store(&guard).map_err(|err| {
             FedError(ApiError::from_coded(CodedError::new(
@@ -385,8 +381,10 @@ pub fn console_caller(auth: Option<&AuthContext>) -> Result<&AuthContext, FedErr
     Ok(ctx)
 }
 
-pub fn auth_actor(auth: Option<&AuthContext>) -> &str {
-    auth.map_or("federation", |ctx| ctx.principal_id.as_str())
+/// The authenticated principal a federation change is recorded under; a call with none is refused.
+pub fn audit_actor(auth: Option<&AuthContext>) -> Result<AuditActor, FedError> {
+    let ctx = auth.ok_or_else(|| api_unauthorized("authenticated principal required"))?;
+    AuditActor::from_auth(ctx).map_err(|err| FedError(ApiError::from_coded(err)))
 }
 
 pub fn api_bad_request(msg: &str) -> FedError {

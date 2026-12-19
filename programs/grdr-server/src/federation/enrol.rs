@@ -8,21 +8,21 @@ use base64::engine::general_purpose::STANDARD as B64;
 use grdr_identity::attest::BootKeyCertificate;
 use grdr_identity::jwt_keys::MAX_FEDERATION_TOKEN_TTL_SECS;
 use grdr_model::enrolment::DeviceAdmission;
-use grdr_model::{AuditEntry, CodedError, DeploymentKey, Device, InstallProfile};
+use grdr_model::{CodedError, DeploymentKey, Device, InstallProfile};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::AuthContext;
 use crate::device_auth::require_device_administrator;
+use crate::store::AuditActor;
 use crate::store::device_credentials::initial_admission;
 
 use super::enrol_json::{
     MAX_HARDWARE_ATTESTATION_BYTES, has_forbidden_control_bytes, parse_hardware_attestation_payload,
 };
 use super::runtime::{
-    api_bad_request, api_conflict, api_denied, api_internal, api_not_found, auth_actor,
-    console_caller,
+    api_bad_request, api_conflict, api_denied, api_internal, api_not_found, console_caller,
 };
 use super::types::{
     EnrolledDeviceRecord, EnrolmentMethod, FedError, FederationState, ServerEnrolmentState,
@@ -206,19 +206,16 @@ pub async fn admit_deployment_key(
         revert_admitted_store(&st, &mut store_guard, &dev.device_id, prev_owner, &rollback);
         return Err(err);
     }
-    let entry = AuditEntry {
-        id: format!("aud-{}", Uuid::now_v7().simple()),
-        kind: "connect.enrol.deployment_key".into(),
-        actor: auth_actor(auth.as_deref()).to_owned(),
-        summary: format!(
+    let entry = AuditActor::device(dev.device_id.clone()).entry(
+        now,
+        "connect.enrol.deployment_key",
+        dev.device_id.clone(),
+        format!(
             "Enrolled device `{}` via deployment key (profile={:?}, state={:?})",
             dev.device_id, dev.profile, dev.state
         ),
-        target: dev.device_id.clone(),
-        timestamp: now,
-        org_id: Some(ctx.tenant_id.clone()),
-        policy_change: None,
-    };
+        Some(ctx.tenant_id.clone()),
+    );
     if let Err(err) = st.app.append_endpoint_audit(&mut store_guard, &[entry]) {
         rt.tenant_mut(&ctx.tenant_id)
             .enrolled_devices

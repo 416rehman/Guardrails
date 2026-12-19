@@ -628,3 +628,212 @@ desc = "Notification title for the periodic compliance digest"
 max = 32
 risk = "normal"
 msg = "Compliance digest"
+
+["console.audit.filter_actor"]
+desc = "Audit log filter label: the person, account or device that acted"
+max = 32
+risk = "normal"
+msg = "Who acted"
+
+["console.audit.filter_actor_hint"]
+desc = "Audit log filter placeholder for the who-acted field"
+max = 40
+risk = "normal"
+msg = "Name or ID"
+
+["console.audit.filter_action"]
+desc = "Audit log filter label: the kind of action recorded"
+max = 32
+risk = "normal"
+msg = "Action"
+
+["console.audit.filter_action_hint"]
+desc = "Audit log filter placeholder for the action field; the example is an action identifier and stays English"
+max = 48
+risk = "normal"
+msg = "For example policy.rule"
+
+["console.audit.filter_target"]
+desc = "Audit log filter label: the object the action was about"
+max = 32
+risk = "normal"
+msg = "Target"
+
+["console.audit.filter_target_hint"]
+desc = "Audit log filter placeholder for the target field"
+max = 48
+risk = "normal"
+msg = "ID of a rule, device or user"
+
+["console.audit.filter_actor_kind"]
+desc = "Audit log filter label: what kind of account acted"
+max = 32
+risk = "normal"
+msg = "Kind of account"
+
+["console.audit.filter_from"]
+desc = "Audit log filter label: first day of the period shown"
+max = 24
+risk = "normal"
+msg = "From"
+
+["console.audit.filter_until"]
+desc = "Audit log filter label: last day of the period shown"
+max = 24
+risk = "normal"
+msg = "Until"
+
+["console.audit.clear_filters"]
+desc = "Audit log button that removes every filter"
+max = 32
+risk = "normal"
+msg = "Clear filters"
+
+["console.audit.actor_kind.all"]
+desc = "Audit log filter option: entries from every kind of account"
+max = 32
+risk = "normal"
+msg = "All accounts"
+
+["console.audit.actor_kind.person"]
+desc = "Audit log: the entry was made by a signed-in person"
+max = 32
+risk = "normal"
+msg = "Person"
+
+["console.audit.actor_kind.service_account"]
+desc = "Audit log: the entry was made by a service account"
+max = 32
+risk = "normal"
+msg = "Service account"
+
+["console.audit.actor_kind.agent_session"]
+desc = "Audit log: the entry was made by an agent session acting for a person"
+max = 32
+risk = "normal"
+msg = "Agent session"
+
+["console.audit.actor_kind.device"]
+desc = "Audit log: the entry was made by an enrolled device"
+max = 32
+risk = "normal"
+msg = "Device"
+
+["console.audit.actor_kind.anonymous"]
+desc = "Audit log: the entry is about a caller that was not signed in"
+max = 32
+risk = "normal"
+msg = "Not signed in"
+
+["console.audit.actor_kind.system"]
+desc = "Audit log: the entry was made by the server itself"
+max = 32
+risk = "normal"
+msg = "Server"
+
+["console.audit.acting_as"]
+desc = "Audit log note under an entry written by provider staff; organisation is the organisation they were acting as"
+max = 64
+risk = "normal"
+msg = "Acting as {$organisation}"
+
+["console.audit.repeat_count"]
+desc = "Audit log badge on an entry that stands for several identical routine events"
+max = 40
+risk = "normal"
+msg = '''
+.input {$count :number}
+.match $count
+one {{{$count} event}}
+* {{{$count} events}}
+'''
+
+["console.audit.no_target"]
+desc = "Audit log cell for an entry that names no object"
+max = 32
+risk = "normal"
+msg = "None"
+
+["console.audit.open_target"]
+desc = "Accessible label of an audit log link that opens the page listing the target; target is an identifier, page is a page title"
+max = 96
+risk = "normal"
+msg = "Open {$target} in {$page}"
+
+["console.audit.export"]
+desc = "Audit log button that downloads the entries of the chosen period"
+max = 32
+risk = "normal"
+msg = "Export this period"
+
+["console.audit.export_failed"]
+desc = "Audit log message when the export could not be downloaded"
+max = 96
+risk = "normal"
+msg = "The export did not finish. Try it again."
+
+["console.audit.error"]
+desc = "Audit log heading when the history could not be loaded"
+max = 64
+risk = "normal"
+msg = "Could not load the audit log"
+
+["console.audit.retry"]
+desc = "Audit log button that loads the history again"
+max = 24
+risk = "normal"
+msg = "Try again"
+
+["console.audit.empty_nothing_yet"]
+desc = "Audit log message when nothing has been recorded yet"
+max = 64
+risk = "normal"
+msg = "Nothing recorded yet"
+
+["console.audit.empty_no_match"]
+desc = "Audit log message when the filters match no entry"
+max = 64
+risk = "normal"
+msg = "No entries match these filters"
+
+["console.audit.empty_no_match_hint"]
+desc = "Audit log hint under the no-match message"
+max = 96
+risk = "normal"
+msg = "Widen the period or clear a filter."
+
+["console.audit.table_label"]
+desc = "Accessible name of the audit log table"
+max = 48
+risk = "normal"
+msg = "Audit log entries"
+
+["console.audit.column_when"]
+desc = "Audit log column heading: when the action happened"
+max = 24
+risk = "normal"
+msg = "When"
+
+["console.audit.column_who"]
+desc = "Audit log column heading: who acted"
+max = 24
+risk = "normal"
+msg = "Who"
+
+["console.audit.column_action"]
+desc = "Audit log column heading: what was done"
+max = 24
+risk = "normal"
+msg = "Action"
+
+["console.audit.column_target"]
+desc = "Audit log column heading: what it was done to"
+max = 24
+risk = "normal"
+msg = "Target"
+
+["console.audit.pager_label"]
+desc = "Accessible name of the audit log pagination"
+max = 48
+risk = "normal"
+msg = "Audit log pages"

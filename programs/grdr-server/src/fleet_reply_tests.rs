@@ -619,13 +619,14 @@ fn a_reported_refusal_is_recorded_on_the_device_and_audited_once() {
                 .iter()
                 .find(|d| d.id == test_device_id("dev-r"))
                 .cloned();
-            let audited = guard
+            let audited: usize = guard
                 .audit
                 .iter()
                 .filter(|a| {
                     a.kind == "device.checkin_refused" && a.target == test_device_id("dev-r")
                 })
-                .count();
+                .map(|a| usize::try_from(a.repeat_count.unwrap_or(1)).unwrap_or(1))
+                .sum();
             (device.and_then(|d| d.last_refusal), audited)
         })
     };
@@ -732,7 +733,7 @@ fn a_device_with_a_fast_clock_still_has_its_refusal_recorded_with_the_time_clamp
 }
 
 #[test]
-fn a_check_in_trims_the_audit_log_to_its_retention_bound() {
+fn a_check_in_never_trims_the_audit_log_by_volume() {
     let fleet = Fleet::start();
     let retained = fleet.runtime.block_on(async {
         let mut guard = fleet.state.inner.write().await;
@@ -743,6 +744,9 @@ fn a_check_in_trims_the_audit_log_to_its_retention_bound() {
             timestamp: Timestamp::now(),
             kind: "test.filler".to_owned(),
             actor: "test".to_owned(),
+            actor_kind: grdr_model::AuditActorKind::Person,
+            acting_as: None,
+            repeat_count: None,
             summary: "filler".to_owned(),
             target: "none".to_owned(),
             org_id: None,
@@ -756,7 +760,7 @@ fn a_check_in_trims_the_audit_log_to_its_retention_bound() {
         .runtime
         .block_on(async { fleet.state.inner.read().await.audit.len() });
     assert!(
-        after <= 500,
+        after >= 700,
         "audit log holds {after} entries after a check-in"
     );
 }
