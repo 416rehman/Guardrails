@@ -55,7 +55,7 @@ reqwest = { workspace = true }
 rusqlite = { workspace = true }
 rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
-saml-rs = { version = "0.8.0", default-features = false, features = ["crypto-rustcrypto"] }
+saml-rs = { version = "0.8.5", default-features = false, features = ["crypto-rustcrypto"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
