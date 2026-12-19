@@ -43,14 +43,6 @@ pub struct IpcProxyDecisionClient {
     timeout_ms: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct IpcPhaseBudgets {
-    connect_ms: u64,
-    handshake_ms: u64,
-    ack_ms: u64,
-    verdict_deadline: Instant,
-}
-
 impl IpcProxyDecisionClient {
     pub fn from_user_defaults(timeout_ms: u64) -> Result<Self, ProxyError> {
         Self::new(Profile::User, None, None, None, timeout_ms)
@@ -229,35 +221,20 @@ fn send_decide_attempt(
     let addr = resolve_service_address(EndpointServiceKind::Decide, profile, endpoint_override)
         .map_err(RoundError::FailClosed)?;
     let policy = client_identity_policy(profile).map_err(RoundError::FailClosed)?;
-    let budgets = compute_budgets(timeout_ms)?;
+    let (ack_deadline, verdict_deadline) = compute_deadlines(timeout_ms)?;
     let mut chan = connect_and_open(
         EndpointServiceKind::Decide,
         &addr,
         profile,
         &policy,
-        &budgets,
+        ack_deadline,
         max_frame_bytes,
     )?;
 
     let frame = build_decide_request_frame(attempt, session_owner, max_frame_bytes)?;
-    let send_timeout = remaining_dur(budgets.verdict_deadline)
-        .ok_or_else(|| RoundError::FailClosed("verdict deadline elapsed".to_string()))?;
-    chan.stream_mut()
-        .configure_io_timeouts(send_timeout, send_timeout)
-        .map_err(|err| RoundError::FailClosed(format!("configure send timeout: {err}")))?;
     chan.send_frame(frame)
         .map_err(|err| RoundError::FailClosed(format!("post-auth send DecideRequest: {err}")))?;
-    let ack_deadline = Instant::now()
-        .checked_add(Duration::from_millis(budgets.ack_ms))
-        .map_or(budgets.verdict_deadline, |d| {
-            d.min(budgets.verdict_deadline)
-        });
-    let verdict = await_verdict(
-        &mut chan,
-        &attempt.id,
-        ack_deadline,
-        budgets.verdict_deadline,
-    )?;
+    let verdict = await_verdict(&mut chan, &attempt.id, ack_deadline, verdict_deadline)?;
     Ok(wire_verdict_to_receipt(attempt, &verdict, now))
 }
 
@@ -273,14 +250,14 @@ fn send_local_request(
     let addr = resolve_service_address(EndpointServiceKind::Local, profile, endpoint_override)
         .map_err(ProxyError::Transport)?;
     let policy = client_identity_policy(profile).map_err(ProxyError::Transport)?;
-    let budgets =
-        compute_budgets(timeout_ms).map_err(|e| ProxyError::Transport(e.into_string()))?;
+    let (ack_deadline, verdict_deadline) =
+        compute_deadlines(timeout_ms).map_err(|e| ProxyError::Transport(e.into_string()))?;
     let mut chan = connect_and_open(
         EndpointServiceKind::Local,
         &addr,
         profile,
         &policy,
-        &budgets,
+        ack_deadline,
         max_frame_bytes,
     )
     .map_err(|e| ProxyError::Transport(e.into_string()))?;
@@ -300,12 +277,8 @@ fn send_local_request(
     chan.send_frame(req_frame)
         .map_err(|e| ProxyError::Transport(format!("send LocalRequest failed: {e}")))?;
 
-    let reply = recv_non_credit_frame(
-        &mut chan,
-        budgets.verdict_deadline,
-        "local IPC deadline elapsed",
-    )
-    .map_err(ProxyError::Transport)?;
+    let reply = recv_non_credit_frame(&mut chan, verdict_deadline, "local IPC deadline elapsed")
+        .map_err(ProxyError::Transport)?;
     match reply.payload {
         Some(WirePayload::LocalResponse(resp)) if resp.request_id == req_id => {
             if !resp.ok {
@@ -334,21 +307,18 @@ impl RoundError {
     }
 }
 
-fn compute_budgets(timeout_ms: u64) -> Result<IpcPhaseBudgets, RoundError> {
-    let (connect_base, read_base) = embedded_limits()
-        .map_or((DEFAULT_ACK_TIMEOUT_MS, MAX_VERDICT_BUDGET_MS), |l| {
-            (l.connect_timeout_ms, l.read_timeout_ms)
-        });
+fn compute_deadlines(timeout_ms: u64) -> Result<(Instant, Instant), RoundError> {
+    let ack_ms = embedded_limits()
+        .map_or(DEFAULT_ACK_TIMEOUT_MS, |l| l.connect_timeout_ms)
+        .min(timeout_ms);
     let now = Instant::now();
+    let ack_deadline = now
+        .checked_add(Duration::from_millis(ack_ms))
+        .ok_or_else(|| RoundError::FailClosed("ack deadline overflow".to_string()))?;
     let verdict_deadline = now
         .checked_add(Duration::from_millis(timeout_ms))
         .ok_or_else(|| RoundError::FailClosed("verdict deadline overflow".to_string()))?;
-    Ok(IpcPhaseBudgets {
-        connect_ms: connect_base.min(timeout_ms),
-        handshake_ms: read_base.min(timeout_ms),
-        ack_ms: connect_base.min(timeout_ms),
-        verdict_deadline,
-    })
+    Ok((ack_deadline, verdict_deadline))
 }
 
 fn connect_and_open(
@@ -356,22 +326,17 @@ fn connect_and_open(
     addr: &LocalEndpointAddress,
     profile: Profile,
     policy: &ClientIdentityPolicy,
-    budgets: &IpcPhaseBudgets,
+    ack_deadline: Instant,
     max_frame_bytes: usize,
 ) -> Result<
     AuthenticatedChannel<ProtoIpcStream<<SystemConnector as Connector>::ConnectedLink>>,
     RoundError,
 > {
     let pre_facts = verify_unix_server_path_pre(addr)?;
-    let connect_deadline = Instant::now()
-        .checked_add(Duration::from_millis(budgets.connect_ms))
-        .map_or(budgets.verdict_deadline, |d| {
-            d.min(budgets.verdict_deadline)
-        });
-    let rem_connect = remaining_dur(connect_deadline)
-        .ok_or_else(|| RoundError::Unreachable("connect deadline".to_string()))?;
+    let rem_connect = remaining_dur(ack_deadline)
+        .ok_or_else(|| RoundError::Unreachable("ack deadline".to_string()))?;
     let rem_ms = u64::try_from(rem_connect.as_millis())
-        .unwrap_or(MAX_VERDICT_BUDGET_MS)
+        .unwrap_or(2_000)
         .max(1);
     let clock = SystemClock::new();
     let wall_now = clock
@@ -381,7 +346,7 @@ fn connect_and_open(
     let link = SystemConnector::default()
         .connect(
             addr,
-            IpcDeadline::from_millis_capped(rem_ms, MAX_VERDICT_BUDGET_MS),
+            IpcDeadline::from_millis_capped(rem_ms, 2_000),
             &FixedTimestampSource::new(wall_now),
         )
         .map_err(|err| match err {
@@ -413,12 +378,7 @@ fn connect_and_open(
         pid: std::process::id(),
         capabilities: vec![cap.to_string()],
     };
-    let open_deadline = Instant::now()
-        .checked_add(Duration::from_millis(budgets.handshake_ms))
-        .map_or(budgets.verdict_deadline, |d| {
-            d.min(budgets.verdict_deadline)
-        });
-    let io_open = remaining_dur(open_deadline)
+    let io_open = remaining_dur(ack_deadline)
         .ok_or_else(|| RoundError::Unreachable("open timeout".to_string()))?;
     let (chan, _ready) = open(
         ProtoIpcStream::with_timeouts(link, io_open, io_open),
@@ -506,28 +466,4 @@ fn validate_verdict_id(
         ));
     }
     Ok(verdict)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compute_budgets_separates_connect_handshake_and_ack_budgets() {
-        let limits = embedded_limits().expect("embedded limits");
-        let before = Instant::now();
-        let default_budgets = compute_budgets(crate::DEFAULT_DECIDE_TIMEOUT_MS).expect("budgets");
-        assert_eq!(default_budgets.connect_ms, limits.connect_timeout_ms);
-        assert_eq!(default_budgets.handshake_ms, limits.read_timeout_ms);
-        assert_eq!(default_budgets.ack_ms, limits.connect_timeout_ms);
-        assert!(
-            default_budgets.verdict_deadline.duration_since(before)
-                >= Duration::from_millis(crate::DEFAULT_DECIDE_TIMEOUT_MS)
-        );
-
-        let tight = compute_budgets(300).expect("tight budgets");
-        assert_eq!(tight.connect_ms, 300);
-        assert_eq!(tight.handshake_ms, 300);
-        assert_eq!(tight.ack_ms, 300);
-    }
 }

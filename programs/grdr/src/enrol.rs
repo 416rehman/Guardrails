@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use clap::Args;
 use grdr_model::enrolment::InstallModeRecord;
 use grdr_model::enrolment_join::JOIN_KEY_ENV;
+use jiff::Timestamp;
 use zeroize::Zeroizing;
 
 use crate::airgap::airgap_verify_flow::{
@@ -21,13 +22,15 @@ use crate::enrol_credential::JoinSources;
 use crate::enrol_join::{JoinOptions, Prompt, execute_join, execute_leave};
 use crate::enrol_output::{print_enrol_error, print_joined, print_lifecycle_output};
 use crate::enrol_state::load_enrolled_server;
-use crate::protect_install::{OsProtectHost, ProtectHost};
+use crate::protect_install::{OsProtectHost, ProtectHost, ServiceExpectation};
 use crate::protect_source::resolve_verified_protect_package;
 
 const CODE_ENROL_INVALID: &str = "GRDR-ENROL-0001";
-const CODE_ENROL_PROTECT_NO_SOURCE: &str = "GRDR-ENROL-0011";
-const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0012";
-const CODE_ENROL_PROTECT_ACTIVATE: &str = "GRDR-ENROL-0013";
+pub(crate) const CODE_ENROL_SERVICE_UNREACHABLE: &str = "GRDR-ENROL-0007";
+pub(crate) const CODE_ENROL_PROTECT_NO_SOURCE: &str = "GRDR-ENROL-0011";
+pub(crate) const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0012";
+pub(crate) const CODE_ENROL_PROTECT_ACTIVATE: &str = "GRDR-ENROL-0013";
+pub(crate) const CODE_ENROL_PROTECT_STATE_NOT_SAVED: &str = "GRDR-ENROL-0014";
 
 #[derive(Debug, Clone)]
 pub struct ProtectOptions {
@@ -57,6 +60,14 @@ pub struct ProtectOutcome {
     pub source_display: String,
     pub package_sha256: String,
     pub verification_detail: String,
+    /// Set when Protected mode is active but the rollback state could not be recorded.
+    pub state_warning: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct ProtectWarning<'a> {
+    code: &'static str,
+    message: &'a str,
 }
 
 #[derive(serde::Serialize)]
@@ -71,6 +82,8 @@ struct ProtectJsonPayload<'a> {
     device_id: Option<&'a str>,
     daemon_version: Option<&'a str>,
     next_step: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<ProtectWarning<'a>>,
 }
 
 /// `grdr join <server>`: the one command every deployment path runs.
@@ -114,38 +127,55 @@ pub struct LeaveCliArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct ProtectCliArgs {
+    /// Install this `.msi`, `.pkg`, `.deb` or `.rpm` file, after checking it against its Sigstore bundle or a pinned TUF chain.
     #[arg(long)]
     pub package: Option<PathBuf>,
+    /// Use the package in this directory or air-gap bundle instead of the configured update source.
     #[arg(long)]
     pub from: Option<PathBuf>,
+    /// The Sigstore bundle for `--package`; defaults to `<package>.sigstore.json` beside it.
     #[arg(long)]
     pub bundle: Option<PathBuf>,
+    /// A Sigstore trusted root file to verify `--package` against, in place of the one built into this release.
     #[arg(long)]
     pub trusted_root: Option<PathBuf>,
+    /// `sha256` hex digest the `--trusted-root` file must have.
     #[arg(long)]
     pub trusted_root_sha256: Option<String>,
+    /// The `sha256` digest of the air-gap bundle manifest, to accept its terms.
     #[arg(long)]
     pub accept_terms: Option<String>,
+    /// The TUF root fingerprint to trust, confirmed out of band.
     #[arg(long)]
     pub expected_fingerprint: Option<String>,
+    /// A TUF root file to trust instead of the one built into this release; needs `--expected-fingerprint`.
     #[arg(long)]
     pub root: Option<PathBuf>,
+    /// TUF `timestamp.json` for verifying `--package` offline.
     #[arg(long)]
     pub tuf_timestamp: Option<PathBuf>,
+    /// TUF `snapshot.json` for verifying `--package` offline.
     #[arg(long)]
     pub tuf_snapshot: Option<PathBuf>,
+    /// TUF `targets.json` for verifying `--package` offline.
     #[arg(long)]
     pub tuf_targets: Option<PathBuf>,
+    /// The operating system signature file for `--package`; when given, the package must match it.
     #[arg(long)]
     pub platform_sig: Option<PathBuf>,
+    /// Whether fetching the package may reach the network (`standard`) or only the `--allow` list (`isolated`).
     #[arg(long, value_enum, default_value_t = NetworkMode::Standard)]
     pub network_mode: NetworkMode,
+    /// A host the package fetch may reach when `--network-mode isolated`; repeat for more.
     #[arg(long = "allow")]
     pub allow: Vec<String>,
+    /// Install the verified package and switch to Protected mode. Without it, only verify.
     #[arg(long, default_value_t = false)]
     pub apply: bool,
+    /// Keep the verification state (rollback watermarks) in this directory.
     #[arg(long)]
     pub state_dir: Option<PathBuf>,
+    /// Print the result as JSON.
     #[arg(long, default_value_t = false)]
     pub json: bool,
 }
@@ -153,7 +183,12 @@ pub struct ProtectCliArgs {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EnrolCliError {
     #[error("{CODE_ENROL_INVALID}: I/O error on `{path}`: {detail}")]
-    Io { path: String, detail: String },
+    Io {
+        path: String,
+        detail: String,
+        /// The OS refused access; carried from the failure site, never read back from `detail`.
+        denied: bool,
+    },
     #[error("{CODE_ENROL_INVALID}: {0}")]
     Invalid(String),
     #[error("{CODE_ENROL_PROTECT_NO_SOURCE}: {0}")]
@@ -171,6 +206,9 @@ pub enum EnrolCliError {
     /// The Guardrails service refused or could not finish the change; the text carries its code.
     #[error("{0}")]
     Service(String),
+    /// The Guardrails service could not be reached at all; the text says how to start it.
+    #[error("{CODE_ENROL_SERVICE_UNREACHABLE}: {0}")]
+    ServiceUnreachable(String),
 }
 
 impl Default for ProtectOptions {
@@ -271,6 +309,13 @@ pub fn run_protect_command(opts: &ProtectOptions, json: bool) -> ExitCode {
                     next_step: (!outcome.applied).then_some(
                         "Run `grdr protect --apply` to install and activate Protected mode.",
                     ),
+                    warning: outcome
+                        .state_warning
+                        .as_deref()
+                        .map(|message| ProtectWarning {
+                            code: CODE_ENROL_PROTECT_STATE_NOT_SAVED,
+                            message,
+                        }),
                 };
                 return emit_json_success("enrol.protect", &payload, None, ExitStatusCode::Success);
             }
@@ -279,6 +324,9 @@ pub fn run_protect_command(opts: &ProtectOptions, json: bool) -> ExitCode {
                     "Protected mode is active (verified from {}; daemon confirms Protected).",
                     outcome.source_label
                 );
+                if let Some(message) = &outcome.state_warning {
+                    eprintln!("{CODE_ENROL_PROTECT_STATE_NOT_SAVED}: {message}");
+                }
             } else {
                 println!(
                     "Verified system package from {} ({}; sha256 {}). Pass `--apply` to install and activate Protected mode.",
@@ -308,13 +356,22 @@ pub fn execute_protect_with_host(
             source_display: verified.source_display,
             package_sha256: verified.package_sha256,
             verification_detail: verified.verification_detail,
+            state_warning: None,
         });
     }
+    let expect = ServiceExpectation {
+        not_before: Timestamp::now(),
+        version: verified.expected_version.clone(),
+    };
     host.run_package_installer(&verified)?;
-    let install_mode = host.confirm_service_protected()?;
-    if let Some(pending) = verified.pending_commit {
-        pending.commit()?;
-    }
+    let install_mode = host.confirm_service_protected(&expect)?;
+    // Protected mode is already active here, so a failure to record the rollback state is a
+    // warning, not a failed protect.
+    let state_warning = verified.pending_commit.and_then(|pending| {
+        pending.commit().err().map(|err| {
+            format!("Protected mode is active, but the verification state was not saved ({err}); run `grdr protect --apply` again to record it")
+        })
+    });
     Ok(ProtectOutcome {
         applied: true,
         install_mode: Some(install_mode),
@@ -322,6 +379,7 @@ pub fn execute_protect_with_host(
         source_display: verified.source_display,
         package_sha256: verified.package_sha256,
         verification_detail: verified.verification_detail,
+        state_warning,
     })
 }
 
@@ -352,16 +410,19 @@ fn collect_regular_rel_paths(root: &Path, current: &Path) -> Result<Vec<String>,
     let entries = fs::read_dir(current).map_err(|e| EnrolCliError::Io {
         path: current.display().to_string(),
         detail: e.to_string(),
+        denied: crate::fs_safe::IoCause::is_permission_denied(&e),
     })?;
     for entry in entries {
         let entry = entry.map_err(|e| EnrolCliError::Io {
             path: current.display().to_string(),
             detail: e.to_string(),
+            denied: crate::fs_safe::IoCause::is_permission_denied(&e),
         })?;
         let path = entry.path();
         let meta = fs::symlink_metadata(&path).map_err(|e| EnrolCliError::Io {
             path: path.display().to_string(),
             detail: e.to_string(),
+            denied: crate::fs_safe::IoCause::is_permission_denied(&e),
         })?;
         if meta.file_type().is_symlink() {
             continue;
@@ -384,7 +445,6 @@ mod tests {
     use grdr_model::enrolment::{
         CaptureLevel, DeviceLifecycleState, ENROLMENT_RECORD_FILE, FleetTrust,
     };
-    use jiff::Timestamp;
 
     #[test]
     fn protect_refuses_a_bare_package_without_a_verified_bundle() {
@@ -469,6 +529,7 @@ mod tests {
             uuid::Uuid::now_v7().simple()
         ));
         fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("install.toml"), "[updates]\nenabled = false\n").unwrap();
         let err = execute_protect(&ProtectOptions {
             apply: true,
             state_dir: Some(dir.clone()),
@@ -523,6 +584,7 @@ mod tests {
 
         fn confirm_service_protected(
             &self,
+            _expect: &ServiceExpectation,
         ) -> Result<grdr_model::enrolment::InstallModeRecord, EnrolCliError> {
             self.confirmed.set(self.confirmed.get().saturating_add(1));
             self.confirm_res.clone()
@@ -646,6 +708,7 @@ mod tests {
             uuid::Uuid::now_v7().simple()
         ));
         fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("install.toml"), "[updates]\nenabled = false\n").unwrap();
 
         let err = execute_protect(&ProtectOptions {
             state_dir: Some(dir.clone()),
@@ -659,7 +722,7 @@ mod tests {
         assert!(text.contains("--from"), "{text}");
         assert!(text.contains("install.toml"), "{text}");
         assert!(
-            fs::read_dir(&dir).unwrap().next().is_none(),
+            fs::read_dir(&dir).unwrap().count() == 1,
             "no file may be created on missing source"
         );
 
@@ -736,7 +799,7 @@ mod tests {
         fs::write(
             state_dir.join("install.toml"),
             format!(
-                "[updates]\nenabled = true\nsources = [\"dir:{}\"]\nroot_fingerprint = \"{root_fp}\"\n",
+                "[updates]\nenabled = true\nsources = [\"dir:{}\"]\n",
                 mirror.display().to_string().replace('\\', "\\\\")
             ),
         )
@@ -745,6 +808,7 @@ mod tests {
         let ok_cfg = execute_protect_with_host(
             &ProtectOptions {
                 root: Some(root_path.clone()),
+                expected_fingerprint: Some(root_fp.clone()),
                 state_dir: Some(state_dir.clone()),
                 apply: true,
                 ..ProtectOptions::default()
@@ -932,6 +996,64 @@ mod tests {
         assert_eq!(rec.device_id, "dev-x");
         assert_eq!(rec.daemon_version, "0.9.9");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    struct BlockStateHost {
+        inner: FakeProtectHost,
+        block: PathBuf,
+    }
+
+    impl ProtectHost for BlockStateHost {
+        fn run_package_installer(
+            &self,
+            package: &crate::protect_source::VerifiedProtectPackage,
+        ) -> Result<(), EnrolCliError> {
+            self.inner.run_package_installer(package)?;
+            fs::write(&self.block, b"not a directory").unwrap();
+            Ok(())
+        }
+
+        fn confirm_service_protected(
+            &self,
+            expect: &ServiceExpectation,
+        ) -> Result<grdr_model::enrolment::InstallModeRecord, EnrolCliError> {
+            self.inner.confirm_service_protected(expect)
+        }
+    }
+
+    #[test]
+    fn failing_to_save_state_after_activation_is_a_warning_not_a_failed_protect() {
+        let dir = crate::fs_safe::private_test_base_dir().join(format!(
+            "grdr-protect-state-warning-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let ext = crate::protect_source::HostPackagePlatform::current_candidates()[0].extension();
+        let mirror = dir.join("tuf-mirror");
+        let (root_path, root_fp, _) =
+            build_test_tuf_pkg_dir(&mirror, &format!("grdr-warn{ext}"), b"tuf-bin");
+        let state = dir.join("tuf-state");
+        let host = BlockStateHost {
+            inner: FakeProtectHost::succeeding(),
+            block: state.clone(),
+        };
+        let outcome = execute_protect_with_host(
+            &ProtectOptions {
+                from: Some(mirror),
+                root: Some(root_path),
+                expected_fingerprint: Some(root_fp),
+                state_dir: Some(state),
+                apply: true,
+                ..ProtectOptions::default()
+            },
+            &host,
+        )
+        .expect("an active Protected install is not reported as a failure");
+        assert!(outcome.applied);
+        assert!(outcome.install_mode.is_some());
+        assert!(outcome.state_warning.is_some());
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -19,12 +19,11 @@ use reqwest::blocking::Client;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 use crate::egress::{NetworkMode, check_destination_allowed};
-use crate::enrol::{EnrolCliError, ProtectOptions};
+use crate::enrol::{
+    CODE_ENROL_PROTECT_NO_SOURCE, CODE_ENROL_PROTECT_VERIFY, EnrolCliError, ProtectOptions,
+};
 use crate::protect_source::verify_err;
 use crate::version::LocalInstallConfig;
-
-const CODE_ENROL_PROTECT_NO_SOURCE: &str = "GRDR-ENROL-0011";
-const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0012";
 
 #[derive(Debug)]
 pub(crate) struct PinnedRemoteOrigin {

@@ -11,10 +11,8 @@ use grdr_wire::data_dirs::data_dirs;
 use grdr_wire::limits::EmbeddedLimits;
 
 use crate::brand::cli_limits;
-use crate::enrol::EnrolCliError;
+use crate::enrol::{CODE_ENROL_PROTECT_VERIFY, EnrolCliError};
 use crate::fs_safe::read_bounded_utf8;
-
-const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0012";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnrolmentRootPins {
@@ -93,7 +91,7 @@ pub fn load_enrolment_root_pins(state_dir: &Path) -> Result<EnrolmentRootPins, E
                 detail: format!("permission denied reading `{}`: {err}", path.display()),
             })
         }
-        Err(err) => Err(io_err(&path, &err.to_string())),
+        Err(err) => Err(io_err(&path, &err)),
     }
 }
 
@@ -107,30 +105,21 @@ pub fn load_enrolled_server(state_dir: Option<&Path>) -> Option<String> {
     }
 }
 
-pub(crate) fn is_permission_denied_detail(detail: &str) -> bool {
-    let lower = detail.to_ascii_lowercase();
-    lower.contains("permission denied")
-        || lower.contains("access is denied")
-        || lower.contains("operation not permitted")
-        || lower.contains("os error 5)")
-        || lower.contains("os error 13)")
-}
-
 fn map_fs_safe_err(path: &Path, err: crate::fs_safe::FsSafeError) -> EnrolCliError {
-    if matches!(&err, crate::fs_safe::FsSafeError::Io { detail, .. } if is_permission_denied_detail(detail))
-    {
+    if crate::fs_safe::IoCause::is_permission_denied(&err) {
         return EnrolCliError::ProtectRefused {
             code: CODE_ENROL_PROTECT_VERIFY,
             detail: err.to_string(),
         };
     }
-    io_err(path, &err.to_string())
+    io_err(path, &err)
 }
 
-fn io_err(path: &Path, detail: &str) -> EnrolCliError {
+fn io_err<C: crate::fs_safe::IoCause + ?Sized>(path: &Path, cause: &C) -> EnrolCliError {
     EnrolCliError::Io {
         path: path.display().to_string(),
-        detail: detail.to_owned(),
+        detail: cause.to_string(),
+        denied: cause.is_permission_denied(),
     }
 }
 
@@ -196,7 +185,7 @@ mod tests {
                     ));
                 }
                 let raw = read_bounded_utf8(&path, limits()?.enrolment_record_max_bytes)
-                    .map_err(|e| io_err(&path, &e.to_string()))?;
+                    .map_err(|e| io_err(&path, &e))?;
                 SignedEnrolmentRecord::extract_record(raw.as_bytes())
                     .map_err(EnrolCliError::Invalid)
             }
@@ -218,7 +207,7 @@ mod tests {
                     updated_at: Timestamp::now(),
                 })
             }
-            Err(e) => Err(io_err(&path, &e.to_string())),
+            Err(e) => Err(io_err(&path, &e)),
         }
     }
 

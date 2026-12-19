@@ -8,13 +8,13 @@ use grdr_model::enrolment::DeviceLifecycleState;
 
 use crate::cli_contract::{CliErrorDetail, emit_json_error};
 use crate::cli_term::ExitStatusCode;
-use crate::enrol::EnrolCliError;
+use crate::enrol::{
+    CODE_ENROL_PROTECT_ACTIVATE, CODE_ENROL_PROTECT_NO_SOURCE, CODE_ENROL_PROTECT_VERIFY,
+    CODE_ENROL_SERVICE_UNREACHABLE, EnrolCliError,
+};
 use crate::enrol_join::{JoinOutcome, Joined};
 
 const CODE_ENROL_INVALID: &str = "GRDR-ENROL-0001";
-const CODE_ENROL_PROTECT_NO_SOURCE: &str = "GRDR-ENROL-0011";
-const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0012";
-const CODE_ENROL_PROTECT_ACTIVATE: &str = "GRDR-ENROL-0013";
 
 pub(crate) fn print_joined(joined: &Joined, json: bool) -> ExitCode {
     if json {
@@ -93,8 +93,8 @@ fn classify_enrol_error(err: &EnrolCliError) -> (ExitStatusCode, CliErrorDetail)
                 fix: "Check the CLI arguments, paths, and options with `--help`.",
             },
         ),
-        EnrolCliError::Io { detail, .. } => {
-            if crate::enrol_state::is_permission_denied_detail(detail) {
+        EnrolCliError::Io { denied, .. } => {
+            if *denied {
                 (
                     ExitStatusCode::Refused,
                     CliErrorDetail {
@@ -176,6 +176,17 @@ fn classify_enrol_error(err: &EnrolCliError) -> (ExitStatusCode, CliErrorDetail)
             },
         ),
         EnrolCliError::Service(text) => classify_service_error(text, msg),
+        EnrolCliError::ServiceUnreachable(_) => (
+            ExitStatusCode::Unreachable,
+            CliErrorDetail {
+                code: CODE_ENROL_SERVICE_UNREACHABLE,
+                reason: "SERVICE_UNREACHABLE",
+                class: "UNAVAILABLE",
+                message: msg,
+                message_id: "SERVICE_UNREACHABLE",
+                fix: "Start the daemon and run `grdr doctor` to verify its status.",
+            },
+        ),
         EnrolCliError::Egress(egress_err) => match egress_err {
             crate::egress::EgressError::OutsideIsolatedAllowList { .. } => (
                 ExitStatusCode::Refused,
@@ -240,7 +251,7 @@ fn classify_service_error(text: &str, msg: String) -> (ExitStatusCode, CliErrorD
                 fix: "Check the enrolment credential or server fingerprint and retry.",
             },
         )
-    } else if text.starts_with("GRDR-ENROL-0007") || text.contains("not reachable") {
+    } else if text.starts_with("GRDR-ENROL-0007") {
         (
             ExitStatusCode::Unreachable,
             CliErrorDetail {
@@ -305,6 +316,7 @@ mod tests {
         let (io_status, io_detail) = classify_enrol_error(&EnrolCliError::Io {
             path: "/var/lib/grdr/state".to_owned(),
             detail: "disk full".to_owned(),
+            denied: false,
         });
         assert_eq!(io_status, ExitStatusCode::NegativeAnswer);
         assert_eq!(io_detail.code, "GRDR-ENROL-0001");
@@ -312,9 +324,22 @@ mod tests {
 
         let (perm_status, perm_detail) = classify_enrol_error(&EnrolCliError::Io {
             path: "/var/lib/grdr/state".to_owned(),
-            detail: "Permission denied (os error 13)".to_owned(),
+            detail: "localized refusal text".to_owned(),
+            denied: true,
         });
         assert_eq!(perm_status, ExitStatusCode::Refused);
         assert_eq!(perm_detail.reason, "PERMISSION_DENIED");
+
+        let (unreach_status, unreach_detail) = classify_enrol_error(
+            &EnrolCliError::ServiceUnreachable("the service is not reachable".to_owned()),
+        );
+        assert_eq!(unreach_status, ExitStatusCode::Unreachable);
+        assert_eq!(unreach_detail.code, CODE_ENROL_SERVICE_UNREACHABLE);
+
+        let (other_status, other_detail) = classify_enrol_error(&EnrolCliError::Service(
+            "the daemon says this is not reachable from here".to_owned(),
+        ));
+        assert_eq!(other_status, ExitStatusCode::NegativeAnswer);
+        assert_eq!(other_detail.reason, "SERVICE_ERROR");
     }
 }

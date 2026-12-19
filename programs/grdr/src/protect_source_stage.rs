@@ -36,6 +36,8 @@ pub struct VerifiedProtectPackage {
     pub source_label: &'static str,
     pub source_display: String,
     pub verification_detail: String,
+    /// The release the package carries, when the verified source declares it.
+    pub expected_version: Option<String>,
     pub pending_commit: Option<PendingProtectCommit>,
     pub(crate) _staging: Option<TempStagingGuard>,
 }
@@ -160,13 +162,9 @@ pub(crate) fn verify_err(err: impl ToString) -> EnrolCliError {
 }
 
 pub(crate) fn map_airgap_err(err: crate::airgap::AirgapCliError) -> EnrolCliError {
-    if matches!(
-        &err,
-        crate::airgap::AirgapCliError::Io { detail, .. }
-            if crate::enrol_state::is_permission_denied_detail(detail)
-    ) {
+    if matches!(&err, crate::airgap::AirgapCliError::Io { denied: true, .. }) {
         return EnrolCliError::ProtectRefused {
-            code: "GRDR-ENROL-0012",
+            code: crate::enrol::CODE_ENROL_PROTECT_VERIFY,
             detail: err.to_string(),
         };
     }
@@ -190,6 +188,7 @@ pub(crate) fn stage_verified_package(
         source_label,
         source_display,
         verification_detail,
+        expected_version: None,
         pending_commit: None,
         _staging: staging,
     })

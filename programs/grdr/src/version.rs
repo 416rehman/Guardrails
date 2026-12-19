@@ -23,7 +23,9 @@ use crate::brand::brand_paths;
 use crate::cli_contract::emit_json_success;
 use crate::cli_term::{ExitStatusCode, TermKit, detect_install_profile};
 use crate::egress::NetworkMode;
-pub use crate::version_install::load_local_install_config;
+pub use crate::version_install::{
+    load_local_install_config, load_local_install_config_for_protect,
+};
 use crate::version_install::{load_release_manifest_summary, load_slot_journal_summary};
 
 pub const VERSION_SCHEMA_VERSION: &str = "grdr.version.v1";

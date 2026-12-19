@@ -1010,6 +1010,10 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
 
     let no_src_dir = dir.join("protect-no-source");
     fs::create_dir_all(&no_src_dir)?;
+    fs::write(
+        no_src_dir.join("install.toml"),
+        "[updates]\nenabled = false\n",
+    )?;
     let no_src = run_cli(
         &["protect", "--state-dir", p_str(&no_src_dir)?, "--json"],
         &dir,
@@ -1030,7 +1034,7 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         "protect with no source must emit GRDR-ENROL-0011 naming package sources",
     )?;
     check(
-        fs::read_dir(&no_src_dir)?.next().is_none(),
+        fs::read_dir(&no_src_dir)?.count() == 1,
         "protect with no source must write no files",
     )?;
 

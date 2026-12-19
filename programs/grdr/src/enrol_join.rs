@@ -369,7 +369,7 @@ where
 
 fn service_unreachable(err: &str) -> EnrolCliError {
     let brand = crate::brand::brand_short_name();
-    EnrolCliError::Service(format!(
+    EnrolCliError::ServiceUnreachable(format!(
         "the {brand} service is not reachable ({err}); start it and try again"
     ))
 }

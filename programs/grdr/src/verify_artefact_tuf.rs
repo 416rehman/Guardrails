@@ -494,6 +494,7 @@ pub fn read_file_bounded(path: &Path, max: u64) -> Result<Vec<u8>, AirgapCliErro
     read_bounded_regular(path, max).map_err(|e| AirgapCliError::Io {
         path: path.display().to_string(),
         detail: e.to_string(),
+        denied: crate::fs_safe::IoCause::is_permission_denied(&e),
     })
 }
 

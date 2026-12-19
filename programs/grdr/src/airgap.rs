@@ -113,7 +113,12 @@ pub struct AirgapRootReport {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AirgapCliError {
     #[error("GRDR-AIRGAP-0001: I/O failure on `{path}`: {detail}")]
-    Io { path: String, detail: String },
+    Io {
+        path: String,
+        detail: String,
+        /// The OS refused access; carried from the failure site, never read back from `detail`.
+        denied: bool,
+    },
     #[error("GRDR-AIRGAP-0002: {0}")]
     InvalidInput(String),
     #[error("GRDR-AIRGAP-0005: pack {pack:?}, file {file:?}: {detail}")]

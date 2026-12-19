@@ -392,7 +392,7 @@ mod tests {
                         role: TufRole::Targets,
                         pack_kind: PackKind::SchemaPolicy,
                         signer_class: SignerClass::ProjectContent,
-                        version: "0.1.0".to_owned(),
+                        version: env!("CARGO_PKG_VERSION").to_owned(),
                         generation: 1,
                         sha256: pkg_sha.clone(),
                         length: u64::try_from(verified_bytes.len()).unwrap(),

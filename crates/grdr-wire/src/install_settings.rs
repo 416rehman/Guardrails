@@ -113,6 +113,25 @@ pub fn load_install_settings_with_trust(
     layers: &[(PathBuf, InstallConfigLayerTrust)],
     profile: InstallProfile,
 ) -> InstallSettings {
+    load_install_settings_layers(layers, profile, false)
+}
+
+/// Like [`load_install_settings_with_trust`], but a user-writable layer can never choose the
+/// trust anchor (`updates.root_fingerprint`, `updates.project_root`, PGP keyring), whatever the
+/// install profile. Used where the settings select what an elevated install will trust.
+#[must_use]
+pub fn load_install_settings_user_layers_untrusted_for_anchors(
+    layers: &[(PathBuf, InstallConfigLayerTrust)],
+    profile: InstallProfile,
+) -> InstallSettings {
+    load_install_settings_layers(layers, profile, true)
+}
+
+fn load_install_settings_layers(
+    layers: &[(PathBuf, InstallConfigLayerTrust)],
+    profile: InstallProfile,
+    strip_user_trust_anchors: bool,
+) -> InstallSettings {
     let mut merged = InstallSettings::default();
     for (path, trust) in layers {
         if let Some(raw) = read_regular_bounded_utf8(path, MAX_INSTALL_CONFIG_BYTES) {
@@ -129,6 +148,10 @@ pub fn load_install_settings_with_trust(
             if profile == InstallProfile::Protected && *trust == InstallConfigLayerTrust::UserLayer
             {
                 strip_security_tagged_keys(&mut parsed);
+            } else if strip_user_trust_anchors && *trust == InstallConfigLayerTrust::UserLayer {
+                parsed.updates_root_fingerprint = None;
+                parsed.project_root_path = None;
+                parsed.pgp_keyring_path = None;
             }
             if parsed == InstallSettings::default() {
                 continue;
@@ -389,6 +412,32 @@ mod tests {
             ),
             UpdateAuthority::Image
         );
+    }
+
+    #[test]
+    fn user_layer_cannot_choose_trust_anchor_when_anchors_are_untrusted() {
+        let dir = std::env::temp_dir().join(format!("grdr-anchor-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create dir");
+        let user = dir.join("user.toml");
+        let os = dir.join("os.toml");
+        fs::write(
+            &user,
+            "[updates]\nenabled = false\nroot_fingerprint = \"aabb\"\nproject_root = \"root.json\"\n",
+        )
+        .expect("write user");
+        fs::write(&os, "[updates]\nroot_fingerprint = \"ccdd\"\n").expect("write os");
+        let layers = [
+            (user, InstallConfigLayerTrust::UserLayer),
+            (os, InstallConfigLayerTrust::OsProtected),
+        ];
+        let loaded =
+            load_install_settings_user_layers_untrusted_for_anchors(&layers, InstallProfile::User);
+        assert_eq!(loaded.updates_root_fingerprint.as_deref(), Some("ccdd"));
+        assert!(loaded.project_root_path.is_none());
+        assert_eq!(loaded.updates_enabled, Some(false));
+        let plain = load_install_settings_with_trust(&layers, InstallProfile::User);
+        assert_eq!(plain.updates_root_fingerprint.as_deref(), Some("aabb"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

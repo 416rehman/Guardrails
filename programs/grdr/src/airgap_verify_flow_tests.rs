@@ -967,3 +967,50 @@ fn pinned_root_changes_only_through_a_signed_rotation() {
 
 #[path = "airgap_trust_anchor_tests.rs"]
 mod trust_anchor_tests;
+
+#[test]
+fn deferred_commit_refuses_to_overwrite_a_journal_advanced_by_a_concurrent_import() {
+    let base = std::env::temp_dir().join(format!(
+        "grdr-airgap-defer-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let packs_dir = setup_packs(&base);
+    let authority = create_authority(&base.join("authority"), "ceremony-1").unwrap();
+    let state_dir = base.join("state");
+
+    let v1_tar = base.join("grdr-airgap-1.0.0.tar");
+    let mut v1_req = request(&packs_dir, &v1_tar, "1.0.0");
+    v1_req.base.tuf_version = 2;
+    let v1 = build_with_authority(&v1_req, &authority).unwrap();
+    let v2_tar = base.join("grdr-airgap-2.0.0.tar");
+    let mut v2_req = request(&packs_dir, &v2_tar, "2.0.0");
+    v2_req.base.tuf_version = 3;
+    let v2 = build_with_authority(&v2_req, &authority).unwrap();
+
+    let (_, _, pending) = verify_airgap_tar_deferred(&AirgapVerifyRequest {
+        override_root: Some(&authority.root_path),
+        expected_fingerprint: Some(&authority.fingerprint),
+        state_dir: Some(&state_dir),
+        accept_terms_digest: Some(&v1.manifest_sha256),
+        ..AirgapVerifyRequest::new(&v1_tar, "op-1")
+    })
+    .unwrap();
+    let pending = pending.expect("state_dir yields a pending commit");
+
+    verify_airgap_tar(&AirgapVerifyRequest {
+        override_root: Some(&authority.root_path),
+        expected_fingerprint: Some(&authority.fingerprint),
+        state_dir: Some(&state_dir),
+        accept_terms_digest: Some(&v2.manifest_sha256),
+        ..AirgapVerifyRequest::new(&v2_tar, "op-2")
+    })
+    .unwrap();
+    let advanced = load_airgap_journal(&state_dir).unwrap();
+
+    assert!(matches!(
+        pending.commit(),
+        Err(AirgapCliError::InvalidInput(_))
+    ));
+    assert_eq!(load_airgap_journal(&state_dir).unwrap(), advanced);
+    let _ = fs::remove_dir_all(&base);
+}

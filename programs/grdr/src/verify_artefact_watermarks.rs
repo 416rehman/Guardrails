@@ -70,6 +70,7 @@ pub(crate) fn load_watermarks(state_dir: &Path) -> Result<ArtefactTufWatermarks,
     if !path_exists_nofollow(&p).map_err(|e| AirgapCliError::Io {
         path: p.display().to_string(),
         detail: e.to_string(),
+        denied: crate::fs_safe::IoCause::is_permission_denied(&e),
     })? {
         return Ok(ArtefactTufWatermarks::default());
     }
@@ -153,10 +154,12 @@ pub(super) fn persist_watermarks_with_binaries(
     ensure_safe_dir_all(state_dir, true).map_err(|e| AirgapCliError::Io {
         path: state_dir.display().to_string(),
         detail: e.to_string(),
+        denied: crate::fs_safe::IoCause::is_permission_denied(&e),
     })?;
     let _lock = acquire_state_dir_lock(state_dir).map_err(|e| AirgapCliError::Io {
         path: state_dir.display().to_string(),
         detail: e.to_string(),
+        denied: crate::fs_safe::IoCause::is_permission_denied(&e),
     })?;
     let mut wm = load_watermarks(state_dir)?;
     check_watermarks(&wm, root, ts, snap, targets)?;
@@ -185,6 +188,7 @@ pub(super) fn persist_watermarks_with_binaries(
         AirgapCliError::Io {
             path: state_dir.display().to_string(),
             detail: e.to_string(),
+            denied: crate::fs_safe::IoCause::is_permission_denied(&e),
         }
     })
 }

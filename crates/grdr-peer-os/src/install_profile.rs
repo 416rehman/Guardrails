@@ -13,7 +13,44 @@ pub fn scm_probes_indicate_running_protected(probes: &[Option<ScmServiceProbe>])
     probes.iter().flatten().any(|probe| probe.running)
 }
 
-/// Checks whether the Protected service is actively running or its verified Unix socket accepts connections.
+/// Returns `true` when any Windows SCM probe found the daemon service installed, running or not.
+#[must_use]
+pub fn scm_probes_indicate_installed_protected(probes: &[Option<ScmServiceProbe>]) -> bool {
+    probes.iter().any(Option::is_some)
+}
+
+/// A directory only the OS owner can change: not a link, root-owned and not group or world
+/// writable on Unix. A stopped daemon leaves these behind, so they still mark a Protected install.
+#[must_use]
+pub fn trusted_protected_dir_exists(path: &Path) -> bool {
+    if crate::fs_open::check_no_ancestor_symlinks(path).is_err() {
+        return false;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        meta.uid() == 0 && (meta.mode() & 0o022) == 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn protected_data_dir_is_trusted() -> bool {
+    grdr_wire::data_dirs::data_dirs(grdr_wire::peer_auth::Profile::Protected)
+        .is_some_and(|dirs| trusted_protected_dir_exists(&dirs.data_dir))
+}
+
+/// Checks whether a Protected install is present: the daemon service is installed (even when
+/// stopped), its verified Unix socket accepts connections, or the root-owned Protected run or
+/// data directory exists.
 #[must_use]
 pub fn protected_endpoint_or_service_present(
     windows_daemon_service: &str,
@@ -22,19 +59,29 @@ pub fn protected_endpoint_or_service_present(
     #[cfg(windows)]
     {
         let _ = protected_unix_socket;
-        if windows_daemon_service.trim().is_empty() {
-            return false;
+        if !windows_daemon_service.trim().is_empty() {
+            let probes = crate::scm_probe::probe_scm_services(&[windows_daemon_service]);
+            if scm_probes_indicate_installed_protected(&probes) {
+                return true;
+            }
         }
-        let probes = crate::scm_probe::probe_scm_services(&[windows_daemon_service]);
-        scm_probes_indicate_running_protected(&probes)
+        protected_data_dir_is_trusted()
     }
     #[cfg(unix)]
     {
         let _ = windows_daemon_service;
-        let Some(socket_path) = protected_unix_socket else {
-            return false;
-        };
-        unix_socket_is_trusted_and_live(socket_path)
+        if let Some(socket_path) = protected_unix_socket {
+            if unix_socket_is_trusted_and_live(socket_path) {
+                return true;
+            }
+            if socket_path
+                .parent()
+                .is_some_and(trusted_protected_dir_exists)
+            {
+                return true;
+            }
+        }
+        protected_data_dir_is_trusted()
     }
     #[cfg(not(any(windows, unix)))]
     {
@@ -109,16 +156,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stopped_windows_service_does_not_count_as_active_protected_service() {
+    fn stopped_windows_service_counts_as_installed_but_not_running() {
         let stopped = [Some(ScmServiceProbe {
             state_code: 1,
             pid: None,
             running: false,
         })];
         assert!(!scm_probes_indicate_running_protected(&stopped));
+        assert!(scm_probes_indicate_installed_protected(&stopped));
 
         let absent = [None];
         assert!(!scm_probes_indicate_running_protected(&absent));
+        assert!(!scm_probes_indicate_installed_protected(&absent));
 
         let running = [Some(ScmServiceProbe {
             state_code: 4,
@@ -126,6 +175,17 @@ mod tests {
             running: true,
         })];
         assert!(scm_probes_indicate_running_protected(&running));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_owned_dir_is_not_a_trusted_protected_dir() {
+        let dir = std::env::temp_dir().join(format!("grdr-trusted-dir-{}", std::process::id()));
+        let _ = crate::fs_open::create_private_dir_all(&dir);
+        let is_root = crate::unix_path::current_effective_ids().is_some_and(|(euid, _)| euid == 0);
+        assert_eq!(trusted_protected_dir_exists(&dir), is_root);
+        assert!(!trusted_protected_dir_exists(&dir.join("missing")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

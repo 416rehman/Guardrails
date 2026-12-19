@@ -42,6 +42,7 @@ pub struct AirgapVerifyRequest<'a> {
 pub struct PendingAirgapState {
     state_dir: PathBuf,
     anchor: ResolvedTrustAnchor,
+    base_journal: AirgapStateJournal,
     journal: AirgapStateJournal,
     bundle_id: String,
     security_floor: Option<String>,
@@ -66,12 +67,22 @@ impl<'a> AirgapVerifyRequest<'a> {
 }
 
 impl PendingAirgapState {
+    /// Writes the verified journal under the state lock, but only when the journal on disk is
+    /// still the one verification started from. A concurrent import that advanced it keeps its
+    /// watermarks: this commit refuses instead of overwriting them with a stale copy.
     pub fn commit(self) -> Result<(), AirgapCliError> {
         let _state_lock =
             acquire_state_dir_lock(&self.state_dir).map_err(|e| AirgapCliError::Io {
                 path: self.state_dir.display().to_string(),
                 detail: e.to_string(),
+                denied: crate::fs_safe::IoCause::is_permission_denied(&e),
             })?;
+        if load_airgap_journal(&self.state_dir)? != self.base_journal {
+            return Err(AirgapCliError::InvalidInput(
+                "air-gap rollback state changed while the package was installing; the existing watermarks were kept, re-run the import to record this bundle"
+                    .to_owned(),
+            ));
+        }
         self.write_committed()
     }
 
@@ -145,6 +156,7 @@ fn verify_airgap_tar_core(
                 acquire_state_dir_lock(dir).map_err(|e| AirgapCliError::Io {
                     path: dir.display().to_string(),
                     detail: e.to_string(),
+                    denied: crate::fs_safe::IoCause::is_permission_denied(&e),
                 })
             })
             .transpose()?
@@ -189,10 +201,11 @@ fn verify_airgap_tar_core(
     let external_yanks = load_yanks_for_verify(req.state_dir, req.yanks_file)?;
     let mut combined_halts = req.external_halts.to_vec();
     combined_halts.extend(yanks_to_halts(&external_yanks));
-    let mut journal = match req.state_dir {
+    let base_journal = match req.state_dir {
         Some(dir) => load_airgap_journal(dir)?,
         None => AirgapStateJournal::default(),
     };
+    let mut journal = base_journal.clone();
     let tuf_chain = embedded_tuf_chain(&parsed)?;
     let outcome = verify_airgap_bundle(
         &mut trust,
@@ -237,6 +250,7 @@ fn verify_airgap_tar_core(
         let state = PendingAirgapState {
             state_dir: dir.to_path_buf(),
             anchor: resolved_anchor,
+            base_journal,
             journal,
             bundle_id: outcome.bundle_id.clone(),
             security_floor: security_floor.map(str::to_owned),

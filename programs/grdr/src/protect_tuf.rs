@@ -129,10 +129,8 @@ where
         cfg.update_sources.clone()
     } else if !cfg.update_sources.is_empty() {
         cfg.update_sources.clone()
-    } else if cfg.updates_enabled == Some(true) {
-        embedded_tuf_origins_from_dist()?
     } else {
-        return Err(no_package_source_error());
+        embedded_tuf_origins_from_dist()?
     };
 
     let mut last_unavailable: Option<EnrolCliError> = None;
@@ -158,7 +156,10 @@ where
 }
 
 pub(crate) fn load_protect_install_config(state_dir: Option<&Path>) -> LocalInstallConfig {
-    crate::version::load_local_install_config(crate::cli_term::detect_install_profile(), state_dir)
+    crate::version::load_local_install_config_for_protect(
+        crate::cli_term::detect_install_profile(),
+        state_dir,
+    )
 }
 
 pub(crate) fn resolve_effective_tuf_pin_and_state_dir(
@@ -380,6 +381,7 @@ fn verify_tuf_origin_package(
         synced.binaries.as_ref().map(|b| &b.signed.targets),
         &synced.targets.signed.targets,
     )?;
+    let target_version = desc.version.clone();
     validate_archive_rel_path(&target_rel).map_err(verify_err)?;
     let target_candidates =
         build_target_candidates(&target_rel, &desc.sha256, snapshot_policy).map_err(verify_err)?;
@@ -413,6 +415,7 @@ fn verify_tuf_origin_package(
         format!("TUF verified target `{target_rel}`"),
         Some(staging),
     )?;
+    pkg.expected_version = Some(target_version);
     pkg.pending_commit = Some(PendingProtectCommit::TufWatermarks(pending_wm));
     Ok(pkg)
 }
@@ -665,7 +668,7 @@ mod tests {
                 role: TufRole::Targets,
                 pack_kind: grdr_update::PackKind::SchemaPolicy,
                 signer_class: grdr_update::SignerClass::ProjectContent,
-                version: "0.2.0".to_owned(),
+                version: env!("CARGO_PKG_VERSION").to_owned(),
                 generation: 1,
                 sha256: sha.clone(),
                 length: u64::try_from(payload.len()).unwrap(),
@@ -847,8 +850,11 @@ mod tests {
         fs::write(
             state_dir.join("install.toml"),
             format!(
-                "[updates]\nenabled = true\nroot_fingerprint = \"{root_fp}\"\nsources = [\n  \"dir:{}\",\n  \"dir:{}\"\n]\n",
-                dir.join("absent-mirror").display().to_string().replace('\\', "\\\\"),
+                "[updates]\nenabled = true\nsources = [\n  \"dir:{}\",\n  \"dir:{}\"\n]\n",
+                dir.join("absent-mirror")
+                    .display()
+                    .to_string()
+                    .replace('\\', "\\\\"),
                 mirror.display().to_string().replace('\\', "\\\\"),
             ),
         )
@@ -856,6 +862,7 @@ mod tests {
 
         let verified = resolve_from_configured_update_source(&ProtectOptions {
             state_dir: Some(state_dir),
+            expected_fingerprint: Some(root_fp),
             ..ProtectOptions::default()
         })
         .expect("updates.sources list with missing primary + valid dir: fallback must verify");
@@ -1056,6 +1063,73 @@ mod tests {
     }
 
     #[test]
+    fn user_writable_install_toml_cannot_choose_the_trust_anchor_for_protect() {
+        let dir = crate::fs_safe::private_test_base_dir().join(format!(
+            "grdr-protect-anchor-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        ensure_safe_dir_all(&dir, false).unwrap();
+        fs::write(
+            dir.join("install.toml"),
+            "[updates]\nenabled = false\nroot_fingerprint = \"fp_attacker\"\nproject_root = \"attacker-root.json\"\n",
+        )
+        .unwrap();
+        let cfg = load_protect_install_config(Some(&dir));
+        assert_eq!(cfg.updates_root_fingerprint, None);
+        assert_eq!(cfg.project_root_path, None);
+        assert_eq!(
+            cfg.updates_enabled,
+            Some(false),
+            "non-anchor keys still apply"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unset_updates_enabled_falls_back_to_embedded_sources() {
+        let cfg = LocalInstallConfig::default();
+        assert_eq!(cfg.updates_enabled, None);
+        let mut tried = 0_u32;
+        let err = resolve_from_configured_update_source_with(
+            &ProtectOptions::default(),
+            &cfg,
+            |_, _, _| {
+                tried += 1;
+                Err(EnrolCliError::ProtectSourceUnavailable(
+                    "offline".to_owned(),
+                ))
+            },
+        )
+        .expect_err("every embedded source is unavailable");
+        assert!(
+            tried > 0,
+            "embedded dist sources were never consulted: {err:?}"
+        );
+    }
+
+    #[test]
+    fn disabled_updates_or_empty_explicit_sources_offer_no_source() {
+        let off = LocalInstallConfig {
+            updates_enabled: Some(false),
+            ..LocalInstallConfig::default()
+        };
+        let empty = LocalInstallConfig {
+            update_sources_presence: UpdateSourcesPresence::Explicit,
+            ..LocalInstallConfig::default()
+        };
+        for cfg in [off, empty] {
+            let err = resolve_from_configured_update_source_with(
+                &ProtectOptions::default(),
+                &cfg,
+                |_, _, _| panic!("no source may be contacted"),
+            )
+            .expect_err("no source");
+            assert_eq!(err.to_string(), no_package_source_error().to_string());
+        }
+    }
+
+    #[test]
     fn relative_dir_source_resolves_against_defining_config_path_across_merged_files() {
         let dir = crate::fs_safe::private_test_base_dir().join(format!(
             "grdr-protect-relsrc-{}",
@@ -1190,9 +1264,9 @@ mod tests {
                         rel,
                         TargetDescriptor {
                             role: TufRole::Binaries,
-                            pack_kind: grdr_update::PackKind::SchemaPolicy,
+                            pack_kind: grdr_update::PackKind::Binary,
                             signer_class: grdr_update::SignerClass::ProjectContent,
-                            version: format!("0.{bin_ver}.0"),
+                            version: env!("CARGO_PKG_VERSION").to_owned(),
                             generation: bin_ver,
                             sha256: sha,
                             length: u64::try_from(payload.len()).unwrap(),

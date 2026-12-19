@@ -49,6 +49,8 @@ fn protect_with_no_source_exits_nonzero_with_coded_error_and_changes_no_file()
     let dir = scratch_dir("nosrc")?;
     let state_dir = dir.join("state");
     fs::create_dir_all(&state_dir)?;
+    let install_toml = state_dir.join("install.toml");
+    fs::write(&install_toml, "[updates]\nenabled = false\n")?;
 
     for args in [
         vec!["protect", "--state-dir"],
@@ -82,7 +84,7 @@ fn protect_with_no_source_exits_nonzero_with_coded_error_and_changes_no_file()
         {
             return Err(format!("error must name the three package sources: {combined}").into());
         }
-        if fs::read_dir(&state_dir)?.next().is_some() {
+        if fs::read_dir(&state_dir)?.count() != 1 || !install_toml.is_file() {
             return Err("missing-source `grdr protect` must not create any files".into());
         }
     }

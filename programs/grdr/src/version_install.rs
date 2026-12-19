@@ -74,6 +74,20 @@ pub fn load_local_install_config(
     from_wire_install_settings(settings)
 }
 
+/// Install config for `grdr protect`: user-writable layers cannot pick the trust anchor.
+#[must_use]
+pub fn load_local_install_config_for_protect(
+    profile: InstallProfile,
+    state_dir: Option<&Path>,
+) -> LocalInstallConfig {
+    let layers = install_config_layers(profile, state_dir);
+    let settings =
+        grdr_wire::install_settings::load_install_settings_user_layers_untrusted_for_anchors(
+            &layers, profile,
+        );
+    from_wire_install_settings(settings)
+}
+
 #[must_use]
 pub fn load_slot_journal_summary(
     profile: InstallProfile,

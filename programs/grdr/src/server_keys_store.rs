@@ -275,7 +275,7 @@ impl KeyStore {
                     .rewrap_verified(self.port.as_ref(), &names)
                     .map_err(|e| with_rewrap_hint(e, root_version))?;
                 self.write_rewrapped_set(&next).map_err(|e| match e {
-                    AirgapCliError::Io { path, detail } => io_err(
+                    AirgapCliError::Io { path, detail, .. } => io_err(
                         Path::new(&path),
                         &format!(
                             "{detail}; root key is already at version {root_version}, run `grdr server keys rotate-root --rewrap-only` to finish"

@@ -29,7 +29,12 @@ use zeroize::Zeroize;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FsSafeError {
     #[error("GRDR-FS-0001: I/O error on `{path}`: {detail}")]
-    Io { path: String, detail: String },
+    Io {
+        path: String,
+        detail: String,
+        /// The OS refused access; carried from the failure site, never read back from `detail`.
+        denied: bool,
+    },
     #[error("GRDR-FS-0002: symlink or unsafe path component refused at `{0}`")]
     SymlinkForbidden(String),
     #[error("GRDR-FS-0003: file `{path}` violates size or permission policy: {detail}")]
@@ -46,6 +51,42 @@ enum DirLockAccess {
 
 pub struct StateDirLock {
     _file: fs::File,
+}
+
+/// A failure that remembers whether the OS refused access, so callers classify by kind and
+/// never by reading the localized message.
+pub(crate) trait IoCause: std::fmt::Display {
+    fn is_permission_denied(&self) -> bool;
+}
+
+impl IoCause for std::io::Error {
+    fn is_permission_denied(&self) -> bool {
+        self.kind() == std::io::ErrorKind::PermissionDenied
+    }
+}
+
+impl IoCause for str {
+    fn is_permission_denied(&self) -> bool {
+        false
+    }
+}
+
+impl IoCause for String {
+    fn is_permission_denied(&self) -> bool {
+        false
+    }
+}
+
+impl IoCause for grdr_peer_os::PeerError {
+    fn is_permission_denied(&self) -> bool {
+        false
+    }
+}
+
+impl IoCause for FsSafeError {
+    fn is_permission_denied(&self) -> bool {
+        matches!(self, Self::Io { denied: true, .. })
+    }
 }
 
 pub fn path_exists_nofollow(path: &Path) -> Result<bool, FsSafeError> {
@@ -75,7 +116,7 @@ pub fn path_exists_nofollow(path: &Path) -> Result<bool, FsSafeError> {
                 Ok(true)
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(err) => Err(io_err(path, &err.to_string())),
+            Err(err) => Err(io_err(path, &err)),
         }
     }
 }
@@ -107,7 +148,7 @@ pub fn is_regular_file_nofollow(path: &Path) -> Result<bool, FsSafeError> {
                 Ok(meta.is_file())
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(err) => Err(io_err(path, &err.to_string())),
+            Err(err) => Err(io_err(path, &err)),
         }
     }
 }
@@ -152,7 +193,7 @@ fn acquire_dir_lock_with_access(
             Some(meta)
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(io_err(&lock_path, &err.to_string())),
+        Err(err) => return Err(io_err(&lock_path, &err)),
     };
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true);
@@ -163,12 +204,8 @@ fn acquire_dir_lock_with_access(
     }
     apply_nofollow_flags(&mut opts);
     apply_private_rw_flags(&mut opts);
-    let file = opts
-        .open(&lock_path)
-        .map_err(|e| io_err(&lock_path, &e.to_string()))?;
-    let handle_meta = file
-        .metadata()
-        .map_err(|e| io_err(&lock_path, &e.to_string()))?;
+    let file = opts.open(&lock_path).map_err(|e| io_err(&lock_path, &e))?;
+    let handle_meta = file.metadata().map_err(|e| io_err(&lock_path, &e))?;
     if is_symlink_or_reparse(&handle_meta) || !handle_meta.is_file() {
         return Err(FsSafeError::SymlinkForbidden(
             lock_path.display().to_string(),
@@ -222,7 +259,7 @@ pub fn reject_symlinks_on_existing_prefixes(path: &Path) -> Result<(), FsSafeErr
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
-            Err(err) => return Err(io_err(&acc, &err.to_string())),
+            Err(err) => return Err(io_err(&acc, &err)),
         }
     }
     Ok(())
@@ -253,7 +290,7 @@ pub fn ensure_private_target_dir(dir: &Path) -> Result<(), FsSafeError> {
     ensure_safe_dir_all(dir, true)?;
     grdr_peer_os::fs_open::create_private_dir_all(dir)
         .map(|_| ())
-        .map_err(|e| io_err(dir, &e.to_string()))
+        .map_err(|e| io_err(dir, &e))
 }
 
 /// Creates a new owner-only file (`0600`, or a private DACL on Windows) without following links.
@@ -262,7 +299,7 @@ pub fn create_private_file(path: &Path) -> Result<fs::File, FsSafeError> {
     opts.read(true).write(true).create_new(true);
     apply_nofollow_flags(&mut opts);
     apply_private_rw_flags(&mut opts);
-    let file = opts.open(path).map_err(|e| io_err(path, &e.to_string()))?;
+    let file = opts.open(path).map_err(|e| io_err(path, &e))?;
     set_private_file_handle_mode(path, &file)?;
     Ok(file)
 }
@@ -273,9 +310,9 @@ pub fn restrict_private_file(path: &Path) -> Result<(), FsSafeError> {
     opts.read(true).write(true);
     apply_nofollow_flags(&mut opts);
     apply_private_rw_flags(&mut opts);
-    let file = opts.open(path).map_err(|e| io_err(path, &e.to_string()))?;
+    let file = opts.open(path).map_err(|e| io_err(path, &e))?;
     set_private_file_handle_mode(path, &file)?;
-    file.sync_all().map_err(|e| io_err(path, &e.to_string()))
+    file.sync_all().map_err(|e| io_err(path, &e))
 }
 
 pub fn read_bounded_regular(path: &Path, max_bytes: u64) -> Result<Vec<u8>, FsSafeError> {
@@ -283,7 +320,7 @@ pub fn read_bounded_regular(path: &Path, max_bytes: u64) -> Result<Vec<u8>, FsSa
     {
         let file = grdr_peer_os::unix_local_fs::open_nofollow_read_checked(path)
             .map_err(map_unix_fs_err)?;
-        let meta = file.metadata().map_err(|e| io_err(path, &e.to_string()))?;
+        let meta = file.metadata().map_err(|e| io_err(path, &e))?;
         if meta.len() > max_bytes {
             return Err(FsSafeError::PolicyViolation {
                 path: path.display().to_string(),
@@ -306,7 +343,7 @@ pub(super) fn read_file_bounded(
     let mut raw = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut raw)
-        .map_err(|e| io_err(path, &e.to_string()))?;
+        .map_err(|e| io_err(path, &e))?;
     if u64::try_from(raw.len()).unwrap_or(u64::MAX) > max_bytes {
         raw.zeroize();
         return Err(FsSafeError::PolicyViolation {
@@ -337,7 +374,7 @@ pub fn append_regular_nofollow(path: &Path, bytes: &[u8]) -> Result<(), FsSafeEr
             Some(meta)
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(io_err(path, &err.to_string())),
+        Err(err) => return Err(io_err(path, &err)),
     };
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
@@ -348,8 +385,8 @@ pub fn append_regular_nofollow(path: &Path, bytes: &[u8]) -> Result<(), FsSafeEr
     }
     apply_nofollow_flags(&mut opts);
     apply_private_append_flags(&mut opts);
-    let mut file = opts.open(path).map_err(|e| io_err(path, &e.to_string()))?;
-    let handle_meta = file.metadata().map_err(|e| io_err(path, &e.to_string()))?;
+    let mut file = opts.open(path).map_err(|e| io_err(path, &e))?;
+    let handle_meta = file.metadata().map_err(|e| io_err(path, &e))?;
     if is_symlink_or_reparse(&handle_meta) || !handle_meta.is_file() {
         return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
     }
@@ -359,7 +396,7 @@ pub fn append_regular_nofollow(path: &Path, bytes: &[u8]) -> Result<(), FsSafeEr
     set_private_file_handle_mode(path, &file)?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
-        .map_err(|e| io_err(path, &e.to_string()))
+        .map_err(|e| io_err(path, &e))
 }
 
 pub fn atomic_write_bytes(
@@ -402,7 +439,7 @@ pub fn verify_regular_non_reparse(path: &Path) -> Result<(), FsSafeError> {
     #[cfg(not(unix))]
     {
         reject_symlinks_on_existing_prefixes(path)?;
-        let meta = fs::symlink_metadata(path).map_err(|e| io_err(path, &e.to_string()))?;
+        let meta = fs::symlink_metadata(path).map_err(|e| io_err(path, &e))?;
         if is_symlink_or_reparse(&meta) || !meta.is_file() {
             return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
         }
@@ -444,16 +481,21 @@ pub(super) fn map_unix_fs_err(err: grdr_peer_os::unix_local_fs::UnixFsError) -> 
         grdr_peer_os::unix_local_fs::UnixFsError::SymlinkOrUnsafe(detail) => {
             FsSafeError::SymlinkForbidden(detail)
         }
-        grdr_peer_os::unix_local_fs::UnixFsError::Io { path, detail, .. } => {
-            FsSafeError::Io { path, detail }
-        }
+        grdr_peer_os::unix_local_fs::UnixFsError::Io {
+            path, detail, kind, ..
+        } => FsSafeError::Io {
+            path,
+            detail,
+            denied: kind == std::io::ErrorKind::PermissionDenied,
+        },
     }
 }
 
-pub(super) fn io_err(path: &Path, detail: &str) -> FsSafeError {
+pub(super) fn io_err<C: IoCause + ?Sized>(path: &Path, cause: &C) -> FsSafeError {
     FsSafeError::Io {
         path: path.display().to_string(),
-        detail: detail.to_owned(),
+        detail: cause.to_string(),
+        denied: cause.is_permission_denied(),
     }
 }
 
