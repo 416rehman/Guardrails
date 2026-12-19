@@ -27,6 +27,8 @@ mod render;
 mod replay;
 mod request;
 mod request_ctx;
+mod schedule;
+mod schedule_yaml;
 mod session_eval;
 mod signals;
 mod signals_scan;
@@ -79,11 +81,17 @@ pub(crate) use lint_scan::{
 pub use matrix::{degrade_verdict, derive_verdict, effective_timelock_allowance};
 pub use pack_meta::{load_cedar_policy_pack_from_dir, load_signed_cedar_policy_pack_from_dir};
 pub use render::{render_rule_cedar, validate_cedar_rule};
-pub use replay::{FourBucketReplayResult, ReplayAttemptRecord, replay_pack_4bucket, replay_rule};
+pub use replay::{
+    FourBucketReplayResult, ReplayAttemptRecord, replay_pack_4bucket,
+    replay_pack_4bucket_with_windows, replay_rule,
+};
 pub use request::{
     ActorKind, AssuranceHints, CedarRequest, ContextField, CredUseMode, McpRequestHints,
     RequestBuildOptions, SessionFreezeState, SkillRequestMeta, VerificationHints,
     build_cedar_request_with_options,
+};
+pub use schedule::{
+    ScheduleContext, ScheduleWindow, ScheduleWindowCatalog, default_schedule_window_catalog,
 };
 pub use verdict::{VerdictEvalConfig, VerdictEvalOutput, resolve_verdict};
 pub use views::{
@@ -132,6 +140,8 @@ pub enum PolicyError {
     LimitsUnavailable {
         source: grdr_schema::limits::LimitsError,
     },
+    #[error("GRDR-POL-0013: invalid schedule window `{window}`: {detail}")]
+    ScheduleInvalid { window: String, detail: String },
 }
 
 pub struct ReceiptDigestInput<'a> {
@@ -483,6 +493,9 @@ fn build_receipt(
         root_session_id: None,
     }
 }
+
+#[cfg(test)]
+mod schedule_tests;
 
 #[cfg(test)]
 mod tests_wave1;
