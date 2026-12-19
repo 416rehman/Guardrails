@@ -11,7 +11,10 @@ import { checkBatchAuditDue, resolveAuditStateDir } from "./batch-audit.mjs";
 import { fetchLatestMain, pruneWorktree } from "./worktree.mjs";
 
 export const DEFAULT_GH_TIMEOUT_MS = 120_000;
-const DEFAULT_GH_MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+const DEFAULT_GH_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
+const OPEN_PR_LIST_LIMIT = "200";
+const PR_SNAPSHOT_FIELDS =
+  "number,state,title,body,isDraft,isCrossRepository,baseRefName,mergeable,mergeStateStatus,headRefName,headRefOid,labels,statusCheckRollup";
 const GH_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const HEX_SHA_RE = /^[0-9a-f]{7,64}$/i;
 const GIT_FORBIDDEN_REF_CHARS_RE = /[\x00-\x20\x7f~^:?*\[\\]|@\{/;
@@ -277,18 +280,9 @@ function removeFixQueueEntry(stateDir, prNum) {
 
 async function processPrEntry(entry, { stateDir, repoRoot, ghRepo, env }) {
   const prNum = validatePositiveInt(entry?.pr, "entry.pr");
-  const raw = await runGh(
-    [
-      "pr",
-      "view",
-      String(prNum),
-      "--json",
-      "number,state,title,body,isDraft,isCrossRepository,baseRefName,mergeable,mergeStateStatus,headRefName,headRefOid,labels,statusCheckRollup",
-    ],
-    ghRepo,
-    { env },
-  );
-  const snap = JSON.parse(raw);
+  const snap = entry.snapshot
+    ? entry.snapshot
+    : JSON.parse(await runGh(["pr", "view", String(prNum), "--json", PR_SNAPSHOT_FIELDS], ghRepo, { env }));
   const decision = classifyPrAction(snap);
   if (decision.action === "skip") {
     if (snap.state !== "OPEN" || decision.reason === "release-pr") {
@@ -387,15 +381,19 @@ export async function runMergeQueueOnce({
     } catch {}
   }
 
-  if (includeOpen) {
+  const shouldBatchList = includeOpen || tasksByPr.size > 0;
+  if (shouldBatchList) {
     try {
       const open = JSON.parse(
-        await runGh(["pr", "list", "--state", "open", "--limit", "50", "--json", "number,isDraft,headRefName,labels"], ghRepo, { env }),
+        await runGh(["pr", "list", "--state", "open", "--limit", OPEN_PR_LIST_LIMIT, "--json", PR_SNAPSHOT_FIELDS], ghRepo, { env }),
       );
       for (const item of open) {
         const prNum = parsePositiveIntOrNull(item?.number);
-        if (prNum && shouldIncludeOpenPr(item) && !tasksByPr.has(prNum)) {
-          tasksByPr.set(prNum, { pr: prNum });
+        if (!prNum) continue;
+        if (tasksByPr.has(prNum)) {
+          tasksByPr.get(prNum).snapshot = item;
+        } else if (includeOpen && shouldIncludeOpenPr(item)) {
+          tasksByPr.set(prNum, { pr: prNum, snapshot: item });
         }
       }
     } catch {}
