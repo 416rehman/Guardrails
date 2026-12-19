@@ -21,7 +21,7 @@ Other options: `--daemon-endpoint`, `--local-endpoint`, `--control-endpoint`, `-
 ## What it does
 
 - **HTTP gateway**: an explicit base-URL endpoint for model providers, with adapters declared in data.
-- **OTLP (OpenTelemetry) receiver**: accepts OpenTelemetry data from agents on loopback, redacts it and can ship it to your collector (`--otlp-collector-url`).
+- **OTLP (OpenTelemetry) receiver**: accepts OpenTelemetry data from agents on loopback, hides secrets in it with the shared lists in [`packs/lists`](../../packs/lists/) (`content-recognisers.yaml`, `secret-markers.yaml`) and can ship it to your collector (`--otlp-collector-url`). If the lists cannot be loaded, every value is hidden.
 - **MCP relay**: forwards MCP traffic and judges tool calls.
 - **Tunnel listener**: CONNECT and SOCKS5, reading the TLS hello to learn the destination. Break-and-inspect of TLS is off unless `--selective-tls-mitm` is given, and then works only in the Protected profile, using an ephemeral certificate authority.
 - Checks every outgoing destination against the outbound policy and blocks private addresses.
