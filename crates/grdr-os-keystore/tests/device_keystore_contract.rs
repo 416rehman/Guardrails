@@ -10,8 +10,8 @@ use base64::engine::general_purpose::STANDARD as B64;
 use grdr_compat::{DeviceKeySupportStatus, load_embedded_support_contract};
 use grdr_crypto::KeyFileScope;
 use grdr_os_keystore::device_keystore::{
-    DeviceKeyBackendKind, HardwareProbeResult, KeyCustodyTier, device_key_backend_catalog,
-    open_platform_device_key_store, probe_host_hardware_backend,
+    DeviceKeyBackendKind, DeviceKeyError, HardwareProbeResult, KeyCustodyTier,
+    device_key_backend_catalog, open_platform_device_key_store, probe_host_hardware_backend,
 };
 
 fn status_for_key(
@@ -139,4 +139,52 @@ fn support_toml_device_keys_match_implemented_backends_and_host_probe() {
 
     let _ = resolved.delete_persisted_key();
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn only_a_failure_that_proves_no_key_was_made_says_the_store_holds_none() {
+    use grdr_os_keystore::device_keystore::PRECONDITION_KEYCHAIN_ENTITLEMENT;
+
+    let unmet = |backend, precondition: &str| DeviceKeyError::PreconditionUnmet {
+        backend,
+        precondition: precondition.into(),
+        detail: String::new(),
+    };
+    let unavailable = |backend| DeviceKeyError::Unavailable {
+        backend,
+        detail: String::new(),
+    };
+    let cases = [
+        (unavailable(DeviceKeyBackendKind::LinuxTpm2), false),
+        (unmet(DeviceKeyBackendKind::LinuxTpm2, "any"), false),
+        (unavailable(DeviceKeyBackendKind::WindowsCngTpm), true),
+        (
+            unmet(DeviceKeyBackendKind::WindowsCngTpm, "tpm_2_0_device"),
+            true,
+        ),
+        (unavailable(DeviceKeyBackendKind::MacOsSecureEnclave), true),
+        (
+            unmet(
+                DeviceKeyBackendKind::MacOsSecureEnclave,
+                PRECONDITION_KEYCHAIN_ENTITLEMENT,
+            ),
+            false,
+        ),
+        (
+            unmet(
+                DeviceKeyBackendKind::MacOsSecureEnclave,
+                "secure_enclave_keychain_access",
+            ),
+            true,
+        ),
+        (
+            DeviceKeyError::StoreFailed {
+                detail: String::new(),
+            },
+            true,
+        ),
+    ];
+    for (error, may_hold) in cases {
+        assert_eq!(error.store_may_hold_key(), may_hold, "{error}");
+    }
 }

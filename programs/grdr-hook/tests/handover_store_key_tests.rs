@@ -33,7 +33,7 @@ fn state_dir(tag: &str) -> Result<PathBuf, Box<dyn Error>> {
     let keys = ["LOCALAPPDATA", "USERPROFILE"];
     let base = keys
         .iter()
-        .filter_map(|key| std::env::var_os(key))
+        .filter_map(std::env::var_os)
         .map(PathBuf::from)
         .find(|candidate| candidate.is_absolute())
         .ok_or("no private base folder for the test state")?;

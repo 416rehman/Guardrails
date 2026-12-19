@@ -23,6 +23,9 @@ pub use crate::redact::sanitize_device_key_detail;
 
 pub const CODE_ID_DEVICE_KEY_UNAVAILABLE: &str = "GRDR-ID-0021";
 pub const CODE_ID_DEVICE_KEY_FAILED: &str = "GRDR-ID-0022";
+/// The macOS precondition for a program that lacks the keychain entitlement, so the store never
+/// held a key for it.
+pub const PRECONDITION_KEYCHAIN_ENTITLEMENT: &str = "keychain_entitlement";
 const MAX_KEY_LABEL_LEN: usize = 64;
 
 const DEVICE_KEY_CATALOG: &[DeviceKeyBackendSpec] = &[
@@ -150,6 +153,31 @@ pub enum DeviceKeyError {
     },
     #[error("{CODE_ID_DEVICE_KEY_FAILED}: device key operation failed: {detail}")]
     StoreFailed { detail: String },
+}
+
+impl DeviceKeyError {
+    /// Whether the store may still hold a key it made earlier even though it failed this way.
+    /// False only where the failure proves it never could: a Linux TPM key is the sealed blob in
+    /// the caller's folder, and a macOS program without the keychain entitlement cannot have made
+    /// a key. A Windows TPM that is missing or disabled now may have held the key before.
+    #[must_use]
+    pub fn store_may_hold_key(&self) -> bool {
+        match self {
+            Self::Unavailable { backend, .. } => *backend != DeviceKeyBackendKind::LinuxTpm2,
+            Self::PreconditionUnmet {
+                backend,
+                precondition,
+                ..
+            } => match backend {
+                DeviceKeyBackendKind::LinuxTpm2 => false,
+                DeviceKeyBackendKind::MacOsSecureEnclave => {
+                    precondition != PRECONDITION_KEYCHAIN_ENTITLEMENT
+                }
+                DeviceKeyBackendKind::WindowsCngTpm | DeviceKeyBackendKind::SoftwareFile => true,
+            },
+            Self::StoreFailed { .. } => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

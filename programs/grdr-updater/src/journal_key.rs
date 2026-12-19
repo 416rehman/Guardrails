@@ -33,8 +33,6 @@ const KEY_FILE: &str = "slot-journal.key";
 /// has its own store key, distinct from the device key's.
 const STORE_LABEL_PREFIX: &str = "grdr-updater-journal-";
 const STORE_LABEL_DIGEST_CHARS: usize = 16;
-/// The precondition a Windows store reports when the host has no TPM.
-const TPM_DEVICE_PRECONDITION: &str = "tpm_2_0_device";
 /// Behind the `test-journal-key-store` feature: `none` makes the platform probe report no
 /// hardware store, so tests that run the real binary never touch the host's TPM. A build without
 /// the feature does not read it.
@@ -148,7 +146,7 @@ impl JournalKeyStoreProbe {
     #[must_use]
     pub fn from_store_error(error: &DeviceKeyError) -> Self {
         let reason = store_reason(error);
-        let key_may_remain = key_may_remain_in_store(error);
+        let key_may_remain = error.store_may_hold_key();
         match error {
             DeviceKeyError::Unavailable {
                 backend: DeviceKeyBackendKind::SoftwareFile,
@@ -242,7 +240,9 @@ pub fn load_journal_signer(
 /// Refuses while an updater holds the state. Journals and slot binaries go first and the key
 /// last, so an interrupted removal never leaves journals behind without the key that sealed them.
 /// The whole `keys` folder goes with the key, so a Linux TPM sealed blob is destroyed even when
-/// the TPM did not answer, and the lock file goes last.
+/// the TPM did not answer, and the lock file goes last. A store that cannot be reached is
+/// `Complete` when no key can remain in it: the failure proves the store never held one, or the
+/// install kept its key in the key file, and custody never sits in both.
 pub fn remove_journal_key(
     profile: InstallProfile,
     state_root: &Path,
@@ -251,11 +251,10 @@ pub fn remove_journal_key(
     let root = plain_path(state_root);
     let keys_dir = root.join(KEY_DIR);
     let location = resolve_journal_key_location(profile, state_root);
+    let mut file_custody = false;
     let lock = if path_exists_nofollow(&root)? {
         ensure_not_symlink(&root)?;
-        if path_exists_nofollow(&keys_dir)? {
-            path_exists_nofollow(&location.path)?;
-        }
+        file_custody = path_exists_nofollow(&keys_dir)? && path_exists_nofollow(&location.path)?;
         let lock = StateLock::acquire(&root)?;
         remove_signed_state(&root, &present_journals(&root)?)?;
         Some(lock)
@@ -287,6 +286,11 @@ pub fn remove_journal_key(
             key_may_remain: false,
             ..
         } => Ok(JournalKeyRemoval::Complete),
+        JournalKeyStoreProbe::Unusable { .. } | JournalKeyStoreProbe::NotAnswering { .. }
+            if file_custody =>
+        {
+            Ok(JournalKeyRemoval::Complete)
+        }
         JournalKeyStoreProbe::Unusable { reason, .. }
         | JournalKeyStoreProbe::NotAnswering { reason, .. } => {
             Ok(JournalKeyRemoval::StoreNotChecked {
@@ -474,25 +478,6 @@ fn remove_keys_dir(dir: &Path) -> Result<(), UpdaterError> {
             Err(custody_error(format!("remove journal key folder: {error}")))
         }
         _ => Ok(()),
-    }
-}
-
-/// Whether a store key could outlive the `keys` folder after this probe failure. A Linux TPM key
-/// is the sealed blob in that folder, and a missing TPM or keychain entitlement means the store
-/// never held a key on this host.
-fn key_may_remain_in_store(error: &DeviceKeyError) -> bool {
-    match error {
-        DeviceKeyError::Unavailable { backend, .. } => *backend != DeviceKeyBackendKind::LinuxTpm2,
-        DeviceKeyError::PreconditionUnmet {
-            backend,
-            precondition,
-            ..
-        } => match backend {
-            DeviceKeyBackendKind::LinuxTpm2 | DeviceKeyBackendKind::MacOsSecureEnclave => false,
-            DeviceKeyBackendKind::WindowsCngTpm => precondition != TPM_DEVICE_PRECONDITION,
-            DeviceKeyBackendKind::SoftwareFile => true,
-        },
-        DeviceKeyError::StoreFailed { .. } => true,
     }
 }
 

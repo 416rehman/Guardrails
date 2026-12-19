@@ -513,6 +513,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_missing_or_disabled_tpm_may_still_hold_an_earlier_key() {
+        for hr in HR_TPM_ABSENT {
+            let error = tpm_absent(hr, "NCryptOpenStorageProvider").unwrap();
+            assert!(error.store_may_hold_key(), "HRESULT 0x{:08x}", hr as u32);
+            let mapped = map_hresult(hr, KeyFileScope::User, "NCryptOpenKey");
+            assert!(mapped.store_may_hold_key(), "HRESULT 0x{:08x}", hr as u32);
+        }
+    }
+
+    #[test]
     fn windows_cng_pcp_probe_and_hresult_classification_work() {
         let unavail = map_hresult(HR_NTE_DEVICE_NOT_READY, KeyFileScope::User, "NCryptOpenKey");
         assert!(matches!(unavail, DeviceKeyError::Unavailable { .. }));

@@ -16,7 +16,9 @@ use core_foundation::error::CFErrorRef;
 use core_foundation::string::{CFString, CFStringRef};
 use security_framework_sys::item::kSecAttrAccessGroup;
 
-use crate::device_keystore::{DeviceKeyBackendKind, DeviceKeyError};
+use crate::device_keystore::{
+    DeviceKeyBackendKind, DeviceKeyError, PRECONDITION_KEYCHAIN_ENTITLEMENT,
+};
 
 const KEYCHAIN_ACCESS_GROUPS: &str = "keychain-access-groups";
 
@@ -47,7 +49,7 @@ pub(crate) fn own_keychain_access_group() -> Option<String> {
 pub(crate) fn missing_access_group() -> DeviceKeyError {
     DeviceKeyError::PreconditionUnmet {
         backend: DeviceKeyBackendKind::MacOsSecureEnclave,
-        precondition: "keychain-access-groups entitlement naming this program's own group".into(),
+        precondition: PRECONDITION_KEYCHAIN_ENTITLEMENT.into(),
         detail: "the program's code signature declares no keychain access group".into(),
     }
 }

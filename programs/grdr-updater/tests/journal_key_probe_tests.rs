@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use grdr_model::InstallProfile;
-use grdr_os_keystore::device_keystore::{DeviceKeyBackendKind, DeviceKeyError, KeyCustodyTier};
+use grdr_os_keystore::device_keystore::{
+    DeviceKeyBackendKind, DeviceKeyError, KeyCustodyTier, PRECONDITION_KEYCHAIN_ENTITLEMENT,
+};
 use grdr_updater::error::UpdaterError;
 use grdr_updater::journal_key::{
     JournalKeyCreation, JournalKeyRemoval, JournalKeyStore, JournalKeyStoreProbe, load_file_signer,
@@ -286,14 +288,25 @@ fn uninstall_reports_a_store_key_only_when_one_can_remain() {
             true,
         ),
         (
-            "Windows host without a TPM",
+            "Windows host without a TPM: the TPM may have held a key before it went missing",
             unmet(DeviceKeyBackendKind::WindowsCngTpm, "tpm_2_0_device"),
-            true,
+            false,
         ),
         (
             "macOS build without the keychain entitlement",
-            unmet(DeviceKeyBackendKind::MacOsSecureEnclave, "entitlement"),
+            unmet(
+                DeviceKeyBackendKind::MacOsSecureEnclave,
+                PRECONDITION_KEYCHAIN_ENTITLEMENT,
+            ),
             true,
+        ),
+        (
+            "macOS enclave refusing access: a key may sit in the keychain",
+            unmet(
+                DeviceKeyBackendKind::MacOsSecureEnclave,
+                "secure_enclave_keychain_access",
+            ),
+            false,
         ),
         (
             "Windows TPM busy: a key may sit in it",
@@ -322,4 +335,22 @@ fn uninstall_reports_a_store_key_only_when_one_can_remain() {
         assert!(!root.join(SLOT_JOURNAL).exists(), "{name}");
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[test]
+fn uninstall_is_complete_when_the_install_kept_its_key_in_the_file() {
+    let root = make_dir("uninstall-file-custody").unwrap();
+    let location = resolve_journal_key_location(InstallProfile::User, &root);
+    drop(load_file_signer(&location, JournalKeyCreation::FirstStart).unwrap());
+    assert!(location.path.exists());
+    let probe = JournalKeyStoreProbe::from_store_error(&DeviceKeyError::PreconditionUnmet {
+        backend: DeviceKeyBackendKind::WindowsCngTpm,
+        precondition: "tpm_2_0_device".into(),
+        detail: "no TPM".into(),
+    });
+
+    let removal = remove_journal_key(InstallProfile::User, &root, &probe).unwrap();
+    assert_eq!(removal, JournalKeyRemoval::Complete);
+    assert!(!location.path.exists());
+    let _ = std::fs::remove_dir_all(&root);
 }

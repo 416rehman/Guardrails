@@ -7,7 +7,9 @@
 use grdr_crypto::{EcdsaCurve, validate_ecdsa_public_key};
 
 #[cfg(any(target_os = "macos", test))]
-use crate::device_keystore::{DeviceKeyBackendKind, DeviceKeyError};
+use crate::device_keystore::{
+    DeviceKeyBackendKind, DeviceKeyError, PRECONDITION_KEYCHAIN_ENTITLEMENT,
+};
 
 #[cfg(any(target_os = "macos", test))]
 const ERR_SEC_UNIMPLEMENTED: i32 = -4;
@@ -80,14 +82,18 @@ pub(crate) fn classify_duplicate_lookup_result<T>(found: Option<T>) -> Result<T,
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn classify_sec_code(code: i32, op: &str) -> DeviceKeyError {
     match code {
-        ERR_SEC_MISSING_ENTITLEMENT
-        | ERR_SEC_NOT_AVAILABLE
-        | ERR_SEC_UNIMPLEMENTED
-        | ERR_SEC_AUTH_FAILED => DeviceKeyError::PreconditionUnmet {
+        ERR_SEC_MISSING_ENTITLEMENT => DeviceKeyError::PreconditionUnmet {
             backend: DeviceKeyBackendKind::MacOsSecureEnclave,
-            precondition: "signed_binary_and_keychain_entitlement_with_secure_enclave".into(),
-            detail: format!("{op} unavailable without entitlement/enclave (OSStatus {code})"),
+            precondition: PRECONDITION_KEYCHAIN_ENTITLEMENT.into(),
+            detail: format!("{op} unavailable without the keychain entitlement (OSStatus {code})"),
         },
+        ERR_SEC_NOT_AVAILABLE | ERR_SEC_UNIMPLEMENTED | ERR_SEC_AUTH_FAILED => {
+            DeviceKeyError::PreconditionUnmet {
+                backend: DeviceKeyBackendKind::MacOsSecureEnclave,
+                precondition: "secure_enclave_keychain_access".into(),
+                detail: format!("{op} unavailable without the enclave (OSStatus {code})"),
+            }
+        }
         // A locked keychain (interaction not allowed) is retried: the enclave is still there.
         _ => DeviceKeyError::Unavailable {
             backend: DeviceKeyBackendKind::MacOsSecureEnclave,
@@ -524,6 +530,20 @@ mod tests {
                     ..
                 }
             ));
+        }
+    }
+
+    #[test]
+    fn only_a_missing_entitlement_proves_the_keychain_holds_no_key() {
+        for (code, may_hold) in [
+            (ERR_SEC_MISSING_ENTITLEMENT, false),
+            (ERR_SEC_NOT_AVAILABLE, true),
+            (ERR_SEC_UNIMPLEMENTED, true),
+            (ERR_SEC_AUTH_FAILED, true),
+            (ERR_SEC_INTERACTION_NOT_ALLOWED, true),
+        ] {
+            let error = classify_sec_code(code, "SecKeyCreateRandomKey");
+            assert_eq!(error.store_may_hold_key(), may_hold, "OSStatus {code}");
         }
     }
 }
