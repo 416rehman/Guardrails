@@ -441,11 +441,11 @@ fn apply_validated_checkin_response(
         .as_ref()
         .is_some_and(|terms| terms.admission == grdr_model::enrolment::DeviceAdmission::Admitted);
     if let Some(terms) = resp.enrolment.clone() {
-        if data
+        let held_org = data
             .server_enrolment
             .org_id()
-            .is_some_and(|held| held != terms.org_id)
-        {
+            .or(data.enrolled_org_id.as_deref());
+        if held_org.is_some_and(|held| held != terms.org_id) {
             data.org_intel_watermarks.clear();
         }
         data.server_enrolment.observe(terms);
@@ -1470,6 +1470,46 @@ mod tests {
                 .is_empty();
             assert_eq!(cleared, expect_cleared, "{org}");
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn after_a_restart_a_new_organisation_does_not_inherit_the_old_watermarks() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (state, base) = pinned_state("org-intel-org-change-restart", &chain);
+        let pack = intel_pack(&chain, "org.shared-id", 9, now);
+        {
+            let mut guard = state.inner.lock().expect("lock");
+            guard.enrolled_org_id = Some("org_a".to_owned());
+            assert_eq!(
+                guard.server_enrolment,
+                crate::types::ServerEnrolment::Unknown
+            );
+            guard.org_intel_watermarks.insert(
+                pack.id.clone(),
+                grdr_intel::OrgIntelWatermark::active(&pack),
+            );
+        }
+        let mut reply = full_reply(&state, &chain, now);
+        reply.enrolment = Some(terms("org_b", DeviceAdmission::Admitted));
+        let bytes = reply_json(&reply);
+        apply_checkin_reply(
+            &state,
+            "https://fleet.example.test",
+            &bytes,
+            &chain.sign(&bytes),
+            &chain.cert_b64,
+        )
+        .expect("check-in");
+        assert!(
+            state
+                .inner
+                .lock()
+                .expect("lock")
+                .org_intel_watermarks
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }

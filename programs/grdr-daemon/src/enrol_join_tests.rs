@@ -1194,7 +1194,7 @@ fn device_scoped_freeze_is_detected_and_shed_when_standalone() {
         };
     }
     assert!(
-        crate::enrol_settle::has_non_local_policy_for_standalone(&fixture.state),
+        crate::enrol_shed::has_non_local_policy_for_standalone(&fixture.state),
         "device-scoped freeze must be treated as non-local policy"
     );
     let forced = fixture.leave(true);
@@ -1203,7 +1203,7 @@ fn device_scoped_freeze_is_detected_and_shed_when_standalone() {
         fixture.state.inner.lock().expect("lock").kill_switch,
         grdr_model::KillSwitchState::Inactive
     );
-    assert!(!crate::enrol_settle::has_non_local_policy_for_standalone(
+    assert!(!crate::enrol_shed::has_non_local_policy_for_standalone(
         &fixture.state
     ));
 }
@@ -1332,7 +1332,7 @@ fn apply_server_terms_released_during_enrolling_rolls_back_and_retries_shed_fail
         fixture.state.inner.lock().expect("lock").server_enrolment,
         ServerEnrolment::Applied(_)
     ));
-    assert!(!crate::enrol_settle::has_non_local_policy_for_standalone(
+    assert!(!crate::enrol_shed::has_non_local_policy_for_standalone(
         &fixture.state
     ));
 }

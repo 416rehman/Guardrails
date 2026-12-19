@@ -31,6 +31,7 @@ mod engine_snapshot;
 mod enrol_files;
 mod enrol_join;
 mod enrol_settle;
+mod enrol_shed;
 mod enrolment_record;
 mod fleet_trust;
 mod floor_compiler;
@@ -57,6 +58,7 @@ mod receipt_audit;
 #[cfg(test)]
 mod receipt_ownership_tests;
 mod rule_ops;
+mod rule_state_backup;
 mod runtime_loops;
 mod self_test;
 mod sensor_health;

@@ -299,6 +299,26 @@ impl AppState {
         Ok(())
     }
 
+    /// The packs a check-in reply carries: none for a device that is not admitted, and none when
+    /// the store cannot be read, so a store fault never fails the check-in.
+    pub(crate) async fn checkin_org_intel_packs(
+        &self,
+        admitted: bool,
+        tenant_id: &str,
+        device_id: &str,
+        now: Timestamp,
+    ) -> Vec<SignedOrgIntelPack> {
+        if !admitted {
+            return Vec::new();
+        }
+        self.active_org_intel_packs(tenant_id, now)
+            .await
+            .unwrap_or_else(|err| {
+                tracing::warn!(code = %err.code, message = %err.message, device = %device_id, "Organisation intel packs withheld from a check-in reply");
+                Vec::new()
+            })
+    }
+
     pub(crate) async fn active_org_intel_packs(
         &self,
         tenant_id: &str,

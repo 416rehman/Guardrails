@@ -30,9 +30,9 @@ use crate::dir_guard::{
 use crate::floor_compiler::CompiledFloorCache;
 use crate::ladder_codec::{load_ladder_state, load_prior_floor_rules};
 use crate::receipt_audit::{now_wall_checked, persist_snapshot};
+pub(crate) use crate::rule_state_backup::RuleStateBackup;
 use crate::sensor_ingest::SensorIngestLimiter;
 use crate::snapshot_custody::{AUDIT_CHECKPOINT_FILE, DAEMON_SIGNING_KEY_FILE, RECORDER_FILE};
-pub(crate) use crate::types::RuleStateBackup;
 pub use crate::types::{
     AuthenticatedClientInfo, CallerPrincipal, ChildSlot, DaemonData, DaemonLifecycle,
     DecisionOrigin, FleetEnrollment, ProcessIdentity, SupervisedProxyIdentity, UplinkState,

@@ -19,10 +19,10 @@ use crate::connect_error::ApiError;
 use crate::device_auth::EndpointRequest;
 use crate::rpc::check_filter_privacy;
 
+use super::AppState;
 use super::device_admission::unaudited_change;
-use super::device_credentials::{DeviceCredentials, EnrolRollback, forbidden, invalid_proof};
-use super::users::{collect_sorted_artifacts, mask_devices};
-use super::{AppState, StoreData};
+use super::device_credentials::{EnrolRollback, forbidden, invalid_proof};
+use super::users::{collect_enrolled_devices, collect_sorted_artifacts};
 
 const ERROR_CODE_PREFIX: &str = "GRDR-";
 const ERROR_CODE_MAX_LEN: usize = 32;
@@ -259,16 +259,9 @@ impl AppState {
         };
 
         drop(guard);
-        let org_intel_packs = if admitted {
-            self.active_org_intel_packs(&device_org, now)
-                .await
-                .unwrap_or_else(|err| {
-                    tracing::warn!(code = %err.code, message = %err.message, device = %device.id, "Organisation intel packs withheld from a check-in reply");
-                    Vec::new()
-                })
-        } else {
-            Vec::new()
-        };
+        let org_intel_packs = self
+            .checkin_org_intel_packs(admitted, &device_org, &device.id, now)
+            .await;
         if let Err(err) = self.record_device_tls_pins(&device.id, server_tls.as_ref()) {
             tracing::warn!(code = %err.code, message = %err.message, "Could not store the server certificate keys a device accepts");
         }
@@ -489,25 +482,4 @@ impl AppState {
             commands: Vec::new(),
         })
     }
-}
-
-fn collect_enrolled_devices(
-    credentials: &DeviceCredentials,
-    data: &StoreData,
-    org_id: &str,
-) -> (Vec<Device>, IdentityMode) {
-    let identity_mode = data.effective_privacy_for(org_id).identity_mode;
-    let mut devices: Vec<Device> = data
-        .devices
-        .iter()
-        .filter(|device| {
-            credentials
-                .devices
-                .get(&device.id)
-                .is_some_and(|enrolled| enrolled.org_id == org_id)
-        })
-        .cloned()
-        .collect();
-    mask_devices(&mut devices, data, org_id);
-    (devices, identity_mode)
 }
