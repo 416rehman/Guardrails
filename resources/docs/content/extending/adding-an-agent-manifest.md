@@ -1,0 +1,33 @@
+---
+id: adding-an-agent-manifest
+type: how-to
+personas:
+  - extender
+shapes:
+  - self-hosted
+  - team
+covers:
+  - grdr-agents
+  - manifests
+owner_squad: agent-adapters
+stability: beta
+title: Adding an agent harness manifest
+description: Declare how an agent is discovered and which hook dialect it speaks, without code changes.
+---
+
+# Adding an Agent Harness Manifest
+
+Each AI coding agent, CLI harness and MCP client is one file, `packs/catalogue/agents/<id>.yaml`, loaded by `crates/grdr-agents`. Nothing else names the agent: its hook format, protected folders, SIEM image names, macOS containment, icon and support tier are all read from that file.
+
+## Steps
+
+1. Inspect `crates/grdr-agents/src/catalogue.rs` and existing harness manifests to confirm field schema.
+2. Add `packs/catalogue/agents/<id>.yaml` with the agent's discovery patterns (binary paths, config files, MCP registry locations), its `icon`, `support_tier` and, for an agent with a native hook, the hook's `response_format`, `default_event` and payload hints. Never include commands to execute, remote URLs to fetch, or environment mutations in a content manifest (`CONTRIBUTING.md`).
+3. Regenerate everything derived from the catalogue (protected paths, L0 images and exports, fast-floor tables, sensor tables, icons and the support list): `cargo run -p grdr-interface-gen`. `cargo run -p grdr-interface-gen -- --check` fails while any generated file is stale.
+4. Supply at least one benign negative fixture and one positive match fixture with synthetic inputs.
+5. Run full verification:
+
+```powershell
+cargo test -p grdr-agents --locked
+node scripts/check-architecture.mjs
+```

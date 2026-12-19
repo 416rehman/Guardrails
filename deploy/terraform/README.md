@@ -36,4 +36,4 @@ Create the Console and Operator TLS Secrets and their backend trust Secrets in t
 ## Related
 
 - [`../helm/grdr-server`](../helm/grdr-server/): the chart they install.
-- [Server profiles](../../docs/product/operate/server-profiles.md).
+- [Server profiles](../../resources/docs/content/guides/server-profiles.md).

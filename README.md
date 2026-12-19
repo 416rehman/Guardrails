@@ -9,7 +9,7 @@ Guardrails ADR is an open-source agent detection and response (ADR) platform (`g
 - **Endpoint CLI, Hook Shim & MCP Proxy (`programs/grdr`, `programs/grdr-hook`):** Fail-closed `PreToolUse` hook enforcement, stdio JSON-RPC MCP wrapper (`grdr mcp-proxy`), diagnostics (`grdr doctor`), compliance evidence export (`grdr comply`), air-gap packaging/verification (`grdr airgap`), offline release checks (`grdr verify-artefact`), site imports (`grdr server airgap import`, `grdr update import`) and mirrors (`grdr server mirror`), enrollment (`grdr join` / `grdr leave`), and server preflight/migration (`grdr server preflight`, `grdr server migrate`).
 - **Multi-Cell SaaS Router & Billing Core (`crates/grdr-saas`):** Region-pinned 4096-bucket shard router, signed route/redirect tickets, lossless organisation migration bundles (`lake/` + `audit/` + revocation watermarks), idempotent usage ledger (35-day acceptance window), invoice adapters (`StatementFile`, `StripeMeter`, `KillBill`), and launch/economics gates.
 - **Web Console & Operator UI (`web/`):** React 19 + TypeScript + Vite workspace (`pnpm`) building the customer Console (`web/dist/`) and isolated Operator UI (`web/dist-operator/`) from shared tokens and UI primitives (`web/packages/`).
-- **Documentation Portal (`website/`, `docs/`):** Standalone offline-searchable Docusaurus 3 + Pagefind documentation site backed by Diataxis product guides (`docs/product/`), operational runbooks (`docs/runbooks/`), extending guides (`docs/extending/`), and machine-readable lifecycle contracts (`lifecycle.toml`, `contracts/upgrade-path.json`).
+- **Documentation Portal (`resources/docs`):** Static, offline-searchable Fumadocs site on TanStack Start with tutorials, how-to guides, concepts, operating guides, extending guides, training labs, runbooks and generated reference pages, in English and Arabic; plus the machine-readable lifecycle contracts (`lifecycle.toml`, `contracts/upgrade-path.json`).
 
 ## Repository Map
 
@@ -29,13 +29,13 @@ Every folder below has its own README that says what it is for, how to use it an
 | [`security/`](security/README.md) | Supply-chain policy and security records |
 | [`fuzz/`](fuzz/README.md) | Fuzz tests for the parsers |
 | [`scripts/`](scripts/README.md) | Repository checks |
-| [`docs/`](docs/README.md) and [`website/`](website/README.md) | The documentation and the site it is published on |
+| [`resources/docs/`](resources/docs/README.md) and [`docs/`](docs/README.md) | The user documentation site, and the internal design and planning documents |
 | [`.github/`](.github/README.md), [`.claude/`](.claude/README.md), [`.agents/`](.agents/README.md) | CI workflows and contributor tooling |
 
 ## Prerequisites
 
 - Stable Rust toolchain matching workspace `Cargo.toml` (`cargo`, `rustfmt`, `clippy`, `cargo-deny`)
-- Node.js 22+ and `pnpm` (`packageManager` pinned in `web/package.json` and `website/package.json`)
+- Node.js 22+ and `pnpm` (`packageManager` pinned in `web/package.json`)
 
 ## Quickstart
 
@@ -94,11 +94,11 @@ Evaluate a `PreToolUse` JSON event directly via stdin using `grdr-hook`:
 '{"session_id":"s1","tool_name":"Write","tool_input":{"file_path":".claude/settings.json"}}' | cargo run -p grdr-hook
 ```
 
-### 5. Build and Search the Offline Documentation Portal (`website/`)
+### 5. Build and Search the Offline Documentation Portal (`resources/docs`)
 
 ```powershell
-pnpm --dir website install --frozen-lockfile
-pnpm --dir website run build
+pnpm --dir web install --frozen-lockfile
+pnpm --dir resources/docs build -- --version next
 ```
 
 ## Verification
@@ -115,7 +115,7 @@ node scripts/check-docs.mjs
 pnpm --dir web run typecheck
 pnpm --dir web run test
 pnpm --dir web run build
-pnpm --dir website run build
+pnpm --dir resources/docs build -- --version next
 ```
 
 ## Frequently Asked Questions
@@ -138,9 +138,9 @@ Yes. Code and content ship under `Apache-2.0` (`BPF` kernel programs under `GPL-
 
 ## Documentation & Governance Map
 
-- Product Guides: [docs/product/tutorials/quickstart.md](docs/product/tutorials/quickstart.md)
-- Operational Runbooks: [docs/runbooks/RB-INDEX.md](docs/runbooks/RB-INDEX.md)
-- Extending & Port Adapters: [docs/extending/README.md](docs/extending/README.md)
+- Product Guides: [resources/docs/content/tutorials/quickstart.md](resources/docs/content/tutorials/quickstart.md)
+- Operational Runbooks: [resources/docs/content/runbooks/RB-INDEX.md](resources/docs/content/runbooks/RB-INDEX.md)
+- Extending & Port Adapters: [resources/docs/content/extending/index.md](resources/docs/content/extending/index.md)
 - Release Lifecycle & Upgrade Paths: [lifecycle.toml](lifecycle.toml) and [contracts/upgrade-path.json](contracts/upgrade-path.json)
 - Governance, Contributing, CoC, Security & RFCs: [GOVERNANCE.md](GOVERNANCE.md), [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md), [rfcs/README.md](rfcs/README.md)
 - Architecture Spine (Contributors): [docs/design/00-decisions.md](docs/design/00-decisions.md)

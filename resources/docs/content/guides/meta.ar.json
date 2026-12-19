@@ -1,0 +1,9 @@
+{
+  "title": "التشغيل والترقية",
+  "description": "تشغيل الخادم وجمع التشخيصات والانتقال بين الإصدارات.",
+  "pages": [
+    "server-profiles",
+    "support-bundles-and-verify",
+    "releases-and-upgrades"
+  ]
+}

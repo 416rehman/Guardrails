@@ -18,16 +18,16 @@ groups:
         for: 2m
         labels:
           severity: page
-          runbook: docs/runbooks/RB-10-slo-burn-rate-incident.md
+          runbook: resources/docs/content/runbooks/RB-10-slo-burn-rate-incident.md
       - alert: GrdrIngestSlowBurnWarning
         expr: grdr:control_plane:error_ratio_1h > 0.006
         for: 15m
         labels:
           severity: ticket
-          runbook: docs/runbooks/RB-10-slo-burn-rate-incident.md
+          runbook: resources/docs/content/runbooks/RB-10-slo-burn-rate-incident.md
       - alert: GrdrCellHeadroomExceeded
         expr: grdr_cell_max_utilization_pct >= 70
         for: 10m
         labels:
           severity: ticket
-          runbook: docs/runbooks/RB-04-cell-split-and-rebalance.md
+          runbook: resources/docs/content/runbooks/RB-04-cell-split-and-rebalance.md

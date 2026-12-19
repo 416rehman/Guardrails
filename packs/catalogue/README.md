@@ -16,7 +16,7 @@ cargo run -p grdr -- scan
 cargo test -p grdr-agents --locked
 ```
 
-To add an agent, follow [Adding an agent manifest](../../docs/extending/adding-an-agent-manifest.md). Every list that names agents is generated from these files: the agent control paths ([`agents/lists/agent-control-files.yaml`](../agents/lists/agent-control-files.yaml)), the L0 agent images ([`lists/l0-agent-images.yaml`](../lists/l0-agent-images.yaml)) and the `packs/l0/` exports, the fast-floor tables, the launcher and macOS sensor tables and the agent support list. After changing an agent, regenerate them all with one command; CI fails when a checked-in copy is stale:
+To add an agent, follow [Adding an agent manifest](../../resources/docs/content/extending/adding-an-agent-manifest.md). Every list that names agents is generated from these files: the agent control paths ([`agents/lists/agent-control-files.yaml`](../agents/lists/agent-control-files.yaml)), the L0 agent images ([`lists/l0-agent-images.yaml`](../lists/l0-agent-images.yaml)) and the `packs/l0/` exports, the fast-floor tables, the launcher and macOS sensor tables and the agent support list. After changing an agent, regenerate them all with one command; CI fails when a checked-in copy is stale:
 
 ```sh
 cargo run -p grdr-interface-gen

@@ -11,7 +11,7 @@ Guardrails users and operators reading documentation online or behind airgapped/
 | Path | What it is |
 | --- | --- |
 | `package.json` | Pinned Fumadocs, TanStack Start, React 19, and workspace package dependencies |
-| `content/` | Documentation MDX files and per-folder `meta.json` ordering |
+| `content/` | The documentation pages (`.md` and `.mdx`), grouped in sections, with per-folder `meta.json` ordering. `reference/_generated/` is written by `node scripts/check-docs-gen.mjs --write` |
 | `src/` | Routes, token-mapped styles, static search endpoints, version/locale helpers, and MDX components |
 | `scripts/` | Build orchestration (`--version <ver>`), Markdown twins, `llms.txt`, and `versions.json` emitter |
 | `tests/` | Vitest unit/output/CSS verification suite and Playwright E2E checks against built static HTML |

@@ -38,4 +38,4 @@ The PostgreSQL version tested is listed in [`contracts/support.toml`](../../cont
 ## Related
 
 - [`grdr-rel-sqlite`](../grdr-rel-sqlite/): the single-node equivalent.
-- [Server profiles](../../docs/product/operate/server-profiles.md).
+- [Server profiles](../../resources/docs/content/guides/server-profiles.md).

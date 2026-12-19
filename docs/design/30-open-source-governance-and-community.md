@@ -687,7 +687,7 @@ their trailer rules, and a person is always the author of record.
 
 ## Extension points
 
-Outsiders extend the project without touching the core through: content pull requests (rules, fingerprints, adapter manifests, packs, mappings); contrib adapters passing `grdr-ports-testkit`; verdict providers passing the provider kit; conformance submissions to the registry; translations of language tokens (34 section 15a); RFCs; entries in `threats.yaml` (02); additions to the do-not-read list. Each path is documented under `docs/extending/` with a guide an agent or a person can follow alone.
+Outsiders extend the project without touching the core through: content pull requests (rules, fingerprints, adapter manifests, packs, mappings); contrib adapters passing `grdr-ports-testkit`; verdict providers passing the provider kit; conformance submissions to the registry; translations of language tokens (34 section 15a); RFCs; entries in `threats.yaml` (02); additions to the do-not-read list. Each path is documented under `resources/docs/content/extending/` with a guide an agent or a person can follow alone.
 
 ## Security and privacy
 
@@ -740,7 +740,7 @@ Outsiders extend the project without touching the core through: content pull req
 - 30-12 Issue and pull-request templates, labels, auto-close for unvouched unlinked pull requests, and the `work-item-linked` check. Accept: a test account's unlinked pull request is closed with the pointer comment; a vouched account's unlinked pull request stays open and cannot merge.
 - 30-13 Content landing rules in the content repository (with 13). Accept: a community rule with passes from one evaluator model cannot merge; two passes on the same model count as one; a rule with a ceiling of `contain` or above also needs `eval-security`; a community rule without its two passes stays in Watch.
 - 30-14 The owner's buddy listed as second maintainer with the covenant's succession role (D-61, R-57). Accept: listed in `MAINTAINERS.md`, affiliation declared; `governance-check` passes.
-- 30-15 `docs/extending/` guides. Accept: 03 G2 passes. Requires: `grdr content test` (13).
+- 30-15 `resources/docs/content/extending/` guides. Accept: 03 G2 passes. Requires: `grdr content test` (13).
 
 **E5. RFC process**
 - 30-16 `rfcs/` template, labels, `rfc-required` check. Accept: seeded breaks fail; an accepted RFC named in the pull-request metadata passes.

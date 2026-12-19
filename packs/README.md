@@ -44,7 +44,7 @@ cargo test -p grdr-conformance --locked
 cargo test -p grdr-core --locked
 ```
 
-Add a rule or pack: [Adding a rule or pack](../docs/extending/adding-a-rule-or-pack.md). Add an agent: [Adding an agent manifest](../docs/extending/adding-an-agent-manifest.md).
+Add a rule or pack: [Adding a rule or pack](../resources/docs/content/extending/adding-a-rule-or-pack.md). Add an agent: [Adding an agent manifest](../resources/docs/content/extending/adding-an-agent-manifest.md).
 
 ## Status
 
@@ -110,7 +110,7 @@ cargo test -p grdr-core --locked
 cargo test -p grdr-conformance --locked
 ```
 
-New rules start in `Watch` and need positive and negative test fixtures; see [Adding a rule or pack](../docs/extending/adding-a-rule-or-pack.md).
+New rules start in `Watch` and need positive and negative test fixtures; see [Adding a rule or pack](../resources/docs/content/extending/adding-a-rule-or-pack.md).
 
 ### Status
 

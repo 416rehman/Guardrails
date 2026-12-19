@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { REPO_ROOT, syncGeneratedDocs } from './check-docs-gen.mjs';
+import { DOCS_CONTENT_DIR, REPO_ROOT, syncGeneratedDocs } from './check-docs-gen.mjs';
 
 import {
   RELOCATED_DOCS_PATHS,
@@ -25,6 +25,8 @@ export const DATA_PATHS = {
   costModel: 'contracts/cost-model.json',
   brandClearance: 'contracts/legal/brand-clearance-2026-11-27.json',
 };
+
+export const RUNBOOK_DIRS = [`${DOCS_CONTENT_DIR}/runbooks`, 'deploy/ops/runbooks'];
 
 export { RELOCATED_DOCS_PATHS, checkRelocatedDataCitations };
 
@@ -64,9 +66,7 @@ export function checkMarkdownLinks(root) {
     'SECURITY.md',
     'rfcs',
     'docs/product',
-    'docs/runbooks',
-    'docs/extending',
-    'docs/training',
+    DOCS_CONTENT_DIR,
     'docs/crates',
     'docs/community',
     'docs/ops',
@@ -151,17 +151,11 @@ export function checkVocabularyAndHygiene(root) {
     path.join(root, 'GOVERNANCE.md'),
     path.join(root, 'CONTRIBUTING.md'),
     path.join(root, 'CODE_OF_CONDUCT.md'),
-    ...listMarkdownRecursive(path.join(root, 'docs/product')),
-    ...listMarkdownRecursive(path.join(root, 'docs/runbooks')),
-    ...listMarkdownRecursive(path.join(root, 'docs/extending')),
-    ...listMarkdownRecursive(path.join(root, 'docs/training')),
+    ...listMarkdownRecursive(path.join(root, DOCS_CONTENT_DIR)),
   ];
 
   const mdxDirs = [
-    path.join(root, 'docs/product'),
-    path.join(root, 'docs/runbooks'),
-    path.join(root, 'docs/extending'),
-    path.join(root, 'docs/training'),
+    path.join(root, DOCS_CONTENT_DIR),
     path.join(root, 'docs/crates'),
     path.join(root, 'docs/community'),
   ];
@@ -177,10 +171,7 @@ export function checkVocabularyAndHygiene(root) {
   const customerFiles = [
     path.join(root, 'README.md'),
     path.join(root, 'llms.txt'),
-    ...listMarkdownRecursive(path.join(root, 'docs/product')),
-    ...listMarkdownRecursive(path.join(root, 'docs/runbooks')),
-    ...listMarkdownRecursive(path.join(root, 'docs/extending')),
-    ...listMarkdownRecursive(path.join(root, 'docs/training')),
+    ...listMarkdownRecursive(path.join(root, DOCS_CONTENT_DIR)),
     ...listMarkdownRecursive(path.join(root, 'docs/crates')),
     ...listMarkdownRecursive(path.join(root, 'docs/community')),
     ...listMarkdownRecursive(path.join(root, 'docs/i18n')),
@@ -196,10 +187,7 @@ export function checkVocabularyAndHygiene(root) {
   }
 
   const productRunbookFiles = [
-    ...listMarkdownRecursive(path.join(root, 'docs/product'), { excludeGenerated: true }),
-    ...listMarkdownRecursive(path.join(root, 'docs/runbooks')),
-    ...listMarkdownRecursive(path.join(root, 'docs/extending')),
-    ...listMarkdownRecursive(path.join(root, 'docs/training')),
+    ...listMarkdownRecursive(path.join(root, DOCS_CONTENT_DIR), { excludeGenerated: true }),
   ];
   for (const file of productRunbookFiles) {
     const text = fs.readFileSync(file, 'utf8');
@@ -236,7 +224,7 @@ export function checkProductAndRunbooks(root) {
   const requiredFrontMatterKeys = rules.required_front_matter_keys ?? [];
   const validDocTypes = new Set(rules.valid_doc_types ?? []);
   const requiredRunbookHeadings = rules.required_runbook_headings ?? [];
-  for (const file of listMarkdownRecursive(path.join(root, 'docs/product'), { excludeGenerated: true })) {
+  for (const file of listMarkdownRecursive(path.join(root, DOCS_CONTENT_DIR), { excludeGenerated: true })) {
     const rel = path.relative(root, file).replace(/\\/g, '/');
     const fm = parseFrontMatter(fs.readFileSync(file, 'utf8'));
     if (!fm) {
@@ -254,19 +242,22 @@ export function checkProductAndRunbooks(root) {
 
   for (let n = 1; n <= 12; n += 1) {
     const prefix = `RB-${String(n).padStart(2, '0')}`;
-    const rbDir = path.join(root, 'docs/runbooks');
-    const matches = fs.existsSync(rbDir) ? fs.readdirSync(rbDir).filter((f) => f.startsWith(`${prefix}-`) && f.endsWith('.md')) : [];
+    const matches = RUNBOOK_DIRS.flatMap((dir) =>
+      fs.existsSync(path.join(root, dir))
+        ? fs.readdirSync(path.join(root, dir)).filter((f) => f.startsWith(`${prefix}-`) && f.endsWith('.md')).map((f) => `${dir}/${f}`)
+        : [],
+    );
     if (matches.length !== 1) {
       errors.push(`Expected exactly one runbook matching ${prefix}-*.md`);
       continue;
     }
-    const content = fs.readFileSync(path.join(rbDir, matches[0]), 'utf8');
+    const content = fs.readFileSync(path.join(root, matches[0]), 'utf8');
     const fm = parseFrontMatter(content);
     if (!fm || !fm.has('actor') || !fm.has('rto') || !fm.has('rpo')) {
-      errors.push(`docs/runbooks/${matches[0]}: missing actor/rto/rpo front matter`);
+      errors.push(`${matches[0]}: missing actor/rto/rpo front matter`);
     }
     for (const h of requiredRunbookHeadings) {
-      if (!content.includes(h)) errors.push(`docs/runbooks/${matches[0]}: missing section '${h}'`);
+      if (!content.includes(h)) errors.push(`${matches[0]}: missing section '${h}'`);
     }
   }
   return errors;

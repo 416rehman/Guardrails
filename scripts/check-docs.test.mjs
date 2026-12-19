@@ -18,7 +18,7 @@ import {
   runAllDocsChecks,
   stripMarkdownCodeAndComments,
 } from './check-docs.mjs';
-import { buildGeneratedArtifacts, REPO_ROOT, syncGeneratedDocs } from './check-docs-gen.mjs';
+import { buildGeneratedArtifacts, DOCS_CONTENT_DIR, REPO_ROOT, syncGeneratedDocs } from './check-docs-gen.mjs';
 import { countNonTestCodeLines } from '../.claude/hooks/structure-scan.mjs';
 
 function makeTempRoot() {
@@ -28,7 +28,7 @@ function makeTempRoot() {
 test('repository passes full check-docs suite once generated files are synced', () => {
   syncGeneratedDocs({ root: REPO_ROOT, write: true });
   const generated = buildGeneratedArtifacts(REPO_ROOT);
-  assert.ok([...generated.keys()].every((key) => !key.startsWith('website/static/')));
+  assert.ok([...generated.keys()].every((key) => key.startsWith(`${DOCS_CONTENT_DIR}/reference/_generated/`)));
   const errors = runAllDocsChecks(REPO_ROOT);
   assert.deepEqual(errors, []);
 });
@@ -66,17 +66,36 @@ test('checkMarkdownLinks flags missing relative link targets', () => {
 test('checkProductAndRunbooks detects missing front matter and incomplete runbooks', () => {
   const dir = makeTempRoot();
   try {
-    fs.mkdirSync(path.join(dir, 'docs/product'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'docs/product/bad.md'), '# No Frontmatter\n', 'utf8');
-    fs.mkdirSync(path.join(dir, 'docs/runbooks'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'resources/docs/content'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'resources/docs/content/bad.md'), '# No Frontmatter\n', 'utf8');
+    fs.mkdirSync(path.join(dir, 'resources/docs/content/runbooks'), { recursive: true });
     fs.writeFileSync(
-      path.join(dir, 'docs/runbooks/RB-01-broken.md'),
+      path.join(dir, 'resources/docs/content/runbooks/RB-01-broken.md'),
       '---\nid: RB-01\n---\n# RB-01\n',
       'utf8',
     );
     const errs = checkProductAndRunbooks(dir);
     assert.ok(errs.some((e) => e.includes('missing YAML front matter')));
     assert.ok(errs.some((e) => e.includes('RB-01-broken.md: missing actor/rto/rpo')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('checkProductAndRunbooks finds hosted runbooks in deploy/ops/runbooks and rejects a duplicate', () => {
+  const dir = makeTempRoot();
+  const runbook = '---\nid: RB\ntype: how-to\npersonas: [operator]\nshapes: [self-hosted]\ncovers: [runbooks]\nowner_squad: platform\nstability: beta\nactor: a\nrto: 1h\nrpo: 0m\n---\n## Diagnosis\n## Actions\n## Verification\n## Rollback\n## Escalation\n';
+  try {
+    fs.mkdirSync(path.join(dir, 'resources/docs/content/runbooks'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'deploy/ops/runbooks'), { recursive: true });
+    for (let n = 1; n <= 12; n += 1) {
+      const name = `RB-${String(n).padStart(2, '0')}-x.md`;
+      const hosted = n === 9 || n === 11;
+      fs.writeFileSync(path.join(dir, hosted ? 'deploy/ops/runbooks' : 'resources/docs/content/runbooks', name), runbook, 'utf8');
+    }
+    assert.deepEqual(checkProductAndRunbooks(dir), []);
+    fs.writeFileSync(path.join(dir, 'resources/docs/content/runbooks/RB-09-copy.md'), runbook, 'utf8');
+    assert.deepEqual(checkProductAndRunbooks(dir), ['Expected exactly one runbook matching RB-09-*.md']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -173,9 +192,9 @@ test('checkLegalGovernanceAndOps catches stale model terms review date and margi
 test('checkVocabularyAndHygiene flags DEP codes, --plan flag, and Rust identifier leaks in runbooks', () => {
   const dir = makeTempRoot();
   try {
-    fs.mkdirSync(path.join(dir, 'docs/runbooks'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'resources/docs/content/runbooks'), { recursive: true });
     fs.writeFileSync(
-      path.join(dir, 'docs/runbooks/RB-99-leak.md'),
+      path.join(dir, 'resources/docs/content/runbooks/RB-99-leak.md'),
       'Run `grdr server preflight --plan` for DEP-0001 with InMemoryUsageLedger.\n',
       'utf8',
     );
@@ -196,9 +215,9 @@ test('stripMarkdownCodeAndComments and URL hostname check ignore code/comments a
 
   const dir = makeTempRoot();
   try {
-    fs.mkdirSync(path.join(dir, 'docs/product'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'resources/docs/content'), { recursive: true });
     fs.writeFileSync(
-      path.join(dir, 'docs/product/sample.md'),
+      path.join(dir, 'resources/docs/content/sample.md'),
       '<!-- ok -->\n`<Safe>`\n<UnsafeTag>\nhttps://fonts.googleapis.com/css2?family=DM+Sans\n',
       'utf8',
     );
@@ -213,7 +232,7 @@ test('stripMarkdownCodeAndComments and URL hostname check ignore code/comments a
 test('checkRelocatedDataCitations catches stale docs/ and unqualified citations including docs/*.md', () => {
   const dir = makeTempRoot();
   try {
-    fs.mkdirSync(path.join(dir, 'docs/runbooks'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'resources/docs/content/runbooks'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'docs/legal'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'docs/lifecycle'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'docs/plan'), { recursive: true });
@@ -224,7 +243,7 @@ test('checkRelocatedDataCitations catches stale docs/ and unqualified citations 
       'utf8',
     );
     fs.writeFileSync(
-      path.join(dir, 'docs/runbooks/RB-05-test.md'),
+      path.join(dir, 'resources/docs/content/runbooks/RB-05-test.md'),
       'Use `bounds.toml` and `docs/ops/slo-rules.yaml`.\n',
       'utf8',
     );

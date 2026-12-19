@@ -19,6 +19,7 @@ Operators who install the server or the endpoint software, and release engineers
 | [`qa`](qa/) | Scripts that exercise the installers and the server in a lab: containers, virtual machines and an air-gap check |
 | [`ci`](ci/) | Settings for the dynamic web security scan in CI |
 | [`observability`](observability/) | Prometheus service-level objective recording and alert rules |
+| [`ops`](ops/) | Runbooks for the hosted service only, never published |
 | [`smoke.toml`](smoke.toml) | The install smoke-test matrix: Linux, macOS and Windows runners with build, install, choose and uninstall steps |
 
 ## Use it
@@ -31,7 +32,7 @@ node scripts/verify-deploy-artifacts.mjs
 
 It needs Python 3, Docker (for `docker compose config`) and Helm on your path, and reports a missing tool as an error. It checks the Compose files, packaging files and Helm charts (lint and render, including cases that must fail) and the release schema.
 
-For how to choose a server profile, see [Server profiles](../docs/product/operate/server-profiles.md).
+For how to choose a server profile, see [Server profiles](../resources/docs/content/guides/server-profiles.md).
 
 ## Related
 

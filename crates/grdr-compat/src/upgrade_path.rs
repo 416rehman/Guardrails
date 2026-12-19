@@ -294,7 +294,7 @@ fn build_operator_guidance(lifecycle: &LifecycleContract) -> OperatorGuidance {
         ),
     ];
     OperatorGuidance {
-        runbook: "docs/runbooks/RB-02-release-upgrade-rollback.md".to_owned(),
+        runbook: "resources/docs/content/runbooks/RB-02-release-upgrade-rollback.md".to_owned(),
         preflight_command,
         migrate_preview_command,
         migrate_apply_command,
