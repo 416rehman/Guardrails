@@ -224,6 +224,11 @@ An embedded server with disk storage keeps its organisation's queue in SQLite. W
 delivery starts only with `--ephemeral-outbox`. This flag acknowledges that a restart drops pending
 deliveries. The health response includes the `grdr-outbox-mode` header.
 
+Delivery sink kinds are manifests, not code: `webhook_ed25519`, `webhook_hmac`, `splunk_hec`, the OTLP, Elastic, Chronicle and Sentinel kinds, syslog, object storage, chat and mail ship with the server, and
+`GRDR_OUTBOX_SINK_MANIFESTS_FILE` adds more without a release. Each HTTP destination chooses how it authenticates (`bearer`, `api_key`, `basic`, `header` or
+`oauth2_client_credentials`) with a secret reference in its `sink_kind.auth` block. See
+[Configure an integration destination](../../docs/extending/adding-an-integration-destination.md).
+
 For a Splunk Enterprise HEC token with indexer acknowledgement enabled, set `use_ack` to
 `true` in the destination's `splunk_hec` settings. Delivery stays pending until the indexer
 acknowledges the batch. An expired acknowledgement can cause the batch to be sent again with the
