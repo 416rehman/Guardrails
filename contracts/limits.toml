@@ -321,6 +321,19 @@ token_uses_per_org_per_min = 6000
 token_uses_per_principal_per_min = 600
 # PostgreSQL statement_timeout for one-time token and revocation checks on the request path.
 token_use_timeout_ms = 2000
+# Enrolment rules one organisation holds, claim matchers in one rule and recent joins kept per rule.
+max_enrolment_rules = 128
+max_rule_matchers = 16
+max_rule_joins_kept = 20
+# Characters in a rule name, description, claim name or matched value.
+max_rule_text_chars = 256
+# Seconds a server-issued attestation challenge stays valid for one hardware join.
+enrol_challenge_ttl_secs = 300
+# Pinned hardware attestation roots per vendor, certificates in one attestation chain and bytes of
+# one attestation evidence document.
+max_hardware_roots = 16
+max_attestation_chain = 5
+max_attestation_bytes = 65536
 
 [server.enrolment]
 default_rate_per_hour = 6000

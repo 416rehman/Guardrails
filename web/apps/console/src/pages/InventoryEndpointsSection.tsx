@@ -23,6 +23,7 @@ import {
 import { CursorPagerBar, formatRangeLabel } from "../components/PagerBar";
 import { aipQuote, useServerPage } from "../components/useServerPage";
 import type { ConsoleSearchParams } from "../searchSchema";
+import { EnrolmentRulesSection } from "./EnrolmentRulesSection";
 
 type InventoryView = "hexmap" | "table";
 
@@ -419,6 +420,8 @@ export function InventoryEndpointsSection({
           />
         </VStack>
       </Card>
+
+      <EnrolmentRulesSection onSelectDevice={onSelectDevice} />
     </>
   );
 }

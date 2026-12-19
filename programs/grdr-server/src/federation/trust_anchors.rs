@@ -12,6 +12,7 @@ use grdr_egress::{EgressPolicy, HttpRequest, validate_url};
 use grdr_identity::ceiling_ref::is_safe_resource_string;
 use grdr_identity::http_security::validate_exact_endpoint_url;
 use grdr_identity::jwt_keys::{ExternalJwkSet, OkpEd25519Jwk};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -19,6 +20,7 @@ use url::{Host, Url};
 
 use crate::auth::AuthContext;
 
+use super::attestation::{self, HardwareTrustRoot};
 use super::runtime::{
     api_bad_request, api_denied, api_not_found, console_caller, update_tenant_persisted,
 };
@@ -69,6 +71,7 @@ pub struct RegisterTrustAnchorRequest {
     jwks: Option<Value>,
     issuer_url: Option<String>,
     hardware_vendor: Option<String>,
+    certificate_pem: Option<String>,
     tenant_id: Option<String>,
 }
 
@@ -100,6 +103,10 @@ impl fmt::Debug for RegisterTrustAnchorRequest {
             .field("jwks", &self.jwks.as_ref().map(|_| "[REDACTED]"))
             .field("issuer_url", &self.issuer_url)
             .field("hardware_vendor", &self.hardware_vendor)
+            .field(
+                "certificate_pem",
+                &self.certificate_pem.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("tenant_id", &self.tenant_id)
             .finish()
     }
@@ -286,9 +293,9 @@ pub async fn register_trust_anchor(
     }
     let kind = req.kind;
     let kid = if matches!(kind, TrustAnchorKind::WorkloadOidc) {
-        if req.hardware_vendor.is_some() {
+        if req.hardware_vendor.is_some() || req.certificate_pem.is_some() {
             return Err(api_bad_request(
-                "hardware_vendor applies only to hardware_ca anchors",
+                "hardware_vendor and certificate_pem apply only to hardware_ca anchors",
             ));
         }
         let issuer = issuer_url(req.issuer_url.as_deref())?;
@@ -324,6 +331,16 @@ pub async fn register_trust_anchor(
             Ok(())
         })?;
         kid
+    } else if matches!(kind, TrustAnchorKind::HardwareCa) {
+        let mut rt = st.runtime.write().await;
+        let max_vendors = rt.limits.federation.max_workload_issuers;
+        let max_roots = rt.limits.federation.max_hardware_roots;
+        Some(update_tenant_persisted(
+            &st,
+            &mut rt,
+            &ctx.tenant_id,
+            |tenant| register_hardware_root(tenant, req, max_vendors, max_roots),
+        )?)
     } else {
         let mut rt = st.runtime.write().await;
         let max_workload_issuers = rt.limits.federation.max_workload_issuers;
@@ -342,12 +359,53 @@ pub async fn register_trust_anchor(
     }))
 }
 
+fn register_hardware_root(
+    tenant: &mut TenantFederationState,
+    req: RegisterTrustAnchorRequest,
+    max_vendors: usize,
+    max_roots: usize,
+) -> Result<String, FedError> {
+    if req.issuer_url.is_some() || req.jwk.is_some() || req.jwks.is_some() {
+        return Err(api_bad_request(
+            "a hardware_ca anchor is a certificate_pem root, not a key or issuer",
+        ));
+    }
+    let vendor = req
+        .hardware_vendor
+        .as_deref()
+        .filter(|vendor| attestation::vendor(vendor).is_some())
+        .ok_or_else(|| api_bad_request("hardware_vendor is not a supported attestation vendor"))?;
+    let pem = req
+        .certificate_pem
+        .as_deref()
+        .ok_or_else(|| api_bad_request("a hardware_ca anchor requires certificate_pem"))?;
+    let root = HardwareTrustRoot::from_pem(pem, Timestamp::now().as_second())
+        .map_err(|error| api_bad_request(error.reason()))?;
+    ensure_map_capacity(&tenant.trusted_hardware_roots, vendor, max_vendors)?;
+    let roots = tenant
+        .trusted_hardware_roots
+        .entry(vendor.to_owned())
+        .or_default();
+    if roots.len() >= max_roots && !roots.iter().any(|existing| existing.id == root.id) {
+        return Err(api_denied("per-vendor attestation root capacity reached"));
+    }
+    roots.retain(|existing| existing.id != root.id);
+    let id = root.id.clone();
+    roots.push(root);
+    Ok(id)
+}
+
 fn register_ed25519_anchor(
     tenant: &mut TenantFederationState,
     req: RegisterTrustAnchorRequest,
     max_issuers: usize,
     server_issuer: &str,
 ) -> Result<String, FedError> {
+    if req.certificate_pem.is_some() {
+        return Err(api_bad_request(
+            "certificate_pem applies only to hardware_ca anchors",
+        ));
+    }
     if req.jwks.is_some() {
         return Err(api_bad_request(
             "this trust anchor requires one JWK, not jwks",
@@ -385,25 +443,10 @@ fn register_ed25519_anchor(
             ensure_map_capacity(&tenant.trusted_ssf_keys_by_issuer, &issuer, max_issuers)?;
             tenant.trusted_ssf_keys_by_issuer.entry(issuer).or_default()
         }
-        TrustAnchorKind::HardwareCa => {
-            if req.issuer_url.is_some() {
-                return Err(api_bad_request(
-                    "issuer_url does not apply to hardware_ca anchors",
-                ));
-            }
-            let vendor = req
-                .hardware_vendor
-                .filter(|v| matches!(v.as_str(), "tpm2" | "apple_secure_enclave" | "mdm_scep_ca"))
-                .ok_or_else(|| {
-                    api_bad_request(
-                        "hardware_vendor must be tpm2, apple_secure_enclave, or mdm_scep_ca",
-                    )
-                })?;
-            ensure_map_capacity(&tenant.trusted_hardware_ca_keys, &vendor, max_issuers)?;
-            tenant.trusted_hardware_ca_keys.entry(vendor).or_default()
-        }
-        TrustAnchorKind::WorkloadOidc => {
-            return Err(api_bad_request("workload anchors require a key source"));
+        TrustAnchorKind::HardwareCa | TrustAnchorKind::WorkloadOidc => {
+            return Err(api_bad_request(
+                "this trust anchor needs its own key source",
+            ));
         }
     };
     if keys.len() >= MAX_KEYS_PER_ANCHOR && !keys.iter().any(|key| key.kid == kid) {

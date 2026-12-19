@@ -26,10 +26,12 @@ pub(super) fn require_issuing_key(
     keys: &BTreeMap<String, DeploymentCredential>,
     device: &DeviceCredential,
 ) -> Result<(), CodedError> {
-    if keys.contains_key(&device.deployment_key_id) {
-        return Ok(());
+    match device.issuer.deployment_key_id() {
+        Some(id) if !keys.contains_key(id) => {
+            Err(forbidden("Issuing deployment key is unavailable."))
+        }
+        _ => Ok(()),
     }
-    Err(forbidden("Issuing deployment key is unavailable."))
 }
 
 /// The secret enrolment key digests are keyed with, kept beside the signing key in `dir`. A

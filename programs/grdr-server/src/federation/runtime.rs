@@ -26,6 +26,7 @@ use crate::auth::{AuthContext, AuthPlane};
 use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, CODE_API_INTERNAL, ConnectCode,
 };
+use crate::routes::rest::rate_limit::{RateLimitConfig, TenantRateLimiter};
 use crate::store::AppState;
 
 use super::ledger::TokenUseLedger;
@@ -54,7 +55,8 @@ impl TenantFederationState {
             trusted_idp_keys_by_issuer: BTreeMap::new(),
             trusted_ssf_keys_by_issuer: BTreeMap::new(),
             workload_trust_anchors: BTreeMap::new(),
-            trusted_hardware_ca_keys: BTreeMap::new(),
+            trusted_hardware_roots: BTreeMap::new(),
+            enrolment_rules: BTreeMap::new(),
             user_bindings: BTreeMap::new(),
             scim_users: BTreeMap::new(),
             scim_groups: BTreeMap::new(),
@@ -199,10 +201,12 @@ fn build_federation_state(
         }
     }
     let ledger = TokenUseLedger::from_app(&app);
+    let enrol_limiter = TenantRateLimiter::new(RateLimitConfig::from_limits(&app.limits));
     FederationState {
         app,
         runtime: Arc::new(RwLock::new(rt)),
         ledger,
+        enrol_limiter,
         state_dir,
         load_error,
     }
@@ -234,6 +238,18 @@ fn empty_runtime(
         user_code_index: BTreeMap::new(),
         tenants: BTreeMap::new(),
     }
+}
+
+/// The organisation whose trust domain is `trust_domain`, which a machine names to say where it joins.
+pub(super) fn tenant_for_trust_domain<'a>(
+    rt: &'a FederationRuntime,
+    trust_domain: &str,
+) -> Option<&'a str> {
+    let wanted = trust_domain.trim().to_ascii_lowercase();
+    rt.tenants
+        .keys()
+        .map(String::as_str)
+        .find(|tenant_id| tenant_trust_domain(tenant_id) == wanted)
 }
 
 pub fn tenant_trust_domain(tenant_id: &str) -> String {
