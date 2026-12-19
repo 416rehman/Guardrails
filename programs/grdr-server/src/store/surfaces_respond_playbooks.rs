@@ -333,6 +333,7 @@ pub(crate) fn apply_blast_radius_drop(
         }
     }
     findings.push(Finding {
+        organisation: None,
         id: format!("fnd_soar_{}", Uuid::now_v7().simple()),
         session_id: String::new(),
         device_id: String::new(),

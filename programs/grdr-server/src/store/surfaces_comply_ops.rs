@@ -388,6 +388,7 @@ pub(crate) fn activate_due_capture_and_audit(
     guard.audit.insert(
         0,
         AuditEntry {
+            organisation: pending.organisation.or_else(|| Some(tenant_id.to_owned())),
             policy_change: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
@@ -398,7 +399,6 @@ pub(crate) fn activate_due_capture_and_audit(
                 pending.target_capture_level
             ),
             target: "compliance-capture".to_owned(),
-            org_id: pending.organisation.or_else(|| Some(tenant_id.to_owned())),
         },
     );
     true
@@ -440,12 +440,14 @@ pub(crate) fn extend_pending_capture_for_works_council(
 }
 
 pub(crate) fn validate_live_incident_and_finding_refs(
+    organisation: &str,
     data: &StoreData,
     rec: &DrillDownAuditRecord,
 ) -> Result<(), CodedError> {
     if let Some(ref inc_id) = rec.incident_ref {
         let states = grdr_core::session::replay_session_states(&data.attempts, &data.receipts);
-        let incidents = grdr_core::detect::correlate_incidents(&data.findings, &states);
+        let incidents =
+            grdr_core::detect::correlate_incidents(organisation, &data.findings, &states);
         let valid_open = incidents
             .iter()
             .any(|inc| inc.id == *inc_id && inc.lifecycle != FindingLifecycle::Resolved);

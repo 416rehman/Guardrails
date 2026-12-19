@@ -419,7 +419,7 @@ fn digest(bff: &Bff) -> String {
 
 /// As if `watch` first saw the current record a whole lease ago.
 fn lapse(bff: &Bff, watch: &mut lease::Watch) {
-    let lease = Duration::from_secs(bff.app.limits.server.operator.bootstrap_holder_lease_s);
+    let lease = Duration::from_secs(bff.limits.server.operator.bootstrap_holder_lease_s);
     watch.observed = Some((version(bff), Instant::now().checked_sub(lease).unwrap()));
 }
 

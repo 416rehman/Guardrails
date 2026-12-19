@@ -17,9 +17,9 @@ use grdr_wire::device_request::ROTATE_DEVICE_KEY_PATH;
 use jiff::Timestamp;
 
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
-use crate::device_auth::{EndpointRequest, audit_denial, require_device_admin_for};
+use crate::device_auth::{EndpointRequest, audit_denial, require_device_administrator};
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
-use crate::rpc::{run_rpc, run_rpc_ctx};
+use crate::rpc::run_rpc_ctx;
 use crate::store::AppState;
 use crate::store::device_credentials::{forbidden, invalid_proof};
 
@@ -43,11 +43,11 @@ pub async fn rotate_device_key(
 ) -> Response {
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
     let signing_state = state.clone();
-    let reply = run_rpc(
+    let reply = run_rpc_ctx(
         ROTATE_DEVICE_KEY_PATH,
         state,
         request,
-        move |state, req: RotateDeviceKeyRequest| async move {
+        move |state, _auth, req: RotateDeviceKeyRequest| async move {
             let result = if req.device_id != endpoint.proof.device_id {
                 Err(forbidden(
                     "Rotation device ID does not match the credential.",
@@ -70,7 +70,7 @@ pub async fn rotate_device_key(
                 .inner
                 .read()
                 .await
-                .org_for_device(&endpoint.proof.device_id)
+                .org_for_device(&endpoint.proof.device_id, state.org_id().as_str())
                 .to_owned();
             state
                 .audit_org_endpoint(
@@ -95,7 +95,7 @@ pub async fn revoke_device(State(state): State<AppState>, request: Request<Body>
         state,
         request,
         |state, auth, req: RevokeDeviceRequest| async move {
-            require_device_admin_for(&state, &auth, &req.device_id).await?;
+            require_device_administrator(&state, &auth)?;
             state
                 .revoke_endpoint(&auth.tenant_id, &req.device_id)
                 .await?;
@@ -124,7 +124,7 @@ pub async fn allow_device_reenrolment(
         state,
         request,
         |state, auth, req: AllowDeviceReenrolmentRequest| async move {
-            require_device_admin_for(&state, &auth, &req.device_id).await?;
+            require_device_administrator(&state, &auth)?;
             let raw_key = req.replacement_key.ok_or_else(invalid_proof)?;
             let replacement = parse_device_key(raw_key)?;
             state

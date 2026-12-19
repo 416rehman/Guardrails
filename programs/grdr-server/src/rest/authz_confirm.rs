@@ -13,6 +13,7 @@ use crate::routes::rest::endpoints::EndpointSpec;
 use super::authz::{ActorRule, AssuranceRule, PlaneRule, RestPolicy, authorize_rest_caller};
 
 pub(super) fn authorize_confirmed_spec(
+    state: &crate::store::AppState,
     spec: &EndpointSpec,
     auth: &AuthContext,
 ) -> Result<(), ApiError> {
@@ -50,6 +51,7 @@ pub(super) fn authorize_confirmed_spec(
         return Ok(());
     };
     authorize_rest_caller(
+        Some(state),
         auth,
         RestPolicy {
             assurance: AssuranceRule::None,

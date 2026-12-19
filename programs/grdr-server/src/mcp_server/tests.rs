@@ -10,13 +10,12 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::auth::{DEFAULT_TENANT, ServerSecurityConfig};
+use crate::auth::ServerSecurityConfig;
 use crate::federation::FederationState;
 use crate::routes;
+use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 use crate::store::{AppState, StorageBackend};
 
-/// MCP access tokens the tests mint: alias, organisation, subject and OAuth scopes. Catalogue
-/// permission ids in the scope are what the agent session may exercise.
 const GRANTS: &[(&str, &str, &str, &str)] = &[
     ("tok-no-mcp", "org-1", "user-1", "console:read"),
     ("tok-mcp-read", DEFAULT_TENANT, "analyst", "mcp:read"),
@@ -76,8 +75,14 @@ type Tokens = BTreeMap<String, String>;
 async fn mcp_app(state: AppState) -> (axum::Router, Tokens, FederationState) {
     let security = mcp_security();
     let fed = FederationState::from_app(state.clone());
+    let primary_org = state.org_id().as_str();
     let mut tokens = BTreeMap::new();
     for (alias, tenant, subject, scope) in GRANTS {
+        let tenant = if *tenant == "org-1" {
+            primary_org
+        } else {
+            *tenant
+        };
         let jwt = fed
             .mint_test_token(tenant, subject, scope, MCP_AUDIENCE, TOKEN_TTL_SECS)
             .await;
@@ -186,6 +191,27 @@ async fn mcp_enforces_rfc9728_stateless_http_scopes_and_rejects_dcr() {
     assert_eq!(init_res["result"]["protocolVersion"], "2026-07-28");
 }
 
+fn bind_seeded_org(inner: &mut crate::store::StoreData, org_id: &str) {
+    let dev_ids: Vec<String> = inner.devices.iter().map(|d| d.id.clone()).collect();
+    for dev_id in dev_ids {
+        inner.respond.device_orgs.insert(dev_id, org_id.to_owned());
+    }
+    let session_ids: Vec<String> = inner
+        .attempts
+        .iter()
+        .map(|a| a.session_id.clone())
+        .chain(inner.findings.iter().map(|f| f.session_id.clone()))
+        .collect();
+    for ses_id in session_ids {
+        inner.respond.session_orgs.insert(ses_id, org_id.to_owned());
+    }
+    for dev_id in ["dev-1", "dev-2"] {
+        inner
+            .respond
+            .device_orgs
+            .insert(dev_id.into(), org_id.to_owned());
+    }
+}
 #[tokio::test]
 async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
@@ -194,6 +220,7 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
         inner.findings.insert(
             0,
             Finding {
+                organisation: None,
                 id: "fnd-inj-1".into(),
                 session_id: "sess-1".into(),
                 device_id: "dev-1".into(),
@@ -210,6 +237,7 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
                 detected_at: Timestamp::now(),
             },
         );
+        bind_seeded_org(&mut inner, state.org_id().as_str());
     }
     let (app, tokens, _fed) = mcp_app(state.clone()).await;
 
@@ -366,6 +394,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
         let mut inner = state.inner.write().await;
         // Findings triggered by `agent:analyst` itself must stay hidden from `tok-mcp-read`.
         inner.findings.push(Finding {
+            organisation: None,
             id: "fnd-self-lineage".into(),
             session_id: "sess-self".into(),
             device_id: "dev-1".into(),
@@ -382,6 +411,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
             detected_at: Timestamp::now(),
         });
         inner.findings.push(Finding {
+            organisation: None,
             id: "fnd-other-agent".into(),
             session_id: "sess-other".into(),
             device_id: "dev-2".into(),
@@ -397,6 +427,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
             target: "~/.ssh/id_rsa".into(),
             detected_at: Timestamp::now(),
         });
+        bind_seeded_org(&mut inner, state.org_id().as_str());
     }
     let (app, tokens, fed) = mcp_app(state).await;
 
@@ -461,7 +492,7 @@ async fn mcp_enforces_rpc_scopes_self_lineage_hiding_rfc9728_and_quotas() {
     // The audience comes from the token's own `aud`; a header can neither fix nor break it.
     let attacker_token = fed
         .mint_test_token(
-            DEFAULT_TENANT,
+            fed.app.org_id().as_str(),
             "analyst",
             "mcp:read",
             "https://attacker.example/mcp",
@@ -550,6 +581,7 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
                 dev.artifacts.push(other_art);
             }
         }
+        bind_seeded_org(&mut inner, state.org_id().as_str());
     }
     let (app, tokens, fed) = mcp_app(state).await;
 
@@ -679,7 +711,7 @@ async fn mcp_masks_policy_oracle_pins_audience_and_filters_nested_device_lineage
 
     let evil_audience_token = fed
         .mint_test_token(
-            DEFAULT_TENANT,
+            fed.app.org_id().as_str(),
             "analyst",
             "mcp:read",
             "https://evil.example/mcp",
@@ -807,15 +839,29 @@ async fn mcp_rejects_static_tokens_missing_audience_expired_and_tampered_tokens(
 
     let (st_ok, _, _) = mcp_rpc(&app, &tokens["tok-mcp-read"], "ping", json!({})).await;
     assert_eq!(st_ok, StatusCode::OK);
+    let (st_foreign, _, _) = mcp_rpc(&app, &tokens["tok-mcp-org2"], "ping", json!({})).await;
+    assert_eq!(st_foreign, StatusCode::FORBIDDEN);
 
     let no_audience = fed
-        .mint_test_token(DEFAULT_TENANT, "analyst", "mcp:read", "", TOKEN_TTL_SECS)
+        .mint_test_token(
+            fed.app.org_id().as_str(),
+            "analyst",
+            "mcp:read",
+            "",
+            TOKEN_TTL_SECS,
+        )
         .await;
     let (st_no_aud, _, _) = mcp_rpc(&app, &no_audience, "ping", json!({})).await;
     assert_eq!(st_no_aud, StatusCode::UNAUTHORIZED);
 
     let expired = fed
-        .mint_test_token(DEFAULT_TENANT, "analyst", "mcp:read", MCP_AUDIENCE, -10)
+        .mint_test_token(
+            fed.app.org_id().as_str(),
+            "analyst",
+            "mcp:read",
+            MCP_AUDIENCE,
+            -10,
+        )
         .await;
     let (st_expired, _, _) = mcp_rpc(&app, &expired, "ping", json!({})).await;
     assert_eq!(st_expired, StatusCode::UNAUTHORIZED);
@@ -891,7 +937,7 @@ async fn mcp_tools_need_the_sponsors_permission_as_well_as_the_scope() {
         .kv
         .get::<crate::routes::gitops::types::PolicyChangeRecord>(
             crate::routes::gitops::store::NS_CHANGES,
-            &crate::routes::gitops::store::tenant_key("org-1", &change_id),
+            &crate::routes::gitops::store::tenant_key(state.org_id().as_str(), &change_id),
         )
         .unwrap()
         .unwrap();
@@ -899,7 +945,7 @@ async fn mcp_tools_need_the_sponsors_permission_as_well_as_the_scope() {
 
     for roles in [vec!["gateway".to_owned()], Vec::new()] {
         state.role_bindings.rebind(
-            "org-1",
+            state.org_id().as_str(),
             TEST_SPONSOR,
             Binding {
                 kind: PrincipalKind::Person,
@@ -1082,176 +1128,176 @@ async fn mcp_inventory_and_coverage_isolate_tenants_and_exclude_unenrolled_devic
         );
     }
 
-    // 2. org-2 token sees only org-2's device, agent, MCP, artifact, never DEFAULT_TENANT or unenrolled.
-    let (_, _, org2_search) = mcp_rpc(
-        &app,
-        &tokens["tok-mcp-org2-inventory"],
-        "tools/call",
-        json!({ "name": "search_inventory", "arguments": {} }),
-    )
-    .await;
-    let org2_search_raw = serde_json::to_string(&org2_search).unwrap();
-    assert!(org2_search_raw.contains("org2-secret-host"));
-    assert!(!org2_search_raw.contains(&sample_default_id));
-    assert!(!org2_search_raw.contains("unenrolled-secret-host"));
-    assert_eq!(
-        org2_search["result"]["structuredContent"]["artifactCount"],
-        1
-    );
-
-    let (_, _, org2_cov) = mcp_rpc(
-        &app,
-        &tokens["tok-mcp-org2-inventory"],
-        "tools/call",
-        json!({ "name": "get_coverage", "arguments": {} }),
-    )
-    .await;
-    assert_eq!(org2_cov["result"]["structuredContent"]["totalDevices"], 1);
-    assert_eq!(org2_cov["result"]["structuredContent"]["totalAgents"], 1);
-    assert_eq!(
-        org2_cov["result"]["structuredContent"]["totalMcpServers"],
-        1
-    );
-
-    for method in [
-        "/grdr.api.overview.v1alpha1.OverviewService/GetOverview",
-        "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",
-        "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents",
-        "/grdr.api.inventory.v1alpha1.InventoryService/ListMcpServers",
-        "/grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts",
-    ] {
-        let (st, _, body) = mcp_rpc(
-            &app,
-            &tokens["tok-mcp-org2-inventory"],
-            "tools/call",
-            json!({ "name": "call_read_method", "arguments": { "method": method } }),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "{method}: {body}");
-        let raw = serde_json::to_string(&body).unwrap();
-        assert!(
-            !raw.contains(&sample_default_id),
-            "{method} leaked default org: {raw}"
-        );
-        assert!(
-            !raw.contains("unenrolled-marker"),
-            "{method} leaked unenrolled: {raw}"
-        );
-        assert!(
-            !raw.contains("unenrolled-secret-host"),
-            "{method} leaked unenrolled host: {raw}"
-        );
-    }
-
-    // 3. Tenant with zero enrolled devices (org-3) receives empty inventory and zero counts.
-    let (_, _, org3_cov) = mcp_rpc(
-        &app,
-        &tokens["tok-mcp-org3-inventory"],
-        "tools/call",
-        json!({ "name": "get_coverage", "arguments": {} }),
-    )
-    .await;
-    assert_eq!(org3_cov["result"]["structuredContent"]["totalDevices"], 0);
-    for method in inventory_methods {
-        let (_, _, body) = mcp_rpc(
-            &app,
-            &tokens["tok-mcp-org3-inventory"],
-            "tools/call",
-            json!({ "name": "call_read_method", "arguments": { "method": method } }),
-        )
-        .await;
-        let raw = serde_json::to_string(&body).unwrap();
-        assert!(!raw.contains(&sample_default_id), "{method}: {raw}");
-        assert!(!raw.contains("org2-marker"), "{method}: {raw}");
-        assert!(!raw.contains("unenrolled-marker"), "{method}: {raw}");
+    // 2. A token minted for another organisation, with or without devices, is refused by this
+    // organisation's endpoint and reveals nothing from it.
+    for alias in ["tok-mcp-org2-inventory", "tok-mcp-org3-inventory"] {
+        for params in [
+            json!({ "name": "search_inventory", "arguments": {} }),
+            json!({ "name": "get_coverage", "arguments": {} }),
+            json!({ "name": "call_read_method", "arguments": { "method": inventory_methods[0] } }),
+        ] {
+            let (st, _, body) = mcp_rpc(&app, &tokens[alias], "tools/call", params).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{alias}: {body}");
+            let raw = serde_json::to_string(&body).unwrap();
+            assert!(!raw.contains(&sample_default_id), "{alias}: {raw}");
+            assert!(!raw.contains("org2-secret-host"), "{alias}: {raw}");
+            assert!(!raw.contains("unenrolled-secret-host"), "{alias}: {raw}");
+        }
     }
 }
 
 #[tokio::test]
-async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_access() {
+async fn mcp_follows_the_organisation_lifecycle() {
+    use crate::store::organisation::{DeletionQuorum, LifecycleChange};
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let (app, tokens, _fed) = mcp_app(state.clone()).await;
+    let token = &tokens["tok-mcp-full"];
+    let read = json!({ "name": "call_read_method", "arguments": { "method": "/grdr.api.overview.v1alpha1.OverviewService/GetOverview" } });
+    let propose = json!({
+        "name": "propose_policy_change",
+        "arguments": { "title": "While suspended", "pack": "default", "rules": [] }
+    });
+
+    state
+        .organisation_directory
+        .change(state.org_id(), LifecycleChange::Suspend, "opr_a")
+        .unwrap();
+    let (status, _, body) = mcp_rpc(&app, token, "tools/call", read.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body["result"]["structuredContent"]["totalDevices"].is_number(),
+        "a suspended organisation still reads: {body}"
+    );
+    let (_, _, body) = mcp_rpc(&app, token, "tools/call", propose).await;
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("read-only"),
+        "a suspended organisation refuses proposals: {body}"
+    );
+
+    let past = Timestamp::now()
+        .checked_sub(jiff::SignedDuration::from_secs(60))
+        .unwrap();
+    state
+        .organisation_directory
+        .change(
+            state.org_id(),
+            LifecycleChange::RequestDeletion {
+                shred_after: past,
+                quorum: DeletionQuorum::One,
+            },
+            "opr_a",
+        )
+        .unwrap();
+    let (status, _, _) = mcp_rpc(&app, token, "tools/call", read).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "nothing is served past the write fence"
+    );
+}
+
+#[tokio::test]
+async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_access() {
+    let state1 = crate::store::organisation_tests::tenant_with_id("Org1", "analyst1", "org-1");
+    let state2 = crate::store::organisation_tests::tenant_with_id("Org2", "analyst2", "org-2");
     let now = Timestamp::now();
     {
-        let mut guard = state.inner.write().await;
-        guard
+        let mut guard1 = state1.inner.write().await;
+        let mut guard2 = state2.inner.write().await;
+        guard1
             .respond
             .device_orgs
             .insert("dev-org1".into(), "org-1".into());
-        guard
+        guard1
             .respond
             .device_orgs
             .insert("dev-org2".into(), "org-2".into());
-        guard.user_directory.push(
-            serde_json::from_value(json!({
-                "id": "usr_org1",
-                "display_name": "Org1 User",
-                "email": "u1@org1.example",
-                "department": "Eng",
-                "idp_source": "okta",
-                "pseudonym_id": "prn_org1"
-            }))
-            .unwrap(),
-        );
-        guard.user_directory.push(
-            serde_json::from_value(json!({
-                "id": "usr_org2",
-                "display_name": "Org2 User",
-                "email": "u2@org2.example",
-                "department": "Sec",
-                "idp_source": "okta",
-                "pseudonym_id": "prn_org2"
-            }))
-            .unwrap(),
-        );
-        for (idx, org_dev, org_ses, org_usr) in [
-            (1, "dev-org1", "ses-org1-only", "usr_org1"),
-            (2, "dev-org2", "ses-org2-only", "usr_org2"),
-        ] {
-            let attempt = grdr_model::ActionAttempt {
-                id: format!("att-org{idx}"),
-                session_id: org_ses.into(),
-                device_id: org_dev.into(),
-                device_name: format!("ws-{org_dev}"),
-                agent_name: "cursor".into(),
-                action_class: grdr_model::ActionClass::FileRead,
-                control_point: grdr_model::ControlPoint::Hook,
-                target: format!("/tmp/org{idx}"),
-                summary: format!("org{idx} work"),
-                timestamp: now,
-                user_id: Some(org_usr.into()),
-                ..Default::default()
-            };
-            let receipt = grdr_model::DecisionReceipt {
-                receipt_id: format!("rcp-org{idx}"),
-                attempt_id: format!("att-org{idx}"),
-                session_id: org_ses.into(),
-                device_id: org_dev.into(),
-                agent_name: "cursor".into(),
-                action_class: grdr_model::ActionClass::FileRead,
-                control_point: grdr_model::ControlPoint::Hook,
-                target: format!("/tmp/org{idx}"),
-                verdict: grdr_model::Verdict::Allow,
-                would_be: None,
-                rule_id: None,
-                pack_id: None,
-                mode_applied: None,
-                grant_id: None,
-                reason: String::new(),
-                next_step: String::new(),
-                receipt_digest: String::new(),
-                decided_at: now,
-                key_id: None,
-                signature: None,
-                signature_verified: None,
-                claimed_session_id: None,
-                root_session_id: None,
-            };
-            crate::store::record_attempt_and_receipt(&mut guard, attempt, receipt, now);
+        guard2
+            .respond
+            .device_orgs
+            .insert("dev-org2".into(), "org-2".into());
+        for g in [&mut guard1, &mut guard2] {
+            g.user_directory.push(
+                serde_json::from_value(json!({
+                    "id": "usr_org1",
+                    "display_name": "Org1 User",
+                    "email": "u1@org1.example",
+                    "department": "Eng",
+                    "idp_source": "okta",
+                    "pseudonym_id": "prn_org1"
+                }))
+                .unwrap(),
+            );
+            g.user_directory.push(
+                serde_json::from_value(json!({
+                    "id": "usr_org2",
+                    "display_name": "Org2 User",
+                    "email": "u2@org2.example",
+                    "department": "Sec",
+                    "idp_source": "okta",
+                    "pseudonym_id": "prn_org2"
+                }))
+                .unwrap(),
+            );
+            for (idx, org_dev, org_ses, org_usr) in [
+                (1, "dev-org1", "ses-org1-only", "usr_org1"),
+                (2, "dev-org2", "ses-org2-only", "usr_org2"),
+            ] {
+                let attempt = grdr_model::ActionAttempt {
+                    id: format!("att-org{idx}"),
+                    session_id: org_ses.into(),
+                    device_id: org_dev.into(),
+                    device_name: format!("ws-{org_dev}"),
+                    agent_name: "cursor".into(),
+                    action_class: grdr_model::ActionClass::FileRead,
+                    control_point: grdr_model::ControlPoint::Hook,
+                    target: format!("/tmp/org{idx}"),
+                    summary: format!("org{idx} work"),
+                    timestamp: now,
+                    user_id: Some(org_usr.into()),
+                    ..Default::default()
+                };
+                let receipt = grdr_model::DecisionReceipt {
+                    receipt_id: format!("rcp-org{idx}"),
+                    attempt_id: format!("att-org{idx}"),
+                    session_id: org_ses.into(),
+                    device_id: org_dev.into(),
+                    agent_name: "cursor".into(),
+                    action_class: grdr_model::ActionClass::FileRead,
+                    control_point: grdr_model::ControlPoint::Hook,
+                    target: format!("/tmp/org{idx}"),
+                    verdict: grdr_model::Verdict::Allow,
+                    would_be: None,
+                    rule_id: None,
+                    pack_id: None,
+                    mode_applied: None,
+                    grant_id: None,
+                    reason: String::new(),
+                    next_step: String::new(),
+                    receipt_digest: String::new(),
+                    decided_at: now,
+                    key_id: None,
+                    signature: None,
+                    signature_verified: None,
+                    claimed_session_id: None,
+                    root_session_id: None,
+                };
+                crate::store::record_attempt_and_receipt(
+                    g, attempt, receipt, now, "org-1", "analyst1",
+                );
+            }
         }
+        guard2.user_directory.retain(|u| u.id == "usr_org2");
+        guard2.attempts.retain(|a| a.session_id == "ses-org2-only");
+        guard2.receipts.retain(|r| r.session_id == "ses-org2-only");
     }
 
-    let (app, _tokens, fed) = mcp_app(state.clone()).await;
-    let org1_api = fed
+    let (app1, tokens1, fed1) = mcp_app(state1.clone()).await;
+    let (app2, _tokens2, fed2) = mcp_app(state2.clone()).await;
+    let org1_api = fed1
         .mint_test_token(
             "org-1",
             "analyst1",
@@ -1260,7 +1306,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
             TOKEN_TTL_SECS,
         )
         .await;
-    let org2_api = fed
+    let org2_api = fed2
         .mint_test_token(
             "org-2",
             "analyst2",
@@ -1271,7 +1317,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
         .await;
 
     let (_, _, list1) = mcp_rpc(
-        &app,
+        &app1,
         &org1_api,
         "tools/call",
         json!({ "name": "list_sessions", "arguments": {} }),
@@ -1282,7 +1328,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
     assert!(!list1_txt.contains("ses-org2-only"), "{list1}");
 
     let (_, _, cross_tool) = mcp_rpc(
-        &app,
+        &app1,
         &org1_api,
         "tools/call",
         json!({ "name": "get_session_timeline", "arguments": { "session_id": "ses-org2-only" } }),
@@ -1290,8 +1336,17 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
     .await;
     assert!(cross_tool.get("error").is_some(), "{cross_tool}");
 
+    let (st_cross_tenant, _, _) = mcp_rpc(
+        &app1,
+        &tokens1["tok-mcp-org2"],
+        "tools/call",
+        json!({ "name": "list_sessions", "arguments": {} }),
+    )
+    .await;
+    assert_eq!(st_cross_tenant, StatusCode::FORBIDDEN);
+
     let (_, _, sample1) = mcp_rpc(
-        &app,
+        &app1,
         &org1_api,
         "tools/call",
         json!({ "name": "sample", "arguments": { "entity": "sessions", "limit": 20 } }),
@@ -1301,7 +1356,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
     assert!(!sample1.to_string().contains("ses-org2-only"), "{sample1}");
 
     let (_, _, dispatch_list2) = mcp_rpc(
-        &app,
+        &app2,
         &org2_api,
         "tools/call",
         json!({
@@ -1320,7 +1375,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
     );
 
     let (_, _, cross_dispatch) = mcp_rpc(
-        &app,
+        &app1,
         &org1_api,
         "tools/call",
         json!({
@@ -1335,8 +1390,8 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
     assert!(cross_dispatch.get("error").is_some(), "{cross_dispatch}");
 
     {
-        let data = state.inner.read().await;
-        let org1_audit = state.audit_snapshot_for(&data, "org-1").unwrap();
+        let data = state1.inner.read().await;
+        let org1_audit = state1.audit_snapshot_for(&data, "org-1").unwrap();
         assert!(
             !org1_audit
                 .iter()
@@ -1346,7 +1401,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
     }
 
     let (_, _, tool_get1) = mcp_rpc(
-        &app,
+        &app1,
         &org1_api,
         "tools/call",
         json!({
@@ -1361,7 +1416,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
     );
 
     let (_, _, dispatch_get2) = mcp_rpc(
-        &app,
+        &app2,
         &org2_api,
         "tools/call",
         json!({
@@ -1379,9 +1434,10 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
     );
 
     {
-        let data = state.inner.read().await;
-        let org1_audit = state.audit_snapshot_for(&data, "org-1").unwrap();
-        let org2_audit = state.audit_snapshot_for(&data, "org-2").unwrap();
+        let data1 = state1.inner.read().await;
+        let org1_audit = state1.audit_snapshot_for(&data1, "org-1").unwrap();
+        let data2 = state2.inner.read().await;
+        let org2_audit = state2.audit_snapshot_for(&data2, "org-2").unwrap();
         assert!(org1_audit.iter().any(|e| e.target == "ListSessions"));
         assert!(org1_audit.iter().any(|e| e.target == "GetSession"));
         assert!(org1_audit.iter().any(|e| e.target == "SampleQuery"));
@@ -1390,7 +1446,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
     }
 
     let (_, _, org2_list_users) = mcp_rpc(
-        &app,
+        &app2,
         &org2_api,
         "tools/call",
         json!({ "name": "list_users", "arguments": {} }),
@@ -1405,7 +1461,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
 
     for tool_name in ["get_user_activity", "get_user_risk"] {
         let (_, _, cross_user) = mcp_rpc(
-            &app,
+            &app2,
             &org2_api,
             "tools/call",
             json!({ "name": tool_name, "arguments": { "id": "usr_org1" } }),
@@ -1418,7 +1474,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
     }
 
     let (_, _, dispatch_users2) = mcp_rpc(
-        &app,
+        &app2,
         &org2_api,
         "tools/call",
         json!({
@@ -1437,7 +1493,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
         "org-2 UserService/ListUsers dispatch must exclude org-1 users: {dispatch_users2}"
     );
 
-    state.inner.write().await.privacy.identity_mode = grdr_model::IdentityMode::Pseudonymous;
+    state1.inner.write().await.privacy.identity_mode = grdr_model::IdentityMode::Pseudonymous;
     for (tool_name, arguments) in [
         ("list_sessions", json!({})),
         (
@@ -1455,7 +1511,7 @@ async fn mcp_session_and_query_tools_enforce_organisation_isolation_and_audit_ac
         ),
     ] {
         let (_, _, resp) = mcp_rpc(
-            &app,
+            &app1,
             &org1_api,
             "tools/call",
             json!({ "name": tool_name, "arguments": arguments }),

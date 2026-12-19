@@ -33,7 +33,8 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::auth::{
-    AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind, single_header,
+    AuthContext, AuthPlane, ConfirmAssertion, LifecycleClass, PrincipalKind, single_header,
+    with_lifecycle,
 };
 use crate::auth_principals::parse_confirm_assertion;
 use crate::http_routes::{
@@ -53,8 +54,8 @@ const OPERATOR_COOKIE: &str = "__Host-grdr_operator_session";
 pub(crate) const OPERATOR_TENANT: &str = "operator-realm";
 const HANDLERS: RouteHandlerTable<Arc<Bff>> = &[
     ("auth_methods", || RouteBinding::get(auth_methods)),
-    ("session_info", || RouteBinding::get(session_info)),
-    ("logout", || RouteBinding::post(logout)),
+    ("session_info", || RouteBinding::get(session::session_info)),
+    ("logout", || RouteBinding::post(session::logout)),
     ("live", || RouteBinding::get(session::live)),
 ];
 
@@ -98,7 +99,9 @@ pub(super) enum BrowserPlane {
 
 #[derive(Clone)]
 pub(crate) struct Bff {
-    app: AppState,
+    limits: Arc<grdr_schema::limits::LimitsConfig>,
+    console: Option<AppState>,
+    role_bindings: Arc<crate::access::RoleBindings>,
     kv: DurableKv,
     plane: BrowserPlane,
     origin: Url,
@@ -120,22 +123,6 @@ pub(crate) enum Error {
     BootstrapExpired,
     Forbidden,
     Unavailable,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Logout {
-    #[serde(default)]
-    all_sessions: bool,
-}
-
-#[derive(Serialize)]
-struct SessionInfo<'a> {
-    account: &'a Account,
-    sign_in_method: &'static str,
-    csrf_token: &'a str,
-    expires_at: i64,
-    idle_expires_at: i64,
 }
 
 // grdr:allow-s4 independent sign-in capability flags returned by /bff/auth-methods
@@ -180,17 +167,33 @@ impl SignIn {
 impl Bff {
     pub(crate) fn new(app: AppState, plane: AuthPlane, origin: Url) -> Result<Self, Error> {
         let plane = BrowserPlane::from_auth_plane(plane)?;
-        let (realm, cookie_name, kv) = match plane {
-            BrowserPlane::Console => (CONSOLE_REALM, CONSOLE_COOKIE, app.kv.clone()),
-            BrowserPlane::Operator => (OPERATOR_REALM, OPERATOR_COOKIE, app.operator_kv.clone()),
+        let (realm, cookie_name) = match plane {
+            BrowserPlane::Console => (CONSOLE_REALM, CONSOLE_COOKIE),
+            BrowserPlane::Operator => (OPERATOR_REALM, OPERATOR_COOKIE),
         };
         let origin_text = origin.origin().ascii_serialization();
         let (_, authority) = origin_text.split_once("://").ok_or(Error::Invalid)?;
+        let (key, kv, console, role_bindings) = match plane {
+            BrowserPlane::Console => (
+                app.signing_key.derive_aead_key(realm),
+                app.kv.clone(),
+                Some(app.clone()),
+                Arc::clone(&app.role_bindings),
+            ),
+            BrowserPlane::Operator => (
+                app.operator_plane.cookie_key.clone(),
+                app.operator_plane.kv.clone(),
+                None,
+                Arc::clone(&app.operator_plane.role_bindings),
+            ),
+        };
         Ok(Self {
-            key: app.signing_key.derive_aead_key(realm),
+            key,
             kv,
             rate_limit: TenantRateLimiter::new(RateLimitConfig::from_limits(&app.limits)),
-            app,
+            limits: app.limits,
+            console,
+            role_bindings,
             plane,
             authority: authority.to_owned(),
             origin_text,
@@ -202,6 +205,45 @@ impl Bff {
             bootstrap: None,
             configured_origin: true,
         })
+    }
+
+    pub(crate) fn for_organisation(base: &Self, app: AppState) -> Result<Self, Error> {
+        if base.plane != BrowserPlane::Console {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            key: base.key.clone(),
+            kv: app.kv.clone(),
+            role_bindings: Arc::clone(&base.role_bindings),
+            rate_limit: TenantRateLimiter::new(RateLimitConfig::from_limits(&app.limits)),
+            limits: app.limits.clone(),
+            console: Some(app),
+            plane: BrowserPlane::Console,
+            authority: base.authority.clone(),
+            origin_text: base.origin_text.clone(),
+            origin: base.origin.clone(),
+            realm: base.realm,
+            cookie_name: base.cookie_name,
+            oidc: base.oidc.clone(),
+            saml: base.saml.clone(),
+            bootstrap: base.bootstrap.clone(),
+            configured_origin: base.configured_origin,
+        })
+    }
+
+    pub(crate) fn owns_session(&self, headers: &HeaderMap) -> bool {
+        let Ok(token) = self.session_token(headers) else {
+            return false;
+        };
+        let Ok(key) = self.open_session_key(token) else {
+            return false;
+        };
+        self.read_session(&key).is_ok()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shares_role_bindings(&self, expected: &Arc<crate::access::RoleBindings>) -> bool {
+        Arc::ptr_eq(&self.role_bindings, expected)
     }
 
     pub(crate) fn try_router(self: Arc<Self>, plane: AuthPlane) -> Result<Router, RouteTableError> {
@@ -230,10 +272,20 @@ impl Bff {
         if let Some(sp) = &self.saml {
             router = router.merge(saml::try_router(self.clone(), sp.clone(), route_plane)?);
         }
-        Ok(router.route_layer(axum::middleware::from_fn_with_state(
+        let console = self.console.clone();
+        let router = router.route_layer(axum::middleware::from_fn_with_state(
             self,
             pending::limit_ceremony_requests,
-        )))
+        ));
+        Ok(match console {
+            Some(app) => with_lifecycle(router, app, LifecycleClass::Read),
+            None => router,
+        })
+    }
+
+    /// The organisation a console-plane browser realm signs in to.
+    pub(crate) fn console(&self) -> Option<&AppState> {
+        self.console.as_ref()
     }
 
     #[cfg(test)]
@@ -255,7 +307,13 @@ impl Bff {
         let test_account = match self.plane {
             BrowserPlane::Console => Account {
                 id: "acc_test_routes".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: self
+                    .console
+                    .as_ref()
+                    .map_or(crate::store::organisation_tests::FIXTURE_ID, |app| {
+                        app.org_id().as_str()
+                    })
+                    .to_owned(),
                 roles: vec!["auditor".into()],
             },
             BrowserPlane::Operator => Account {
@@ -350,7 +408,7 @@ impl Bff {
             base_confirm
         };
         let account = session.value.account;
-        let roles = self.app.role_bindings.roles(&account.tenant, &account.id);
+        let roles = self.role_bindings.roles(&account.tenant, &account.id);
         let auth = AuthContext {
             principal_id: account.id,
             tenant_id: account.tenant,
@@ -366,7 +424,7 @@ impl Bff {
             && operator_policy::requires_passkey(request.uri().path())
         {
             operator_policy::authorize_passkey_action(
-                &self.app,
+                &self.kv,
                 &auth,
                 request.uri().path(),
                 proof_age,
@@ -392,11 +450,16 @@ impl Bff {
                     == Some(self.origin_text.as_str()))
     }
 
-    fn accepts_account(&self, account: &Account) -> bool {
+    pub(super) fn expected_tenant(&self) -> Option<&str> {
         match self.plane {
-            BrowserPlane::Console => account.tenant == DEFAULT_TENANT,
-            BrowserPlane::Operator => account.tenant == OPERATOR_TENANT,
+            BrowserPlane::Console => self.console.as_ref().map(|app| app.org_id().as_str()),
+            BrowserPlane::Operator => Some(OPERATOR_TENANT),
         }
+    }
+
+    fn accepts_account(&self, account: &Account) -> bool {
+        self.expected_tenant()
+            .is_some_and(|tenant| account.tenant == tenant)
     }
 
     /// Registers the roles of the account a sign-in names in the one binding store. Accounts of
@@ -413,14 +476,12 @@ impl Bff {
             SignIn::Oidc(_) | SignIn::Saml(_) => crate::access::BindingSource::BrowserSignIn,
             #[cfg(test)]
             SignIn::Test => {
-                self.app
-                    .role_bindings
+                self.role_bindings
                     .rebind(&account.tenant, &account.id, binding);
                 return Ok(());
             }
         };
-        self.app
-            .role_bindings
+        self.role_bindings
             .bind(source, &account.tenant, &account.id, binding)
             .map_err(|conflict| {
                 tracing::error!(
@@ -540,32 +601,6 @@ async fn auth_methods(State(bff): State<Arc<Bff>>, request: Request) -> Result<R
         bootstrap_available,
         passkey_login,
     })))
-}
-
-async fn session_info(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
-    let session = bff.require_session(&request, true)?;
-    let session = &session.value;
-    Ok(private_response(Json(SessionInfo {
-        account: &session.account,
-        sign_in_method: session.source.label(),
-        csrf_token: &session.csrf,
-        expires_at: session.expires_at,
-        idle_expires_at: session.idle_expires_at,
-    })))
-}
-
-async fn logout(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
-    let session = bff.require_session(&request, false)?;
-    let token = bff.session_token(request.headers())?.to_owned();
-    let Json(input) = <Json<Logout> as axum::extract::FromRequest<()>>::from_request(request, &())
-        .await
-        .map_err(|_| Error::Forbidden)?;
-    bff.revoke(&token, &session.value.account, input.all_sessions)?;
-    let clear = bff.cookie_header(bff.cookie_name, "", "Lax", 0)?;
-    Ok(private_response((
-        StatusCode::NO_CONTENT,
-        [(header::SET_COOKIE, clear)],
-    )))
 }
 
 fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, Error> {

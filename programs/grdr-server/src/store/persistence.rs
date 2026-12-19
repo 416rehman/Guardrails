@@ -5,10 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use grdr_blob::FilesystemBlobStore;
-use grdr_crypto::load_or_create_keypair;
-use grdr_lake::LakeStore;
+use grdr_lake::{LakeStore, LocalLakeKek};
 use grdr_model::CodedError;
-use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{
     ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, OrgId, SingleCtx, TenantCtx,
 };
@@ -20,7 +18,7 @@ use grdr_server_config::dir_lock::DirLock;
 use super::adapters::{ServerBus, ServerRelational};
 
 #[path = "lake_ops.rs"]
-mod lake_ops;
+pub(in crate::store) mod lake_ops;
 #[path = "persistence_lease.rs"]
 mod lease;
 #[path = "persistence_open.rs"]
@@ -28,11 +26,10 @@ mod open;
 #[path = "persistence_snapshot.rs"]
 mod snapshot;
 
-use lease::WriterLease;
-pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig};
+pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig, LeaseStart};
+use lease::{LeaseScope, WriterLease};
 pub(in crate::store) use snapshot::signed_packs_by_org;
 
-const EMBEDDED_ORG_ID: &str = "org-embedded";
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
 pub(super) const KV_KEY_RECEIPTS: &str = "receipts";
 pub(super) const KV_KEY_RULE_AUTHORS: &str = "rule_authors";
@@ -45,13 +42,14 @@ const STORE_CONSUMER_GROUP: &str = "store";
 
 pub(crate) struct EmbeddedStorage {
     pub(super) org_ctx: SingleCtx,
-    pub(super) relational: ServerRelational,
+    pub(super) relational: Arc<ServerRelational>,
     bus: Arc<ServerBus>,
+    events_stream: String,
     jobs: Arc<dyn JobPort + Send + Sync>,
-    lake: LakeStore<FilesystemBlobStore>,
+    lake: Arc<LakeStore<FilesystemBlobStore>>,
     lease: Arc<WriterLease>,
     /// Keeps a second process off the same data or state directory.
-    _dir_lock: DirLock,
+    _dir_lock: Arc<DirLock>,
 }
 
 /// The adapters one profile runs the store on.
@@ -99,15 +97,25 @@ impl Drop for EmbeddedStorage {
 }
 
 impl EmbeddedStorage {
+    pub(crate) fn dir_lock(&self) -> Arc<DirLock> {
+        Arc::clone(&self._dir_lock)
+    }
+
     pub(crate) fn postgres(&self) -> Option<&std::sync::Arc<PostgresRelationalStore>> {
-        match &self.relational {
+        match self.relational.as_ref() {
             ServerRelational::Postgres(store) => Some(store),
             ServerRelational::Sqlite(_) => None,
         }
     }
 
+    /// Drops the organisation's lake key from memory and its lease; lake reads and writes fail
+    /// from then on.
+    pub(crate) fn retire_key(&self) {
+        self.lake.retire_key();
+    }
+
     pub(crate) fn token_use_repo(&self) -> Arc<dyn grdr_ports::TokenUseRepo + Send + Sync> {
-        match &self.relational {
+        match &*self.relational {
             ServerRelational::Sqlite(store) => {
                 Arc::clone(store) as Arc<dyn grdr_ports::TokenUseRepo + Send + Sync>
             }
@@ -122,44 +130,62 @@ impl EmbeddedStorage {
     }
 
     fn open_with_adapters(
-        dir_lock: DirLock,
+        dir_lock: Arc<DirLock>,
         state_dir: &Path,
         blobs_dir: &Path,
         adapters: StoreAdapters,
         lease: LeaseConfig,
+        org: &OrgId,
     ) -> Result<Self, CodedError> {
         let StoreAdapters {
             relational,
             bus,
             jobs,
         } = adapters;
-        let org = OrgId::new(EMBEDDED_ORG_ID)?;
-        let org_ctx = SingleCtx::new(org);
-
-        let lake_kek = load_or_create_keypair(
-            &state_dir.join(grdr_server_config::state_layout::LAKE_KEK_FILE),
-        )
-        .map_err(|e| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!("Failed initializing lake KEK: {e}"),
-                "Verify write permissions in state directory.",
-            )
-        })?
-        .derive_aead_key("lake.kek.v1");
+        let org_ctx = SingleCtx::new(org.clone());
+        let events_stream = match &bus {
+            ServerBus::Nats(_) => format!("{EVENTS_STREAM}-{}", org.as_str()),
+            ServerBus::Log(_) => EVENTS_STREAM.into(),
+        };
+        let relational = Arc::new(relational);
         let lake_blobs = FilesystemBlobStore::open(blobs_dir)?;
-        let lake = LakeStore::open(
+        let lake = Arc::new(LakeStore::open_with_local_key(
             &state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE),
             lake_blobs,
-            lake_kek,
-        )?;
+            &LocalLakeKek::open(state_dir)?,
+        )?);
 
         let bus = Arc::new(bus);
-        let lease = WriterLease::start(jobs.clone(), bus.clone(), lease)?;
+        let report_relational = Arc::clone(&relational);
+        let report_lake = Arc::clone(&lake);
+        let report_ctx = org_ctx.clone();
+        let scope = LeaseScope {
+            name: grdr_server_config::state_layout::event_store_lease(org.as_str()),
+            stream: events_stream.clone(),
+            on_acquired: Some(Arc::new(move |holder, fence| {
+                if let Err(err) = lake_ops::mirror_lake_holds_snapshot(
+                    &report_relational,
+                    &report_lake,
+                    &report_ctx,
+                    holder,
+                    fence,
+                    jiff::Timestamp::now().as_millisecond(),
+                ) {
+                    tracing::warn!(
+                        organisation = %report_ctx.organisation_id(),
+                        holder = %holder,
+                        code = %err.code,
+                        "Lake holds were not mirrored after lease acquisition"
+                    );
+                }
+            })),
+        };
+        let lease = WriterLease::start(jobs.clone(), bus.clone(), lease, scope)?;
         Ok(Self {
             org_ctx,
             relational,
             bus,
+            events_stream,
             jobs,
             lake,
             lease,
@@ -175,6 +201,9 @@ impl EmbeddedStorage {
 
     /// Frees the event-store lease when the server stops, so its successor writes at once.
     pub(crate) fn release_store_writer(&self) {
+        if self.claim_store_writer().is_ok() {
+            let _ = self.report_lake_holds(jiff::Timestamp::now().as_millisecond());
+        }
         self.lease.release();
     }
 
@@ -296,7 +325,7 @@ impl EmbeddedStorage {
     }
 
     pub(crate) fn check_schema_health(&self) -> Result<u32, CodedError> {
-        match &self.relational {
+        match self.relational.as_ref() {
             ServerRelational::Postgres(store) => store.check_runtime_schema_health(),
             ServerRelational::Sqlite(store) => {
                 let status = store.schema_status()?;

@@ -258,6 +258,8 @@ pub async fn complete_first_run(State(state): State<AppState>, request: Request<
     .await
 }
 
+/// No principal holds a provider delegation over other organisations yet (design 21), so the
+/// workspace shows only the caller's own organisation and never another customer's.
 pub async fn get_provider_workspace(
     State(state): State<AppState>,
     request: Request<Body>,
@@ -266,14 +268,18 @@ pub async fn get_provider_workspace(
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
         state,
         request,
-        |state, auth, req: GetProviderWorkspaceRequest| async move {
+        |state, auth, _req: GetProviderWorkspaceRequest| async move {
             let rev =
                 revision_for_ctx(&state, &auth, CollectionKind::ProviderWorkspace, "provider");
-            let mut out = state
-                .get_provider_workspace(req.org_set.as_deref(), &auth)
-                .await;
-            out.revision = Some(rev.clone());
-            Ok((out, Some(rev)))
+            Ok((
+                grdr_proto::api::surfaces::GetProviderWorkspaceResponse {
+                    acting_as_org_id: Some(state.org_id().to_string()),
+                    acting_as_org_name: Some(state.organisation.name.clone()),
+                    revision: Some(rev.clone()),
+                    ..Default::default()
+                },
+                Some(rev),
+            ))
         },
     )
     .await
@@ -287,13 +293,19 @@ pub async fn switch_provider_org(
         "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
         state,
         request,
-        |state, auth, req: SwitchProviderOrgRequest| async move {
-            let out = state
-                .switch_provider_org(req.org_id.as_deref(), req.reason.as_deref(), &auth)
-                .await?;
-            state.bump_revision(CollectionKind::ProviderWorkspace);
-            state.bump_revision(CollectionKind::AuditEvents);
-            Ok((out, None))
+        |state, _auth, req: SwitchProviderOrgRequest| async move {
+            let target = req.org_id.as_deref().map(str::trim).unwrap_or("");
+            if !target.is_empty() && target != state.org_id().as_str() {
+                return Err(provider_delegation_required());
+            }
+            Ok((
+                grdr_proto::api::surfaces::SwitchProviderOrgResponse {
+                    acting_as_org_id: Some(state.org_id().to_string()),
+                    acting_as_org_name: Some(state.organisation.name.clone()),
+                    acting_as_reason: req.reason,
+                },
+                None,
+            ))
         },
     )
     .await
@@ -307,14 +319,16 @@ pub async fn advance_provider_ring(
         "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
         state,
         request,
-        |state, auth, req: AdvanceProviderRingRequest| async move {
-            let ring = state
-                .advance_provider_ring(&req.ring, &req.target_version, &auth)
-                .await?;
-            state.bump_revision(CollectionKind::ProviderWorkspace);
-            state.bump_revision(CollectionKind::AuditEvents);
-            Ok((AdvanceProviderRingResponse { ring: Some(ring) }, None))
+        |_state, _auth, _req: AdvanceProviderRingRequest| async move {
+            Err::<(AdvanceProviderRingResponse, _), _>(provider_delegation_required())
         },
     )
     .await
+}
+
+fn provider_delegation_required() -> crate::connect_error::ApiError {
+    crate::rpc::permission_denied_err(
+        "This credential has no active provider delegation for the operation.",
+        "Use a provider credential with a delegation for the organisation.",
+    )
 }

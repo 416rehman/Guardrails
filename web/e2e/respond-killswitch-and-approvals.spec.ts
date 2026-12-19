@@ -24,15 +24,21 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
     const sessionId = `sess-e2e-ask-${suffix}`;
 
     try {
-      await rpcPost(request, "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate", {
-        sessionId,
-        deviceId: "dev-demo-01",
-        deviceName: "dev-macbook-pro",
-        agentName: "Claude Code",
-        actionClass: "ACTION_CLASS_FILE_READ",
-        target: sshTarget,
-        summary: "Trigger Ask approval for single-use grant test",
-      });
+      const evalToken = process.env.GRDR_E2E_EVALUATE_TOKEN?.trim() || undefined;
+      await rpcPost(
+        request,
+        "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate",
+        {
+          sessionId,
+          deviceId: "dev-demo-01",
+          deviceName: "dev-macbook-pro",
+          agentName: "Claude Code",
+          actionClass: "ACTION_CLASS_FILE_READ",
+          target: sshTarget,
+          summary: "Trigger Ask approval for single-use grant test",
+        },
+        evalToken,
+      );
 
       await page.goto("/respond");
       await expect(page).toHaveURL(/\/respond\/approvals/);
@@ -71,6 +77,7 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
           target: sshTarget,
           summary: "Consume minted single-use Ask grant",
         },
+        evalToken,
       );
       const firstReceipt = firstUse.receipt as Record<string, unknown> | undefined;
       expect(firstReceipt?.verdict).toBe("VERDICT_ALLOW");
@@ -89,6 +96,7 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
           target: sshTarget,
           summary: "Verify single-use grant is depleted on second call",
         },
+        evalToken,
       );
       const secondReceipt = secondUse.receipt as Record<string, unknown> | undefined;
       expect(secondReceipt?.verdict).toBe("VERDICT_STEP_UP");
@@ -188,15 +196,20 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
           (res) =>
             res.url().includes("OverviewService/GetOverview") && res.status() === 200,
         ),
-        rpcPost(request, "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate", {
-          sessionId: `sess-sse-${suffix}`,
-          deviceId: "dev-demo-01",
-          deviceName: "dev-macbook-pro",
-          agentName: "Claude Code",
-          actionClass: "ACTION_CLASS_FILE_READ",
-          target: liveTarget,
-          summary: "Verify SSE invalidation triggers live overview refresh",
-        }),
+        rpcPost(
+          request,
+          "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate",
+          {
+            sessionId: `sess-sse-${suffix}`,
+            deviceId: "dev-demo-01",
+            deviceName: "dev-macbook-pro",
+            agentName: "Claude Code",
+            actionClass: "ACTION_CLASS_FILE_READ",
+            target: liveTarget,
+            summary: "Verify SSE invalidation triggers live overview refresh",
+          },
+          evalToken,
+        ),
       ]);
       expect(sseResponse.ok()).toBeTruthy();
 

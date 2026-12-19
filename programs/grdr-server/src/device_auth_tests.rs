@@ -189,7 +189,7 @@ pub(crate) fn request_with_proof(
 pub(crate) async fn deployment_key(state: &AppState, max_uses: u32) -> CreateDeploymentKeyResponse {
     state
         .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+            state.org_id().as_str(),
             CreateDeploymentKeyRequest {
                 label: "Fleet".into(),
                 wave: String::new(),
@@ -401,7 +401,7 @@ async fn enrollment_proof_binds_the_token_and_content_type() {
     assert!(state.inner.read().await.devices.is_empty());
     assert!(
         state
-            .deployment_keys(crate::auth::DEFAULT_TENANT)
+            .deployment_keys(state.org_id().as_str())
             .unwrap()
             .iter()
             .all(|key| key.used_count == 0)
@@ -419,7 +419,7 @@ async fn expired_deployment_key_refuses_enrollment_without_spending_a_use() {
     expired.expires_at = Timestamp::UNIX_EPOCH.to_string();
     let token = "test-expired-deployment-token";
     state
-        .issue_deployment_credential(crate::auth::DEFAULT_TENANT, &expired, token)
+        .issue_deployment_credential(state.org_id().as_str(), &expired, token)
         .unwrap();
 
     let req = endpoint.request(ENROL_DEVICE_PATH, &endpoint.report("expired"), Some(token));
@@ -433,7 +433,7 @@ async fn expired_deployment_key_refuses_enrollment_without_spending_a_use() {
             && entry.summary == crate::store::device_credentials::CODE_DEVICE_FORBIDDEN
     }));
     let expired = state
-        .deployment_keys(crate::auth::DEFAULT_TENANT)
+        .deployment_keys(state.org_id().as_str())
         .unwrap()
         .into_iter()
         .find(|key| key.id == expired.id)
@@ -538,7 +538,7 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
                 "read-only".into(),
                 PrincipalIdentity {
                     principal_id: "acc_reader".into(),
-                    tenant_id: crate::auth::DEFAULT_TENANT.into(),
+                    tenant_id: state.org_id().to_string(),
                     plane: AuthPlane::Console,
                     kind: crate::auth::PrincipalKind::ServiceAccount,
                     roles: vec!["auditor".into()],
@@ -549,7 +549,7 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
                 "agent-session".into(),
                 PrincipalIdentity {
                     principal_id: "session:device-management".into(),
-                    tenant_id: crate::auth::DEFAULT_TENANT.into(),
+                    tenant_id: state.org_id().to_string(),
                     plane: AuthPlane::Console,
                     kind: crate::auth::PrincipalKind::ServiceAccount,
                     roles: crate::access::builtin_roles_without_response(),
@@ -1845,7 +1845,7 @@ async fn enrol_device_rejects_replayed_nonce() {
         .0,
         StatusCode::UNAUTHORIZED
     );
-    let keys_before = state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap();
+    let keys_before = state.deployment_keys(state.org_id().as_str()).unwrap();
     assert_eq!(keys_before[0].used_count, 1);
 
     let fresh_proof = replacement
@@ -1958,7 +1958,7 @@ async fn enrolment_rollback_removes_orphan_inventory_row_on_audit_failure() {
         .inventory_device(&a.id)
         .unwrap();
     assert!(stored.is_none(), "orphan inventory row left after rollback");
-    let keys = state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap();
+    let keys = state.deployment_keys(state.org_id().as_str()).unwrap();
     assert_eq!(keys[0].used_count, 0);
 
     state.kv.delete("server_state", "audit").unwrap();
@@ -2008,7 +2008,9 @@ async fn ingest_dedup_survives_500_event_eviction_and_connect_enforces_max_batch
         Some(2),
     );
     state.inner.write().await.grants = vec![session_grant];
-    state.persist_store(&*state.inner.read().await).unwrap();
+    state
+        .persist_store_snapshot(&*state.inner.read().await)
+        .unwrap();
 
     let mut r_grant = receipt(&a.id, Some("grant-session-2uses"));
     r_grant.decided_at = now;
@@ -2098,13 +2100,13 @@ async fn audit_endpoint_preserves_concurrent_in_memory_audit_entries() {
     state.inner.write().await.audit.insert(
         0,
         grdr_model::AuditEntry {
+            organisation: None,
             id: "aud-concurrent-mem".into(),
             timestamp: Timestamp::now(),
             kind: "policy.rule.mode_updated".into(),
             actor: "console-admin".into(),
             summary: "concurrent in-memory mutation".into(),
             target: "rule-1".into(),
-            org_id: None,
             policy_change: None,
         },
     );

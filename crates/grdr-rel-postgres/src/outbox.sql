@@ -38,11 +38,6 @@ CREATE TABLE IF NOT EXISTS grdr_job_lease (
     expiry BIGINT NOT NULL
 );
 
--- The scheduler enumerates organisation IDs before opening tenant-scoped transactions.
-CREATE TABLE IF NOT EXISTS outbox_schedule (
-    organisation_id TEXT PRIMARY KEY
-);
-
 CREATE TABLE IF NOT EXISTS grdr_delivery_key (
     singleton BOOLEAN PRIMARY KEY CHECK (singleton),
     sealed_seed TEXT NOT NULL
@@ -151,8 +146,8 @@ BEGIN
         EXECUTE format('DROP POLICY IF EXISTS tenant_write ON %I', relation_name);
         EXECUTE format($policy$
             CREATE POLICY tenant_write ON %I
-            USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
-            WITH CHECK (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
+            USING (organisation_id = NULLIF(current_setting('grdr.org', true), ''))
+            WITH CHECK (organisation_id = NULLIF(current_setting('grdr.org', true), ''))
         $policy$, relation_name);
     END LOOP;
 END $rls$;

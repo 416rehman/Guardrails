@@ -52,7 +52,7 @@ use grdr_proto::common::{
     KillScope, KillState, RuleMatch, SecondaryAction, Verdict,
 };
 
-use crate::auth::ServerSecurityConfig;
+use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
@@ -61,9 +61,19 @@ async fn rpc_post_json<Req: Serialize, Resp: DeserializeOwned>(
     path: &str,
     req: &Req,
 ) -> (StatusCode, Resp) {
+    rpc_post_json_with_token(app, path, "test-console-token", req).await
+}
+
+async fn rpc_post_json_with_token<Req: Serialize, Resp: DeserializeOwned>(
+    app: &Router,
+    path: &str,
+    token: &str,
+    req: &Req,
+) -> (StatusCode, Resp) {
     let body_bytes = serde_json::to_vec(req).unwrap();
+    let auth_header = format!("Bearer {token}");
     let src = crate::confirm::test_support::pair_headers(&[
-        ("authorization", "Bearer test-console-token"),
+        ("authorization", &auth_header),
         ("content-type", "application/json"),
         ("connect-protocol-version", "1"),
     ]);
@@ -76,7 +86,7 @@ async fn rpc_post_json<Req: Serialize, Resp: DeserializeOwned>(
     )
     .await;
     let mut builder = Request::post(path)
-        .header(header::AUTHORIZATION, "Bearer test-console-token")
+        .header(header::AUTHORIZATION, &auth_header)
         .header(header::CONTENT_TYPE, "application/json")
         .header("connect-protocol-version", "1");
     for (k, v) in confirm {
@@ -492,7 +502,22 @@ async fn aip158_sealed_pagination_and_aip160_filtering() {
 #[tokio::test]
 async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let app = routes::build_router(state, None);
+    let mut security = ServerSecurityConfig {
+        api_token: Some("test-console-token".into()),
+        ..Default::default()
+    };
+    security.principal_tokens.insert(
+        "reviewer-token".into(),
+        PrincipalIdentity {
+            principal_id: "acc_reviewer".into(),
+            tenant_id: state.org_id().to_string(),
+            plane: AuthPlane::Console,
+            kind: crate::auth::PrincipalKind::Person,
+            roles: vec!["policy-approver".into()],
+            assurance: ConfirmAssertion::None,
+        },
+    );
+    let app = routes::build_router_with_security(state, None, security);
 
     let (st, eval_resp): (_, EvaluateResponse) = rpc_post_json(
         &app,
@@ -526,18 +551,18 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
     let pending = approvals_resp.approvals.into_iter().next().unwrap();
     assert_eq!(pending.status, ApprovalStatus::Pending as i32);
 
-    let (st, decided): (_, DecideApprovalResponse) = rpc_post_json(
-        &app,
-        "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",
-        &DecideApprovalRequest {
-            id: pending.id,
-            approve: true,
-            scope: Some(grant_scope_to_proto(GrantScope::Session)),
-            note: Some("Verified CI key read".into()),
-            actor: Some("tester".into()),
-        },
-    )
-    .await;
+    let decide_path = "/grdr.api.response.v1alpha1.ResponseService/DecideApproval";
+    let decision = DecideApprovalRequest {
+        id: pending.id,
+        approve: true,
+        scope: Some(grant_scope_to_proto(GrantScope::Session)),
+        note: Some("Verified CI key read".into()),
+        actor: Some("acc_reviewer".into()),
+    };
+    let (status, _, _) = rpc_post_raw(&app, decide_path, &decision).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (st, decided): (_, DecideApprovalResponse) =
+        rpc_post_json_with_token(&app, decide_path, "reviewer-token", &decision).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
         decided.approval.unwrap().status,
@@ -1101,7 +1126,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     let reopened = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
     assert_eq!(
         reopened
-            .overview(crate::auth::DEFAULT_TENANT)
+            .overview(reopened.org_id().as_str())
             .await
             .total_devices,
         1
@@ -1133,8 +1158,14 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
         grdr_model::StorageMode::Postgres { schema_version: 7 }
     );
     assert!(
-        AppState::init_with_profile(ProfileKind::Ha, StorageBackend::Disk(dir.clone()), false)
-            .is_err()
+        AppState::init_with_profile(
+            ProfileKind::Ha,
+            StorageBackend::Disk(dir.clone()),
+            false,
+            Some("Test organisation".into()),
+            None,
+        )
+        .is_err()
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1202,7 +1233,15 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
         .saturating_add(60_000);
     let flushed = state.flush_lake(future_ms).unwrap();
     assert!(flushed.rows_flushed >= 1);
-    assert!(state.lake_manifest().unwrap().is_some());
+    assert!(
+        state
+            .storage
+            .as_ref()
+            .unwrap()
+            .lake_manifest()
+            .unwrap()
+            .is_some()
+    );
 
     let timeline = state
         .query_lake(&LakeQueryIr::Timeline {
@@ -1238,7 +1277,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     // Ensure raw unencrypted ingest/events/offset-*.json copies are never written.
     assert!(
         !dir.join("blobs")
-            .join("org=org-embedded")
+            .join("org=org-default")
             .join("ingest")
             .exists()
     );

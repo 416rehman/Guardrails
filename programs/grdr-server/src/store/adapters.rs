@@ -256,7 +256,6 @@ impl ServerRelational {
             Self::Postgres(p) => p.delete_kv(ctx, namespace, key),
         }
     }
-
     pub(crate) fn get_operator_kv(
         &self,
         namespace: &str,

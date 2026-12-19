@@ -96,6 +96,7 @@ pub(crate) fn stage_or_complete_downgrade(
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: Some(input.tenant_id.to_owned()),
                 policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: input.now,
@@ -105,7 +106,6 @@ pub(crate) fn stage_or_complete_downgrade(
                     "Proposed works-council privacy downgrade (1/2 co-approver quorum)",
                 ),
                 target: "compliance-retention".to_owned(),
-                org_id: Some(input.tenant_id.to_owned()),
             },
         );
     }

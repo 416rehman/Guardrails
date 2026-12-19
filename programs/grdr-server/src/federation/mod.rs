@@ -44,6 +44,7 @@ use crate::http_routes::{
 
 #[cfg(test)]
 pub(crate) use mcp_access::TEST_SPONSOR;
+pub(crate) use oidc::{device_code_deployment_id, has_live_device_code};
 pub use persist::load_limits;
 pub use types::FederationState;
 

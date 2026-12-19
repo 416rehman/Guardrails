@@ -198,6 +198,36 @@ pub(crate) fn load_or_create_deployment_id(
     }
 }
 
+/// Synchronizes a replica's local deployment id file with the cluster's canonical deployment id.
+pub(crate) fn write_deployment_id(dir: &Path, deployment_id: &str) -> Result<(), CodedError> {
+    if !grdr_wire::fleet_response::is_valid_rfc9421_token(deployment_id) {
+        return Err(CodedError::new(
+            grdr_model::error::CODE_STORE_IO,
+            "Canonical deployment id is not a valid token.",
+            "Inspect the operator deployment mapping.",
+        ));
+    }
+    let file_name = grdr_server_config::state_layout::DEPLOYMENT_ID_FILE;
+    let path = dir.join(file_name);
+    let staged = dir.join(format!("{file_name}.{}", uuid::Uuid::now_v7().simple()));
+    std::fs::write(&staged, deployment_id.as_bytes()).map_err(|e| {
+        CodedError::new(
+            grdr_model::error::CODE_STORE_IO,
+            format!("Failed writing fleet deployment id: {e}"),
+            "Verify write permissions in the data or state directory.",
+        )
+    })?;
+    if let Err(err) = std::fs::rename(&staged, &path) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(CodedError::new(
+            grdr_model::error::CODE_STORE_IO,
+            format!("Failed replacing fleet deployment id: {err}"),
+            "Verify write permissions in the data or state directory.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn sign_checkin_response(
     state: &AppState,
     binding: &RequestBinding,

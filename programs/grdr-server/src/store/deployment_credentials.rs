@@ -115,38 +115,62 @@ impl AppState {
         key: &DeploymentKey,
         token: &str,
     ) -> Result<(), CodedError> {
-        if org_id != crate::auth::DEFAULT_TENANT {
+        ensure_tenant_realm(org_id)?;
+        if org_id != self.org_id().as_str() {
             return Err(CodedError::new(
                 grdr_model::error::CODE_INVALID_INPUT,
-                "Deployment keys are issued only in the default organisation.",
-                "Issue the key from the default organisation's console; policy packs and locked rules are not yet kept per organisation.",
+                "Deployment keys are issued only in the organisation that owns this store.",
+                "Issue the key from that organisation's console.",
             ));
         }
         let token_digest = self.enrolment_key_digest(token);
-        self.update_credentials(|credentials| {
-            if !credentials
+        let inserted = self.update_credentials(|credentials| {
+            if credentials
                 .deployment_keys
                 .values()
                 .any(|entry| crate::auth::constant_time_eq(&entry.token_digest, &token_digest))
             {
-                credentials.deployment_keys.insert(
-                    key.id.clone(),
-                    DeploymentCredential {
-                        key: key.clone(),
-                        token_digest: token_digest.clone(),
-                        org_id: org_id.to_owned(),
-                    },
+                return Ok(false);
+            }
+            credentials.deployment_keys.insert(
+                key.id.clone(),
+                DeploymentCredential {
+                    key: key.clone(),
+                    token_digest: token_digest.clone(),
+                    org_id: org_id.to_owned(),
+                },
+            );
+            Ok(true)
+        })?;
+        if inserted
+            && key.status == DeploymentKeyStatus::Active
+            && let Err(err) =
+                self.operator_plane
+                    .register_enrolment_token(self.org_id(), &key.id, token)
+        {
+            if let Err(revert_err) = self.update_credentials(|credentials| {
+                credentials.deployment_keys.remove(&key.id);
+                Ok(())
+            }) {
+                tracing::warn!(
+                    code = %revert_err.code,
+                    key_id = %key.id,
+                    "Could not roll back local deployment credential after operator registration failed"
                 );
             }
-            Ok(())
-        })
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub(crate) fn remove_deployment_credential(&self, id: &str) -> Result<(), CodedError> {
-        self.update_credentials(|credentials| {
-            credentials.deployment_keys.remove(id);
-            Ok(())
-        })
+        let removed =
+            self.update_credentials(|credentials| Ok(credentials.deployment_keys.remove(id)))?;
+        if removed.is_some() {
+            self.operator_plane
+                .remove_enrolment_token(self.org_id(), id)?;
+        }
+        Ok(())
     }
 
     /// Reads the stored device-credentials record without writing, so a corrupt record
@@ -161,7 +185,7 @@ impl AppState {
         let expires = Timestamp::from_second(now.as_second().saturating_add(seconds))
             .map_err(|_| invalid_proof())?;
         self.issue_deployment_credential(
-            crate::auth::DEFAULT_TENANT,
+            self.org_id().as_str(),
             &DeploymentKey {
                 id: format!("key-bootstrap-{}", Uuid::now_v7().simple()),
                 label: "Server enrollment".into(),
@@ -205,7 +229,7 @@ impl AppState {
         id: &str,
     ) -> Result<(DeploymentKey, DeploymentKeyStatus), CodedError> {
         ensure_tenant_realm(org_id)?;
-        self.update_credentials(|credentials| {
+        let (updated, previous) = self.update_credentials(|credentials| {
             let entry = credentials
                 .deployment_keys
                 .get_mut(id)
@@ -220,7 +244,26 @@ impl AppState {
             let previous = entry.key.status;
             entry.key.status = DeploymentKeyStatus::Revoked;
             Ok((entry.key.clone(), previous))
-        })
+        })?;
+        if let Err(err) = self
+            .operator_plane
+            .unregister_enrolment_token(self.org_id(), id)
+        {
+            if let Err(revert_err) = self.update_credentials(|credentials| {
+                if let Some(entry) = credentials.deployment_keys.get_mut(id) {
+                    entry.key.status = previous;
+                }
+                Ok(())
+            }) {
+                tracing::warn!(
+                    code = %revert_err.code,
+                    key_id = %id,
+                    "Could not restore deployment key status after operator removal failed"
+                );
+            }
+            return Err(err);
+        }
+        Ok((updated, previous))
     }
 
     pub(crate) fn restore_deployment_status(
@@ -228,12 +271,23 @@ impl AppState {
         id: &str,
         status: DeploymentKeyStatus,
     ) -> Result<(), CodedError> {
-        self.update_credentials(|credentials| {
-            if let Some(entry) = credentials.deployment_keys.get_mut(id) {
-                entry.key.status = status;
+        let found = self.update_credentials(|credentials| {
+            let Some(entry) = credentials.deployment_keys.get_mut(id) else {
+                return Ok(false);
+            };
+            entry.key.status = status;
+            Ok(true)
+        })?;
+        if found {
+            if status == DeploymentKeyStatus::Active {
+                self.operator_plane
+                    .reactivate_enrolment_token(self.org_id(), id)?;
+            } else {
+                self.operator_plane
+                    .unregister_enrolment_token(self.org_id(), id)?;
             }
-            Ok(())
-        })
+        }
+        Ok(())
     }
 
     pub(crate) fn verify_active_deployment_token(

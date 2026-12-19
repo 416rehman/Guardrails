@@ -14,6 +14,10 @@ pub const OPERATOR_HEALTH: &str = "operator.health";
 pub const OPERATOR_ACCESS_AUDIT: &str = "operator.access_audit";
 pub const BFF_OPERATOR_REALM: &str = "bff.operator.v1";
 pub const SERVER_TLS_ROTATION: &str = "operator.server_tls_rotation";
+pub const OPERATOR_DEPLOYMENT_KEYS: &str = "operator.deployment_keys";
+pub const OPERATOR_SHRED_CLAIMS: &str = "operator.shred_claims";
+pub const OPERATOR_DISK_PURGES: &str = "operator.disk_purges";
+pub const OPERATOR_ORG_DEPLOYMENTS: &str = "operator.org_deployments";
 pub const SUPPORT_GRANTS: &str = "operator.support_grants";
 pub const SUPPORT_SETTINGS: &str = "operator.support_settings";
 pub const SUPPORT_READS: &str = "operator.support_reads";
@@ -31,6 +35,10 @@ pub const OPERATOR_ONLY_NAMESPACES: &[&str] = &[
     OPERATOR_ACCESS_AUDIT,
     BFF_OPERATOR_REALM,
     SERVER_TLS_ROTATION,
+    OPERATOR_DEPLOYMENT_KEYS,
+    OPERATOR_SHRED_CLAIMS,
+    OPERATOR_DISK_PURGES,
+    OPERATOR_ORG_DEPLOYMENTS,
     SUPPORT_GRANTS,
     SUPPORT_SETTINGS,
     SUPPORT_READS,

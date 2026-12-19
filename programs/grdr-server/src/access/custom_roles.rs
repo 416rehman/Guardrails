@@ -93,7 +93,7 @@ pub(crate) async fn create(
             format!("`{}` is a built-in role.", role.id),
         ));
     }
-    let tenant = writable_tenant(auth)?;
+    let tenant = writable_tenant(state, auth)?;
     let _guard = state.kv.lock().await;
     deliver_pending(state, &tenant_prefix(tenant)).await?;
     let count = list(&state.kv, tenant)?.len();
@@ -129,7 +129,7 @@ pub(crate) async fn update(
     version: u64,
 ) -> Result<Versioned<CustomRole>, ApiError> {
     let role = checked(draft, &state.limits.server.tenancy)?;
-    let tenant = writable_tenant(auth)?;
+    let tenant = writable_tenant(state, auth)?;
     let _guard = state.kv.lock().await;
     deliver_pending(state, &tenant_prefix(tenant)).await?;
     let before = get(&state.kv, tenant, &role.id)?.ok_or_else(|| not_found(&role.id))?;
@@ -161,7 +161,7 @@ pub(crate) async fn update(
 }
 
 pub(crate) async fn delete(state: &AppState, auth: &AuthContext, id: &str) -> Result<(), ApiError> {
-    let tenant = writable_tenant(auth)?;
+    let tenant = writable_tenant(state, auth)?;
     let _guard = state.kv.lock().await;
     deliver_pending(state, &tenant_prefix(tenant)).await?;
     let before = get(&state.kv, tenant, id)?.ok_or_else(|| not_found(id))?;
@@ -181,8 +181,8 @@ pub(crate) async fn delete(state: &AppState, auth: &AuthContext, id: &str) -> Re
 
 /// Custom roles are organisation data: they are kept in the store of the organisation whose
 /// Console administers them, and their changes in that organisation's audit log.
-fn writable_tenant(auth: &AuthContext) -> Result<&str, ApiError> {
-    crate::device_auth::require_tenant_console(auth).map_err(ApiError::from_coded)?;
+fn writable_tenant<'a>(state: &AppState, auth: &'a AuthContext) -> Result<&'a str, ApiError> {
+    crate::device_auth::require_tenant_console(state, auth).map_err(ApiError::from_coded)?;
     Ok(&auth.tenant_id)
 }
 
@@ -391,8 +391,8 @@ fn not_found(id: &str) -> ApiError {
 mod tests {
     use super::*;
 
-    use crate::auth::DEFAULT_TENANT;
     use crate::store::StorageBackend;
+    use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 
     fn entry(id: &str) -> AuditEntry {
         AuditEntry {
@@ -402,7 +402,7 @@ mod tests {
             actor: "acc_owner".into(),
             summary: "Custom role `help-desk`".into(),
             target: "org/org-default/role/help-desk".into(),
-            org_id: Some(DEFAULT_TENANT.into()),
+            organisation: Some(DEFAULT_TENANT.into()),
             policy_change: None,
         }
     }

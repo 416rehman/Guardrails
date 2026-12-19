@@ -98,48 +98,6 @@ struct MigrateFlags {
     json: bool,
 }
 
-impl FromArgMatches for ServerMigrateArgs {
-    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
-        refuse_flags_ignored_with_schema(matches)?;
-        MigrateFlags::from_arg_matches(matches).map(Self)
-    }
-
-    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
-        refuse_flags_ignored_with_schema(matches)?;
-        self.0.update_from_arg_matches(matches)
-    }
-}
-
-impl Args for ServerMigrateArgs {
-    fn augment_args(cmd: Command) -> Command {
-        MigrateFlags::augment_args(cmd)
-    }
-
-    fn augment_args_for_update(cmd: Command) -> Command {
-        MigrateFlags::augment_args_for_update(cmd)
-    }
-}
-
-fn refuse_flags_ignored_with_schema(matches: &ArgMatches) -> Result<(), clap::Error> {
-    if !matches.get_flag("schema") {
-        return Ok(());
-    }
-    match IGNORED_WITH_SCHEMA
-        .into_iter()
-        .find(|id| matches.value_source(id) == Some(ValueSource::CommandLine))
-    {
-        Some(id) => Err(clap::Error::raw(
-            ErrorKind::ArgumentConflict,
-            format!(
-                "--{} has no effect with --schema; drop it, or run the migration without --schema.
-",
-                id.replace('_', "-")
-            ),
-        )),
-        None => Ok(()),
-    }
-}
-
 #[derive(Debug, Subcommand)]
 pub enum ServerCommand {
     /// Set up HTTPS and write the files for a new server.
@@ -166,6 +124,28 @@ pub enum ServerCommand {
     Migrate(Box<ServerMigrateArgs>),
     #[command(flatten)]
     Site(Box<SiteServerCommand>),
+}
+
+impl FromArgMatches for ServerMigrateArgs {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        refuse_flags_ignored_with_schema(matches)?;
+        MigrateFlags::from_arg_matches(matches).map(Self)
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        refuse_flags_ignored_with_schema(matches)?;
+        self.0.update_from_arg_matches(matches)
+    }
+}
+
+impl Args for ServerMigrateArgs {
+    fn augment_args(cmd: Command) -> Command {
+        MigrateFlags::augment_args(cmd)
+    }
+
+    fn augment_args_for_update(cmd: Command) -> Command {
+        MigrateFlags::augment_args_for_update(cmd)
+    }
 }
 
 pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
@@ -218,6 +198,11 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 dry_run,
                 json,
             } = args.0;
+            // D-59: the directory role's credential is read from the environment, never argv.
+            let operator_postgres_dsn = std::env::var("GRDR_OPERATOR_POSTGRES_DSN")
+                .ok()
+                .filter(|dsn| !dsn.trim().is_empty())
+                .map(zeroize::Zeroizing::new);
             match (schema, from_data_dir) {
                 (true, _) => run_cli_schema_command(
                     &SchemaCliOptions {
@@ -254,6 +239,9 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             target_data_dir: target.data_dir.as_deref(),
                             target_object_store_dir: target.object_store_dir.as_deref(),
                             postgres_dsn: target.postgres_dsn.as_deref().map(String::as_str),
+                            operator_postgres_dsn: operator_postgres_dsn
+                                .as_deref()
+                                .map(String::as_str),
                             nats_url: target.bus_url.as_deref(),
                             nats_credentials: target.bus_credentials.as_deref().map(String::as_str),
                             ca_pem: target.ca_pem.as_deref(),
@@ -273,6 +261,26 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
             }
         }
         ServerCommand::Site(site) => handle_site_server_command(*site),
+    }
+}
+
+fn refuse_flags_ignored_with_schema(matches: &ArgMatches) -> Result<(), clap::Error> {
+    if !matches.get_flag("schema") {
+        return Ok(());
+    }
+    match IGNORED_WITH_SCHEMA
+        .into_iter()
+        .find(|id| matches.value_source(id) == Some(ValueSource::CommandLine))
+    {
+        Some(id) => Err(clap::Error::raw(
+            ErrorKind::ArgumentConflict,
+            format!(
+                "--{} has no effect with --schema; drop it, or run the migration without --schema.
+",
+                id.replace('_', "-")
+            ),
+        )),
+        None => Ok(()),
     }
 }
 
@@ -1113,7 +1121,8 @@ mod tests {
         assert!(live_ok.checks.iter().any(|c| {
             c.name == "relational_schema"
                 && c.outcome == CheckOutcome::Pass
-                && c.detail.contains("Pending: 0001_expand_core_tables")
+                && c.detail
+                    .contains("Pending: 0001_expand_organisation_scoped_tables")
         }));
 
         let _ = std::fs::remove_dir_all(&base);

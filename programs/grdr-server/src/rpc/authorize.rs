@@ -6,16 +6,16 @@
 use axum::http::HeaderMap;
 use grdr_proto::common::{ErrorClass, MethodDescriptor};
 
+use crate::access::RoleSource;
 use crate::auth::{AuthContext, AuthPlane};
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
-use crate::store::AppState;
 
 use super::{CODE_PERMISSION_DENIED, OPERATOR_PACKAGE_PREFIX};
 
 pub(super) fn authorize_descriptor(
     desc: &MethodDescriptor,
     auth: &AuthContext,
-    state: &AppState,
+    roles: &dyn RoleSource,
     headers: &HeaderMap,
 ) -> Result<(), ApiError> {
     let operator_service = desc.service.starts_with(OPERATOR_PACKAGE_PREFIX);
@@ -37,7 +37,7 @@ pub(super) fn authorize_descriptor(
             "Use a device credential for device requests and a Console credential for administration.",
         ));
     }
-    crate::access::require_route_capability(state, auth, desc.permission)?;
+    crate::access::require_route_capability(roles, auth, desc.permission)?;
     crate::confirm::precheck_rpc_confirmation(desc, auth, headers)?;
     Ok(())
 }

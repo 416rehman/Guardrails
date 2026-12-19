@@ -1431,8 +1431,14 @@ async fn token_exchange_validates_actor_token_instance_sponsor_and_spiffe() {
     assert_eq!(ex_scim_st, StatusCode::FORBIDDEN);
 
     // Actor instance from a mismatched/untrusted SPIFFE domain is refused.
+    let acme_app = routes::build_console_router_with_federation(
+        crate::store::organisation_tests::tenant_with_id("Acme", "usr_acme", "org-acme"),
+        None,
+        test_security_config(),
+        h.fed.clone(),
+    );
     let (reg_acme, _) = send_json(
-        &h.app,
+        &acme_app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
         Some("acme-admin"),

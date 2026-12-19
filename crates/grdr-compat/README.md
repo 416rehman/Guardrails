@@ -24,4 +24,3 @@ cargo run -p grdr-compat --bin upgrade-path-gen --locked -- --check
 
 - [`lifecycle.toml`](../../lifecycle.toml), [`contracts/support.toml`](../../contracts/support.toml) and [`contracts/upgrade-path.json`](../../contracts/upgrade-path.json): the contracts it reads and validates.
 - [`grdr-updater`](../../programs/grdr-updater/): applies updates after this crate approves the path.
-- [`grdr-saas`](../grdr-saas/): uses its version types for cell compatibility.

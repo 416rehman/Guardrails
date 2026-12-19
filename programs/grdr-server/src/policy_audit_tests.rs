@@ -171,7 +171,7 @@ async fn latest_change(state: &AppState, rule_id: &str, actor: &str) -> AuditEnt
         .unwrap();
     let change = entry.policy_change.as_ref().unwrap();
     let pack = data
-        .packs_for(crate::auth::DEFAULT_TENANT)
+        .packs_for(state.org_id().as_str())
         .iter()
         .find(|pack| pack.id == change.pack_id)
         .unwrap();
@@ -486,16 +486,19 @@ async fn receipts_do_not_freeze_packs_by_org_and_org_packs_roll_back_atomically(
     let app = router(state.clone());
 
     let receipt = state
-        .evaluate_and_record(grdr_model::DecideInput {
-            session_id: Some("sess-no-fork-1".into()),
-            device_id: Some("dev-no-fork-1".into()),
-            device_name: Some("dev-no-fork".into()),
-            agent_name: "claude-code".into(),
-            action_class: grdr_model::ActionClass::FileRead,
-            control_point: None,
-            target: "/Users/dev/.ssh/id_rsa".into(),
-            summary: None,
-        })
+        .evaluate_and_record(
+            grdr_model::DecideInput {
+                session_id: Some("sess-no-fork-1".into()),
+                device_id: Some("dev-no-fork-1".into()),
+                device_name: Some("dev-no-fork".into()),
+                agent_name: "claude-code".into(),
+                action_class: grdr_model::ActionClass::FileRead,
+                control_point: None,
+                target: "/Users/dev/.ssh/id_rsa".into(),
+                summary: None,
+            },
+            ALICE,
+        )
         .await
         .unwrap();
     let hit_rule_id = receipt.rule_id.clone().expect("matching essentials rule");
@@ -506,7 +509,7 @@ async fn receipts_do_not_freeze_packs_by_org_and_org_packs_roll_back_atomically(
             "processing receipts must not fork packs_by_org"
         );
         let hits = guard
-            .packs_with_hits_for(crate::auth::DEFAULT_TENANT)
+            .packs_with_hits_for(state.org_id().as_str())
             .iter()
             .flat_map(|pack| &pack.rules)
             .find(|rule| rule.id == hit_rule_id)
@@ -559,16 +562,19 @@ async fn deleting_rule_persists_pruned_rule_hits_and_rolls_back_on_failure() {
     let id = create(&app, "Plaintext hit rule").await;
 
     let receipt = state
-        .evaluate_and_record(grdr_model::DecideInput {
-            session_id: Some("sess-hit-delete-1".into()),
-            device_id: Some("dev-hit-delete-1".into()),
-            device_name: Some("dev-hit-delete".into()),
-            agent_name: "claude-code".into(),
-            action_class: grdr_model::ActionClass::NetRequest,
-            control_point: None,
-            target: "http://plain.example/ping".into(),
-            summary: None,
-        })
+        .evaluate_and_record(
+            grdr_model::DecideInput {
+                session_id: Some("sess-hit-delete-1".into()),
+                device_id: Some("dev-hit-delete-1".into()),
+                device_name: Some("dev-hit-delete".into()),
+                agent_name: "claude-code".into(),
+                action_class: grdr_model::ActionClass::NetRequest,
+                control_point: None,
+                target: "http://plain.example/ping".into(),
+                summary: None,
+            },
+            ALICE,
+        )
         .await
         .unwrap();
     assert_eq!(receipt.rule_id.as_deref(), Some(id.as_str()));
@@ -578,7 +584,7 @@ async fn deleting_rule_persists_pruned_rule_hits_and_rolls_back_on_failure() {
         assert_eq!(
             guard
                 .rule_hits_by_org
-                .get(crate::auth::DEFAULT_TENANT)
+                .get(state.org_id().as_str())
                 .and_then(|hits| hits.get(&id))
                 .map(|counters| counters.hits),
             Some(1)
@@ -636,7 +642,7 @@ async fn deleting_rule_persists_pruned_rule_hits_and_rolls_back_on_failure() {
         assert_eq!(
             guard
                 .rule_hits_by_org
-                .get(crate::auth::DEFAULT_TENANT)
+                .get(state.org_id().as_str())
                 .and_then(|hits| hits.get(&id))
                 .map(|counters| counters.hits),
             Some(1),
@@ -666,7 +672,7 @@ async fn deleting_rule_persists_pruned_rule_hits_and_rolls_back_on_failure() {
         assert!(
             guard
                 .rule_hits_by_org
-                .get(crate::auth::DEFAULT_TENANT)
+                .get(state.org_id().as_str())
                 .and_then(|hits| hits.get(&id))
                 .is_none(),
             "deleting rule must prune rule_hits_by_org in memory"
@@ -680,7 +686,7 @@ async fn deleting_rule_persists_pruned_rule_hits_and_rolls_back_on_failure() {
     assert!(
         guard
             .rule_hits_by_org
-            .get(crate::auth::DEFAULT_TENANT)
+            .get(reopened.org_id().as_str())
             .and_then(|hits| hits.get(&id))
             .is_none(),
         "reloading from disk must not resurrect deleted rule hit counters"

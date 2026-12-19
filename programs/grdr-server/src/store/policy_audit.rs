@@ -155,12 +155,12 @@ impl AppState {
         let id = format!("aud_{}", Uuid::now_v7().simple());
         let summary = event.writer.with_confirm_note(event.summary);
         let entry = AuditEntry {
+            organisation: Some(org_id.clone()),
             timestamp: Timestamp::now(),
             kind: event.kind.into(),
             actor: event.writer.principal.to_owned(),
             summary,
             target: target.clone(),
-            org_id: Some(org_id.clone()),
             policy_change: Some(Box::new(PolicyAuditChange {
                 change_id: id.clone(),
                 source: event.writer.source,
@@ -192,13 +192,15 @@ impl AppState {
         if let Some(deleted_id) = deleted_rule_id {
             data.prune_rule_hits_for(&org_id, &deleted_id);
         }
-        let persisted = self.persist_org_policy_audit(
-            &data.packs_by_org,
-            Some(&data.rule_hits_by_org),
-            Some(&data.rule_authors),
-            &data.audit,
-            None,
-        );
+        let persisted = data.bind_organisation(self.org_id()).and_then(|()| {
+            self.persist_org_policy_audit(
+                &data.packs_by_org,
+                Some(&data.rule_hits_by_org),
+                Some(&data.rule_authors),
+                &data.audit,
+                None,
+            )
+        });
         if let Err(err) = persisted {
             data.audit = prev_audit;
             data.packs_by_org = prev_packs_by_org;
@@ -329,16 +331,19 @@ mod tests {
             .unwrap();
 
         let receipt = state
-            .evaluate_and_record(DecideInput {
-                session_id: Some("sess-pub-prune".into()),
-                device_id: Some("dev-pub-prune".into()),
-                device_name: Some("pub-host".into()),
-                agent_name: "claude-code".into(),
-                action_class: ActionClass::NetRequest,
-                control_point: None,
-                target: "http://publish-prune.example/ping".into(),
-                summary: None,
-            })
+            .evaluate_and_record(
+                DecideInput {
+                    session_id: Some("sess-pub-prune".into()),
+                    device_id: Some("dev-pub-prune".into()),
+                    device_name: Some("pub-host".into()),
+                    agent_name: "claude-code".into(),
+                    action_class: ActionClass::NetRequest,
+                    control_point: None,
+                    target: "http://publish-prune.example/ping".into(),
+                    summary: None,
+                },
+                "bob",
+            )
             .await
             .unwrap();
         assert_eq!(receipt.rule_id.as_deref(), Some(created.id.as_str()));
@@ -356,12 +361,16 @@ mod tests {
 
         {
             let mut guard = state.inner.write().await;
-            let (slot, mut pack) =
-                rule_pack(&guard, crate::auth::DEFAULT_TENANT, &created.id).unwrap();
+            let (slot, mut pack) = rule_pack(
+                &guard,
+                super::super::organisation_tests::FIXTURE_ID,
+                &created.id,
+            )
+            .unwrap();
             pack.rules.retain(|r| r.id != created.id);
             sign_policy_pack(&state.signing_key, &mut pack).unwrap();
             *guard
-                .org_packs_mut(crate::auth::DEFAULT_TENANT)
+                .org_packs_mut(super::super::organisation_tests::FIXTURE_ID)
                 .get_mut(slot)
                 .unwrap() = pack.clone();
 
@@ -383,7 +392,7 @@ mod tests {
             assert_eq!(
                 guard
                     .rule_hits_by_org
-                    .get(crate::auth::DEFAULT_TENANT)
+                    .get(super::super::organisation_tests::FIXTURE_ID)
                     .and_then(|hits| hits.get(&created.id))
                     .map(|c| c.hits),
                 Some(1),
@@ -402,7 +411,7 @@ mod tests {
             let mut guard = state.inner.write().await;
             let slot = 0;
             let pack = guard
-                .packs_for(crate::auth::DEFAULT_TENANT)
+                .packs_for(super::super::organisation_tests::FIXTURE_ID)
                 .get(slot)
                 .unwrap()
                 .clone();
@@ -423,7 +432,7 @@ mod tests {
             assert!(
                 guard
                     .rule_hits_by_org
-                    .get(crate::auth::DEFAULT_TENANT)
+                    .get(super::super::organisation_tests::FIXTURE_ID)
                     .and_then(|hits| hits.get(&created.id))
                     .is_none(),
                 "publish_rule_change must prune deleted rule hits in memory"
@@ -436,7 +445,7 @@ mod tests {
         assert!(
             guard
                 .rule_hits_by_org
-                .get(crate::auth::DEFAULT_TENANT)
+                .get(super::super::organisation_tests::FIXTURE_ID)
                 .and_then(|hits| hits.get(&created.id))
                 .is_none(),
             "reloading from disk must not resurrect deleted rule hits"

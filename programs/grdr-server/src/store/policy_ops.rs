@@ -56,7 +56,7 @@ impl<'a> PolicyWriter<'a> {
     #[cfg(test)]
     pub(crate) fn for_test(principal: &'a str) -> Self {
         Self {
-            tenant_id: crate::auth::DEFAULT_TENANT,
+            tenant_id: super::organisation_tests::FIXTURE_ID,
             principal,
             source: PolicyAuditSource::Api,
             auth: None,
@@ -415,6 +415,7 @@ impl AppState {
                 super::surfaces_exports::org_owns_record(
                     &guard,
                     tenant_id,
+                    self.org_id().as_str(),
                     &a.session_id,
                     &a.device_id,
                     local,

@@ -13,13 +13,12 @@ use grdr_wire::device_request::{
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
-use crate::auth::{
-    AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind, ServerSecurityConfig,
-};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind, ServerSecurityConfig};
 use crate::bff::OPERATOR_TENANT;
 use crate::device_auth::{require_device_administrator, require_tenant_console};
 use crate::device_auth_tests::{TestEndpoint, post};
 use crate::store::device_admission::CODE_ADMISSION_STATE;
+use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 use crate::store::{AppState, StorageBackend};
 
 const CONSOLE_TOKEN: &str = "admission-console-token";
@@ -539,8 +538,8 @@ async fn neither_a_device_nor_the_operator_realm_reaches_the_admission_queue() {
             sponsor: None,
             confirmation: ConfirmAssertion::None,
         };
-        assert!(require_tenant_console(&auth).is_err());
-        assert!(require_device_administrator(&auth).is_err());
+        assert!(require_tenant_console(&fleet.state, &auth).is_err());
+        assert!(require_device_administrator(&fleet.state, &auth).is_err());
     }
     assert_eq!(
         fleet

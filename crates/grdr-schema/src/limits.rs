@@ -634,6 +634,30 @@ mod tests {
     }
 
     #[test]
+    fn deletion_approvers_is_a_one_or_two_person_rule() {
+        let cfg = load_embedded_limits().expect("embedded limits parse");
+        assert_eq!(cfg.server.tenancy.deletion_approvers, 2);
+        for value in ["0", "3"] {
+            let edited = EMBEDDED_LIMITS_TOML.replace(
+                "deletion_approvers = 2",
+                &format!("deletion_approvers = {value}"),
+            );
+            assert!(matches!(
+                parse_limits_toml(&edited),
+                Err(LimitsError::InvalidBound { .. })
+            ));
+        }
+        let zero_copy_life = EMBEDDED_LIMITS_TOML.replace(
+            "directory_copy_life_ms = 5000",
+            "directory_copy_life_ms = 0",
+        );
+        assert!(matches!(
+            parse_limits_toml(&zero_copy_life),
+            Err(LimitsError::InvalidBound { .. })
+        ));
+    }
+
+    #[test]
     fn rejects_missing_required_key_unknown_section_and_unknown_key() {
         let missing = EMBEDDED_LIMITS_TOML.replace("token_ttl_hours = 24", "");
         assert!(matches!(

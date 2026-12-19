@@ -60,7 +60,7 @@ async fn endpoint_audit_survives_a_writer_persisting_an_older_snapshot() {
         )
         .await
         .unwrap();
-    writer.persist_store(&stale).unwrap();
+    writer.persist_store_snapshot(&stale).unwrap();
     let audit = writer.audit_snapshot(&stale).unwrap();
     assert_eq!(audit.len(), 2);
     assert!(audit.iter().any(|event| event.kind == "device.revoked"));
@@ -111,7 +111,10 @@ async fn startup_quarantines_unverified_packs_and_receipts_once() {
     let endpoint = TestEndpoint::named(&state, "quarantine");
     endpoint.enrol(&app, &state, "store-test").await;
     drop(app);
-    let valid = state.evaluate_and_record(decision()).await.unwrap();
+    let valid = state
+        .evaluate_and_record(decision(), "acc_test")
+        .await
+        .unwrap();
     let storage = state.storage.as_ref().unwrap();
 
     let mut unsigned_pack = essentials_pack();
@@ -231,7 +234,10 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
         verify_pack(pack, &state.trusted_keys()),
         SignatureStatus::Verified
     );
-    let receipt = state.evaluate_and_record(decision()).await.unwrap();
+    let receipt = state
+        .evaluate_and_record(decision(), "acc_test")
+        .await
+        .unwrap();
     assert_eq!(
         verify_receipt(&receipt, &state.trusted_keys()),
         SignatureStatus::Verified
@@ -257,7 +263,10 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
     );
     drop(data);
 
-    let next = restored.evaluate_and_record(decision()).await.unwrap();
+    let next = restored
+        .evaluate_and_record(decision(), "acc_test")
+        .await
+        .unwrap();
     let storage = restored.storage.as_ref().unwrap();
     let mut entries: Vec<Value> = storage
         .kv_list("decision_audit")
@@ -308,7 +317,7 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
 
     let mut input = decision();
     input.device_id = Some(endpoint.id.clone());
-    let mut receipt = state.evaluate_and_record(input).await.unwrap();
+    let mut receipt = state.evaluate_and_record(input, "acc_test").await.unwrap();
     receipt.receipt_id = "rcp-device".into();
     endpoint.key.sign_receipt(&mut receipt).unwrap();
     let request = |receipt| {
@@ -334,7 +343,7 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
     assert!(reopened.inner.read().await.receipts.contains(&receipt));
     assert_eq!(
         reopened
-            .explain_receipt(crate::auth::DEFAULT_TENANT, &receipt.receipt_id)
+            .explain_receipt(reopened.org_id().as_str(), &receipt.receipt_id)
             .await
             .unwrap()
             .signature_status,
@@ -352,7 +361,7 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
         .push_str(" changed");
     assert_eq!(
         reopened
-            .explain_receipt(crate::auth::DEFAULT_TENANT, &receipt.receipt_id)
+            .explain_receipt(reopened.org_id().as_str(), &receipt.receipt_id)
             .await
             .unwrap()
             .signature_status,
@@ -589,6 +598,7 @@ async fn packs_by_org_restore_prefers_verified_global_essentials_when_present() 
 async fn org_packs_mut_custom_rule_write_persist_store_and_restart_preserves_verified_packs() {
     let dir = StateDir::new();
     let state = dir.open();
+    let org_id = state.org_id().to_string();
 
     let mut custom_pack = essentials_pack();
     custom_pack.id = "pack-org-alpha-custom".into();
@@ -596,12 +606,12 @@ async fn org_packs_mut_custom_rule_write_persist_store_and_restart_preserves_ver
     custom_pack.rules.retain(|rule| !rule.locked);
     {
         let mut guard = state.inner.write().await;
-        guard.org_packs_mut("org-alpha").push(custom_pack.clone());
+        guard.org_packs_mut(&org_id).push(custom_pack.clone());
     }
 
     let created = state
         .create_rule(
-            super::policy_ops::PolicyWriter::for_test_org("org-alpha", "alice"),
+            super::policy_ops::PolicyWriter::for_test_org(&org_id, "alice"),
             CreateRuleInput {
                 pack_id: Some("pack-org-alpha-custom".into()),
                 title: "Custom Rule On Secondary Pack".into(),
@@ -622,8 +632,8 @@ async fn org_packs_mut_custom_rule_write_persist_store_and_restart_preserves_ver
         .unwrap();
 
     {
-        let guard = state.inner.read().await;
-        state.persist_store(&guard).unwrap();
+        let mut guard = state.inner.write().await;
+        state.persist_store(&mut guard).unwrap();
     }
     drop(state);
 
@@ -640,10 +650,7 @@ async fn org_packs_mut_custom_rule_write_persist_store_and_restart_preserves_ver
         storage.kv_list("store_quarantine").unwrap().is_empty(),
         "no baseline or custom packs should be quarantined"
     );
-    let org_packs = data
-        .packs_by_org
-        .get("org-alpha")
-        .expect("org-alpha packs restored");
+    let org_packs = data.packs_by_org.get(&org_id).expect("org packs restored");
     assert_eq!(org_packs.len(), 2);
     assert_eq!(org_packs[0].id, essentials_pack().id);
     assert_eq!(
@@ -662,6 +669,7 @@ async fn org_packs_mut_custom_rule_write_persist_store_and_restart_preserves_ver
 async fn org_packs_mut_unsigned_custom_pack_with_persist_store_never_writes_unsigned_packs() {
     let dir = StateDir::new();
     let state = dir.open();
+    let org_id = state.org_id().to_string();
 
     let mut signed_custom = essentials_pack();
     signed_custom.id = "pack-org-alpha-signed".into();
@@ -674,10 +682,10 @@ async fn org_packs_mut_unsigned_custom_pack_with_persist_store_never_writes_unsi
 
     {
         let mut guard = state.inner.write().await;
-        let org_packs = guard.org_packs_mut("org-alpha");
+        let org_packs = guard.org_packs_mut(&org_id);
         org_packs.push(signed_custom.clone());
         org_packs.push(unsigned_extra);
-        state.persist_store(&guard).unwrap();
+        state.persist_store(&mut guard).unwrap();
     }
     drop(state);
 
@@ -698,10 +706,7 @@ async fn org_packs_mut_unsigned_custom_pack_with_persist_store_never_writes_unsi
             .unwrap()
             .is_empty()
     );
-    let org_packs = data
-        .packs_by_org
-        .get("org-alpha")
-        .expect("org-alpha packs restored");
+    let org_packs = data.packs_by_org.get(&org_id).expect("org packs restored");
     assert_eq!(org_packs.len(), 2);
     assert_eq!(org_packs[0].id, essentials_pack().id);
     assert_eq!(

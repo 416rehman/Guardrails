@@ -2,12 +2,13 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use grdr_bus_nats::NatsConfig;
 use grdr_model::{CodedError, StorageMode};
-use grdr_ports::ProfileKind;
 use grdr_ports::transport::{BackendConnection, BackendTransportPolicy, s3_endpoint_verification};
+use grdr_ports::{OrgId, ProfileKind};
 use grdr_rel_postgres::{PostgresConfig, PostgresTransport};
 use grdr_server_config::state_layout::{self, resolve_cluster_dirs};
 use zeroize::Zeroizing;
@@ -203,6 +204,36 @@ fn validate_separated_dirs(
 }
 
 impl StorageBackend {
+    pub(crate) fn for_organisation(&self, id: &OrgId) -> Result<Self, CodedError> {
+        match self {
+            Self::Ha {
+                postgres_dsn,
+                object_store_dir,
+                state_dir,
+            } => Ok(Self::Ha {
+                postgres_dsn: postgres_dsn.clone(),
+                object_store_dir: object_store_dir.clone(),
+                state_dir: organisation_state_dir(state_dir, id)?,
+            }),
+            Self::Distributed {
+                postgres_dsn,
+                nats_url,
+                object_store_dir,
+                state_dir,
+            } => Ok(Self::Distributed {
+                postgres_dsn: postgres_dsn.clone(),
+                nats_url: nats_url.clone(),
+                object_store_dir: object_store_dir.clone(),
+                state_dir: organisation_state_dir(state_dir, id)?,
+            }),
+            Self::Memory | Self::Disk(_) => Err(CodedError::new(
+                CODE_STORE_PROFILE_MISMATCH,
+                "This storage profile supports one organisation.",
+                "Use HA or distributed storage for multiple organisations.",
+            )),
+        }
+    }
+
     pub fn from_flags(memory: bool, data_dir: Option<PathBuf>) -> Self {
         if memory {
             Self::Memory
@@ -371,4 +402,54 @@ fn redact_url_for_debug(raw: &str) -> String {
         None => auth.to_string(),
     };
     format!("{scheme}://{host}{path_suffix}")
+}
+
+pub(crate) fn organisation_state_dir(state_dir: &Path, id: &OrgId) -> Result<PathBuf, CodedError> {
+    resolve_organisation_dir(state_dir, id, true)?
+        .ok_or_else(|| state_dir_error(std::io::Error::from(std::io::ErrorKind::NotFound)))
+}
+
+/// The organisation's state directory on this replica, or `None` when it has none. Never
+/// creates it, so a check for a deleted organisation's leftovers does not bring them back.
+pub(crate) fn existing_organisation_state_dir(
+    state_dir: &Path,
+    id: &OrgId,
+) -> Result<Option<PathBuf>, CodedError> {
+    resolve_organisation_dir(state_dir, id, false)
+}
+
+fn resolve_organisation_dir(
+    state_dir: &Path,
+    id: &OrgId,
+    create: bool,
+) -> Result<Option<PathBuf>, CodedError> {
+    let mut dir = dunce::canonicalize(state_dir).map_err(state_dir_error)?;
+    for component in ["organisations", id.as_str()] {
+        dir.push(component);
+        if create {
+            match fs::create_dir(&dir) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(state_dir_error(err)),
+            }
+        } else if !dir.exists() {
+            return Ok(None);
+        }
+        if !dir.is_dir() || dunce::canonicalize(&dir).map_err(state_dir_error)? != dir {
+            return Err(CodedError::new(
+                CODE_STORE_PROFILE_MISMATCH,
+                "An organisation state path resolves to a different directory.",
+                "Use separate state directories for organisations.",
+            ));
+        }
+    }
+    Ok(Some(dir))
+}
+
+fn state_dir_error(error: std::io::Error) -> CodedError {
+    CodedError::new(
+        grdr_model::error::CODE_STORE_IO,
+        format!("Organisation state directory: {error}"),
+        "Check the state directory permissions.",
+    )
 }

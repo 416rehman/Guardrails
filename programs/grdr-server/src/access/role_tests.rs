@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use super::custom_roles::{self, RoleDraft};
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
+use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 use crate::store::{AppState, StorageBackend};
 
 fn app() -> AppState {

@@ -14,12 +14,12 @@ use tower::ServiceExt as _;
 
 use crate::access::is_bindable_role;
 use crate::auth::{
-    AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalIdentity, PrincipalKind,
-    ServerSecurityConfig,
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
 };
 use crate::bff::browser_support_tests::BrowserPerson;
 use crate::bff::{Account, Bff};
 use crate::routes;
+use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 use crate::store::support_access::{Approval, GrantKind, GrantLifecycle, SupportGrantRecord};
 use crate::store::support_access_store::{find_grant, insert_grant, replace_grant};
 use crate::store::{AppState, StorageBackend};
@@ -838,8 +838,8 @@ async fn request_churn_cannot_push_an_opened_break_glass_out() {
         planes
             .state
             .append_support_audit(grdr_model::AuditEntry {
+                organisation: None,
                 id: format!("aud_churn_{n}"),
-                org_id: None,
                 timestamp: Timestamp::now(),
                 kind: "support.access.withdrawn".into(),
                 actor: "opr_alice".into(),
@@ -1499,4 +1499,337 @@ async fn break_glass_only_operator_can_list_grants_and_is_denied_support_and_rea
     .await;
     assert_eq!(st_revoke, StatusCode::OK, "{revoked}");
     assert_eq!(revoked["grant"]["state"], "revoked");
+}
+
+#[tokio::test]
+async fn multi_org_support_access_routes_isolated_notices_audits_and_reads_to_target_organisation()
+{
+    use crate::store::organisation::{Organisation, OwnerOfRecord};
+    use crate::store::{BackendTrust, LeaseStart, OpenOrganisationArgs, SeedMode};
+
+    let primary = AppState::init(StorageBackend::Memory, false).unwrap();
+    primary.organisation_directory.enable_multi_org_for_test();
+    let org_a = primary.org_id().clone();
+    let org_b =
+        Organisation::new("Secondary Org", OwnerOfRecord::Customer, "opr_admin".into()).unwrap();
+    primary
+        .organisation_directory
+        .insert_secondary_for_test(&org_b)
+        .unwrap();
+
+    let realm = crate::bff::OPERATOR_TENANT;
+    let operator_bff = Arc::new(
+        Bff::new(
+            primary.clone(),
+            AuthPlane::Operator,
+            format!("https://{OPERATOR_HOST}").parse().unwrap(),
+        )
+        .unwrap(),
+    );
+    let primary_console_bff = Arc::new(
+        Bff::new(
+            primary.clone(),
+            AuthPlane::Console,
+            format!("https://{CONSOLE_HOST}").parse().unwrap(),
+        )
+        .unwrap(),
+    );
+
+    let secondary = AppState::open_organisation_with_operator(OpenOrganisationArgs {
+        backend: StorageBackend::Memory,
+        organisation: org_b.clone(),
+        organisation_directory: primary.organisation_directory.clone(),
+        operator_plane: primary.operator_plane.clone(),
+        seed: SeedMode::Empty,
+        trust: BackendTrust::default(),
+        lease_start: LeaseStart::Standby,
+        reused_dir_lock: None,
+        role_bindings: None,
+    })
+    .unwrap();
+    let secondary_console_bff = Arc::new(
+        Bff::new(
+            secondary.clone(),
+            AuthPlane::Console,
+            format!("https://{CONSOLE_HOST}").parse().unwrap(),
+        )
+        .unwrap(),
+    );
+
+    let mut security = ServerSecurityConfig::default();
+    for (token, identity) in [
+        (
+            "org-a-owner",
+            principal(
+                "acc_a_owner",
+                org_a.as_str(),
+                AuthPlane::Console,
+                &["owner"],
+                ConfirmAssertion::StepUpVerified,
+            ),
+        ),
+        (
+            "org-b-owner",
+            principal(
+                "acc_b_owner",
+                org_b.id.as_str(),
+                AuthPlane::Console,
+                &["owner"],
+                ConfirmAssertion::StepUpVerified,
+            ),
+        ),
+    ] {
+        security.principal_tokens.insert(token.into(), identity);
+    }
+
+    let mut secondary_security = security.clone();
+    secondary_security
+        .principal_tokens
+        .retain(|_, p| p.plane == AuthPlane::Console && p.tenant_id == org_b.id.as_str());
+    secondary_security.bff = Some(secondary_console_bff.clone());
+    let secondary_router =
+        routes::build_console_router_with_security(secondary.clone(), None, secondary_security);
+
+    let mut operator_security = security.clone();
+    operator_security.bff = Some(operator_bff.clone());
+    let operator =
+        routes::build_operator_router_with_security(primary.clone(), None, operator_security);
+
+    let mut console_security = security;
+    console_security.bff = Some(primary_console_bff.clone());
+    let (listener, console) = routes::build_tenant_listener_for_test(
+        primary.clone(),
+        None,
+        console_security,
+        crate::federation::FederationState::from_app(primary.clone()),
+    );
+    listener
+        .insert_secondary_for_test(
+            org_b.id.clone(),
+            secondary.clone(),
+            Some(secondary_console_bff.clone()),
+            secondary_router.clone(),
+        )
+        .await;
+
+    let op_alice = BrowserPerson::sign_in(
+        &operator,
+        &operator_bff,
+        OPERATOR_HOST,
+        Account {
+            id: "opr_alice".into(),
+            tenant: realm.into(),
+            roles: vec!["support-staff".into()],
+        },
+    )
+    .await;
+    let op_dave = BrowserPerson::sign_in(
+        &operator,
+        &operator_bff,
+        OPERATOR_HOST,
+        Account {
+            id: "opr_dave".into(),
+            tenant: realm.into(),
+            roles: vec!["security-oncall".into()],
+        },
+    )
+    .await;
+    let owner_a = BrowserPerson::sign_in(
+        &console,
+        &primary_console_bff,
+        CONSOLE_HOST,
+        Account {
+            id: "acc_a_owner".into(),
+            tenant: org_a.as_str().into(),
+            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+        },
+    )
+    .await;
+    let owner_b = BrowserPerson::sign_in(
+        &secondary_router,
+        &secondary_console_bff,
+        CONSOLE_HOST,
+        Account {
+            id: "acc_b_owner".into(),
+            tenant: org_b.id.as_str().into(),
+            roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+        },
+    )
+    .await;
+
+    let list_findings_path = "/grdr.api.response.v1alpha1.ResponseService/ListFindings";
+
+    // Unknown organisation returns NotFound.
+    let (st_missing, missing_body) = op_alice
+        .post(
+            &operator,
+            &format!("{OPERATOR}RequestSupportAccess"),
+            &json!({
+                "orgId": "org-missing",
+                "kind": "support",
+                "ticketRef": "SUP-MISSING",
+                "reason": "unknown org must return not found",
+                "durationHours": 2,
+            }),
+            false,
+        )
+        .await;
+    assert_eq!(st_missing, StatusCode::NOT_FOUND, "{missing_body}");
+
+    // Request support grant targeting secondary org_b.
+    let (st_req, req_body) = op_alice
+        .post(
+            &operator,
+            &format!("{OPERATOR}RequestSupportAccess"),
+            &json!({
+                "orgId": org_b.id.as_str(),
+                "kind": "support",
+                "ticketRef": "SUP-MULTI-1",
+                "reason": "investigate secondary org alert",
+                "durationHours": 2,
+            }),
+            false,
+        )
+        .await;
+    assert_eq!(st_req, StatusCode::OK, "{req_body}");
+    let grant_id = req_body["grant"]["grantId"].as_str().unwrap().to_owned();
+    assert_eq!(req_body["grant"]["orgId"], org_b.id.as_str());
+
+    // Primary org's owner cannot approve secondary org's support grant.
+    let (st_cross, cross_body) = owner_a
+        .post(
+            &console,
+            &format!("{CONSOLE}ApproveSupportAccess"),
+            &json!({"grantId": grant_id}),
+            true,
+        )
+        .await;
+    assert_eq!(
+        st_cross,
+        StatusCode::NOT_FOUND,
+        "primary owner must not see or approve secondary org grant: {cross_body}"
+    );
+
+    // Secondary org's own owner approves the grant via TenantListener routing.
+    let (st_approve, approve_body) = owner_b
+        .post(
+            &console,
+            &format!("{CONSOLE}ApproveSupportAccess"),
+            &json!({"grantId": grant_id}),
+            true,
+        )
+        .await;
+    assert_eq!(st_approve, StatusCode::OK, "{approve_body}");
+    assert_eq!(approve_body["grant"]["state"], "active");
+
+    // Overview and audit reads succeed and route support audit entries exclusively to org_b.
+    let (st_ov, ov_body) = op_alice
+        .post(
+            &operator,
+            &format!("{OPERATOR}GetOrganisationOverview"),
+            &json!({"grantId": grant_id}),
+            false,
+        )
+        .await;
+    assert_eq!(st_ov, StatusCode::OK, "{ov_body}");
+
+    let (st_aud, aud_body) = op_alice
+        .post(
+            &operator,
+            &format!("{OPERATOR}ListOrganisationAuditEvents"),
+            &json!({"grantId": grant_id}),
+            false,
+        )
+        .await;
+    assert_eq!(st_aud, StatusCode::OK, "{aud_body}");
+    assert!(
+        aud_body["entries"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["kind"]
+                .as_str()
+                .is_some_and(|k| k.starts_with("support."))
+                && row["target"] == grant_id)),
+        "secondary org audit must record grant events: {aud_body}"
+    );
+
+    {
+        let data_a = primary.inner.read().await;
+        let audit_a = primary.audit_snapshot_for(&data_a, org_a.as_str()).unwrap();
+        assert!(
+            audit_a.iter().all(|e| !e.kind.starts_with("support.")),
+            "primary org audit must not receive secondary org support records: {audit_a:?}"
+        );
+    }
+
+    let (st_end, end_body) = op_alice
+        .post(
+            &operator,
+            &format!("{OPERATOR}EndSupportAccess"),
+            &json!({"grantId": grant_id}),
+            false,
+        )
+        .await;
+    assert_eq!(st_end, StatusCode::OK, "{end_body}");
+
+    // Break-glass notice finding lands in secondary org_b only, never in primary org_a.
+    let (st_bg, bg_body) = op_alice
+        .post(
+            &operator,
+            &format!("{OPERATOR}RequestSupportAccess"),
+            &json!({
+                "orgId": org_b.id.as_str(),
+                "kind": "break_glass",
+                "ticketRef": "INC-MULTI-BG",
+                "reason": "urgent secondary org inspection",
+            }),
+            false,
+        )
+        .await;
+    assert_eq!(st_bg, StatusCode::OK, "{bg_body}");
+    let bg_grant = bg_body["grant"]["grantId"].as_str().unwrap().to_owned();
+
+    let (st_bg_open, bg_open_body) = op_dave
+        .post(
+            &operator,
+            &format!("{OPERATOR}ApproveBreakGlass"),
+            &json!({"grantId": bg_grant}),
+            true,
+        )
+        .await;
+    assert_eq!(st_bg_open, StatusCode::OK, "{bg_open_body}");
+
+    let (st_fb, findings_b) = call(&console, list_findings_path, "org-b-owner", json!({})).await;
+    assert_eq!(st_fb, StatusCode::OK, "{findings_b}");
+    assert!(
+        findings_b["findings"].as_array().is_some_and(|rows| rows
+            .iter()
+            .any(|f| { f["summary"].as_str().is_some_and(|s| s.contains(&bg_grant)) })),
+        "secondary org must receive its break-glass notice finding: {findings_b}"
+    );
+
+    let (st_fa, findings_a) = call(&console, list_findings_path, "org-a-owner", json!({})).await;
+    assert_eq!(st_fa, StatusCode::OK, "{findings_a}");
+    assert!(
+        findings_a["findings"].as_array().is_some_and(|rows| !rows
+            .iter()
+            .any(|f| { f["summary"].as_str().is_some_and(|s| s.contains(&bg_grant)) })),
+        "primary org must never receive secondary org break-glass notice: {findings_a}"
+    );
+
+    let (st_rev, rev_body) = op_dave
+        .post(
+            &operator,
+            &format!("{OPERATOR}RevokeBreakGlass"),
+            &json!({"grantId": bg_grant}),
+            false,
+        )
+        .await;
+    assert_eq!(st_rev, StatusCode::OK, "{rev_body}");
+    primary.prune_support_audit_across_tenants().await;
+
+    drop(secondary);
+    drop(listener);
+    drop(console);
+    drop(operator);
+    drop(primary);
 }

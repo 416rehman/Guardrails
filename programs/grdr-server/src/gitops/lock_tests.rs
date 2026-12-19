@@ -1438,16 +1438,19 @@ async fn operator_reconcile_and_edit_anyway_override_org_packs_and_receipt_orgs(
             .insert("dev-beta-ops".into(), "org-beta".into());
     }
     state
-        .evaluate_and_record(grdr_model::DecideInput {
-            session_id: Some("sess-beta-ops".into()),
-            device_id: Some("dev-beta-ops".into()),
-            device_name: Some("beta-host".into()),
-            agent_name: "claude-code".into(),
-            action_class: grdr_model::ActionClass::FileRead,
-            control_point: None,
-            target: "/Users/beta/.ssh/id_rsa".into(),
-            summary: None,
-        })
+        .evaluate_and_record(
+            grdr_model::DecideInput {
+                session_id: Some("sess-beta-ops".into()),
+                device_id: Some("dev-beta-ops".into()),
+                device_name: Some("beta-host".into()),
+                agent_name: "claude-code".into(),
+                action_class: grdr_model::ActionClass::FileRead,
+                control_point: None,
+                target: "/Users/beta/.ssh/id_rsa".into(),
+                summary: None,
+            },
+            "alice",
+        )
         .await
         .unwrap();
     {
@@ -1554,11 +1557,33 @@ async fn operator_reconcile_and_edit_anyway_override_org_packs_and_receipt_orgs(
     assert_eq!(beta_mode, Some(grdr_model::Mode::Watch));
 }
 
+fn open_disk_org(dir: &std::path::Path, id: &str, owner: &str) -> AppState {
+    let org_dir = crate::store::organisation::OrganisationDirectory::open_embedded(None).unwrap();
+    let mut record = crate::store::organisation::Organisation::new(
+        id,
+        crate::store::organisation::OwnerOfRecord::Customer,
+        owner.into(),
+    )
+    .unwrap();
+    record.id = grdr_ports::OrgId::new(id).unwrap();
+    org_dir.insert_initial(&record).unwrap();
+    AppState::open_organisation(
+        StorageBackend::Disk(dir.to_path_buf()),
+        record,
+        std::sync::Arc::new(org_dir),
+        false,
+    )
+    .unwrap()
+}
+
 #[tokio::test]
 async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failure() {
     let dir = std::env::temp_dir().join(format!("grdr-apply-rule-hits-{}", Uuid::now_v7()));
+    let beta_dir =
+        std::env::temp_dir().join(format!("grdr-apply-rule-hits-beta-{}", Uuid::now_v7()));
     let backend = StorageBackend::Disk(dir.clone());
     let state = AppState::init(backend.clone(), false).unwrap();
+    let beta_state = open_disk_org(&beta_dir, "org-beta", "alice");
 
     let mut default_custom_pack = state.inner.read().await.packs[0].clone();
     let mut default_rule = default_custom_pack.rules[0].clone();
@@ -1576,21 +1601,13 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
     default_rule.cedar = Some(grdr_core::policy::render_rule_cedar(&default_rule));
     default_custom_pack.rules.push(default_rule.clone());
 
-    let mut beta_custom_pack = state.inner.read().await.packs[0].clone();
+    let mut beta_custom_pack = beta_state.inner.read().await.packs[0].clone();
     let mut beta_rule = default_rule.clone();
     beta_rule.id = "custom.beta.pruned".into();
     beta_rule.title = "Beta Custom Watch".into();
     beta_rule.matcher.target_prefixes = vec!["http://beta-pruned.example/".into()];
     beta_rule.cedar = Some(grdr_core::policy::render_rule_cedar(&beta_rule));
     beta_custom_pack.rules.push(beta_rule.clone());
-
-    {
-        let mut guard = state.inner.write().await;
-        guard
-            .respond
-            .device_orgs
-            .insert("dev-beta-prune".into(), "org-beta".into());
-    }
 
     apply_packs_to_store(
         &state,
@@ -1610,7 +1627,7 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
     .unwrap();
 
     apply_packs_to_store(
-        &state,
+        &beta_state,
         vec![beta_custom_pack],
         None,
         PackChange::Console {
@@ -1629,16 +1646,19 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
     .unwrap();
 
     let r_default_custom = state
-        .evaluate_and_record(grdr_model::DecideInput {
-            session_id: Some("sess-def-custom".into()),
-            device_id: Some("dev-def-prune".into()),
-            device_name: Some("def-host".into()),
-            agent_name: "claude-code".into(),
-            action_class: grdr_model::ActionClass::NetRequest,
-            control_point: None,
-            target: "http://default-pruned.example/call".into(),
-            summary: None,
-        })
+        .evaluate_and_record(
+            grdr_model::DecideInput {
+                session_id: Some("sess-def-custom".into()),
+                device_id: Some("dev-def-prune".into()),
+                device_name: Some("def-host".into()),
+                agent_name: "claude-code".into(),
+                action_class: grdr_model::ActionClass::NetRequest,
+                control_point: None,
+                target: "http://default-pruned.example/call".into(),
+                summary: None,
+            },
+            "alice",
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1647,16 +1667,19 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
     );
 
     let r_default_ess = state
-        .evaluate_and_record(grdr_model::DecideInput {
-            session_id: Some("sess-def-ess".into()),
-            device_id: Some("dev-def-prune".into()),
-            device_name: Some("def-host".into()),
-            agent_name: "claude-code".into(),
-            action_class: grdr_model::ActionClass::FileRead,
-            control_point: None,
-            target: "/Users/dev/.ssh/id_rsa".into(),
-            summary: None,
-        })
+        .evaluate_and_record(
+            grdr_model::DecideInput {
+                session_id: Some("sess-def-ess".into()),
+                device_id: Some("dev-def-prune".into()),
+                device_name: Some("def-host".into()),
+                agent_name: "claude-code".into(),
+                action_class: grdr_model::ActionClass::FileRead,
+                control_point: None,
+                target: "/Users/dev/.ssh/id_rsa".into(),
+                summary: None,
+            },
+            "alice",
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1664,17 +1687,20 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
         Some("essentials.credential-stores")
     );
 
-    let r_beta_custom = state
-        .evaluate_and_record(grdr_model::DecideInput {
-            session_id: Some("sess-beta-custom".into()),
-            device_id: Some("dev-beta-prune".into()),
-            device_name: Some("beta-host".into()),
-            agent_name: "claude-code".into(),
-            action_class: grdr_model::ActionClass::NetRequest,
-            control_point: None,
-            target: "http://beta-pruned.example/call".into(),
-            summary: None,
-        })
+    let r_beta_custom = beta_state
+        .evaluate_and_record(
+            grdr_model::DecideInput {
+                session_id: Some("sess-beta-custom".into()),
+                device_id: Some("dev-beta-prune".into()),
+                device_name: Some("beta-host".into()),
+                agent_name: "claude-code".into(),
+                action_class: grdr_model::ActionClass::NetRequest,
+                control_point: None,
+                target: "http://beta-pruned.example/call".into(),
+                summary: None,
+            },
+            "alice",
+        )
         .await
         .unwrap();
     assert_eq!(r_beta_custom.rule_id.as_deref(), Some("custom.beta.pruned"));
@@ -1690,13 +1716,25 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
     )
     .unwrap();
 
-    let mut beta_without_custom = state.inner.read().await.packs_for("org-beta").to_vec();
+    let beta_db = rusqlite::Connection::open(beta_dir.join("relational.sqlite3")).unwrap();
+    beta_db
+        .execute_batch(
+            "CREATE TRIGGER test_refuse_rule_hits_insert BEFORE INSERT ON tenant_kv
+              WHEN NEW.entry_key = 'rule_hits_by_org'
+              BEGIN SELECT RAISE(ABORT, 'rule_hits_by_org insert failed'); END;
+             CREATE TRIGGER test_refuse_rule_hits_update BEFORE UPDATE ON tenant_kv
+              WHEN NEW.entry_key = 'rule_hits_by_org'
+              BEGIN SELECT RAISE(ABORT, 'rule_hits_by_org update failed'); END;",
+        )
+        .unwrap();
+
+    let mut beta_without_custom = beta_state.inner.read().await.packs_for("org-beta").to_vec();
     beta_without_custom[0]
         .rules
         .retain(|r| r.id != "custom.beta.pruned");
 
     let failed_console = apply_packs_to_store(
-        &state,
+        &beta_state,
         beta_without_custom.clone(),
         None,
         PackChange::Console {
@@ -1714,7 +1752,7 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
     .await;
     assert!(failed_console.is_err());
     {
-        let guard = state.inner.read().await;
+        let guard = beta_state.inner.read().await;
         assert_eq!(
             guard
                 .rule_hits_by_org
@@ -1752,7 +1790,7 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
         assert_eq!(
             guard
                 .rule_hits_by_org
-                .get(crate::auth::DEFAULT_TENANT)
+                .get(state.org_id().as_str())
                 .and_then(|hits| hits.get("custom.default.pruned"))
                 .map(|c| c.hits),
             Some(1),
@@ -1766,9 +1804,16 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
     )
     .unwrap();
     drop(db);
+    beta_db
+        .execute_batch(
+            "DROP TRIGGER test_refuse_rule_hits_insert;
+             DROP TRIGGER test_refuse_rule_hits_update;",
+        )
+        .unwrap();
+    drop(beta_db);
 
     apply_packs_to_store(
-        &state,
+        &beta_state,
         beta_without_custom,
         None,
         PackChange::Console {
@@ -1785,6 +1830,7 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
     )
     .await
     .unwrap();
+    drop(beta_state);
 
     apply_packs_to_store(
         &state,
@@ -1805,19 +1851,23 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
     drop(state);
 
     let reopened = AppState::init(backend, false).unwrap();
+    let reopened_beta = open_disk_org(&beta_dir, "org-beta", "alice");
+    {
+        let beta_guard = reopened_beta.inner.read().await;
+        assert!(
+            beta_guard
+                .rule_hits_by_org
+                .get("org-beta")
+                .and_then(|hits| hits.get("custom.beta.pruned"))
+                .is_none(),
+            "reloading from disk must not resurrect org-beta pruned rule hits"
+        );
+    }
     let guard = reopened.inner.read().await;
     assert!(
         guard
             .rule_hits_by_org
-            .get("org-beta")
-            .and_then(|hits| hits.get("custom.beta.pruned"))
-            .is_none(),
-        "reloading from disk must not resurrect org-beta pruned rule hits"
-    );
-    assert!(
-        guard
-            .rule_hits_by_org
-            .get(crate::auth::DEFAULT_TENANT)
+            .get(reopened.org_id().as_str())
             .and_then(|hits| hits.get("custom.default.pruned"))
             .is_none(),
         "reloading from disk must not resurrect global pruned rule hits"
@@ -1825,7 +1875,7 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
     assert_eq!(
         guard
             .rule_hits_by_org
-            .get(crate::auth::DEFAULT_TENANT)
+            .get(reopened.org_id().as_str())
             .and_then(|hits| hits.get("essentials.credential-stores"))
             .map(|c| c.hits),
         Some(1),
@@ -1833,5 +1883,7 @@ async fn apply_packs_to_store_persists_pruned_rule_hits_and_rolls_back_on_failur
     );
     drop(guard);
     drop(reopened);
+    drop(reopened_beta);
     std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(beta_dir).unwrap();
 }

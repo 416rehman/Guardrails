@@ -95,6 +95,22 @@ impl AppState {
             ));
         }
         let mut guard = self.inner.write().await;
+        let dir_now = self.organisation_directory.now();
+        let organisation = self.organisation_directory.current(self.org_id())?;
+        if !organisation.is_some_and(|org| match org.state {
+            crate::store::organisation::OrganisationState::Active => true,
+            crate::store::organisation::OrganisationState::Suspended => {
+                endpoint.enrol_token.is_none()
+            }
+            crate::store::organisation::OrganisationState::Deleting => {
+                !org.writes_fenced(dir_now) && endpoint.enrol_token.is_none()
+            }
+            _ => false,
+        }) {
+            return Err(forbidden(
+                "This organisation cannot accept device enrolment or check-in in its current state.",
+            ));
+        }
         let previous = match &self.storage {
             Some(storage) => storage.inventory_device(&device_id)?,
             None => guard
@@ -171,13 +187,13 @@ impl AppState {
             let code_now = device.last_refusal.as_ref().map(|r| r.code.as_str());
             if let Some(code) = code_now.filter(|_| code_now != code_before) {
                 audit.push(AuditEntry {
+                    organisation: Some(device_org.clone()),
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "device.checkin_refused".into(),
                     actor: device.id.clone(),
                     summary: format!("Endpoint {} refused a check-in reply ({code})", device.id),
                     target: device.id.clone(),
-                    org_id: Some(device_org.clone()),
                     policy_change: None,
                 });
             }
@@ -185,6 +201,7 @@ impl AppState {
                 audit.insert(
                     0,
                     AuditEntry {
+                        organisation: Some(device_org.clone()),
                         id: format!("aud_{}", Uuid::now_v7().simple()),
                         timestamp: now,
                         kind: if previous.is_some() {
@@ -200,7 +217,6 @@ impl AppState {
                             device.agents.len()
                         ),
                         target: device.id.clone(),
-                        org_id: Some(device_org.clone()),
                         policy_change: None,
                     },
                 );
@@ -213,7 +229,7 @@ impl AppState {
                     actor: device.id.clone(),
                     summary: format!("Endpoint {} left the organisation", device.id),
                     target: device.id.clone(),
-                    org_id: Some(device_org.clone()),
+                    organisation: Some(device_org.clone()),
                     policy_change: None,
                 });
             }
@@ -403,8 +419,11 @@ impl AppState {
         report.reported_at = report.reported_at.min(now);
 
         let mut guard = self.inner.write().await;
-        let device_org = guard.org_for_device(&device_id).to_owned();
+        let device_org = guard
+            .org_for_device(&device_id, self.org_id().as_str())
+            .to_owned();
         let audit = AuditEntry {
+            organisation: Some(device_org.clone()),
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: "device.update_report".into(),
@@ -418,7 +437,6 @@ impl AppState {
                 report.active_slot
             ),
             target: device_id.clone(),
-            org_id: Some(device_org.clone()),
             policy_change: None,
         };
 

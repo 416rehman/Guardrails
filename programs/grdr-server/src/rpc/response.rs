@@ -83,7 +83,6 @@ pub async fn decide_approval(State(state): State<AppState>, request: Request<Bod
                         approve: req.approve,
                         scope: req.scope.and_then(proto_to_grant_scope),
                         note: req.note,
-                        actor: Some(auth.principal_id.clone()),
                     },
                     &auth,
                 )
@@ -294,7 +293,7 @@ pub async fn list_audit_events(State(state): State<AppState>, request: Request<B
         state,
         request,
         |state, auth, req: ListAuditEventsRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             state.prune_support_retention().await;
             let entries = {
                 let data = state.inner.read().await;

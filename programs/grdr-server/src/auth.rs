@@ -9,29 +9,43 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use grdr_crypto::{AeadKey, sha256_hex};
-use grdr_server_config::valid_bearer_token;
 use grdr_wire::device_request::ENROL_TOKEN_HEADER;
 use grdr_wire::enrolment_file::ENROLMENT_CREDENTIAL_HEADER;
 use tower_http::cors::CorsLayer;
 use zeroize::Zeroizing;
 
 use crate::connect_codec::extract_request_id;
-use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
-use crate::store::AppState;
+use crate::store::kv::DurableKv;
+use crate::store::{AppState, OperatorPlaneState};
 
 pub use crate::auth_context::{AuthContext, PrincipalKind};
 use crate::auth_principals::{
     resolve_console_principal, resolve_operator_principal, with_step_up_proof,
 };
 
+#[path = "auth_helpers.rs"]
+mod helpers;
+#[path = "auth_tenant.rs"]
+mod tenant;
+pub use helpers::constant_time_eq;
+pub(crate) use helpers::{bearer_token, is_operator_credential, live_ticket, single_header};
+use helpers::{run_console_request, unauthorized_response};
+pub(crate) use tenant::{
+    LifecycleAdmission, LifecycleClass, attempt_is_spine, check_device_request_admission,
+    lifecycle_admission, with_lifecycle,
+};
 pub const CONSOLE_ADMIN_ID: &str = "console-admin";
 pub const OPERATOR_ADMIN_ID: &str = "operator-admin";
+pub(crate) use grdr_wire::device_request::{
+    CHECKIN_PATH as DEVICE_CHECKIN, ENROL_TOKEN_HEADER as ENROLL_HEADER,
+    INGEST_PATH as DEVICE_INGEST,
+};
+pub(crate) const LIVE_EVENTS: &str = "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents";
 pub const DEVICE_ENROLLER_ID: &str = "device-enroller";
-pub const DEFAULT_TENANT: &str = "org-default";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthPlane {
@@ -120,7 +134,9 @@ pub struct ServerSecurityConfig {
 #[derive(Clone)]
 pub struct AuthLayerState {
     pub security: ServerSecurityConfig,
-    pub app: AppState,
+    pub(crate) app: Option<AppState>,
+    pub(crate) kv: DurableKv,
+    pub(crate) limits: Arc<grdr_schema::limits::LimitsConfig>,
     pub(crate) device_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
     pub(crate) device_unauth_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
     pub(crate) device_ip_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
@@ -257,8 +273,22 @@ impl Default for ServerSecurityConfig {
 
 impl AuthLayerState {
     pub(crate) fn new(security: ServerSecurityConfig, app: AppState) -> Self {
-        let rest_limit_cfg =
-            crate::routes::rest::rate_limit::RateLimitConfig::from_limits(&app.limits);
+        let kv = app.kv.clone();
+        let limits = app.limits.clone();
+        Self::build(security, Some(app), kv, limits)
+    }
+
+    pub(crate) fn for_operator(security: ServerSecurityConfig, op: OperatorPlaneState) -> Self {
+        Self::build(security, None, op.kv.clone(), op.limits.clone())
+    }
+
+    fn build(
+        security: ServerSecurityConfig,
+        app: Option<AppState>,
+        kv: DurableKv,
+        limits: Arc<grdr_schema::limits::LimitsConfig>,
+    ) -> Self {
+        let rest_limit_cfg = crate::routes::rest::rate_limit::RateLimitConfig::from_limits(&limits);
         let device_limiter =
             crate::routes::rest::rate_limit::TenantRateLimiter::new(rest_limit_cfg);
         let device_unauth_limiter =
@@ -266,8 +296,8 @@ impl AuthLayerState {
         let device_ip_limiter = crate::routes::rest::rate_limit::TenantRateLimiter::new(
             crate::routes::rest::rate_limit::RateLimitConfig {
                 window_seconds: 3600,
-                default_limit: app.limits.server.enrolment.default_rate_per_hour.max(1),
-                max_buckets: app.limits.server.rest.rate_limit_buckets,
+                default_limit: limits.server.enrolment.default_rate_per_hour.max(1),
+                max_buckets: limits.server.rest.rate_limit_buckets,
                 bulk_shed_percent: 100,
                 standard_shed_percent: 100,
             },
@@ -279,11 +309,21 @@ impl AuthLayerState {
         Self {
             security,
             app,
+            kv,
+            limits,
             device_limiter,
             device_unauth_limiter,
             device_ip_limiter,
             trusted_proxies,
         }
+    }
+
+    pub(crate) fn kv(&self) -> &DurableKv {
+        &self.kv
+    }
+
+    pub(crate) fn console_app(&self) -> Option<&AppState> {
+        self.app.as_ref()
     }
 }
 
@@ -350,6 +390,14 @@ pub async fn require_console_auth(
     mut request: Request,
     next: Next,
 ) -> Response {
+    let Some(app) = auth_state.console_app().cloned() else {
+        let req_id = extract_request_id(request.headers());
+        return unauthorized_response(
+            &req_id,
+            "Console plane application state unavailable.",
+            "Target the Console listener rather than the Operator Plane.",
+        );
+    };
     if let Some(bff) = auth_state.security.bff.as_deref() {
         match bff.auth(&mut request, AuthPlane::Console).await {
             Ok(Some(ctx)) => {
@@ -360,24 +408,21 @@ pub async fn require_console_auth(
                 ) {
                     return crate::bff::Error::Forbidden.into_response();
                 }
-                let extensions = request.extensions_mut();
-                extensions.insert(ctx);
-                extensions.insert(crate::bff::ConsoleBrowser);
-                return crate::bff::private_response(next.run(request).await);
+                request.extensions_mut().insert(crate::bff::ConsoleBrowser);
+                return crate::bff::private_response(
+                    run_console_request(&app, ctx, request, next).await,
+                );
             }
             Ok(None) => {}
             Err(error) => return error.into_response(),
         }
     }
     let security = &auth_state.security;
-    if request.uri().path() == "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents"
-        && let Some(query) = request.uri().query()
-        && let Some(ticket) = extract_query_param(query, "ticket")
-        && let Some(ctx) = auth_state.app.consume_live_ticket(&ticket)
+    if let Some(ticket) = live_ticket(&request)
+        && let Some(ctx) = app.consume_live_ticket(&ticket)
         && ctx.plane == AuthPlane::Console
     {
-        request.extensions_mut().insert(ctx);
-        return next.run(request).await;
+        return run_console_request(&app, ctx, request, next).await;
     }
 
     let Some(token) = bearer_token(request.headers()) else {
@@ -389,11 +434,7 @@ pub async fn require_console_auth(
         );
     };
 
-    if security
-        .operator_token
-        .as_deref()
-        .is_some_and(|op| constant_time_eq(token, op))
-    {
+    if is_operator_credential(security, token) {
         let req_id = extract_request_id(request.headers());
         return unauthorized_response(
             &req_id,
@@ -402,13 +443,12 @@ pub async fn require_console_auth(
         );
     }
 
-    if let Some(ctx) = resolve_console_principal(security, token, request.headers()) {
-        let (ctx, mut request) = match with_step_up_proof(&auth_state, ctx, request).await {
+    if let Some(ctx) = resolve_console_principal(security, token, request.headers(), app.org_id()) {
+        let (ctx, request) = match with_step_up_proof(&auth_state, ctx, request).await {
             Ok(proved) => proved,
             Err(refusal) => return *refusal,
         };
-        request.extensions_mut().insert(ctx);
-        return next.run(request).await;
+        return run_console_request(&app, ctx, request, next).await;
     }
 
     let req_id = extract_request_id(request.headers());
@@ -436,95 +476,64 @@ pub async fn require_dedicated_operator_auth(
             Err(error) => return error.into_response(),
         }
     }
-    let security = &auth_state.security;
+    let ctx = match operator_context(&auth_state.security, &request) {
+        Ok(ctx) => ctx,
+        Err(response) => return *response,
+    };
+    let (ctx, mut request) = match with_step_up_proof(&auth_state, ctx, request).await {
+        Ok(proved) => proved,
+        Err(refusal) => return *refusal,
+    };
+    request.extensions_mut().insert(ctx);
+    next.run(request).await
+}
+
+fn operator_context(
+    security: &ServerSecurityConfig,
+    request: &Request,
+) -> Result<AuthContext, Box<Response>> {
     let Some(token) = bearer_token(request.headers()) else {
         let req_id = extract_request_id(request.headers());
-        return unauthorized_response(
+        return Err(Box::new(unauthorized_response(
             &req_id,
             "Operator plane bearer token required (D-70).",
             "Provide Authorization: Bearer <operator-token> on the dedicated operator origin.",
-        );
+        )));
     };
 
-    if security
-        .api_token
-        .as_deref()
-        .is_some_and(|console| constant_time_eq(token, console))
+    if [
+        security.api_token.as_deref(),
+        security.enroll_token.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|console| constant_time_eq(token, console))
+        || security
+            .principal_for_token(token, AuthPlane::Console)
+            .is_some()
     {
         let req_id = extract_request_id(request.headers());
-        return unauthorized_response(
+        return Err(Box::new(unauthorized_response(
             &req_id,
             "Console tokens cannot access the isolated Operator Plane (D-70).",
             "Authenticate with a dedicated --operator-token credential.",
-        );
+        )));
     }
 
     if crate::auth_principals::shared_operator_token_retired(security, token) {
         let req_id = extract_request_id(request.headers());
-        return unauthorized_response(
+        return Err(Box::new(unauthorized_response(
             &req_id,
             "The shared operator token stops working once an operator account is enrolled or signs in (design/21 section 17).",
             "Sign in to the Operator Plane with your own account, or use your own token from the principals file.",
-        );
+        )));
     }
 
-    if let Some(ctx) = resolve_operator_principal(security, token, request.headers()) {
-        let (ctx, mut request) = match with_step_up_proof(&auth_state, ctx, request).await {
-            Ok(proved) => proved,
-            Err(refusal) => return *refusal,
-        };
-        request.extensions_mut().insert(ctx);
-        return next.run(request).await;
-    }
-
-    let req_id = extract_request_id(request.headers());
-    unauthorized_response(
-        &req_id,
-        "Invalid or missing operator plane bearer token.",
-        "Provide Authorization: Bearer <operator-token> matching --operator-token.",
-    )
-}
-
-fn unauthorized_response(request_id: &str, message: &str, next_step: &str) -> Response {
-    let err = ApiError::unauthenticated(message, next_step);
-    encode_connect_error(WireEncoding::Json, request_id, &err)
-}
-
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let (scheme, token) =
-        single_header(headers, header::AUTHORIZATION.as_str())?.split_once(' ')?;
-    let token = token.trim_start_matches(' ');
-    (scheme.eq_ignore_ascii_case("Bearer") && valid_bearer_token(token)).then_some(token)
-}
-
-pub(crate) fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    let all = headers.get_all(name);
-    let mut values = all.iter();
-    let value = values.next()?.to_str().ok()?;
-    values.next().is_none().then_some(value)
-}
-
-fn extract_query_param(query: &str, key: &str) -> Option<String> {
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=')
-            && k == key
-            && !v.is_empty()
-        {
-            return Some(v.to_string());
-        }
-    }
-    None
-}
-
-pub fn constant_time_eq(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    if ab.len() != bb.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in ab.iter().zip(bb.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    resolve_operator_principal(security, token, request.headers()).ok_or_else(|| {
+        Box::new(unauthorized_response(
+            &extract_request_id(request.headers()),
+            "Invalid or missing operator plane bearer token.",
+            "Provide Authorization: Bearer <operator-token> matching --operator-token.",
+        ))
+    })
 }

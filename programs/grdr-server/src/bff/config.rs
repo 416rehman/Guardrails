@@ -362,8 +362,7 @@ pub(super) fn validate_accounts(
             kind: crate::auth::PrincipalKind::Person,
             roles: account.roles.clone(),
         };
-        bff.app
-            .role_bindings
+        bff.role_bindings
             .bind(
                 crate::access::BindingSource::BrowserSignIn,
                 &account.tenant,

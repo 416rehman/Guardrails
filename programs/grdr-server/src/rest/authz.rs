@@ -79,7 +79,7 @@ impl RestPolicy {
 }
 
 pub fn authorize_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiError> {
-    authorize_rest_caller(auth, policy, false)?;
+    authorize_rest_caller(None, auth, policy, false)?;
     match policy.assurance {
         AssuranceRule::None => {}
         AssuranceRule::Confirmed => {
@@ -99,6 +99,7 @@ pub fn authorize_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiE
 }
 
 pub(super) fn authorize_rest_caller(
+    state: Option<&AppState>,
     auth: &AuthContext,
     policy: RestPolicy,
     org_tenant: bool,
@@ -119,8 +120,8 @@ pub(super) fn authorize_rest_caller(
             "Administer tenant resources on the tenant Console listener.",
         ));
     }
-    if org_tenant {
-        crate::device_auth::require_tenant_console(auth)?;
+    if org_tenant && let Some(app) = state {
+        crate::device_auth::require_tenant_console(app, auth)?;
     }
     if policy.actor == ActorRule::HumanOnly && GitopsStore::is_agent_lineage(auth) {
         return Err(permission_err(
@@ -244,7 +245,7 @@ async fn enforce_listener_confirm(
         }
         return next.run(request).await;
     }
-    if let Err(err) = authorize_confirmed_spec(spec, &auth) {
+    if let Err(err) = authorize_confirmed_spec(&state, spec, &auth) {
         return reject_pre_execution(&err);
     }
 
@@ -414,9 +415,13 @@ async fn enforce_rest_confirmation(
     }
 }
 
-pub fn authorize_org_rest(auth: &AuthContext, policy: RestPolicy) -> Result<(), ApiError> {
+pub fn authorize_org_rest(
+    state: &crate::store::AppState,
+    auth: &AuthContext,
+    policy: RestPolicy,
+) -> Result<(), ApiError> {
     authorize_rest(auth, policy)?;
-    crate::device_auth::require_tenant_console(auth)?;
+    crate::device_auth::require_tenant_console(state, auth)?;
     Ok(())
 }
 

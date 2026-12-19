@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "device_credentials_lifecycle.rs"]
+mod lifecycle;
+
 use std::collections::BTreeMap;
 
 use grdr_crypto::validate_public_key_b64;
@@ -8,6 +11,8 @@ use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::{CodedError, DeploymentKey, TrustedKeyInfo, error::CODE_STORE_IO};
 use grdr_wire::device_request::{DEVICE_NOT_ENROLLED, DeviceRequestProof, device_id_for_key};
 use jiff::Timestamp;
+pub(super) use lifecycle::check_enrol_slot;
+use lifecycle::used_key;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::AppState;
@@ -114,7 +119,7 @@ pub(super) fn storage_error(error: KvError) -> CodedError {
     }
 }
 
-fn keys_match(a: &TrustedKeyInfo, b: &TrustedKeyInfo) -> bool {
+pub(super) fn keys_match(a: &TrustedKeyInfo, b: &TrustedKeyInfo) -> bool {
     a.key_id == b.key_id && a.public_key_b64 == b.public_key_b64
 }
 
@@ -146,7 +151,7 @@ impl AppState {
     pub(super) fn credentials(&self) -> Result<DeviceCredentials, CodedError> {
         Ok(self
             .kv
-            .get(CREDENTIALS, crate::auth::DEFAULT_TENANT)
+            .get(CREDENTIALS, self.org_id().as_str())
             .map_err(storage_error)?
             .map_or_else(DeviceCredentials::default, |r| r.value))
     }
@@ -155,7 +160,7 @@ impl AppState {
         &self,
         update: impl FnMut(&mut DeviceCredentials) -> Result<T, CodedError>,
     ) -> Result<T, CodedError> {
-        self.update_device_record(CREDENTIALS, crate::auth::DEFAULT_TENANT, update)
+        self.update_device_record(CREDENTIALS, self.org_id().as_str(), update)
     }
 
     #[cfg(test)]
@@ -241,6 +246,24 @@ impl AppState {
         )
     }
 
+    pub(super) fn sync_enrolled_device(
+        &self,
+        device_id: &str,
+        key: Option<&TrustedKeyInfo>,
+    ) -> Result<(), CodedError> {
+        let dep_id = self.fleet_replies.deployment_id();
+        match key {
+            Some(key) => {
+                self.operator_plane
+                    .register_enrolled_device(dep_id, self.org_id(), device_id, key)
+            }
+            None => {
+                self.operator_plane
+                    .unregister_enrolled_device(dep_id, self.org_id(), device_id)
+            }
+        }
+    }
+
     /// Registers a device an administrator admits with a deployment key; `admission_for` checks
     /// the key and says what admission the device starts with.
     pub(crate) fn admit_endpoint(
@@ -257,7 +280,8 @@ impl AppState {
             return Err(invalid_proof());
         }
         let max_devices = self.limits.server.enrolment.max_devices_default as usize;
-        self.update_credentials(|credentials| {
+        let normalized = TrustedKeyInfo::device_key(key.key_id.clone(), key.public_key_b64.clone());
+        let outcome = self.update_credentials(|credentials| {
             if credentials.devices.contains_key(device_id) {
                 return Err(forbidden("Device ID is unavailable for enrollment."));
             }
@@ -281,12 +305,10 @@ impl AppState {
             let admission = admission_for(&entry.key)?;
             let org_id = entry.org_id.clone();
             let deployment_key = use_deployment_key(entry, Timestamp::now())?;
-            let normalized =
-                TrustedKeyInfo::device_key(key.key_id.clone(), key.public_key_b64.clone());
             credentials.devices.insert(
                 device_id.to_owned(),
                 DeviceCredential {
-                    key: normalized,
+                    key: normalized.clone(),
                     previous_keys: Vec::new(),
                     deployment_key_id: deployment_key.id.clone(),
                     status: CredentialStatus::Active,
@@ -299,7 +321,14 @@ impl AppState {
                 deployment_key_id: deployment_key.id.clone(),
             };
             Ok((deployment_key, rollback))
-        })
+        })?;
+        if let Err(err) = self.sync_enrolled_device(device_id, Some(&normalized)) {
+            if let Err(revert_err) = self.revert_endpoint_enrolment(device_id, &outcome.1) {
+                tracing::warn!(code = %revert_err.code, "Could not revert admitted endpoint");
+            }
+            return Err(err);
+        }
+        Ok(outcome)
     }
 
     pub(crate) fn enrol_endpoint(
@@ -332,7 +361,7 @@ impl AppState {
                 return Err(forbidden("Deployment key is unavailable for enrollment."));
             }
         }
-        self.update_credentials(|credentials| {
+        let (normalized, rollback) = self.update_credentials(|credentials| {
             let device_id = &proof.device_id;
             check_enrol_slot(credentials, device_id, key, existing_inventory, max_devices)?;
             let entry = find_deployment_key_mut(&mut credentials.deployment_keys, &token_digest)
@@ -371,7 +400,14 @@ impl AppState {
                     deployment_key_id: deployment_key.id,
                 },
             ))
-        })
+        })?;
+        if let Err(err) = self.sync_enrolled_device(&proof.device_id, Some(&normalized)) {
+            if let Err(revert_err) = self.revert_endpoint_enrolment(&proof.device_id, &rollback) {
+                tracing::warn!(code = %revert_err.code, "Could not revert endpoint enrolment");
+            }
+            return Err(err);
+        }
+        Ok((normalized, rollback))
     }
 
     pub(crate) fn revert_endpoint_enrolment(
@@ -397,7 +433,13 @@ impl AppState {
                 entry.key.used_count = entry.key.used_count.saturating_sub(1);
             }
             Ok(())
-        })
+        })?;
+        let active_key = rollback
+            .prior_device
+            .as_ref()
+            .filter(|device| matches!(device.status, CredentialStatus::Active))
+            .map(|device| &device.key);
+        self.sync_enrolled_device(device_id, active_key)
     }
 
     pub(crate) fn verify_enrolled_endpoint_no_nonce(
@@ -425,71 +467,4 @@ impl AppState {
         self.claim_endpoint_nonce(proof)?;
         Ok(verified)
     }
-
-    pub(super) fn receipt_device_keys(
-        &self,
-    ) -> Result<BTreeMap<String, Vec<TrustedKeyInfo>>, CodedError> {
-        Ok(self
-            .credentials()?
-            .devices
-            .into_iter()
-            .map(|(id, device)| {
-                let mut keys = device.previous_keys;
-                keys.push(device.key);
-                (id, keys)
-            })
-            .collect())
-    }
-}
-
-pub(super) fn check_enrol_slot(
-    credentials: &DeviceCredentials,
-    device_id: &str,
-    key: &TrustedKeyInfo,
-    existing_inventory: bool,
-    max_devices: usize,
-) -> Result<(), CodedError> {
-    let previous = credentials.devices.get(device_id);
-    if let Some(device) = previous
-        && device.admission == DeviceAdmission::Released
-        && matches!(device.status, CredentialStatus::Active)
-        && keys_match(&device.key, key)
-    {
-        // A released machine may join again with the key it already holds; that key is
-        // registered to this device alone, so no other device can collide with it.
-        return Ok(());
-    }
-    match previous.map(|device| &device.status) {
-        Some(CredentialStatus::ReenrolmentAllowed(candidate)) if keys_match(candidate, key) => {}
-        None if !existing_inventory && device_id == device_id_for_key(&key.public_key_b64) => {
-            if credentials.devices.len() >= max_devices {
-                return Err(forbidden("Organisation device limit reached."));
-            }
-        }
-        _ => return Err(forbidden("Device ID is unavailable for enrollment.")),
-    }
-    if used_key(credentials, device_id, key) {
-        return Err(forbidden("The proposed device key is already registered."));
-    }
-    Ok(())
-}
-
-pub(super) fn used_key(
-    credentials: &DeviceCredentials,
-    device_id: &str,
-    candidate: &TrustedKeyInfo,
-) -> bool {
-    credentials.devices.iter().any(|(id, device)| {
-        let pending = match &device.status {
-            CredentialStatus::ReenrolmentAllowed(pending) if id != device_id => Some(pending),
-            _ => None,
-        };
-        std::iter::once(&device.key)
-            .chain(&device.previous_keys)
-            .chain(pending)
-            .any(|key| {
-                key.public_key_b64 == candidate.public_key_b64
-                    || (id == device_id && key.key_id == candidate.key_id)
-            })
-    })
 }

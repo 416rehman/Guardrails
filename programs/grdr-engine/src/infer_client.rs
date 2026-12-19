@@ -258,6 +258,7 @@ pub(crate) fn run_advisory_infer_check(
         && advisory.risk_score > 0
     {
         findings.push(Finding {
+            organisation: None,
             id: format!("fnd_infer_{}", attempt.id),
             session_id: attempt.session_id.clone(),
             device_id: attempt.device_id.clone(),

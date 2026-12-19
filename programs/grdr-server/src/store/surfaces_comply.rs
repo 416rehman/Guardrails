@@ -19,7 +19,7 @@ use grdr_proto::api::surfaces::{
 };
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
-use crate::auth::{AuthContext, DEFAULT_TENANT};
+use crate::auth::AuthContext;
 
 use super::defaults_source::{
     collect_recorded_bases_and_resolve, parse_preset_list, record_compliance_policy_sources,
@@ -68,7 +68,7 @@ impl AppState {
                 .map(|c| (c.capture_level.clone(), c.pending_capture_change.clone()));
             let audit_len_before = guard.audit.len();
             if ops::activate_due_capture_and_audit(&mut guard, tenant_id, now)
-                && let Err(err) = self.persist_store(&guard)
+                && let Err(err) = self.persist_store(&mut guard)
             {
                 if let (Some((prev_cap, prev_pending)), Some(comp)) =
                     (prev_snapshot, guard.compliance_mut(tenant_id))
@@ -85,7 +85,7 @@ impl AppState {
         let org_id = OrgId::new(tenant_id).ok();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let lake_result = match &self.storage {
-            _ if !local || tenant_id != DEFAULT_TENANT => Ok(None),
+            _ if !local || tenant_id != self.org_id().as_str() => Ok(None),
             Some(s) => match s.lake_manifest() {
                 Ok(manifest) => Ok(manifest),
                 Err(_) => Err(()),
@@ -94,7 +94,7 @@ impl AppState {
         };
         let guard = self.inner.read().await;
         let evidence = org_id.as_ref().map_or_else(StoreData::default, |org| {
-            tenant_evidence(&guard, &SingleCtx::new(org.clone()), local)
+            tenant_evidence(&guard, &SingleCtx::new(org.clone()), self.org_id(), local)
         });
         let mut workspace = workspace::assemble_workspace_response(
             &guard,
@@ -170,6 +170,9 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    organisation: pending
+                        .organisation
+                        .or_else(|| Some(auth.tenant_id.clone())),
                     policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
@@ -180,9 +183,6 @@ impl AppState {
                         pending.target_capture_level
                     ),
                     target: "compliance-capture".to_owned(),
-                    org_id: pending
-                        .organisation
-                        .or_else(|| Some(auth.tenant_id.clone())),
                 },
             );
         }
@@ -223,7 +223,7 @@ impl AppState {
                 },
             )?;
             if let Some(summary) = staged_summary {
-                self.persist_store(&guard)?;
+                self.persist_store(&mut guard)?;
                 auth.mark_confirm_audit_recorded();
                 drop(guard);
                 self.emit_live(
@@ -290,6 +290,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: Some(auth.tenant_id.clone()),
                 policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
@@ -300,10 +301,9 @@ impl AppState {
                     summary.privacy_profile, summary.activity_days
                 )),
                 target: "compliance-retention".to_owned(),
-                org_id: Some(auth.tenant_id.clone()),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         auth.mark_confirm_audit_recorded();
         drop(guard);
         self.emit_live(
@@ -344,7 +344,15 @@ impl AppState {
         let owned_devices: std::collections::BTreeSet<String> = guard
             .devices
             .iter()
-            .filter(|dev| org_owns_device(&guard, &auth.tenant_id, &dev.id, local))
+            .filter(|dev| {
+                org_owns_device(
+                    &guard,
+                    &auth.tenant_id,
+                    self.org_id().as_str(),
+                    &dev.id,
+                    local,
+                )
+            })
             .map(|dev| dev.id.clone())
             .collect();
         for dev in &mut guard.devices {
@@ -355,6 +363,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: Some(auth.tenant_id.clone()),
                 policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
@@ -365,12 +374,12 @@ impl AppState {
                     req.confirm_protection, req.step_up_enabled
                 )),
                 target: "first-run".to_owned(),
-                org_id: Some(auth.tenant_id.clone()),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         auth.mark_confirm_audit_recorded();
-        let evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
+        let evidence =
+            tenant_evidence_for_org(&guard, &auth.tenant_id, self.org_id().as_str(), local);
         let out = build_first_run_state(&guard, &evidence, &auth.tenant_id);
         drop(guard);
         self.emit_live(
@@ -395,7 +404,7 @@ impl AppState {
             let mut g = self.inner.write().await;
             ensure_compliance_seeded_for(&mut g, tenant_id, now);
             if ops::activate_due_capture_and_audit(&mut g, tenant_id, now) {
-                self.persist_store(&g)?;
+                self.persist_store(&mut g)?;
             }
         }
         let guard = self.inner.read().await;
@@ -420,7 +429,7 @@ impl AppState {
             let mut g = self.inner.write().await;
             ensure_compliance_seeded_for(&mut g, tenant_id, now);
             if ops::activate_due_capture_and_audit(&mut g, tenant_id, now) {
-                self.persist_store(&g)?;
+                self.persist_store(&mut g)?;
             }
         }
         let guard = self.inner.read().await;
@@ -447,7 +456,14 @@ impl AppState {
             .approvals
             .iter()
             .filter(|apr| {
-                org_owns_record(&guard, tenant_id, &apr.session_id, &apr.device_id, local)
+                org_owns_record(
+                    &guard,
+                    tenant_id,
+                    self.org_id().as_str(),
+                    &apr.session_id,
+                    &apr.device_id,
+                    local,
+                )
             })
             .cloned()
             .collect();
@@ -485,11 +501,13 @@ impl AppState {
             now,
         )
         .map_err(comply_to_coded)?;
-        let evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
-        ops::validate_live_incident_and_finding_refs(&evidence, &rec)?;
+        let evidence =
+            tenant_evidence_for_org(&guard, &auth.tenant_id, self.org_id().as_str(), local);
+        ops::validate_live_incident_and_finding_refs(&auth.tenant_id, &evidence, &rec)?;
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: Some(auth.tenant_id.clone()),
                 policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
@@ -500,10 +518,9 @@ impl AppState {
                     sanitize_inert_text(&rec.purpose)
                 ),
                 target: sanitize_inert_text(&rec.target_ref),
-                org_id: Some(auth.tenant_id.clone()),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(rec)
     }
 }

@@ -9,7 +9,6 @@
 use grdr_schema::access::catalogue;
 
 use crate::access::Target;
-use crate::auth::DEFAULT_TENANT;
 use crate::routes::gitops::store::{NS_CHANGES, tenant_key};
 use crate::routes::gitops::types::PolicyChangeRecord;
 use crate::store::AppState;
@@ -90,7 +89,7 @@ pub(crate) async fn resolve<'a>(
 /// record belongs to the organisation the store holds, so it exists for no other.
 async fn stored(app: &AppState, tenant: &str, resource_type: &str, id: &str) -> Option<Owner> {
     if resource_type == "Approval" {
-        if tenant != DEFAULT_TENANT {
+        if tenant != app.org_id().as_str() {
             return None;
         }
         let requester = app.approval_requester(tenant, id).await?;
@@ -111,7 +110,7 @@ async fn stored(app: &AppState, tenant: &str, resource_type: &str, id: &str) -> 
                 sponsor: None,
             });
     }
-    if tenant != DEFAULT_TENANT {
+    if tenant != app.org_id().as_str() {
         return None;
     }
     let found = match resource_type {

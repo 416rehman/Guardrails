@@ -18,11 +18,20 @@ pub(crate) fn record_attempt_and_receipt(
     attempt: ActionAttempt,
     receipt: DecisionReceipt,
     now: Timestamp,
+    default_org: &str,
+    principal: &str,
 ) {
     let org_id = guard
-        .org_for_record(&attempt.session_id, &attempt.device_id)
+        .org_for_record(&attempt.session_id, &attempt.device_id, default_org)
         .to_owned();
-    record_receipt_side_effects(guard, &org_id, &attempt.device_name, &receipt, now);
+    record_receipt_side_effects(
+        guard,
+        &org_id,
+        &attempt.device_name,
+        &receipt,
+        now,
+        principal,
+    );
 
     guard.attempts.push(attempt);
     guard.receipts.push(receipt);
@@ -35,6 +44,7 @@ pub(crate) fn record_receipt_side_effects(
     device_name: &str,
     receipt: &DecisionReceipt,
     now: Timestamp,
+    principal: &str,
 ) {
     bump_rule_counters(guard, org_id, receipt);
 
@@ -44,6 +54,8 @@ pub(crate) fn record_receipt_side_effects(
         guard.approvals.insert(
             0,
             ApprovalRequest {
+                organisation: None,
+                requested_by: Some(principal.into()),
                 id: format!("apr_{}", Uuid::now_v7().simple()),
                 receipt_id: receipt.receipt_id.clone(),
                 session_id: receipt.session_id.clone(),

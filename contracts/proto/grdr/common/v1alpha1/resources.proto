@@ -502,6 +502,8 @@ message ApprovalRequest {
   optional string decided_at = 18 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Operator decision rationale note.
   optional string note = 19 [(data_class) = DATA_CLASS_CONTENT, (content_kind) = CONTENT_KIND_BODY, (sealable) = true];
+  // Organisation that owns the record.
+  optional string organisation = 20 [(data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 
@@ -535,6 +537,8 @@ message Finding {
   string detected_at = 13 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
   // Optional custom finding class label when FINDING_CLASS_OTHER is used.
   optional string finding_class_other = 14 [(data_class) = DATA_CLASS_DERIVED];
+  // Organisation that owns the record.
+  optional string organisation = 15 [(data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 
@@ -568,6 +572,8 @@ message Incident {
   string first_seen = 13 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
   // RFC 3339 timestamp of the latest finding.
   string last_seen = 14 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
+  // Organisation that owns the record.
+  optional string organisation = 15 [(data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 
@@ -587,6 +593,8 @@ message AuditEntry {
   string target = 6 [(data_class) = DATA_CLASS_IDENTIFIER, (filterable) = true, (sealable) = true];
   // Policy revision and rule snapshots, when the entry records a policy change.
   PolicyAuditChange policy_change = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Organisation that owns the record.
+  optional string organisation = 8 [(data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 

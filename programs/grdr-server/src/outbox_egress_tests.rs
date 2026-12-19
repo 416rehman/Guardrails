@@ -20,7 +20,6 @@ use super::OutboxWorker;
 use super::bootstrap::{DeclaredOutbox, OutboxInputs, parse_declared_outbox};
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
 use super::egress::DESTINATIONS_FILE_ACTOR;
-use crate::auth::DEFAULT_TENANT;
 use crate::feed::FeedSubscription;
 use crate::store::{AppState, StorageBackend};
 
@@ -85,7 +84,7 @@ async fn internal_destinations_need_an_allowed_range_for_siem_and_chat_alike() {
     let addr = ok_server().await;
     let state = AppState::init(StorageBackend::Memory, true).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = OrgId::new("org_onsite").expect("org");
+    let org = state.org_id().clone();
     worker
         .register_destination(
             &org,
@@ -384,7 +383,7 @@ async fn a_failed_egress_save_with_subscribed_audit_destination_queues_no_feed_o
     crate::boot_config::create_private_scratch_dir(&dir);
     let state = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("state");
     state.start_event_feed().await.expect("feed");
-    let org = OrgId::new(DEFAULT_TENANT).expect("org");
+    let org = state.org_id().clone();
     let onsite = OrgEgressSettings {
         allowed_internal_ranges: vec!["10.0.0.0/8".to_owned()],
         ..OrgEgressSettings::default()

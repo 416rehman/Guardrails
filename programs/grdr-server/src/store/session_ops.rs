@@ -9,8 +9,8 @@ use grdr_core::{detect, policy, session};
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_model::{
     ActionAttempt, ApprovalRequest, BatchEventsInput, BatchEventsResponse, CodedError, DecideInput,
-    DecisionReceipt, Grant, GrantScope, Incident, SignatureStatus, SigningKeypairExt as _,
-    TrustedKeyInfo, receipt_target_fingerprint, verify_grant, verify_receipt,
+    DecisionReceipt, Incident, SignatureStatus, SigningKeypairExt as _, TrustedKeyInfo,
+    receipt_target_fingerprint, verify_grant, verify_receipt,
 };
 #[cfg(test)]
 use grdr_model::{SessionDetailResponse, SessionSummary};
@@ -23,12 +23,15 @@ use super::decision_state::{
 use super::device_credentials::{forbidden, invalid_proof};
 use super::device_inventory::grant_applies_to;
 use super::integrity::server_keys;
+use super::organisation::OrganisationState;
+use super::session_evidence::receipt_matches_grant;
 use crate::device_auth::EndpointRequest;
 
 impl AppState {
     pub async fn evaluate_and_record(
         &self,
         input: DecideInput,
+        principal: &str,
     ) -> Result<DecisionReceipt, CodedError> {
         if input.target.trim().is_empty() {
             return Err(CodedError::new(
@@ -49,8 +52,20 @@ impl AppState {
 
         let (receipt, org_id) = {
             let mut guard = self.inner.write().await;
+            let organisation = self.organisation_directory.current(self.org_id())?;
+            if !organisation.is_some_and(|org| org.state == OrganisationState::Active) {
+                return Err(CodedError::new(
+                    grdr_model::error::CODE_POLICY_DENIED,
+                    "This organisation cannot evaluate new mutations in its current state.",
+                    "Check the organisation's lifecycle state.",
+                ));
+            }
             let org_id = guard
-                .org_for_record(&attempt.session_id, &attempt.device_id)
+                .org_for_record(
+                    &attempt.session_id,
+                    &attempt.device_id,
+                    self.org_id().as_str(),
+                )
                 .to_owned();
             let mut sess_state = session::replay_session_states(&guard.attempts, &guard.receipts)
                 .remove(&attempt.session_id)
@@ -77,8 +92,15 @@ impl AppState {
             if let Some(storage) = &self.storage {
                 storage.record_decision_audit(&self.signing_key, &receipt)?;
             }
-            record_attempt_and_receipt(&mut guard, attempt.clone(), receipt.clone(), now);
-            self.persist_store(&guard)?;
+            record_attempt_and_receipt(
+                &mut guard,
+                attempt.clone(),
+                receipt.clone(),
+                now,
+                self.org_id().as_str(),
+                principal,
+            );
+            self.persist_store(&mut guard)?;
             (receipt, org_id)
         };
 
@@ -112,9 +134,39 @@ impl AppState {
 
         {
             let mut guard = self.inner.write().await;
+            let dir_now = self.organisation_directory.now();
+            let organisation = self.organisation_directory.current(self.org_id())?;
+            match organisation.as_ref().map(|org| org.state) {
+                Some(OrganisationState::Active) => {}
+                Some(OrganisationState::Suspended) => {
+                    ensure_spine_only_batch(
+                        &batch.attempts,
+                        "Bulk and evidence telemetry ingest is deferred while the organisation is suspended.",
+                    )?;
+                }
+                Some(OrganisationState::Deleting)
+                    if organisation
+                        .as_ref()
+                        .is_some_and(|org| !org.writes_fenced(dir_now)) =>
+                {
+                    ensure_spine_only_batch(
+                        &batch.attempts,
+                        "Bulk and evidence telemetry ingest is deferred while the organisation is pending deletion.",
+                    )?;
+                }
+                _ => {
+                    return Err(CodedError::new(
+                        grdr_model::error::CODE_POLICY_DENIED,
+                        "This organisation is currently refusing this telemetry batch.",
+                        "Retain the batch on the endpoint until intake resumes.",
+                    ));
+                }
+            }
             let (_, device_keys) = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
             let device_id = endpoint.proof.device_id.as_str();
-            org_id = guard.org_for_device(device_id).to_owned();
+            org_id = guard
+                .org_for_device(device_id, self.org_id().as_str())
+                .to_owned();
             if batch.device_id != device_id
                 || batch
                     .attempts
@@ -284,9 +336,16 @@ impl AppState {
             for receipt in &batch.receipts {
                 let findings_before = staged.findings.len();
                 let rec_org = staged
-                    .org_for_record(&receipt.session_id, device_id)
+                    .org_for_record(&receipt.session_id, device_id, self.org_id().as_str())
                     .to_owned();
-                record_receipt_side_effects(&mut staged, &rec_org, &device_name, receipt, now);
+                record_receipt_side_effects(
+                    &mut staged,
+                    &rec_org,
+                    &device_name,
+                    receipt,
+                    now,
+                    device_id,
+                );
                 if staged.findings.len() > findings_before {
                     findings_created = findings_created.saturating_add(1);
                 }
@@ -298,6 +357,7 @@ impl AppState {
                     storage.claim_store_writer()?;
                 }
                 trim_retained(&mut staged);
+                staged.bind_organisation(self.org_id())?;
                 staged_dedup.commit(self)?;
                 if let Err(err) = self.persist_store_snapshot(&staged) {
                     self.rollback_ingest_store(&guard, &staged, &staged_dedup);
@@ -333,12 +393,13 @@ impl AppState {
     #[cfg(test)]
     pub async fn sessions(&self) -> Vec<SessionSummary> {
         let guard = self.inner.read().await;
-        super::activity_reads::summarize_sessions_for(&guard, &guard, crate::auth::DEFAULT_TENANT)
+        super::activity_reads::summarize_sessions_for(&guard, &guard, self.org_id().as_str())
     }
 
     pub async fn incidents_for(&self, org_id: &str) -> Vec<Incident> {
         let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
         let guard = self.inner.read().await;
+        let server_org = self.org_id().as_str();
         let attempts: Vec<_> = guard
             .attempts
             .iter()
@@ -346,6 +407,7 @@ impl AppState {
                 super::surfaces_exports::org_owns_record(
                     &guard,
                     org_id,
+                    server_org,
                     &a.session_id,
                     &a.device_id,
                     local,
@@ -360,6 +422,7 @@ impl AppState {
                 super::surfaces_exports::org_owns_record(
                     &guard,
                     org_id,
+                    server_org,
                     &r.session_id,
                     &r.device_id,
                     local,
@@ -374,6 +437,7 @@ impl AppState {
                 super::surfaces_exports::org_owns_record(
                     &guard,
                     org_id,
+                    server_org,
                     &f.session_id,
                     &f.device_id,
                     local,
@@ -382,15 +446,16 @@ impl AppState {
             .cloned()
             .collect();
         let states = session::replay_session_states(&attempts, &receipts);
-        detect::correlate_incidents(&findings, &states)
+        detect::correlate_incidents(org_id, &findings, &states)
     }
 
     pub async fn list_approvals_for(&self, org_id: &str) -> Vec<ApprovalRequest> {
         let now = Timestamp::now();
         let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
+        let server_org = self.org_id().as_str();
         let mut guard = self.inner.write().await;
         if expire_pending_approvals(&mut guard.approvals, now) {
-            let _ = self.persist_store(&guard);
+            let _ = self.persist_store(&mut guard);
         }
         guard
             .approvals
@@ -399,6 +464,7 @@ impl AppState {
                 super::surfaces_exports::org_owns_record(
                     &guard,
                     org_id,
+                    server_org,
                     &a.session_id,
                     &a.device_id,
                     local,
@@ -417,7 +483,7 @@ impl AppState {
         super::activity_reads::build_session_detail(
             self,
             &guard,
-            crate::auth::DEFAULT_TENANT,
+            self.org_id().as_str(),
             session_id,
         )
     }
@@ -427,39 +493,15 @@ impl AppState {
     }
 }
 
-fn receipt_matches_grant(
-    grant: &Grant,
-    receipt: &DecisionReceipt,
-    linked_attempt: Option<&ActionAttempt>,
-    max_skew_secs: u64,
-    now: Timestamp,
-) -> bool {
-    if !grant_applies_to(grant, &receipt.device_id)
-        || now.as_second().abs_diff(receipt.decided_at.as_second()) > max_skew_secs
-        || grant.action_class != receipt.action_class
-        || (matches!(grant.scope, GrantScope::Once | GrantScope::Session)
-            && grant.session_id != receipt.session_id)
-    {
-        return false;
+fn ensure_spine_only_batch(attempts: &[ActionAttempt], message: &str) -> Result<(), CodedError> {
+    if attempts.iter().all(|attempt| {
+        crate::auth::attempt_is_spine(attempt.span_kind, attempt.secondary_actions.is_empty())
+    }) {
+        return Ok(());
     }
-    if let Some(attempt) = linked_attempt {
-        return grant.matches(attempt, receipt.decided_at);
-    }
-    if grant.target_pattern.starts_with("sha256:") && receipt.target.starts_with("sha256:") {
-        return grant.is_active(receipt.decided_at) && grant.target_pattern == receipt.target;
-    }
-    let probe = ActionAttempt {
-        id: receipt.attempt_id.clone(),
-        session_id: receipt.session_id.clone(),
-        device_id: receipt.device_id.clone(),
-        device_name: String::new(),
-        agent_name: receipt.agent_name.clone(),
-        action_class: receipt.action_class,
-        control_point: receipt.control_point,
-        target: receipt.target.clone(),
-        summary: String::new(),
-        timestamp: receipt.decided_at,
-        ..Default::default()
-    };
-    grant.matches(&probe, receipt.decided_at)
+    Err(CodedError::new(
+        super::organisation::CODE_ORGANISATION_DEFERRED,
+        message,
+        "Retain bulk and evidence records on the device and retry later.",
+    ))
 }

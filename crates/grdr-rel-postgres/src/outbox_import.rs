@@ -17,8 +17,6 @@ use crate::jobs::{job_scope, strings};
 use crate::outbox_seal::{OutboxSeal, protected_data_error};
 use crate::wire::{MAX_WIRE_ROWS, WireStatement};
 
-const SCHEDULE_SQL: &str = "INSERT INTO outbox_schedule (organisation_id) VALUES ($1)
-    ON CONFLICT (organisation_id) DO NOTHING";
 const PRUNE_DESTINATIONS_SQL: &str = "DELETE FROM outbox_destination WHERE organisation_id = $1
     AND destination_id NOT IN (SELECT jsonb_array_elements_text($2::jsonb))";
 const PRUNE_DEAD_LETTERS_THROUGH_SQL: &str = "DELETE FROM outbox_dlq
@@ -91,16 +89,10 @@ impl OutboxImportPort for SealedOutboxImport {
             .iter()
             .map(|row| row.destination_id.as_str())
             .collect();
-        let mut statements = vec![
-            WireStatement {
-                sql: SCHEDULE_SQL,
-                params: strings([org_param()]),
-            },
-            WireStatement {
-                sql: PRUNE_DESTINATIONS_SQL,
-                params: strings([org_param(), Value::from(ids).to_string()]),
-            },
-        ];
+        let mut statements = vec![WireStatement {
+            sql: PRUNE_DESTINATIONS_SQL,
+            params: strings([org_param(), Value::from(ids).to_string()]),
+        }];
         for row in &config.destinations {
             let spec: Value = serde_json::from_str(&row.spec_json).map_err(|_| {
                 grdr_ports::InvalidOutboxRow {

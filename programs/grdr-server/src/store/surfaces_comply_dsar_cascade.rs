@@ -93,6 +93,7 @@ pub(super) fn collect_subject_targets(
 pub(super) fn apply_store_erasure_cascade(
     data: &mut StoreData,
     organisation: &str,
+    server_org: &str,
     local: bool,
     subject_ref: &str,
     pseudonyms: &[String],
@@ -100,7 +101,7 @@ pub(super) fn apply_store_erasure_cascade(
     req_id: &str,
     now: Timestamp,
 ) -> usize {
-    let scoped = tenant_evidence_for_org(data, organisation, local);
+    let scoped = tenant_evidence_for_org(data, organisation, server_org, local);
     let org_users: BTreeSet<String> = scoped.user_directory.into_iter().map(|u| u.id).collect();
     let org_devices: BTreeSet<String> = scoped.devices.into_iter().map(|d| d.id).collect();
     let org_attempts: BTreeSet<String> = scoped.attempts.into_iter().map(|a| a.id).collect();

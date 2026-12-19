@@ -215,7 +215,7 @@ pub(super) fn tampered(detail: &str) -> CodedError {
         CODE_OPERATOR_AUDIT_TAMPERED,
         format!("The operator audit ledger failed verification: {detail}."),
         concat!(
-            "If this server was just migrated, start it with the signing.key the source server ",
+            "If this server was just migrated, start it with the operator.key the source server ",
             "used. Otherwise treat this as a security incident: restore the operator_kv table ",
             "from a verified backup.",
         ),

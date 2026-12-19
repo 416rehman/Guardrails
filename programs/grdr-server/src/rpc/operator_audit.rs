@@ -23,7 +23,7 @@ use crate::aip::pagination::{
     paginate_keyset, peek_cursor,
 };
 use crate::rpc::run_rpc_ctx;
-use crate::store::{AppState, AuditHistory, OperatorAuditRecord};
+use crate::store::{AuditHistory, LiveAppState, OperatorAuditRecord};
 
 const METHOD: &str = "/grdr.operator.v1alpha1.OperatorPlaneService/ListOperatorAudit";
 const NEWEST_FIRST: OrderSpec = OrderSpec {
@@ -77,14 +77,15 @@ fn entry_to_proto(record: &OperatorAuditRecord) -> OperatorAuditEntry {
 }
 
 pub async fn list_operator_audit(
-    State(state): State<AppState>,
+    State(live): State<LiveAppState>,
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
         METHOD,
-        state,
+        live,
         request,
-        |state, auth, req: ListOperatorAuditRequest| async move {
+        |live, auth, req: ListOperatorAuditRequest| async move {
+            let state = live.resolve().await?;
             let history = state.operator_audit_history().await?;
             let ctx = PageContext {
                 tenant: &auth.tenant_id,
@@ -150,7 +151,7 @@ fn page_window(
 mod tests {
     use super::*;
     use crate::aip::pagination::PagedSlice;
-    use crate::store::StorageBackend;
+    use crate::store::{AppState, StorageBackend};
 
     fn page(
         state: &AppState,

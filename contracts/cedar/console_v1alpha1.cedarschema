@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 // Canonical Cedar 4.x schema for the Guardrails ADR Console API plane (v1alpha1): entity types and
 // the request context. Actions are not declared here: `grdr-schema` adds one action per
 // `contracts/access/permissions.toml` entry of the `console` realm, so a permission is named once.
@@ -52,5 +55,19 @@ namespace Grdr::Console {
 
   type ConsoleContext = {
     person_proof_age_s: Long,
+  };
+
+  type TenantContext = { organisation: Organisation };
+
+  action "tenant.read", "tenant.propose", "tenant.change" appliesTo {
+    principal: [Account, ServiceAccount, AgentSession],
+    resource: Organisation,
+    context: TenantContext,
+  };
+
+  action "tenant.approve" appliesTo {
+    principal: [Account, ServiceAccount],
+    resource: Organisation,
+    context: { organisation: Organisation, initiator: ServiceAccount },
   };
 }

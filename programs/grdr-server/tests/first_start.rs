@@ -480,32 +480,66 @@ async fn network_listeners_check_credentials_before_binding() {
 #[tokio::test]
 async fn integration_files_are_checked_before_binding() {
     let dir = private_test_base_dir().join(format!("grdr-first-start-{}", uuid::Uuid::now_v7()));
-    grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
+    let data_dir = dir.join("data");
+    grdr_peer_os::fs_open::create_private_dir_all(&data_dir).unwrap();
+    let storage = ["--data-dir", data_dir.to_str().unwrap()];
+    let mut boot = server_command_on(&storage)
+        .args(["--bind", "127.0.0.1:0", "--operator-bind", "127.0.0.1:0"])
+        .env("RUST_LOG", "grdr_server=info")
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    bound_console_address(boot.stdout.take().unwrap())
+        .await
+        .unwrap();
+    boot.kill().await.unwrap();
+    boot.wait().await.unwrap();
+    let org_id: String = rusqlite::Connection::open_with_flags(
+        data_dir.join(grdr_server_config::state_layout::ORGANISATION_FILE),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap()
+    .query_row(
+        "SELECT organisation_id FROM organisation WHERE initial = 1",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap();
     let malformed = dir.join("malformed.json");
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&malformed, b"not json").unwrap();
     let registry_source = dir.join("sources.json");
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
         &registry_source,
-        br#"[{"organisation_id":"org-default","source_id":"registry","kind":"mcp_registry",
-            "endpoint_url":"https://registry.example.invalid","interval_secs":300}]"#,
+        format!(
+            r#"[{{"organisation_id":"{org_id}","source_id":"registry","kind":"mcp_registry",
+            "endpoint_url":"https://registry.example.invalid","interval_secs":300}}]"#,
+        )
+        .as_bytes(),
     )
     .unwrap();
     let vpa_instances = dir.join("vpa.json");
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
         &vpa_instances,
-        br#"[{"organisation_id":"org-default","instance_id":"vendor-1",
+        format!(
+            r#"[{{"organisation_id":"{org_id}","instance_id":"vendor-1",
             "vendor":"anthropic_inference_hooks",
-            "signing_secret":{"store":"openbao","key":"hook-key"},
-            "pseudonym_key":{"store":"openbao","key":"pseudonym"},
-            "vendor_on_failure":"closed"}]"#,
+            "signing_secret":{{"store":"openbao","key":"hook-key"}},
+            "pseudonym_key":{{"store":"openbao","key":"pseudonym"}},
+            "vendor_on_failure":"closed"}}]"#,
+        )
+        .as_bytes(),
     )
     .unwrap();
     let chat_callbacks = dir.join("chat.json");
     grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
         &chat_callbacks,
-        br#"[{"organisation_id":"org-default","instance_id":"slack-1",
-            "signing_secret":{"store":"openbao","key":"chat-key"},
-            "chat_users":{"U02ALICE":"alice@example.invalid"}}]"#,
+        format!(
+            r#"[{{"organisation_id":"{org_id}","instance_id":"slack-1",
+            "signing_secret":{{"store":"openbao","key":"chat-key"}},
+            "chat_users":{{"U02ALICE":"alice@example.invalid"}}}}]"#,
+        )
+        .as_bytes(),
     )
     .unwrap();
     let malformed = malformed.to_str().unwrap();
@@ -572,7 +606,8 @@ async fn integration_files_are_checked_before_binding() {
     for (envs, args, expected) in &cases {
         let output = tokio::time::timeout(
             Duration::from_secs(15),
-            server(&held_listen, "127.0.0.1:0")
+            server_command_on(&storage)
+                .args(["--bind", &held_listen, "--operator-bind", "127.0.0.1:0"])
                 .envs(envs.iter().copied())
                 .env("RUST_LOG", "error")
                 .args(*args)

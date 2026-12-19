@@ -230,13 +230,12 @@ impl AppState {
         guard.audit.insert(
             0,
             build_audit(
-                &org,
                 "roster.updated",
                 &org,
                 &format!("Roster updated ({digest})"),
             ),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(digest)
     }
 
@@ -288,13 +287,12 @@ impl AppState {
         guard.audit.insert(
             0,
             build_audit(
-                org_id,
                 "provider_delegation.revoked",
                 org_id,
                 "Provider responder delegation revoked",
             ),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(next)
     }
 
@@ -349,7 +347,6 @@ impl AppState {
         guard.audit.insert(
             0,
             build_audit(
-                &org_id,
                 "response.action",
                 &org_id,
                 &format!(
@@ -358,7 +355,7 @@ impl AppState {
                 ),
             ),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         self.emit_live(
             &org_id,
             crate::access::perm::FINDING_READ,
@@ -404,7 +401,7 @@ impl AppState {
             .entry(org_id.to_owned())
             .or_default();
         let should_freeze = record_server_approval_signal(ks, session_id, signal)?;
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(should_freeze)
     }
 
@@ -430,7 +427,7 @@ impl AppState {
         })?;
         let (_, max_runs) = operational_caps()?;
         push_bounded(&mut guard.respond.hunt_runs, exec.clone(), max_runs);
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(exec)
     }
 
@@ -460,13 +457,14 @@ impl AppState {
             let excess = respond.ticket_links.len().saturating_sub(max_links);
             respond.ticket_links.drain(..excess);
         }
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(outcome)
     }
 }
 
-fn build_audit(org_id: &str, kind: &str, target: &str, summary: &str) -> AuditEntry {
+fn build_audit(kind: &str, target: &str, summary: &str) -> AuditEntry {
     AuditEntry {
+        organisation: None,
         policy_change: None,
         id: format!("aud_{}", Uuid::now_v7().simple()),
         timestamp: Timestamp::now(),
@@ -474,6 +472,5 @@ fn build_audit(org_id: &str, kind: &str, target: &str, summary: &str) -> AuditEn
         actor: "respond-control".to_owned(),
         summary: summary.to_owned(),
         target: target.to_owned(),
-        org_id: Some(org_id.to_owned()),
     }
 }

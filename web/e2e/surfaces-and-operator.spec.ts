@@ -124,15 +124,15 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await expect(
       page.getByRole("heading", { name: "Managed organizations", exact: true }),
     ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "No managed organizations registered", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "No rollout rings configured", exact: true }),
+    ).toBeVisible();
     await waitRpcsSettled();
     await assertNoHorizontalOverflow(page, "Provider workbench page");
     await captureVerifiedScreenshot(page, testInfo.project.name, "09-provider-workbench");
-    await page.getByRole("button", { name: "Act as org" }).first().click();
-    await expect(page.getByRole("button", { name: "Exit acting-as" })).toBeVisible();
-    await waitRpcsSettled();
-    await page.getByRole("button", { name: "Exit acting-as" }).click();
-    await expect(page.getByRole("button", { name: "Exit acting-as" })).toHaveCount(0);
-    await waitRpcsSettled();
 
     diagnostics.assertClean();
   });

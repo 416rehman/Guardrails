@@ -11,12 +11,17 @@ use jiff::Timestamp;
 use super::AppState;
 use super::support_access::SupportGrantRecord;
 
-fn notice_id(grant: &SupportGrantRecord, verb: &str) -> String {
+pub(super) fn notice_id(grant: &SupportGrantRecord, verb: &str) -> String {
     format!("support_{}_{verb}", grant.id)
 }
 
-fn break_glass_finding(grant: &SupportGrantRecord, verb: &str, now: Timestamp) -> Finding {
+pub(super) fn break_glass_finding(
+    grant: &SupportGrantRecord,
+    verb: &str,
+    now: Timestamp,
+) -> Finding {
     Finding {
+        organisation: Some(grant.org_id.clone()),
         id: notice_id(grant, verb),
         session_id: "support-access".to_owned(),
         device_id: "server".to_owned(),
@@ -51,7 +56,7 @@ impl AppState {
             return Ok(());
         }
         data.findings.insert(0, finding);
-        if let Err(err) = self.persist_store(&data) {
+        if let Err(err) = self.persist_store(&mut data) {
             let id = notice_id(grant, verb);
             data.findings.retain(|f| f.id != id);
             return Err(err);
@@ -64,7 +69,7 @@ impl AppState {
         let id = notice_id(grant, verb);
         let mut data = self.inner.write().await;
         data.findings.retain(|f| f.id != id);
-        if let Err(err) = self.persist_store(&data) {
+        if let Err(err) = self.persist_store(&mut data) {
             tracing::error!(grant = %grant.id, code = %err.code, "break-glass notice for an undone change could not be removed");
         }
     }

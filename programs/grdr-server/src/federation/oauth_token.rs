@@ -17,12 +17,14 @@ use uuid::Uuid;
 use super::id_jag::handle_id_jag_grant;
 use super::issuance::{IssuanceCheck, ensure_still_issuable};
 use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
+use super::oidc::{cas_update_device_code, delete_device_code, load_device_code_versioned};
 use super::runtime::{api_bad_request, api_denied, api_not_found, api_unauthorized};
 use super::token_exchange::handle_token_exchange;
 use super::types::{
     ActiveServerLease, DeviceCodeRecord, DeviceFlowStatus, FedError, FederationRuntime,
     FederationState, TenantFederationState,
 };
+use crate::store::kv::Versioned;
 
 const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
@@ -62,6 +64,7 @@ pub async fn post_oauth_token(
     Json(req): Json<OAuthTokenRequest>,
 ) -> Result<Json<OAuthTokenResponse>, FedError> {
     st.ensure_healthy()?;
+    st.ensure_org_active()?;
     let dpop_hdr = headers
         .get("DPoP")
         .and_then(|v| v.to_str().ok())
@@ -95,9 +98,10 @@ async fn handle_device_code_token(
     let session_id = normalize_optional_id(req.session_id.as_deref(), "session_id")?
         .unwrap_or_else(|| format!("ses_{}", Uuid::now_v7().simple()));
     let requested_agi = normalize_optional_id(req.instance_agi_id.as_deref(), "instance_agi_id")?;
-    let now = Timestamp::now();
-    let now_sec = now.as_second();
-
+    let (now, now_sec) = (Timestamp::now(), Timestamp::now().as_second());
+    let initial = load_device_code_versioned(st, code)?
+        .ok_or_else(|| api_not_found("invalid or already consumed device_code"))?;
+    validate_device_code_for_poll(st, &initial, client_id, now_sec)?;
     let (
         verified_dpop,
         tenant_id,
@@ -120,7 +124,7 @@ async fn handle_device_code_token(
             None,
             now,
         )?;
-        let rec = authorized_device_code(&rt, code, client_id, now_sec)?;
+        let rec = &initial.value;
         let tenant_id = rec
             .tenant_id
             .clone()
@@ -185,11 +189,14 @@ async fn handle_device_code_token(
     }
 
     let mut rt = st.runtime.write().await;
-    // The ledger wait released the lock: a denial, issuer change, or retirement may have landed.
+    // The ledger wait released the lock: a denial, issuer change, or concurrent consume may have landed.
     if rt.issuer_url != expected_issuer {
         return Err(api_denied("server issuer changed"));
     }
-    let rec = authorized_device_code(&rt, code, client_id, now_sec)?;
+    let latest = load_device_code_versioned(st, code)?
+        .ok_or_else(|| api_not_found("invalid or already consumed device_code"))?;
+    validate_device_code_for_poll(st, &latest, client_id, now_sec)?;
+    let rec = &latest.value;
     if rec.tenant_id.as_deref() != Some(tenant_id.as_str())
         || rec.pseudonym_sub.as_deref() != Some(sub.as_str())
     {
@@ -203,9 +210,6 @@ async fn handle_device_code_token(
         .map(|sp| sp.sponsor_id.as_str());
     if latest_registered_sponsor != registered_sponsor.as_deref() {
         return Err(api_denied("instance sponsor changed"));
-    }
-    if let Some(rec) = rt.device_codes.remove(code) {
-        rt.user_code_index.remove(&rec.user_code);
     }
 
     let lease_sponsor = registered_sponsor.unwrap_or_else(|| sub.clone());
@@ -236,6 +240,21 @@ async fn handle_device_code_token(
         .sign_jwt("at+jwt", &claims)
         .map_err(|e| api_bad_request(&e.to_string()))?;
     let max_leases = rt.limits.federation.max_leases;
+    if rt.tenant(&tenant_id).is_some_and(|t| {
+        t.leases
+            .iter()
+            .filter(|lease| lease.expires_at > now_sec)
+            .count()
+            >= max_leases
+    }) {
+        return Err(api_denied("tenant active lease capacity reached"));
+    }
+    let mut consumed = latest.value.clone();
+    consumed.status = DeviceFlowStatus::Consumed;
+    if !cas_update_device_code(st, latest.version, &consumed)? {
+        return Err(api_not_found("invalid or already consumed device_code"));
+    }
+    delete_device_code(st, &consumed)?;
     let tenant = rt.tenant_mut(&tenant_id);
     record_tenant_lease(
         tenant,
@@ -263,26 +282,34 @@ async fn handle_device_code_token(
     }))
 }
 
-fn authorized_device_code<'a>(
-    rt: &'a FederationRuntime,
-    code: &str,
+fn validate_device_code_for_poll(
+    st: &FederationState,
+    entry: &Versioned<DeviceCodeRecord>,
     client_id: &str,
     now_sec: i64,
-) -> Result<&'a DeviceCodeRecord, FedError> {
-    let rec = rt
-        .device_codes
-        .get(code)
-        .ok_or_else(|| api_not_found("invalid or already consumed device_code"))?;
+) -> Result<(), FedError> {
+    let rec = &entry.value;
     if rec.client_id != client_id {
         return Err(api_unauthorized("device_code client_id mismatch"));
     }
-    if rec.expires_at <= now_sec {
-        return Err(api_denied("expired_token"));
+    if rec.status == DeviceFlowStatus::Consumed {
+        return Err(api_not_found("invalid or already consumed device_code"));
+    }
+    if rec.status == DeviceFlowStatus::Denied {
+        return Err(api_bad_request("access_denied"));
+    }
+    if rec.expires_at <= now_sec || rec.status == DeviceFlowStatus::Expired {
+        if rec.status != DeviceFlowStatus::Expired {
+            let mut expired = rec.clone();
+            expired.status = DeviceFlowStatus::Expired;
+            let _updated = cas_update_device_code(st, entry.version, &expired)?;
+        }
+        return Err(api_bad_request("expired_token"));
     }
     if rec.status != DeviceFlowStatus::Authorized {
         return Err(api_bad_request("authorization_pending"));
     }
-    Ok(rec)
+    Ok(())
 }
 
 /// A device code may name an instance that is not registered yet; one that is must be issuable.

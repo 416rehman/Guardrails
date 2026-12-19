@@ -11,6 +11,7 @@ surface = "internal"
 renders = "none"
 
 [dependencies]
+dunce.workspace = true
 base64 = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-model = { workspace = true }

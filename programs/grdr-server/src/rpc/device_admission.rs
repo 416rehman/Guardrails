@@ -39,7 +39,7 @@ pub async fn list_device_admissions(
         state,
         request,
         |state, auth, _req: ListDeviceAdmissionsRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let admissions = state
                 .waiting_devices(&auth.tenant_id)
                 .await?
@@ -61,7 +61,7 @@ pub async fn approve_device_admission(
         state,
         request,
         |state, auth, req: ApproveDeviceAdmissionRequest| async move {
-            require_device_administrator(&auth)?;
+            require_device_administrator(&state, &auth)?;
             let admitted = state
                 .approve_device_admission_as(&auth, &req.device_id)
                 .await?;
@@ -84,7 +84,7 @@ pub async fn release_device(State(state): State<AppState>, request: Request<Body
         state,
         request,
         |state, auth, req: ReleaseDeviceRequest| async move {
-            require_device_administrator(&auth)?;
+            require_device_administrator(&state, &auth)?;
             state.release_device_as(&auth, &req.device_id).await?;
             state.bump_revision(CollectionKind::Devices);
             state.bump_revision(CollectionKind::AuditEvents);

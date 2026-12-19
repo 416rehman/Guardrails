@@ -12,7 +12,7 @@ use grdr_model::{
     Grant, IntegrationEntry, KillSwitchState, OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack,
     UpdateReport,
 };
-use grdr_ports::{ErasureReceipt, LakeManifest};
+use grdr_ports::ErasureReceipt;
 #[cfg(test)]
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
 
@@ -148,21 +148,26 @@ impl StoreData {
         self.held_ceiling.effective()
     }
 
-    /// Owning organisation for `device_id`, falling back to `DEFAULT_TENANT` for local/unbound records.
-    pub fn org_for_device(&self, device_id: &str) -> &str {
+    /// Owning organisation for `device_id`, falling back to `default_org` for local/unbound records.
+    pub fn org_for_device<'a>(&'a self, device_id: &str, default_org: &'a str) -> &'a str {
         self.respond
             .device_orgs
             .get(device_id)
-            .map_or(crate::auth::DEFAULT_TENANT, String::as_str)
+            .map_or(default_org, String::as_str)
     }
 
-    /// Owning organisation for a session/device record, falling back to `DEFAULT_TENANT`.
-    pub fn org_for_record(&self, session_id: &str, device_id: &str) -> &str {
+    /// Owning organisation for a session/device record, falling back to `default_org`.
+    pub fn org_for_record<'a>(
+        &'a self,
+        session_id: &str,
+        device_id: &str,
+        default_org: &'a str,
+    ) -> &'a str {
         self.respond
             .device_orgs
             .get(device_id)
             .or_else(|| self.respond.session_orgs.get(session_id))
-            .map_or(crate::auth::DEFAULT_TENANT, String::as_str)
+            .map_or(default_org, String::as_str)
     }
 
     /// The baseline or per-organisation privacy configuration before applying the operator ceiling.
@@ -332,20 +337,6 @@ impl StoreData {
             .or_insert(base)
     }
 
-    pub(crate) fn provider_for(
-        &self,
-        org_id: &str,
-    ) -> Option<&surfaces_types::ProviderGovernanceState> {
-        self.surfaces.provider_by_org.get(org_id)
-    }
-
-    pub(crate) fn provider_mut(
-        &mut self,
-        org_id: &str,
-    ) -> Option<&mut surfaces_types::ProviderGovernanceState> {
-        self.surfaces.provider_by_org.get_mut(org_id)
-    }
-
     /// Binds a device to the person it was admitted for. Only an admission does this; a check-in
     /// from the device never does.
     pub fn bind_device_owner(&mut self, device_id: &str, owner: Option<&str>, now: Timestamp) {
@@ -474,10 +465,6 @@ impl AppState {
     ) -> Result<ErasureReceipt, grdr_model::CodedError> {
         self.disk_storage("Lake session erasure")?
             .erase_lake_session(root_session_id, reason, now_ms)
-    }
-
-    pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, grdr_model::CodedError> {
-        self.disk_storage("Lake manifest")?.lake_manifest()
     }
 }
 

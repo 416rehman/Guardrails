@@ -175,6 +175,7 @@ fn extract_ids_and_field_values(
 
 async fn seed_exhaustive_state() -> AppState {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let org_id = state.org_id().as_str().to_owned();
     let now = Timestamp::now();
     let packs = vec![policy::essentials_pack()];
 
@@ -222,6 +223,8 @@ async fn seed_exhaustive_state() -> AppState {
             },
         };
         approvals.push(ApprovalRequest {
+            organisation: Some(org_id.clone()),
+            requested_by: None,
             id: format!("apr-enum-{idx:02}"),
             receipt_id: format!("rcpt-enum-{idx:02}"),
             session_id: format!("sess-enum-{}", idx % 4),
@@ -263,6 +266,7 @@ async fn seed_exhaustive_state() -> AppState {
     for (idx, fc) in finding_classes.iter().enumerate() {
         let tier_idx = idx % 4;
         findings.push(Finding {
+            organisation: Some(org_id.clone()),
             id: format!("fnd-enum-{idx:02}"),
             session_id: format!("sess-enum-{tier_idx}"),
             device_id: "dev-enum-01".into(),
@@ -283,6 +287,7 @@ async fn seed_exhaustive_state() -> AppState {
     // without overriding the Resolved incident on sess-enum-3.
     for extra in 0..2 {
         findings.push(Finding {
+            organisation: Some(org_id.clone()),
             id: format!("fnd-crit-extra-{extra}"),
             session_id: format!("sess-enum-crit-extra-{extra}"),
             device_id: "dev-enum-01".into(),

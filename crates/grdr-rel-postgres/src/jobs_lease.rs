@@ -99,6 +99,16 @@ impl PostgresRelationalStore {
         })
     }
 
+    /// Deletes a named lease, last holder and fence included, once what it guarded is gone.
+    pub fn purge_lease(&self, name: &str) -> Result<(), CodedError> {
+        self.statement_rows(
+            &[],
+            "DELETE FROM grdr_job_lease WHERE name = $1",
+            strings([name.into()]),
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn release_named_lease(
         &self,
         name: &str,

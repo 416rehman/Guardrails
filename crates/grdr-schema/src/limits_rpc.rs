@@ -20,6 +20,7 @@ pub(crate) const RPC_KEYS: &[&str] = &[
     "organisation_per_window",
     "buckets_per_organisation",
     "organisations_tracked",
+    "open_organisations_ceiling",
     "write_lock_stripes",
     "idempotency_key_max_chars",
     "idempotency_body_max_bytes",
@@ -44,6 +45,8 @@ pub struct ServerRpcLimits {
     pub buckets_per_organisation: usize,
     /// Organisations the limiter keeps; past it the least recently seen one is dropped.
     pub organisations_tracked: usize,
+    /// Hard ceiling per replica on simultaneously open secondary organisations.
+    pub open_organisations_ceiling: usize,
     /// Locks that serialise the mutations of one collection of one organisation.
     pub write_lock_stripes: usize,
     pub idempotency_key_max_chars: usize,
@@ -68,6 +71,7 @@ pub(crate) fn parse_rpc(sections: &SectionMap<'_>) -> Result<ServerRpcLimits, Li
         organisation_per_window: req_u32(sections, s, "organisation_per_window")?,
         buckets_per_organisation: req_usize(sections, s, "buckets_per_organisation")?,
         organisations_tracked: req_usize(sections, s, "organisations_tracked")?,
+        open_organisations_ceiling: req_usize(sections, s, "open_organisations_ceiling")?,
         write_lock_stripes: req_usize(sections, s, "write_lock_stripes")?,
         idempotency_key_max_chars: req_usize(sections, s, "idempotency_key_max_chars")?,
         idempotency_body_max_bytes: req_usize(sections, s, "idempotency_body_max_bytes")?,
@@ -128,6 +132,12 @@ pub(crate) fn validate_rpc(rpc: &ServerRpcLimits) -> Result<(), LimitsError> {
             as_u64(rpc.organisations_tracked),
             1,
             10_000_000,
+        ),
+        (
+            "open_organisations_ceiling",
+            as_u64(rpc.open_organisations_ceiling),
+            1,
+            1_024,
         ),
         (
             "write_lock_stripes",
@@ -256,6 +266,13 @@ mod tests {
                     ..shipped()
                 },
                 "cancellable_job_kinds",
+            ),
+            (
+                ServerRpcLimits {
+                    open_organisations_ceiling: 0,
+                    ..shipped()
+                },
+                "open_organisations_ceiling",
             ),
         ];
         for (broken, key) in cases {

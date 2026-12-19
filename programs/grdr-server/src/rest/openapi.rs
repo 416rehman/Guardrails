@@ -134,7 +134,8 @@ pub fn build_openapi_document(page: PageBounds) -> Result<Value, &'static Endpoi
 
     let mut rpc_methods = Vec::new();
     for spec in served_methods() {
-        if spec.service.contains("OperatorService") {
+        if spec.service.contains("OperatorService") || spec.service.contains("OrganisationService")
+        {
             continue;
         }
         rpc_methods.push(json!({

@@ -502,7 +502,7 @@ async fn revoked_devices_are_not_waited_for_and_unreported_ones_are() {
 
     server
         .state
-        .revoke_endpoint(crate::auth::DEFAULT_TENANT, &lost.id)
+        .revoke_endpoint(server.state.org_id().as_str(), &lost.id)
         .await
         .expect("revoke");
     server.refresh();
@@ -790,7 +790,7 @@ async fn an_approval_honours_if_match_and_changes_the_rotation_etag() {
             .is_some()
     };
     assert!(
-        stored(&server.state.operator_kv),
+        stored(&server.state.operator_plane.kv),
         "the decision is operator state"
     );
     assert!(

@@ -146,6 +146,8 @@ pub async fn update_rule(State(state): State<AppState>, request: Request<Body>) 
                     },
                 )
                 .await?;
+            state.bump_revision(CollectionKind::Packs);
+            state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 UpdateRuleResponse {
                     rule: Some(rule_to_proto(&rule)),
@@ -165,6 +167,8 @@ pub async fn delete_rule(State(state): State<AppState>, request: Request<Body>) 
         |state, auth, req: DeleteRuleRequest| async move {
             let writer = PolicyWriter::new(&auth, PolicyAuditSource::Console)?;
             state.delete_rule(writer, &req.id).await?;
+            state.bump_revision(CollectionKind::Packs);
+            state.bump_revision(CollectionKind::AuditEvents);
             Ok((DeleteRuleResponse {}, None))
         },
     )
@@ -196,6 +200,8 @@ pub async fn update_rule_mode(State(state): State<AppState>, request: Request<Bo
                     },
                 )
                 .await?;
+            state.bump_revision(CollectionKind::Packs);
+            state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 UpdateRuleModeResponse {
                     rule: Some(rule_to_proto(&rule)),

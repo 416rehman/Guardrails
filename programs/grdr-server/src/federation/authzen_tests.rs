@@ -4,7 +4,7 @@
 use serde_json::json;
 
 use crate::access::{Binding, RoleBindings};
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
 use crate::federation::oidc_authzen::{
     AuthZenAction, AuthZenEvaluationRequest, AuthZenResource, AuthZenSubject, Subjects,
     evaluate_authzen_decision,
@@ -12,6 +12,7 @@ use crate::federation::oidc_authzen::{
 use crate::routes::gitops::store::{NS_CHANGES, tenant_key};
 use crate::routes::gitops::types::PolicyChangeRecord;
 use crate::store::kv::Expect;
+use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 use crate::store::{AppState, StorageBackend};
 
 fn approve(subject: &str, change: &str) -> AuthZenEvaluationRequest {

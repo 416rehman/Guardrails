@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use grdr_crypto::{open_token, seal_token, sha256_hex};
@@ -97,6 +97,15 @@ impl Bff {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn flow_cookie_for_test(
+        &self,
+        protocol: &str,
+        browser: &str,
+    ) -> Result<HeaderValue, Error> {
+        self.flow_cookie(protocol, browser, "Lax", 300)
+    }
+
     pub(super) fn flow_cookie(
         &self,
         protocol: &str,
@@ -104,9 +113,19 @@ impl Bff {
         same_site: &str,
         lifetime: u64,
     ) -> Result<HeaderValue, Error> {
+        let value = if browser.is_empty() {
+            Zeroizing::new(String::new())
+        } else {
+            let tenant = self.expected_tenant().ok_or(Error::Unavailable)?;
+            let payload = Zeroizing::new(format!("{tenant}|{browser}").into_bytes());
+            Zeroizing::new(
+                seal_token(&self.key, self.realm, protocol.as_bytes(), &payload)
+                    .map_err(|_| Error::Unavailable)?,
+            )
+        };
         self.cookie_header(
             &self.flow_cookie_name(protocol),
-            browser,
+            &value,
             same_site,
             lifetime,
         )
@@ -121,24 +140,54 @@ impl Bff {
         if !valid_id(state) {
             return Err(Error::Invalid);
         }
-        Ok(flow_key(
-            protocol,
-            state,
-            self.flow_browser(request, protocol)?,
-        ))
+        let browser = self.flow_browser(request, protocol)?;
+        Ok(flow_key(protocol, state, &browser))
     }
 
-    pub(super) fn flow_browser<'a>(
+    pub(crate) fn flow_organisation(
         &self,
-        request: &'a Request,
+        headers: &HeaderMap,
+        path: &str,
+    ) -> Option<grdr_ports::OrgId> {
+        let protocol = match path {
+            "/auth/callback" => "oidc",
+            "/auth/saml/acs" => "saml",
+            _ => return None,
+        };
+        let (tenant, _) = self.open_flow_payload(headers, protocol).ok()?;
+        grdr_ports::OrgId::new(tenant).ok()
+    }
+
+    fn open_flow_payload(
+        &self,
+        headers: &HeaderMap,
         protocol: &str,
-    ) -> Result<&'a str, Error> {
+    ) -> Result<(String, String), Error> {
+        let raw = cookie(headers, &self.flow_cookie_name(protocol))?.ok_or(Error::Invalid)?;
+        if raw.len() > 512 {
+            return Err(Error::Invalid);
+        }
+        let plain = Zeroizing::new(
+            open_token(&self.key, self.realm, protocol.as_bytes(), raw)
+                .map_err(|_| Error::Invalid)?,
+        );
+        let text = std::str::from_utf8(&plain).map_err(|_| Error::Invalid)?;
+        let (tenant, browser) = text.split_once('|').ok_or(Error::Invalid)?;
+        if tenant.is_empty() || !valid_id(browser) {
+            return Err(Error::Invalid);
+        }
+        Ok((tenant.to_owned(), browser.to_owned()))
+    }
+
+    pub(super) fn flow_browser(&self, request: &Request, protocol: &str) -> Result<String, Error> {
         if !self.same_host(request) {
             return Err(Error::Forbidden);
         }
-        cookie(request.headers(), &self.flow_cookie_name(protocol))?
-            .filter(|value| valid_id(value))
-            .ok_or(Error::Invalid)
+        let (tenant, browser) = self.open_flow_payload(request.headers(), protocol)?;
+        if Some(tenant.as_str()) != self.expected_tenant() {
+            return Err(Error::Invalid);
+        }
+        Ok(browser)
     }
 
     fn flow_cookie_name(&self, protocol: &str) -> String {
@@ -206,7 +255,7 @@ impl Bff {
     }
 
     pub(super) fn flow_lifetime(&self) -> u64 {
-        self.app.limits.server.rest.console_launch_secs
+        self.limits.server.rest.console_launch_secs
     }
 }
 
@@ -229,8 +278,8 @@ pub(super) async fn limit_ceremony_requests(
             .check(bff.realm, &bucket, TrafficClass::Critical)
             .await;
         if !decision.allowed {
-            let window = i64::try_from(bff.app.limits.server.rest.rate_limit_window_secs)
-                .unwrap_or(i64::MAX);
+            let window =
+                i64::try_from(bff.limits.server.rest.rate_limit_window_secs).unwrap_or(i64::MAX);
             return private_response(rate_limited_response(&decision, window));
         }
     }

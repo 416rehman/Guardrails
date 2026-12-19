@@ -5,41 +5,47 @@
 
 use std::future::Future;
 
+use axum::RequestExt as _;
 use axum::body::{Body, to_bytes};
+use axum::http::Request;
 use axum::http::request::Parts;
 use axum::response::Response;
+use grdr_proto::common::{AuditClass, IdempotencyLevel, MethodDescriptor, RevisionMeta};
 use prost::Message;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use grdr_proto::common::{AuditClass, IdempotencyLevel, MethodDescriptor, RevisionMeta};
-
-use crate::auth::{AuthContext, AuthPlane};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
 use crate::confirm::{ConfirmRequestTarget, try_preview_rpc, verify_rpc_execution};
-use crate::connect_codec::{decode_connect_request, encode_connect_response};
+use crate::connect_codec::{
+    decode_connect_request, encode_connect_response, extract_request_id, negotiate_encoding,
+};
 use crate::connect_error::{
     ApiError, CODE_API_BAD_REQUEST, WireEncoding, apply_common_headers, encode_connect_error,
 };
-use crate::store::AppState;
 use crate::store::access_audit::AccessChannel;
 
-use super::AuditedResponse;
 use super::access;
+use super::authorize::authorize_descriptor;
 use super::contract::{self, Replay, RpcContract};
+use super::{
+    AuditedResponse, PUBLIC_HEALTH_PATH, PUBLIC_HEALTH_PRINCIPAL_ID, RpcState,
+    permission_denied_err,
+};
 
 /// One call past authorisation and its quota.
-pub(super) struct Call {
-    pub(super) desc: &'static MethodDescriptor,
-    pub(super) auth: AuthContext,
-    pub(super) rpc_contract: RpcContract,
-    pub(super) request_id: String,
-    pub(super) encoding: WireEncoding,
+struct Call {
+    desc: &'static MethodDescriptor,
+    auth: AuthContext,
+    rpc_contract: RpcContract,
+    request_id: String,
+    encoding: WireEncoding,
 }
 
 /// A decoded call past its replay lookup.
-struct Execution {
+struct Execution<S> {
     call: Call,
-    state: AppState,
+    state: S,
     parts: Parts,
     enc: WireEncoding,
     replay: Replay,
@@ -66,15 +72,156 @@ impl ExecuteFailure {
     }
 }
 
+#[allow(clippy::result_large_err)]
+fn parse_rpc_request(
+    request: Request<Body>,
+) -> Result<(Parts, Body, String, WireEncoding), Response> {
+    let (parts, body) = request.with_limited_body().into_parts();
+    let request_id = extract_request_id(&parts.headers);
+    let encoding = match negotiate_encoding(&parts.method, &parts.headers, &parts.uri) {
+        Ok(enc) => enc,
+        Err(err) => return Err(encode_connect_error(WireEncoding::Json, &request_id, &err)),
+    };
+    Ok((parts, body, request_id, encoding))
+}
+
+pub(super) async fn serve_descriptor_request<S, Req, Resp, F, Fut>(
+    desc: &'static MethodDescriptor,
+    state: S,
+    request: Request<Body>,
+    handler: F,
+) -> Response
+where
+    S: RpcState + Clone + Send + Sync + 'static,
+    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
+    Resp: Message + Serialize + Default + Send + 'static,
+    F: FnOnce(S, AuthContext, Req) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
+{
+    let (parts, body, request_id, encoding) = match parse_rpc_request(request) {
+        Ok(parsed) => parsed,
+        Err(resp) => return resp,
+    };
+    serve_descriptor_parts(desc, state, parts, body, request_id, encoding, handler).await
+}
+
+pub(super) async fn serve_descriptor_parts<S, Req, Resp, F, Fut>(
+    desc: &'static MethodDescriptor,
+    state: S,
+    parts: Parts,
+    body: Body,
+    request_id: String,
+    encoding: WireEncoding,
+    handler: F,
+) -> Response
+where
+    S: RpcState + Clone + Send + Sync + 'static,
+    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
+    Resp: Message + Serialize + Default + Send + 'static,
+    F: FnOnce(S, AuthContext, Req) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
+{
+    let method_path = desc.path;
+
+    let public = method_path == PUBLIC_HEALTH_PATH;
+    let auth = if public {
+        AuthContext {
+            principal_id: PUBLIC_HEALTH_PRINCIPAL_ID.into(),
+            tenant_id: String::new(),
+            plane: AuthPlane::Console,
+            kind: PrincipalKind::ServiceAccount,
+            roles: Vec::new(),
+            token_scopes: None,
+            sponsor: None,
+            confirmation: ConfirmAssertion::None,
+        }
+    } else if let Some(ctx) = parts.extensions.get::<AuthContext>().cloned() {
+        ctx
+    } else if desc.permission == crate::access::perm::POLICY_DRAFT_WRITE {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &crate::store::policy_ops::policy_subject_required().into(),
+        );
+    } else {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &ApiError::unauthenticated(
+                "Missing server authentication context.",
+                "Authenticate via Bearer token before invoking this RPC.",
+            ),
+        );
+    };
+
+    if !public
+        && auth.plane == AuthPlane::Console
+        && !matches!(
+            parts.extensions.get::<grdr_ports::TenantCtx>(),
+            Some(grdr_ports::TenantCtx::Single(ctx))
+                if Some(ctx.organisation_id()) == state.organisation()
+                    && ctx.organisation_id().as_str() == auth.tenant_id
+        )
+    {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &permission_denied_err(
+                "The request has no matching organisation context.",
+                "Authenticate to the organisation before using its API.",
+            ),
+        );
+    }
+    if desc.permission == crate::access::perm::POLICY_DRAFT_WRITE
+        && auth.principal_id.trim().is_empty()
+    {
+        return encode_connect_error(
+            encoding,
+            &request_id,
+            &crate::store::policy_ops::policy_subject_required().into(),
+        );
+    }
+
+    if !public
+        && let Err(err) = authorize_descriptor(desc, &auth, state.role_source(), &parts.headers)
+    {
+        return encode_connect_error(encoding, &request_id, &err);
+    }
+
+    let Some(rpc_contract) = parts.extensions.get::<RpcContract>().cloned() else {
+        return encode_connect_error(encoding, &request_id, &contract::contract_missing());
+    };
+    let quota = match rpc_contract.admit(state.limits(), desc, &auth).await {
+        Ok(quota) => quota,
+        Err(refused) => {
+            let response =
+                encode_connect_error(encoding, &request_id, &contract::rate_limited(&refused));
+            return contract::with_quota(response, Some(&refused), state.limits());
+        }
+    };
+
+    let limits = state.limits().clone();
+    let call = Call {
+        desc,
+        auth,
+        rpc_contract,
+        request_id,
+        encoding,
+    };
+    let response = call.serve(state, parts, body, handler).await;
+    contract::with_quota(response, quota.as_ref(), &limits)
+}
+
 impl Call {
-    pub(super) async fn serve<Req, Resp, F, Fut>(
+    async fn serve<S, Req, Resp, F, Fut>(
         self,
-        state: AppState,
+        state: S,
         parts: Parts,
         body: Body,
         handler: F,
     ) -> Response
     where
+        S: RpcState + Clone + Send + Sync + 'static,
         Req: Message
             + DeserializeOwned
             + Serialize
@@ -83,7 +230,7 @@ impl Call {
             + Send
             + 'static,
         Resp: Message + Serialize + Default + Send + 'static,
-        F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
+        F: FnOnce(S, AuthContext, Req) -> Fut + Send + 'static,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
     {
         let fail = |err: &ApiError| encode_connect_error(self.encoding, &self.request_id, err);
@@ -122,7 +269,6 @@ impl Call {
         ) {
             return preview_res.unwrap_or_else(|err| fail(&err));
         }
-
         let mut replay = Replay::Untracked;
         if self.desc.idempotency != IdempotencyLevel::NoSideEffects {
             if let Err(err) = contract::refuse_validate_only(self.desc, &parts.headers) {
@@ -131,7 +277,7 @@ impl Call {
             replay = match self
                 .rpc_contract
                 .begin_replay(
-                    &state.limits,
+                    state.limits(),
                     &self.auth,
                     self.desc,
                     &parts.headers,
@@ -170,18 +316,22 @@ impl Call {
             })
     }
 
-    async fn execute<Req, Resp, F, Fut>(
+    /// The method itself: under its collection's write lock for a mutation, with `If-Match`
+    /// checked and the write revision moved on, and for a sensitive read its `audit.access`
+    /// record before the data is returned.
+    async fn execute<S, Req, Resp, F, Fut>(
         &self,
-        state: &AppState,
+        state: &S,
         parts: &Parts,
         canonical_bytes: &[u8],
         req_msg: Req,
         handler: F,
     ) -> Result<(Resp, Option<RevisionMeta>), ExecuteFailure>
     where
+        S: RpcState + Clone,
         Req: Message + Serialize + ConfirmRequestTarget,
         Resp: Message + Serialize,
-        F: FnOnce(AppState, AuthContext, Req) -> Fut,
+        F: FnOnce(S, AuthContext, Req) -> Fut,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>>,
     {
         let desc = self.desc;
@@ -190,17 +340,18 @@ impl Call {
         let writes = (mutation && !operator_plane)
             .then_some(desc.collection)
             .flatten();
-        let _write_lock = match writes {
-            Some(collection) => Some(
-                state
-                    .write_gate
-                    .lock(&self.auth.tenant_id, collection)
-                    .await,
-            ),
-            None => None,
+        let app = state.app_state();
+        let _write_lock = match (writes, app) {
+            (Some(collection), Some(app)) => {
+                Some(app.write_gate.lock(&self.auth.tenant_id, collection).await)
+            }
+            _ => None,
         };
-        if mutation && !operator_plane {
-            contract::check_if_match(state, desc, &self.auth, &parts.headers)
+        if mutation
+            && !operator_plane
+            && let Some(app) = app
+        {
+            contract::check_if_match(app, desc, &self.auth, &parts.headers)
                 .map_err(ExecuteFailure::PreExecution)?;
         }
         let confirm_evidence = verify_rpc_execution(
@@ -223,26 +374,25 @@ impl Call {
             .await
             .map_err(ExecuteFailure::Handler)?;
 
-        if let Some(collection) = writes
-            && let Err(err) = state.advance_write_revision(&self.auth.tenant_id, collection)
+        if let (Some(collection), Some(app)) = (writes, app)
+            && let Err(err) = app.advance_write_revision(&self.auth.tenant_id, collection)
         {
             tracing::error!(code = %err.code, method = desc.method, "write revision not advanced");
         }
         if !operator_plane
+            && let Some(app) = app
             && let Some(ev) = confirm_evidence
             && !call_auth.confirmation.was_audit_recorded()
         {
-            state
-                .record_confirmed_action_audit(
-                    &call_auth.tenant_id,
-                    &call_auth.principal_id,
-                    desc.method,
-                    &ev.audit_note(),
-                )
-                .await
-                .map_err(|err| ExecuteFailure::Handler(err.into()))?;
+            app.record_confirmed_action_audit(
+                &call_auth.tenant_id,
+                &call_auth.principal_id,
+                desc.method,
+                &ev.audit_note(),
+            )
+            .await
+            .map_err(|err| ExecuteFailure::Handler(err.into()))?;
         }
-
         let audit_entry = if let Some(request) = audited_request {
             let response = serde_json::to_value(&done.response).unwrap_or(serde_json::Value::Null);
             let organisation = done
@@ -279,12 +429,12 @@ impl Call {
     }
 }
 
-impl Execution {
+impl<S: RpcState + Clone> Execution<S> {
     async fn run<Req, Resp, F, Fut>(self, req_msg: Req, handler: F) -> Response
     where
         Req: Message + Serialize + ConfirmRequestTarget,
         Resp: Message + Serialize,
-        F: FnOnce(AppState, AuthContext, Req) -> Fut,
+        F: FnOnce(S, AuthContext, Req) -> Fut,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>>,
     {
         let Execution {
@@ -316,7 +466,7 @@ impl Execution {
             Replay::Record { composite, request } => {
                 call.rpc_contract
                     .finish_replay(
-                        &state.limits,
+                        state.limits(),
                         &call.auth,
                         &composite,
                         &request,

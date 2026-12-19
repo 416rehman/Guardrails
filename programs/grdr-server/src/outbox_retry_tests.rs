@@ -6,7 +6,6 @@ use grdr_integrations::notifications::{
 };
 use grdr_integrations::outbox::CircuitState;
 use grdr_model::{ApprovalGrade, FindingClass};
-use grdr_ports::OrgId;
 use jiff::Timestamp;
 use tokio::net::TcpListener;
 
@@ -51,7 +50,7 @@ async fn refused_connection_is_retried_and_never_dead_lettered_on_first_failure(
 
     let state = AppState::init(StorageBackend::Memory, true).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = OrgId::new("org_retry").expect("org");
+    let org = state.org_id().clone();
     worker
         .register_local_destination(&org, bulk_destination(addr))
         .expect("register");
@@ -83,7 +82,7 @@ async fn refused_connection_is_retried_and_never_dead_lettered_on_first_failure(
 async fn quiet_hours_deferral_does_not_burn_attempts_or_trip_the_breaker() {
     let state = AppState::init(StorageBackend::Memory, true).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = OrgId::new("org_quiet").expect("org");
+    let org = state.org_id().clone();
     worker
         .register_local_destination(
             &org,

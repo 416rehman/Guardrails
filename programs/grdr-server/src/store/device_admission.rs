@@ -296,7 +296,7 @@ impl AppState {
                         previous_keys: Vec::new(),
                         deployment_key_id: "dk_demo".into(),
                         status: CredentialStatus::Active,
-                        org_id: crate::auth::DEFAULT_TENANT.into(),
+                        org_id: self.org_id().as_str().into(),
                         admission: DeviceAdmission::Admitted,
                     },
                 );
@@ -492,7 +492,7 @@ impl AppState {
             actor: actor.to_owned(),
             summary,
             target: device_id.to_owned(),
-            org_id: Some(org_id.to_owned()),
+            organisation: Some(org_id.to_owned()),
             timestamp: Timestamp::now(),
             policy_change: None,
         };

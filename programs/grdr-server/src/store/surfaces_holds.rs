@@ -40,6 +40,7 @@ pub(crate) fn push_compliance_audit(
     guard.audit.insert(
         0,
         AuditEntry {
+            organisation: Some(org_id.to_owned()),
             policy_change: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
@@ -47,7 +48,6 @@ pub(crate) fn push_compliance_audit(
             actor,
             summary,
             target,
-            org_id: Some(org_id.to_owned()),
         },
     );
 }
@@ -79,7 +79,8 @@ impl AppState {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
-        let evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
+        let evidence =
+            tenant_evidence_for_org(&guard, &auth.tenant_id, self.org_id().as_str(), local);
         let (pseudonyms, session_ids) = resolve_hold_targets(&evidence, &target_ref);
 
         let rec = PendingLegalHoldRecord {
@@ -111,7 +112,7 @@ impl AppState {
             )),
             hold_id.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         auth.mark_confirm_audit_recorded();
 
         Ok(LegalHoldEntry {
@@ -230,7 +231,7 @@ impl AppState {
                 )),
                 pending.hold_id.clone(),
             );
-            self.persist_store(&guard)?;
+            self.persist_store(&mut guard)?;
             auth.mark_confirm_audit_recorded();
             return Ok(LegalHoldEntry {
                 hold_id: pending.hold_id,
@@ -257,7 +258,8 @@ impl AppState {
             .map(|e| format!("{}({})", e.principal_id, e.proof_ref))
             .collect();
 
-        let evidence = tenant_evidence_for_org(&guard, &pending.organisation, local);
+        let evidence =
+            tenant_evidence_for_org(&guard, &pending.organisation, self.org_id().as_str(), local);
         let (live_pseudonyms, live_sessions) = resolve_hold_targets(&evidence, &pending.target_ref);
         let mut pseudonyms = pending.pseudonyms.clone();
         for ps in live_pseudonyms {
@@ -334,7 +336,7 @@ impl AppState {
             )),
             hold.hold_id.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         auth.mark_confirm_audit_recorded();
 
         Ok(LegalHoldEntry {
@@ -467,7 +469,7 @@ impl AppState {
             ),
             released.hold_id.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
 
         let entry = LegalHoldEntry {
             hold_id: released.hold_id,

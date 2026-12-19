@@ -109,7 +109,7 @@ impl Bff {
 }
 
 fn lease(bff: &Bff) -> Duration {
-    Duration::from_secs(bff.app.limits.server.operator.bootstrap_holder_lease_s)
+    Duration::from_secs(bff.limits.server.operator.bootstrap_holder_lease_s)
 }
 
 /// One pass of the worker.

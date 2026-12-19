@@ -220,7 +220,7 @@ fn row_level_security_keeps_organisations_apart() {
         .execute_simple(
             &format!(
                 "BEGIN;
-                 SET LOCAL app.org_id = '{a}';
+                 SET LOCAL grdr.org = '{a}';
                  SET LOCAL grdr.orgs = '{a}';
                  INSERT INTO token_use_ledger (organisation_id, kind, jti, expires_at_secs)
                  VALUES ('{b}', 'revoked_jti', 'forged', {FAR_FUTURE_SECS});
@@ -238,7 +238,7 @@ fn row_level_security_keeps_organisations_apart() {
         .execute_simple(
             &format!(
                 "BEGIN;
-                 SET LOCAL app.org_id = '{a}';
+                 SET LOCAL grdr.org = '{a}';
                  SET LOCAL grdr.orgs = '{a}';
                  DELETE FROM token_use_ledger WHERE organisation_id = '{b}';
                  COMMIT;"

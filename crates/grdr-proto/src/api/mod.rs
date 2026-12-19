@@ -8,6 +8,7 @@ pub mod inventory;
 pub mod inventory_connect;
 pub mod operations;
 pub mod operator;
+pub mod operator_organisation;
 pub mod operator_support;
 pub mod overview;
 pub mod policy;

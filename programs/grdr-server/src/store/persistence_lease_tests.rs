@@ -41,7 +41,12 @@ fn quick(holder: &str) -> LeaseConfig {
         holder: holder.into(),
         ttl: Duration::from_millis(700),
         renew: Duration::from_millis(50),
+        start: LeaseStart::AwaitExpiry,
     }
+}
+
+fn org() -> grdr_ports::OrgId {
+    grdr_ports::OrgId::new("org_lease_test").unwrap()
 }
 
 fn holds(storage: &EmbeddedStorage) -> bool {
@@ -75,11 +80,11 @@ fn shared_holders_are_unique_per_process_and_exclusive_ones_are_stable() {
 #[test]
 fn a_second_process_on_one_data_dir_is_refused() {
     let dir = Scratch::new("dir-lock");
-    let first = EmbeddedStorage::open(&dir.0).unwrap();
-    let err = EmbeddedStorage::open(&dir.0).err().unwrap();
+    let first = EmbeddedStorage::open(&dir.0, &org()).unwrap();
+    let err = EmbeddedStorage::open(&dir.0, &org()).err().unwrap();
     assert_eq!(err.code, CODE_DIR_IN_USE);
     drop(first);
-    let reopened = EmbeddedStorage::open(&dir.0).unwrap();
+    let reopened = EmbeddedStorage::open(&dir.0, &org()).unwrap();
     assert!(holds(&reopened));
 }
 
@@ -88,9 +93,11 @@ fn a_standby_replica_refuses_every_store_write_and_takes_over_after_release() {
     let scratch = Scratch::new("standby");
     let jobs = scratch.shared_jobs();
     let first =
-        EmbeddedStorage::open_on_jobs(&scratch.replica("a"), jobs.clone(), quick("a")).unwrap();
+        EmbeddedStorage::open_on_jobs(&scratch.replica("a"), &org(), jobs.clone(), quick("a"))
+            .unwrap();
     let second =
-        EmbeddedStorage::open_on_jobs(&scratch.replica("b"), jobs.clone(), quick("b")).unwrap();
+        EmbeddedStorage::open_on_jobs(&scratch.replica("b"), &org(), jobs.clone(), quick("b"))
+            .unwrap();
     assert!(holds(&first));
     assert!(!holds(&second));
 
@@ -108,20 +115,8 @@ fn a_standby_replica_refuses_every_store_write_and_takes_over_after_release() {
     );
     standby(second.kv_delete("server_state", "audit").unwrap_err());
     standby(second.delete_finding("f-1").unwrap_err());
-    let operator_ns = grdr_ports::operator_namespaces::OPERATOR_AUDIT;
-    standby(
-        second
-            .operator_kv_put_if_unchanged(operator_ns, "chain", None, "[]")
-            .unwrap_err(),
-    );
-    standby(second.operator_kv_delete(operator_ns, "chain").unwrap_err());
     let before = second.kv_get("server_state", "audit").unwrap();
     assert!(before.is_none(), "a standby wrote the store");
-    let operator_before = second.operator_kv_get(operator_ns, "chain").unwrap();
-    assert!(
-        operator_before.is_none(),
-        "a standby wrote the operator store"
-    );
 
     let held = first.claim_store_writer().unwrap();
     first.append_and_commit_event("dev-a", b"{}").unwrap();
@@ -140,12 +135,14 @@ fn the_holder_keeps_writing_while_its_background_renewal_runs() {
     let scratch = Scratch::new("renewal");
     let jobs = scratch.shared_jobs();
     let first =
-        EmbeddedStorage::open_on_jobs(&scratch.replica("a"), jobs.clone(), quick("a")).unwrap();
+        EmbeddedStorage::open_on_jobs(&scratch.replica("a"), &org(), jobs.clone(), quick("a"))
+            .unwrap();
     std::thread::sleep(Duration::from_millis(1_500));
     assert!(holds(&first), "renewal must keep the lease past its expiry");
     first.append_and_commit_event("dev-a", b"{}").unwrap();
     let second =
-        EmbeddedStorage::open_on_jobs(&scratch.replica("b"), jobs.clone(), quick("b")).unwrap();
+        EmbeddedStorage::open_on_jobs(&scratch.replica("b"), &org(), jobs.clone(), quick("b"))
+            .unwrap();
     assert!(!holds(&second), "a renewed lease must not lapse to another");
 }
 
@@ -156,7 +153,8 @@ fn a_restart_after_a_clean_stop_writes_at_once() {
     let mut slow = quick("first-process");
     slow.ttl = Duration::from_secs(600);
     slow.renew = Duration::from_secs(60);
-    let first = EmbeddedStorage::open_on_jobs(&scratch.replica("a"), jobs.clone(), slow).unwrap();
+    let first =
+        EmbeddedStorage::open_on_jobs(&scratch.replica("a"), &org(), jobs.clone(), slow).unwrap();
     let fence = first.claim_store_writer().unwrap();
     drop(first);
 
@@ -164,7 +162,7 @@ fn a_restart_after_a_clean_stop_writes_at_once() {
     next.ttl = Duration::from_secs(600);
     next.renew = Duration::from_secs(60);
     let started = std::time::Instant::now();
-    let second = EmbeddedStorage::open_on_jobs(&scratch.replica("a"), jobs, next).unwrap();
+    let second = EmbeddedStorage::open_on_jobs(&scratch.replica("a"), &org(), jobs, next).unwrap();
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(second.claim_store_writer().unwrap() > fence);
 }
@@ -180,7 +178,7 @@ fn an_embedded_restart_after_a_crash_writes_at_once() {
         SqliteJobJournal::open(&dir.0.join(grdr_server_config::state_layout::JOBS_FILE)).unwrap();
     let LeaseAcquireOutcome::Acquired(record) = journal
         .acquire_lease(
-            STORE_LEASE_NAME,
+            &grdr_server_config::state_layout::event_store_lease(org().as_str()),
             &LeaseConfig::exclusive(&limits).holder,
             Timestamp::now().as_millisecond(),
             3_600_000,
@@ -195,7 +193,7 @@ fn an_embedded_restart_after_a_crash_writes_at_once() {
     drop(journal);
 
     let started = std::time::Instant::now();
-    let next = EmbeddedStorage::open(&dir.0).unwrap();
+    let next = EmbeddedStorage::open(&dir.0, &org()).unwrap();
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(next.claim_store_writer().unwrap() > fence);
 }
@@ -205,13 +203,15 @@ fn a_lease_left_by_a_crashed_replica_lapses_after_one_expiry() {
     let scratch = Scratch::new("lapse");
     let jobs = scratch.shared_jobs();
     let crashed =
-        EmbeddedStorage::open_on_jobs(&scratch.replica("a"), jobs.clone(), quick("a")).unwrap();
+        EmbeddedStorage::open_on_jobs(&scratch.replica("a"), &org(), jobs.clone(), quick("a"))
+            .unwrap();
     let fence = crashed.claim_store_writer().unwrap();
     // Stop renewing without releasing, as a killed process would.
     crashed.lease.stop_renewing_without_release_for_test();
 
     let next =
-        EmbeddedStorage::open_on_jobs(&scratch.replica("b"), jobs.clone(), quick("b")).unwrap();
+        EmbeddedStorage::open_on_jobs(&scratch.replica("b"), &org(), jobs.clone(), quick("b"))
+            .unwrap();
     assert!(next.claim_store_writer().unwrap() > fence);
     assert!(next.lease.config().ttl < Duration::from_secs(1));
 }
@@ -238,6 +238,7 @@ fn postgres_replicas_share_one_writer_and_fail_over_with_a_higher_fence() {
     let limits = grdr_schema::limits::load_embedded_limits().unwrap();
     let first = EmbeddedStorage::open_on_jobs(
         &scratch.replica("a"),
+        &org(),
         jobs.clone(),
         LeaseConfig::shared(&limits),
     )
@@ -246,7 +247,8 @@ fn postgres_replicas_share_one_writer_and_fail_over_with_a_higher_fence() {
     quick_standby.ttl = Duration::from_millis(600);
     quick_standby.renew = Duration::from_millis(150);
     let second =
-        EmbeddedStorage::open_on_jobs(&scratch.replica("b"), jobs.clone(), quick_standby).unwrap();
+        EmbeddedStorage::open_on_jobs(&scratch.replica("b"), &org(), jobs.clone(), quick_standby)
+            .unwrap();
     assert!(holds(&first));
     assert!(!holds(&second));
     let held = first.claim_store_writer().unwrap();
@@ -279,6 +281,7 @@ fn release_and_immediate_takeover_never_races_background_renewal() {
             holder: holder.into(),
             ttl: Duration::from_millis(500),
             renew: Duration::from_millis(10),
+            start: LeaseStart::AwaitExpiry,
         }
     }
 
@@ -290,6 +293,7 @@ fn release_and_immediate_takeover_never_races_background_renewal() {
         let first = Arc::new(
             EmbeddedStorage::open_on_jobs(
                 &scratch.replica(&holder_a),
+                &org(),
                 jobs.clone(),
                 fast_churn(&holder_a),
             )
@@ -298,6 +302,7 @@ fn release_and_immediate_takeover_never_races_background_renewal() {
         let second = Arc::new(
             EmbeddedStorage::open_on_jobs(
                 &scratch.replica(&holder_b),
+                &org(),
                 jobs.clone(),
                 fast_churn(&holder_b),
             )

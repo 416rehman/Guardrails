@@ -28,7 +28,7 @@ use crate::confirm::ConfirmRequestTarget;
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::device_auth::{EndpointRequest, audit_denial};
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
-use crate::rpc::run_rpc;
+use crate::rpc::run_rpc_ctx;
 use crate::store::AppState;
 
 pub async fn device_checkin(
@@ -79,30 +79,35 @@ where
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
     let signing_state = state.clone();
     let server_time = Timestamp::now();
-    let reply = run_rpc(path, state, request, move |state, req: Req| async move {
-        let model_req = decode_checkin_request(&state.limits, req.into())?;
-        let kind = if endpoint.enrol_token.is_some() {
-            "device.enrol_denied"
-        } else {
-            "device.checkin_denied"
-        };
-        let res = audit_denial(
-            &state,
-            kind,
-            &endpoint,
-            state
-                .checkin_device(&endpoint, model_req, server_time)
-                .await,
-        )
-        .await?;
-        state.bump_revision(CollectionKind::Devices);
-        state.bump_revision(CollectionKind::Agents);
-        state.bump_revision(CollectionKind::McpServers);
-        state.bump_revision(CollectionKind::Artifacts);
-        state.bump_revision(CollectionKind::Users);
-        state.bump_revision(CollectionKind::Keys);
-        Ok((Resp::from(checkin_reply_to_proto(&res)), None))
-    })
+    let reply = run_rpc_ctx(
+        path,
+        state,
+        request,
+        move |state, _auth, req: Req| async move {
+            let model_req = decode_checkin_request(&state.limits, req.into())?;
+            let kind = if endpoint.enrol_token.is_some() {
+                "device.enrol_denied"
+            } else {
+                "device.checkin_denied"
+            };
+            let res = audit_denial(
+                &state,
+                kind,
+                &endpoint,
+                state
+                    .checkin_device(&endpoint, model_req, server_time)
+                    .await,
+            )
+            .await?;
+            state.bump_revision(CollectionKind::Devices);
+            state.bump_revision(CollectionKind::Agents);
+            state.bump_revision(CollectionKind::McpServers);
+            state.bump_revision(CollectionKind::Artifacts);
+            state.bump_revision(CollectionKind::Users);
+            state.bump_revision(CollectionKind::Keys);
+            Ok((Resp::from(checkin_reply_to_proto(&res)), None))
+        },
+    )
     .await;
     sign_checkin_response(&signing_state, &binding, reply, server_time).await
 }

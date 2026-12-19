@@ -106,8 +106,14 @@ async fn read_method(
                 .findings
                 .iter()
                 .filter(|f| {
-                    org_owns_record(&guard, &auth.tenant_id, &f.session_id, &f.device_id, local)
-                        && is_self_lineage(auth, Some(&f.session_id), Some(&f.agent_name))
+                    org_owns_record(
+                        &guard,
+                        &auth.tenant_id,
+                        state.org_id().as_str(),
+                        &f.session_id,
+                        &f.device_id,
+                        local,
+                    ) && is_self_lineage(auth, Some(&f.session_id), Some(&f.agent_name))
                 })
                 .count();
             Ok(json!({

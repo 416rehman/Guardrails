@@ -15,9 +15,12 @@ use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 
 use crate::auth::{
     AuthContext, AuthLayerState, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, ConfirmAuditFlag,
-    DEFAULT_TENANT, OPERATOR_ADMIN_ID, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
-    VerifiedConfirmEvidence, constant_time_eq,
+    DEVICE_CHECKIN, DEVICE_INGEST, ENROLL_HEADER, OPERATOR_ADMIN_ID, PrincipalIdentity,
+    PrincipalKind, ServerSecurityConfig, VerifiedConfirmEvidence, bearer_token, constant_time_eq,
+    is_operator_credential, single_header,
 };
+use grdr_server_config::valid_bearer_token;
+use grdr_wire::device_request::ENROL_DEVICE_PATH;
 
 impl ConfirmAssertion {
     pub(crate) fn nonce(&self) -> Option<&str> {
@@ -203,6 +206,7 @@ pub(crate) fn resolve_console_principal(
     security: &ServerSecurityConfig,
     token: &str,
     headers: &HeaderMap,
+    bootstrap_org: &grdr_ports::OrgId,
 ) -> Option<AuthContext> {
     let hdr_confirm = parse_confirm_assertion(headers, ConfirmAssertion::None);
     if let Some(expected) = security.api_token.as_deref()
@@ -210,7 +214,7 @@ pub(crate) fn resolve_console_principal(
     {
         return Some(AuthContext {
             principal_id: CONSOLE_ADMIN_ID.into(),
-            tenant_id: DEFAULT_TENANT.into(),
+            tenant_id: bootstrap_org.as_str().into(),
             plane: AuthPlane::Console,
             kind: PrincipalKind::ServiceAccount,
             roles: crate::access::all_builtin_roles(Realm::Console),
@@ -278,6 +282,82 @@ fn configured_context(
         sponsor: None,
         confirmation: parse_confirm_assertion(headers, id.assurance.clone()),
     }
+}
+
+pub(crate) fn resolve_enrolment_principal(
+    security: &ServerSecurityConfig,
+    headers: &HeaderMap,
+    bootstrap_org: &grdr_ports::OrgId,
+    path: &str,
+) -> Option<AuthContext> {
+    if !matches!(path, ENROL_DEVICE_PATH | DEVICE_CHECKIN | DEVICE_INGEST) {
+        return None;
+    }
+    let permission = grdr_proto::common::find_method(path)?.permission;
+    let has_enrolment_header = headers.contains_key(ENROLL_HEADER);
+    let token = if has_enrolment_header {
+        single_header(headers, ENROLL_HEADER)?.trim()
+    } else {
+        bearer_token(headers)?
+    };
+    if !valid_bearer_token(token) || is_operator_credential(security, token) {
+        return None;
+    }
+    let (principal_id, tenant_id, kind, roles) = if security
+        .enroll_token
+        .as_deref()
+        .is_some_and(|expected| constant_time_eq(expected, token))
+    {
+        (
+            "device-enroller",
+            bootstrap_org.as_str(),
+            PrincipalKind::ServiceAccount,
+            vec!["owner".to_owned()],
+        )
+    } else if has_enrolment_header {
+        let principal = security.principal_for_token(token, AuthPlane::Console)?;
+        let catalogue = grdr_schema::access::catalogue().ok()?;
+        let allowed = principal.roles.iter().any(|role| {
+            catalogue.role(role).is_some_and(|builtin| {
+                builtin.realm == Realm::Console
+                    && builtin
+                        .permissions
+                        .iter()
+                        .any(|perm| perm == crate::access::perm::DEVICE_ENROL || perm == permission)
+            })
+        });
+        if !allowed {
+            return None;
+        }
+        (
+            principal.principal_id.as_str(),
+            principal.tenant_id.as_str(),
+            principal.kind,
+            principal.roles.clone(),
+        )
+    } else {
+        return None;
+    };
+    if has_enrolment_header && headers.contains_key(header::AUTHORIZATION) {
+        let bearer = bearer_token(headers)?;
+        if !constant_time_eq(bearer, token)
+            && (is_operator_credential(security, bearer)
+                || !resolve_console_principal(security, bearer, headers, bootstrap_org)
+                    .is_some_and(|principal| principal.tenant_id == tenant_id))
+        {
+            return None;
+        }
+    }
+    Some(AuthContext {
+        principal_id: principal_id.into(),
+        tenant_id: tenant_id.into(),
+        plane: AuthPlane::Console,
+        kind,
+        roles,
+        token_scopes: Some(vec![permission.into()]),
+        sponsor: None,
+        confirmation: ConfirmAssertion::None,
+    })
 }
 
 pub(crate) fn parse_confirm_assertion(
@@ -380,12 +460,7 @@ pub(crate) async fn with_step_up_proof(
         if_match,
         body_sha256: &body_sha256,
     };
-    let step_up_kv = if ctx.plane == AuthPlane::Operator {
-        &auth_state.app.operator_kv
-    } else {
-        &auth_state.app.kv
-    };
-    if crate::step_up::proves_step_up(step_up_kv, &ctx, public_key, &parts.headers, scope) {
+    if crate::step_up::proves_step_up(auth_state.kv(), &ctx, public_key, &parts.headers, scope) {
         let chal = parts
             .headers
             .get(crate::step_up::CHALLENGE_HEADER)

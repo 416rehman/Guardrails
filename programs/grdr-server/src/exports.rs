@@ -21,23 +21,6 @@ pub struct OcsfProduct {
     pub version: &'static str,
 }
 
-fn ocsf_product() -> OcsfProduct {
-    let (name, vendor_name) = grdr_schema::brand::embedded().map_or(
-        (grdr_strings::BRAND_NAME, grdr_strings::BRAND_SHORT_NAME),
-        |brand| {
-            (
-                brand.identity.product_name.as_str(),
-                brand.identity.short_name.as_str(),
-            )
-        },
-    );
-    OcsfProduct {
-        name,
-        vendor_name,
-        version: env!("CARGO_PKG_VERSION"),
-    }
-}
-
 #[derive(Debug, Serialize)]
 pub struct OcsfMetadata {
     pub version: &'static str,
@@ -164,6 +147,23 @@ pub enum AuditJsonlRecord<'a> {
     AuditEntry {
         entry: &'a AuditEntry,
     },
+}
+
+fn ocsf_product() -> OcsfProduct {
+    let (name, vendor_name) = grdr_schema::brand::embedded().map_or(
+        (grdr_strings::BRAND_NAME, grdr_strings::BRAND_SHORT_NAME),
+        |brand| {
+            (
+                brand.identity.product_name.as_str(),
+                brand.identity.short_name.as_str(),
+            )
+        },
+    );
+    OcsfProduct {
+        name,
+        vendor_name,
+        version: env!("CARGO_PKG_VERSION"),
+    }
 }
 
 fn receipt_attempt_key(receipt: &DecisionReceipt) -> (&str, &str, &str) {
@@ -491,6 +491,7 @@ mod tests {
     #[test]
     fn ocsf_export_surfaces_finding_class_other_label() {
         let finding = Finding {
+            organisation: None,
             id: "fnd-oth".into(),
             session_id: "s1".into(),
             device_id: "d1".into(),

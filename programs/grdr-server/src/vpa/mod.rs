@@ -20,16 +20,15 @@ use grdr_model::{CodedError, PolicyPack};
 use grdr_ports::OrgId;
 
 pub(crate) use declared::{VpaInstance, VpaVendor};
-pub use declared::{VpaInstanceSpec, declared_instances};
+pub use declared::{VpaInstanceSpec, declared_instance_orgs, declared_instances_scoped};
+pub(crate) use declared::{duplicate_instance, instance_owners};
 
-use crate::auth::DEFAULT_TENANT;
 use crate::http_routes::{
     ListenerKind, OwnerModule, RouteBinding, RouteHandlerTable, RoutePlane, RouteTableError,
     binding_from_table, ids_from_table, mount_owner_routes,
 };
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
-use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::outbox::tuning::tuning;
 
 const HANDLERS: RouteHandlerTable<AppState> = &[
@@ -110,9 +109,23 @@ impl AppState {
         self.vpa.evaluation_packs(&self.inner.read().await.packs)
     }
 
+    /// Reads the vendor hooks named by the operator's VPA instances file for this organisation.
+    pub(crate) fn declared_vpa_instances(&self) -> Result<Vec<VpaInstanceSpec>, CodedError> {
+        let multi_org = self.outbox_mode() == crate::store::OutboxMode::Shared;
+        declared_instances_scoped(self.org_id(), multi_org)
+    }
+
     /// Starts answering the vendor hooks the operator declared.
     pub fn start_vpa_hooks(&self, instances: Vec<VpaInstanceSpec>) -> Result<usize, CodedError> {
         self.vpa.load(instances)
+    }
+
+    pub(crate) fn vpa_instance_ids(&self) -> Vec<String> {
+        self.vpa
+            .instances
+            .get()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
     }
 }
 
@@ -123,7 +136,7 @@ impl Context {
             .instance(instance_id)
             .ok_or(Refusal(StatusCode::NOT_FOUND))?;
         let worker = OutboxWorker::for_app_state(state).map_err(internal)?;
-        let org = resolve_org_id(DEFAULT_TENANT).map_err(internal)?;
+        let org = state.org_id().clone();
         Ok(Self {
             instance,
             worker,

@@ -15,6 +15,7 @@ const ROOT = resolve(import.meta.dirname, "..");
 const COMPOSE_FILE = "deploy/compose/ha.yml";
 const OWNER = "grdr";
 const RUNTIME = "grdr_runtime";
+const OPERATOR = "grdr_operator";
 const READY_TIMEOUT_MS = 90_000;
 const READY_POLL_MS = 500;
 const APPLY_SCHEMA = ["-p", "grdr-rel-postgres", "--test", "live_provision", "--", "--ignored", "apply_the_schema_for_a_live_suite"];
@@ -148,11 +149,13 @@ function main() {
   const name = `grdr-postgres-live-${process.pid}`;
   const ownerPassword = randomBytes(18).toString("hex");
   const runtimePassword = randomBytes(18).toString("hex");
+  const operatorPassword = randomBytes(18).toString("hex");
   const caFile = join(certDir, "ca.pem");
   try {
     writeCertificates(certDir);
     const port = startPostgres(name, image, certDir, ownerPassword);
     psql(name, "postgres", `CREATE ROLE ${RUNTIME} LOGIN PASSWORD '${runtimePassword}'`);
+    psql(name, "postgres", `CREATE ROLE ${OPERATOR} LOGIN PASSWORD '${operatorPassword}'`);
     for (const suite of SUITES) {
       psql(name, "postgres", `CREATE DATABASE ${suite.database}`);
       psql(name, suite.database, [
@@ -160,21 +163,34 @@ function main() {
         `GRANT USAGE ON SCHEMA public TO ${RUNTIME}`,
         `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${RUNTIME}`,
         `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${RUNTIME}`,
+        `GRANT CONNECT ON DATABASE ${suite.database} TO ${OPERATOR}`,
+        `GRANT USAGE ON SCHEMA public TO ${OPERATOR}`,
       ].join("; "));
       const at = { port, database: suite.database, caFile };
       const runtimeDsn = dsn({ ...at, user: RUNTIME, password: runtimePassword });
+      const operatorDsn = dsn({ ...at, user: OPERATOR, password: operatorPassword });
       const suiteEnv = {
         ...process.env,
         GRDR_TEST_POSTGRES_DSN: runtimeDsn,
+        GRDR_TEST_OPERATOR_POSTGRES_DSN: operatorDsn,
         GRDR_TEST_PG_DSN: dsn({ ...at, user: OWNER, password: ownerPassword }),
       };
-      for (const args of [APPLY_SCHEMA, suite.cargo]) {
-        const output = run("cargo", ["test", "--locked", ...args], {
+      {
+        const output = run("cargo", ["test", "--locked", ...APPLY_SCHEMA], {
           env: suiteEnv,
           capture: true,
           label: `cargo test (${suite.database})`,
         });
-        if (passedCount(output) === 0) throw new Error(`no test ran for ${suite.database}: ${args.join(" ")}`);
+        if (passedCount(output) === 0) throw new Error(`no test ran for ${suite.database}: ${APPLY_SCHEMA.join(" ")}`);
+      }
+      psql(name, suite.database, `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE organisation, operator_kv TO ${OPERATOR}`);
+      {
+        const output = run("cargo", ["test", "--locked", ...suite.cargo], {
+          env: suiteEnv,
+          capture: true,
+          label: `cargo test (${suite.database})`,
+        });
+        if (passedCount(output) === 0) throw new Error(`no test ran for ${suite.database}: ${suite.cargo.join(" ")}`);
       }
     }
   } finally {

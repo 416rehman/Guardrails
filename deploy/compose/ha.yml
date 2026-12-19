@@ -17,6 +17,7 @@ x-grdr-server-environment: &grdr-server-environment
   GRDR_BACKUP_BUCKET: "${GRDR_BACKUP_BUCKET:-grdr-backup}"
   GRDR_OBJECT_STORE_PATH_STYLE: "${GRDR_OBJECT_STORE_PATH_STYLE:-true}"
   GRDR_POSTGRES_DSN: ${GRDR_POSTGRES_DSN:?set GRDR_POSTGRES_DSN with sslmode=verify-full}
+  GRDR_OPERATOR_POSTGRES_DSN: ${GRDR_OPERATOR_POSTGRES_DSN:?set the organisation directory role DSN}
   GRDR_OUTBOX_KEY_FILE: /run/secrets/grdr_outbox_key
   GRDR_API_TOKEN: ${GRDR_API_TOKEN:?set GRDR_API_TOKEN before starting ha compose}
   GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?set GRDR_OPERATOR_TOKEN before starting ha compose}

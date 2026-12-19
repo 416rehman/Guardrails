@@ -73,6 +73,21 @@ pub(crate) struct LiveCheckInOutcome {
     pub(crate) response_body: Vec<u8>,
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct ReportUpdateDirective {
+    pub(crate) server_url: Option<String>,
+    #[serde(default)]
+    pub(crate) resolved_ips: Vec<IpAddr>,
+    pub(crate) report: grdr_model::update::UpdateReport,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct FetchCommandsDirective {
+    pub(crate) server_url: Option<String>,
+    #[serde(default)]
+    pub(crate) resolved_ips: Vec<IpAddr>,
+}
+
 pub(crate) fn validate_worker_config(
     config: &crate::worker::UplinkWorkerConfig,
     now_wall_s: i64,
@@ -335,21 +350,6 @@ pub(crate) fn execute_live_flush_batch(
     )?;
     check_and_record_replay(seen_digests, &req_headers.request_sig_digest_b64)?;
     apply_connect_ingest_ack(watermarks, lane, batch.max_seq, expected_count, &body)
-}
-
-#[derive(serde::Deserialize)]
-pub(crate) struct ReportUpdateDirective {
-    pub(crate) server_url: Option<String>,
-    #[serde(default)]
-    pub(crate) resolved_ips: Vec<IpAddr>,
-    pub(crate) report: grdr_model::update::UpdateReport,
-}
-
-#[derive(serde::Deserialize)]
-pub(crate) struct FetchCommandsDirective {
-    pub(crate) server_url: Option<String>,
-    #[serde(default)]
-    pub(crate) resolved_ips: Vec<IpAddr>,
 }
 
 #[allow(clippy::too_many_arguments)]

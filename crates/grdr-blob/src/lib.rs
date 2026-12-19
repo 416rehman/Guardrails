@@ -56,4 +56,24 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn filesystem_blob_refuses_an_alias_to_another_organisation() {
+        let dir = std::env::temp_dir().join(format!("grdr-blob-alias-{}", uuid::Uuid::now_v7()));
+        let blobs = FilesystemBlobStore::open(&dir).unwrap();
+        let a = SingleCtx::new(OrgId::new("org_a").unwrap());
+        let b = SingleCtx::new(OrgId::new("org_b").unwrap());
+        let a_path = TenantPath::parse(&a, "document").unwrap();
+        blobs.put(&a, &a_path, b"private").unwrap();
+        std::os::unix::fs::symlink(dir.join("org=org_a"), dir.join("org=org_b")).unwrap();
+
+        let b_path = TenantPath::parse(&b, "document").unwrap();
+        let b_read = TenantCtx::Single(b.clone());
+        assert!(blobs.get(&b_read, &b_path).is_err());
+        assert!(blobs.list(&b_read, b_path.relative()).is_err());
+        assert!(blobs.delete(&b, &b_path).is_err());
+        assert!(blobs.get(&TenantCtx::Single(a), &a_path).unwrap().is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

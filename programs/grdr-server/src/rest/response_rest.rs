@@ -149,7 +149,6 @@ pub async fn decide_approval(
     if let Err(err) = state.require_approval_decider(&auth, id).await {
         return api_error_json_response(&err);
     }
-    let actor = auth.principal_id.clone();
     match state
         .decide_approval_as(
             id,
@@ -157,7 +156,6 @@ pub async fn decide_approval(
                 approve: req.approve,
                 scope: Some(GrantScope::Once),
                 note: req.note,
-                actor: Some(actor),
             },
             &auth,
         )
@@ -191,7 +189,7 @@ pub async fn list_deployment_keys(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let keys = match state.deployment_keys(&auth.tenant_id) {
@@ -207,7 +205,7 @@ pub async fn get_deployment_key(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let found = match state.deployment_keys(&auth.tenant_id) {
@@ -233,7 +231,11 @@ pub async fn create_deployment_key(
     Extension(auth): Extension<AuthContext>,
     Json(req): Json<CreateDeploymentKeyRequest>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
+    if let Err(err) = authorize_org_rest(
+        &state,
+        &auth,
+        RestPolicy::human_write(AssuranceRule::Confirmed),
+    ) {
         return api_error_json_response(&err);
     }
     match state
@@ -268,7 +270,9 @@ pub async fn delete_deployment_key(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::human_write(AssuranceRule::Typed)) {
+    if let Err(err) =
+        authorize_org_rest(&state, &auth, RestPolicy::human_write(AssuranceRule::Typed))
+    {
         return api_error_json_response(&err);
     }
     match state.revoke_deployment_key_as(&auth, &id).await {

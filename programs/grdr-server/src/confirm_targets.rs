@@ -28,6 +28,11 @@ use grdr_proto::api::operator::{
     ResetTargetBreakerRequest, RollbackConfigRevisionRequest, RunBackupDrillRequest,
     RunUpgradePreflightRequest, StageConfigRevisionRequest,
 };
+use grdr_proto::api::operator_organisation::{
+    CancelOrganisationDeletionRequest, CreateOrganisationRequest, DeleteOrganisationRequest,
+    GetOrganisationRequest, ListOrganisationsRequest, ResumeOrganisationRequest,
+    SuspendOrganisationRequest,
+};
 use grdr_proto::api::operator_support::{
     ApproveBreakGlassRequest, EndSupportAccessRequest, GetOrganisationOverviewRequest,
     ListOrganisationAuditEventsRequest, ListSupportGrantsRequest, RequestSupportAccessRequest,
@@ -71,7 +76,6 @@ use crate::confirm::{
     CODE_CONFIRM_CONSEQUENCE_REQUIRED, CODE_CONFIRM_PROPOSE_REQUIRED, CODE_CONFIRM_QUORUM_REQUIRED,
     CODE_CONFIRM_TYPED_REQUIRED, ConfirmRequestTarget,
 };
-use crate::store::AppState;
 use crate::store::kv::DurableKv;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +189,12 @@ impl_non_typed_confirm_target!(
     RunBackupDrillRequest,
     GetServerCertificateRotationRequest,
     ApproveServerCertificateSwitchRequest,
+    CreateOrganisationRequest,
+    GetOrganisationRequest,
+    ListOrganisationsRequest,
+    SuspendOrganisationRequest,
+    ResumeOrganisationRequest,
+    CancelOrganisationDeletionRequest,
     RequestSupportAccessRequest,
     ApproveBreakGlassRequest,
     EndSupportAccessRequest,
@@ -305,6 +315,16 @@ impl ConfirmRequestTarget for RevokeDeploymentKeyRequest {
     }
 }
 
+impl ConfirmRequestTarget for DeleteOrganisationRequest {
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        format!("Delete organisation {}", self.organisation_id)
+    }
+
+    fn expected_typed_name(&self) -> Option<String> {
+        Some(self.organisation_id.trim().to_owned()).filter(|s| !s.is_empty())
+    }
+}
+
 impl ConfirmRequestTarget for SetKillSwitchRequest {
     fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
         let action = if self.action == KillAction::Release as i32 {
@@ -360,11 +380,11 @@ pub(crate) fn preview_json_response(preview: &ConfirmPreviewOut) -> axum::respon
     resp
 }
 
-pub(crate) fn plane_kv(state: &AppState, plane: AuthPlane) -> &DurableKv {
-    match plane {
-        AuthPlane::Operator => &state.operator_kv,
-        AuthPlane::Console | AuthPlane::Device => &state.kv,
-    }
+pub(crate) fn plane_kv<S: crate::rpc::RpcState + ?Sized>(
+    state: &S,
+    plane: AuthPlane,
+) -> &DurableKv {
+    state.confirm_kv(plane)
 }
 
 pub(crate) fn plane_label(plane: AuthPlane) -> &'static str {

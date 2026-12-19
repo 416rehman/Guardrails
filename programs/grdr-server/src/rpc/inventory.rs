@@ -45,7 +45,7 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
         state,
         request,
         |state, auth, req: ListDevicesRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let (devices, identity_mode) = state
                 .devices_in_filtered(&auth.tenant_id, &req.filter)
                 .await?;
@@ -87,7 +87,7 @@ pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) 
         state,
         request,
         |state, auth, req: ListAgentsRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let rows = state.agent_rows_in(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
@@ -134,7 +134,7 @@ pub async fn list_mcp_servers(State(state): State<AppState>, request: Request<Bo
         state,
         request,
         |state, auth, req: ListMcpServersRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let rows = state.mcp_rows_in(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
@@ -181,7 +181,7 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
         state,
         request,
         |state, auth, req: ListArtifactsRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let (artifacts, identity_mode) = state
                 .artifacts_in_filtered(&auth.tenant_id, &req.filter)
                 .await?;
@@ -223,7 +223,7 @@ pub async fn get_connect_config(State(state): State<AppState>, request: Request<
         state,
         request,
         |state, auth, _req: GetConnectConfigRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let rev = revision_for_ctx(
                 &state,
                 &auth,
@@ -246,7 +246,7 @@ pub async fn create_deployment_key(
         state,
         request,
         |state, auth, req: CreateDeploymentKeyRequest| async move {
-            require_device_administrator(&auth)?;
+            require_device_administrator(&state, &auth)?;
             let mut out = state
                 .create_deployment_key_as(
                     &auth,
@@ -284,7 +284,7 @@ pub async fn revoke_deployment_key(
         state,
         request,
         |state, auth, req: RevokeDeploymentKeyRequest| async move {
-            require_device_administrator(&auth)?;
+            require_device_administrator(&state, &auth)?;
             let key = state.revoke_deployment_key_as(&auth, &req.id).await?;
             state.bump_revision(CollectionKind::ConnectConfig);
             state.bump_revision(CollectionKind::AuditEvents);
@@ -305,7 +305,7 @@ pub async fn render_mdm_config(State(state): State<AppState>, request: Request<B
         state,
         request,
         |state, auth, req: RenderMdmConfigRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let format = proto_to_mdm_format(req.format).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,

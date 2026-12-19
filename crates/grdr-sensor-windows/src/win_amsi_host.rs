@@ -74,6 +74,7 @@ pub fn tamper_state_to_finding(
         .map(|b| b.amsi_display_name)
         .unwrap_or_else(|_| "amsi-provider".to_string());
     Some(Finding {
+        organisation: None,
         id: format!("fnd-amsi-unreg-{}", Timestamp::now().as_second()),
         title: "AMSI provider self-unregistered after repeated host faults".to_string(),
         class: FindingClass::Tamper,
@@ -99,6 +100,7 @@ pub fn amsi_fault_report_finding(
 ) -> Finding {
     let detected_at = Timestamp::now();
     Finding {
+        organisation: None,
         id: format!(
             "fnd-amsi-fault-{reporting_pid}-{}",
             detected_at.as_nanosecond()

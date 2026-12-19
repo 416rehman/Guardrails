@@ -126,8 +126,18 @@ async fn a_full_destination_queue_refuses_new_work_and_never_stops_other_organis
     let url = counting_server_url(&hits).await;
     let state = AppState::init(StorageBackend::Memory, true).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let full = OrgId::new("org_a_full").expect("org");
-    let healthy = OrgId::new("org_b_healthy").expect("org");
+    let full = state.org_id().clone();
+    let second = crate::store::organisation::Organisation::new(
+        "Healthy Co",
+        crate::store::organisation::OwnerOfRecord::Customer,
+        "operator-admin".to_owned(),
+    )
+    .expect("organisation");
+    state
+        .organisation_directory
+        .insert_test_organisation(&second)
+        .expect("second organisation");
+    let healthy = second.id.clone();
     for org in [&full, &healthy] {
         worker
             .register_local_destination(org, webhook(url.clone(), false))

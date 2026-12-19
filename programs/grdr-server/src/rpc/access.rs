@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::auth::{AuthContext, AuthPlane};
 use crate::connect_error::ApiError;
-use crate::store::AppState;
+use crate::rpc::RpcState;
 use crate::store::access_audit::{AccessChannel, AccessRead};
 
 const TARGET_MAX_CHARS: usize = 160;
@@ -38,7 +38,7 @@ pub(crate) struct SensitiveRead<'a> {
 /// Appends the read's access record before its data leaves the server; `Err` refuses the read.
 #[cfg(test)]
 pub(crate) fn record_sensitive_read(
-    state: &AppState,
+    state: &impl RpcState,
     desc: &MethodDescriptor,
     auth: &AuthContext,
     request_id: Option<&str>,
@@ -63,8 +63,8 @@ pub(crate) fn record_sensitive_read(
 
 /// Appends the read's access record under an explicit customer organisation identifier while
 /// preserving `auth.plane == AuthPlane::Operator` routing to the operator audit stream.
-pub(crate) fn record_sensitive_read_for(
-    state: &AppState,
+pub(crate) fn record_sensitive_read_for<S: RpcState + ?Sized>(
+    state: &S,
     desc: &MethodDescriptor,
     auth: &AuthContext,
     read: SensitiveRead<'_>,
@@ -87,7 +87,7 @@ pub(crate) fn record_sensitive_read_for(
 
 /// Removes a just-written access record when post-audit commit fails so neither audit trail
 /// retains a record for a refused read.
-pub(crate) fn rollback_sensitive_read(state: &AppState, entry: AccessAuditEntry) {
+pub(crate) fn rollback_sensitive_read<S: RpcState + ?Sized>(state: &S, entry: AccessAuditEntry) {
     if let Err(err) = state.delete_access_record(entry.operator, &entry.key) {
         tracing::error!(
             code = %err.code,

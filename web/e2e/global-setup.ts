@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,6 +12,8 @@ const HEALTH_PATH = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encod
 const LIST_DEVICES_PATH = "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices";
 const EVALUATE_PATH = "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate";
 const LIST_APPROVALS_PATH = "/grdr.api.response.v1alpha1.ResponseService/ListApprovals";
+const GET_PROVIDER_WORKSPACE_PATH =
+  "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace";
 const STARTUP_TIMEOUT_MS = 30_000;
 const POLL_INTERVAL_MS = 250;
 
@@ -117,8 +119,12 @@ async function rpcJson(
   return Object.fromEntries(Object.entries(parsed));
 }
 
-async function ensureMinimumSeedData(baseUrl: string, token: string): Promise<void> {
-  const listRes = await rpcJson(baseUrl, LIST_DEVICES_PATH, { pageSize: 10 }, token);
+async function ensureMinimumSeedData(
+  baseUrl: string,
+  consoleToken: string,
+  evaluateToken: string,
+): Promise<void> {
+  const listRes = await rpcJson(baseUrl, LIST_DEVICES_PATH, { pageSize: 10 }, consoleToken);
   const existingDevices = Array.isArray(listRes.devices) ? listRes.devices : [];
   if (existingDevices.length < 3) {
     throw new Error(
@@ -133,7 +139,7 @@ async function ensureMinimumSeedData(baseUrl: string, token: string): Promise<vo
       pageSize: 10,
       filter: 'status = "pending"',
     },
-    token,
+    consoleToken,
   );
   const pending = Array.isArray(approvalsRes.approvals) ? approvalsRes.approvals : [];
   if (pending.length === 0) {
@@ -149,32 +155,59 @@ async function ensureMinimumSeedData(baseUrl: string, token: string): Promise<vo
         target: "~/.ssh/id_rsa",
         summary: "Seed pending approval for QA",
       },
-      token,
+      evaluateToken,
     );
   }
+}
+
+function restrictWindowsPrivateFile(filePath: string): void {
+  const whoamiOut = execFileSync("whoami", ["/user", "/fo", "csv", "/nh"], {
+    encoding: "utf8",
+  });
+  const sidMatch = whoamiOut.match(/S-1-[0-9-]+/);
+  if (!sidMatch) {
+    throw new Error("Unable to resolve current Windows user SID for private E2E file ACL");
+  }
+  execFileSync(
+    "icacls",
+    [
+      filePath,
+      "/inheritance:r",
+      "/grant:r",
+      "*S-1-5-18:(F)",
+      "*S-1-5-32-544:(F)",
+      `*${sidMatch[0]}:(F)`,
+    ],
+    { stdio: "pipe" },
+  );
+}
+
+async function stopServerProcess(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null) {
+    return;
+  }
+  const exited = new Promise<void>((resolveExit) => {
+    child.once("exit", () => resolveExit());
+  });
+  child.kill("SIGTERM");
+  await Promise.race([
+    exited,
+    new Promise<void>((resolveTimeout) => {
+      setTimeout(() => {
+        if (child.exitCode === null) {
+          child.kill("SIGKILL");
+        }
+        resolveTimeout();
+      }, 5_000);
+    }),
+  ]);
 }
 
 async function stopServerAndCleanup(
   child: ChildProcess,
   dataDir: string,
 ): Promise<void> {
-  if (child.exitCode === null) {
-    const exited = new Promise<void>((resolveExit) => {
-      child.once("exit", () => resolveExit());
-    });
-    child.kill("SIGTERM");
-    await Promise.race([
-      exited,
-      new Promise<void>((resolveTimeout) => {
-        setTimeout(() => {
-          if (child.exitCode === null) {
-            child.kill("SIGKILL");
-          }
-          resolveTimeout();
-        }, 5_000);
-      }),
-    ]);
-  }
+  await stopServerProcess(child);
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
@@ -196,71 +229,138 @@ async function startEphemeralServer(
   baseUrl: string;
   operatorBaseUrl: string;
   consoleToken: string;
+  evaluateToken: string;
   deploymentId: string;
   operatorToken: string;
   child: ChildProcess;
   dataDir: string;
 }> {
-  const consolePort = await reserveEphemeralPort();
-  const operatorPort = await reserveEphemeralPort();
-  const bindAddr = `127.0.0.1:${consolePort}`;
-  const operatorBindAddr = `127.0.0.1:${operatorPort}`;
-  const baseUrl = `http://${bindAddr}`;
-  const operatorBaseUrl = `http://${operatorBindAddr}`;
   const consoleToken = `e2e-console-${randomBytes(16).toString("hex")}`;
+  const evaluateToken = `e2e-eval-${randomBytes(16).toString("hex")}`;
   const operatorToken = `e2e-operator-${randomBytes(16).toString("hex")}`;
   const dataDir = mkdtempSync(join(tmpdir(), "grdr-e2e-"));
-  const stderrTail: string[] = [];
 
-  const cliArgs = [
-    "--bind",
-    bindAddr,
-    "--operator-bind",
-    operatorBindAddr,
-    "--profile",
-    "embedded",
-    "--data-dir",
-    dataDir,
-    "--web-dir",
-    webDistDir,
-    "--api-token",
-    consoleToken,
-    "--operator-token",
-    operatorToken,
-    "--demo-seed",
-  ];
-  if (operatorWebDistDir) {
-    cliArgs.push("--operator-web-dir", operatorWebDistDir);
-  }
-
-  const child = spawn(serverBin, cliArgs, {
-    cwd: repoRoot,
-    stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      RUST_LOG: process.env.RUST_LOG ?? "grdr_server=warn,tower_http=warn",
-    },
-  });
-
-  const pushLog = (chunk: Buffer) => {
-    stderrTail.push(chunk.toString("utf8"));
-    if (stderrTail.length > 40) {
-      stderrTail.shift();
+  const spawnInstance = async (extraArgs: string[]) => {
+    const consolePort = await reserveEphemeralPort();
+    const operatorPort = await reserveEphemeralPort();
+    const bindAddr = `127.0.0.1:${consolePort}`;
+    const operatorBindAddr = `127.0.0.1:${operatorPort}`;
+    const baseUrl = `http://${bindAddr}`;
+    const operatorBaseUrl = `http://${operatorBindAddr}`;
+    const stderrTail: string[] = [];
+    const cliArgs = [
+      "--bind",
+      bindAddr,
+      "--operator-bind",
+      operatorBindAddr,
+      "--profile",
+      "embedded",
+      "--data-dir",
+      dataDir,
+      "--web-dir",
+      webDistDir,
+      "--api-token",
+      consoleToken,
+      "--operator-token",
+      operatorToken,
+      "--demo-seed",
+      ...extraArgs,
+    ];
+    if (operatorWebDistDir) {
+      cliArgs.push("--operator-web-dir", operatorWebDistDir);
+    }
+    const child = spawn(serverBin, cliArgs, {
+      cwd: repoRoot,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        RUST_LOG: process.env.RUST_LOG ?? "grdr_server=warn,tower_http=warn",
+      },
+    });
+    const pushLog = (chunk: Buffer) => {
+      stderrTail.push(chunk.toString("utf8"));
+      if (stderrTail.length > 40) {
+        stderrTail.shift();
+      }
+    };
+    child.stdout?.on("data", pushLog);
+    child.stderr?.on("data", pushLog);
+    try {
+      await waitForServerReady(baseUrl, child, stderrTail);
+      if (operatorWebDistDir) {
+        await waitForServerReady(operatorBaseUrl, child, stderrTail);
+      }
+      return { baseUrl, operatorBaseUrl, child };
+    } catch (err) {
+      await stopServerProcess(child);
+      throw err;
     }
   };
-  child.stdout?.on("data", pushLog);
-  child.stderr?.on("data", pushLog);
 
+  let activeChild: ChildProcess | null = null;
   try {
-    await waitForServerReady(baseUrl, child, stderrTail);
-    if (operatorWebDistDir) {
-      await waitForServerReady(operatorBaseUrl, child, stderrTail);
+    const bootstrap = await spawnInstance([]);
+    activeChild = bootstrap.child;
+    const ws = await rpcJson(
+      bootstrap.baseUrl,
+      GET_PROVIDER_WORKSPACE_PATH,
+      {},
+      consoleToken,
+    );
+    const orgId = String(ws.actingAsOrgId ?? ws.acting_as_org_id ?? "").trim();
+    if (!orgId) {
+      throw new Error("GetProviderWorkspace returned empty actingAsOrgId during E2E bootstrap");
     }
-    await ensureMinimumSeedData(baseUrl, consoleToken);
+    await stopServerProcess(bootstrap.child);
+    activeChild = null;
+
+    const principalsPath = join(dataDir, "principals.json");
+    const tokenSha256 = createHash("sha256").update(evaluateToken, "utf8").digest("hex");
+    writeFileSync(
+      principalsPath,
+      JSON.stringify(
+        {
+          schema: "grdr.principals.v1alpha1",
+          principals: [
+            {
+              id: "e2e-agent-requester",
+              tenant: orgId,
+              plane: "console",
+              roles: ["gateway"],
+              token_sha256: tokenSha256,
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      { mode: 0o600 },
+    );
+    if (process.platform === "win32") {
+      restrictWindowsPrivateFile(principalsPath);
+    } else {
+      chmodSync(principalsPath, 0o600);
+    }
+
+    const run = await spawnInstance(["--principals-file", principalsPath]);
+    activeChild = run.child;
+    await ensureMinimumSeedData(run.baseUrl, consoleToken, evaluateToken);
     const deploymentId = readFileSync(join(dataDir, "deployment.id"), "utf8").trim();
-    return { baseUrl, operatorBaseUrl, consoleToken, deploymentId, operatorToken, child, dataDir };
+    return {
+      baseUrl: run.baseUrl,
+      operatorBaseUrl: run.operatorBaseUrl,
+      consoleToken,
+      evaluateToken,
+      deploymentId,
+      operatorToken,
+      child: run.child,
+      dataDir,
+    };
   } catch (err) {
-    await stopServerAndCleanup(child, dataDir);
+    if (activeChild) {
+      await stopServerProcess(activeChild);
+    }
+    rmSync(dataDir, { recursive: true, force: true });
     throw err;
   }
 }
@@ -268,9 +368,10 @@ async function startEphemeralServer(
 export default async function globalSetup(): Promise<() => Promise<void>> {
   const externalUrl = process.env.GRDR_E2E_BASE_URL?.trim();
   const externalToken = process.env.GRDR_E2E_CONSOLE_TOKEN?.trim() ?? "";
+  const externalEvalToken = process.env.GRDR_E2E_EVALUATE_TOKEN?.trim() || externalToken;
   if (externalUrl) {
     await waitForServerReady(externalUrl, null, []);
-    await ensureMinimumSeedData(externalUrl, externalToken);
+    await ensureMinimumSeedData(externalUrl, externalToken, externalEvalToken);
     return async () => {};
   }
 
@@ -294,6 +395,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   );
   process.env.GRDR_E2E_BASE_URL = srv.baseUrl;
   process.env.GRDR_E2E_CONSOLE_TOKEN = srv.consoleToken;
+  process.env.GRDR_E2E_EVALUATE_TOKEN = srv.evaluateToken;
   process.env.GRDR_E2E_DEPLOYMENT_ID = srv.deploymentId;
   if (hasOperatorDist) {
     process.env.GRDR_E2E_OPERATOR_BASE_URL = srv.operatorBaseUrl;

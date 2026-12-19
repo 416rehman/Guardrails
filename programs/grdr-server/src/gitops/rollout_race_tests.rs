@@ -21,7 +21,7 @@ use super::types::{
 fn human(name: &str, step_up: bool) -> AuthContext {
     AuthContext {
         principal_id: name.into(),
-        tenant_id: "org-1".into(),
+        tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
         plane: AuthPlane::Console,
         kind: crate::auth::PrincipalKind::ServiceAccount,
         roles: crate::access::builtin_roles_without_response(),

@@ -26,7 +26,7 @@ use crate::store::users::DirectoryUserRecord;
 use crate::store::{AppState, MAX_RETAINED_EVENTS, StorageBackend};
 
 const ALPHA_TOK: &str = "rest-alpha-admin";
-const ALPHA_TENANT: &str = "org-alpha";
+const ALPHA_TENANT: &str = "org-default";
 const ALPHA_PRINCIPAL: &str = "admin@alpha.example";
 const BETA_TOK: &str = "rest-beta-admin";
 const BETA_TENANT: &str = "org-beta";
@@ -129,13 +129,13 @@ async fn seed_user_and_session(state: &AppState) {
     guard.attempts.push(attempt);
     guard.receipts.push(receipt);
     guard.audit.push(AuditEntry {
+        organisation: Some(ALPHA_TENANT.into()),
         id: "aud-rest-seed-1".into(),
         timestamp: now,
         kind: "policy.pack.loaded".into(),
         actor: "system".into(),
         summary: "Seeded admin audit event".into(),
         target: "pack-essentials-slice0".into(),
-        org_id: None,
         policy_change: None,
     });
 }
@@ -359,7 +359,14 @@ async fn rest_sensitive_reads_record_scoped_access_entries_with_rpc_parity() {
         access_records(&state, BETA_TENANT).is_empty(),
         "sensitive reads stay isolated to the caller's organisation"
     );
-    let beta_users = rest_get(&app, Some(BETA_TOK), "/v1/users", &[]).await;
+    let cross_org = rest_get(&app, Some(BETA_TOK), "/v1/users", &[]).await;
+    assert_eq!(cross_org.status, StatusCode::FORBIDDEN);
+    assert!(access_records(&state, BETA_TENANT).is_empty());
+
+    let beta_state =
+        crate::store::organisation_tests::tenant_with_id("Beta", BETA_PRINCIPAL, BETA_TENANT);
+    let beta_app = console_app(beta_state.clone());
+    let beta_users = rest_get(&beta_app, Some(BETA_TOK), "/v1/users", &[]).await;
     assert_eq!(beta_users.status, StatusCode::OK);
     let beta_user_list = beta_users.body["users"].as_array().unwrap();
     assert!(
@@ -368,10 +375,11 @@ async fn rest_sensitive_reads_record_scoped_access_entries_with_rpc_parity() {
         beta_users.body
     );
     assert!(!beta_users.body.to_string().contains(USER_ID));
-    let beta_records = access_records(&state, BETA_TENANT);
+    let beta_records = access_records(&beta_state, BETA_TENANT);
     assert_eq!(beta_records.len(), 1);
     assert_eq!(beta_records[0].principal, BETA_PRINCIPAL);
     assert_eq!(beta_records[0].organisation, BETA_TENANT);
+    assert!(access_records(&state, BETA_TENANT).is_empty());
     assert_eq!(access_records(&state, ALPHA_TENANT).len(), 5);
 
     let missing_session = rest_get(&app, Some(ALPHA_TOK), "/v1/sessions/sess_absent", &[]).await;
@@ -420,7 +428,7 @@ async fn rest_sensitive_reads_record_scoped_access_entries_with_rpc_parity() {
         "non-sensitive Read endpoints write no audit.access entry"
     );
     assert!(
-        access_records(&state, crate::auth::DEFAULT_TENANT).is_empty(),
+        access_records(&state, BETA_TENANT).is_empty(),
         "non-sensitive org-scoped Read endpoints write no audit.access entry"
     );
 }
@@ -913,29 +921,30 @@ async fn seed_rest_inventory_isolation(state: &AppState) {
         USER_ID,
         "Alpha Foreign User",
     ));
-    guard.respond.device_orgs.insert(
-        "dev-rest-default".into(),
-        crate::auth::DEFAULT_TENANT.into(),
-    );
+    let org_id = state.org_id().as_str().to_owned();
     guard
         .respond
         .device_orgs
-        .insert("dev-rest-second".into(), crate::auth::DEFAULT_TENANT.into());
+        .insert("dev-rest-default".into(), org_id.clone());
     guard
         .respond
         .device_orgs
-        .insert("dev-rest-foreign".into(), ALPHA_TENANT.into());
+        .insert("dev-rest-second".into(), org_id.clone());
+    guard
+        .respond
+        .device_orgs
+        .insert("dev-rest-foreign".into(), BETA_TENANT.into());
     drop(guard);
-    for (dev_id, org_id) in [
-        ("dev-rest-default", crate::auth::DEFAULT_TENANT),
-        ("dev-rest-second", crate::auth::DEFAULT_TENANT),
-        ("dev-rest-foreign", ALPHA_TENANT),
+    for (dev_id, device_org) in [
+        ("dev-rest-default", org_id.as_str()),
+        ("dev-rest-second", org_id.as_str()),
+        ("dev-rest-foreign", BETA_TENANT),
     ] {
         let kp = grdr_crypto::SigningKeypair::generate().unwrap();
         state
             .seed_test_admitted_device(
                 dev_id,
-                org_id,
+                device_org,
                 grdr_model::TrustedKeyInfo::device_key(kp.key_id().to_owned(), kp.public_key_b64()),
             )
             .unwrap();
@@ -982,7 +991,7 @@ async fn rest_inventory_endpoints_scope_to_organisation() {
             );
         }
 
-        let denied = rest_get(&app, Some(ALPHA_TOK), uri, &[]).await;
+        let denied = rest_get(&app, Some(BETA_TOK), uri, &[]).await;
         assert_eq!(
             denied.status,
             StatusCode::FORBIDDEN,
@@ -1033,11 +1042,12 @@ async fn rest_list_devices_and_artifacts_enforce_pseudonymous_mode_and_etag() {
     .await;
     assert_eq!(named_filter.status, StatusCode::OK, "{}", named_filter.body);
 
+    let org_id = state.org_id().as_str().to_owned();
     state
         .inner
         .write()
         .await
-        .org_privacy_mut(crate::auth::DEFAULT_TENANT)
+        .org_privacy_mut(&org_id)
         .identity_mode = grdr_model::IdentityMode::Pseudonymous;
 
     let invalidated = rest_get(

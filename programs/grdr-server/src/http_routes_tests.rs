@@ -21,14 +21,14 @@ use tower::ServiceExt as _;
 
 use super::*;
 use crate::auth::{
-    AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalIdentity, PrincipalKind,
-    ServerSecurityConfig,
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
 };
 use crate::bff::Bff;
 use crate::chat::ChatCallbackSpec;
 use crate::console_launch::{ConsoleLaunch, LaunchCode};
 use crate::federation::FederationState;
 use crate::routes;
+use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 use crate::store::{AppState, StorageBackend};
 use crate::vpa::{VpaInstanceSpec, VpaVendor};
 
@@ -178,7 +178,7 @@ fn build_console_router(state: &AppState, bff: Option<Arc<Bff>>, with_launch: bo
         let addr: SocketAddr = CONSOLE_SOCKET.parse().unwrap();
         let code = LaunchCode::new(&state.limits.server.rest).unwrap();
         bff.as_ref()
-            .and_then(|b| ConsoleLaunch::new(addr, code, None, b.clone()))
+            .and_then(|b| ConsoleLaunch::new(addr, state.org_id().clone(), code, None, b.clone()))
             .map(|(launch, _)| Arc::new(launch))
     } else {
         None

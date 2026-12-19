@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::CodedError;
-use grdr_ports::{OrgId, SingleCtx};
+use grdr_ports::SingleCtx;
 use grdr_rel_postgres::{OutboxMetadataKind, OutboxSeal, PostgresRelationalStore};
 
 use super::{SharedMetadata, SharedOutbox};
@@ -34,10 +34,6 @@ impl SharedMetadata for SeedMetadata {
         seal.open_signer(&stored)
     }
 
-    fn outbox_organisations(&self) -> Result<Vec<OrgId>, CodedError> {
-        Ok(Vec::new())
-    }
-
     fn outbox_metadata(
         &self,
         _ctx: &SingleCtx,
@@ -53,7 +49,12 @@ fn seal(key: [u8; 32]) -> OutboxSeal {
 
 fn open_shared(meta: &Arc<SeedMetadata>, key: [u8; 32]) -> Result<SharedOutbox, CodedError> {
     let pg = Arc::new(PostgresRelationalStore::open_offline().unwrap());
-    SharedOutbox::open_with_metadata(pg, Arc::clone(meta) as _, AeadKey::from_bytes(key))
+    SharedOutbox::open_with_metadata(
+        pg,
+        Arc::clone(meta) as _,
+        Arc::new(|| Ok(Vec::new())),
+        AeadKey::from_bytes(key),
+    )
 }
 
 #[test]
