@@ -21,7 +21,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::brand::{brand_paths, ipc_budget_ms, resolve_endpoint_override, user_proposals_dir};
+use crate::brand::{ipc_budget_ms, resolve_endpoint_override, user_proposals_dir};
 use crate::cli_term::ExitStatusCode;
 use crate::fs_safe::atomic_write_bytes;
 pub(crate) use crate::lineage::{caller_in_agent_lineage, refuse_mutating_command_from_agent};
@@ -58,45 +58,6 @@ struct ProposalPayload {
     state: ProposalState,
     proposal_path: Option<String>,
     detail: Option<String>,
-}
-
-pub(crate) fn active_default_profile() -> Profile {
-    let Ok(paths) = brand_paths() else {
-        return Profile::Protected;
-    };
-    #[cfg(target_os = "linux")]
-    {
-        if paths.linux_protected_dirs.iter().any(|p| p.exists()) {
-            return Profile::Protected;
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if paths.macos_protected_dirs.iter().any(|p| p.exists()) {
-            return Profile::Protected;
-        }
-    }
-    #[cfg(windows)]
-    {
-        let refs: Vec<&str> = paths.scm_service_names.iter().map(String::as_str).collect();
-        let running = grdr_peer_os::win_peer::probe_scm_services(&refs)
-            .into_iter()
-            .any(|probe| probe.is_some());
-        if running {
-            return Profile::Protected;
-        }
-    }
-    match grdr_wire::defaults::load_effective_defaults() {
-        Ok(d)
-            if matches!(
-                grdr_wire::defaults::parse_install_profile(&d.config.install.profile),
-                Ok(grdr_model::InstallProfile::Protected)
-            ) =>
-        {
-            Profile::Protected
-        }
-        _ => Profile::User,
-    }
 }
 
 pub(crate) const fn wire_to_install_profile(profile: Profile) -> grdr_model::InstallProfile {
@@ -168,7 +129,7 @@ pub(crate) fn run_check(
         json,
         requested_profile,
         endpoint_override,
-        active_default_profile(),
+        crate::cli_term::detect_wire_profile(),
     )
 }
 
@@ -279,7 +240,7 @@ pub(crate) fn handle_proposal_command(
     json: bool,
 ) -> ExitCode {
     let in_lineage = caller_in_agent_lineage();
-    let profile = active_default_profile();
+    let profile = crate::cli_term::detect_wire_profile();
     let proposal_id = format!("prop_{}", Uuid::now_v7().simple());
 
     if kind == "policy apply" && !in_lineage {

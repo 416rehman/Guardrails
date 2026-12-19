@@ -16,6 +16,7 @@ mod hook_spool_claim_win;
 #[cfg(windows)]
 mod hook_spool_claim_win_copy;
 pub mod hook_spool_fs;
+pub mod install_profile;
 pub mod lineage;
 pub mod lineage_probe;
 pub mod local_fs;

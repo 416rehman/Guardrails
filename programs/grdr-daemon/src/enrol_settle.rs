@@ -313,13 +313,10 @@ fn next_record(record: DeviceLifecycleState, terms: &DeviceEnrolment, history: u
         (DeviceLifecycleState::Enrolling { .. }, DeviceAdmission::Released) => Next::Rollback,
         (
             DeviceLifecycleState::Enrolled {
-                profile,
-                local_org_alias,
-                ..
+                local_org_alias, ..
             },
             DeviceAdmission::Released,
         ) => Next::Write(Box::new(DeviceLifecycleState::Standalone {
-            profile,
             capture_level: CaptureLevel::Metadata,
             local_org_id: local_org_alias,
             history_preserved_entries: history,
@@ -328,7 +325,6 @@ fn next_record(record: DeviceLifecycleState, terms: &DeviceEnrolment, history: u
         (
             DeviceLifecycleState::Enrolling {
                 server_url,
-                profile,
                 capture_level,
                 local_org_alias,
                 backfill_audit,
@@ -341,7 +337,6 @@ fn next_record(record: DeviceLifecycleState, terms: &DeviceEnrolment, history: u
             admission,
         ) => Next::Write(Box::new(DeviceLifecycleState::Enrolled {
             server_url,
-            profile,
             capture_level,
             local_org_alias,
             server_org_id: terms.org_id.clone(),
@@ -358,7 +353,6 @@ fn next_record(record: DeviceLifecycleState, terms: &DeviceEnrolment, history: u
         (
             DeviceLifecycleState::Enrolled {
                 server_url,
-                profile,
                 capture_level,
                 local_org_alias,
                 server_org_id,
@@ -383,7 +377,6 @@ fn next_record(record: DeviceLifecycleState, terms: &DeviceEnrolment, history: u
             }
             Next::Write(Box::new(DeviceLifecycleState::Enrolled {
                 server_url,
-                profile,
                 capture_level,
                 local_org_alias,
                 server_org_id: terms.org_id.clone(),

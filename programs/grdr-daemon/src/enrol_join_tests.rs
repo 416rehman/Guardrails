@@ -177,7 +177,6 @@ fn terms(admission: DeviceAdmission) -> DeviceEnrolment {
 
 fn standalone_record() -> DeviceLifecycleState {
     DeviceLifecycleState::Standalone {
-        profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
         local_org_id: "org_local_kept".into(),
         history_preserved_entries: 7,
@@ -188,7 +187,6 @@ fn standalone_record() -> DeviceLifecycleState {
 fn enrolled_record(server_url: &str) -> DeviceLifecycleState {
     DeviceLifecycleState::Enrolled {
         server_url: server_url.into(),
-        profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
         local_org_alias: LOCAL_ORG_ID.into(),
         server_org_id: "org_a".into(),
@@ -560,7 +558,7 @@ fn a_hand_edited_record_changes_nothing_and_the_last_verified_one_stays() {
     fixture.edit_by_hand("\"fleet-1\"", "\"evil-1\"");
     fixture.edit_by_hand("\"rule-locked\"", "\"rule-other\"");
     fixture.edit_by_hand("\"admitted\"", "\"pending\"");
-    fixture.edit_by_hand("\"profile\": \"user\"", "\"profile\": \"protected\"");
+    fixture.edit_by_hand("\"readers\": []", "\"readers\": [\"tampered\"]");
     fixture.edit_by_hand(
         "\"capture_level\": \"metadata\"",
         "\"capture_level\": \"structural\"",
@@ -1133,7 +1131,6 @@ fn forced_leave_when_already_standalone_sheds_lingering_org_policy() {
         guard.server_enrolment = ServerEnrolment::Applied(terms(DeviceAdmission::Released));
     }
     let standalone_local = DeviceLifecycleState::Standalone {
-        profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
         local_org_id: LOCAL_ORG_ID.into(),
         history_preserved_entries: 0,
@@ -1155,7 +1152,6 @@ fn device_scoped_freeze_is_detected_and_shed_when_standalone() {
     let fixture = Fixture::new("device-freeze-standalone");
     let now = crate::state::now_wall();
     let standalone_local = DeviceLifecycleState::Standalone {
-        profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
         local_org_id: LOCAL_ORG_ID.into(),
         history_preserved_entries: 0,
@@ -1263,7 +1259,6 @@ fn apply_server_terms_released_during_enrolling_rolls_back_and_retries_shed_fail
     let now = crate::state::now_wall();
     let enrolling = DeviceLifecycleState::Enrolling {
         server_url: SERVER.into(),
-        profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
         local_org_alias: LOCAL_ORG_ID.into(),
         backfill_audit: false,

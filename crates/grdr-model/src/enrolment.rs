@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::{InstallProfile, TrustedKeyInfo};
 
 pub const ENROLMENT_RECORD_FILE: &str = "enrolment-state.json";
+pub const INSTALL_MODE_RECORD_FILE: &str = "install-mode.json";
+pub const INSTALL_MODE_SCHEMA_VERSION: &str = "grdr.install-mode.v1alpha1";
 /// The organisation a machine belongs to before it joins a server.
 pub const LOCAL_ORG_ID: &str = "org_local_standalone";
 
@@ -51,10 +53,18 @@ pub struct FleetTrust {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallModeRecord {
+    pub schema_version: String,
+    pub install_profile: InstallProfile,
+    pub device_id: String,
+    pub daemon_version: String,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum DeviceLifecycleState {
     Standalone {
-        profile: InstallProfile,
         capture_level: CaptureLevel,
         local_org_id: String,
         history_preserved_entries: usize,
@@ -64,7 +74,6 @@ pub enum DeviceLifecycleState {
     /// replaces and its deadline, so a restart resumes or rolls back the same join.
     Enrolling {
         server_url: String,
-        profile: InstallProfile,
         capture_level: CaptureLevel,
         local_org_alias: String,
         backfill_audit: bool,
@@ -82,7 +91,6 @@ pub enum DeviceLifecycleState {
     },
     Enrolled {
         server_url: String,
-        profile: InstallProfile,
         capture_level: CaptureLevel,
         local_org_alias: String,
         /// The organisation, readers, locked rules and admission come from the server's signed
@@ -129,6 +137,18 @@ pub enum EnrolmentRecordError {
     Admission,
     #[error("a joining record must replace a standalone or enrolled record")]
     Previous,
+}
+
+impl InstallModeRecord {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.schema_version != INSTALL_MODE_SCHEMA_VERSION {
+            return Err("unknown install-mode schema_version");
+        }
+        if self.device_id.trim().is_empty() || self.daemon_version.trim().is_empty() {
+            return Err("install-mode record missing device_id or daemon_version");
+        }
+        Ok(())
+    }
 }
 
 impl DeviceLifecycleState {
@@ -343,7 +363,6 @@ mod tests {
     fn enrolled(server_url: &str, fleet_trust: FleetTrust) -> DeviceLifecycleState {
         DeviceLifecycleState::Enrolled {
             server_url: server_url.to_owned(),
-            profile: InstallProfile::User,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: LOCAL_ORG_ID.to_owned(),
             server_org_id: "org_test".to_owned(),
@@ -466,6 +485,33 @@ mod tests {
     }
 
     #[test]
+    fn install_mode_record_validates_schema_and_non_empty_fields() {
+        let valid = InstallModeRecord {
+            schema_version: INSTALL_MODE_SCHEMA_VERSION.to_owned(),
+            install_profile: InstallProfile::Protected,
+            device_id: "dev_1".to_owned(),
+            daemon_version: "0.1.0".to_owned(),
+            updated_at: Timestamp::UNIX_EPOCH,
+        };
+        assert_eq!(valid.validate(), Ok(()));
+        let roundtrip: InstallModeRecord =
+            serde_json::from_value(serde_json::to_value(&valid).expect("json")).expect("parse");
+        assert_eq!(roundtrip, valid);
+
+        let wrong_schema = InstallModeRecord {
+            schema_version: "wrong".to_owned(),
+            ..valid.clone()
+        };
+        assert!(wrong_schema.validate().is_err());
+
+        let empty_device = InstallModeRecord {
+            device_id: "   ".to_owned(),
+            ..valid
+        };
+        assert!(empty_device.validate().is_err());
+    }
+
+    #[test]
     fn server_named_fields_are_bounded_and_plain() {
         let base = || enrolled("https://fleet.example.test", trusted());
         let with_fields = |org: &str, readers: Vec<String>, rules: Vec<String>| {
@@ -506,7 +552,6 @@ mod tests {
     #[test]
     fn a_joining_record_keeps_the_record_it_replaces_and_round_trips() {
         let standalone = DeviceLifecycleState::Standalone {
-            profile: InstallProfile::User,
             capture_level: CaptureLevel::Metadata,
             local_org_id: LOCAL_ORG_ID.to_owned(),
             history_preserved_entries: 3,
@@ -514,7 +559,6 @@ mod tests {
         };
         let joining = |previous: Option<DeviceLifecycleState>| DeviceLifecycleState::Enrolling {
             server_url: "https://fleet.example.test".to_owned(),
-            profile: InstallProfile::User,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: LOCAL_ORG_ID.to_owned(),
             backfill_audit: false,

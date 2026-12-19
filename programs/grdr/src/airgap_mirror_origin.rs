@@ -91,6 +91,7 @@ impl MirrorOrigin {
             Ok(meta) if meta.file_type().is_symlink() => Err(AirgapCliError::Io {
                 path: spec.to_owned(),
                 detail: "symlinks are refused as mirror origins".into(),
+                denied: false,
             }),
             Ok(meta) if meta.is_file() => Self::open_archive(spec),
             Ok(_) => Ok(Self::Directory(PathBuf::from(spec))),
@@ -100,6 +101,7 @@ impl MirrorOrigin {
             Err(err) => Err(AirgapCliError::Io {
                 path: spec.to_owned(),
                 detail: err.to_string(),
+                denied: crate::fs_safe::IoCause::is_permission_denied(&err),
             }),
         }
     }
@@ -137,6 +139,7 @@ impl MirrorOrigin {
             .ok_or_else(|| AirgapCliError::Io {
                 path: self.describe(rel),
                 detail: "not found at mirror origin".into(),
+                denied: false,
             })
     }
 
@@ -264,6 +267,7 @@ fn resolve_and_validate_http_target(
             .map_err(|e| AirgapCliError::Io {
                 path: url.to_string(),
                 detail: format!("DNS resolution failed for `{host}`: {e}"),
+                denied: false,
             })?
             .collect()
     };
@@ -271,6 +275,7 @@ fn resolve_and_validate_http_target(
         return Err(AirgapCliError::Io {
             path: url.to_string(),
             detail: format!("DNS resolution returned no addresses for `{host}`"),
+            denied: false,
         });
     }
     for addr in &resolved {
@@ -300,6 +305,7 @@ fn read_archive(
         return Err(AirgapCliError::Io {
             path: format!("{label}!{rel}"),
             detail: format!("entry exceeds bound {max_bytes}"),
+            denied: false,
         });
     }
     Ok(Some(bytes.clone()))
@@ -316,6 +322,7 @@ fn read_directory(
     if !path_exists_nofollow(&path).map_err(|e| AirgapCliError::Io {
         path: path.display().to_string(),
         detail: e.to_string(),
+        denied: crate::fs_safe::IoCause::is_permission_denied(&e),
     })? {
         return Ok(None);
     }
@@ -324,6 +331,7 @@ fn read_directory(
         .map_err(|e| AirgapCliError::Io {
             path: path.display().to_string(),
             detail: e.to_string(),
+            denied: crate::fs_safe::IoCause::is_permission_denied(&e),
         })
 }
 
@@ -361,6 +369,7 @@ fn read_http(
         let io_err = |detail: String| AirgapCliError::Io {
             path: current.to_string(),
             detail,
+            denied: false,
         };
         let response = client
             .get(current.clone())
@@ -405,6 +414,7 @@ fn read_http(
     Err(AirgapCliError::Io {
         path: current.to_string(),
         detail: "too many redirects".into(),
+        denied: false,
     })
 }
 

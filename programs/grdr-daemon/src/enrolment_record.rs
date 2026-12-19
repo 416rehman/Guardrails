@@ -235,7 +235,6 @@ pub(crate) fn clean_opt(raw: Option<&str>) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod fixtures {
     use grdr_crypto::SigningKeypair;
-    use grdr_model::InstallProfile;
     use grdr_model::enrolment::{CaptureLevel, DeviceLifecycleState, FleetTrust};
     use grdr_model::enrolment_seal::SignedEnrolmentRecord;
     use jiff::Timestamp;
@@ -247,7 +246,6 @@ pub(crate) mod fixtures {
     pub(crate) fn enrolled(server_url: &str, fleet_trust: FleetTrust) -> DeviceLifecycleState {
         DeviceLifecycleState::Enrolled {
             server_url: server_url.to_owned(),
-            profile: InstallProfile::User,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: grdr_model::enrolment::LOCAL_ORG_ID.to_owned(),
             server_org_id: "org_test".to_owned(),
@@ -265,7 +263,6 @@ pub(crate) mod fixtures {
 
     pub(crate) fn standalone() -> DeviceLifecycleState {
         DeviceLifecycleState::Standalone {
-            profile: InstallProfile::User,
             capture_level: CaptureLevel::Metadata,
             local_org_id: grdr_model::enrolment::LOCAL_ORG_ID.to_owned(),
             history_preserved_entries: 0,
@@ -409,7 +406,7 @@ mod tests {
                 "changed outside the service",
             ),
             (
-                valid.replace("\"profile\": \"user\"", "\"profile\": \"protected\""),
+                valid.replace("\"readers\": []", "\"readers\": [\"tampered\"]"),
                 "changed outside the service",
             ),
             (

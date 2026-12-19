@@ -3162,7 +3162,6 @@ fn standalone_cleanup_pushes_bundle_without_org_packs_grants_or_kill_switch_to_e
 
     let enrolled = DeviceLifecycleState::Enrolled {
         server_url: "https://fleet.example.test".into(),
-        profile: grdr_model::InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
         local_org_alias: LOCAL_ORG_ID.into(),
         server_org_id: "org-a".into(),
@@ -3404,7 +3403,6 @@ fn forced_leave_retry_when_standalone_pushes_unconfirmed_standalone_bundle_to_en
     let now = jiff::Timestamp::now();
     let enrolled = DeviceLifecycleState::Enrolled {
         server_url: "https://fleet.example.test".into(),
-        profile: grdr_model::InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
         local_org_alias: LOCAL_ORG_ID.into(),
         server_org_id: "org-a".into(),

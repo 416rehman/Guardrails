@@ -23,7 +23,9 @@ use crate::brand::brand_paths;
 use crate::cli_contract::emit_json_success;
 use crate::cli_term::{ExitStatusCode, TermKit, detect_install_profile};
 use crate::egress::NetworkMode;
-pub use crate::version_install::load_local_install_config;
+pub use crate::version_install::{
+    load_local_install_config, load_local_install_config_for_protect,
+};
 use crate::version_install::{load_release_manifest_summary, load_slot_journal_summary};
 
 pub const VERSION_SCHEMA_VERSION: &str = "grdr.version.v1";
@@ -192,6 +194,12 @@ pub struct LocalInstallConfig {
     pub network_mode: Option<NetworkMode>,
     pub network_allow: Vec<String>,
     pub updates_enabled: Option<bool>,
+    pub consistent_snapshots: Option<bool>,
+    pub update_sources: Vec<String>,
+    pub update_sources_presence: grdr_wire::install_settings::UpdateSourcesPresence,
+    pub update_sources_config_path: Option<String>,
+    pub updates_root_fingerprint: Option<String>,
+    pub project_root_path: Option<PathBuf>,
     pub config_path: Option<String>,
 }
 
@@ -278,7 +286,8 @@ pub fn collect_version_report(
         registry_auth,
         env_auth.as_deref(),
     );
-    if update_env.project_root_path.is_none()
+    if profile == InstallProfile::User
+        && update_env.project_root_path.is_none()
         && let Some(sd) = state_dir
         && sd != data_dir
     {
@@ -392,7 +401,9 @@ const fn from_wire_authority(auth: UpdateAuthority) -> UpdateAuthorityKind {
 }
 
 fn effective_data_dir(profile: InstallProfile, state_dir: Option<&Path>) -> PathBuf {
-    if let Some(sd) = state_dir {
+    if profile == InstallProfile::User
+        && let Some(sd) = state_dir
+    {
         if sd.file_name().is_some_and(|n| n == "state")
             && let Some(parent) = sd.parent()
         {

@@ -83,14 +83,12 @@ fn signed_bytes(record: &DeviceLifecycleState) -> Result<Vec<u8>, RecordSealErro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::InstallProfile;
     use crate::enrolment::{CaptureLevel, DeviceAdmission, FleetTrust, LOCAL_ORG_ID};
     use jiff::Timestamp;
 
     fn enrolled(locked_rules: Vec<String>) -> DeviceLifecycleState {
         DeviceLifecycleState::Enrolled {
             server_url: "https://fleet.example.test".to_owned(),
-            profile: InstallProfile::Protected,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: LOCAL_ORG_ID.to_owned(),
             server_org_id: "org_test".to_owned(),

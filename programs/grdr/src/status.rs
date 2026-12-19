@@ -55,6 +55,8 @@ pub(crate) struct CliEnvelope<T: Serialize> {
 #[serde(rename_all = "camelCase")]
 struct StatusPayload<'a> {
     profile: &'static str,
+    #[serde(rename = "install_profile")]
+    install_profile: &'static str,
     pid: u32,
     floor_digest: &'a str,
     degraded_reason: &'a str,
@@ -174,10 +176,17 @@ fn print_status_success(
     health: &DaemonHealthSummary,
     details: serde_json::Value,
 ) -> ExitCode {
-    let profile_label = match profile {
-        Profile::Protected => "protected",
-        Profile::User => "user",
-        Profile::Inherited => "inherited",
+    let profile_label = match details
+        .get("install_profile")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("protected") => "protected",
+        Some("user") => "user",
+        _ => match profile {
+            Profile::Protected => "protected",
+            Profile::User => "user",
+            Profile::Inherited => "inherited",
+        },
     };
     let key_custody_tier = extract_key_custody_tier(&details);
     if json {
@@ -186,6 +195,7 @@ fn print_status_success(
             kind: "daemon.status",
             data: StatusPayload {
                 profile: profile_label,
+                install_profile: profile_label,
                 pid: health.pid,
                 floor_digest: &health.floor_digest,
                 degraded_reason: &health.degraded_reason,

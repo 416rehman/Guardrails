@@ -18,8 +18,9 @@ use crate::airgap::verify_artefact_refusal::SigstoreRefusal;
 use crate::airgap::verify_artefact_sigstore::{ReleaseIdentity, verify_sigstore_bundle};
 pub use crate::airgap::verify_artefact_tuf::VerifyArtefactTufInputs;
 use crate::airgap::verify_artefact_tuf::{
-    ManifestBinding, load_pinned_tuf_root, read_file_bounded, resolve_platform_sig_status,
-    trusted_root_is_pinned_by_targets, verify_release_manifest_binding, verify_tuf_targets_chain,
+    ManifestBinding, PendingTufWatermarks, load_pinned_tuf_root, read_file_bounded,
+    resolve_platform_sig_status, trusted_root_is_pinned_by_targets,
+    verify_release_manifest_binding, verify_tuf_targets_chain,
 };
 use crate::airgap::verify_artefact_types::{ArtefactVerificationReport, PlatformSignatureStatus};
 use crate::airgap_limits::airgap_limits;
@@ -101,11 +102,23 @@ pub struct VerifyArtefactRequest<'a> {
     pub require_platform_signature: bool,
 }
 
+pub(crate) fn embedded_release_identity() -> Result<ReleaseIdentity, AirgapCliError> {
+    let signing = load_embedded_dist_manifest()
+        .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?
+        .signing;
+    Ok(ReleaseIdentity {
+        issuer: signing.oidc_issuer,
+        repository: signing.repository,
+        workflow_path: signing.workflow_path,
+        source_ref: signing.source_ref,
+        builder_id: signing.slsa_builder_id,
+        build_type: signing.slsa_build_type,
+    })
+}
+
 impl VerifyArtefactCliArgs {
     fn release_identity(&self) -> Result<ReleaseIdentity, AirgapCliError> {
-        let signing = load_embedded_dist_manifest()
-            .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?
-            .signing;
+        let base = embedded_release_identity()?;
         let pick = |name: &str, over: &Option<String>, pinned: String| match over {
             Some(value) if value.trim().is_empty() => Err(AirgapCliError::InvalidInput(format!(
                 "--{name} must not be empty"
@@ -114,31 +127,27 @@ impl VerifyArtefactCliArgs {
             None => Ok(pinned),
         };
         Ok(ReleaseIdentity {
-            issuer: pick(
-                "expected-issuer",
-                &self.expected_issuer,
-                signing.oidc_issuer,
-            )?,
+            issuer: pick("expected-issuer", &self.expected_issuer, base.issuer)?,
             repository: pick(
                 "expected-repository",
                 &self.expected_repository,
-                signing.repository,
+                base.repository,
             )?,
             workflow_path: pick(
                 "expected-workflow",
                 &self.expected_workflow,
-                signing.workflow_path,
+                base.workflow_path,
             )?,
-            source_ref: pick("expected-ref", &self.expected_ref, signing.source_ref)?,
+            source_ref: pick("expected-ref", &self.expected_ref, base.source_ref)?,
             builder_id: pick(
                 "expected-builder-id",
                 &self.expected_builder_id,
-                signing.slsa_builder_id,
+                base.builder_id,
             )?,
             build_type: pick(
                 "expected-build-type",
                 &self.expected_build_type,
-                signing.slsa_build_type,
+                base.build_type,
             )?,
         })
     }
@@ -221,6 +230,16 @@ fn run_verify_artefact(
 pub fn verify_artefact_offline(
     req: &VerifyArtefactRequest<'_>,
 ) -> Result<ArtefactVerificationReport, AirgapCliError> {
+    let (report, pending) = verify_artefact_offline_deferred(req)?;
+    if let Some(pending) = pending {
+        pending.commit()?;
+    }
+    Ok(report)
+}
+
+pub fn verify_artefact_offline_deferred(
+    req: &VerifyArtefactRequest<'_>,
+) -> Result<(ArtefactVerificationReport, Option<PendingTufWatermarks>), AirgapCliError> {
     let limits = airgap_limits()?;
     let now = Timestamp::now();
     let artefact_bytes = read_file_bounded(req.artefact, limits.max_artefact_bytes)?;
@@ -315,22 +334,23 @@ pub fn verify_artefact_offline(
         .into());
     }
 
-    if let Some(pending) = verified_chain.and_then(|chain| chain.pending_watermarks) {
-        pending.commit()?;
-    }
+    let pending_watermarks = verified_chain.and_then(|chain| chain.pending_watermarks);
 
-    Ok(ArtefactVerificationReport {
-        verified: true,
-        artefact_path: req.artefact.display().to_string(),
-        artefact_sha256,
-        verified_at_signed_timestamp: evidence.signed_at,
-        oidc_issuer: evidence.issuer,
-        repository: evidence.repository,
-        workflow_path: evidence.workflow_path,
-        source_ref: evidence.source_ref,
-        platform_signature_status,
-        offline_mode: true,
-    })
+    Ok((
+        ArtefactVerificationReport {
+            verified: true,
+            artefact_path: req.artefact.display().to_string(),
+            artefact_sha256,
+            verified_at_signed_timestamp: evidence.signed_at,
+            oidc_issuer: evidence.issuer,
+            repository: evidence.repository,
+            workflow_path: evidence.workflow_path,
+            source_ref: evidence.source_ref,
+            platform_signature_status,
+            offline_mode: true,
+        },
+        pending_watermarks,
+    ))
 }
 
 /// The `--json` failure document. A Sigstore refusal carries its code and reason name, so a script

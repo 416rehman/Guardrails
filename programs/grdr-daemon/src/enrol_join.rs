@@ -59,7 +59,6 @@ struct Reservation {
     prior: Option<JoinAttempt>,
     data_dir: std::path::PathBuf,
     dir_trust: DirTrust,
-    profile: grdr_model::InstallProfile,
     history_preserved_entries: usize,
 }
 
@@ -233,7 +232,6 @@ fn reserve(
         prior,
         data_dir: guard.data_dir.clone(),
         dir_trust: guard.dir_trust,
-        profile: guard.install_profile,
         history_preserved_entries: usize::try_from(guard.last_recorder_head_seq)
             .unwrap_or(usize::MAX),
     })
@@ -263,7 +261,6 @@ fn write_joining_record(
     }
     let record = DeviceLifecycleState::Enrolling {
         server_url: join.server_url.clone(),
-        profile: reservation.profile,
         capture_level: CaptureLevel::Metadata,
         local_org_alias: previous
             .as_ref()
@@ -445,14 +442,11 @@ fn cancel_join(state: &DaemonState, started_at: Timestamp) {
 }
 
 fn standalone(state: &DaemonState) -> DeviceLifecycleState {
-    let (profile, history) = state
+    let history = state
         .inner
         .lock()
-        .map_or((grdr_model::InstallProfile::User, 0), |guard| {
-            (guard.install_profile, guard.last_recorder_head_seq)
-        });
+        .map_or(0, |guard| guard.last_recorder_head_seq);
     DeviceLifecycleState::Standalone {
-        profile,
         capture_level: CaptureLevel::Metadata,
         local_org_id: LOCAL_ORG_ID.to_owned(),
         history_preserved_entries: usize::try_from(history).unwrap_or(usize::MAX),

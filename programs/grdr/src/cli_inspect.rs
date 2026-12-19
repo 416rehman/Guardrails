@@ -93,18 +93,17 @@ pub struct SessionSummaryItem {
 
 #[must_use]
 pub fn default_data_dir() -> PathBuf {
-    if detect_install_profile() != InstallProfile::Protected
+    let wire_profile = match detect_install_profile() {
+        InstallProfile::Protected => grdr_wire::peer_auth::Profile::Protected,
+        InstallProfile::User => grdr_wire::peer_auth::Profile::User,
+    };
+    if wire_profile != grdr_wire::peer_auth::Profile::Protected
         && let Ok(env_dir) = std::env::var("GRDR_STATE_DIR")
         && !env_dir.trim().is_empty()
     {
         return PathBuf::from(env_dir);
     }
-    let active = if detect_install_profile() == InstallProfile::Protected {
-        grdr_wire::peer_auth::Profile::Protected
-    } else {
-        grdr_wire::peer_auth::Profile::User
-    };
-    grdr_wire::data_dirs::data_dirs(active)
+    grdr_wire::data_dirs::data_dirs(wire_profile)
         .map(|dirs| dirs.data_dir)
         .unwrap_or_default()
 }

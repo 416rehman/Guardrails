@@ -210,5 +210,6 @@ fn io_err(path: &Path, detail: &str) -> AirgapCliError {
     AirgapCliError::Io {
         path: path.display().to_string(),
         detail: detail.to_owned(),
+        denied: false,
     }
 }

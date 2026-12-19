@@ -199,10 +199,11 @@ fn read_key_file(path: &Path, max_bytes: u64) -> Result<Zeroizing<String>, Enrol
     Ok(Zeroizing::new(text.trim().to_owned()))
 }
 
-fn io(path: &Path, err: &dyn std::fmt::Display) -> EnrolCliError {
+fn io<C: crate::fs_safe::IoCause + ?Sized>(path: &Path, err: &C) -> EnrolCliError {
     EnrolCliError::Io {
         path: path.display().to_string(),
         detail: err.to_string(),
+        denied: err.is_permission_denied(),
     }
 }
 

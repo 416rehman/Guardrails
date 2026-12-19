@@ -54,7 +54,7 @@ pub fn remove_regular_file_nofollow_status(path: &Path) -> Result<bool, FsSafeEr
         let meta = match fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(err) => return Err(io_err(path, &err.to_string())),
+            Err(err) => return Err(io_err(path, &err)),
         };
         if is_symlink_or_reparse(&meta) || !meta.is_file() {
             return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
@@ -62,7 +62,7 @@ pub fn remove_regular_file_nofollow_status(path: &Path) -> Result<bool, FsSafeEr
         match fs::remove_file(path) {
             Ok(()) => Ok(true),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(err) => Err(io_err(path, &err.to_string())),
+            Err(err) => Err(io_err(path, &err)),
         }
     }
 }
@@ -75,7 +75,7 @@ pub fn secure_delete_file(path: &Path) -> Result<(), FsSafeError> {
     #[cfg(not(unix))]
     {
         reject_symlinks_on_existing_prefixes(path)?;
-        let meta = fs::symlink_metadata(path).map_err(|e| io_err(path, &e.to_string()))?;
+        let meta = fs::symlink_metadata(path).map_err(|e| io_err(path, &e))?;
         if is_symlink_or_reparse(&meta) || !meta.is_file() {
             return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
         }
@@ -94,20 +94,19 @@ pub fn secure_delete_file(path: &Path) -> Result<(), FsSafeError> {
                     {
                         return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
                     }
-                    return Err(io_err(path, &err.to_string()));
+                    return Err(io_err(path, &err));
                 }
             };
-            let handle_meta = file.metadata().map_err(|e| io_err(path, &e.to_string()))?;
+            let handle_meta = file.metadata().map_err(|e| io_err(path, &e))?;
             if is_symlink_or_reparse(&handle_meta) || !handle_meta.is_file() {
                 return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
             }
             verify_same_file_identity(path, &pre_write_meta, &handle_meta)?;
             let zeros = zeroize::Zeroizing::new(vec![0_u8; len]);
-            file.write_all(&zeros)
-                .map_err(|e| io_err(path, &e.to_string()))?;
-            file.sync_all().map_err(|e| io_err(path, &e.to_string()))?;
+            file.write_all(&zeros).map_err(|e| io_err(path, &e))?;
+            file.sync_all().map_err(|e| io_err(path, &e))?;
         }
-        fs::remove_file(path).map_err(|e| io_err(path, &e.to_string()))
+        fs::remove_file(path).map_err(|e| io_err(path, &e))
     }
 }
 
@@ -129,13 +128,13 @@ fn remove_dir_tree_with_wipe(root: &Path, wipe_files: bool) -> Result<bool, FsSa
         let meta = match fs::symlink_metadata(root) {
             Ok(meta) => meta,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(err) => return Err(io_err(root, &err.to_string())),
+            Err(err) => return Err(io_err(root, &err)),
         };
         if is_symlink_or_reparse(&meta) || !meta.is_dir() {
             return Err(FsSafeError::SymlinkForbidden(root.display().to_string()));
         }
         remove_dir_children_nofollow(root, wipe_files)?;
-        fs::remove_dir(root).map_err(|e| io_err(root, &e.to_string()))?;
+        fs::remove_dir(root).map_err(|e| io_err(root, &e))?;
         Ok(true)
     }
 }
@@ -144,26 +143,30 @@ fn remove_dir_tree_with_wipe(root: &Path, wipe_files: bool) -> Result<bool, FsSa
 fn map_dir_tree_err(err: DirTreeError) -> FsSafeError {
     match err {
         DirTreeError::SymlinkForbidden(path) => FsSafeError::SymlinkForbidden(path),
-        DirTreeError::Io { path, detail } => FsSafeError::Io { path, detail },
+        DirTreeError::Io { path, detail } => FsSafeError::Io {
+            path,
+            detail,
+            denied: false,
+        },
     }
 }
 
 #[cfg(not(unix))]
 fn remove_dir_children_nofollow(dir: &Path, wipe_files: bool) -> Result<(), FsSafeError> {
-    for entry in fs::read_dir(dir).map_err(|e| io_err(dir, &e.to_string()))? {
-        let entry = entry.map_err(|e| io_err(dir, &e.to_string()))?;
+    for entry in fs::read_dir(dir).map_err(|e| io_err(dir, &e))? {
+        let entry = entry.map_err(|e| io_err(dir, &e))?;
         let child = entry.path();
-        let meta = fs::symlink_metadata(&child).map_err(|e| io_err(&child, &e.to_string()))?;
+        let meta = fs::symlink_metadata(&child).map_err(|e| io_err(&child, &e))?;
         if is_symlink_or_reparse(&meta) {
             return Err(FsSafeError::SymlinkForbidden(child.display().to_string()));
         }
         if meta.is_dir() {
             remove_dir_children_nofollow(&child, wipe_files)?;
-            fs::remove_dir(&child).map_err(|e| io_err(&child, &e.to_string()))?;
+            fs::remove_dir(&child).map_err(|e| io_err(&child, &e))?;
         } else if wipe_files {
             secure_delete_file(&child)?;
         } else {
-            fs::remove_file(&child).map_err(|e| io_err(&child, &e.to_string()))?;
+            fs::remove_file(&child).map_err(|e| io_err(&child, &e))?;
         }
     }
     Ok(())

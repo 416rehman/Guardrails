@@ -18,6 +18,7 @@ pub(crate) const ENDPOINT_ENROLMENT_KEYS: &[&str] = &[
     "key_max_chars",
     "state_reset_request_ttl_s",
     "state_reset_request_max_future_s",
+    "install_mode_max_bytes",
     "server_list_max_items",
     "server_text_max_chars",
 ];
@@ -54,6 +55,7 @@ pub(crate) fn parse_endpoint_enrolment(
             en,
             "state_reset_request_max_future_s",
         )?,
+        install_mode_max_bytes: req_u64(sections, en, "install_mode_max_bytes")?,
         server_list_max_items: req_usize(sections, en, "server_list_max_items")?,
         server_text_max_chars: req_usize(sections, en, "server_text_max_chars")?,
     })
@@ -143,6 +145,12 @@ pub(crate) fn validate_enrolment(e: &EndpointEnrolmentLimits) -> Result<(), Limi
             e.state_reset_request_max_future_s,
             0,
             3_600,
+        ),
+        (
+            "endpoint.enrolment.install_mode_max_bytes",
+            e.install_mode_max_bytes,
+            1_024,
+            1_048_576,
         ),
         (
             "endpoint.enrolment.server_list_max_items",

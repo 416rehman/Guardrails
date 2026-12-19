@@ -49,6 +49,7 @@ pub fn split_archive_to_parts(
     reject_symlinks_on_existing_prefixes(base_out_path).map_err(|e| AirgapCliError::Io {
         path: base_out_path.display().to_string(),
         detail: e.to_string(),
+        denied: crate::fs_safe::IoCause::is_permission_denied(&e),
     })?;
 
     let mut parts = Vec::new();
@@ -63,6 +64,7 @@ pub fn split_archive_to_parts(
         atomic_write_bytes(&part_path, chunk, false).map_err(|e| AirgapCliError::Io {
             path: part_path.display().to_string(),
             detail: e.to_string(),
+            denied: crate::fs_safe::IoCause::is_permission_denied(&e),
         })?;
         parts.push(SplitPartRecord {
             index: idx.saturating_add(1),
@@ -86,6 +88,7 @@ pub fn split_archive_to_parts(
     atomic_write_bytes(&parts_manifest_path, &json, false).map_err(|e| AirgapCliError::Io {
         path: parts_manifest_path.display().to_string(),
         detail: e.to_string(),
+        denied: crate::fs_safe::IoCause::is_permission_denied(&e),
     })?;
     Ok((manifest, parts_manifest_path))
 }
@@ -99,6 +102,7 @@ pub fn reassemble_verified_parts(parts_manifest_path: &Path) -> Result<Vec<u8>, 
     .map_err(|e| AirgapCliError::Io {
         path: parts_manifest_path.display().to_string(),
         detail: e.to_string(),
+        denied: crate::fs_safe::IoCause::is_permission_denied(&e),
     })?;
     let manifest: PartsSplitManifest = serde_json::from_slice(&raw_manifest)
         .map_err(|e| UpdateError::MalformedMetadata(format!("invalid parts manifest JSON: {e}")))?;
@@ -169,6 +173,7 @@ pub fn reassemble_verified_parts(parts_manifest_path: &Path) -> Result<Vec<u8>, 
             read_bounded_regular(&part_path, part.bytes).map_err(|e| AirgapCliError::Io {
                 path: part_path.display().to_string(),
                 detail: e.to_string(),
+                denied: crate::fs_safe::IoCause::is_permission_denied(&e),
             })?;
         let actual_len = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
         if actual_len != part.bytes || canonical_sha256(&chunk) != part.sha256 {

@@ -94,6 +94,7 @@ pub(crate) fn handle_local_status(
                 "device_id": g.device_id,
                 "hostname": g.hostname,
                 "install_profile": g.install_profile,
+                "daemon_version": env!("CARGO_PKG_VERSION"),
                 "uplink": uplink,
                 "join": g.join.as_ref().filter(|_| privileged_caller).map(|j| &j.progress),
                 "enrolment_record_refused": g.record_refusal.as_ref().filter(|_| privileged_caller),

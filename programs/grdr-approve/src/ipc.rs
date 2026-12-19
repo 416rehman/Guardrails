@@ -146,10 +146,13 @@ pub fn fetch_daemon_context(
     let health = status.health.ok_or_else(|| {
         ApproveError::DaemonIpc("daemon status response omitted health summary".to_owned())
     })?;
-    let install_profile = match profile {
+    let install_profile = grdr_wire::data_dirs::install_profile_from_status_payload(
+        &status.payload,
+    )
+    .unwrap_or(match profile {
         Profile::Protected => InstallProfile::Protected,
         Profile::User | Profile::Inherited => InstallProfile::User,
-    };
+    });
     let managed_org = health
         .uplink_alive
         .then(|| say(detect_locale(), MessageKey::ManagedOrgUnnamed, &[]));

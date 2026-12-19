@@ -68,7 +68,7 @@ pub fn run_mcp_proxy(
         requested_profile,
         endpoint_override,
         command,
-        crate::check::active_default_profile(),
+        crate::cli_term::detect_wire_profile(),
     )
 }
 

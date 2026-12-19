@@ -2,12 +2,10 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::io::IsTerminal as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use grdr_model::InstallProfile;
-use grdr_peer_os::fs_open::{
-    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, verify_open_file_trust,
-};
+use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
 use grdr_schema::special_actions::{FREEZE_TARGET, SpecialActionClass, special_action_class};
 
 pub const TERM_KEY_WIDTH: usize = 16;
@@ -96,27 +94,6 @@ impl TermKit {
     }
 }
 
-fn trusted_protected_dir_exists(path: &Path) -> bool {
-    if check_no_ancestor_symlinks(path).is_err() {
-        return false;
-    }
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        meta.uid() == 0 && (meta.mode() & 0o022) == 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
 pub fn resolve_sibling_binary(name: &str) -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("failed locating current grdr executable: {e}"))?;
@@ -184,10 +161,7 @@ pub fn spawn_sibling_widening_prompt(
 
 #[must_use]
 pub fn detect_wire_profile() -> grdr_wire::peer_auth::Profile {
-    match detect_install_profile() {
-        InstallProfile::Protected => grdr_wire::peer_auth::Profile::Protected,
-        InstallProfile::User => grdr_wire::peer_auth::Profile::User,
-    }
+    grdr_peer_os::install_profile::detect_wire_profile()
 }
 
 /// Asks the daemon to set a rule's mode and returns the mode it reports holding afterwards. The
@@ -408,39 +382,5 @@ pub fn send_daemon_ipc(
 
 #[must_use]
 pub fn detect_install_profile() -> InstallProfile {
-    #[cfg(windows)]
-    {
-        let Ok(paths) = crate::brand::brand_paths() else {
-            return InstallProfile::Protected;
-        };
-        let Some(dirs) = grdr_wire::data_dirs::data_dirs(grdr_wire::peer_auth::Profile::Protected)
-        else {
-            return InstallProfile::Protected;
-        };
-        let refs: Vec<&str> = paths.scm_service_names.iter().map(String::as_str).collect();
-        if grdr_peer_os::win_peer::probe_scm_services(&refs)
-            .into_iter()
-            .any(|p| p.is_some())
-            || trusted_protected_dir_exists(&dirs.data_dir)
-        {
-            return InstallProfile::Protected;
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if trusted_protected_dir_exists(Path::new("/Library/Application Support/grdr"))
-            || trusted_protected_dir_exists(Path::new("/var/lib/guardrails"))
-        {
-            return InstallProfile::Protected;
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if trusted_protected_dir_exists(Path::new("/run/guardrails"))
-            || trusted_protected_dir_exists(Path::new("/var/lib/guardrails"))
-        {
-            return InstallProfile::Protected;
-        }
-    }
-    InstallProfile::User
+    grdr_peer_os::install_profile::detect_install_profile()
 }

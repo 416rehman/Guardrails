@@ -10,7 +10,6 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::Args;
-use grdr_model::InstallProfile;
 use grdr_model::enrolment::{DeviceLifecycleState, ENROLMENT_RECORD_FILE, FleetTrust};
 use grdr_model::enrolment_seal::SignedEnrolmentRecord;
 use grdr_peer_os::OsLocalFs;
@@ -253,11 +252,7 @@ fn enrolled_protected_trust(state_dir: &Path) -> Result<Option<FleetTrust>, Auth
     let state = SignedEnrolmentRecord::extract_record(&raw)
         .map_err(AuthorisationError::RecordUnreadable)?;
     Ok(match state {
-        DeviceLifecycleState::Enrolled {
-            profile: InstallProfile::Protected,
-            fleet_trust,
-            ..
-        } => Some(*fleet_trust),
+        DeviceLifecycleState::Enrolled { fleet_trust, .. } => Some(*fleet_trust),
         _ => None,
     })
 }
