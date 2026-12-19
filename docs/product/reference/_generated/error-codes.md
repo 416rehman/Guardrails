@@ -162,7 +162,7 @@ Generated automatically from `contracts/codes/registry.toml` (749 registered cod
 | `GRDR-CLI-0006` | `grdr` | `programs/grdr/src/check.rs` |
 | `GRDR-CLI-0007` | `grdr` | `programs/grdr/src/content.rs` |
 | `GRDR-CLI-0008` | `grdr` | `programs/grdr/src/content_sign.rs` |
-| `GRDR-CLI-0009` | `grdr` | `programs/grdr/src/content_render.rs` |
+| `GRDR-CLI-0009` | `grdr` | `programs/grdr/src/content_sarif.rs` |
 | `GRDR-CLOCK-0001` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
 | `GRDR-CLOCK-0002` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |
 | `GRDR-CLOCK-0003` | `grdr-os-clock` | `crates/grdr-os-clock/src/lib.rs` |

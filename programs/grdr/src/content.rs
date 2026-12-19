@@ -56,6 +56,9 @@ pub struct ContentLintArgs {
 pub struct ContentTestArgs {
     #[arg(value_name = "DIR")]
     pub dir: PathBuf,
+    /// Trust roots that verify the pack's own signature.json (default: trust-roots.toml beside the pack).
+    #[arg(long)]
+    pub trust_roots: Option<PathBuf>,
     #[arg(long, conflicts_with = "json", conflicts_with = "format")]
     pub sarif: bool,
     #[arg(long, value_enum, conflicts_with = "json", conflicts_with = "sarif")]
@@ -124,7 +127,7 @@ fn run_lint(args: ContentLintArgs) -> ExitCode {
                 command_type: "content.lint",
                 code: "GRDR-CLI-0007",
                 reason: "content_lint_failed",
-                message: format!("GRDR-CLI-0007: {err}"),
+                message: err.to_string(),
                 fix: "Check pack.toml, rules/, and tests/ in the detection pack directory.",
             },
             fmt,
@@ -136,7 +139,7 @@ fn run_lint(args: ContentLintArgs) -> ExitCode {
 
 fn run_test(args: ContentTestArgs) -> ExitCode {
     let fmt = resolve_format(args.output.json, args.sarif, args.format);
-    match test_detection_pack(&args.dir) {
+    match test_detection_pack(&args.dir, args.trust_roots.as_deref()) {
         Ok(report) => render_test_output(&report, fmt, args.output.plain, args.context.as_deref()),
         Err(err) => emit_content_error(
             ContentErrorSpec {

@@ -6,7 +6,9 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 
-use grdr_core::detect::pack_lint::{CheckStatus, ContentLintOptions, lint_detection_pack};
+use grdr_core::detect::pack_lint::{
+    CheckStatus, ContentLintOptions, lint_detection_pack, test_detection_pack,
+};
 use grdr_core::detect::pack_sig::build_signed_pack_document;
 use grdr_crypto::SigningKeypair;
 
@@ -179,6 +181,179 @@ fn lint_reports_pass_and_explicit_not_run_reasons_and_supports_baseline_corpus_a
             .map(|c| c.status)
             == Some(CheckStatus::Pass),
         "expected pack_signature check to pass",
+    )?;
+
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+fn write_trust_roots(
+    path: &Path,
+    signer_ref: &str,
+    kp: &SigningKeypair,
+) -> Result<(), Box<dyn Error>> {
+    fs::write(
+        path,
+        format!(
+            "format = \"grdr.trust-roots.v1\"\n\n[[signers]]\nsigner_ref = \"{signer_ref}\"\nverifier_ed25519_b64 = \"{}\"\nstatus = \"active\"\n",
+            kp.public_key_b64()
+        ),
+    )?;
+    Ok(())
+}
+
+fn check_status(
+    report: &grdr_core::detect::pack_lint::ContentLintReport,
+    id: &str,
+) -> Option<CheckStatus> {
+    report.checks.iter().find(|c| c.id == id).map(|c| c.status)
+}
+
+#[test]
+fn unsigned_response_ceiling_is_its_own_check_and_the_pack_signature_lifts_it()
+-> Result<(), Box<dyn Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "grdr-pack-ceiling-test-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let pack = root.join("ceiling-pack");
+    write_sample_pack(&pack, "1.0.0", "1.0.0", "file.write")?;
+    let rule_path = pack.join("rules/det-01-custom.yaml");
+    let rule = fs::read_to_string(&rule_path)?.replace(
+        "verbs: [capture-evidence]",
+        "verbs: [disable-artefact-by-digest]",
+    );
+    fs::write(&rule_path, &rule)?;
+
+    // Unsigned: fixtures still prove matching; the ceiling is reported on its own.
+    let unsigned = lint_detection_pack(&pack, &ContentLintOptions::default())?;
+    check(
+        !unsigned.passed,
+        "expected unsigned verb above ceiling to fail lint",
+    )?;
+    check(
+        check_status(&unsigned, "response_ceiling") == Some(CheckStatus::Fail),
+        "expected response_ceiling to fail",
+    )?;
+    for id in ["rule_loads", "fixtures_pass"] {
+        check(
+            check_status(&unsigned, id) == Some(CheckStatus::Pass),
+            &format!(
+                "expected `{id}` not masked by the ceiling: {:?}",
+                unsigned.diagnostics
+            ),
+        )?;
+    }
+    let unsigned_test = test_detection_pack(&pack, None)?;
+    check(
+        unsigned_test.failed_fixtures == 0 && unsigned_test.rule_errors.is_empty(),
+        &format!("expected unsigned fixtures to match: {unsigned_test:?}"),
+    )?;
+
+    // Signed and verified against trust roots: the pack's own signature lifts the ceiling.
+    let kp = SigningKeypair::from_seed([0x42; 32]);
+    let tr = root.join("trust-roots.toml");
+    write_trust_roots(&tr, "org-v1", &kp)?;
+    let sig_doc = build_signed_pack_document(&pack, "org.det.custom", "1.0.0", "org-v1", &kp)?;
+    fs::write(
+        pack.join("signature.json"),
+        serde_json::to_string_pretty(&sig_doc)?,
+    )?;
+    let signed = lint_detection_pack(
+        &pack,
+        &ContentLintOptions {
+            trust_roots: Some(tr.clone()),
+            ..ContentLintOptions::default()
+        },
+    )?;
+    check(
+        signed.passed,
+        &format!("expected signed lint pass: {:?}", signed.diagnostics),
+    )?;
+    let signed_test = test_detection_pack(&pack, Some(&tr))?;
+    check(
+        signed_test.failed_fixtures == 0 && signed_test.rule_errors.is_empty(),
+        &format!("expected signed fixtures to match: {signed_test:?}"),
+    )?;
+
+    // Edited after signing: the signature no longer covers the rule, so every check says so.
+    fs::write(&rule_path, format!("{rule}\n# edited after signing\n"))?;
+    let tampered = lint_detection_pack(
+        &pack,
+        &ContentLintOptions {
+            trust_roots: Some(tr.clone()),
+            ..ContentLintOptions::default()
+        },
+    )?;
+    check(
+        check_status(&tampered, "pack_signature") == Some(CheckStatus::Fail)
+            && check_status(&tampered, "response_ceiling") == Some(CheckStatus::Fail),
+        "expected tampered pack to fail signature and ceiling checks",
+    )?;
+    let tampered_test = test_detection_pack(&pack, Some(&tr))?;
+    check(
+        !tampered_test.rule_errors.is_empty(),
+        "expected tampered signed pack to fail content test",
+    )?;
+
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn version_check_orders_versions_and_benchmark_covers_every_fixture() -> Result<(), Box<dyn Error>>
+{
+    let root = std::env::temp_dir().join(format!(
+        "grdr-pack-version-test-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let baseline = root.join("baseline");
+    write_sample_pack(&baseline, "1.0.9", "1.0.9", "file.write")?;
+
+    let decreased = root.join("decreased");
+    write_sample_pack(&decreased, "1.0.1", "1.0.1", "file.delete")?;
+    let report = lint_detection_pack(
+        &decreased,
+        &ContentLintOptions {
+            baseline_dir: Some(baseline.clone()),
+            run_benchmark: true,
+            ..ContentLintOptions::default()
+        },
+    )?;
+    check(
+        check_status(&report, "version_bumped") == Some(CheckStatus::Fail),
+        "expected a version lower than the baseline to fail",
+    )?;
+    check(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.check == "version_bumped" && d.message.contains("went back")),
+        "expected diagnostic naming the version regression",
+    )?;
+
+    let numeric = root.join("numeric");
+    write_sample_pack(&numeric, "1.0.10", "1.0.10", "file.delete")?;
+    let numeric_report = lint_detection_pack(
+        &numeric,
+        &ContentLintOptions {
+            baseline_dir: Some(baseline),
+            ..ContentLintOptions::default()
+        },
+    )?;
+    check(
+        check_status(&numeric_report, "version_bumped") == Some(CheckStatus::Pass),
+        "expected 1.0.10 to count as newer than 1.0.9",
+    )?;
+
+    let cost = report
+        .checks
+        .iter()
+        .find(|c| c.id == "cost_target")
+        .ok_or("missing cost_target check")?;
+    check(
+        cost.status != CheckStatus::NotRun && cost.summary.contains("2 fixture(s)"),
+        &format!("expected benchmark over both fixtures, got {cost:?}"),
     )?;
 
     let _ = fs::remove_dir_all(&root);

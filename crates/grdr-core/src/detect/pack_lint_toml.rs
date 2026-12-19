@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Strict P7 `pack.toml`, `response-actions.yaml`, and benign corpus helpers for detection packs.
+//! Strict P7 `pack.toml` loading and sorted pack file collection for detection packs.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
+
+use grdr_schema::DataClass;
+
 use crate::analyze::pack_io::{
     ensure_real_dir, is_symlink_or_reparse, read_bounded_regular_text, safe_pack_child_path,
 };
-use crate::detect::types::DetectError;
+use crate::detect::types::{DeploymentScope, DetectError};
 
 const MAX_PACK_TOML_BYTES: u64 = 65_536;
+const DETECTION_PACK_KIND: &str = "detection";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectionPackManifest {
@@ -21,171 +26,118 @@ pub struct DetectionPackManifest {
     pub declared_reads: BTreeSet<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ManifestSection {
-    Root,
-    Reads,
+/// One `[[reads]]` entry; `data_class` and `placement` are validated by their enums.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRead {
+    path: String,
+    #[serde(rename = "data_class")]
+    _data_class: DataClass,
+    #[serde(rename = "placement")]
+    _placement: Option<DeploymentScope>,
 }
 
-#[derive(Default)]
-struct PendingRead {
-    seen_keys: BTreeSet<String>,
-    path: Option<String>,
-    data_class: Option<String>,
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawManifest {
+    id: String,
+    version: String,
+    kind: String,
+    per_person_scoring: bool,
+    #[serde(default)]
+    commands: Vec<toml::Value>,
+    #[serde(default)]
+    executables: Vec<toml::Value>,
+    #[serde(default)]
+    urls: Vec<toml::Value>,
+    #[serde(default)]
+    env_vars_to_set: Vec<toml::Value>,
+    #[serde(default)]
+    mcp_servers_to_start: Vec<toml::Value>,
+    #[serde(default)]
+    evidence_queries: Vec<toml::Value>,
+    #[serde(default)]
+    rule_snippets: Vec<toml::Value>,
+    #[serde(default)]
+    reads: Vec<RawRead>,
 }
 
 /// Parses and validates a detection pack's `pack.toml` strictly under P7 rules.
 pub fn parse_detection_pack_toml(raw: &str) -> Result<DetectionPackManifest, DetectError> {
     if u64::try_from(raw.len()).unwrap_or(u64::MAX) > MAX_PACK_TOML_BYTES {
-        return Err(DetectError::InvalidRule(
-            "pack.toml exceeds byte limit".into(),
-        ));
+        return Err(invalid("pack.toml exceeds byte limit"));
     }
-    let mut section = ManifestSection::Root;
-    let mut root_keys = BTreeSet::new();
-    let mut id = None;
-    let mut version = None;
-    let mut kind = None;
-    let mut per_person = None;
+    let parsed: RawManifest =
+        toml::from_str(raw).map_err(|e| invalid(&format!("invalid pack.toml: {e}")))?;
+    if parsed.per_person_scoring {
+        return Err(invalid("pack.toml must set `per_person_scoring = false`"));
+    }
+    // A pack declares data, never anything to run or fetch (P7).
+    let must_be_empty = [
+        ("commands", parsed.commands.len()),
+        ("executables", parsed.executables.len()),
+        ("urls", parsed.urls.len()),
+        ("env_vars_to_set", parsed.env_vars_to_set.len()),
+        ("mcp_servers_to_start", parsed.mcp_servers_to_start.len()),
+        ("evidence_queries", parsed.evidence_queries.len()),
+        ("rule_snippets", parsed.rule_snippets.len()),
+    ];
+    if let Some((key, _)) = must_be_empty.into_iter().find(|(_, len)| *len > 0) {
+        return Err(invalid(&format!(
+            "P7 violation: `{key}` in pack.toml must be empty `[]`"
+        )));
+    }
+    require_plain_text("id", &parsed.id)?;
+    require_plain_text("version", &parsed.version)?;
+    if parsed.kind != DETECTION_PACK_KIND {
+        return Err(invalid(&format!(
+            "pack.toml must set `kind = \"{DETECTION_PACK_KIND}\"`"
+        )));
+    }
     let mut declared_reads = BTreeSet::new();
-    let mut pending: Option<PendingRead> = None;
-
-    for raw_line in raw.lines() {
-        let line = strip_toml_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line == "[[reads]]" {
-            flush_read(&mut pending, &mut declared_reads)?;
-            section = ManifestSection::Reads;
-            pending = Some(PendingRead::default());
-            continue;
-        }
-        if line.starts_with('[') {
-            return Err(DetectError::InvalidRule(format!(
-                "unexpected TOML section `{line}` in pack.toml"
+    for read in parsed.reads {
+        require_plain_text("reads.path", &read.path)?;
+        if !declared_reads.insert(read.path.clone()) {
+            return Err(invalid(&format!(
+                "duplicate [[reads]] path `{}` in pack.toml",
+                read.path
             )));
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            return Err(DetectError::InvalidRule(format!(
-                "malformed TOML line `{line}` in pack.toml"
-            )));
-        };
-        let key = k.trim();
-        let val = v.trim();
-        if key.is_empty() || key.contains('.') || key.starts_with('"') || key.starts_with('\'') {
-            return Err(DetectError::InvalidRule(format!(
-                "invalid key `{key}` in pack.toml"
-            )));
-        }
-        match section {
-            ManifestSection::Root => {
-                if !root_keys.insert(key.to_owned()) {
-                    return Err(DetectError::InvalidRule(format!(
-                        "duplicate key `{key}` in pack.toml"
-                    )));
-                }
-                match key {
-                    "id" => id = Some(parse_quoted(val, "id")?),
-                    "version" => version = Some(parse_quoted(val, "version")?),
-                    "kind" => kind = Some(parse_quoted(val, "kind")?),
-                    "per_person_scoring" => match val {
-                        "false" => per_person = Some(false),
-                        "true" => {
-                            return Err(DetectError::InvalidRule(
-                                "pack.toml must set `per_person_scoring = false`".into(),
-                            ));
-                        }
-                        _ => {
-                            return Err(DetectError::InvalidRule(
-                                "`per_person_scoring` in pack.toml must be false".into(),
-                            ));
-                        }
-                    },
-                    "commands"
-                    | "executables"
-                    | "urls"
-                    | "env_vars_to_set"
-                    | "mcp_servers_to_start"
-                    | "evidence_queries"
-                    | "rule_snippets" => {
-                        if val != "[]" {
-                            return Err(DetectError::InvalidRule(format!(
-                                "P7 violation: `{key}` in pack.toml must be empty `[]`"
-                            )));
-                        }
-                    }
-                    other => {
-                        return Err(DetectError::InvalidRule(format!(
-                            "disallowed pack.toml key `{other}`"
-                        )));
-                    }
-                }
-            }
-            ManifestSection::Reads => {
-                let entry = pending.as_mut().ok_or_else(|| {
-                    DetectError::InvalidRule("missing [[reads]] state in pack.toml".into())
-                })?;
-                if !entry.seen_keys.insert(key.to_owned()) {
-                    return Err(DetectError::InvalidRule(format!(
-                        "duplicate [[reads]] key `{key}` in pack.toml"
-                    )));
-                }
-                match key {
-                    "path" => entry.path = Some(parse_quoted(val, "reads.path")?),
-                    "data_class" => {
-                        let dc = parse_quoted(val, "reads.data_class")?;
-                        if !matches!(
-                            dc.as_str(),
-                            "structural" | "derived" | "identifier" | "content" | "sensitive"
-                        ) {
-                            return Err(DetectError::InvalidRule(format!(
-                                "invalid reads.data_class `{dc}` in pack.toml"
-                            )));
-                        }
-                        entry.data_class = Some(dc);
-                    }
-                    "placement" => {
-                        let pl = parse_quoted(val, "reads.placement")?;
-                        if !matches!(pl.as_str(), "device" | "server" | "any") {
-                            return Err(DetectError::InvalidRule(format!(
-                                "invalid reads.placement `{pl}` in pack.toml"
-                            )));
-                        }
-                    }
-                    other => {
-                        return Err(DetectError::InvalidRule(format!(
-                            "unknown key `{other}` in [[reads]]"
-                        )));
-                    }
-                }
-            }
         }
     }
-
-    flush_read(&mut pending, &mut declared_reads)?;
-
-    if per_person != Some(false) {
-        return Err(DetectError::InvalidRule(
-            "pack.toml must set `per_person_scoring = false`".into(),
-        ));
-    }
-    let id = id
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| DetectError::InvalidRule("pack.toml missing required `id`".into()))?;
-    let version = version
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| DetectError::InvalidRule("pack.toml missing required `version`".into()))?;
-    let kind = kind.filter(|s| s == "detection").ok_or_else(|| {
-        DetectError::InvalidRule("pack.toml must set `kind = \"detection\"`".into())
-    })?;
-
     Ok(DetectionPackManifest {
-        id,
-        version,
-        kind,
+        id: parsed.id,
+        version: parsed.version,
+        kind: parsed.kind,
         declared_reads,
     })
+}
+
+fn invalid(message: &str) -> DetectError {
+    DetectError::InvalidRule(message.to_owned())
+}
+
+fn require_plain_text(key: &str, value: &str) -> Result<(), DetectError> {
+    if value.trim().is_empty() || value.chars().any(char::is_control) {
+        return Err(invalid(&format!(
+            "`{key}` in pack.toml must be non-empty text without control characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Reads only the `id` of a pack directory's `pack.toml`, for packs of any kind (mapping packs).
+pub(crate) fn load_pack_id(pack_dir: &Path) -> Result<String, DetectError> {
+    #[derive(Deserialize)]
+    struct IdOnly {
+        id: String,
+    }
+    let path = safe_pack_child_path(pack_dir, "pack.toml").map_err(DetectError::ResponseBreaker)?;
+    let raw = read_bounded_regular_text(&path, MAX_PACK_TOML_BYTES)
+        .map_err(DetectError::ResponseBreaker)?;
+    let parsed: IdOnly =
+        toml::from_str(&raw).map_err(|e| invalid(&format!("invalid pack.toml: {e}")))?;
+    require_plain_text("id", &parsed.id)?;
+    Ok(parsed.id)
 }
 
 /// Reads and parses `pack.toml` from a detection pack directory safely without following symlinks.
@@ -244,51 +196,54 @@ pub fn collect_sorted_pack_yaml_files(
     Ok(out)
 }
 
-fn flush_read(
-    pending: &mut Option<PendingRead>,
-    declared: &mut BTreeSet<String>,
-) -> Result<(), DetectError> {
-    let Some(entry) = pending.take() else {
-        return Ok(());
-    };
-    let path = entry
-        .path
-        .filter(|p| !p.trim().is_empty())
-        .ok_or_else(|| DetectError::InvalidRule("[[reads]] missing `path`".into()))?;
-    if entry.data_class.is_none() {
-        return Err(DetectError::InvalidRule(format!(
-            "[[reads]] for `{path}` missing `data_class`"
-        )));
-    }
-    if !declared.insert(path.clone()) {
-        return Err(DetectError::InvalidRule(format!(
-            "duplicate [[reads]] path `{path}` in pack.toml"
-        )));
-    }
-    Ok(())
-}
+#[cfg(test)]
+mod tests {
+    use super::parse_detection_pack_toml;
 
-fn parse_quoted(val: &str, key: &str) -> Result<String, DetectError> {
-    let trimmed = val.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
-        && !inner.contains('"')
-        && !inner.contains('\\')
-    {
-        return Ok(inner.to_owned());
-    }
-    Err(DetectError::InvalidRule(format!(
-        "`{key}` in pack.toml must be a plain double-quoted string"
-    )))
-}
+    const VALID: &str = "id = \"org.det\"\nversion = \"1.0.0\"\nkind = \"detection\"\nper_person_scoring = false\ncommands = []\n\n[[reads]]\npath = \"action_class\"\ndata_class = \"structural\"\nplacement = \"device\"\n";
 
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_dq = false;
-    for (idx, ch) in line.char_indices() {
-        match ch {
-            '"' => in_dq = !in_dq,
-            '#' if !in_dq => return line.get(..idx).unwrap_or(line),
-            _ => {}
+    #[test]
+    fn accepts_a_declared_manifest_and_lists_reads() {
+        let manifest = parse_detection_pack_toml(VALID);
+        assert!(
+            matches!(&manifest, Ok(m) if m.id == "org.det" && m.declared_reads.contains("action_class")),
+            "{manifest:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_control_characters_unknown_keys_and_hostile_lists() {
+        let cases = [
+            (
+                VALID.replace("org.det", "org.\\u001b[31mdet"),
+                "control characters",
+            ),
+            (format!("{VALID}extra = 1\n"), "invalid pack.toml"),
+            (
+                VALID.replace("commands = []", "commands = [\"rm -rf\"]"),
+                "P7 violation",
+            ),
+            (
+                VALID.replace("structural", "secret-sauce"),
+                "invalid pack.toml",
+            ),
+            (VALID.replace("device", "cloud"), "invalid pack.toml"),
+            (VALID.replace("false", "true"), "per_person_scoring"),
+            (VALID.replace("\"detection\"", "\"policy\""), "kind"),
+        ];
+        for (raw, needle) in cases {
+            let err = parse_detection_pack_toml(&raw).map_err(|e| e.to_string());
+            assert!(
+                matches!(&err, Err(msg) if msg.contains(needle)),
+                "expected `{needle}` in {err:?}"
+            );
         }
     }
-    line
+
+    #[test]
+    fn rejects_duplicate_read_paths() {
+        let raw =
+            format!("{VALID}\n[[reads]]\npath = \"action_class\"\ndata_class = \"derived\"\n");
+        assert!(parse_detection_pack_toml(&raw).is_err());
+    }
 }

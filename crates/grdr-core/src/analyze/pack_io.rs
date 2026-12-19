@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use grdr_crypto::sha256_hex;
-use grdr_schema::limits::{PackLimits, load_embedded_limits};
+use grdr_schema::limits::{CliLimits, PackLimits, load_embedded_limits};
 
 const MAX_PACK_WALK_DEPTH: usize = 8;
 const MAX_YAML_LIST_FILE_CAP_BYTES: u64 = 1_048_576;
@@ -19,6 +19,19 @@ pub(crate) fn pack_limits() -> Result<&'static PackLimits, String> {
     match CACHE.get_or_init(|| {
         load_embedded_limits()
             .map(|l| l.packs)
+            .map_err(|e| e.to_string())
+    }) {
+        Ok(limits) => Ok(limits),
+        Err(msg) => Err(format!("embedded limits unavailable: {msg}")),
+    }
+}
+
+/// Bounds of the `grdr content` authoring commands (`[cli]` in `contracts/limits.toml`).
+pub(crate) fn cli_limits() -> Result<&'static CliLimits, String> {
+    static CACHE: OnceLock<Result<CliLimits, String>> = OnceLock::new();
+    match CACHE.get_or_init(|| {
+        load_embedded_limits()
+            .map(|l| l.cli)
             .map_err(|e| e.to_string())
     }) {
         Ok(limits) => Ok(limits),

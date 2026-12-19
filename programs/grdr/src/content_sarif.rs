@@ -15,6 +15,7 @@ use crate::cli_term::ExitStatusCode;
 
 const SARIF_SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
 const SARIF_VERSION: &str = "2.1.0";
+const SARIF_TOOL_NAME: &str = "grdr-content";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,6 +62,8 @@ struct SarifInvocation {
     execution_successful: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tool_configuration_notifications: Vec<SarifNotification>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tool_execution_notifications: Vec<SarifNotification>,
 }
 
 #[derive(Serialize)]
@@ -115,12 +118,40 @@ pub(crate) fn emit_lint_sarif(report: &ContentLintReport, status: ExitStatusCode
     emit_sarif_doc(&build_lint_sarif(report), status)
 }
 
-pub(crate) fn emit_test_sarif(
-    report: &FixtureSuiteReport,
-    all_ok: bool,
-    status: ExitStatusCode,
-) -> ExitCode {
-    emit_sarif_doc(&build_test_sarif(report, all_ok), status)
+pub(crate) fn emit_test_sarif(report: &FixtureSuiteReport, status: ExitStatusCode) -> ExitCode {
+    emit_sarif_doc(&build_test_sarif(report), status)
+}
+
+/// A run that could not complete: one `toolExecutionNotification` carries the error code and message.
+pub(crate) fn emit_error_sarif(code: &str, message: &str, status: ExitStatusCode) -> ExitCode {
+    let doc = SarifDocument {
+        schema: SARIF_SCHEMA,
+        version: SARIF_VERSION,
+        runs: vec![SarifRun {
+            tool: SarifTool {
+                driver: SarifDriver {
+                    name: SARIF_TOOL_NAME,
+                    semantic_version: env!("CARGO_PKG_VERSION"),
+                    rules: Vec::new(),
+                },
+            },
+            invocations: vec![SarifInvocation {
+                execution_successful: false,
+                tool_configuration_notifications: Vec::new(),
+                tool_execution_notifications: vec![SarifNotification {
+                    descriptor: SarifDescriptorRef {
+                        id: code.to_owned(),
+                    },
+                    level: "error",
+                    message: SarifMessage {
+                        text: message.to_owned(),
+                    },
+                }],
+            }],
+            results: Vec::new(),
+        }],
+    };
+    emit_sarif_doc(&doc, status)
 }
 
 fn emit_sarif_doc(doc: &SarifDocument<'_>, status: ExitStatusCode) -> ExitCode {
@@ -203,21 +234,22 @@ fn build_lint_sarif(report: &ContentLintReport) -> SarifDocument<'static> {
         runs: vec![SarifRun {
             tool: SarifTool {
                 driver: SarifDriver {
-                    name: "grdr-content",
+                    name: SARIF_TOOL_NAME,
                     semantic_version: env!("CARGO_PKG_VERSION"),
                     rules: rules_by_id.into_values().collect(),
                 },
             },
             invocations: vec![SarifInvocation {
-                execution_successful: report.passed,
+                execution_successful: true,
                 tool_configuration_notifications: notifications,
+                tool_execution_notifications: Vec::new(),
             }],
             results,
         }],
     }
 }
 
-fn build_test_sarif(report: &FixtureSuiteReport, all_ok: bool) -> SarifDocument<'static> {
+fn build_test_sarif(report: &FixtureSuiteReport) -> SarifDocument<'static> {
     let mut rules_by_id: BTreeMap<String, SarifRuleDescriptor> = BTreeMap::new();
     let mut results = Vec::new();
 
@@ -298,14 +330,15 @@ fn build_test_sarif(report: &FixtureSuiteReport, all_ok: bool) -> SarifDocument<
         runs: vec![SarifRun {
             tool: SarifTool {
                 driver: SarifDriver {
-                    name: "grdr-content",
+                    name: SARIF_TOOL_NAME,
                     semantic_version: env!("CARGO_PKG_VERSION"),
                     rules: rules_by_id.into_values().collect(),
                 },
             },
             invocations: vec![SarifInvocation {
-                execution_successful: all_ok,
+                execution_successful: true,
                 tool_configuration_notifications: Vec::new(),
+                tool_execution_notifications: Vec::new(),
             }],
             results,
         }],

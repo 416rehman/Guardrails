@@ -12,6 +12,7 @@ mod config_toml;
 mod config_toml_lex;
 pub mod corr;
 pub mod engine;
+mod engine_authoring;
 pub mod eval;
 pub mod fixtures;
 mod fixtures_eval;

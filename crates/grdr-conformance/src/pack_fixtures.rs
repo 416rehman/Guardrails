@@ -8,18 +8,27 @@ use std::path::{Component, Path, PathBuf};
 use grdr_comply::{REGULATORY_PACK_REL_PATH, parse_cra_annex_i_yaml};
 
 use grdr_core::detect::engine::SigmaDetectionEngine;
-use grdr_core::detect::fixtures::{
-    parse_detection_fixtures_yaml, parse_rule_test_refs, run_detection_fixtures_with_engine,
-};
 use grdr_core::detect::response::DEFAULT_MAX_SHARE_BP;
 use grdr_core::detect::types::{
     DeploymentScope, DetectionEngine, HostProfile, ResponseExecutionMode, SigmaRule,
     VerifiedDetectionContent,
 };
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 use grdr_model::Mode;
 
 use crate::ConformanceError;
+use crate::pack_fixture_eval::{
+    DetectionFixtureSpec, eval_condition_for_fixture, parse_detection_fixtures_yaml,
+    validate_positive_payload_concrete,
+};
 use crate::pack_manifest::{conf_err, read_regular_text, unquote};
+
+#[derive(Debug, Clone)]
+struct ParsedFixtureRule {
+    rule: SigmaRule,
+    positive_fixture: String,
+    negative_fixture: String,
+}
 
 pub fn execute_detection_fixtures(
     rule_files: &[PathBuf],
@@ -33,25 +42,28 @@ pub fn execute_detection_fixtures(
         ));
     }
 
-    let mut raw_rules = Vec::with_capacity(rule_files.len());
-    let mut raw_yaml_only = Vec::with_capacity(rule_files.len());
-    let mut used_ids = BTreeSet::new();
+    let mut raw_rules_yaml = Vec::with_capacity(rule_files.len());
+    let mut fixture_refs: BTreeMap<String, (String, String)> = BTreeMap::new();
     for path in rule_files {
         let raw = read_regular_text(path)?;
-        let label = path.display().to_string();
-        let refs =
-            parse_rule_test_refs(&raw, &label).map_err(|e| conf_err("det-pack", &e.to_string()))?;
-        used_ids.insert(refs.positive_fixture);
-        used_ids.insert(refs.negative_fixture);
-        raw_rules.push((label, raw.clone()));
-        raw_yaml_only.push(raw);
+        let (rule_id, pos_id, neg_id) = parse_rule_fixture_refs(&raw, path)?;
+        if fixture_refs
+            .insert(rule_id.clone(), (pos_id, neg_id))
+            .is_some()
+        {
+            return Err(conf_err(
+                "det-fixtures",
+                &format!("duplicate detection rule_id `{rule_id}`"),
+            ));
+        }
+        raw_rules_yaml.push(raw);
     }
 
     let host = default_fixture_host();
     let content = VerifiedDetectionContent {
         pack_id: "grdr.det.core".into(),
         version: "1.0.0".into(),
-        raw_rules_yaml: raw_yaml_only,
+        raw_rules_yaml,
         pack_mode: Mode::Watch,
     };
     let (engine, load_report) = SigmaDetectionEngine::load(&content, &host)
@@ -67,49 +79,126 @@ pub fn execute_detection_fixtures(
             ),
         ));
     }
+
+    let mut rules = Vec::with_capacity(rule_files.len());
     for loaded in engine.loaded_rules() {
         validate_rule_response(loaded, known_actions)?;
+        let (positive_fixture, negative_fixture) =
+            fixture_refs.get(&loaded.rule_id).cloned().ok_or_else(|| {
+                conf_err(
+                    "det-fixtures",
+                    &format!("missing test refs for rule `{}`", loaded.rule_id),
+                )
+            })?;
+        rules.push(ParsedFixtureRule {
+            rule: loaded.clone(),
+            positive_fixture,
+            negative_fixture,
+        });
     }
 
-    let mut fixtures_by_file = Vec::with_capacity(fixture_paths.len());
-    let mut total_fixtures = 0_usize;
+    let mut all_fixtures = Vec::new();
+    let mut seen_fixture_ids = BTreeSet::new();
     for fix_path in fixture_paths {
         let raw = read_regular_text(fix_path)?;
-        let label = fix_path.display().to_string();
-        let (_, parsed) = parse_detection_fixtures_yaml(&raw, Some("grdr.det.core"), &label)
-            .map_err(|e| conf_err("det-fixtures", &e.to_string()))?;
-        total_fixtures = total_fixtures.saturating_add(parsed.len());
-        fixtures_by_file.push((label, parsed));
+        let parsed = parse_detection_fixtures_yaml(&raw, fix_path)?;
+        for fix in parsed {
+            if !seen_fixture_ids.insert(fix.id.clone()) {
+                return Err(conf_err(
+                    "det-fixtures",
+                    &format!("duplicate fixture id `{}`", fix.id),
+                ));
+            }
+            all_fixtures.push(fix);
+        }
     }
 
-    let suite = run_detection_fixtures_with_engine(
-        &raw_rules,
-        &fixtures_by_file,
-        "grdr.det.core",
-        "1.0.0",
-        &host,
-    )
-    .map_err(|e| conf_err("det-fixtures", &e.to_string()))?;
+    let by_id: BTreeMap<&str, &DetectionFixtureSpec> =
+        all_fixtures.iter().map(|f| (f.id.as_str(), f)).collect();
+    let mut used_ids = BTreeSet::new();
 
-    if let Some(err) = suite.rule_errors.first() {
-        return Err(conf_err("det-fixtures", err));
+    for entry in &rules {
+        let pos = by_id
+            .get(entry.positive_fixture.as_str())
+            .copied()
+            .ok_or_else(|| {
+                conf_err(
+                    "det-fixtures",
+                    &format!(
+                        "missing positive fixture `{}` for rule `{}`",
+                        entry.positive_fixture, entry.rule.rule_id
+                    ),
+                )
+            })?;
+        let neg = by_id
+            .get(entry.negative_fixture.as_str())
+            .copied()
+            .ok_or_else(|| {
+                conf_err(
+                    "det-fixtures",
+                    &format!(
+                        "missing negative fixture `{}` for rule `{}`",
+                        entry.negative_fixture, entry.rule.rule_id
+                    ),
+                )
+            })?;
+        used_ids.insert(pos.id.as_str());
+        used_ids.insert(neg.id.as_str());
+
+        if pos.rule_id != entry.rule.rule_id || !pos.expect_match {
+            return Err(conf_err(
+                "det-fixtures",
+                &format!("positive fixture `{}` metadata mismatch", pos.id),
+            ));
+        }
+        if neg.rule_id != entry.rule.rule_id || neg.expect_match {
+            return Err(conf_err(
+                "det-fixtures",
+                &format!("negative fixture `{}` metadata mismatch", neg.id),
+            ));
+        }
+
+        validate_positive_payload_concrete(&entry.rule, pos, &host.expand_vars)?;
+
+        if !eval_condition_for_fixture(
+            &entry.rule.condition_ast,
+            &entry.rule.selections,
+            &pos.payload,
+            &host.expand_vars,
+            0,
+        )? {
+            return Err(conf_err(
+                "det-fixtures",
+                &format!(
+                    "positive fixture `{}` did not match rule `{}`",
+                    pos.id, entry.rule.rule_id
+                ),
+            ));
+        }
+        if eval_condition_for_fixture(
+            &entry.rule.condition_ast,
+            &entry.rule.selections,
+            &neg.payload,
+            &host.expand_vars,
+            0,
+        )? {
+            return Err(conf_err(
+                "det-fixtures",
+                &format!(
+                    "negative fixture `{}` unexpectedly matched rule `{}`",
+                    neg.id, entry.rule.rule_id
+                ),
+            ));
+        }
     }
-    if let Some(err) = suite.concrete_errors.first() {
-        return Err(conf_err("det-fixtures", &err.message));
-    }
-    if let Some(fail) = suite.results.iter().find(|r| !r.passed) {
-        return Err(conf_err(
-            "det-fixtures",
-            fail.detail.as_deref().unwrap_or("detection fixture failed"),
-        ));
-    }
-    if used_ids.len() != total_fixtures {
+
+    if used_ids.len() != all_fixtures.len() {
         return Err(conf_err(
             "det-fixtures",
             "orphan detection fixture(s) unreferenced by any rule",
         ));
     }
-    Ok(suite.passed_fixtures)
+    Ok(all_fixtures.len())
 }
 
 pub fn validate_cra_workspace_refs(repo_root: &Path) -> Result<(), ConformanceError> {
@@ -251,6 +340,56 @@ fn default_fixture_host() -> HostProfile {
         model_audit_passed: true,
         remediate_approvers: BTreeMap::new(),
     }
+}
+
+fn parse_rule_fixture_refs(
+    raw: &str,
+    path: &Path,
+) -> Result<(String, String, String), ConformanceError> {
+    let doc = parse_yaml(raw).map_err(|e| conf_err("det-pack", &e.to_string()))?;
+    let x_grdr = doc
+        .get("x_grdr")
+        .ok_or_else(|| conf_err("det-pack", &format!("missing x_grdr in {}", path.display())))?;
+    let rule_id = x_grdr
+        .get("rule_id")
+        .and_then(YamlValue::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            conf_err(
+                "det-pack",
+                &format!("missing x_grdr.rule_id in {}", path.display()),
+            )
+        })?
+        .to_owned();
+    let tests = x_grdr.get("tests").ok_or_else(|| {
+        conf_err(
+            "det-pack",
+            &format!("missing x_grdr.tests in {}", path.display()),
+        )
+    })?;
+    let pos = tests
+        .get("positive")
+        .and_then(YamlValue::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            conf_err(
+                "det-pack",
+                &format!("missing x_grdr.tests.positive in {}", path.display()),
+            )
+        })?
+        .to_owned();
+    let neg = tests
+        .get("negative")
+        .and_then(YamlValue::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            conf_err(
+                "det-pack",
+                &format!("missing x_grdr.tests.negative in {}", path.display()),
+            )
+        })?
+        .to_owned();
+    Ok((rule_id, pos, neg))
 }
 
 fn validate_rule_response(

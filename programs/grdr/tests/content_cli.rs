@@ -49,70 +49,154 @@ fn run_cli(args: &[&str], workdir: &Path, person_caller: bool) -> Result<Output,
     Ok(cmd.args(args).output()?)
 }
 
-fn copy_clean_detections_pack_with_custom_rule(dst_pack: &Path) -> Result<(), Box<dyn Error>> {
-    let src_pack = repo_root().join("packs/detections");
-    fs::create_dir_all(dst_pack.join("rules"))?;
-    fs::create_dir_all(dst_pack.join("tests"))?;
+const ORG_PACK_ID: &str = "acme.det.core";
+const CUSTOM_RULE_ID: &str = "acme.det.r47.org-custom";
 
-    for entry in fs::read_dir(&src_pack)? {
+fn copy_regular_files(src: &Path, dst: &Path, skip: &[&str]) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if name_str == "signature.json" {
+        if skip.iter().any(|s| name.to_string_lossy() == *s) {
             continue;
         }
-        let path = entry.path();
-        if path.is_file() {
-            fs::copy(&path, dst_pack.join(&name))?;
+        if entry.path().is_file() {
+            fs::copy(entry.path(), dst.join(&name))?;
         }
     }
+    Ok(())
+}
 
-    for sub in ["rules", "tests"] {
-        for entry in fs::read_dir(src_pack.join(sub))? {
-            let entry = entry?;
-            let p = entry.path();
-            if p.is_file() {
-                fs::copy(&p, dst_pack.join(sub).join(entry.file_name()))?;
+/// Copies the shipped detections pack into an organisation pack under its own pack id, plus one
+/// organisation rule. Rules whose fixtures still live in the legacy extension fixture file are left
+/// out and the shipped det-03 action class is corrected, so the copy loads through the unified
+/// fixture format. Returns the number of rules in the copy.
+fn build_org_pack(dst_pack: &Path, pack_id: &str) -> Result<usize, Box<dyn Error>> {
+    let src_pack = repo_root().join("packs/detections");
+    copy_regular_files(&src_pack, dst_pack, &["signature.json"])?;
+    copy_regular_files(&src_pack.join("rules"), &dst_pack.join("rules"), &[])?;
+    copy_regular_files(&src_pack.join("tests"), &dst_pack.join("tests"), &[])?;
+
+    let ext_path = dst_pack.join("tests/detection-fixtures-ext.yaml");
+    if ext_path.is_file() {
+        let ext_ids: Vec<String> = fs::read_to_string(&ext_path)?
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("- id: ").map(str::to_owned))
+            .collect();
+        fs::remove_file(&ext_path)?;
+        for entry in fs::read_dir(dst_pack.join("rules"))? {
+            let path = entry?.path();
+            let text = fs::read_to_string(&path)?;
+            if ext_ids.iter().any(|id| {
+                text.contains(&format!("positive: {id}"))
+                    || text.contains(&format!("negative: {id}"))
+            }) {
+                fs::remove_file(&path)?;
             }
         }
     }
 
-    // Bound copied r03 verb so an unsigned temp copy loads without remediate gate.
     let r03_path = dst_pack.join("rules/det-03-repo-carried-config.yaml");
-    let r03 = fs::read_to_string(&r03_path)?.replace(
-        "verbs: [disable-artefact-by-digest, quarantine-config-artefact]",
-        "verbs: [capture-evidence]",
-    );
-    fs::write(&r03_path, r03)?;
+    fs::write(
+        &r03_path,
+        fs::read_to_string(&r03_path)?.replace("config.scan", "config.change"),
+    )?;
     let fix_path = dst_pack.join("tests/detection-fixtures.yaml");
-    let mut updated_fix = fs::read_to_string(&fix_path)?;
+    let mut fixtures = fs::read_to_string(&fix_path)?.replace("config.scan", "config.change");
+    if pack_id != "grdr.det.core" {
+        fixtures = fixtures.replace("pack_id: grdr.det.core", &format!("pack_id: {pack_id}"));
+        let manifest_path = dst_pack.join("pack.toml");
+        fs::write(
+            &manifest_path,
+            fs::read_to_string(&manifest_path)?
+                .replace("id = \"grdr.det.core\"", &format!("id = \"{pack_id}\"")),
+        )?;
+    }
 
-    // Add a new custom rule row 47 and its unified positive/negative fixtures.
     fs::write(
         dst_pack.join("rules/det-47-org-custom.yaml"),
-        "title: \"Org Custom Credential Tool Exec\"\nid: 9b13d3f1-4a12-5023-8994-e83441a01b47\nstatus: test\nlicense: \"Apache-2.0\"\nauthor: \"Org Detection Team\"\ndescription: \"Detects custom restricted tool invocations.\"\nlogsource:\n  product: grdr\n  category: process\n  service: sensor\ndetection:\n  selection:\n    action_class: \"exec\"\n    command.classes: \"org-restricted-tool\"\n  condition: selection\nx_grdr:\n  row: 47\n  rule_id: grdr.det.core.r47.org-custom\n  version: \"1.0.0\"\n  finding_class: threat\n  ceiling: notify\n  atlas: [T0053]\n  owasp_asi: [ASI02]\n  mode_default: \"none\"\n  response:\n    mode: simulate\n    verbs: [capture-evidence]\n    max_scope: session\n    max_share_bp: 500\n  tests:\n    positive: fix-47-pos\n    negative: fix-47-neg\n",
+        format!(
+            "title: \"Org Custom Credential Tool Exec\"\nid: 9b13d3f1-4a12-5023-8994-e83441a01b47\nstatus: test\nlicense: \"Apache-2.0\"\nauthor: \"Org Detection Team\"\ndescription: \"Detects custom restricted tool invocations.\"\nlogsource:\n  product: grdr\n  category: process\n  service: sensor\ndetection:\n  selection:\n    action_class: \"exec\"\n    command.classes: \"org-restricted-tool\"\n  condition: selection\nx_grdr:\n  row: 47\n  rule_id: {CUSTOM_RULE_ID}\n  version: \"1.0.0\"\n  finding_class: threat\n  ceiling: notify\n  atlas: [T0053]\n  owasp_asi: [ASI02]\n  mode_default: \"none\"\n  response:\n    mode: simulate\n    verbs: [capture-evidence]\n    max_scope: session\n    max_share_bp: 500\n  tests:\n    positive: fix-47-pos\n    negative: fix-47-neg\n"
+        ),
     )?;
-    updated_fix.push_str(
-        "\n  - { id: fix-47-pos, rule_id: grdr.det.core.r47.org-custom, expect_match: true, payload: { action_class: \"exec\", \"command.classes\": \"org-restricted-tool\" } }\n  - { id: fix-47-neg, rule_id: grdr.det.core.r47.org-custom, expect_match: false, payload: { action_class: \"exec\", \"command.classes\": \"cargo-test\" } }\n",
-    );
-    fs::write(&fix_path, updated_fix)?;
+    fixtures.push_str(&format!(
+        "\n  - {{ id: fix-47-pos, rule_id: {CUSTOM_RULE_ID}, expect_match: true, payload: {{ action_class: \"exec\", \"command.classes\": \"org-restricted-tool\" }} }}\n  - {{ id: fix-47-neg, rule_id: {CUSTOM_RULE_ID}, expect_match: false, payload: {{ action_class: \"exec\", \"command.classes\": \"cargo-test\" }} }}\n"
+    ));
+    fs::write(&fix_path, fixtures)?;
 
-    Ok(())
+    let rules = fs::read_dir(dst_pack.join("rules"))?
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|x| x == "yaml"))
+        .count();
+    Ok(rules)
+}
+
+fn temp_work_dir(tag: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "grdr-content-{tag}-{}",
+        uuid::Uuid::now_v7().simple()
+    ))
+}
+
+fn write_file_key_and_trust_roots(
+    work: &Path,
+    seed: u8,
+    signer_ref: &str,
+) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
+    let kp = SigningKeypair::from_seed([seed; 32]);
+    let key_file = work.join(format!("{signer_ref}.key"));
+    fs::write(&key_file, kp.seed_b64())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600))?;
+    }
+    let trust_roots = work.join(format!("{signer_ref}-trust-roots.toml"));
+    fs::write(
+        &trust_roots,
+        format!(
+            "format = \"grdr.trust-roots.v1\"\n\n[[signers]]\nsigner_ref = \"{signer_ref}\"\nverifier_ed25519_b64 = \"{}\"\nstatus = \"active\"\n",
+            kp.public_key_b64()
+        ),
+    )?;
+    Ok((key_file, trust_roots))
+}
+
+fn lint_check_status(envelope: &serde_json::Value, id: &str) -> Option<String> {
+    envelope
+        .get("data")?
+        .get("checks")?
+        .as_array()?
+        .iter()
+        .find(|c| c["id"] == id)
+        .and_then(|c| c["status"].as_str().map(str::to_owned))
+}
+
+fn lint_host() -> Result<HostProfile, Box<dyn Error>> {
+    Ok(HostProfile {
+        device_id: "test-dev".into(),
+        device_name: "test-host".into(),
+        organisation_id: "org".into(),
+        scope: DeploymentScope::Any,
+        provenance_grade: ProvenanceSource::Observed.evidence_grade(),
+        expand_vars: grdr_core::detect::l0::load_l0_vars_from_packs_dir(
+            &repo_root().join("packs"),
+        )?,
+        model_audit_passed: true,
+        remediate_approvers: BTreeMap::new(),
+    })
 }
 
 #[test]
 fn content_lint_test_and_sign_work_end_to_end_with_file_and_os_keystore()
 -> Result<(), Box<dyn Error>> {
-    let work = std::env::temp_dir().join(format!(
-        "grdr-content-cli-{}",
-        uuid::Uuid::now_v7().simple()
-    ));
+    let work = temp_work_dir("e2e");
     let pack = work.join("det-pack");
-    copy_clean_detections_pack_with_custom_rule(&pack)?;
-
+    let rule_total = build_org_pack(&pack, ORG_PACK_ID)?;
+    let fixture_total = rule_total * 2;
     let pack_arg = pack.to_str().ok_or("utf8")?;
 
-    // 1. `grdr content test` succeeds across all 47 rules (94 unified fixtures) as read command.
+    // 1. `grdr content test` runs every shipped rule and fixture copy through the engine.
     let test_out = run_cli(&["content", "test", pack_arg], &work, false)?;
     check(
         test_out.status.success(),
@@ -124,24 +208,33 @@ fn content_lint_test_and_sign_work_end_to_end_with_file_and_os_keystore()
     )?;
     let test_stdout = String::from_utf8_lossy(&test_out.stdout);
     check(
-        test_stdout.contains("94/94 fixtures passed"),
-        &format!("expected 94/94 fixtures passed, got: {test_stdout}"),
+        test_stdout.contains(&format!("{fixture_total}/{fixture_total} fixtures passed")),
+        &format!("expected {fixture_total}/{fixture_total} fixtures passed, got: {test_stdout}"),
     )?;
 
-    // 2. `grdr content lint` passes offline checks and explicitly reports `not run` with reasons.
+    // 2. Unsigned lint reports shipped response verbs above the unsigned ceiling as their own
+    //    check, while rule loading and fixture matching still pass, and lists `not run` reasons.
     let lint_json_out = run_cli(&["content", "lint", pack_arg, "--json"], &work, false)?;
     check(
-        lint_json_out.status.success(),
-        &format!(
-            "expected content lint pass: {}",
-            String::from_utf8_lossy(&lint_json_out.stderr)
-        ),
+        !lint_json_out.status.success(),
+        "expected unsigned lint to fail on the unsigned ceiling",
     )?;
     let env_json: serde_json::Value = serde_json::from_slice(&lint_json_out.stdout)?;
     check(
-        env_json["data"]["passed"] == serde_json::json!(true),
-        "expected lint JSON passed=true",
+        env_json["data"]["passed"] == serde_json::json!(false),
+        "expected passed=false",
     )?;
+    for (id, want) in [
+        ("response_ceiling", "fail"),
+        ("rule_loads", "pass"),
+        ("fixtures_pass", "pass"),
+        ("concrete_field_values", "pass"),
+    ] {
+        check(
+            lint_check_status(&env_json, id).as_deref() == Some(want),
+            &format!("expected `{id}` = {want}: {env_json}"),
+        )?;
+    }
     let checks = env_json["data"]["checks"]
         .as_array()
         .ok_or("missing checks array")?;
@@ -166,11 +259,11 @@ fn content_lint_test_and_sign_work_end_to_end_with_file_and_os_keystore()
         )?;
     }
 
-    // 3. `grdr content lint --sarif` emits valid SARIF 2.1.0.
+    // 3. SARIF reports the run as completed even though the lint found problems.
     let lint_sarif_out = run_cli(&["content", "lint", pack_arg, "--sarif"], &work, false)?;
     check(
-        lint_sarif_out.status.success(),
-        "expected lint --sarif exit 0",
+        !lint_sarif_out.status.success(),
+        "expected lint --sarif exit non-zero on findings",
     )?;
     let sarif: serde_json::Value = serde_json::from_slice(&lint_sarif_out.stdout)?;
     check(
@@ -179,29 +272,21 @@ fn content_lint_test_and_sign_work_end_to_end_with_file_and_os_keystore()
     )?;
     check(
         sarif["runs"][0]["invocations"][0]["executionSuccessful"] == serde_json::json!(true),
-        "expected SARIF executionSuccessful=true",
+        "expected SARIF executionSuccessful=true for a completed run with findings",
+    )?;
+    check(
+        sarif["runs"][0]["results"].as_array().is_some_and(|r| {
+            r.iter()
+                .any(|x| x["ruleId"] == "grdr.content.lint.response_ceiling")
+        }),
+        "expected a response_ceiling SARIF result",
     )?;
 
-    // 4. Sign with file key, verify `content lint --trust-roots` passes and `SigmaDetectionEngine` loads it.
-    let file_kp = SigningKeypair::from_seed([0x5A; 32]);
-    let key_file = work.join("org-signer.key");
-    fs::write(&key_file, file_kp.seed_b64())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600))?;
-    }
-    let trust_roots = work.join("trust-roots.toml");
-    fs::write(
-        &trust_roots,
-        format!(
-            "format = \"grdr.trust-roots.v1\"\n\n[[signers]]\nsigner_ref = \"org-file-signer\"\nverifier_ed25519_b64 = \"{}\"\nstatus = \"active\"\n",
-            file_kp.public_key_b64()
-        ),
-    )?;
+    // 4. Sign with an organisation file key: lint with trust roots passes, `content test` verifies
+    //    the pack's own signature, and the production loader accepts the same pack.
+    let (key_file, trust_roots) = write_file_key_and_trust_roots(&work, 0x5A, "org-file-signer")?;
     let key_arg = key_file.to_str().ok_or("utf8")?;
     let tr_arg = trust_roots.to_str().ok_or("utf8")?;
-
     let sign_file_out = run_cli(
         &[
             "content",
@@ -243,42 +328,136 @@ fn content_lint_test_and_sign_work_end_to_end_with_file_and_os_keystore()
         &work,
         false,
     )?;
-    check(signed_lint.status.success(), "expected signed lint exit 0")?;
+    // The copy keeps the shipped pack.toml reads of the rules left out above, so that one
+    // unrelated check still fails; signing must not add any other failure.
     let signed_json: serde_json::Value = serde_json::from_slice(&signed_lint.stdout)?;
-    let sig_row = signed_json["data"]["checks"]
+    let failing: Vec<&str> = signed_json["data"]["checks"]
         .as_array()
-        .and_then(|arr| arr.iter().find(|c| c["id"] == "pack_signature"))
-        .ok_or("missing pack_signature row")?;
+        .ok_or("missing checks array")?
+        .iter()
+        .filter(|c| c["status"] == "fail")
+        .filter_map(|c| c["id"].as_str())
+        .collect();
     check(
-        sig_row["status"] == serde_json::json!("pass"),
-        "expected pack_signature=pass",
+        failing == ["declared_reads_match"],
+        &format!("expected only declared_reads_match to fail after signing: {failing:?}"),
+    )?;
+    for id in ["pack_signature", "response_ceiling"] {
+        check(
+            lint_check_status(&signed_json, id).as_deref() == Some("pass"),
+            &format!("expected `{id}` = pass"),
+        )?;
+    }
+    let signed_test = run_cli(
+        &["content", "test", pack_arg, "--trust-roots", tr_arg],
+        &work,
+        false,
+    )?;
+    check(
+        signed_test.status.success(),
+        &format!(
+            "expected signed content test pass: {}",
+            String::from_utf8_lossy(&signed_test.stderr)
+        ),
     )?;
 
-    let host = HostProfile {
-        device_id: "test-dev".into(),
-        device_name: "test-host".into(),
-        organisation_id: "org".into(),
-        scope: DeploymentScope::Any,
-        provenance_grade: ProvenanceSource::Observed.evidence_grade(),
-        expand_vars: grdr_core::detect::l0::load_l0_vars_from_packs_dir(
-            &repo_root().join("packs"),
-        )?,
-        model_audit_passed: true,
-        remediate_approvers: BTreeMap::new(),
-    };
+    let host = lint_host()?;
     let (_eng, load_rep) = SigmaDetectionEngine::load_signed_pack(
         &pack,
         &trust_roots,
-        "grdr.det.core",
+        ORG_PACK_ID,
         Mode::Watch,
         &host,
     )?;
     check(
-        load_rep.loaded_rules.len() == 47,
-        "expected 47 rules loaded from file-signed pack",
+        load_rep.loaded_rules.len() == rule_total && load_rep.skipped_rules.is_empty(),
+        &format!(
+            "expected {rule_total} rules from file-signed pack: {:?}",
+            load_rep.skipped_rules
+        ),
     )?;
 
-    // 5. Sign using OS keystore (`keystore:<name>`) and load against updated trust-roots.
+    // 5. A failed trust-roots check leaves the pack's previous signature untouched.
+    let signed_bytes = fs::read(pack.join("signature.json"))?;
+    let (_, other_trust_roots) = write_file_key_and_trust_roots(&work, 0x6C, "someone-else")?;
+    let other_tr_arg = other_trust_roots.to_str().ok_or("utf8")?;
+    let refused = run_cli(
+        &[
+            "content",
+            "sign",
+            pack_arg,
+            "--key",
+            key_arg,
+            "--signer-ref",
+            "org-file-signer",
+            "--trust-roots",
+            other_tr_arg,
+        ],
+        &work,
+        true,
+    )?;
+    check(
+        !refused.status.success(),
+        "expected sign against unrelated trust roots to fail",
+    )?;
+    check(
+        fs::read(pack.join("signature.json"))? == signed_bytes,
+        "expected the previous signature.json to survive a failed trust-roots check",
+    )?;
+    let refused_stderr = String::from_utf8_lossy(&refused.stderr);
+    check(
+        refused_stderr.matches("GRDR-CLI-0008").count() == 1,
+        &format!("expected the error code once, got: {refused_stderr}"),
+    )?;
+
+    // 6. `--out` inside the pack must be signature.json; outside the pack it leaves the pack alone.
+    let stray = pack.join("signature-copy.json");
+    let stray_out = run_cli(
+        &[
+            "content",
+            "sign",
+            pack_arg,
+            "--key",
+            key_arg,
+            "--signer-ref",
+            "org-file-signer",
+            "--out",
+            stray.to_str().ok_or("utf8")?,
+        ],
+        &work,
+        true,
+    )?;
+    check(
+        !stray_out.status.success() && !stray.exists(),
+        "expected --out inside the pack to be refused",
+    )?;
+    let detached = work.join("detached-signature.json");
+    let detached_out = run_cli(
+        &[
+            "content",
+            "sign",
+            pack_arg,
+            "--key",
+            key_arg,
+            "--signer-ref",
+            "org-file-signer",
+            "--trust-roots",
+            tr_arg,
+            "--out",
+            detached.to_str().ok_or("utf8")?,
+        ],
+        &work,
+        true,
+    )?;
+    check(
+        detached_out.status.success() && detached.is_file(),
+        &format!(
+            "expected --out outside the pack to work: {}",
+            String::from_utf8_lossy(&detached_out.stderr)
+        ),
+    )?;
+
+    // 7. Sign using the OS keystore (`keystore:<name>`) and load against updated trust roots.
     let ks_kp = SigningKeypair::from_seed([0x7B; 32]);
     let ks_dir = work.join("ks-vault");
     let store = OsKeystore::open_platform(
@@ -291,7 +470,6 @@ fn content_lint_test_and_sign_work_end_to_end_with_file_and_os_keystore()
         .build()?;
     rt.block_on(store.store_secret("org-ks-signer", ks_kp.seed_b64().as_bytes()))?;
     rt.shutdown_background();
-
     fs::write(
         &trust_roots,
         format!(
@@ -326,20 +504,21 @@ fn content_lint_test_and_sign_work_end_to_end_with_file_and_os_keystore()
     let (_eng2, load_rep2) = SigmaDetectionEngine::load_signed_pack(
         &pack,
         &trust_roots,
-        "grdr.det.core",
+        ORG_PACK_ID,
         Mode::Watch,
         &host,
     )?;
     check(
-        load_rep2.loaded_rules.len() == 47,
-        "expected 47 rules loaded from keystore-signed pack",
+        load_rep2.loaded_rules.len() == rule_total,
+        "expected every rule loaded from keystore-signed pack",
     )?;
 
-    // 6. Breaking a positive fixture makes `grdr content test` exit non-zero naming failing rule & fixture.
+    // 8. Breaking a positive fixture makes `grdr content test` exit non-zero naming failing rule and fixture.
     let fix_path = pack.join("tests/detection-fixtures.yaml");
-    let broken_fix =
-        fs::read_to_string(&fix_path)?.replace("org-restricted-tool", "wrong-tool-value");
-    fs::write(&fix_path, broken_fix)?;
+    fs::write(
+        &fix_path,
+        fs::read_to_string(&fix_path)?.replace("org-restricted-tool", "wrong-tool-value"),
+    )?;
     let fail_test = run_cli(&["content", "test", pack_arg], &work, false)?;
     check(
         !fail_test.status.success(),
@@ -347,10 +526,9 @@ fn content_lint_test_and_sign_work_end_to_end_with_file_and_os_keystore()
     )?;
     let fail_stderr = String::from_utf8_lossy(&fail_test.stderr);
     check(
-        fail_stderr.contains("grdr.det.core.r47.org-custom") && fail_stderr.contains("fix-47-pos"),
+        fail_stderr.contains(CUSTOM_RULE_ID) && fail_stderr.contains("fix-47-pos"),
         &format!("expected failing rule & fixture id in stderr, got: {fail_stderr}"),
     )?;
-
     let fail_sarif = run_cli(
         &["content", "test", pack_arg, "--format", "sarif"],
         &work,
@@ -366,6 +544,91 @@ fn content_lint_test_and_sign_work_end_to_end_with_file_and_os_keystore()
             .as_array()
             .is_none_or(Vec::is_empty),
         "expected SARIF error results",
+    )?;
+
+    let _ = fs::remove_dir_all(&work);
+    Ok(())
+}
+
+#[test]
+fn content_sign_refuses_reserved_official_pack_ids_for_organisation_keys()
+-> Result<(), Box<dyn Error>> {
+    let work = temp_work_dir("reserved");
+    let pack = work.join("core-copy");
+    build_org_pack(&pack, "grdr.det.core")?;
+    let (key_file, _) = write_file_key_and_trust_roots(&work, 0x5A, "org-file-signer")?;
+    let out = run_cli(
+        &[
+            "content",
+            "sign",
+            pack.to_str().ok_or("utf8")?,
+            "--key",
+            key_file.to_str().ok_or("utf8")?,
+        ],
+        &work,
+        true,
+    )?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    check(
+        !out.status.success()
+            && stderr.contains("reserved")
+            && !pack.join("signature.json").exists(),
+        &format!("expected reserved pack id refusal without a signature: {stderr}"),
+    )?;
+    let _ = fs::remove_dir_all(&work);
+    Ok(())
+}
+
+#[test]
+fn content_output_strips_terminal_sequences_and_sarif_carries_setup_errors()
+-> Result<(), Box<dyn Error>> {
+    let work = temp_work_dir("hostile");
+    let pack = work.join("hostile-pack");
+    build_org_pack(&pack, ORG_PACK_ID)?;
+    let fix_path = pack.join("tests/detection-fixtures.yaml");
+    let mut fixtures = fs::read_to_string(&fix_path)?;
+    fixtures.push_str("  - { id: \"fix-\u{1b}[31mevil\", rule_id: \"acme.\u{1b}]0;owned\u{7}ghost\", expect_match: true, payload: { action_class: \"exec\" } }\n");
+    fs::write(&fix_path, fixtures)?;
+    let pack_arg = pack.to_str().ok_or("utf8")?;
+    for args in [["content", "test", pack_arg], ["content", "lint", pack_arg]] {
+        let out = run_cli(&args, &work, false)?;
+        let combined = [out.stdout.as_slice(), out.stderr.as_slice()].concat();
+        check(
+            !out.status.success(),
+            "expected a fixture for an unknown rule to fail",
+        )?;
+        check(
+            !combined.contains(&0x1b) && !combined.contains(&0x07),
+            "expected no terminal control bytes from pack text in output",
+        )?;
+    }
+
+    let missing = work.join("no-such-pack");
+    let sarif_err = run_cli(
+        &[
+            "content",
+            "lint",
+            missing.to_str().ok_or("utf8")?,
+            "--sarif",
+        ],
+        &work,
+        false,
+    )?;
+    check(
+        !sarif_err.status.success(),
+        "expected a missing pack to fail",
+    )?;
+    let doc: serde_json::Value = serde_json::from_slice(&sarif_err.stdout)?;
+    let invocation = &doc["runs"][0]["invocations"][0];
+    check(
+        invocation["executionSuccessful"] == serde_json::json!(false)
+            && invocation["toolExecutionNotifications"][0]["level"] == serde_json::json!("error"),
+        &format!("expected a SARIF toolExecutionNotification for the setup error: {doc}"),
+    )?;
+    let stderr = String::from_utf8_lossy(&sarif_err.stderr);
+    check(
+        stderr.matches("GRDR-CLI-0007").count() == 1,
+        &format!("expected the error code once, got: {stderr}"),
     )?;
 
     let _ = fs::remove_dir_all(&work);

@@ -10,7 +10,7 @@ use jiff::Timestamp;
 
 use grdr_model::{ActionClass, Mode, ProvenanceSource};
 
-use crate::analyze::pack_io::read_bounded_regular_text;
+use crate::analyze::pack_io::{cli_limits, read_bounded_regular_text};
 use crate::detect::engine::SigmaDetectionEngine;
 use crate::detect::fixtures::{
     DetectionFixtureSpec, parse_action_class_strict, run_detection_fixtures_with_engine,
@@ -18,11 +18,10 @@ use crate::detect::fixtures::{
 use crate::detect::pack_lint::{CheckOutcome, CheckStatus, LintDiagnostic};
 use crate::detect::pack_sig::load_signed_detection_pack_from_dir;
 use crate::detect::types::{
-    DetectError, DetectOutput, DetectionEngine as _, EventView, HostProfile, SigmaRule,
-    SigmaStatus, VerifiedDetectionContent,
+    DetectOutput, DetectionEngine as _, EventView, HostProfile, LoadReport, SigmaRule, SigmaStatus,
 };
 
-const MAX_CORPUS_BYTES: u64 = 16 * 1024 * 1024;
+const BYTES_PER_MIB: u64 = 1_048_576;
 
 pub(crate) fn verify_optional_signature(
     pack_dir: &Path,
@@ -92,17 +91,18 @@ pub(crate) fn verify_optional_signature(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_fixture_outcomes(
+    engine: &mut SigmaDetectionEngine,
+    load_report: &LoadReport,
     parsed_rules: &[(String, SigmaRule)],
     fixture_files: &[(String, PathBuf, String)],
     raw_pairs: &[(String, String)],
     parsed_fixtures: &[(String, Vec<DetectionFixtureSpec>)],
     fixture_parse_errors: &[(String, String)],
     pack_id: &str,
-    pack_version: &str,
     host: &HostProfile,
     rule_files_by_id: &BTreeMap<String, String>,
     diagnostics: &mut Vec<LintDiagnostic>,
-) -> Result<(CheckOutcome, CheckOutcome), DetectError> {
+) -> (CheckOutcome, CheckOutcome) {
     if fixture_files.is_empty() {
         for (_, r) in parsed_rules {
             diagnostics.push(LintDiagnostic {
@@ -112,7 +112,7 @@ pub(crate) fn evaluate_fixture_outcomes(
                 message: "pack has no fixture files under tests/".into(),
             });
         }
-        return Ok((
+        return (
             CheckOutcome {
                 id: "fixtures_pass".into(),
                 name: "Positive and near-miss negative fixtures pass".into(),
@@ -127,7 +127,7 @@ pub(crate) fn evaluate_fixture_outcomes(
                 summary: "no positive fixtures available to verify field concreteness".into(),
                 reason: None,
             },
-        ));
+        );
     }
     if !fixture_parse_errors.is_empty() {
         for (rel, err) in fixture_parse_errors {
@@ -138,7 +138,7 @@ pub(crate) fn evaluate_fixture_outcomes(
                 message: err.clone(),
             });
         }
-        return Ok((
+        return (
             CheckOutcome {
                 id: "fixtures_pass".into(),
                 name: "Positive and near-miss negative fixtures pass".into(),
@@ -156,16 +156,17 @@ pub(crate) fn evaluate_fixture_outcomes(
                 summary: "fixture parsing failed".into(),
                 reason: None,
             },
-        ));
+        );
     }
 
     let report = run_detection_fixtures_with_engine(
+        engine,
+        load_report,
         raw_pairs,
         parsed_fixtures,
         pack_id,
-        pack_version,
         host,
-    )?;
+    );
     let mut check2_fail = !report.rule_errors.is_empty() || report.failed_fixtures > 0;
     for err in &report.rule_errors {
         diagnostics.push(LintDiagnostic {
@@ -199,7 +200,7 @@ pub(crate) fn evaluate_fixture_outcomes(
         });
     }
 
-    Ok((
+    (
         CheckOutcome {
             id: "fixtures_pass".into(),
             name: "Positive and near-miss negative fixtures pass".into(),
@@ -232,14 +233,13 @@ pub(crate) fn evaluate_fixture_outcomes(
             },
             reason: None,
         },
-    ))
+    )
 }
 
 pub(crate) fn check_benign_corpus(
-    content: &VerifiedDetectionContent,
+    engine: &mut SigmaDetectionEngine,
     parsed_rules: &[(String, SigmaRule)],
     corpus_path: Option<&Path>,
-    host: &HostProfile,
     rule_files_by_id: &BTreeMap<String, String>,
     diagnostics: &mut Vec<LintDiagnostic>,
 ) -> CheckOutcome {
@@ -252,7 +252,19 @@ pub(crate) fn check_benign_corpus(
             reason: Some("no benign corpus (goodlog) supplied via --corpus".into()),
         };
     };
-    let raw = match read_bounded_regular_text(path, MAX_CORPUS_BYTES) {
+    let max_corpus_bytes = match cli_limits() {
+        Ok(limits) => u64::from(limits.content_corpus_max_mb).saturating_mul(BYTES_PER_MIB),
+        Err(err) => {
+            return CheckOutcome {
+                id: "benign_corpus".into(),
+                name: "Benign corpus false-positive rate matches rule status".into(),
+                status: CheckStatus::Fail,
+                summary: err,
+                reason: None,
+            };
+        }
+    };
+    let raw = match read_bounded_regular_text(path, max_corpus_bytes) {
         Ok(r) => r,
         Err(err) => {
             diagnostics.push(LintDiagnostic {
@@ -271,20 +283,7 @@ pub(crate) fn check_benign_corpus(
         }
     };
 
-    let mut overrides = BTreeMap::new();
-    for (_, r) in parsed_rules {
-        overrides.insert(r.rule_id.clone(), Mode::Watch);
-    }
-    let Ok((mut engine, _)) = SigmaDetectionEngine::load_for_replay(content, overrides, host)
-    else {
-        return CheckOutcome {
-            id: "benign_corpus".into(),
-            name: "Benign corpus false-positive rate matches rule status".into(),
-            status: CheckStatus::Fail,
-            summary: "failed loading engine for benign corpus replay".into(),
-            reason: None,
-        };
-    };
+    engine.reset_runtime_state();
 
     let mut sessions = BTreeSet::new();
     let mut hits_by_rule: BTreeMap<String, u64> = BTreeMap::new();

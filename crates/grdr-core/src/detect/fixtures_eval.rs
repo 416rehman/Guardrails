@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 
-use grdr_model::{ActionClass, Mode, ProvenanceSource};
+use grdr_model::{ActionClass, ProvenanceSource};
 
 use crate::detect::engine::SigmaDetectionEngine;
 use crate::detect::eval::{compile_sigma_rule, eval_compiled_selection};
@@ -16,8 +16,8 @@ use crate::detect::fixtures::{
     FixtureSuiteReport, RuleFixtureRef, parse_action_class_strict, parse_rule_test_refs,
 };
 use crate::detect::types::{
-    DetectError, DetectOutput, DetectionEngine as _, EventView, HostProfile, SigmaModifier,
-    SigmaRule, SigmaStatus, VerifiedDetectionContent,
+    DetectOutput, DetectionEngine as _, EventView, HostProfile, LoadReport, SigmaModifier,
+    SigmaRule, SigmaStatus,
 };
 
 const DEFAULT_BASE_TS_SEC: i64 = 1_700_000_000;
@@ -105,20 +105,22 @@ pub fn validate_positive_fixture_concrete(
     Ok(())
 }
 
-/// Executes all rules and fixtures through production `SigmaDetectionEngine`.
+/// Executes all rules and fixtures through one already loaded production `SigmaDetectionEngine`.
+///
+/// `load_report` is the report of the load that produced `engine`, so the skipped-rule list and
+/// the loaded rules come from the same single load.
 pub fn run_detection_fixtures_with_engine(
+    engine: &mut SigmaDetectionEngine,
+    load_report: &LoadReport,
     raw_rules: &[(String, String)],
     fixtures_by_file: &[(String, Vec<DetectionFixtureSpec>)],
     pack_id: &str,
-    pack_version: &str,
     host: &HostProfile,
-) -> Result<FixtureSuiteReport, DetectError> {
-    let mut raw_yaml = Vec::with_capacity(raw_rules.len());
+) -> FixtureSuiteReport {
     let mut refs_by_rule: BTreeMap<String, RuleFixtureRef> = BTreeMap::new();
     let mut rule_errors = Vec::new();
 
     for (label, raw) in raw_rules {
-        raw_yaml.push(raw.clone());
         match parse_rule_test_refs(raw, label) {
             Ok(refs) => {
                 if refs_by_rule.insert(refs.rule_id.clone(), refs).is_some() {
@@ -129,34 +131,17 @@ pub fn run_detection_fixtures_with_engine(
         }
     }
 
-    let content = VerifiedDetectionContent {
-        pack_id: pack_id.to_owned(),
-        version: pack_version.to_owned(),
-        raw_rules_yaml: raw_yaml,
-        pack_mode: Mode::Watch,
-    };
-    let (_, report) = SigmaDetectionEngine::load_for_replay(&content, BTreeMap::new(), host)?;
-    for skipped in &report.skipped_rules {
+    for skipped in &load_report.skipped_rules {
         rule_errors.push(format!(
             "rule `{}` failed to load: {}",
             skipped.rule_id, skipped.reason
         ));
     }
 
-    let mut overrides = BTreeMap::new();
-    let (mut probe_engine, _) =
-        SigmaDetectionEngine::load_for_replay(&content, BTreeMap::new(), host)?;
-    let loaded_rules: Vec<SigmaRule> = probe_engine.loaded_rules().cloned().collect();
-    for r in &loaded_rules {
-        overrides.insert(r.rule_id.clone(), Mode::Watch);
-    }
-    let (mut engine, _) = SigmaDetectionEngine::load_for_replay(&content, overrides, host)?;
-    probe_engine.reset_runtime_state();
-
-    let mut rules_by_id: BTreeMap<String, SigmaRule> = BTreeMap::new();
-    for rule in loaded_rules {
-        rules_by_id.insert(rule.rule_id.clone(), rule);
-    }
+    let rules_by_id: BTreeMap<String, SigmaRule> = engine
+        .loaded_rules()
+        .map(|rule| (rule.rule_id.clone(), rule.clone()))
+        .collect();
 
     let mut seen_fixture_ids = BTreeSet::new();
     let mut flat_fixtures: Vec<(&str, &DetectionFixtureSpec)> = Vec::new();
@@ -226,7 +211,7 @@ pub fn run_detection_fixtures_with_engine(
 
     for (src, fix) in flat_fixtures {
         let outcome = match rules_by_id.get(&fix.rule_id) {
-            Some(rule) => evaluate_fixture_with_engine(&mut engine, rule, fix, src),
+            Some(rule) => evaluate_fixture_with_engine(engine, rule, fix, src),
             None => FixtureExecutionOutcome {
                 fixture_id: fix.id.clone(),
                 rule_id: fix.rule_id.clone(),
@@ -248,7 +233,7 @@ pub fn run_detection_fixtures_with_engine(
         results.push(outcome);
     }
 
-    Ok(FixtureSuiteReport {
+    FixtureSuiteReport {
         pack_id: pack_id.to_owned(),
         total_rules: raw_rules.len(),
         total_fixtures: results.len(),
@@ -257,7 +242,7 @@ pub fn run_detection_fixtures_with_engine(
         results,
         concrete_errors,
         rule_errors,
-    })
+    }
 }
 
 /// Evaluates one fixture (single event or ordered sequence) using production `SigmaDetectionEngine`.
@@ -321,7 +306,7 @@ pub fn evaluate_fixture_with_engine(
     }
 }
 
-struct OwnedEventParts {
+pub(crate) struct OwnedEventParts {
     event_id: String,
     session_id: String,
     root_session_id: String,
@@ -339,7 +324,10 @@ struct OwnedEventParts {
 }
 
 impl OwnedEventParts {
-    fn as_view<'a>(&'a self, list_refs: &'a BTreeMap<&'a str, Vec<&'a str>>) -> EventView<'a> {
+    pub(crate) fn as_view<'a>(
+        &'a self,
+        list_refs: &'a BTreeMap<&'a str, Vec<&'a str>>,
+    ) -> EventView<'a> {
         let mut fields = BTreeMap::new();
         for (k, v) in &self.fields {
             fields.insert(k.as_str(), v.as_str());
@@ -364,7 +352,7 @@ impl OwnedEventParts {
     }
 }
 
-fn build_event_view(
+pub(crate) fn build_event_view(
     rule: &SigmaRule,
     fixture_id: &str,
     idx: usize,

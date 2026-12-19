@@ -23,7 +23,7 @@ use grdr_model::Mode;
 const PACK_SIG_FORMAT: &str = "grdr.pack.signature.v1";
 const PACK_SIG_DOMAIN: &str = "grdr.pack.manifest.v1";
 const MAX_SIG_JSON_BYTES: u64 = 1_048_576;
-const MAX_RULE_FILE_BYTES: u64 = 1_048_576;
+pub(crate) const MAX_RULE_FILE_BYTES: u64 = 1_048_576;
 
 const EMBEDDED_TRUST_ROOTS_TOML: &str = include_str!("../../../../packs/trust-roots.toml");
 const EMBEDDED_DETECTIONS_SIG_JSON: &str =
@@ -50,6 +50,9 @@ struct RawPackSignatureDoc {
     files: Vec<RawPackFileDigest>,
     signature_b64: String,
 }
+
+/// Pack-relative path and bytes of each signed file, after the bytes matched the signature.
+type VerifiedFiles = Vec<(String, Vec<u8>)>;
 
 #[derive(Debug, Clone)]
 pub struct VerifiedSignedPack {
@@ -139,6 +142,18 @@ pub fn verify_pack_signature_json(
     expected_pack_id: &str,
 ) -> Result<VerifiedSignedPack, DetectError> {
     verify_pack_manifest(sig_json, trust_roots_toml, Some(expected_pack_id))
+}
+
+/// Verifies a `signature.json` document against the `trust-roots.toml` file at `trust_roots_path`.
+pub fn verify_pack_signature_json_with_trust_file(
+    sig_json: &str,
+    trust_roots_path: &Path,
+    expected_pack_id: &str,
+) -> Result<VerifiedSignedPack, DetectError> {
+    let max_list_bytes = pack_list_max_bytes().map_err(DetectError::ResponseBreaker)?;
+    let trust_raw = read_bounded_regular_text(trust_roots_path, max_list_bytes)
+        .map_err(DetectError::ResponseBreaker)?;
+    verify_pack_signature_json(sig_json, &trust_raw, expected_pack_id)
 }
 
 /// Verifies the manifest and its declared pack identity against the embedded project trust roots.
@@ -271,6 +286,49 @@ pub fn load_signed_detection_pack_from_dir(
     expected_pack_id: &str,
     pack_mode: Mode,
 ) -> Result<(VerifiedDetectionContent, VerifiedSignedPack), DetectError> {
+    let (verified, files) = read_verified_pack_files(pack_dir, trust_roots_path, expected_pack_id)?;
+    let mut raw_rules_yaml = Vec::new();
+    for (rel_path, bytes) in files {
+        if rel_path.starts_with("rules/") && rel_path.ends_with(".yaml") {
+            let text = String::from_utf8(bytes).map_err(|_| {
+                DetectError::InvalidRule(format!("signed rule `{rel_path}` is not UTF-8"))
+            })?;
+            raw_rules_yaml.push(text);
+        }
+    }
+    let content = VerifiedDetectionContent {
+        pack_id: verified.pack_id.clone(),
+        version: verified.version.clone(),
+        raw_rules_yaml,
+        pack_mode,
+    };
+    Ok((content, verified))
+}
+
+/// Returns the text of every signed `.yaml` file in a verified pack, read once and checked against the signature.
+pub fn load_signed_pack_yaml_documents(
+    pack_dir: &Path,
+    trust_roots_path: &Path,
+    expected_pack_id: &str,
+) -> Result<Vec<(String, String)>, DetectError> {
+    let (_, files) = read_verified_pack_files(pack_dir, trust_roots_path, expected_pack_id)?;
+    let mut out = Vec::new();
+    for (rel_path, bytes) in files {
+        if rel_path.ends_with(".yaml") {
+            let text = String::from_utf8(bytes).map_err(|_| {
+                DetectError::InvalidRule(format!("signed file `{rel_path}` is not UTF-8"))
+            })?;
+            out.push((rel_path, text));
+        }
+    }
+    Ok(out)
+}
+
+fn read_verified_pack_files(
+    pack_dir: &Path,
+    trust_roots_path: &Path,
+    expected_pack_id: &str,
+) -> Result<(VerifiedSignedPack, VerifiedFiles), DetectError> {
     let max_pack_bytes = detections_max_bytes().map_err(DetectError::ResponseBreaker)?;
     let max_list_bytes = pack_list_max_bytes().map_err(DetectError::ResponseBreaker)?;
     let per_file_cap = MAX_RULE_FILE_BYTES.min(max_pack_bytes);
@@ -296,19 +354,14 @@ pub fn load_signed_detection_pack_from_dir(
             })?;
     }
 
-    let mut raw_rules_yaml = Vec::new();
+    let mut files = Vec::with_capacity(verified.verified_file_sha256s.len());
     for (rel_path, (expected_sha, expected_len)) in &verified.verified_file_sha256s {
         let full =
             safe_pack_child_path(pack_dir, rel_path).map_err(DetectError::ResponseBreaker)?;
         let bytes = read_bounded_regular_bytes(&full, per_file_cap)
             .map_err(DetectError::ResponseBreaker)?;
         verify_pack_file(rel_path, &bytes, expected_sha, *expected_len)?;
-        if rel_path.starts_with("rules/") && rel_path.ends_with(".yaml") {
-            let text = String::from_utf8(bytes).map_err(|_| {
-                DetectError::InvalidRule(format!("signed rule `{rel_path}` is not UTF-8"))
-            })?;
-            raw_rules_yaml.push(text);
-        }
+        files.push((rel_path.clone(), bytes));
     }
 
     let actual_digests = collect_signed_pack_digests(pack_dir, per_file_cap, max_pack_bytes)
@@ -332,13 +385,31 @@ pub fn load_signed_detection_pack_from_dir(
         }
     }
 
-    let content = VerifiedDetectionContent {
-        pack_id: verified.pack_id.clone(),
-        version: verified.version.clone(),
-        raw_rules_yaml,
-        pack_mode,
-    };
-    Ok((content, verified))
+    Ok((verified, files))
+}
+
+/// Largest single pack file read for authoring, bounded by the pack size limit.
+pub(crate) fn pack_file_read_cap() -> Result<u64, DetectError> {
+    let max_pack_bytes = detections_max_bytes().map_err(DetectError::ResponseBreaker)?;
+    Ok(MAX_RULE_FILE_BYTES.min(max_pack_bytes))
+}
+
+/// Whether a pack id is reserved for the signed official detection packs shipped with the product.
+#[must_use]
+pub fn is_reserved_official_pack_id(pack_id: &str) -> bool {
+    matches!(
+        pack_id,
+        "grdr.det.core" | "grdr.det.experimental" | "grdr.det.tripwires"
+    )
+}
+
+/// Whether a signer is the project release signer pinned in the embedded trust roots.
+#[must_use]
+pub fn is_project_release_signer(signer_ref: &str, verifier_ed25519_b64: &str) -> bool {
+    parse_trust_roots_toml(EMBEDDED_TRUST_ROOTS_TOML)
+        .ok()
+        .and_then(|active| active.get(signer_ref).cloned())
+        .is_some_and(|pinned| pinned.trim() == verifier_ed25519_b64.trim())
 }
 
 pub(crate) fn shipped_core_verified_rule_digests() -> Result<&'static BTreeSet<String>, DetectError>

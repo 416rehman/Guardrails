@@ -14,7 +14,7 @@ pub use crate::detect::fixtures_eval::{
     validate_positive_fixture_concrete,
 };
 use crate::detect::types::{DetectError, SigmaRule};
-use crate::detect::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 pub const UNIFIED_FIXTURE_FORMAT: &str = "grdr.detection-fixtures.v1";
 
@@ -69,26 +69,11 @@ pub struct FixtureSuiteReport {
     pub rule_errors: Vec<String>,
 }
 
-/// Parses a `ActionClass` strictly by its canonical wire name (`file.write`, `config.change`, etc.).
+/// Parses an `ActionClass` strictly by its canonical wire name (`file.write`, `config.change`, etc.).
 pub fn parse_action_class_strict(raw: &str) -> Result<ActionClass, String> {
-    match raw.trim() {
-        "exec" => Ok(ActionClass::Exec),
-        "file.read" => Ok(ActionClass::FileRead),
-        "file.write" => Ok(ActionClass::FileWrite),
-        "file.delete" => Ok(ActionClass::FileDelete),
-        "net.connect" => Ok(ActionClass::NetConnect),
-        "net.request" => Ok(ActionClass::NetRequest),
-        "llm.request" => Ok(ActionClass::LlmRequest),
-        "mcp.connect" => Ok(ActionClass::McpConnect),
-        "mcp.call" => Ok(ActionClass::McpCall),
-        "cred.use" => Ok(ActionClass::CredUse),
-        "agent.spawn" => Ok(ActionClass::AgentSpawn),
-        "config.change" => Ok(ActionClass::ConfigChange),
-        "elevate" => Ok(ActionClass::Elevate),
-        "ui.act" => Ok(ActionClass::UiAct),
-        "data.flow" => Ok(ActionClass::DataFlow),
-        other => Err(format!("unknown action_class `{other}`")),
-    }
+    let name = raw.trim();
+    serde_json::from_value(serde_json::Value::String(name.to_owned()))
+        .map_err(|_| format!("unknown action_class `{name}`"))
 }
 
 /// Parses a unified detection fixture YAML file (`format: grdr.detection-fixtures.v1`).
@@ -320,5 +305,26 @@ fn yaml_scalar_str(v: &YamlValue) -> Option<String> {
         YamlValue::Bool(b) => Some(if *b { "true" } else { "false" }.to_owned()),
         YamlValue::Int(i) => Some(i.to_string()),
         YamlValue::Null | YamlValue::Seq(_) | YamlValue::Map(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_action_class_strict;
+    use grdr_model::ActionClass;
+
+    #[test]
+    fn action_class_names_follow_the_model_wire_names() {
+        assert_eq!(
+            parse_action_class_strict(" file.write "),
+            Ok(ActionClass::FileWrite)
+        );
+        assert_eq!(
+            parse_action_class_strict("config.change"),
+            Ok(ActionClass::ConfigChange)
+        );
+        assert_eq!(parse_action_class_strict("exec"), Ok(ActionClass::Exec));
+        assert!(parse_action_class_strict("config.scan").is_err());
+        assert!(parse_action_class_strict("FileWrite").is_err());
     }
 }

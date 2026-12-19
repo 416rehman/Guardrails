@@ -8,21 +8,22 @@ use std::path::{Path, PathBuf};
 use grdr_crypto::SigningKeypair;
 use grdr_identity::keystore::OsKeystore;
 use grdr_identity::secret_store::SecretStore as _;
-use grdr_model::Mode;
 use serde::Serialize;
 use zeroize::Zeroize as _;
 
 use grdr_core::detect::pack_lint::load_detection_pack_manifest;
 use grdr_core::detect::pack_sig::{
-    build_signed_pack_document, load_signed_detection_pack_from_dir, verify_pack_signature_json,
+    build_signed_pack_document, is_project_release_signer, is_reserved_official_pack_id,
+    verify_pack_signature_json, verify_pack_signature_json_with_trust_file,
 };
+use grdr_schema::limits::load_embedded_limits;
 
 use crate::fs_safe;
 
 const CONTENT_KEYSTORE_NAMESPACE: &str = "grdr-content-signing";
 const CONTENT_KEYSTORE_ENTROPY: &[u8] = b"grdr-content-signing-v1";
 const CONTENT_KEYSTORE_ENV_DIR: &str = "GRDR_CONTENT_KEYSTORE_DIR";
-const MAX_KEY_FILE_BYTES: u64 = 4_096;
+const SIGNATURE_FILE_NAME: &str = "signature.json";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,8 +51,7 @@ pub fn sign_detection_pack(
     trust_roots: Option<&Path>,
     out_override: Option<&Path>,
 ) -> Result<ContentSignResult, String> {
-    let manifest =
-        load_detection_pack_manifest(pack_dir).map_err(|e| format!("GRDR-CLI-0008: {e}"))?;
+    let manifest = load_detection_pack_manifest(pack_dir).map_err(|e| e.to_string())?;
     let origin = classify_key_reference(key_ref)?;
     let (keypair, default_signer_ref) = load_signing_key(&origin, keystore_dir)?;
 
@@ -60,6 +60,8 @@ pub fn sign_detection_pack(
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .unwrap_or(default_signer_ref);
+    ensure_signer_may_sign(&manifest.id, &signer_ref, &keypair.public_key_b64())?;
+    let out_path = resolve_signature_path(pack_dir, out_override)?;
 
     let sig_doc = build_signed_pack_document(
         pack_dir,
@@ -68,10 +70,10 @@ pub fn sign_detection_pack(
         &signer_ref,
         &keypair,
     )
-    .map_err(|e| format!("GRDR-CLI-0008: {e}"))?;
+    .map_err(|e| e.to_string())?;
 
     let mut json_text = serde_json::to_string_pretty(&sig_doc)
-        .map_err(|e| format!("GRDR-CLI-0008: failed serializing signature.json: {e}"))?;
+        .map_err(|e| format!("failed serializing signature.json: {e}"))?;
     json_text.push('\n');
 
     let self_trust_roots = format!(
@@ -79,18 +81,16 @@ pub fn sign_detection_pack(
         sig_doc.signer_ref, sig_doc.verifier_ed25519_b64
     );
     verify_pack_signature_json(&json_text, &self_trust_roots, &manifest.id)
-        .map_err(|e| format!("GRDR-CLI-0008: self-verification failed: {e}"))?;
-
-    let out_path = out_override
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| pack_dir.join("signature.json"));
-    fs_safe::atomic_write_bytes(&out_path, json_text.as_bytes(), false)
-        .map_err(|e| format!("GRDR-CLI-0008: failed writing signature.json: {e}"))?;
-
+        .map_err(|e| format!("self-verification failed: {e}"))?;
+    // The document and the file digests it covers were built from the same read of the pack, so
+    // checking the in-memory document leaves any previous signature.json untouched on failure.
     if let Some(tr_path) = trust_roots {
-        load_signed_detection_pack_from_dir(pack_dir, tr_path, &manifest.id, Mode::Watch)
-            .map_err(|e| format!("GRDR-CLI-0008: signed pack failed trust-roots check: {e}"))?;
+        verify_pack_signature_json_with_trust_file(&json_text, tr_path, &manifest.id)
+            .map_err(|e| format!("signed pack failed trust-roots check: {e}"))?;
     }
+
+    fs_safe::atomic_write_bytes(&out_path, json_text.as_bytes(), false)
+        .map_err(|e| format!("failed writing signature.json: {e}"))?;
 
     Ok(ContentSignResult {
         pack_id: sig_doc.pack_id,
@@ -103,10 +103,62 @@ pub fn sign_detection_pack(
     })
 }
 
+/// Reserved official pack ids are signed only by the project release signer.
+fn ensure_signer_may_sign(
+    pack_id: &str,
+    signer_ref: &str,
+    verifier_ed25519_b64: &str,
+) -> Result<(), String> {
+    if is_reserved_official_pack_id(pack_id)
+        && !is_project_release_signer(signer_ref, verifier_ed25519_b64)
+    {
+        return Err(format!(
+            "pack id `{pack_id}` is reserved for the signed official packs; give organisation content its own id in pack.toml"
+        ));
+    }
+    Ok(())
+}
+
+/// Where the signature is written; a path inside the pack must be `signature.json` itself, or the
+/// pack would gain an unsigned extra file that the loader refuses.
+fn resolve_signature_path(pack_dir: &Path, out_override: Option<&Path>) -> Result<PathBuf, String> {
+    let default_path = pack_dir.join(SIGNATURE_FILE_NAME);
+    let Some(out) = out_override else {
+        return Ok(default_path);
+    };
+    let pack_real = std::fs::canonicalize(pack_dir).map_err(|e| {
+        format!(
+            "cannot resolve pack directory `{}`: {e}",
+            pack_dir.display()
+        )
+    })?;
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let parent_real = std::fs::canonicalize(parent).map_err(|e| {
+        format!(
+            "cannot resolve `--out` directory `{}`: {e}",
+            parent.display()
+        )
+    })?;
+    let file_name = out
+        .file_name()
+        .ok_or_else(|| format!("`--out` `{}` has no file name", out.display()))?;
+    let target = parent_real.join(file_name);
+    if target.starts_with(&pack_real) && target != pack_real.join(SIGNATURE_FILE_NAME) {
+        return Err(format!(
+            "`--out` inside the pack directory must be `{SIGNATURE_FILE_NAME}`, not `{}`",
+            out.display()
+        ));
+    }
+    Ok(out.to_path_buf())
+}
+
 fn classify_key_reference(key_ref: &str) -> Result<KeyOrigin, String> {
     let trimmed = key_ref.trim();
     if trimmed.is_empty() {
-        return Err("GRDR-CLI-0008: `--key` reference cannot be empty".into());
+        return Err("`--key` reference cannot be empty".into());
     }
     if let Some(name) = trimmed
         .strip_prefix("keystore:")
@@ -114,14 +166,14 @@ fn classify_key_reference(key_ref: &str) -> Result<KeyOrigin, String> {
     {
         let key_name = name.trim();
         if key_name.is_empty() {
-            return Err("GRDR-CLI-0008: keystore key name cannot be empty".into());
+            return Err("keystore key name cannot be empty".into());
         }
         return Ok(KeyOrigin::OsKeystore(key_name.to_owned()));
     }
     if let Some(path) = trimmed.strip_prefix("file:") {
         let path = path.trim();
         if path.is_empty() {
-            return Err("GRDR-CLI-0008: `file:` key path cannot be empty".into());
+            return Err("`file:` key path cannot be empty".into());
         }
         return Ok(KeyOrigin::File(PathBuf::from(path)));
     }
@@ -158,30 +210,26 @@ fn load_signing_key(
 }
 
 fn load_keypair_from_file(path: &Path) -> Result<SigningKeypair, String> {
-    fs_safe::verify_regular_non_reparse(path).map_err(|e| {
-        format!(
-            "GRDR-CLI-0008: signing key `{}` is missing or unsafe: {e}",
-            path.display()
-        )
-    })?;
+    fs_safe::verify_regular_non_reparse(path)
+        .map_err(|e| format!("signing key `{}` is missing or unsafe: {e}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         let meta = std::fs::symlink_metadata(path)
-            .map_err(|e| format!("GRDR-CLI-0008: cannot inspect `{}`: {e}", path.display()))?;
+            .map_err(|e| format!("cannot inspect `{}`: {e}", path.display()))?;
         if (meta.permissions().mode() & 0o077) != 0 {
             return Err(format!(
-                "GRDR-CLI-0008: signing key `{}` must restrict group/other access (0600)",
+                "signing key `{}` must restrict group/other access (0600)",
                 path.display()
             ));
         }
     }
-    let mut raw = fs_safe::read_bounded_regular(path, MAX_KEY_FILE_BYTES).map_err(|e| {
-        format!(
-            "GRDR-CLI-0008: cannot read signing key `{}`: {e}",
-            path.display()
-        )
-    })?;
+    let max_key_bytes = load_embedded_limits()
+        .map_err(|e| format!("embedded limits unavailable: {e}"))?
+        .cli
+        .content_sign_key_max_bytes;
+    let mut raw = fs_safe::read_bounded_regular(path, max_key_bytes)
+        .map_err(|e| format!("cannot read signing key `{}`: {e}", path.display()))?;
     let res = decode_seed_bytes(&raw);
     raw.zeroize();
     res
@@ -197,22 +245,18 @@ fn load_keypair_from_keystore(
         CONTENT_KEYSTORE_ENTROPY.to_vec(),
         CONTENT_KEYSTORE_NAMESPACE,
     )
-    .map_err(|e| format!("GRDR-CLI-0008: failed opening OS keystore: {e}"))?;
+    .map_err(|e| format!("failed opening OS keystore: {e}"))?;
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|e| format!("GRDR-CLI-0008: failed initialising keystore runtime: {e}"))?;
+        .map_err(|e| format!("failed initialising keystore runtime: {e}"))?;
     let loaded = runtime.block_on(store.load_secret(key_name));
     runtime.shutdown_background();
 
     let secret = loaded
-        .map_err(|e| {
-            format!("GRDR-CLI-0008: failed loading key `{key_name}` from OS keystore: {e}")
-        })?
-        .ok_or_else(|| {
-            format!("GRDR-CLI-0008: signing key `{key_name}` was not found in OS keystore")
-        })?;
+        .map_err(|e| format!("failed loading key `{key_name}` from OS keystore: {e}"))?
+        .ok_or_else(|| format!("signing key `{key_name}` was not found in OS keystore"))?;
     decode_seed_bytes(secret.as_slice())
 }
 
@@ -225,12 +269,10 @@ fn decode_seed_bytes(raw: &[u8]) -> Result<SigningKeypair, String> {
         return Ok(kp);
     }
     let mut text = std::str::from_utf8(raw)
-        .map_err(|_| {
-            "GRDR-CLI-0008: signing key must be 32 raw bytes or UTF-8 base64 seed".to_owned()
-        })?
+        .map_err(|_| "signing key must be 32 raw bytes or UTF-8 base64 seed".to_owned())?
         .to_owned();
     let kp = SigningKeypair::from_seed_b64(&text)
-        .map_err(|e| format!("GRDR-CLI-0008: invalid Ed25519 signing seed: {e}"));
+        .map_err(|e| format!("invalid Ed25519 signing seed: {e}"));
     text.zeroize();
     kp
 }

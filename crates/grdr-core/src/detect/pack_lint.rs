@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use grdr_model::{Mode, ProvenanceSource};
 
-use crate::analyze::pack_io::detections_max_bytes;
 use crate::detect::engine::SigmaDetectionEngine;
+use crate::detect::engine_authoring::authoring_rule_digests;
 use crate::detect::fixtures::{
     FixtureSuiteReport, compute_rule_read_fields, parse_detection_fixtures_yaml,
     run_detection_fixtures_with_engine,
@@ -27,12 +27,11 @@ use crate::detect::pack_lint_corpus::{
 use crate::detect::pack_lint_ext::{check_cost_target, check_mappings, check_version_bump};
 use crate::detect::pack_lint_toml::collect_sorted_pack_yaml_files;
 pub use crate::detect::pack_lint_toml::load_detection_pack_manifest;
+use crate::detect::pack_sig::pack_file_read_cap;
 use crate::detect::sigma::parse_sigma_rule_for_pack;
 use crate::detect::types::{
     DeploymentScope, DetectError, HostProfile, SigmaRule, VerifiedDetectionContent,
 };
-
-const MAX_RULE_BYTES: u64 = 1_048_576;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -94,8 +93,7 @@ pub fn lint_detection_pack(
     opts: &ContentLintOptions,
 ) -> Result<ContentLintReport, DetectError> {
     let manifest = load_detection_pack_manifest(pack_dir)?;
-    let max_pack_bytes = detections_max_bytes().map_err(DetectError::ResponseBreaker)?;
-    let per_file_cap = MAX_RULE_BYTES.min(max_pack_bytes);
+    let per_file_cap = pack_file_read_cap()?;
     let raw_rules = collect_sorted_pack_yaml_files(pack_dir, "rules", per_file_cap)?;
 
     let host = default_lint_host(pack_dir);
@@ -110,13 +108,17 @@ pub fn lint_detection_pack(
         resolved_trust_roots.as_deref(),
         &mut diagnostics,
     );
+    let authoring_digests = authoring_rule_digests(
+        raw_rules.iter().map(|(_, _, raw)| raw.as_str()),
+        verified_digests.as_ref(),
+    );
 
     let mut raw_pairs = Vec::with_capacity(raw_rules.len());
     let mut rule_files_by_id: BTreeMap<String, String> = BTreeMap::new();
     let mut seen_rows = BTreeSet::new();
     for (rel, _, raw) in &raw_rules {
         raw_pairs.push((rel.clone(), raw.clone()));
-        match parse_sigma_rule_for_pack(raw, &manifest.id, verified_digests.as_ref()) {
+        match parse_sigma_rule_for_pack(raw, &manifest.id, Some(&authoring_digests)) {
             Ok(rule) => {
                 if rule.row > 0 && !seen_rows.insert(rule.row) {
                     diagnostics.push(LintDiagnostic {
@@ -146,38 +148,30 @@ pub fn lint_detection_pack(
         });
     }
 
-    let raw_yaml_list: Vec<String> = raw_rules.iter().map(|(_, _, r)| r.clone()).collect();
     let engine_content = VerifiedDetectionContent {
         pack_id: manifest.id.clone(),
         version: manifest.version.clone(),
-        raw_rules_yaml: raw_yaml_list,
+        raw_rules_yaml: raw_rules.iter().map(|(_, _, r)| r.clone()).collect(),
         pack_mode: Mode::Watch,
     };
-    let mut loaded_ok = true;
-    match SigmaDetectionEngine::load_for_replay(&engine_content, BTreeMap::new(), &host) {
-        Ok((_, load_report)) => {
-            for skipped in load_report.skipped_rules {
-                loaded_ok = false;
-                diagnostics.push(LintDiagnostic {
-                    check: "rule_loads".into(),
-                    rule_id: Some(skipped.rule_id.clone()),
-                    file: rule_files_by_id.get(&skipped.rule_id).cloned(),
-                    message: skipped.reason,
-                });
-            }
+    let (mut engine, load_report) = SigmaDetectionEngine::load_for_authoring(
+        &engine_content,
+        &host,
+        verified_digests.as_ref(),
+    )?;
+    for skipped in &load_report.skipped_rules {
+        // A rule that failed to parse was already reported against its file above.
+        if !rule_files_by_id.contains_key(&skipped.rule_id) {
+            continue;
         }
-        Err(err) => {
-            loaded_ok = false;
-            diagnostics.push(LintDiagnostic {
-                check: "rule_loads".into(),
-                rule_id: None,
-                file: Some("rules".into()),
-                message: err.to_string(),
-            });
-        }
+        diagnostics.push(LintDiagnostic {
+            check: "rule_loads".into(),
+            rule_id: Some(skipped.rule_id.clone()),
+            file: rule_files_by_id.get(&skipped.rule_id).cloned(),
+            message: skipped.reason.clone(),
+        });
     }
-    let check1_failed =
-        raw_rules.is_empty() || !loaded_ok || diagnostics.iter().any(|d| d.check == "rule_loads");
+    let check1_failed = raw_rules.is_empty() || diagnostics.iter().any(|d| d.check == "rule_loads");
     checks.push(CheckOutcome {
         id: "rule_loads".into(),
         name: "Rules load cleanly into detection engine".into(),
@@ -193,6 +187,14 @@ pub fn lint_detection_pack(
         ),
         reason: None,
     });
+    checks.push(check_response_ceiling(
+        &raw_rules,
+        &manifest.id,
+        verified_digests.as_ref(),
+        &authoring_digests,
+        &rule_files_by_id,
+        &mut diagnostics,
+    ));
 
     let fixture_files = collect_sorted_pack_yaml_files(pack_dir, "tests", per_file_cap)?;
     let mut parsed_fixtures = Vec::with_capacity(fixture_files.len());
@@ -205,17 +207,18 @@ pub fn lint_detection_pack(
     }
 
     let (check2, check3) = evaluate_fixture_outcomes(
+        &mut engine,
+        &load_report,
         &parsed_rules,
         &fixture_files,
         &raw_pairs,
         &parsed_fixtures,
         &fixture_parse_errors,
         &manifest.id,
-        &manifest.version,
         &host,
         &rule_files_by_id,
         &mut diagnostics,
-    )?;
+    );
     checks.push(check2);
     checks.push(check3);
 
@@ -232,10 +235,9 @@ pub fn lint_detection_pack(
     ));
     checks.push(check_cost_target(
         opts.run_benchmark,
-        &engine_content,
-        &parsed_rules,
+        &mut engine,
         &parsed_fixtures,
-        &host,
+        &rule_files_by_id,
         &mut diagnostics,
     ));
     checks.push(check_version_bump(
@@ -246,10 +248,9 @@ pub fn lint_detection_pack(
         &mut diagnostics,
     ));
     checks.push(check_benign_corpus(
-        &engine_content,
+        &mut engine,
         &parsed_rules,
         opts.corpus_path.as_deref(),
-        &host,
         &rule_files_by_id,
         &mut diagnostics,
     ));
@@ -273,10 +274,15 @@ pub fn lint_detection_pack(
 }
 
 /// Executes fixtures in a detection pack directory directly (`grdr content test`).
-pub fn test_detection_pack(pack_dir: &Path) -> Result<FixtureSuiteReport, DetectError> {
+///
+/// Rules load with the digests the pack's own signature verified (against `trust_roots`, or a
+/// `trust-roots.toml` beside the pack), exactly as the production loader would load it.
+pub fn test_detection_pack(
+    pack_dir: &Path,
+    trust_roots: Option<&Path>,
+) -> Result<FixtureSuiteReport, DetectError> {
     let manifest = load_detection_pack_manifest(pack_dir)?;
-    let max_pack_bytes = detections_max_bytes().map_err(DetectError::ResponseBreaker)?;
-    let per_file_cap = MAX_RULE_BYTES.min(max_pack_bytes);
+    let per_file_cap = pack_file_read_cap()?;
     let raw_rules = collect_sorted_pack_yaml_files(pack_dir, "rules", per_file_cap)?;
     if raw_rules.is_empty() {
         return Err(DetectError::InvalidRule(
@@ -290,8 +296,8 @@ pub fn test_detection_pack(pack_dir: &Path) -> Result<FixtureSuiteReport, Detect
         ));
     }
     let raw_pairs: Vec<(String, String)> = raw_rules
-        .into_iter()
-        .map(|(rel, _, raw)| (rel, raw))
+        .iter()
+        .map(|(rel, _, raw)| (rel.clone(), raw.clone()))
         .collect();
     let mut parsed_fixtures = Vec::with_capacity(fixture_files.len());
     for (rel, _, raw) in fixture_files {
@@ -299,13 +305,81 @@ pub fn test_detection_pack(pack_dir: &Path) -> Result<FixtureSuiteReport, Detect
         parsed_fixtures.push((rel, specs));
     }
     let host = default_lint_host(pack_dir);
-    run_detection_fixtures_with_engine(
+    let mut signature_diagnostics = Vec::new();
+    let resolved_trust_roots = resolve_trust_roots(pack_dir, trust_roots);
+    let (signature, verified_digests) = verify_optional_signature(
+        pack_dir,
+        &manifest.id,
+        resolved_trust_roots.as_deref(),
+        &mut signature_diagnostics,
+    );
+    let content = VerifiedDetectionContent {
+        pack_id: manifest.id.clone(),
+        version: manifest.version,
+        raw_rules_yaml: raw_rules.into_iter().map(|(_, _, raw)| raw).collect(),
+        pack_mode: Mode::Watch,
+    };
+    let (mut engine, load_report) =
+        SigmaDetectionEngine::load_for_authoring(&content, &host, verified_digests.as_ref())?;
+    let mut report = run_detection_fixtures_with_engine(
+        &mut engine,
+        &load_report,
         &raw_pairs,
         &parsed_fixtures,
         &manifest.id,
-        &manifest.version,
         &host,
-    )
+    );
+    if signature.status == CheckStatus::Fail {
+        report
+            .rule_errors
+            .extend(signature_diagnostics.into_iter().map(|d| d.message));
+    }
+    Ok(report)
+}
+
+/// Reports rules whose response verbs exceed what an unsigned rule may carry, apart from fixture matching.
+fn check_response_ceiling(
+    raw_rules: &[(String, std::path::PathBuf, String)],
+    pack_id: &str,
+    signed_digests: Option<&BTreeSet<String>>,
+    authoring_digests: &BTreeSet<String>,
+    rule_files_by_id: &BTreeMap<String, String>,
+    diagnostics: &mut Vec<LintDiagnostic>,
+) -> CheckOutcome {
+    let mut exceeding = 0_usize;
+    for (rel, _, raw) in raw_rules {
+        let as_authored = parse_sigma_rule_for_pack(raw, pack_id, Some(authoring_digests));
+        let Ok(rule) = as_authored else {
+            continue;
+        };
+        if let Err(err) = parse_sigma_rule_for_pack(raw, pack_id, signed_digests) {
+            exceeding = exceeding.saturating_add(1);
+            diagnostics.push(LintDiagnostic {
+                check: "response_ceiling".into(),
+                rule_id: Some(rule.rule_id.clone()),
+                file: rule_files_by_id
+                    .get(&rule.rule_id)
+                    .cloned()
+                    .or(Some(rel.clone())),
+                message: format!("{err}; sign the pack to lift the unsigned ceiling"),
+            });
+        }
+    }
+    CheckOutcome {
+        id: "response_ceiling".into(),
+        name: "Unsigned rules keep response verbs within their ceiling".into(),
+        status: if exceeding == 0 {
+            CheckStatus::Pass
+        } else {
+            CheckStatus::Fail
+        },
+        summary: if exceeding == 0 {
+            "every rule fits its ceiling or is covered by the pack signature".into()
+        } else {
+            format!("{exceeding} rule(s) exceed the unsigned ceiling")
+        },
+        reason: None,
+    }
 }
 
 fn check_declared_reads(

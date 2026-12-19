@@ -156,7 +156,7 @@ impl SigmaDetectionEngine {
         )
     }
 
-    fn load_internal(
+    pub(super) fn load_internal(
         content: &VerifiedDetectionContent,
         rule_overrides: BTreeMap<String, Mode>,
         host: &HostProfile,

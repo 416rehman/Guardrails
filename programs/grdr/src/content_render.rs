@@ -13,8 +13,13 @@ use grdr_core::detect::pack_lint::{CheckStatus, ContentLintReport};
 
 use crate::cli_contract::{CliErrorDetail, emit_json_error, emit_json_success};
 use crate::cli_term::{ExitStatusCode, TermKit};
-use crate::content_sarif::{emit_lint_sarif, emit_test_sarif};
+use crate::content_sarif::{emit_error_sarif, emit_lint_sarif, emit_test_sarif};
 use crate::content_sign::ContentSignResult;
+
+/// Pack text is untrusted: strip terminal control sequences before it reaches a terminal.
+fn clean(raw: &str) -> String {
+    grdr_strings::sanitize_untrusted_text(raw)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum ContentOutputFormat {
@@ -46,7 +51,8 @@ pub fn render_lint_output(
             };
             println!(
                 "{badge} content lint `{}` ({})",
-                report.pack_id, report.version
+                clean(&report.pack_id),
+                clean(&report.version)
             );
             for check in &report.checks {
                 let tag = match check.status {
@@ -56,16 +62,13 @@ pub fn render_lint_output(
                 };
                 if let Some(reason) = &check.reason {
                     println!(
-                        "  {tag} {:<24} {} ({reason})",
+                        "  {tag} {:<24} {} ({})",
                         check.id,
-                        grdr_strings::sanitize_untrusted_text(&check.summary)
+                        clean(&check.summary),
+                        clean(reason)
                     );
                 } else {
-                    println!(
-                        "  {tag} {:<24} {}",
-                        check.id,
-                        grdr_strings::sanitize_untrusted_text(&check.summary)
-                    );
+                    println!("  {tag} {:<24} {}", check.id, clean(&check.summary));
                 }
             }
             if !report.portability.is_empty() {
@@ -93,10 +96,10 @@ pub fn render_lint_output(
                 let file_part = diag.file.as_deref().unwrap_or("-");
                 eprintln!(
                     "  - [{}] rule={} file={}: {}",
-                    diag.check,
-                    rule_part,
-                    file_part,
-                    grdr_strings::sanitize_untrusted_text(&diag.message)
+                    clean(&diag.check),
+                    clean(rule_part),
+                    clean(file_part),
+                    clean(&diag.message)
                 );
             }
             status.into_exit_code()
@@ -120,7 +123,7 @@ pub fn render_test_output(
     };
     match fmt {
         ContentOutputFormat::Json => emit_json_success("content.test", report, context, status),
-        ContentOutputFormat::Sarif => emit_test_sarif(report, all_ok, status),
+        ContentOutputFormat::Sarif => emit_test_sarif(report, status),
         ContentOutputFormat::Text => {
             let kit = TermKit::new(plain);
             let badge = if all_ok {
@@ -130,20 +133,20 @@ pub fn render_test_output(
             };
             println!(
                 "{badge} content test `{}`: {}/{} fixtures passed across {} rules",
-                report.pack_id, report.passed_fixtures, report.total_fixtures, report.total_rules
+                clean(&report.pack_id),
+                report.passed_fixtures,
+                report.total_fixtures,
+                report.total_rules
             );
             for err in &report.rule_errors {
-                eprintln!(
-                    "  - rule error: {}",
-                    grdr_strings::sanitize_untrusted_text(err)
-                );
+                eprintln!("  - rule error: {}", clean(err));
             }
             for err in &report.concrete_errors {
                 eprintln!(
                     "  - concrete field error (rule={} fixture={}): {}",
-                    err.rule_id,
-                    err.fixture_id,
-                    grdr_strings::sanitize_untrusted_text(&err.message)
+                    clean(&err.rule_id),
+                    clean(&err.fixture_id),
+                    clean(&err.message)
                 );
             }
             for item in &report.results {
@@ -151,10 +154,10 @@ pub fn render_test_output(
                     let detail = item.detail.as_deref().unwrap_or("fixture mismatch");
                     eprintln!(
                         "  - FAIL rule={} fixture={} ({}): {}",
-                        item.rule_id,
-                        item.fixture_id,
-                        item.source_file,
-                        grdr_strings::sanitize_untrusted_text(detail)
+                        clean(&item.rule_id),
+                        clean(&item.fixture_id),
+                        clean(&item.source_file),
+                        clean(detail)
                     );
                 }
             }
@@ -176,17 +179,20 @@ pub fn render_sign_output(
     println!(
         "{} signed detection pack `{}`",
         kit.badge("OK"),
-        result.pack_id
+        clean(&result.pack_id)
     );
-    println!("  {}", kit.kv("Version", &result.version));
-    println!("  {}", kit.kv("Signer ref", &result.signer_ref));
+    println!("  {}", kit.kv("Version", &clean(&result.version)));
+    println!("  {}", kit.kv("Signer ref", &clean(&result.signer_ref)));
     println!("  {}", kit.kv("Public key", &result.verifier_ed25519_b64));
     println!("  {}", kit.kv("Manifest SHA256", &result.manifest_sha256));
     println!(
         "  {}",
         kit.kv("Files signed", &result.files_signed.to_string())
     );
-    println!("  {}", kit.kv("Signature path", &result.signature_path));
+    println!(
+        "  {}",
+        kit.kv("Signature path", &clean(&result.signature_path))
+    );
     ExitCode::SUCCESS
 }
 
@@ -218,8 +224,12 @@ pub fn emit_content_error(
             context,
             exit_status,
         ),
-        ContentOutputFormat::Sarif | ContentOutputFormat::Text => {
-            eprintln!("{}: {}", spec.code, spec.message);
+        ContentOutputFormat::Sarif => {
+            eprintln!("{}: {}", spec.code, clean(&spec.message));
+            emit_error_sarif(spec.code, &spec.message, exit_status)
+        }
+        ContentOutputFormat::Text => {
+            eprintln!("{}: {}", spec.code, clean(&spec.message));
             exit_status.into_exit_code()
         }
     }
