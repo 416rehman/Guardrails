@@ -12,9 +12,9 @@ use grdr_crypto::sha256_digest;
 use grdr_fastpath::{BinaryFloorTable, FastActionClass, FastVerdict, PRINCIPAL_SESSION};
 use grdr_hook::dialect::{
     classify_action, escape_json, format_dialect_decision, infer_dialect_with_session_key,
+    scan_hook_json,
 };
-use grdr_hook::dialect_pack::DialectRegistry;
-use grdr_hook::json_scan::scan_hook_json;
+use grdr_hook_capture::dialect_pack::DialectRegistry;
 use grdr_model::{ActionClass, ApprovalGrade, IdentityMode, InstallProfile, PolicyPack};
 use grdr_schema::limits::load_embedded_limits;
 use grdr_wire::messages::WireVerdict;
