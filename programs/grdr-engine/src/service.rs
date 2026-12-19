@@ -19,9 +19,11 @@ use grdr_wire::peer_auth::Profile;
 #[cfg(any(windows, test))]
 use clap::Parser as _;
 
+#[cfg(any(windows, test))]
+use crate::types::Args;
 #[cfg(windows)]
 use crate::types::DAEMON_HEARTBEAT_TIMEOUT_MS;
-use crate::types::{Args, EngineError};
+use crate::types::EngineError;
 
 #[cfg(any(windows, test))]
 pub(crate) fn merge_service_args(

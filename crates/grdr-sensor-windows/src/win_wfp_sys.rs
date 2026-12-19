@@ -21,7 +21,11 @@ use windows_sys::core::GUID;
 use crate::WindowsSensorError;
 use crate::wfp::{WfpPrincipalKey, WfpSublayerPlan};
 use crate::win_wfp::{AppliedWfpRules, WfpCoexistenceReport, WfpEngineAccess, WfpProviderInfo};
-use crate::win_wfp_filters::{encode_utf16_nul, install_single_filter, validate_wfp_sid_str};
+use crate::win_wfp_filters::{
+    deterministic_persistent_filter_key, encode_utf16_nul, install_single_filter,
+    validate_wfp_sid_str,
+};
+use crate::win_wfp_purge::delete_filters_not_in;
 
 const MAX_ENUM_PROVIDERS: u32 = 64;
 pub(crate) const GRDR_WFP_PROVIDER_DYNAMIC_GUID: GUID =
@@ -291,6 +295,16 @@ fn apply_win_wfp_plan_tx(plan: &WfpSublayerPlan) -> Result<AppliedWfpRules, WfpC
             prov_guid,
             sub_guid,
         )?);
+    }
+    if has_pers {
+        let wanted: Vec<GUID> = plan
+            .rules
+            .iter()
+            .filter(|r| r.persistent)
+            .map(deterministic_persistent_filter_key)
+            .collect();
+        let (persistent_provider, _) = tier_guids(true);
+        delete_filters_not_in(&guard, &persistent_provider, &wanted)?;
     }
 
     tx.commit()

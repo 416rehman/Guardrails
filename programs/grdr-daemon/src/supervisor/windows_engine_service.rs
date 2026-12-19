@@ -238,7 +238,9 @@ fn connect_and_open_service(
         job_name: String::new(),
         kill_on_close: true,
         no_breakaway: true,
-        active_process_limit: Some(if spec.helper_bins.is_empty() { 1 } else { 4 }),
+        active_process_limit: Some(grdr_sandbox_engine::worker::engine_process_cap(
+            spec.helper_bins.len(),
+        )),
         memory_limit_bytes: MemoryRungs::for_role(ChildRole::Engine).hard_bytes(),
     })
     .map_err(|err| SupervisorError::ChildError(format!("engine job object: {err}")))?;

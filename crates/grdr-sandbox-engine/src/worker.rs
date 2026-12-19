@@ -44,7 +44,7 @@ pub fn engine_worker_spec(
         strip_secret_env: true,
         extra_env: Vec::new(),
         memory_limit_bytes: 0,
-        active_process_limit: windows_process_limit(helper_count),
+        active_process_limit: engine_process_cap(helper_count),
         privilege: PrivilegePolicy::DropAll,
         linux_namespace: LinuxNamespaceMode::Direct,
         cgroup_dir: None,
@@ -57,9 +57,10 @@ pub fn engine_worker_spec(
     })
 }
 
-/// The job's process cap for the engine and its helpers. A Windows job counts processes, so the
+/// The job's process cap for the engine and its helpers, shared by the spawn path and the
+/// Windows service path. A Windows job counts processes, so the
 /// cap is exact; on Linux and macOS a process cap counts threads and needs a launcher, so it is 0.
-fn windows_process_limit(helper_count: usize) -> u32 {
+pub fn engine_process_cap(helper_count: usize) -> u32 {
     if cfg!(windows) {
         u32::try_from(helper_count.saturating_add(1)).unwrap_or(u32::MAX)
     } else {
@@ -174,6 +175,14 @@ fn mcp_seatbelt_profile() -> Result<Option<String>, SandboxError> {
 mod tests {
     use super::*;
     use crate::linux_seccomp::{SeccompTargetArch, build_seccomp_denylist_bpf};
+
+    #[test]
+    fn engine_process_cap_is_the_engine_plus_each_helper_on_windows_only() {
+        let expected = |n: u32| if cfg!(windows) { n } else { 0 };
+        assert_eq!(engine_process_cap(0), expected(1));
+        assert_eq!(engine_process_cap(1), expected(2));
+        assert_eq!(engine_process_cap(3), expected(4));
+    }
 
     #[test]
     fn worker_specs_carry_their_pack_profiles_within_the_rule_limit() {
