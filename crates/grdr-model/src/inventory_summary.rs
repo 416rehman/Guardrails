@@ -148,6 +148,7 @@ mod tests {
             transport: transport.into(),
             command: String::new(),
             source_agent: "claude".into(),
+            source_agents: vec!["claude".into()],
             config_path: String::new(),
             pinned,
         }
@@ -161,6 +162,7 @@ mod tests {
             kind_other: None,
             scope: ArtifactScope::User,
             source_agent: "claude".into(),
+            source_agents: vec!["claude".into()],
             path: String::new(),
             content_digest: String::new(),
             file_count: 0,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 import { useQuery } from "@tanstack/react-query";
 import { api, type InventorySummary } from "@grdr/api";
 import { consoleQueryKeys } from "../queries";

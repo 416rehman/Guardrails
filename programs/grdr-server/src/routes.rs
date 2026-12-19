@@ -409,6 +409,9 @@ pub(crate) fn try_build_console_router_with_federation(
         .route_layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_console_auth,
+        ))
+        .layer(middleware::from_fn(
+            crate::federation::scim_error_envelope_middleware,
         ));
 
     let browser_routes = Router::new()
