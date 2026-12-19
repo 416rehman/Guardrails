@@ -12,8 +12,9 @@ Output-only Agent Telemetry Kit runtime (`grdr-kit`). Collects local AI-agent pr
 - Closure rule (`contracts/architecture.toml [kit]`): never depend directly or transitively (normal deps) on `grdr-daemon`, `grdr-server`, `grdr-uplink`, `grdr-store-local`, `grdr-rel-*`, `grdr-lake`, `grdr-bus-*`, `grdr-saas`, `grdr-jobs`, `grdr-integrations`, `grdr-broker`, `grdr-sandbox-engine`, or `grdr-core`.
 - Layer discipline (`ARCH-001`, `ARCH-002`): depend only on Layer 0-2 crates (`grdr-kit-schema`, `grdr-schema`, `grdr-model`, `grdr-discover`, `grdr-crypto`, `grdr-ports`); zero dependencies on sibling Layer 3 crates (`grdr-agents`, `grdr-os-clock`, `grdr-peer-os`, etc.).
 - Explicit lifecycle enum (`Stopped`, `Running`, `Stopping`), zero boolean lifecycle flags (`S4`).
+- A subscriber queue coalesces its drops into one pending `KitHealth` gap that is delivered ahead of the next queued event, so a drop range always names the real gap in that stream and no gap-report cadence key exists.
 - Every event enters subscriber queues only after passing `grdr_model::capture_filter::apply_capture` (`metadata` default).
-- All capacities, subscriber limits, polling cadences, key lengths, and gap report intervals come from `contracts/limits.toml [kit]` via `grdr_schema::limits::load_embedded_limits()`.
+- All capacities, subscriber limits, polling intervals and key lengths come from `contracts/limits.toml [kit]` via `grdr_schema::limits::load_embedded_limits()`.
 - No `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`, `unreachable!`, unchecked indexing, or `unsafe` in non-test code; checked or saturating arithmetic only.
 - All error codes are registered in `contracts/codes/registry.toml` under `GRDR-KIT-<NNNN>`.
 
