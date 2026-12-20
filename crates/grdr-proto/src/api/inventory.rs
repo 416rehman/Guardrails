@@ -380,6 +380,9 @@ pub struct DeviceCheckinResponse {
     pub tls_pins: Vec<String>,
     #[prost(message, optional, tag = "8")]
     pub enrolment: Option<DeviceEnrolment>,
+    #[prost(message, repeated, tag = "9")]
+    #[serde(alias = "org_intel_packs")]
+    pub org_intel_packs: Vec<crate::common::SignedOrgIntelPack>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

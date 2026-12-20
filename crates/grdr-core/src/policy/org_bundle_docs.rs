@@ -305,6 +305,7 @@ fn build_pack(
         rules,
         key_id: None,
         signature: None,
+        declared_reads: Default::default(),
     })
 }
 

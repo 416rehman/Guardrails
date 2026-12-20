@@ -50,6 +50,9 @@ hook:
   all_events: [preToolUse, postToolUse, sessionStart, sessionEnd]
   payload_session_keys: [session_id]
   response_format: permission-decision
+  observe_response:
+    stdout: "{}"
+    exit_code: 0
   modify_field: modifiedArgs
   default_event: preToolUse
   event_hints: [preToolUse, permissionRequest, userPromptSubmitted]

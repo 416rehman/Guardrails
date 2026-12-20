@@ -14,8 +14,8 @@ use grdr_peer_os::fs_open::{
 };
 use grdr_wire::messages::WireVerdict;
 
-use crate::json_lexer::JsonScanner;
 use crate::provider_exec::CommandHookOutput;
+use grdr_hook_capture::json_lexer::JsonScanner;
 
 pub const MAX_PROVIDER_INDEX_BYTES: usize = 128 * 1024;
 pub const MAX_FLOOR_PUB_BYTES: usize = 512;
@@ -358,7 +358,7 @@ fn parse_reason_field(stdout: &[u8]) -> Option<String> {
 fn parse_provider_stdout_json(text: &str) -> Result<(Option<String>, Option<String>), String> {
     let mut scanner = JsonScanner::new(text.as_bytes());
     scanner.skip_ws();
-    if scanner.next() != Some(b'{') {
+    if scanner.next_byte() != Some(b'{') {
         return Err("expected JSON object".to_string());
     }
     scanner.skip_ws();
@@ -369,7 +369,7 @@ fn parse_provider_stdout_json(text: &str) -> Result<(Option<String>, Option<Stri
             scanner.skip_ws();
             let key = scanner.read_string().map_err(|e| e.to_string())?;
             scanner.skip_ws();
-            if scanner.next() != Some(b':') {
+            if scanner.next_byte() != Some(b':') {
                 return Err("expected ':'".to_string());
             }
             scanner.skip_ws();
@@ -391,7 +391,7 @@ fn parse_provider_stdout_json(text: &str) -> Result<(Option<String>, Option<Stri
                 _ => return Err("unsupported JSON value type".to_string()),
             }
             scanner.skip_ws();
-            match scanner.next() {
+            match scanner.next_byte() {
                 Some(b',') => continue,
                 Some(b'}') => break,
                 _ => return Err("expected ',' or '}'".to_string()),

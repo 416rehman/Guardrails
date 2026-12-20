@@ -17,6 +17,7 @@ mod engine_snapshot;
 mod engine_snapshot_ext;
 mod engine_types;
 mod entities;
+mod entities_mcp;
 mod essentials_cedar;
 mod floor_lowering;
 mod layers;
@@ -33,6 +34,7 @@ mod replay;
 mod request;
 mod request_ctx;
 mod request_effects;
+mod request_mcp;
 mod session_eval;
 mod signals;
 mod signals_scan;
@@ -102,6 +104,7 @@ pub use request::{
     build_cedar_request_with_options,
 };
 pub use request_effects::EffectRequest;
+pub use request_mcp::{default_mcp_approval_rule_ids, mcp_approval_rule_ids};
 pub use verdict::{VerdictEvalConfig, VerdictEvalOutput, resolve_verdict};
 pub use views::{
     AdvancedRuleAst, PrincipalFilter, RecursionFilter, RuleAnnotations, SimpleRuleView,
@@ -502,7 +505,11 @@ fn build_receipt(
 }
 
 #[cfg(test)]
+mod engine_session_cap_tests;
+#[cfg(test)]
 mod org_bundle_tests;
+#[cfg(test)]
+mod tests_mcp_approval;
 #[cfg(test)]
 mod tests_wave1;
 
@@ -652,6 +659,7 @@ mod tests {
                 reason_template: "Ask curl".into(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -681,6 +689,7 @@ mod tests {
                 reason_template: "Block curl".into(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -948,6 +957,7 @@ mod tests {
                 reason_template: "Cursor deploy requires approval.".into(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };

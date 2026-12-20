@@ -46,6 +46,7 @@ fn pack(id: &str, rules: Vec<PolicyRule>) -> PolicyPack {
         rules,
         key_id: None,
         signature: None,
+        declared_reads: Default::default(),
     }
 }
 
