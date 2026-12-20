@@ -46,7 +46,13 @@ impl Dirs {
     }
 
     fn load(&self, key: &SigningKeypair) -> Result<Option<serde_json::Value>, String> {
-        load_encrypted_engine_snapshot(&self.data, &self.state, key, DEVICE_ID)
+        load_encrypted_engine_snapshot(
+            &self.data,
+            &self.state,
+            key,
+            DEVICE_ID,
+            crate::dir_guard::DirTrust::UserOwned,
+        )
     }
 }
 

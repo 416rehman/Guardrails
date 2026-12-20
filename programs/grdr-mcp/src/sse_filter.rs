@@ -5,6 +5,7 @@
 
 use serde_json::{Value, json};
 
+use grdr_core::analyze::mcp_content::scan_mcp_response_content;
 use grdr_mcp_proto::{
     McpRequest, McpResponse, McpRpcError, McpServerPayloadHandler, MediationFuture,
     ServerMethodDecision, ServerPayloadError, ServerPayloadErrorKind, ServerPayloadOutcome,
@@ -14,6 +15,7 @@ use grdr_mcp_relay::{McpRelayError, RelayChannel, ServerResponseOutcome};
 use grdr_schema::limits::EndpointMcpLimits;
 
 use crate::decision::AsyncDecisionSource;
+use crate::response_scan::{McpResponseObservation, sanitize_source_label};
 use crate::revisions::McpProtocolRevision;
 use crate::transport::{McpBrokerService, filter_tools_list_rpc_value};
 
@@ -70,7 +72,59 @@ impl<S: AsyncDecisionSource> McpServerPayloadHandler for BrokerPayloadHandler<'_
     ) -> MediationFuture<'a, Result<bool, ServerPayloadError>> {
         Box::pin(async move {
             filter_tools_list_rpc_value(self.service, rpc_obj)
+                .await
                 .map_err(|e| ServerPayloadError::malformed(e.to_string()))
+        })
+    }
+
+    fn inspect_rpc_response<'a>(
+        &'a mut self,
+        rpc_obj: &'a Value,
+    ) -> MediationFuture<'a, Result<(), ServerPayloadError>> {
+        Box::pin(async move {
+            let Some((method, source_name, result_val)) = self
+                .service
+                .response_tracker
+                .resolve_response_origin(rpc_obj)
+            else {
+                return Ok(());
+            };
+            let other_tools = self
+                .service
+                .pins
+                .other_server_tool_names(&self.service.server_name);
+            let report = scan_mcp_response_content(
+                &self.service.server_name,
+                &source_name,
+                result_val,
+                &other_tools,
+                Some(&self.service.response_tracker.org_policy.org_mcp_servers),
+            );
+            let obs = McpResponseObservation {
+                session_id: self.service.session_id.clone(),
+                server_name: sanitize_source_label(&self.service.server_name),
+                method,
+                source_name: sanitize_source_label(&source_name),
+                facts: report.facts,
+                labels: report.labels,
+            };
+            if !obs.facts.is_empty() {
+                let fact_keys: Vec<&str> = obs.facts.iter().map(|f| f.key.as_str()).collect();
+                tracing::warn!(
+                    session_id = %obs.session_id,
+                    server_name = %obs.server_name,
+                    method = %obs.method,
+                    source = %obs.source_name,
+                    fact_keys = ?fact_keys,
+                    labels = ?obs.labels,
+                    "MCP response content scan emitted findings"
+                );
+            }
+            self.service
+                .response_tracker
+                .record_observation(obs.clone());
+            self.service.source.record_response_facts(&obs).await;
+            Ok(())
         })
     }
 }

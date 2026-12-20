@@ -26,6 +26,8 @@ Options: `--daemon-endpoint`, `--local-endpoint`, `--protected`, `--timeout-ms`,
 
 - Fingerprints each tool (name, description, schema) and refuses a call when the tool has changed since it was pinned.
 - Rejects tools whose descriptions contain hidden or manipulative text, and tools that shadow another tool's name.
+- Tells the daemon which server each call is for, how it is reached (stdio or HTTP) and whether the server and the tool are approved, so the policy in [`packs/mcp`](../../packs/mcp/) can allow only approved servers and tools.
+- When that policy denies tools that are not approved, leaves them out of the `tools/list` answer. It asks the daemon once per list, about the first tool that is not approved, and leaves the list whole if the daemon does not answer.
 - Asks the daemon for a decision on every call. If the daemon cannot be reached within `--timeout-ms` it falls back to the signed floor file, and otherwise refuses.
 - Blocks requests to private network addresses (so a tool cannot be tricked into calling internal services) and filters server-sent events.
 - Starts stdio servers with secrets stripped from their environment and under OS containment from [`grdr-sandbox-engine`](../../crates/grdr-sandbox-engine/): on Linux no privilege gain, no capabilities and the system-call profile its command line selects (`packs/lists/sandbox-worker-profiles.yaml`), on macOS a Seatbelt profile that keeps credential stores and agent control files out of reach, on Windows a job object the server joins before it runs and that ends it with the broker.

@@ -14,7 +14,7 @@ Contributors who add or replace a back end (a database, a message bus, an object
 - Platform: `Clock`, `LocalFsPort`, `SensorPort`, `SandboxPort`, `DecisionEnginePort`, `StorePort`, `EventSinkPort`.
 - AI and detection helpers: `JudgeBackend` for model-based review, `DetectorPort`, `LabelReaderPort`.
 - Tenant context types (`TenantCtx`, `OrgId`) that every storage call must carry, so one organisation's data is never read for another.
-- A parser for the hunt query language (`parse_hunt_sql`) and the distribution manifest (`dist`).
+- A parser for the hunt query language (`parse_hunt_sql`) and the distribution manifest (`dist`), including the `target_template` of an update source, which maps a release target to the flat asset name a host such as GitHub Releases serves it under (`dist_target`).
 
 ## Use it
 

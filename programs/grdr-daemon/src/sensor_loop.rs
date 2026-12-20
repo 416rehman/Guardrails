@@ -152,8 +152,12 @@ impl FindingsSink for DaemonFindingsSink {
 fn windows_sensor_config(state: &DaemonState) -> grdr_sensor_host::WindowsSensorConfig {
     use grdr_sensor_host::{WindowsEtwConfig, WindowsSensorConfig};
 
-    let (data_dir, keys) = match state.inner.lock() {
-        Ok(data) => (data.data_dir.clone(), data.operator_pinned_keys.clone()),
+    let (data_dir, dir_trust, keys) = match state.inner.lock() {
+        Ok(data) => (
+            data.data_dir.clone(),
+            data.dir_trust,
+            data.operator_pinned_keys.clone(),
+        ),
         Err(_) => {
             return WindowsSensorConfig {
                 etw: WindowsEtwConfig::Invalid("cannot read Windows event-source settings".into()),
@@ -161,7 +165,7 @@ fn windows_sensor_config(state: &DaemonState) -> grdr_sensor_host::WindowsSensor
         }
     };
     WindowsSensorConfig {
-        etw: windows_etw_config_from(&data_dir, &keys),
+        etw: windows_etw_config_from(&data_dir, &keys, dir_trust),
     }
 }
 
@@ -169,6 +173,7 @@ fn windows_sensor_config(state: &DaemonState) -> grdr_sensor_host::WindowsSensor
 fn windows_etw_config_from(
     data_dir: &std::path::Path,
     keys: &[grdr_model::TrustedKeyInfo],
+    dir_trust: crate::dir_guard::DirTrust,
 ) -> grdr_sensor_host::WindowsEtwConfig {
     use std::io::ErrorKind;
 
@@ -190,18 +195,18 @@ fn windows_etw_config_from(
     if manifest_absent && sig_absent {
         return WindowsEtwConfig::EmbeddedDefault;
     }
-    if let Err(err) = verify_private_dir_if_exists(data_dir) {
+    if let Err(err) = verify_private_dir_if_exists(data_dir, dir_trust) {
         return WindowsEtwConfig::Invalid(err);
     }
     let Ok(limits) = grdr_wire::limits::embedded_limits() else {
         return WindowsEtwConfig::Invalid("cannot read event-source file limit".to_owned());
     };
     let max_bytes = u64::try_from(limits.max_frame_bytes).unwrap_or(u64::MAX);
-    let raw = match read_verified_private_text(&manifest, max_bytes) {
+    let raw = match read_verified_private_text(&manifest, max_bytes, dir_trust) {
         Ok(raw) => raw,
         Err(err) => return WindowsEtwConfig::Invalid(err),
     };
-    let sig = match read_verified_private_text(&signature, max_bytes) {
+    let sig = match read_verified_private_text(&signature, max_bytes, dir_trust) {
         Ok(sig) => sig,
         Err(err) => return WindowsEtwConfig::Invalid(err),
     };
@@ -407,7 +412,8 @@ mod tests {
         )
         .expect("private data dir");
 
-        let default = windows_etw_config_from(&data_dir, &[])
+        let trust = crate::dir_guard::DirTrust::UserOwned;
+        let default = windows_etw_config_from(&data_dir, &[], trust)
             .resolve_descriptor()
             .expect("defaults when absent");
         assert_eq!(
@@ -453,7 +459,7 @@ mod tests {
         atomic_write_private_in_verified_dir(&manifest_path, custom_json.as_bytes())
             .expect("write manifest");
         assert!(
-            windows_etw_config_from(&data_dir, std::slice::from_ref(&valid_key))
+            windows_etw_config_from(&data_dir, std::slice::from_ref(&valid_key), trust)
                 .resolve_descriptor()
                 .is_err(),
             "manifest without signature must fail"
@@ -461,12 +467,12 @@ mod tests {
 
         atomic_write_private_in_verified_dir(&sig_path, sig.as_bytes()).expect("write sig");
         assert!(
-            windows_etw_config_from(&data_dir, &[wrong_purpose_key])
+            windows_etw_config_from(&data_dir, &[wrong_purpose_key], trust)
                 .resolve_descriptor()
                 .is_err(),
             "key without etw-sources purpose must fail"
         );
-        let loaded = windows_etw_config_from(&data_dir, &[valid_key])
+        let loaded = windows_etw_config_from(&data_dir, &[valid_key], trust)
             .resolve_descriptor()
             .expect("valid signed override loads");
         assert_eq!(

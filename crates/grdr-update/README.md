@@ -9,6 +9,7 @@ The updater program (`grdr-updater`) and the `grdr airgap` command.
 ## What it does
 
 - **Signed envelopes**: signing and verification of a signed wrapper around a payload (the DSSE format) with size limits (`sign_dsse_envelope`, `verify_dsse_envelope`).
+- **Countersigning**: adding one more signature to metadata or an envelope another key signed, so a role that needs two keys is signed by two environments in turn (`countersign_metadata`, `countersign_dsse_envelope`).
 - **Update metadata**: root, timestamp and snapshot metadata in the style of The Update Framework (TUF, a standard way to make updates safe even if a server is compromised), with roles and key classes, and freshness checks (`RootMetadata`, `TimestampMetadata`, `SnapshotMetadata`, `UpdateFreshness`).
 - **Slots**: the A/B slot model for installing a new version beside the running one and switching over (`UpdateSlot`, `SlotState`).
 - **Rollout halts**: entries that stop a version from being rolled out further (`RolloutHaltEntry`).
