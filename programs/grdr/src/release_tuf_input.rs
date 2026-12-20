@@ -5,7 +5,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use grdr_update::{RootMetadata, SignedMetadata};
+use grdr_ports::dist::is_valid_sha256_lower_hex;
+use grdr_ports::dist_target::is_plain_segment;
+use grdr_update::{RootMetadata, SignedMetadata, TufRootKind, verify_root_self};
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -71,12 +74,52 @@ impl RebuilderAttestation {
     }
 }
 
-fn is_plain_segment(value: &str) -> bool {
-    !value.is_empty()
-        && value != ".."
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+/// Checks that `path` has the six-segment `binaries/<os>/<arch>/<component>/<version>/<file>`
+/// layout with safe segments and a version matching `descriptor_version`, returning `<file>`.
+pub(super) fn check_target_path<'a>(
+    path: &'a str,
+    descriptor_version: &str,
+) -> Result<&'a str, ReleaseTufError> {
+    let name = target_leaf_name(path)?;
+    let version = path.split('/').nth(4).ok_or_else(|| {
+        ReleaseTufError::Refused(format!(
+            "`{path}` does not follow `binaries/<os>/<arch>/<component>/<version>/<file>`"
+        ))
+    })?;
+    if version != descriptor_version {
+        return Err(ReleaseTufError::Refused(format!(
+            "`{path}` carries version `{version}`, expected `{descriptor_version}`"
+        )));
+    }
+    Ok(name)
+}
+
+/// Returns the validated leaf asset name of a `binaries` target path.
+pub(super) fn target_leaf_name(path: &str) -> Result<&str, ReleaseTufError> {
+    let mut parts = path.split('/');
+    let (Some(root), Some(os), Some(arch), Some(component), Some(version), Some(name), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return Err(ReleaseTufError::Refused(format!(
+            "`{path}` does not follow `binaries/<os>/<arch>/<component>/<version>/<file>`"
+        )));
+    };
+    if root != "binaries"
+        || ![os, arch, component, version, name]
+            .into_iter()
+            .all(is_plain_segment)
+    {
+        return Err(ReleaseTufError::Refused(format!(
+            "`{path}` contains an invalid target path segment"
+        )));
+    }
+    Ok(name)
 }
 
 pub(super) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, ReleaseTufError> {
@@ -89,6 +132,22 @@ pub(super) fn read_root(path: &Path) -> Result<SignedMetadata<RootMetadata>, Rel
     read_json(path)
 }
 
+pub(super) fn read_project_root(
+    path: &Path,
+    now: Timestamp,
+) -> Result<SignedMetadata<RootMetadata>, ReleaseTufError> {
+    let root = read_root(path)?;
+    if root.signed.root_kind != TufRootKind::Project {
+        return Err(ReleaseTufError::Refused(format!(
+            "`{}` is a {:?} root, expected a Project root",
+            path.display(),
+            root.signed.root_kind
+        )));
+    }
+    verify_root_self(&root, now)?;
+    Ok(root)
+}
+
 pub(super) fn read_attestation(path: &Path) -> Result<RebuilderAttestation, ReleaseTufError> {
     let attestation: RebuilderAttestation = read_json(path)?;
     if !attestation.rebuilder_verified {
@@ -97,9 +156,50 @@ pub(super) fn read_attestation(path: &Path) -> Result<RebuilderAttestation, Rele
             "the rebuilder attestation does not say its rebuild verified",
         ));
     }
+    if !is_plain_segment(&attestation.bundle_version) {
+        return Err(ReleaseTufError::input(
+            path,
+            "bundle_version is not a plain segment",
+        ));
+    }
+    for (name, digest) in &attestation.assets {
+        if !is_plain_segment(name) || !is_valid_sha256_lower_hex(digest) {
+            return Err(ReleaseTufError::input(
+                path,
+                &format!("asset entry `{name}` has an invalid name or SHA-256 digest"),
+            ));
+        }
+    }
     Ok(attestation)
 }
 
 pub(super) fn read_manifest(path: &Path) -> Result<ReleaseManifest, ReleaseTufError> {
-    read_json(path)
+    let manifest: ReleaseManifest = read_json(path)?;
+    if !is_plain_segment(&manifest.bundle_version) {
+        return Err(ReleaseTufError::input(
+            path,
+            "bundle_version is not a plain segment",
+        ));
+    }
+    for artefact in &manifest.artefacts {
+        if !is_plain_segment(&artefact.name) || !is_valid_sha256_lower_hex(&artefact.sha256) {
+            return Err(ReleaseTufError::input(
+                path,
+                &format!(
+                    "artefact `{}` has an invalid name or SHA-256 digest",
+                    artefact.name
+                ),
+            ));
+        }
+        if artefact.binaries_target {
+            if artefact.size_bytes == 0 {
+                return Err(ReleaseTufError::input(
+                    path,
+                    &format!("binaries target `{}` has size_bytes 0", artefact.name),
+                ));
+            }
+            let _ = artefact.target_path(&manifest.bundle_version)?;
+        }
+    }
+    Ok(manifest)
 }

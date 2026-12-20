@@ -8,7 +8,7 @@ use grdr_crypto::{DSSE_SIGNATURE_DOMAIN, SigningKeypair, dsse_pae};
 use serde::Serialize;
 
 use crate::UpdateError;
-use crate::dsse::{DsseEnvelope, DsseSignature};
+use crate::dsse::{DsseEnvelope, DsseLimits, DsseSignature};
 use crate::tuf_types::{SignedMetadata, TUF_SIG_DOMAIN, TufSignature, canonical_json};
 
 /// Returns `meta` with `signer`'s signature over its canonical payload appended.
@@ -35,6 +35,19 @@ pub fn countersign_dsse_envelope(
     mut envelope: DsseEnvelope,
     signer: &SigningKeypair,
 ) -> Result<DsseEnvelope, UpdateError> {
+    if envelope.payload_type.trim().is_empty() {
+        return Err(UpdateError::MalformedMetadata(
+            "DSSE payloadType cannot be empty".into(),
+        ));
+    }
+    let limits = DsseLimits::from_limits()?;
+    if limits.max_signatures == 0 || envelope.signatures.len() >= limits.max_signatures {
+        return Err(UpdateError::MalformedMetadata(format!(
+            "DSSE signature count {} exceeds cap {}",
+            envelope.signatures.len().saturating_add(1),
+            limits.max_signatures
+        )));
+    }
     if envelope
         .signatures
         .iter()
@@ -45,7 +58,7 @@ pub fn countersign_dsse_envelope(
             signer.key_id()
         )));
     }
-    let payload = envelope.decode_payload()?;
+    let payload = envelope.decode_payload_with_limits(&limits)?;
     let pae = dsse_pae(&envelope.payload_type, &payload);
     envelope.signatures.push(DsseSignature {
         keyid: signer.key_id().to_owned(),
@@ -110,8 +123,28 @@ mod tests {
         let envelope = sign_dsse_envelope("application/vnd.test+json", b"{}", &[&first]).unwrap();
         assert!(verify_dsse_envelope(&envelope, &trusted, 2).is_err());
         assert!(countersign_dsse_envelope(envelope.clone(), &first).is_err());
-        let both = countersign_dsse_envelope(envelope, &second).unwrap();
+        let both = countersign_dsse_envelope(envelope.clone(), &second).unwrap();
         assert_eq!(verify_dsse_envelope(&both, &trusted, 2).unwrap(), b"{}");
         assert_eq!(B64.decode(&both.payload).unwrap(), b"{}");
+
+        let mut empty_type = envelope.clone();
+        empty_type.payload_type = "   ".into();
+        assert!(matches!(
+            countersign_dsse_envelope(empty_type, &second),
+            Err(UpdateError::MalformedMetadata(_))
+        ));
+
+        let cap = DsseLimits::from_limits().unwrap().max_signatures;
+        let mut full = envelope;
+        full.signatures = (0..cap)
+            .map(|i| DsseSignature {
+                keyid: format!("k{i}"),
+                sig: "sig".into(),
+            })
+            .collect();
+        assert!(matches!(
+            countersign_dsse_envelope(full, &second),
+            Err(UpdateError::MalformedMetadata(_))
+        ));
     }
 }

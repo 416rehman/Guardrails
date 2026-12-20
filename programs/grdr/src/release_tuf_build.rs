@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use grdr_crypto::SigningKeypair;
+use grdr_ports::dist::is_valid_sha256_lower_hex;
+use grdr_ports::dist_target::is_plain_segment;
 use grdr_schema::limits::ReleaseTufLimits;
 use grdr_update::mirror::consistent_target_path;
 use grdr_update::tuf_types::TUF_SIG_DOMAIN;
@@ -21,7 +23,7 @@ use serde::Serialize;
 
 use super::ReleaseTufError;
 use super::input::{
-    RebuilderAttestation, ReleaseManifest, read_attestation, read_manifest, read_root,
+    RebuilderAttestation, ReleaseManifest, read_attestation, read_manifest, read_project_root,
 };
 use super::tree::{PublishedVersions, TARGETS_DIR, TufTree, reference};
 use crate::airgap_limits::airgap_limits;
@@ -76,9 +78,10 @@ pub(super) struct Built {
 }
 
 pub(super) fn run(args: &BuildArgs) -> Result<(), ReleaseTufError> {
+    let now = Timestamp::now();
     let manifest = read_manifest(&args.manifest)?;
     let attestation = read_attestation(&args.reproduced)?;
-    let root = read_root(&args.root)?.signed;
+    let root = read_project_root(&args.root, now)?.signed;
     let previous = args
         .previous
         .as_deref()
@@ -97,7 +100,7 @@ pub(super) fn run(args: &BuildArgs) -> Result<(), ReleaseTufError> {
         previous,
         limits,
         payload_type: &dist.signing.binary_manifest_payload_type,
-        now: Timestamp::now(),
+        now,
     })?;
     built.tree.write(&args.out)?;
     if let Some(assets) = &args.assets_dir {
@@ -146,6 +149,12 @@ pub(super) fn build_tree(input: &BuildInput<'_>) -> Result<Built, ReleaseTufErro
             attestation.bundle_version, manifest.bundle_version
         )));
     }
+    if !is_plain_segment(&manifest.bundle_version) {
+        return Err(ReleaseTufError::Refused(format!(
+            "bundle_version `{}` is not a plain segment",
+            manifest.bundle_version
+        )));
+    }
     let binaries_version = next_version(input.previous.map(|v| v.binaries), "binaries")?;
     let mut targets = BTreeMap::new();
     let mut skipped = Vec::new();
@@ -158,7 +167,24 @@ pub(super) fn build_tree(input: &BuildInput<'_>) -> Result<Built, ReleaseTufErro
             });
             continue;
         }
+        if artefact.size_bytes == 0 {
+            return Err(ReleaseTufError::Refused(format!(
+                "`{}` has size_bytes 0",
+                artefact.name
+            )));
+        }
+        if !is_valid_sha256_lower_hex(&artefact.sha256) {
+            return Err(ReleaseTufError::Refused(format!(
+                "`{}` has an invalid SHA-256 digest",
+                artefact.name
+            )));
+        }
         let path = artefact.target_path(&manifest.bundle_version)?;
+        if targets.contains_key(&path) {
+            return Err(ReleaseTufError::Refused(format!(
+                "duplicate binaries target path `{path}`"
+            )));
+        }
         targets.insert(
             path,
             TargetDescriptor {

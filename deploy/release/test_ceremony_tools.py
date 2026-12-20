@@ -449,6 +449,10 @@ class RoundTests(unittest.TestCase):
             "empty job list": {"workflows": [{"path": WORKFLOW, "jobs": []}]},
             "job listed twice": {"workflows": [{"path": WORKFLOW, "jobs": ["sign", "sign"]}]},
             "job that is not an id": {"workflows": [{"path": WORKFLOW, "jobs": ["sign now"]}]},
+            "unknown workflow key": {"workflows": [{"path": WORKFLOW, "extra": "x"}]},
+            "duplicate normalized workflow path": {
+                "workflows": [{"path": WORKFLOW}, {"path": f"./{WORKFLOW}"}]
+            },
             "proposer outside the custodians": {"proposer_environment": "elsewhere"},
             "shared secret": {"custodians": [
                 {"role": "a-root", "environment": "e", "secret": "GRDR_TUF_ROOT_KEY"},
@@ -557,6 +561,26 @@ class WorkflowTests(unittest.TestCase):
             (repo / ct.WORKFLOWS_DIR / "release.yml").write_text(
                 "jobs:\n  sign:\n    environment: kernel-object-signing\n", "utf-8")
             self.assertEqual(ct.check_workflows(root=repo), [])
+
+    def test_ambiguous_yaml_constructs_fail_closed(self) -> None:
+        cases = {
+            "flow mapping": "jobs:\n  steal:\n    environment: { name: release-signer }\n",
+            "quoted environment key": 'jobs:\n  steal:\n    "environment": release-signer\n',
+            "block scalar": "jobs:\n  steal:\n    environment: |\n      release-signer\n",
+            "anchor and alias": "jobs:\n  steal:\n    environment: &e release-signer\n",
+            "tab indentation": "jobs:\n\tsteal:\n\t\tenvironment: release-signer\n",
+            "quoted job id after valid job": (
+                "jobs:\n  allowed:\n    runs-on: ubuntu-latest\n"
+                '  "evil":\n    environment: release-signer\n'
+            ),
+        }
+        release = ".github/workflows/release.yml"
+        request = {**REQUEST, "workflows": [{"path": WORKFLOW}, {"path": release, "jobs": ["allowed"]}]}
+        for name, text in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                repo = _repo(Path(tmp), request)
+                (repo / release).write_text(text, "utf-8")
+                self.assertTrue(ct.check_workflows(root=repo), f"{name} should fail closed")
 
 
 if __name__ == "__main__":

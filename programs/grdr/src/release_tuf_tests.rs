@@ -20,13 +20,15 @@ use jiff::Timestamp;
 
 use super::build::{BuildInput, Built, build_tree};
 use super::check::{CheckInput, check_files_on_disk, check_tree};
-use super::confirm::{Patience, wait_until_served};
+use super::confirm::{Patience, is_transient_origin_error, open_origin, wait_until_served};
 use super::input::{
     ManifestArtefact, RebuilderAttestation, ReleaseManifest, read_attestation, read_manifest,
+    read_project_root,
 };
-use super::sign::{SignContext, sign_role};
+use super::sign::{ApprovedTargets, SignContext, read_digest_list, sign_role};
 use super::tree::{PublishStage, PublishedVersions, RoleFile, TufTree};
 use super::{ReleaseTufError, SignedRole};
+use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_mirror_origin::{MirrorHttpPolicy, MirrorOrigin};
 
 const VERSION: &str = "1.2.3";
@@ -238,27 +240,33 @@ fn build(
     })
 }
 
-fn approved(release: &Release) -> BTreeSet<String> {
-    release
-        .manifest
-        .artefacts
-        .iter()
-        .map(|a| a.sha256.clone())
-        .collect()
+fn approved(release: &Release) -> ApprovedTargets {
+    ApprovedTargets {
+        assets: release
+            .manifest
+            .artefacts
+            .iter()
+            .map(|a| (a.name.clone(), a.sha256.clone()))
+            .collect(),
+        bundle_version: Some(release.manifest.bundle_version.clone()),
+    }
 }
 
 fn sign_with(
     tree: &mut TufTree,
     c: &Custodians,
-    limits: &ReleaseTufLimits,
+    release: &Release,
     key: &SigningKeypair,
     role: SignedRole,
-    approved: Option<&BTreeSet<String>>,
+    approved: Option<&ApprovedTargets>,
+    previous: Option<PublishedVersions>,
 ) -> Result<usize, ReleaseTufError> {
     let root = c.root().signed;
     let ctx = SignContext {
         root: &root,
-        limits,
+        previous,
+        limits: &release.limits,
+        payload_type: &release.dist.signing.binary_manifest_payload_type,
         now: Timestamp::now(),
     };
     sign_role(tree, &ctx, key, role, approved)
@@ -270,55 +278,64 @@ fn sign_both_environments(tree: &mut TufTree, c: &Custodians, release: &Release)
     sign_with(
         tree,
         c,
-        &release.limits,
+        release,
         &c.binaries[0],
         SignedRole::Binaries,
         Some(&approved),
+        None,
     )
     .unwrap();
     sign_with(
         tree,
         c,
-        &release.limits,
+        release,
         &c.targets[0],
         SignedRole::Targets,
         None,
+        None,
     )
     .unwrap();
     sign_with(
         tree,
         c,
-        &release.limits,
+        release,
         &c.snapshot,
         SignedRole::Snapshot,
         None,
-    )
-    .unwrap();
-    sign_with(
-        tree,
-        c,
-        &release.limits,
-        &c.timestamp,
-        SignedRole::Timestamp,
         None,
     )
     .unwrap();
-    let reproduced: BTreeSet<String> = release.attestation.assets.values().cloned().collect();
     sign_with(
         tree,
         c,
-        &release.limits,
+        release,
+        &c.timestamp,
+        SignedRole::Timestamp,
+        None,
+        None,
+    )
+    .unwrap();
+    let reproduced = ApprovedTargets {
+        assets: release.attestation.assets.clone(),
+        bundle_version: Some(release.attestation.bundle_version.clone()),
+    };
+    sign_with(
+        tree,
+        c,
+        release,
         &c.binaries[1],
         SignedRole::Binaries,
         Some(&reproduced),
+        None,
     )
     .unwrap();
     sign_with(
         tree,
         c,
-        &release.limits,
+        release,
         &c.targets[1],
         SignedRole::Targets,
+        None,
         None,
     )
     .unwrap();
@@ -418,45 +435,50 @@ fn a_target_signed_by_only_one_binaries_key_is_refused() {
     sign_with(
         &mut built.tree,
         &c,
-        &release.limits,
+        &release,
         &c.binaries[0],
         SignedRole::Binaries,
         Some(&approved),
+        None,
     )
     .unwrap();
     sign_with(
         &mut built.tree,
         &c,
-        &release.limits,
+        &release,
         &c.targets[0],
         SignedRole::Targets,
         None,
+        None,
     )
     .unwrap();
     sign_with(
         &mut built.tree,
         &c,
-        &release.limits,
+        &release,
         &c.targets[1],
         SignedRole::Targets,
         None,
-    )
-    .unwrap();
-    sign_with(
-        &mut built.tree,
-        &c,
-        &release.limits,
-        &c.snapshot,
-        SignedRole::Snapshot,
         None,
     )
     .unwrap();
     sign_with(
         &mut built.tree,
         &c,
-        &release.limits,
+        &release,
+        &c.snapshot,
+        SignedRole::Snapshot,
+        None,
+        None,
+    )
+    .unwrap();
+    sign_with(
+        &mut built.tree,
+        &c,
+        &release,
         &c.timestamp,
         SignedRole::Timestamp,
+        None,
         None,
     )
     .unwrap();
@@ -473,10 +495,11 @@ fn a_target_signed_by_only_one_binaries_key_is_refused() {
     sign_with(
         &mut stripped,
         &c,
-        &release.limits,
+        &release,
         &c.binaries[1],
         SignedRole::Binaries,
         Some(&approved),
+        None,
     )
     .unwrap();
     check(&stripped, &c, &release, None, None).unwrap();
@@ -584,10 +607,11 @@ fn a_key_signs_only_the_roles_the_root_names_it_for() {
         let err = sign_with(
             &mut built.tree,
             &c,
-            &release.limits,
+            &release,
             signer,
             role,
             Some(&approved),
+            None,
         )
         .unwrap_err();
         assert!(
@@ -601,38 +625,33 @@ fn a_key_signs_only_the_roles_the_root_names_it_for() {
 fn a_signer_signs_a_binaries_target_only_when_its_own_check_approved_it() {
     let (release, c) = (release(), Custodians::new());
     let mut built = build(&release, &c, None).unwrap();
-    let none: Option<&BTreeSet<String>> = None;
+    let none: Option<&ApprovedTargets> = None;
     assert!(matches!(
         sign_with(
             &mut built.tree,
             &c,
-            &release.limits,
+            &release,
             &c.binaries[0],
             SignedRole::Binaries,
-            none
+            none,
+            None,
         )
         .unwrap_err(),
         ReleaseTufError::Refused(_)
     ));
     let mut partial = approved(&release);
-    let withheld = built
-        .tree
-        .binaries
-        .signed
-        .targets
-        .values()
-        .next()
-        .unwrap()
-        .sha256
-        .clone();
-    partial.remove(&withheld);
+    let (withheld_path, withheld_desc) = built.tree.binaries.signed.targets.iter().next().unwrap();
+    let withheld_name = withheld_path.rsplit('/').next().unwrap().to_owned();
+    let withheld = withheld_desc.sha256.clone();
+    partial.assets.remove(&withheld_name);
     let err = sign_with(
         &mut built.tree,
         &c,
-        &release.limits,
+        &release,
         &c.binaries[0],
         SignedRole::Binaries,
         Some(&partial),
+        None,
     )
     .unwrap_err();
     assert!(err.to_string().contains(&withheld), "{err}");
@@ -835,10 +854,11 @@ fn a_signer_refuses_a_document_the_next_one_up_does_not_commit_to() {
         let err = sign_with(
             &mut built.tree,
             &c,
-            &release.limits,
+            &release,
             signer,
             role,
             Some(&approved),
+            None,
         )
         .unwrap_err();
         assert!(
@@ -858,9 +878,10 @@ fn a_signer_refuses_a_lifetime_beyond_its_limit_and_a_document_already_expired()
     let err = sign_with(
         &mut built.tree,
         &c,
-        &release.limits,
+        &release,
         &c.timestamp,
         SignedRole::Timestamp,
+        None,
         None,
     )
     .unwrap_err();
@@ -870,16 +891,19 @@ fn a_signer_refuses_a_lifetime_beyond_its_limit_and_a_document_already_expired()
     sign_with(
         &mut built.tree,
         &c,
-        &release.limits,
+        &release,
         &c.timestamp,
         SignedRole::Timestamp,
+        None,
         None,
     )
     .unwrap();
     let root = c.root().signed;
     let later = SignContext {
         root: &root,
+        previous: None,
         limits: &release.limits,
+        payload_type: &release.dist.signing.binary_manifest_payload_type,
         now: Timestamp::now()
             .checked_add(jiff::SignedDuration::from_secs(10 * 86_400))
             .unwrap(),
@@ -905,4 +929,272 @@ fn a_stage_name_in_the_plan_is_the_name_confirm_accepts() {
         let accepted = stage.to_possible_value().unwrap();
         assert_eq!(listed.as_str(), Some(accepted.get_name()));
     }
+}
+
+#[test]
+fn sign_and_check_refuse_wrong_roles_non_empty_targets_bad_versions_and_oversized_trees() {
+    let (release, c) = (release(), Custodians::new());
+    let mut built = build(&release, &c, None).unwrap();
+    let approved = approved(&release);
+
+    let mut wrong_role = built.tree.clone();
+    wrong_role.targets.signed.role = TufRole::Binaries;
+    assert!(
+        sign_with(
+            &mut wrong_role,
+            &c,
+            &release,
+            &c.targets[0],
+            SignedRole::Targets,
+            None,
+            None
+        )
+        .is_err()
+    );
+    assert!(check(&wrong_role, &c, &release, None, None).is_err());
+
+    let mut direct_targets = built.tree.clone();
+    let (sample_path, sample_desc) = direct_targets
+        .binaries
+        .signed
+        .targets
+        .iter()
+        .next()
+        .unwrap();
+    direct_targets
+        .targets
+        .signed
+        .targets
+        .insert(sample_path.clone(), sample_desc.clone());
+    assert!(
+        sign_with(
+            &mut direct_targets,
+            &c,
+            &release,
+            &c.targets[0],
+            SignedRole::Targets,
+            None,
+            None
+        )
+        .is_err()
+    );
+    assert!(check(&direct_targets, &c, &release, None, None).is_err());
+
+    let mut zero_version = built.tree.clone();
+    zero_version.timestamp.signed.version = 0;
+    assert!(
+        sign_with(
+            &mut zero_version,
+            &c,
+            &release,
+            &c.timestamp,
+            SignedRole::Timestamp,
+            None,
+            None
+        )
+        .is_err()
+    );
+    assert!(check(&zero_version, &c, &release, None, None).is_err());
+
+    let mut tight = release_clone(&release);
+    tight.limits.binaries_max_bytes = 64;
+    assert!(matches!(
+        sign_with(
+            &mut built.tree,
+            &c,
+            &tight,
+            &c.binaries[0],
+            SignedRole::Binaries,
+            Some(&approved),
+            None
+        ),
+        Err(ReleaseTufError::Budget { .. })
+    ));
+
+    let mut bad_gen = build(&release, &c, None).unwrap().tree;
+    for desc in bad_gen.binaries.signed.targets.values_mut() {
+        desc.generation = 99;
+    }
+    assert!(check(&bad_gen, &c, &release, None, None).is_err());
+}
+
+#[test]
+fn sign_refuses_tampered_or_extra_envelopes_without_mutating_the_tree() {
+    let (release, c) = (release(), Custodians::new());
+    let approved = approved(&release);
+
+    let mut wrong_type = build(&release, &c, None).unwrap().tree;
+    wrong_type
+        .envelopes
+        .values_mut()
+        .next()
+        .unwrap()
+        .payload_type = "application/vnd.wrong+json".into();
+    assert!(
+        sign_with(
+            &mut wrong_type,
+            &c,
+            &release,
+            &c.binaries[0],
+            SignedRole::Binaries,
+            Some(&approved),
+            None
+        )
+        .is_err()
+    );
+    assert!(wrong_type.binaries.signatures.is_empty());
+
+    let mut extra_env = build(&release, &c, None).unwrap().tree;
+    let first_env = extra_env.envelopes.values().next().unwrap().clone();
+    extra_env.envelopes.insert(
+        "binaries/linux/x86_64/extra/1.2.3/extra.bin".into(),
+        first_env,
+    );
+    assert!(
+        sign_with(
+            &mut extra_env,
+            &c,
+            &release,
+            &c.binaries[0],
+            SignedRole::Binaries,
+            Some(&approved),
+            None
+        )
+        .is_err()
+    );
+    assert!(extra_env.binaries.signatures.is_empty());
+}
+
+#[test]
+fn approvals_bind_asset_name_version_and_previous_versions_and_verify_root() {
+    let (mut release, c) = (release(), Custodians::new());
+    let mut built = build(&release, &c, None).unwrap();
+
+    // Swapping two approved digests under each other's asset names is refused.
+    let mut swapped = approved(&release);
+    let keys: Vec<String> = release.attestation.assets.keys().cloned().collect();
+    let d0 = swapped.assets[&keys[0]].clone();
+    let d1 = swapped.assets[&keys[1]].clone();
+    swapped.assets.insert(keys[0].clone(), d1);
+    swapped.assets.insert(keys[1].clone(), d0);
+    assert!(
+        sign_with(
+            &mut built.tree,
+            &c,
+            &release,
+            &c.binaries[0],
+            SignedRole::Binaries,
+            Some(&swapped),
+            None
+        )
+        .is_err()
+    );
+
+    // Mismatched bundle_version is refused in both sign_role and check_tree.
+    let mut wrong_ver = approved(&release);
+    wrong_ver.bundle_version = Some("9.9.9".into());
+    assert!(
+        sign_with(
+            &mut built.tree,
+            &c,
+            &release,
+            &c.binaries[0],
+            SignedRole::Binaries,
+            Some(&wrong_ver),
+            None
+        )
+        .is_err()
+    );
+    let valid_approved = approved(&release);
+    let published = PublishedVersions {
+        timestamp: 1,
+        snapshot: 1,
+        targets: 1,
+        binaries: 1,
+    };
+    assert!(matches!(
+        sign_with(
+            &mut built.tree,
+            &c,
+            &release,
+            &c.binaries[0],
+            SignedRole::Binaries,
+            Some(&valid_approved),
+            Some(published)
+        ),
+        Err(ReleaseTufError::VersionNotHigher { published: 1, .. })
+    ));
+
+    sign_both_environments(&mut built.tree, &c, &release);
+    release.attestation.bundle_version = "9.9.9".into();
+    assert!(check(&built.tree, &c, &release, None, None).is_err());
+
+    // Digest-only lines are rejected by read_digest_list.
+    let dir = TempDir::new();
+    let digests_file = dir.0.join("digests.txt");
+    std::fs::write(&digests_file, format!("{}\n", "a".repeat(64))).unwrap();
+    assert!(read_digest_list(&digests_file).is_err());
+
+    // Deployment root and tampered project root are rejected by read_project_root.
+    let mut dep_root = c.root();
+    dep_root.signed.root_kind = TufRootKind::Deployment;
+    let dep_path = dir.0.join("dep.root.json");
+    std::fs::write(&dep_path, serde_json::to_vec(&dep_root).unwrap()).unwrap();
+    assert!(read_project_root(&dep_path, Timestamp::now()).is_err());
+
+    let mut bad_sig_root = c.root();
+    bad_sig_root.signatures.pop();
+    let bad_path = dir.0.join("bad.root.json");
+    std::fs::write(&bad_path, serde_json::to_vec(&bad_sig_root).unwrap()).unwrap();
+    assert!(read_project_root(&bad_path, Timestamp::now()).is_err());
+}
+
+#[test]
+fn published_versions_rejects_partial_trees_and_build_rejects_zero_or_duplicate_targets() {
+    let (mut release, c) = (release(), Custodians::new());
+    let built = build(&release, &c, None).unwrap();
+    let dir = TempDir::new();
+    built.tree.write(&dir.0).unwrap();
+    std::fs::remove_file(dir.0.join(RoleFile::Binaries.path())).unwrap();
+    assert!(PublishedVersions::read(&dir.0).is_err());
+
+    let mut dup = release_clone(&release);
+    let first = dup.manifest.artefacts[0].clone();
+    dup.manifest.artefacts.push(first);
+    assert!(build(&dup, &c, None).is_err());
+
+    release.manifest.artefacts[0].size_bytes = 0;
+    assert!(build(&release, &c, None).is_err());
+
+    let bad_manifest = dir.0.join("bad-manifest.json");
+    std::fs::write(
+        &bad_manifest,
+        format!(
+            r#"{{"bundle_version":"1.0.0","artefacts":[{{"name":"CON","os":"linux","arch":"x86_64","uri":"u","sha256":"{}","size_bytes":1,"binaries_target":true,"component":"c"}}]}}"#,
+            "a".repeat(64)
+        ),
+    )
+    .unwrap();
+    assert!(read_manifest(&bad_manifest).is_err());
+}
+
+#[test]
+fn confirm_requires_https_for_remote_origins_and_classifies_transient_errors() {
+    assert!(open_origin("http://mirror.example", Duration::from_secs(1)).is_err());
+    assert!(open_origin("ftp://mirror.example", Duration::from_secs(1)).is_err());
+    assert!(is_transient_origin_error(&AirgapCliError::Io {
+        path: "https://mirror.example/tuf/timestamp.json".into(),
+        detail: "unexpected HTTP status 503 Service Unavailable".into(),
+    }));
+    assert!(is_transient_origin_error(&AirgapCliError::Io {
+        path: "https://mirror.example/tuf/timestamp.json".into(),
+        detail: "DNS resolution failed for `mirror.example`: temporary failure".into(),
+    }));
+    assert!(!is_transient_origin_error(&AirgapCliError::Io {
+        path: "https://mirror.example/tuf/timestamp.json".into(),
+        detail: "unexpected HTTP status 403 Forbidden".into(),
+    }));
+    assert!(!is_transient_origin_error(&AirgapCliError::InvalidInput(
+        "SSRF guard".into()
+    )));
 }

@@ -86,6 +86,16 @@ pub(crate) fn validate_release_tuf(l: &ReleaseTufLimits) -> Result<(), LimitsErr
         u64::from(l.timestamp_expires_days),
         u64::from(l.snapshot_expires_days),
     )?;
+    ensure_le(
+        "release_tuf.snapshot_expires_days <= binaries_expires_days",
+        u64::from(l.snapshot_expires_days),
+        u64::from(l.binaries_expires_days),
+    )?;
+    ensure_le(
+        "release_tuf.binaries_expires_days <= targets_expires_days",
+        u64::from(l.binaries_expires_days),
+        u64::from(l.targets_expires_days),
+    )?;
     Ok(())
 }
 
@@ -117,9 +127,19 @@ mod tests {
         zero.release_tuf.timestamp_max_bytes = 0;
         assert!(validate_limits(&zero).is_err());
 
-        let mut inverted = good;
+        let mut inverted = good.clone();
         inverted.release_tuf.timestamp_expires_days =
             inverted.release_tuf.snapshot_expires_days + 1;
         assert!(validate_limits(&inverted).is_err());
+
+        let mut snap_gt_bin = good.clone();
+        snap_gt_bin.release_tuf.snapshot_expires_days =
+            snap_gt_bin.release_tuf.binaries_expires_days + 1;
+        assert!(validate_limits(&snap_gt_bin).is_err());
+
+        let mut bin_gt_tgt = good;
+        bin_gt_tgt.release_tuf.binaries_expires_days =
+            bin_gt_tgt.release_tuf.targets_expires_days + 1;
+        assert!(validate_limits(&bin_gt_tgt).is_err());
     }
 }

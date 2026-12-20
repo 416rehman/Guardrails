@@ -10,6 +10,7 @@ use clap::Args;
 
 use super::ReleaseTufError;
 use super::tree::{PublishStage, TufTree};
+use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_mirror_origin::{MirrorHttpPolicy, MirrorOrigin};
 use crate::airgap_limits::airgap_limits;
 
@@ -39,10 +40,7 @@ pub(super) fn run(args: &ConfirmArgs) -> Result<(), ReleaseTufError> {
     let origins = args
         .origins
         .iter()
-        .map(|spec| {
-            MirrorOrigin::open_with_policy(spec, http_timeout, MirrorHttpPolicy::default())
-                .map(|origin| (spec.as_str(), origin))
-        })
+        .map(|spec| open_origin(spec, http_timeout).map(|origin| (spec.as_str(), origin)))
         .collect::<Result<Vec<_>, _>>()?;
     let tree = TufTree::read(&args.tree)?;
     let files: Vec<_> = tree
@@ -68,6 +66,22 @@ pub(super) fn run(args: &ConfirmArgs) -> Result<(), ReleaseTufError> {
     Ok(())
 }
 
+pub(super) fn open_origin(
+    spec: &str,
+    http_timeout: Duration,
+) -> Result<MirrorOrigin, ReleaseTufError> {
+    if spec.contains("://") && !spec.starts_with("https://") {
+        return Err(ReleaseTufError::Refused(format!(
+            "remote origin `{spec}` must use https://"
+        )));
+    }
+    Ok(MirrorOrigin::open_with_policy(
+        spec,
+        http_timeout,
+        MirrorHttpPolicy::default(),
+    )?)
+}
+
 pub(super) fn wait_until_served(
     spec: &str,
     origin: &MirrorOrigin,
@@ -77,19 +91,43 @@ pub(super) fn wait_until_served(
 ) -> Result<(), ReleaseTufError> {
     let cap = airgap_limits()?.max_meta_json_bytes;
     let started = Instant::now();
+    let mut last_error;
     loop {
-        if origin
-            .read(path, cap)?
-            .is_some_and(|served| served == expected)
-        {
-            return Ok(());
+        match origin.read(path, cap) {
+            Ok(Some(served)) if served == expected => return Ok(()),
+            Ok(_) => {
+                last_error = None;
+            }
+            Err(err) if is_transient_origin_error(&err) => {
+                last_error = Some(err.to_string());
+            }
+            Err(err) => return Err(err.into()),
         }
         if started.elapsed() >= patience.timeout {
+            let suffix = last_error
+                .map(|detail| format!(" (last error: {detail})"))
+                .unwrap_or_default();
             return Err(ReleaseTufError::Origin(format!(
-                "`{spec}` did not serve `{path}` with the published bytes within {} seconds",
+                "`{spec}` did not serve `{path}` with the published bytes within {} seconds{suffix}",
                 patience.timeout.as_secs()
             )));
         }
         std::thread::sleep(patience.poll);
     }
+}
+
+pub(super) fn is_transient_origin_error(err: &AirgapCliError) -> bool {
+    let AirgapCliError::Io { detail, .. } = err else {
+        return false;
+    };
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("unexpected http status 5")
+        || lower.contains("unexpected http status 429")
+        || lower.starts_with("dns resolution ")
+        || lower.contains("error sending request")
+        || lower.contains("timed out")
+        || lower.contains("connection ")
+        || lower.contains("dns error")
+        || lower.contains("broken pipe")
+        || lower.contains("reset by peer")
 }

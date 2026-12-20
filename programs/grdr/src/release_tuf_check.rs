@@ -8,23 +8,25 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use grdr_ports::dist::DistManifest;
+use grdr_ports::dist::{DistManifest, is_valid_sha256_lower_hex};
 use grdr_ports::dist_target::TargetFile;
 use grdr_schema::limits::ReleaseTufLimits;
 use grdr_update::mirror::consistent_target_path;
 use grdr_update::{
     DsseTargetStatement, PackKind, RootMetadata, SignedMetadata, SignerClass, TargetArtifact,
-    TufRole, TufRootKind, UpdateTrust, enforce_root_separation,
+    TargetDescriptor, TufRole, TufRootKind, UpdateTrust, enforce_root_separation,
     validate_dsse_payload_type_for_pack, verify_dsse_envelope,
 };
 use jiff::Timestamp;
 
 use super::ReleaseTufError;
 use super::input::{
-    ManifestArtefact, RebuilderAttestation, ReleaseManifest, read_attestation, read_manifest,
-    read_root,
+    ManifestArtefact, RebuilderAttestation, ReleaseManifest, check_target_path, read_attestation,
+    read_manifest, read_project_root,
 };
-use super::tree::{PublishedVersions, RoleFile, TufTree};
+use super::tree::{
+    PublishedVersions, RoleFile, TufTree, check_expiries_within_policy, check_tree_shape,
+};
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::read_bounded_regular;
 
@@ -66,8 +68,9 @@ pub(super) struct CheckInput<'a> {
 }
 
 pub(super) fn run(args: &CheckArgs) -> Result<(), ReleaseTufError> {
+    let now = Timestamp::now();
     let tree = TufTree::read(&args.tree)?;
-    let root = read_root(&args.root)?;
+    let root = read_project_root(&args.root, now)?;
     let manifest = args.manifest.as_deref().map(read_manifest).transpose()?;
     let attestation = args
         .reproduced
@@ -98,7 +101,7 @@ pub(super) fn run(args: &CheckArgs) -> Result<(), ReleaseTufError> {
         limits,
         dist: &dist,
         namespace: &brand.identity.namespace,
-        now: Timestamp::now(),
+        now,
     })?;
     println!(
         "checked {} binaries target(s): the chain verifies under the pinned root",
@@ -108,9 +111,11 @@ pub(super) fn run(args: &CheckArgs) -> Result<(), ReleaseTufError> {
 }
 
 pub(super) fn check_tree(input: &CheckInput<'_>) -> Result<(), ReleaseTufError> {
-    check_budgets(input.tree, input.limits)?;
-    let mut trust = UpdateTrust::new(input.root.clone(), input.now)?;
     let tree = input.tree;
+    check_tree_shape(tree)?;
+    check_budgets(tree, input.limits)?;
+    check_expiries_within_policy(tree, input.limits, input.now)?;
+    let mut trust = UpdateTrust::new(input.root.clone(), input.now)?;
     trust.verify_project_chain(
         &tree.timestamp,
         &tree.snapshot,
@@ -151,7 +156,10 @@ pub(super) fn check_files_on_disk(dir: &Path, tree: &TufTree) -> Result<(), Rele
     Ok(())
 }
 
-fn check_budgets(tree: &TufTree, limits: &ReleaseTufLimits) -> Result<(), ReleaseTufError> {
+pub(super) fn check_budgets(
+    tree: &TufTree,
+    limits: &ReleaseTufLimits,
+) -> Result<(), ReleaseTufError> {
     for file in tree.files()? {
         let Some(role) = file.role else {
             continue;
@@ -174,24 +182,41 @@ fn check_budgets(tree: &TufTree, limits: &ReleaseTufLimits) -> Result<(), Releas
     Ok(())
 }
 
-fn check_versions_rise(
+pub(super) fn check_versions_rise(
     tree: &TufTree,
     previous: Option<PublishedVersions>,
 ) -> Result<(), ReleaseTufError> {
-    let Some(published) = previous else {
-        return Ok(());
-    };
     for (role, found, published) in [
         (
             "timestamp",
             tree.timestamp.signed.version,
-            published.timestamp,
+            previous.map(|p| p.timestamp),
         ),
-        ("snapshot", tree.snapshot.signed.version, published.snapshot),
-        ("targets", tree.targets.signed.version, published.targets),
-        ("binaries", tree.binaries.signed.version, published.binaries),
+        (
+            "snapshot",
+            tree.snapshot.signed.version,
+            previous.map(|p| p.snapshot),
+        ),
+        (
+            "targets",
+            tree.targets.signed.version,
+            previous.map(|p| p.targets),
+        ),
+        (
+            "binaries",
+            tree.binaries.signed.version,
+            previous.map(|p| p.binaries),
+        ),
     ] {
-        if found <= published {
+        if found < 1 || found == u64::MAX {
+            return Err(ReleaseTufError::Refused(format!(
+                "{role} version {found} must be in 1..{}",
+                u64::MAX
+            )));
+        }
+        if let Some(published) = published
+            && (published == u64::MAX || found <= published)
+        {
             return Err(ReleaseTufError::VersionNotHigher {
                 role,
                 found,
@@ -202,46 +227,101 @@ fn check_versions_rise(
     Ok(())
 }
 
-fn check_envelopes(
+/// Checks every `binaries` target descriptor and its unsigned or signed DSSE envelope payload
+/// before signing or verification.
+pub(super) fn check_target_envelopes(
     tree: &TufTree,
-    trust: &UpdateTrust,
-    dist: &DistManifest,
+    expected_payload_type: &str,
 ) -> Result<(), ReleaseTufError> {
-    let (keys, threshold) = trust.project_binaries_role_keys()?;
-    for (path, descriptor) in &tree.binaries.signed.targets {
+    let targets = &tree.binaries.signed.targets;
+    if tree.envelopes.len() != targets.len() {
+        return Err(ReleaseTufError::Check(format!(
+            "tree holds {} envelope(s) for {} binaries target(s)",
+            tree.envelopes.len(),
+            targets.len()
+        )));
+    }
+    for env_path in tree.envelopes.keys() {
+        if !targets.contains_key(env_path) {
+            return Err(ReleaseTufError::Check(format!(
+                "envelope `{env_path}` has no matching binaries target"
+            )));
+        }
+    }
+    for (path, descriptor) in targets {
         enforce_root_separation(TufRootKind::Project, TufRole::Binaries, descriptor)?;
-        if descriptor.pack_kind != PackKind::Binary
+        if descriptor.role != TufRole::Binaries
+            || descriptor.pack_kind != PackKind::Binary
             || descriptor.signer_class != SignerClass::ProjectBinaries
         {
             return Err(ReleaseTufError::Check(format!(
                 "`{path}` is not a project binary target"
             )));
         }
+        if descriptor.generation != tree.binaries.signed.version {
+            return Err(ReleaseTufError::Check(format!(
+                "`{path}` has generation {}, expected binaries version {}",
+                descriptor.generation, tree.binaries.signed.version
+            )));
+        }
+        let _ = check_target_path(path, &descriptor.version)?;
+        if !is_valid_sha256_lower_hex(&descriptor.sha256) || descriptor.length == 0 {
+            return Err(ReleaseTufError::Check(format!(
+                "`{path}` has an invalid digest or zero length"
+            )));
+        }
         let envelope = tree
             .envelopes
             .get(path)
             .ok_or_else(|| ReleaseTufError::Check(format!("`{path}` has no DSSE envelope")))?;
-        if envelope.payload_type != dist.signing.binary_manifest_payload_type {
+        if envelope.payload_type != expected_payload_type {
             return Err(ReleaseTufError::Check(format!(
                 "the envelope of `{path}` has the payload type `{}`",
                 envelope.payload_type
             )));
         }
         validate_dsse_payload_type_for_pack(&envelope.payload_type, PackKind::Binary)?;
+        let payload = envelope.decode_payload()?;
+        check_target_statement(path, descriptor, &payload)?;
+    }
+    Ok(())
+}
+
+fn check_target_statement(
+    path: &str,
+    descriptor: &TargetDescriptor,
+    payload: &[u8],
+) -> Result<(), ReleaseTufError> {
+    let statement: DsseTargetStatement = serde_json::from_slice(payload).map_err(|e| {
+        ReleaseTufError::Check(format!(
+            "the envelope of `{path}` holds no target statement: {e}"
+        ))
+    })?;
+    if statement.target_path != *path
+        || statement.sha256 != descriptor.sha256
+        || statement.length != descriptor.length
+    {
+        return Err(ReleaseTufError::Check(format!(
+            "the envelope of `{path}` states another target"
+        )));
+    }
+    Ok(())
+}
+
+fn check_envelopes(
+    tree: &TufTree,
+    trust: &UpdateTrust,
+    dist: &DistManifest,
+) -> Result<(), ReleaseTufError> {
+    check_target_envelopes(tree, &dist.signing.binary_manifest_payload_type)?;
+    let (keys, threshold) = trust.project_binaries_role_keys()?;
+    for (path, descriptor) in &tree.binaries.signed.targets {
+        let envelope = tree
+            .envelopes
+            .get(path)
+            .ok_or_else(|| ReleaseTufError::Check(format!("`{path}` has no DSSE envelope")))?;
         let payload = verify_dsse_envelope(envelope, &keys, threshold)?;
-        let statement: DsseTargetStatement = serde_json::from_slice(&payload).map_err(|e| {
-            ReleaseTufError::Check(format!(
-                "the envelope of `{path}` holds no target statement: {e}"
-            ))
-        })?;
-        if statement.target_path != *path
-            || statement.sha256 != descriptor.sha256
-            || statement.length != descriptor.length
-        {
-            return Err(ReleaseTufError::Check(format!(
-                "the envelope of `{path}` states another target"
-            )));
-        }
+        check_target_statement(path, descriptor, &payload)?;
     }
     Ok(())
 }
@@ -250,6 +330,14 @@ fn check_against_manifest(
     input: &CheckInput<'_>,
     manifest: &ReleaseManifest,
 ) -> Result<(), ReleaseTufError> {
+    if let Some(attestation) = input.attestation
+        && attestation.bundle_version != manifest.bundle_version
+    {
+        return Err(ReleaseTufError::Check(format!(
+            "the rebuilder attested release {} but the manifest is for {}",
+            attestation.bundle_version, manifest.bundle_version
+        )));
+    }
     let targets = &input.tree.binaries.signed.targets;
     let mut listed: BTreeSet<&String> = BTreeSet::new();
     for artefact in manifest.artefacts.iter().filter(|a| a.binaries_target) {

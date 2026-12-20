@@ -272,19 +272,14 @@ impl Release {
             &["release", "tuf", "targets", "--tree", &self.path(tree)?],
             None,
         )?)?;
-        let digests_text: String = listing
-            .lines()
-            .filter_map(|line| line.split_whitespace().next())
-            .map(|digest| format!("{digest}\n"))
-            .collect();
-        fs::write(&digests, digests_text)?;
+        fs::write(&digests, &listing)?;
         let attestation = self.path("attestation.json")?;
         let k = &self.keys;
         ok(self.sign(
             tree,
             "binaries",
             &k.binaries[0],
-            &["--verified-digests", &digests],
+            &["--verified-digests", &digests, "--bundle-version", VERSION],
         )?)?;
         ok(self.sign(tree, "targets", &k.targets[0], &[])?)?;
         ok(self.sign(tree, "snapshot", &k.snapshot, &[])?)?;
@@ -293,7 +288,7 @@ impl Release {
             tree,
             "binaries",
             &k.binaries[1],
-            &["--reproduced", &attestation],
+            &["--reproduced", &attestation, "--bundle-version", VERSION],
         )?)?;
         ok(self.sign(tree, "targets", &k.targets[1], &[])?)?;
         Ok(())
@@ -459,17 +454,26 @@ fn a_signer_refuses_targets_it_did_not_verify_and_a_tree_below_the_published_ver
     refused_with(&refused, "GRDR-RELEASE-0003")?;
 
     release.sign_everything("tree")?;
+    let tree_path = release.path("tree")?;
+    let stale_sign = release.sign(
+        "tree",
+        "snapshot",
+        &release.keys.snapshot,
+        &["--previous", &tree_path],
+    )?;
+    refused_with(&stale_sign, "GRDR-RELEASE-0005")?;
+
     let stale = grdr(
         &[
             "release",
             "tuf",
             "check",
             "--tree",
-            &release.path("tree")?,
+            &tree_path,
             "--root",
             &release.path("root.json")?,
             "--previous",
-            &release.path("tree")?,
+            &tree_path,
         ],
         None,
     )?;

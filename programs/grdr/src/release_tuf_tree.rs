@@ -8,16 +8,20 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use clap::ValueEnum;
+use grdr_ports::dist::is_valid_sha256_lower_hex;
+use grdr_schema::limits::ReleaseTufLimits;
 use grdr_update::mirror::consistent_target_path;
 use grdr_update::tuf_types::canonical_json;
 use grdr_update::{
     DsseEnvelope, SignedMetadata, SnapshotMetadata, SnapshotTargetRef, TargetsMetadata,
     TimestampMetadata, TufRole, canonical_sha256, validate_staged_rel_path,
 };
+use jiff::Timestamp;
 use serde::Serialize;
 
 use super::ReleaseTufError;
-use super::input::read_json;
+use super::build::expiry;
+use super::input::{read_json, target_leaf_name};
 use crate::fs_safe::{atomic_write_bytes, ensure_safe_dir_all, is_regular_file_nofollow};
 
 pub(super) const METADATA_DIR: &str = "tuf";
@@ -237,13 +241,26 @@ impl TufTree {
 }
 
 impl PublishedVersions {
-    /// The versions in a published tree, or `None` for a tree that has no metadata yet.
+    /// The versions in a published tree, or `None` only when all four role files are absent.
     pub(super) fn read(dir: &Path) -> Result<Option<Self>, ReleaseTufError> {
-        let timestamp_path = dir.join(RoleFile::Timestamp.path());
-        if !is_regular_file_nofollow(&timestamp_path)
-            .map_err(|e| ReleaseTufError::io(&timestamp_path, &e.to_string()))?
-        {
+        let mut missing = Vec::new();
+        for role in RoleFile::ALL {
+            let path = dir.join(role.path());
+            if !is_regular_file_nofollow(&path)
+                .map_err(|e| ReleaseTufError::io(&path, &e.to_string()))?
+            {
+                missing.push(role.base_name());
+            }
+        }
+        if missing.len() == RoleFile::ALL.len() {
             return Ok(None);
+        }
+        if !missing.is_empty() {
+            return Err(ReleaseTufError::Check(format!(
+                "published tree `{}` is partial; missing {}",
+                dir.display(),
+                missing.join(", ")
+            )));
         }
         let version = |role: RoleFile| -> Result<u64, ReleaseTufError> {
             Ok(match role {
@@ -265,6 +282,85 @@ impl PublishedVersions {
 
 pub(super) fn envelope_path(target_path: &str) -> String {
     format!("{TARGETS_DIR}/{target_path}{ENVELOPE_SUFFIX}")
+}
+
+/// Checks role labels, empty top-level targets, usable versions and envelope count before signing
+/// or verification.
+pub(super) fn check_tree_shape(tree: &TufTree) -> Result<(), ReleaseTufError> {
+    if tree.targets.signed.role != TufRole::Targets {
+        return Err(ReleaseTufError::Refused(format!(
+            "targets metadata declares wrong role {:?}",
+            tree.targets.signed.role
+        )));
+    }
+    if !tree.targets.signed.targets.is_empty() {
+        return Err(ReleaseTufError::Refused(
+            "top-level targets metadata must not list targets directly".into(),
+        ));
+    }
+    if tree.binaries.signed.role != TufRole::Binaries {
+        return Err(ReleaseTufError::Refused(format!(
+            "binaries metadata declares wrong role {:?}",
+            tree.binaries.signed.role
+        )));
+    }
+    for (role, version) in [
+        ("timestamp", tree.timestamp.signed.version),
+        ("snapshot", tree.snapshot.signed.version),
+        ("targets", tree.targets.signed.version),
+        ("binaries", tree.binaries.signed.version),
+    ] {
+        if version < 1 || version == u64::MAX {
+            return Err(ReleaseTufError::Refused(format!(
+                "{role} version {version} must be in 1..{}",
+                u64::MAX
+            )));
+        }
+    }
+    if tree.envelopes.len() != tree.binaries.signed.targets.len() {
+        return Err(ReleaseTufError::Refused(format!(
+            "tree holds {} envelope(s) for {} binaries target(s)",
+            tree.envelopes.len(),
+            tree.binaries.signed.targets.len()
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn check_expiries_within_policy(
+    tree: &TufTree,
+    limits: &ReleaseTufLimits,
+    now: Timestamp,
+) -> Result<(), ReleaseTufError> {
+    for (role, expires, days) in [
+        (
+            "binaries",
+            tree.binaries.signed.expires,
+            limits.binaries_expires_days,
+        ),
+        (
+            "targets",
+            tree.targets.signed.expires,
+            limits.targets_expires_days,
+        ),
+        (
+            "snapshot",
+            tree.snapshot.signed.expires,
+            limits.snapshot_expires_days,
+        ),
+        (
+            "timestamp",
+            tree.timestamp.signed.expires,
+            limits.timestamp_expires_days,
+        ),
+    ] {
+        if expires <= now || expires > expiry(now, days)? {
+            return Err(ReleaseTufError::Refused(format!(
+                "the {role} document expires at {expires}, outside the {days} days its limit allows from now"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// What a snapshot or timestamp records about a document: its version, digest and size.
@@ -296,7 +392,12 @@ fn render<T: Serialize>(value: &T) -> Result<Vec<u8>, ReleaseTufError> {
 pub(super) fn run_targets(tree_dir: &Path) -> Result<(), ReleaseTufError> {
     let tree = TufTree::read(tree_dir)?;
     for (target_path, descriptor) in &tree.binaries.signed.targets {
-        let name = target_path.rsplit('/').next().unwrap_or(target_path);
+        let name = target_leaf_name(target_path)?;
+        if !is_valid_sha256_lower_hex(&descriptor.sha256) {
+            return Err(ReleaseTufError::Check(format!(
+                "`{target_path}` has an invalid SHA-256 digest"
+            )));
+        }
         println!("{}  {name}", descriptor.sha256);
     }
     Ok(())

@@ -299,7 +299,7 @@ def _reproduced_assets(
         for path in repacked:
             primary = primary_dir / path.name
             digest = sha256_file(path)
-            if primary.is_file() and sha256_file(primary) == digest:
+            if not primary.is_symlink() and primary.is_file() and sha256_file(primary) == digest:
                 reproduced[path.name] = digest
     return reproduced
 

@@ -20,6 +20,11 @@ const TOKENS: [&str; 7] = [
     "file",
 ];
 
+const RESERVED_WINDOWS_NAMES: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 /// The facts of one release target that a source's `target_template` can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TargetFile<'a> {
@@ -78,6 +83,7 @@ fn render(template: &str, target: &TargetFile<'_>) -> Result<String, CodedError>
     let mut rest = template;
     while let Some(open) = rest.find(['{', '}']) {
         let (literal, tail) = rest.split_at(open);
+        validate_template_literal(template, literal)?;
         out.push_str(literal);
         let Some(after) = tail.strip_prefix('{') else {
             return Err(template_err(template, "an unmatched `}`"));
@@ -98,25 +104,46 @@ fn render(template: &str, target: &TargetFile<'_>) -> Result<String, CodedError>
         out.push_str(value);
         rest = remainder;
     }
+    validate_template_literal(template, rest)?;
     out.push_str(rest);
-    if out.is_empty()
-        || out.starts_with('/')
-        || out.split('/').any(|seg| seg.is_empty() || seg == "..")
-    {
+    if out.is_empty() || out.split('/').any(|seg| !is_plain_segment(seg)) {
         return Err(template_err(
             template,
-            "a path that is empty, absolute or has an empty or `..` segment",
+            "a path that is empty, absolute or has an invalid segment",
         ));
     }
     Ok(out)
 }
 
-fn is_plain_segment(value: &str) -> bool {
-    !value.is_empty()
-        && value != ".."
-        && value
+fn validate_template_literal(template: &str, literal: &str) -> Result<(), CodedError> {
+    if literal
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+' | b'/'))
+    {
+        return Ok(());
+    }
+    Err(template_err(
+        template,
+        "a literal with characters outside letters, digits, `.`, `-`, `_`, `+` and `/`",
+    ))
+}
+
+/// True when `value` is a single safe path segment across Unix and Windows filesystems.
+pub fn is_plain_segment(value: &str) -> bool {
+    if value.is_empty()
+        || value == "."
+        || value == ".."
+        || value.ends_with('.')
+        || !value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+    {
+        return false;
+    }
+    let stem = value.split('.').next().unwrap_or(value);
+    !RESERVED_WINDOWS_NAMES
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
 }
 
 fn template_err(template: &str, problem: &str) -> CodedError {
@@ -201,6 +228,10 @@ mod tests {
             "",
             "/{file}",
             "../{file}",
+            "./{file}",
+            "dir./{file}",
+            "con/{file}",
+            "a?b/{file}",
             "{version}//{file}",
         ] {
             let err = validate_target_template(bad).unwrap_err();
@@ -208,7 +239,10 @@ mod tests {
         }
         validate_target_template("{namespace}-v{version}/{file}").unwrap();
 
-        for hostile in ["a/b", "..", "", "a b", "a?b", "a%2fb"] {
+        for hostile in [
+            "a/b", ".", "..", "foo.", "CON", "nul.txt", "com1", "LPT9.zip", "", "a b", "a?b",
+            "a%2fb",
+        ] {
             let mut evil = target();
             evil.file = hostile;
             assert!(
