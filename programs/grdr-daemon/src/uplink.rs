@@ -26,7 +26,8 @@ const MAX_CHECKIN_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const CODE_DAEMON_CHECKIN: &str = "GRDR-DAEM-0002";
 const CODE_DAEMON_CHECKIN_KEY_PURPOSE: &str = "GRDR-DAEM-0009";
 /// Uplink codes for a reply that failed verification or carried an invalid certificate.
-const WORKER_REFUSAL_CODES: [&str; 2] = ["GRDR-UPLINK-0006", "GRDR-UPLINK-0007"];
+const WORKER_REFUSAL_CODES: [&str; 3] =
+    ["GRDR-UPLINK-0006", "GRDR-UPLINK-0007", "GRDR-UPLINK-0018"];
 
 /// A check-in reply the daemon refused, with the registered code that says why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +67,14 @@ impl CheckinRejected {
                 "{CODE_DAEMON_CHECKIN_KEY_PURPOSE}: check-in {what} is signed by `{signer}`, which is not trusted for {name}; add {name} to the purposes of its --pinned-key",
                 name = purpose.name()
             ),
+            refusal_final: true,
+        }
+    }
+
+    fn fleet_root(detail: impl std::fmt::Display) -> Self {
+        Self {
+            code: crate::fleet_root::CODE_DAEMON_FLEET_ROOT,
+            reason: format!("{}: {detail}", crate::fleet_root::CODE_DAEMON_FLEET_ROOT),
             refusal_final: true,
         }
     }
@@ -123,6 +132,7 @@ pub(crate) fn apply_checkin_reply_coded(
 ) -> Result<(), CheckinRejected> {
     let order = state.bundle_order();
     let now = now_wall_checked().map_err(CheckinRejected::local)?;
+    let record_err = crate::enrol_files::current_record(state).err();
     let outcome = {
         let mut guard = state
             .inner
@@ -130,14 +140,17 @@ pub(crate) fn apply_checkin_reply_coded(
             .map_err(|_| CheckinRejected::local("daemon state lock poisoned"))?;
         let pinned = guard.trusted_keys.clone();
         let backup = crate::state::RuleStateBackup::capture(&guard);
-        let res = apply_verified_checkin(
-            &mut guard,
-            response_json,
-            &pinned,
-            signature_b64,
-            response_cert_b64,
-            now,
-        );
+        let res = match record_err {
+            Some(reason) => Err(CheckinRejected::fleet_root(reason)),
+            None => apply_verified_checkin(
+                &mut guard,
+                response_json,
+                &pinned,
+                signature_b64,
+                response_cert_b64,
+                now,
+            ),
+        };
         match res {
             Ok(()) => {
                 if let Err(err) = state.prepare_engine_bundle_from_data(&mut guard) {
@@ -270,6 +283,8 @@ pub fn apply_verified_checkin(
     }
     let response_cert = ResponseKeyCertificate::from_header_b64(response_cert_b64)
         .map_err(|e| CheckinRejected::wire(&e))?;
+    crate::fleet_root::verify_fleet_key_for_data(data, pinned_keys, &response_cert, now)
+        .map_err(CheckinRejected::fleet_root)?;
     let resp = open_checkin_reply(
         pinned_keys,
         raw_response_json,
@@ -1030,6 +1045,7 @@ mod tests {
                     spki_pins: vec!["a".repeat(64)],
                     ..Default::default()
                 },
+                deployment_root_fingerprint: None,
                 joined_at: None,
             });
         let state_dir = state.inner.lock().expect("lock").state_dir.clone();

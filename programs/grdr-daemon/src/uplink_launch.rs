@@ -384,6 +384,12 @@ fn uplink_spec(
     protected: bool,
     tls_ca_file: Option<&Path>,
 ) -> RestartSpec {
+    let dep_root_json = link.deployment_root_fingerprint.as_deref().and_then(|_| {
+        let candidate = grdr_wire::install_settings::deployment_root_path(&paths.data_dir);
+        std::fs::symlink_metadata(&candidate)
+            .is_ok()
+            .then_some(candidate)
+    });
     RestartSpec {
         role: ChildRole::Uplink,
         uplink_origin: link.trust.deployment_id.as_ref().map(|id| UplinkOrigin {
@@ -399,6 +405,8 @@ fn uplink_spec(
             protected,
             deployment_id: link.trust.deployment_id.as_deref(),
             pinned_keys,
+            deployment_root_fingerprint: link.deployment_root_fingerprint.as_deref(),
+            deployment_root_json: dep_root_json.as_deref(),
             spki_pins: &link.trust.spki_pins,
             tls_ca_file,
         }),

@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+#![deny(clippy::arithmetic_side_effects)]
+
+//! Verifies that a pinned fleet key is delegated by the pinned deployment TUF root before the
+//! daemon trusts any response-key certificate (`D-22`, `D-35`).
+
+use std::path::Path;
+
+use grdr_model::enrolment::DeviceLifecycleState;
+use grdr_model::{KeyPurpose, TrustedKeyInfo};
+use grdr_update::{
+    RootMetadata, SignedMetadata, verify_deployment_fleet_key, verify_deployment_root,
+};
+use grdr_wire::fleet_response::ResponseKeyCertificate;
+use grdr_wire::install_settings::deployment_root_path;
+use grdr_wire::limits::embedded_limits;
+use jiff::Timestamp;
+
+use crate::dir_guard::DirTrust;
+use crate::enrol_files::VerifiedRecord;
+use crate::enrolment_record::{read_signed_record, read_trusted_file_with_trust};
+use crate::types::DaemonData;
+
+pub(crate) const CODE_DAEMON_FLEET_ROOT: &str = "GRDR-DAEM-0023";
+
+/// Returns the pinned deployment root fingerprint stored in an enrolling or enrolled record.
+#[must_use]
+pub(crate) fn record_deployment_root_fp(record: &DeviceLifecycleState) -> Option<&str> {
+    match record {
+        DeviceLifecycleState::Standalone { .. } => None,
+        DeviceLifecycleState::Enrolling {
+            deployment_root_fingerprint,
+            ..
+        }
+        | DeviceLifecycleState::Enrolled {
+            deployment_root_fingerprint,
+            ..
+        } => deployment_root_fingerprint.as_deref(),
+    }
+}
+
+/// Checks `cert.fleet_key_id` against the pinned deployment root when the enrolment record pins
+/// `deployment_root_fingerprint`. Missing, unreadable, mismatched, expired, tampered, wrong-kind,
+/// or non-delegating roots fail closed with `GRDR-DAEM-0023`.
+pub(crate) fn verify_fleet_key_for_data(
+    data: &DaemonData,
+    pinned_keys: &[TrustedKeyInfo],
+    cert: &ResponseKeyCertificate,
+    now: Timestamp,
+) -> Result<(), String> {
+    let protected = data.dir_trust == DirTrust::PrivilegedOwned;
+    let owned_fp = match &data.verified_record {
+        VerifiedRecord::Held(Some(record)) => record_deployment_root_fp(record).map(str::to_owned),
+        VerifiedRecord::Held(None) => None,
+        VerifiedRecord::Unread => read_signed_record(&data.state_dir, &data.signing_key, protected)
+            .map_err(|reason| format!("enrolment record could not be verified: {reason}"))?
+            .as_ref()
+            .and_then(record_deployment_root_fp)
+            .map(str::to_owned),
+    };
+    let Some(expected_fp) = owned_fp else {
+        return Ok(());
+    };
+    let effective_now = data
+        .last_checkin_server_s
+        .and_then(|s| Timestamp::from_second(s).ok())
+        .map_or(now, |server_ts| server_ts.max(now));
+    verify_fleet_key_from_dir(
+        &data.data_dir,
+        protected,
+        &expected_fp,
+        pinned_keys,
+        cert,
+        effective_now,
+    )
+}
+
+fn verify_fleet_key_from_dir(
+    data_dir: &Path,
+    protected: bool,
+    expected_fp: &str,
+    pinned_keys: &[TrustedKeyInfo],
+    cert: &ResponseKeyCertificate,
+    now: Timestamp,
+) -> Result<(), String> {
+    let max_bytes = embedded_limits()
+        .map_err(|e| format!("limits unavailable: {e}"))?
+        .max_root_metadata_bytes;
+    let path = deployment_root_path(data_dir);
+    let Some(raw) = read_trusted_file_with_trust(&path, max_bytes, protected)? else {
+        return Err(
+            "deployment root fingerprint is pinned, but signed deployment root metadata is missing"
+                .to_owned(),
+        );
+    };
+    let root: SignedMetadata<RootMetadata> = serde_json::from_str(&raw)
+        .map_err(|e| format!("malformed deployment root metadata JSON: {e}"))?;
+    let Some(fleet_key) = pinned_keys
+        .iter()
+        .find(|key| key.key_id == cert.fleet_key_id && key.allows(KeyPurpose::CheckinReply))
+    else {
+        return verify_deployment_root(&root, expected_fp, now).map_err(|e| e.to_string());
+    };
+    verify_deployment_fleet_key(
+        &root,
+        expected_fp,
+        &fleet_key.key_id,
+        &fleet_key.public_key_b64,
+        now,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use grdr_crypto::SigningKeypair;
+    use grdr_model::enrolment::{CaptureLevel, DeviceAdmission, FleetTrust, LOCAL_ORG_ID};
+    use grdr_model::{
+        Device, DeviceCheckinResponse, InstallProfile, KillSwitchState, SigningKeypairExt as _,
+    };
+    use grdr_store_local::fs_hardening::atomic_write_private_in_verified_dir;
+    use grdr_update::{RootKeyRole, TufRole, TufRootKind, root_fingerprint, sign_metadata};
+    use grdr_wire::checkin_reply::{checkin_reply_to_proto, sign_checkin_reply};
+    use jiff::SignedDuration;
+
+    use super::*;
+    use crate::enrol_files::write_record;
+    use crate::state::{DaemonState, UplinkState};
+    use crate::uplink::{apply_checkin_reply_coded, build_checkin_request, record_worker_refusal};
+
+    const DEPLOYMENT: &str = "dep-daemon-root";
+
+    struct Harness {
+        base: PathBuf,
+        state: DaemonState,
+        root_key: SigningKeypair,
+        fleet_key: SigningKeypair,
+        other_fleet_key: SigningKeypair,
+        response_key: SigningKeypair,
+        cert_b64: String,
+        now: Timestamp,
+    }
+
+    impl Harness {
+        fn new(label: &str) -> Self {
+            let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+                ".grdr-fleet-root-{label}-{}",
+                uuid::Uuid::now_v7().simple()
+            ));
+            let state = DaemonState::initialize_unprivileged_for_test(
+                base.join("data"),
+                base.join("state"),
+                InstallProfile::User,
+            )
+            .expect("daemon state");
+            let root_key = SigningKeypair::generate().expect("root key");
+            let fleet_key = SigningKeypair::generate().expect("fleet key");
+            let other_fleet_key = SigningKeypair::generate().expect("other fleet key");
+            let response_key = SigningKeypair::generate().expect("response key");
+            let now = Timestamp::now();
+            {
+                let mut guard = state.inner.lock().expect("lock");
+                guard.trusted_keys =
+                    vec![fleet_key.public_info_for(&KeyPurpose::fleet_delegable())];
+            }
+            let cert = ResponseKeyCertificate::issue(
+                &fleet_key,
+                DEPLOYMENT,
+                "cell-1",
+                &response_key,
+                now.as_second().saturating_sub(60),
+                now.as_second().saturating_add(3_600),
+            )
+            .expect("cert");
+            Self {
+                base,
+                state,
+                root_key,
+                fleet_key,
+                other_fleet_key,
+                response_key,
+                cert_b64: cert.to_header_b64().expect("cert b64"),
+                now,
+            }
+        }
+
+        fn pin_fp(&self, fp: &str) {
+            let record = DeviceLifecycleState::Enrolled {
+                server_url: "https://fleet.example.test".to_owned(),
+                profile: InstallProfile::User,
+                capture_level: CaptureLevel::Metadata,
+                local_org_alias: LOCAL_ORG_ID.to_owned(),
+                server_org_id: "org_test".to_owned(),
+                readers: Vec::new(),
+                locked_rules: Vec::new(),
+                admission: DeviceAdmission::Admitted,
+                backfill_audit: false,
+                history_preserved_entries: 0,
+                joined_at: self.now,
+                project_root_fingerprint: None,
+                deployment_root_fingerprint: Some(fp.to_owned()),
+                fleet_trust: Box::new(FleetTrust {
+                    deployment_id: Some(DEPLOYMENT.to_owned()),
+                    pinned_keys: vec![
+                        self.fleet_key
+                            .public_info_for(&KeyPurpose::fleet_delegable()),
+                    ],
+                    ..FleetTrust::default()
+                }),
+            };
+            write_record(&self.state, &record).expect("write record");
+        }
+
+        fn signed_root(
+            &self,
+            fleet_role_key: Option<&SigningKeypair>,
+            expires_offset_s: i64,
+        ) -> SignedMetadata<RootMetadata> {
+            let mut keys = BTreeMap::from([(
+                self.root_key.key_id().to_owned(),
+                TrustedKeyInfo::new(self.root_key.key_id(), self.root_key.public_key_b64(), &[]),
+            )]);
+            let mut roles = BTreeMap::from([(
+                TufRole::Root,
+                RootKeyRole {
+                    key_ids: vec![self.root_key.key_id().to_owned()],
+                    threshold: 1,
+                },
+            )]);
+            if let Some(fk) = fleet_role_key {
+                keys.insert(
+                    fk.key_id().to_owned(),
+                    TrustedKeyInfo::new(fk.key_id(), fk.public_key_b64(), &[]),
+                );
+                roles.insert(
+                    TufRole::Fleet,
+                    RootKeyRole {
+                        key_ids: vec![fk.key_id().to_owned()],
+                        threshold: 1,
+                    },
+                );
+            }
+            sign_metadata(
+                RootMetadata {
+                    root_kind: TufRootKind::Deployment,
+                    version: 1,
+                    expires: self
+                        .now
+                        .checked_add(SignedDuration::from_secs(expires_offset_s))
+                        .expect("expires"),
+                    keys,
+                    roles,
+                    consistent_snapshot: None,
+                },
+                &[&self.root_key],
+            )
+            .expect("sign root")
+        }
+
+        fn write_root(&self, root: &SignedMetadata<RootMetadata>) {
+            let bytes = serde_json::to_vec(root).expect("encode root");
+            atomic_write_private_in_verified_dir(
+                &deployment_root_path(&self.base.join("data")),
+                &bytes,
+            )
+            .expect("write root");
+        }
+
+        fn remove_root(&self) {
+            let _ = std::fs::remove_file(deployment_root_path(&self.base.join("data")));
+        }
+
+        fn reply_bytes_and_sig(&self) -> (Vec<u8>, String) {
+            let device_id = self.state.inner.lock().expect("lock").device_id.clone();
+            let resp = DeviceCheckinResponse {
+                device: Device {
+                    id: device_id,
+                    hostname: "host-test".to_owned(),
+                    os: std::env::consts::OS.to_owned(),
+                    arch: std::env::consts::ARCH.to_owned(),
+                    install_profile: InstallProfile::User,
+                    daemon_version: "0.1.0".to_owned(),
+                    online: true,
+                    hook_effective: true,
+                    agents: Vec::new(),
+                    mcp_servers: Vec::new(),
+                    artifacts: Vec::new(),
+                    user_id: None,
+                    user_display: None,
+                    last_seen: self.now,
+                    public_key: None,
+                    last_refusal: None,
+                },
+                packs: Vec::new(),
+                grants: Vec::new(),
+                kill_switch: KillSwitchState::Inactive,
+                server_time: self.now,
+                trusted_keys: Vec::new(),
+                tls_pins: Vec::new(),
+                enrolment: None,
+                org_intel_packs: Vec::new(),
+            };
+            let bytes = serde_json::to_vec(&checkin_reply_to_proto(&resp)).expect("encode reply");
+            let sig = sign_checkin_reply(&self.response_key, &bytes);
+            (bytes, sig)
+        }
+    }
+
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
+    }
+
+    #[test]
+    fn daemon_verifies_fleet_key_against_pinned_deployment_root_and_reports_refusal() {
+        let h = Harness::new("cases");
+        let (bytes, sig) = h.reply_bytes_and_sig();
+        let valid_root = h.signed_root(Some(&h.fleet_key), 3_600);
+        let valid_fp = root_fingerprint(&valid_root.signed).expect("fp");
+        let other_root = h.signed_root(Some(&h.other_fleet_key), 3_600);
+        let other_fp = root_fingerprint(&other_root.signed).expect("other fp");
+        let expired_root = h.signed_root(Some(&h.fleet_key), -60);
+        let expired_fp = root_fingerprint(&expired_root.signed).expect("expired fp");
+        let mut tampered_root = valid_root.clone();
+        tampered_root.signed.version = 2;
+        let tampered_fp = root_fingerprint(&tampered_root.signed).expect("tampered fp");
+
+        for (label, fp, maybe_root) in [
+            ("missing root metadata", valid_fp.clone(), None),
+            (
+                "wrong root fingerprint",
+                other_fp.clone(),
+                Some(&valid_root),
+            ),
+            ("tampered root metadata", tampered_fp, Some(&tampered_root)),
+            (
+                "valid root delegating different fleet key",
+                other_fp,
+                Some(&other_root),
+            ),
+            ("expired root metadata", expired_fp, Some(&expired_root)),
+        ] {
+            h.pin_fp(&fp);
+            match maybe_root {
+                Some(root) => h.write_root(root),
+                None => h.remove_root(),
+            }
+            let err = apply_checkin_reply_coded(
+                &h.state,
+                "https://fleet.example.test",
+                &bytes,
+                &sig,
+                &h.cert_b64,
+            )
+            .expect_err(label);
+            assert_eq!(err.code, CODE_DAEMON_FLEET_ROOT, "{label}: {}", err.reason);
+            assert!(err.refusal_final, "{label}");
+            let guard = h.state.inner.lock().expect("lock");
+            assert_eq!(
+                build_checkin_request(&guard).last_refusal.map(|r| r.code),
+                Some(CODE_DAEMON_FLEET_ROOT.to_owned()),
+                "{label}: last_refusal must record code"
+            );
+            assert!(
+                matches!(&guard.uplink, UplinkState::Degraded { reason } if reason.contains(CODE_DAEMON_FLEET_ROOT)),
+                "{label}"
+            );
+        }
+
+        h.pin_fp(&valid_fp);
+        h.write_root(&valid_root);
+        apply_checkin_reply_coded(
+            &h.state,
+            "https://fleet.example.test",
+            &bytes,
+            &sig,
+            &h.cert_b64,
+        )
+        .expect("valid delegation passes");
+        assert_eq!(
+            build_checkin_request(&h.state.inner.lock().expect("lock")).last_refusal,
+            None
+        );
+
+        record_worker_refusal(&h.state, "GRDR-UPLINK-0018");
+        assert_eq!(
+            build_checkin_request(&h.state.inner.lock().expect("lock"))
+                .last_refusal
+                .map(|r| r.code),
+            Some("GRDR-UPLINK-0018".to_owned())
+        );
+    }
+
+    #[test]
+    fn uplink_args_forward_deployment_root_pin_and_metadata_path() {
+        let h = Harness::new("args");
+        let valid_root = h.signed_root(Some(&h.fleet_key), 3_600);
+        let fp = root_fingerprint(&valid_root.signed).expect("fp");
+        let root_path = deployment_root_path(&h.base.join("data"));
+        let without_file = crate::child_loop::build_uplink_args(crate::child_loop::UplinkArgSpec {
+            state_dir: &h.base.join("state"),
+            device_id: "dev-1",
+            server: Some("https://fleet.example.test"),
+            isolated: false,
+            protected: false,
+            deployment_id: Some(DEPLOYMENT),
+            pinned_keys: &[],
+            deployment_root_fingerprint: Some(&fp),
+            deployment_root_json: None,
+            spki_pins: &[],
+            tls_ca_file: None,
+        });
+        assert!(without_file.contains(&"--deployment-root-fingerprint".to_owned()));
+        assert!(!without_file.contains(&"--deployment-root-json".to_owned()));
+        let with_file = crate::child_loop::build_uplink_args(crate::child_loop::UplinkArgSpec {
+            state_dir: &h.base.join("state"),
+            device_id: "dev-1",
+            server: Some("https://fleet.example.test"),
+            isolated: false,
+            protected: false,
+            deployment_id: Some(DEPLOYMENT),
+            pinned_keys: &[],
+            deployment_root_fingerprint: Some(&fp),
+            deployment_root_json: Some(&root_path),
+            spki_pins: &[],
+            tls_ca_file: None,
+        });
+        assert!(with_file.contains(&"--deployment-root-fingerprint".to_owned()));
+        assert!(with_file.contains(&"--deployment-root-json".to_owned()));
+    }
+}

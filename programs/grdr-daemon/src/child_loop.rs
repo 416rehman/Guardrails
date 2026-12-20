@@ -53,6 +53,8 @@ pub(crate) struct UplinkArgSpec<'a> {
     pub protected: bool,
     pub deployment_id: Option<&'a str>,
     pub pinned_keys: &'a [String],
+    pub deployment_root_fingerprint: Option<&'a str>,
+    pub deployment_root_json: Option<&'a Path>,
     pub spki_pins: &'a [String],
     pub tls_ca_file: Option<&'a Path>,
 }
@@ -428,6 +430,14 @@ pub(crate) fn build_uplink_args(spec: UplinkArgSpec<'_>) -> Vec<String> {
             args.push("--pinned-key".to_string());
             args.push(pk.clone());
         }
+    }
+    if let Some(fp) = spec.deployment_root_fingerprint {
+        args.push("--deployment-root-fingerprint".to_string());
+        args.push(fp.to_string());
+    }
+    if let Some(root_json) = spec.deployment_root_json {
+        args.push("--deployment-root-json".to_string());
+        args.push(root_json.display().to_string());
     }
     for pin in spec.spki_pins {
         args.push("--spki-pin".to_string());

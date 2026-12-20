@@ -61,34 +61,41 @@ enum UplinkCommand {
     /// Verify clock, schedule defaults, and HTTP client assembly locally.
     SelfTest,
     /// Run supervised inherited-IPC worker loop attached to `grdr-daemon`.
-    DaemonWorker {
-        #[arg(long)]
-        staging_root: PathBuf,
-        #[arg(long)]
-        device_id: Option<String>,
-        #[arg(long)]
-        server: Option<String>,
-        #[arg(long, default_value_t = false)]
-        isolated: bool,
-        #[arg(long = "allow")]
-        allow_list: Vec<String>,
-        #[arg(long)]
-        deployment_id: Option<String>,
-        #[arg(long = "pinned-key")]
-        pinned_keys: Vec<String>,
-        #[arg(long = "spki-pin")]
-        spki_pins: Vec<String>,
-        #[arg(long)]
-        tls_ca_file: Option<PathBuf>,
-        #[arg(long)]
-        auth_file: Option<PathBuf>,
-        #[arg(long)]
-        proxy: Option<String>,
-        #[arg(long, default_value_t = false)]
-        tls12_fallback_unpinned: bool,
-        #[arg(long, default_value_t = false)]
-        protected: bool,
-    },
+    DaemonWorker(Box<DaemonWorkerArgs>),
+}
+
+#[derive(Debug, clap::Args)]
+struct DaemonWorkerArgs {
+    #[arg(long)]
+    staging_root: PathBuf,
+    #[arg(long)]
+    device_id: Option<String>,
+    #[arg(long)]
+    server: Option<String>,
+    #[arg(long, default_value_t = false)]
+    isolated: bool,
+    #[arg(long = "allow")]
+    allow_list: Vec<String>,
+    #[arg(long)]
+    deployment_id: Option<String>,
+    #[arg(long = "pinned-key")]
+    pinned_keys: Vec<String>,
+    #[arg(long)]
+    deployment_root_fingerprint: Option<String>,
+    #[arg(long)]
+    deployment_root_json: Option<PathBuf>,
+    #[arg(long = "spki-pin")]
+    spki_pins: Vec<String>,
+    #[arg(long)]
+    tls_ca_file: Option<PathBuf>,
+    #[arg(long)]
+    auth_file: Option<PathBuf>,
+    #[arg(long)]
+    proxy: Option<String>,
+    #[arg(long, default_value_t = false)]
+    tls12_fallback_unpinned: bool,
+    #[arg(long, default_value_t = false)]
+    protected: bool,
 }
 
 fn main() -> ExitCode {
@@ -215,21 +222,24 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             tracing::info!(uptime_ms = now_mono_ms, "grdr-uplink self-test passed");
             Ok(())
         }
-        UplinkCommand::DaemonWorker {
-            staging_root,
-            device_id,
-            server,
-            isolated,
-            allow_list,
-            deployment_id,
-            pinned_keys,
-            spki_pins,
-            tls_ca_file,
-            auth_file,
-            proxy,
-            tls12_fallback_unpinned,
-            protected,
-        } => {
+        UplinkCommand::DaemonWorker(args) => {
+            let DaemonWorkerArgs {
+                staging_root,
+                device_id,
+                server,
+                isolated,
+                allow_list,
+                deployment_id,
+                pinned_keys,
+                deployment_root_fingerprint,
+                deployment_root_json,
+                spki_pins,
+                tls_ca_file,
+                auth_file,
+                proxy,
+                tls12_fallback_unpinned,
+                protected,
+            } = *args;
             if protected && tls12_fallback_unpinned {
                 return Err("--protected prohibits --tls12-fallback-unpinned".to_string());
             }
@@ -243,15 +253,27 @@ fn run_cli(cli: Cli) -> Result<(), String> {
             } else {
                 NetworkMode::Standard
             };
+            let deployment_root = grdr_uplink::deployment_root::load_deployment_root_pin(
+                deployment_root_fingerprint,
+                deployment_root_json.as_deref(),
+                protected,
+            )
+            .map_err(|e| e.to_string())?;
             let pinned_anchor = match deployment_id {
                 Some(dep_id) => {
-                    let anchor = FleetTrustAnchor::from_pinned_specs(dep_id, &pinned_keys)
+                    let mut anchor = FleetTrustAnchor::from_pinned_specs(dep_id, &pinned_keys)
                         .map_err(|e| e.to_string())?;
+                    anchor.deployment_root = deployment_root;
                     anchor.validate().map_err(|e| e.to_string())?;
                     Some(anchor)
                 }
                 None if !pinned_keys.is_empty() => {
                     return Err("--pinned-key requires --deployment-id".to_string());
+                }
+                None if !deployment_root.is_unpinned() => {
+                    return Err(
+                        "--deployment-root-fingerprint requires --deployment-id".to_string()
+                    );
                 }
                 None => None,
             };
