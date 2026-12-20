@@ -384,7 +384,6 @@ pub(crate) fn validate_respond_snapshot(state: &RespondOperationsState) -> Resul
         || state.response_actions.len() > max_entries
         || state.incidents.len() > max_entries
         || state.triage_queue.len() > max_entries
-        || state.suppressions.len() > max_entries
         || state.ticket_manifests.len() > max_batch
         || state.ticket_links.len() > max_entries
         || state.saved_hunts.len() > max_batch

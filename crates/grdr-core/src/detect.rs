@@ -27,6 +27,7 @@ pub mod response;
 pub mod sigma;
 mod sigma_fields;
 pub mod suppression;
+mod suppression_norm;
 pub mod tunables;
 mod tunables_parse;
 pub mod types;

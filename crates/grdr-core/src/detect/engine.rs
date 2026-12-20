@@ -234,7 +234,18 @@ impl SigmaDetectionEngine {
         };
 
         let corr = self.tuning.effective_correlation_spec(rule, base_corr, ev);
-        let container_key = correlation_container_key(&corr, &rule.rule_id, ev);
+        let base_key = correlation_container_key(&corr, &rule.rule_id, ev);
+        let container_key = if corr == *base_corr {
+            base_key
+        } else {
+            format!(
+                "{base_key}:tun:{}:{}:{}:{}",
+                corr.threshold,
+                corr.timespan_secs,
+                ev.device_id.len(),
+                ev.device_id
+            )
+        };
         if !self.state.by_lineage.contains_key(&container_key)
             && self.state.by_lineage.len() >= MAX_ENGINE_LINEAGES
             && let Some(oldest) = self
@@ -403,7 +414,10 @@ impl DetectionEngine for SigmaDetectionEngine {
 
     fn on_tick(&mut self, now: Timestamp, _out: &mut DetectOutput) {
         let now_sec = now.as_second();
-        let cutoff = now_sec.saturating_sub(self.max_rule_timespan_secs);
+        let effective_span = self
+            .max_rule_timespan_secs
+            .max(self.tuning.max_override_timespan_secs());
+        let cutoff = now_sec.saturating_sub(effective_span);
         self.state.by_lineage.retain(|_, lineage| {
             lineage.entries.retain(|e| e.observed_sec >= cutoff);
             !lineage.entries.is_empty()

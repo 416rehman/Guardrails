@@ -323,9 +323,17 @@ message RuleTunableView {
   // Concise description of what the tunable controls.
   string description = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Pack default value.
-  RuleTunableValue default_value = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  RuleTunableValue default_value = 5 [
+    (grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT,
+    (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_ARGUMENT,
+    (grdr.common.v1alpha1.sealable) = true
+  ];
   // Effective resolved value for the requested scope.
-  RuleTunableValue effective_value = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  RuleTunableValue effective_value = 6 [
+    (grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT,
+    (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_ARGUMENT,
+    (grdr.common.v1alpha1.sealable) = true
+  ];
   // True when effective_value differs from default_value.
   bool overridden = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Layer that supplied effective_value (pack_default, provider, org, group, device, user).
@@ -374,7 +382,11 @@ message SetRuleTunableRequest {
   // Scope identifier when layer is group or device.
   optional string scope_id = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Desired typed tunable value.
-  RuleTunableValue value = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  RuleTunableValue value = 5 [
+    (grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT,
+    (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_ARGUMENT,
+    (grdr.common.v1alpha1.sealable) = true
+  ];
   // When true, prevents lower layers from loosening this tunable.
   bool locked = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // When true, removes the layer override and restores inherited or pack default.

@@ -125,17 +125,50 @@ pub fn parse_x_grdr_tunables(raw: Option<&YamlValue>) -> Result<Vec<TunableDecl>
                         .try_to_string_list()
                         .map_err(DetectError::InvalidTunable)?,
                 };
-                let max_items = entry
-                    .get("max_items")
-                    .and_then(YamlValue::as_i64)
-                    .and_then(|v| usize::try_from(v).ok())
-                    .unwrap_or(limits.tunable_max_list_items)
-                    .min(limits.tunable_max_list_items);
+                let max_items =
+                    match entry.get("max_items") {
+                        None => limits.tunable_max_list_items,
+                        Some(v) => {
+                            let raw_n = v.as_i64().ok_or_else(|| {
+                                DetectError::InvalidRule(format!(
+                                    "list tunable `{name}` has non-integer max_items"
+                                ))
+                            })?;
+                            let n = usize::try_from(raw_n).ok().filter(|&n| n >= 1).ok_or_else(
+                                || {
+                                    DetectError::InvalidRule(format!(
+                                        "list tunable `{name}` max_items must be >= 1"
+                                    ))
+                                },
+                            )?;
+                            if n > limits.tunable_max_list_items {
+                                return Err(DetectError::InvalidRule(format!(
+                                    "list tunable `{name}` max_items {n} exceeds limit {}",
+                                    limits.tunable_max_list_items
+                                )));
+                            }
+                            n
+                        }
+                    };
                 if default.len() > max_items {
                     return Err(DetectError::InvalidRule(format!(
                         "list tunable `{name}` default exceeds max_items {max_items}"
                     )));
                 }
+                let mut clean_default = Vec::with_capacity(default.len());
+                for item in default {
+                    let trimmed = item.trim();
+                    if trimmed.is_empty()
+                        || trimmed.chars().count() > limits.tunable_item_max_chars
+                        || trimmed.chars().any(char::is_control)
+                    {
+                        return Err(DetectError::InvalidRule(format!(
+                            "list tunable `{name}` default contains invalid item"
+                        )));
+                    }
+                    clean_default.push(trimmed.to_owned());
+                }
+                let default = clean_default;
                 let field = entry
                     .get("field")
                     .and_then(YamlValue::as_str)
@@ -176,12 +209,13 @@ pub fn sigma_rule_tunable_decls(rule: &SigmaRule) -> Vec<TunableDecl> {
         if !decls.iter().any(|d| d.name == "threshold") {
             let max_i = i64::try_from(limits.tunable_max_int_value)
                 .unwrap_or(i64::MAX)
-                .max(i64::from(corr.threshold));
+                .max(1);
+            let default_i = i64::from(corr.threshold).clamp(1, max_i);
             decls.push(TunableDecl {
                 name: "threshold".into(),
                 description: "Minimum matching events in window before correlation fires.".into(),
                 kind: TunableKind::Integer {
-                    default: i64::from(corr.threshold),
+                    default: default_i,
                     min: 1,
                     max: max_i,
                     higher_is_looser: true,
@@ -189,12 +223,13 @@ pub fn sigma_rule_tunable_decls(rule: &SigmaRule) -> Vec<TunableDecl> {
             });
         }
         if !decls.iter().any(|d| d.name == "timespan_secs") {
-            let max_d = limits.tunable_max_duration_secs.max(corr.timespan_secs);
+            let max_d = limits.tunable_max_duration_secs.max(1);
+            let default_d = corr.timespan_secs.clamp(1, max_d);
             decls.push(TunableDecl {
                 name: "timespan_secs".into(),
                 description: "Rolling correlation window length in seconds.".into(),
                 kind: TunableKind::DurationSecs {
-                    default: corr.timespan_secs,
+                    default: default_d,
                     min: 1,
                     max: max_d,
                     higher_is_looser: false,

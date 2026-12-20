@@ -4,7 +4,8 @@
 //! Typed rule tunables set per organisation, group, device or user layer and resolved against
 //! the pack defaults the rules declare (`D-54`, `docs/design/13`).
 
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, LazyLock};
 
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -24,6 +25,74 @@ use grdr_model::{AuditEntry, CodedError, LayerKind, LayerLock};
 use super::{AppState, StoreData};
 use crate::access::perm;
 use crate::auth::{AuthContext, AuthPlane};
+
+static BASELINE_RULE_IDS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    let mut ids: BTreeSet<String> = grdr_model::eval::essentials_rules()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    if let Ok(pack) = grdr_core::policy::canonical_essentials_pack() {
+        ids.extend(pack.rules.into_iter().map(|r| r.id));
+    }
+    ids
+});
+
+impl StoreData {
+    /// Group memberships recorded for `(org_id, device_id)`.
+    #[must_use]
+    pub(crate) fn device_groups_for(&self, org_id: &str, device_id: &str) -> Vec<String> {
+        let key = format!("{org_id}::{device_id}");
+        self.respond
+            .device_groups
+            .get(&key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// All `(device_id -> groups)` entries for one organisation.
+    #[must_use]
+    pub(crate) fn all_device_groups_for_org(&self, org_id: &str) -> BTreeMap<String, Vec<String>> {
+        let prefix = format!("{org_id}::");
+        self.respond
+            .device_groups
+            .iter()
+            .filter_map(|(k, groups)| {
+                k.strip_prefix(&prefix)
+                    .map(|dev| (dev.to_owned(), groups.clone()))
+            })
+            .collect()
+    }
+
+    /// Structural set of organisation IDs that may hold tenant-scoped suppressions or tunables.
+    #[must_use]
+    pub(crate) fn known_tuning_org_ids(&self) -> BTreeSet<String> {
+        let mut org_ids = BTreeSet::new();
+        org_ids.insert(crate::auth::DEFAULT_TENANT.to_owned());
+        org_ids.extend(self.respond.device_orgs.values().cloned());
+        org_ids.extend(self.respond.session_orgs.values().cloned());
+        org_ids.extend(self.detections.org_layers.keys().cloned());
+        org_ids.extend(self.packs_by_org.keys().cloned());
+        org_ids.extend(self.kill_switch_by_org.keys().cloned());
+        org_ids.extend(self.detections.org_tuning_index.iter().cloned());
+        org_ids
+    }
+
+    /// True when `rule_id` is a baseline floor rule or marked locked in the org's packs.
+    #[must_use]
+    pub(crate) fn is_baseline_or_locked_rule(&self, org_id: &str, rule_id: &str) -> bool {
+        if BASELINE_RULE_IDS.contains(rule_id) {
+            return true;
+        }
+        self.packs_for(org_id)
+            .iter()
+            .flat_map(|pack| pack.rules.iter())
+            .any(|rule| rule.id == rule_id && rule.locked)
+    }
+}
+
+pub(crate) fn is_baseline_rule(rule_id: &str) -> bool {
+    BASELINE_RULE_IDS.contains(rule_id)
+}
 
 /// One rule's declared tunables, from a session rule or an installed detection rule.
 struct DeclaredRule {
@@ -52,7 +121,14 @@ impl AppState {
         device_id: Option<&str>,
     ) -> Vec<ResolvedTunable> {
         let guard = self.inner.read().await;
-        let groups: Vec<String> = group_id.map(str::to_owned).into_iter().collect();
+        let mut groups: Vec<String> = device_id
+            .map(|did| guard.device_groups_for(org_id, did))
+            .unwrap_or_default();
+        if let Some(gid) = group_id
+            && !groups.iter().any(|g| g == gid)
+        {
+            groups.push(gid.to_owned());
+        }
         declared_rules(&guard, org_id)
             .into_iter()
             .filter(|rule| rule_id.is_none_or(|r| rule.rule_id == r))
@@ -101,7 +177,25 @@ impl AppState {
             })?
             .clone();
 
-        let scope_id = input.scope_id.clone().filter(|s| !s.trim().is_empty());
+        let scope_id = input
+            .scope_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if input.layer == LayerKind::Provider {
+            require_provider_tunable_writer(self, auth)?;
+        }
+        if input.layer == LayerKind::User {
+            return Err(DetectError::InvalidTunable(
+                "user-layer tunables are not supported until user identity is wired".into(),
+            )
+            .into());
+        }
+        let device_groups = match (input.layer, scope_id.as_deref()) {
+            (LayerKind::Device, Some(did)) => guard.device_groups_for(&org_id, did),
+            _ => Vec::new(),
+        };
         let mut next = guard.detections.tunable_overrides.clone();
         next.retain(|o| !same_slot(o, &org_id, &input, scope_id.as_deref()));
         let summary = match &input.value {
@@ -125,7 +219,7 @@ impl AppState {
                     updated_by: Some(auth.principal_id.clone()),
                     reason: input.reason.clone().filter(|r| !r.trim().is_empty()),
                 };
-                let valid = validate_tunable_override(&decl, &candidate, &next)?;
+                let valid = validate_tunable_override(&decl, &candidate, &next, &device_groups)?;
                 let held = next.iter().filter(|o| o.org_id == org_id).count();
                 if held >= detect_tuning_limits().tunable_max_overrides_per_org {
                     return Err(DetectError::InvalidTunable(
@@ -133,9 +227,19 @@ impl AppState {
                     )
                     .into());
                 }
+                let kind = match valid.value {
+                    TunableValue::Integer(_) => "integer",
+                    TunableValue::DurationSecs(_) => "duration_secs",
+                    TunableValue::List(_) => "list",
+                };
+                let lock_state = if valid.lock == LayerLock::Locked {
+                    "locked"
+                } else {
+                    "unlocked"
+                };
                 next.push(valid);
                 format!(
-                    "Set `{}` on `{}` at the {:?} layer",
+                    "Set `{}` on `{}` at the {:?} layer (kind={kind}, {lock_state})",
                     input.name, input.rule_id, input.layer
                 )
             }
@@ -164,6 +268,7 @@ impl AppState {
 
         let mut candidate = guard.detections.clone();
         candidate.tunable_overrides = next;
+        candidate.org_tuning_index.insert(org_id.clone());
         let audit = AuditEntry {
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
@@ -190,12 +295,13 @@ pub(crate) fn tuned_session_rules(
     if overrides.iter().all(|o| o.org_id != org_id) {
         return None;
     }
+    let groups = data.device_groups_for(org_id, device_id);
     let base = SessionRuleSet::shared_default_dynamic();
     Some(Arc::new(apply_tunables_to_session_ruleset(
         &base,
         overrides,
         org_id,
-        &[],
+        &groups,
         Some(device_id),
     )))
 }
@@ -210,7 +316,12 @@ fn same_slot(
         && existing.rule_id == input.rule_id
         && existing.name == input.name
         && existing.layer == input.layer
-        && existing.scope_id.as_deref() == scope_id
+        && existing
+            .scope_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            == scope_id
 }
 
 fn declared_rules(data: &StoreData, org_id: &str) -> Vec<DeclaredRule> {
@@ -260,6 +371,19 @@ fn require_tunable_writer(state: &AppState, auth: &AuthContext) -> Result<(), Co
                 perm::POLICY_DRAFT_WRITE
             ),
             "Authenticate with a principal allowed to change detection rules.",
+        ));
+    }
+    Ok(())
+}
+
+fn require_provider_tunable_writer(state: &AppState, auth: &AuthContext) -> Result<(), CodedError> {
+    if auth.plane != AuthPlane::Console
+        || !crate::access::permits_capability(state, auth, perm::POLICY_CHANGE_APPROVE)
+    {
+        return Err(CodedError::new(
+            CODE_UNAUTHORIZED,
+            "Changing provider-layer rule tunables requires delegated provider approval authority.",
+            "Authenticate as a provider policy technician or set the override at the org layer.",
         ));
     }
     Ok(())

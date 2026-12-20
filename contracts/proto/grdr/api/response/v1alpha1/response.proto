@@ -368,7 +368,7 @@ service ResponseService {
     option (grdr.common.v1alpha1.permission) = "finding.update";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
-    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
     option (grdr.common.v1alpha1.mcp_exposed) = false;
   }
 }

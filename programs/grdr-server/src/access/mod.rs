@@ -122,6 +122,17 @@ pub(crate) fn permits(roles: &dyn RoleSource, auth: &AuthContext, permission: &s
     decide(roles, auth, permission, Target::Collection).is_ok()
 }
 
+/// Whether the caller holds `permission` under all realm forbids when no single record's owner
+/// exists to check (for example delegated provider-layer tunable writes). Do not substitute for
+/// `require_on` on record-scoped approvals.
+pub(crate) fn permits_capability(
+    roles: &dyn RoleSource,
+    auth: &AuthContext,
+    permission: &str,
+) -> bool {
+    decide_capability(roles, auth, permission).is_ok()
+}
+
 /// Refuses an organisation-wide kill or freeze unless the caller also holds
 /// `response.execute.wide`: device and session scope need only the method's `response.execute`.
 pub(crate) fn require_kill_scope(
@@ -296,8 +307,8 @@ pub(crate) fn all_builtin_roles(realm: Realm) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Every built-in Console role except those that execute response, so a test principal can
-/// write policy without breaking separation of duties.
+/// Every built-in Console role except those that execute response or update findings, so a test
+/// principal can write policy without breaking separation of duties.
 #[cfg(test)]
 pub(crate) fn builtin_roles_without_response() -> Vec<String> {
     catalogue()
@@ -307,7 +318,9 @@ pub(crate) fn builtin_roles_without_response() -> Vec<String> {
                 .filter(|r| {
                     r.realm == Realm::Console
                         && !r.permissions.iter().any(|p| {
-                            p == perm::RESPONSE_EXECUTE || p == perm::RESPONSE_EXECUTE_WIDE
+                            p == perm::RESPONSE_EXECUTE
+                                || p == perm::RESPONSE_EXECUTE_WIDE
+                                || p == perm::FINDING_UPDATE
                         })
                 })
                 .map(|r| r.id.clone())

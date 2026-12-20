@@ -41,14 +41,12 @@ use grdr_proto::api::overview::{
 use grdr_proto::api::policy::{
     CreateRuleRequest, DeleteOrgIntelPackRequest, DeleteRuleRequest, ListBrowserPoliciesRequest,
     ListOrgIntelPacksRequest, ListPacksRequest, ListRuleTunablesRequest,
-    RegisterOrgIntelKeyRequest, ReplayRuleRequest, SetRuleTunableRequest,
-    UpdateBrowserPolicyRequest, UpdateRuleModeRequest, UpdateRuleRequest,
-    UpsertOrgIntelPackRequest,
+    RegisterOrgIntelKeyRequest, ReplayRuleRequest, UpdateBrowserPolicyRequest,
+    UpdateRuleModeRequest, UpdateRuleRequest, UpsertOrgIntelPackRequest,
 };
 use grdr_proto::api::response::{
-    CreateSuppressionRequest, DecideApprovalRequest, DeleteSuppressionRequest,
-    GetKillSwitchRequest, ListApprovalsRequest, ListAuditEventsRequest, ListFindingsRequest,
-    ListIncidentsRequest, ListSuppressionsRequest, RenewSuppressionRequest, SetKillSwitchRequest,
+    DecideApprovalRequest, GetKillSwitchRequest, ListApprovalsRequest, ListAuditEventsRequest,
+    ListFindingsRequest, ListIncidentsRequest, ListSuppressionsRequest, SetKillSwitchRequest,
     UpdateFindingRequest,
 };
 use grdr_proto::api::support_access::{
@@ -232,7 +230,6 @@ impl_non_typed_confirm_target!(
     GetKillSwitchRequest,
     ListAuditEventsRequest,
     ListSuppressionsRequest,
-    DeleteSuppressionRequest,
     ListRuleTunablesRequest,
     // Surfaces
     grdr_proto::api::surfaces::ExplainReceiptRequest,
@@ -264,33 +261,6 @@ impl_non_typed_confirm_target!(
     EvaluateBrowserRequest,
     IngestBatchRequest,
 );
-
-impl ConfirmRequestTarget for CreateSuppressionRequest {
-    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
-        format!(
-            "Suppress rule {} for the chosen scope until the expiry date",
-            self.rule_id
-        )
-    }
-}
-
-impl ConfirmRequestTarget for RenewSuppressionRequest {
-    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
-        format!(
-            "Renew suppression {} with a new expiry date",
-            self.suppression_id
-        )
-    }
-}
-
-impl ConfirmRequestTarget for SetRuleTunableRequest {
-    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
-        format!(
-            "Change tunable {} of rule {} at the {} layer",
-            self.name, self.rule_id, self.layer
-        )
-    }
-}
 
 impl ConfirmRequestTarget for DeleteRuleRequest {
     fn preview_summary(&self, _desc: &MethodDescriptor) -> String {

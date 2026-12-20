@@ -173,6 +173,6 @@ pub const POLICY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::Consequence,
         mcp_exposed: false,
-        collection: None,
+        collection: Some(CollectionKind::RuleTunables),
     },
 ];

@@ -193,7 +193,7 @@ pub const SURFACES_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::Suppressions)
     ),
     ext_rpc!(
         RESPONSE_SVC,
@@ -205,7 +205,7 @@ pub const SURFACES_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::Suppressions)
     ),
     ext_rpc!(
         RESPONSE_SVC,
@@ -215,9 +215,9 @@ pub const SURFACES_METHODS: &[MethodDescriptor] = &[
         "finding.update",
         AuditClass::Mutation,
         RateClass::Interactive,
-        ConfirmClass::None,
+        ConfirmClass::Consequence,
         false,
-        None
+        Some(CollectionKind::Suppressions)
     ),
     ext_rpc!(
         SURFACES_SVC,

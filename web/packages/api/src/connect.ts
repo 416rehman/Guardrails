@@ -173,6 +173,7 @@ export interface ConfirmPostOptions {
   stepUpProof?: StepUpProofHeaders;
   quorum?: boolean;
   previewNonce?: string;
+  ifMatch?: string;
   onPreview?: (preview: ConfirmPreview) => Promise<boolean> | boolean | void;
 }
 
@@ -441,6 +442,9 @@ export async function connectConfirmedPost<T>(
   if (opts.stepUpProof) {
     headers["X-Grdr-Step-Up-Challenge"] = opts.stepUpProof.challenge;
     headers["X-Grdr-Step-Up-Proof"] = opts.stepUpProof.proof;
+  }
+  if (opts.ifMatch?.trim()) {
+    headers["If-Match"] = opts.ifMatch.trim();
   }
   return connectPost<T>(path, body, headers);
 }

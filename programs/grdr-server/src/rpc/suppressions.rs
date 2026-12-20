@@ -67,7 +67,6 @@ pub async fn create_suppression(State(state): State<AppState>, request: Request<
                     },
                 )
                 .await?;
-            state.bump_revision(CollectionKind::Suppressions);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 CreateSuppressionResponse {
@@ -97,7 +96,6 @@ pub async fn renew_suppression(State(state): State<AppState>, request: Request<B
                     },
                 )
                 .await?;
-            state.bump_revision(CollectionKind::Suppressions);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 RenewSuppressionResponse {
@@ -119,7 +117,6 @@ pub async fn delete_suppression(State(state): State<AppState>, request: Request<
             state
                 .delete_suppression(&auth, &req.suppression_id, req.reason.as_deref())
                 .await?;
-            state.bump_revision(CollectionKind::Suppressions);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((DeleteSuppressionResponse {}, None))
         },

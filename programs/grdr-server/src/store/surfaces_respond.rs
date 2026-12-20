@@ -54,10 +54,14 @@ pub struct RespondOperationsState {
     pub session_orgs: BTreeMap<String, String>,
     #[serde(default)]
     pub device_orgs: BTreeMap<String, String>,
+    /// Per-organisation device group memberships keyed by `"{org_id}::{device_id}"`.
+    #[serde(default)]
+    pub device_groups: BTreeMap<String, Vec<String>>,
     pub response_actions: Vec<ServerResponseActionRecord>,
     pub incidents: Vec<RespondIncident>,
     pub triage_queue: Vec<TriageSessionEntry>,
-    #[serde(default)]
+    /// Per-organisation suppressions; persisted in tenant-scoped KV rows, never in `respond-ops.json`.
+    #[serde(skip)]
     pub suppressions: Vec<Suppression>,
     pub ticket_manifests: Vec<TicketSyncManifest>,
     pub ticket_links: Vec<ExternalTicketLink>,

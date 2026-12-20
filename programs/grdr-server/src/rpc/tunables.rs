@@ -92,7 +92,6 @@ pub async fn set_rule_tunable(State(state): State<AppState>, request: Request<Bo
                     },
                 )
                 .await?;
-            state.bump_revision(CollectionKind::RuleTunables);
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 SetRuleTunableResponse {

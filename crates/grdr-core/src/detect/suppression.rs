@@ -11,6 +11,9 @@ use grdr_crypto::{domain_sha256_digest, encode_lower_hex};
 use grdr_model::{ProtoTimestamp, Suppression, SuppressionScope};
 use grdr_schema::limits::{DetectTuningLimits, load_embedded_limits};
 
+pub use crate::detect::suppression_norm::{
+    normalize_observable, normalize_scope, observable_matches,
+};
 use crate::detect::types::DetectError;
 
 const SUPPRESSION_SCOPE_DOMAIN: &str = "grdr.detect.suppression.scope.v1";
@@ -96,48 +99,14 @@ pub fn default_suppression_expiry(now: Timestamp) -> ProtoTimestamp {
     }
 }
 
-#[must_use]
-pub fn normalize_observable(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let replaced = trimmed.replace('\\', "/");
-    if replaced.len() > 1 {
-        replaced.trim_end_matches('/').to_owned()
-    } else {
-        replaced
-    }
-}
-
-#[must_use]
-pub fn normalize_scope(scope: &SuppressionScope) -> SuppressionScope {
-    let clean = |v: &Option<String>, is_obs: bool| -> Option<String> {
-        let s = v.as_deref()?.trim();
-        if s.is_empty() {
-            return None;
-        }
-        if is_obs {
-            let norm = normalize_observable(s);
-            if norm.is_empty() { None } else { Some(norm) }
-        } else {
-            Some(s.to_owned())
-        }
-    };
-    SuppressionScope {
-        observable: clean(&scope.observable, true),
-        agent_type: clean(&scope.agent_type, false),
-        group_id: clean(&scope.group_id, false),
-        device_id: clean(&scope.device_id, false),
-    }
-}
-
 fn is_wildcard_scope_token(val: &str) -> bool {
     let low = val.trim().to_ascii_lowercase();
     matches!(
         low.as_str(),
-        "*" | "**" | "*/*" | "all" | "any" | "/" | "~" | "~/" | ".*"
-    ) || low.chars().all(|c| c == '*' || c == '/' || c == '?')
+        "*" | "**" | "*/*" | "**/*" | "all" | "any" | "/" | "~" | "~/" | ".*" | "." | ".."
+    ) || low
+        .chars()
+        .all(|c| matches!(c, '*' | '/' | '?' | '~' | '.'))
 }
 
 fn validate_scope_token(label: &str, value: &str) -> Result<(), DetectError> {
@@ -380,56 +349,6 @@ pub fn is_suppression_active(sup: &Suppression, now: Timestamp) -> bool {
         return false;
     }
     proto_to_timestamp(raw).is_ok_and(|exp| exp > now)
-}
-
-fn strip_home_prefix(path: &str) -> Option<&str> {
-    for prefix in ["/home/", "/Users/"] {
-        if let Some(rest) = path.strip_prefix(prefix) {
-            let (_user, tail) = rest.split_once('/')?;
-            if !_user.is_empty() && !tail.is_empty() {
-                return Some(tail);
-            }
-        }
-    }
-    if let Some(tail) = path.strip_prefix("/root/")
-        && !tail.is_empty()
-    {
-        return Some(tail);
-    }
-    let bytes = path.as_bytes();
-    if bytes.len() > 10
-        && bytes.first().is_some_and(u8::is_ascii_alphabetic)
-        && bytes.get(1) == Some(&b':')
-        && path
-            .get(2..9)
-            .is_some_and(|seg| seg.eq_ignore_ascii_case("/Users/"))
-    {
-        let rest = path.get(9..)?;
-        let (_user, tail) = rest.split_once('/')?;
-        if !_user.is_empty() && !tail.is_empty() {
-            return Some(tail);
-        }
-    }
-    None
-}
-
-#[must_use]
-pub fn observable_matches(scope_observable: &str, event_observable: &str) -> bool {
-    let scope_norm = normalize_observable(scope_observable);
-    let event_norm = normalize_observable(event_observable);
-    if scope_norm.is_empty() || event_norm.is_empty() {
-        return false;
-    }
-    if scope_norm == event_norm {
-        return true;
-    }
-    if let Some(suffix) = scope_norm.strip_prefix("~/")
-        && !suffix.is_empty()
-        && let Some(event_tail) = strip_home_prefix(&event_norm)
-    {
-        return event_tail == suffix;
-    }
-    false
 }
 
 /// Checks whether a single suppression actively matches an event at detection time.

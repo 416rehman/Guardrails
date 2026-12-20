@@ -288,6 +288,7 @@ pub fn validate_tunable_override(
     decl: &TunableDecl,
     candidate: &TunableLayerOverride,
     existing_overrides: &[TunableLayerOverride],
+    device_groups: &[String],
 ) -> Result<TunableLayerOverride, DetectError> {
     if candidate.org_id.trim().is_empty() || candidate.rule_id.trim().is_empty() {
         return Err(DetectError::InvalidTunable(
@@ -309,7 +310,12 @@ pub fn validate_tunable_override(
                 )));
             }
         }
-        LayerKind::Provider | LayerKind::Org | LayerKind::User => {}
+        LayerKind::User => {
+            return Err(DetectError::InvalidTunable(
+                "user-layer tunables are not supported until user identity is wired".into(),
+            ));
+        }
+        LayerKind::Provider | LayerKind::Org => {}
     }
     let normalized_val = validate_tunable_value(decl, &candidate.value)?;
 
@@ -322,12 +328,16 @@ pub fn validate_tunable_override(
         {
             continue;
         }
-        let applies = match ancestor.layer {
-            LayerKind::Provider | LayerKind::Org => true,
-            LayerKind::Group | LayerKind::Device => {
+        let applies = match (ancestor.layer, candidate.layer) {
+            (LayerKind::Provider | LayerKind::Org, _) => true,
+            (LayerKind::Group, LayerKind::Device) => ancestor
+                .scope_id
+                .as_deref()
+                .is_none_or(|gid| device_groups.iter().any(|g| g == gid)),
+            (LayerKind::Group | LayerKind::Device, _) => {
                 ancestor.scope_id.is_none() || ancestor.scope_id == clean_scope
             }
-            LayerKind::User => false,
+            (LayerKind::User, _) => false,
         };
         if applies
             && tunable_polarity(decl, &ancestor.value, &normalized_val) == ChangePolarity::Widening
@@ -371,10 +381,7 @@ fn override_applies_to_scope(
             .scope_id
             .as_deref()
             .is_some_and(|did| device_id == Some(did)),
-        LayerKind::User => match ov.scope_id.as_deref() {
-            None => true,
-            Some(uid) => device_id == Some(uid),
-        },
+        LayerKind::User => false,
     }
 }
 
@@ -410,8 +417,9 @@ pub fn resolve_rule_tunables(
         }
 
         for (layer, candidates) in by_layer {
-            // When multiple sibling groups apply at the same layer, select the tightest value.
+            // Select the tightest value and track the tightest locked ceiling across all siblings.
             let mut chosen: Option<(&TunableLayerOverride, TunableValue)> = None;
+            let mut layer_locked: Option<TunableValue> = None;
             for cand in candidates {
                 let Ok(valid_val) = validate_tunable_value(decl, &cand.value) else {
                     continue;
@@ -420,6 +428,17 @@ pub fn resolve_rule_tunables(
                     && tunable_polarity(decl, ceiling, &valid_val) == ChangePolarity::Widening
                 {
                     continue;
+                }
+                if cand.lock == LayerLock::Locked {
+                    let tighter_lock = match &layer_locked {
+                        None => true,
+                        Some(cur) => {
+                            tunable_polarity(decl, cur, &valid_val) == ChangePolarity::Narrowing
+                        }
+                    };
+                    if tighter_lock {
+                        layer_locked = Some(valid_val.clone());
+                    }
                 }
                 let replace = match &chosen {
                     None => true,
@@ -432,13 +451,13 @@ pub fn resolve_rule_tunables(
                 }
             }
             if let Some((ov, val)) = chosen {
-                effective_value = val.clone();
+                effective_value = val;
                 source_layer = TunableSourceLayer::Layer(layer);
                 scope_id = ov.scope_id.clone();
-                if ov.lock == LayerLock::Locked {
-                    lock = LayerLock::Locked;
-                    locked_ceiling = Some(val);
-                }
+            }
+            if let Some(ceil) = layer_locked {
+                lock = LayerLock::Locked;
+                locked_ceiling = Some(ceil);
             }
         }
 
@@ -561,23 +580,108 @@ mod tests {
             updated_by: Some("team-lead".into()),
             reason: Some("attempt to raise".into()),
         };
-        let err = validate_tunable_override(&decl, &loosen, &existing).unwrap_err();
+        let err = validate_tunable_override(&decl, &loosen, &existing, &[]).unwrap_err();
         assert_eq!(CodedError::from(err).code, CODE_DETECT_LOCKED_TUNABLE);
 
         let tighten = TunableLayerOverride {
             value: TunableValue::Integer(100),
             ..loosen
         };
-        assert!(validate_tunable_override(&decl, &tighten, &existing).is_ok());
+        assert!(validate_tunable_override(&decl, &tighten, &existing, &[]).is_ok());
 
         let out_of_bounds = TunableLayerOverride {
             value: TunableValue::Integer(999_999),
             ..tighten
         };
-        let bound_err = validate_tunable_override(&decl, &out_of_bounds, &[]).unwrap_err();
+        let bound_err = validate_tunable_override(&decl, &out_of_bounds, &[], &[]).unwrap_err();
         assert_eq!(
             CodedError::from(bound_err).code,
             CODE_DETECT_INVALID_TUNABLE
         );
+
+        let group_lock = vec![TunableLayerOverride {
+            org_id: "org-1".into(),
+            rule_id: "grdr.destructive.mass-change".into(),
+            name: "count_threshold".into(),
+            layer: LayerKind::Group,
+            scope_id: Some("group-prod".into()),
+            value: TunableValue::Integer(120),
+            lock: LayerLock::Locked,
+            updated_by: Some("secops".into()),
+            reason: None,
+        }];
+        let dev_loosen = TunableLayerOverride {
+            org_id: "org-1".into(),
+            rule_id: "grdr.destructive.mass-change".into(),
+            name: "count_threshold".into(),
+            layer: LayerKind::Device,
+            scope_id: Some("dev-1".into()),
+            value: TunableValue::Integer(300),
+            lock: LayerLock::Default,
+            updated_by: Some("owner".into()),
+            reason: None,
+        };
+        let err =
+            validate_tunable_override(&decl, &dev_loosen, &group_lock, &["group-prod".into()])
+                .unwrap_err();
+        assert_eq!(CodedError::from(err).code, CODE_DETECT_LOCKED_TUNABLE);
+
+        let user_ov = TunableLayerOverride {
+            layer: LayerKind::User,
+            scope_id: Some("u-1".into()),
+            ..dev_loosen
+        };
+        assert_eq!(
+            CodedError::from(validate_tunable_override(&decl, &user_ov, &[], &[]).unwrap_err())
+                .code,
+            CODE_DETECT_INVALID_TUNABLE
+        );
+
+        let sibling_overrides = vec![
+            TunableLayerOverride {
+                org_id: "org-1".into(),
+                rule_id: "grdr.destructive.mass-change".into(),
+                name: "count_threshold".into(),
+                layer: LayerKind::Group,
+                scope_id: Some("group-a".into()),
+                value: TunableValue::Integer(80),
+                lock: LayerLock::Default,
+                updated_by: None,
+                reason: None,
+            },
+            TunableLayerOverride {
+                org_id: "org-1".into(),
+                rule_id: "grdr.destructive.mass-change".into(),
+                name: "count_threshold".into(),
+                layer: LayerKind::Group,
+                scope_id: Some("group-b".into()),
+                value: TunableValue::Integer(100),
+                lock: LayerLock::Locked,
+                updated_by: None,
+                reason: None,
+            },
+            TunableLayerOverride {
+                org_id: "org-1".into(),
+                rule_id: "grdr.destructive.mass-change".into(),
+                name: "count_threshold".into(),
+                layer: LayerKind::Device,
+                scope_id: Some("dev-1".into()),
+                value: TunableValue::Integer(150),
+                lock: LayerLock::Default,
+                updated_by: None,
+                reason: None,
+            },
+        ];
+        let resolved = resolve_rule_tunables(
+            "grdr.destructive.mass-change",
+            "Mass change",
+            std::slice::from_ref(&decl),
+            &sibling_overrides,
+            "org-1",
+            &["group-a".into(), "group-b".into()],
+            Some("dev-1"),
+        );
+        assert_eq!(resolved[0].effective_value, TunableValue::Integer(80));
+        assert_eq!(resolved[0].lock, LayerLock::Locked);
     }
 }

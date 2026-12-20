@@ -3,13 +3,116 @@
 
 //! Confirmation requirement lookup and canonical JSON encoding for confirmation digests.
 
-use grdr_proto::common::ConfirmClass;
+use grdr_proto::api::policy::SetRuleTunableRequest;
+use grdr_proto::api::response::{
+    CreateSuppressionRequest, DeleteSuppressionRequest, RenewSuppressionRequest,
+};
+use grdr_proto::common::{ConfirmClass, MethodDescriptor};
 
 use crate::confirm::{
     CODE_CONFIRM_CONSEQUENCE_REQUIRED, CODE_CONFIRM_PROPOSE_REQUIRED, CODE_CONFIRM_QUORUM_REQUIRED,
-    CODE_CONFIRM_TYPED_REQUIRED,
+    CODE_CONFIRM_TYPED_REQUIRED, ConfirmRequestTarget,
 };
 use crate::confirm_targets::{ConfirmGate, ConfirmRequirement};
+
+impl ConfirmRequestTarget for CreateSuppressionRequest {
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        let mut scope_parts = Vec::new();
+        if let Some(scope) = &self.scope {
+            if scope
+                .observable
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                scope_parts.push("observable");
+            }
+            if scope
+                .agent_type
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                scope_parts.push("agent");
+            }
+            if scope
+                .group_id
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                scope_parts.push("group");
+            }
+            if scope
+                .device_id
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                scope_parts.push("device");
+            }
+        }
+        let expiry = self
+            .expires_at
+            .as_ref()
+            .and_then(|t| jiff::Timestamp::new(t.seconds, t.nanos).ok())
+            .map_or_else(|| "unspecified expiry".to_owned(), |t| t.to_string());
+        format!(
+            "Suppress rule {} (scope: {}) until {} ({} char justification)",
+            self.rule_id,
+            if scope_parts.is_empty() {
+                "none".to_owned()
+            } else {
+                scope_parts.join("+")
+            },
+            expiry,
+            self.justification.trim().chars().count()
+        )
+    }
+}
+
+impl ConfirmRequestTarget for RenewSuppressionRequest {
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        let expiry = self
+            .expires_at
+            .as_ref()
+            .and_then(|t| jiff::Timestamp::new(t.seconds, t.nanos).ok())
+            .map_or_else(|| "unspecified expiry".to_owned(), |t| t.to_string());
+        format!(
+            "Renew suppression {} until {} ({} char justification)",
+            self.suppression_id,
+            expiry,
+            self.justification.trim().chars().count()
+        )
+    }
+}
+
+impl ConfirmRequestTarget for DeleteSuppressionRequest {
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        format!(
+            "Remove suppression {} so matching findings fire again",
+            self.suppression_id
+        )
+    }
+}
+
+impl ConfirmRequestTarget for SetRuleTunableRequest {
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        let action = if self.reset.unwrap_or(false) {
+            "reset to inherited"
+        } else if self.locked {
+            "set (locked)"
+        } else {
+            "set (unlocked)"
+        };
+        let scope = self
+            .scope_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("all");
+        format!(
+            "Tunable {} on rule {} at layer {} (scope: {}): {}",
+            self.name, self.rule_id, self.layer, scope, action
+        )
+    }
+}
 
 const fn confirm_req(
     gate: ConfirmGate,

@@ -32,9 +32,8 @@ type RenewState =
   | { kind: "saving"; target: Suppression }
   | { kind: "failed"; target: Suppression; days: string; justification: string; message: string };
 
-function describeScope(scope: Suppression["scope"]): string {
+function describeScopeQualifiers(scope: Suppression["scope"]): string {
   const parts: string[] = [];
-  if (scope.observable) parts.push(scope.observable);
   if (scope.agent_type) parts.push(`agent ${scope.agent_type}`);
   if (scope.group_id) parts.push(`group ${scope.group_id}`);
   if (scope.device_id) parts.push(`device ${scope.device_id}`);
@@ -55,11 +54,14 @@ export function SuppressionsCard({
   onOpenEntity?: (target: EntityTarget) => void;
 }) {
   const [list, setList] = useState<ListState>({ kind: "loading" });
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<Suppression | null>(null);
   const [renew, setRenew] = useState<RenewState>({ kind: "closed" });
 
   const load = useCallback(async () => {
     try {
       setList({ kind: "ready", items: await api.listSuppressions() });
+      setActionError(null);
     } catch {
       setList({ kind: "failed", message: "Could not load suppressions. Reload to try again." });
     }
@@ -70,14 +72,15 @@ export function SuppressionsCard({
   }, [load, refreshKey]);
 
   async function remove(item: Suppression) {
+    setConfirmRemove(null);
     try {
       await api.deleteSuppression(item.suppression_id, "Removed from the suppressions list");
+      setActionError(null);
       await load();
     } catch (err) {
-      setList({
-        kind: "failed",
-        message: err instanceof Error ? err.message : "Could not remove the suppression.",
-      });
+      setActionError(
+        err instanceof Error ? err.message : "Could not remove the suppression.",
+      );
     }
   }
 
@@ -109,9 +112,10 @@ export function SuppressionsCard({
       <VStack gap={3}>
         <Heading level={2}>Suppressions</Heading>
         <Text size="sm" color="secondary">
-          Each suppression silences one rule for one case until it expires. Matches are still
+          Each suppression silences one rule for one finding until it expires. Matches are still
           counted.
         </Text>
+        {actionError && <Banner status="error" title={actionError} collapsible={false} role="alert" />}
         {list.kind === "failed" && <Banner status="error" title={list.message} collapsible={false} />}
         {list.kind === "loading" && <Text color="secondary">Loading suppressions...</Text>}
         {list.kind === "ready" && list.items.length === 0 && (
@@ -135,7 +139,10 @@ export function SuppressionsCard({
                     <td data-label="Rule and scope">
                       <VStack gap={1}>
                         <EntityLink kind="rule" id={item.rule_id} label={item.rule_id} compact onSelect={onOpenEntity} />
-                        <Quoted text={describeScope(item.scope)} />
+                        {item.scope.observable && <Quoted text={item.scope.observable} />}
+                        {describeScopeQualifiers(item.scope) && (
+                          <Text size="sm" color="secondary">{describeScopeQualifiers(item.scope)}</Text>
+                        )}
                         <Text size="sm" color="secondary">{item.justification}</Text>
                       </VStack>
                     </td>
@@ -163,7 +170,7 @@ export function SuppressionsCard({
                           variant="ghost"
                           icon={<GrdrIcon name="x" size={12} />}
                           label="Remove"
-                          onClick={() => void remove(item)}
+                          onClick={() => setConfirmRemove(item)}
                         />
                       </HStack>
                     </td>
@@ -174,6 +181,29 @@ export function SuppressionsCard({
           </div>
         )}
       </VStack>
+      <Dialog
+        isOpen={confirmRemove !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmRemove(null);
+        }}
+        purpose="required"
+        width={420}
+        padding={4}
+        aria-label="Remove suppression"
+      >
+        {confirmRemove && (
+          <VStack gap={3}>
+            <Heading level={2}>Remove suppression</Heading>
+            <Text size="sm" color="secondary">
+              {`Matching findings for ${confirmRemove.rule_id} will fire again immediately.`}
+            </Text>
+            <HStack justify="end" gap={2}>
+              <Button variant="secondary" size="sm" label="Cancel" onClick={() => setConfirmRemove(null)} />
+              <Button variant="primary" size="sm" label="Remove" onClick={() => void remove(confirmRemove)} />
+            </HStack>
+          </VStack>
+        )}
+      </Dialog>
       <Dialog
         isOpen={renew.kind !== "closed"}
         onOpenChange={(open) => {

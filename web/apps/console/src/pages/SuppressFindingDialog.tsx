@@ -20,6 +20,7 @@ import {
 const EXPIRY_DAY_OPTIONS = [7, 30, 90];
 const DEFAULT_EXPIRY_DAYS = 30;
 const SECONDS_PER_DAY = 86_400;
+const CLOCK_SKEW_BUFFER_SECS = 60;
 
 type ScopeChoice = "target-on-device" | "target-anywhere" | "agent-on-device" | "device";
 
@@ -63,11 +64,11 @@ export function SuppressFindingDialog({
   const [state, setState] = useState<DialogState>({ kind: "editing" });
 
   useEffect(() => {
-    setChoice("target-on-device");
+    setChoice(finding?.target?.trim() ? "target-on-device" : "device");
     setDays(String(DEFAULT_EXPIRY_DAYS));
     setJustification("");
     setState({ kind: "editing" });
-  }, [finding?.id]);
+  }, [finding?.id, finding?.target]);
 
   const scopeOptions = useMemo(
     () =>
@@ -84,7 +85,11 @@ export function SuppressFindingDialog({
     if (!finding?.rule_id || !canSubmit) return;
     setState({ kind: "submitting" });
     try {
-      const expires = new Date(Date.now() + Number(days) * SECONDS_PER_DAY * 1000);
+      const durationSecs = Math.max(
+        CLOCK_SKEW_BUFFER_SECS,
+        Number(days) * SECONDS_PER_DAY - CLOCK_SKEW_BUFFER_SECS,
+      );
+      const expires = new Date(Date.now() + durationSecs * 1000);
       await api.createSuppression({
         rule_id: finding.rule_id,
         scope: scopeFor(choice, finding),
@@ -115,7 +120,7 @@ export function SuppressFindingDialog({
       {finding && (
         <VStack gap={3}>
           <HStack justify="between" align="start">
-            <Heading level={2}>Suppress this rule for one case</Heading>
+            <Heading level={2}>Suppress this rule for one finding</Heading>
             <IconButton
               label="Close"
               icon={<GrdrIcon name="x" size={14} />}

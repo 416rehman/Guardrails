@@ -5,6 +5,7 @@ use jiff::Timestamp;
 
 use grdr_core::detect::tunables::TunableValue;
 use grdr_core::session::tunables::mass_change_limits_from_ruleset;
+use grdr_model::error::CODE_UNAUTHORIZED;
 use grdr_model::{
     ActionClass, ControlPoint, DecisionReceipt, LayerKind, ProtoTimestamp, SuppressionScope,
     Verdict,
@@ -341,5 +342,264 @@ async fn locked_upper_layer_value_cannot_be_loosened_lower_down() {
         )
         .await
         .expect("tightening below a lock is allowed");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn provider_author() -> AuthContext {
+    AuthContext {
+        principal_id: "provider@msp.example".to_owned(),
+        tenant_id: ORG.to_owned(),
+        plane: AuthPlane::Console,
+        kind: PrincipalKind::Person,
+        roles: vec!["provider-policy-technician".to_owned()],
+        token_scopes: None,
+        sponsor: None,
+        confirmation: ConfirmAssertion::ConfirmedIntent,
+    }
+}
+
+#[tokio::test]
+async fn round2_enforces_owner_approver_baseline_duplicate_pruning_and_p8_audit() {
+    let (state, dir) = store();
+    let resp = responder();
+
+    let mut spoof_owner = suppression_input(credential_scope("dev-a"), in_days(14));
+    spoof_owner.owner = Some("someone-else@acme.example".into());
+    let err = state
+        .create_suppression(&resp, spoof_owner)
+        .await
+        .expect_err("owner mismatch refused");
+    assert_eq!(err.code, CODE_UNAUTHORIZED);
+
+    let mut self_approve = suppression_input(credential_scope("dev-a"), in_days(14));
+    self_approve.approver_id = Some(resp.principal_id.clone());
+    let err = state
+        .create_suppression(&resp, self_approve)
+        .await
+        .expect_err("self-approval refused");
+    assert_eq!(err.code, "GRDR-DETECT-0008");
+
+    let baseline_err = state
+        .create_suppression(
+            &resp,
+            CreateSuppressionInput {
+                rule_id: "essentials.control-files.write".into(),
+                scope: credential_scope("dev-a"),
+                justification: "must refuse baseline".into(),
+                expires_at: in_days(14),
+                owner: None,
+                approver_id: None,
+            },
+        )
+        .await
+        .expect_err("baseline rule cannot be suppressed");
+    assert_eq!(baseline_err.code, "GRDR-DETECT-0008");
+
+    let mut with_approver = suppression_input(credential_scope("dev-a"), in_days(14));
+    with_approver.approver_id = Some("lead@acme.example".into());
+    with_approver.justification = "secret-marker-justification".into();
+    let created = state
+        .create_suppression(&resp, with_approver)
+        .await
+        .expect("create");
+    let dup_err = state
+        .create_suppression(
+            &resp,
+            suppression_input(credential_scope("dev-a"), in_days(20)),
+        )
+        .await
+        .expect_err("duplicate active scope refused");
+    assert_eq!(dup_err.code, "GRDR-DETECT-0008");
+
+    let renewed = state
+        .renew_suppression(
+            &resp,
+            RenewSuppressionInput {
+                suppression_id: created.suppression_id.clone(),
+                expires_at: in_days(21),
+                justification: "renew-marker-text".into(),
+                approver_id: None,
+            },
+        )
+        .await
+        .expect("renew");
+    assert!(
+        renewed.approver_id.is_none(),
+        "prior approver must not silently carry forward on renewal"
+    );
+
+    {
+        let mut guard = state.inner.write().await;
+        let expired_other = grdr_model::Suppression {
+            suppression_id: "sup_other_expired".into(),
+            org_id: "org-other".into(),
+            rule_id: RULE.into(),
+            scope_digest: "deadbeef".into(),
+            owner: "other@example".into(),
+            justification: "old".into(),
+            expires_at: Some(ProtoTimestamp {
+                seconds: Timestamp::now().as_second() - 3600,
+                nanos: 0,
+            }),
+            scope: Some(credential_scope("dev-x")),
+            created_at: None,
+            renewed_at: None,
+            renewal_count: 0,
+            suppressed_count: 0,
+            last_matched_at: None,
+            approver_id: None,
+        };
+        guard.respond.suppressions.push(expired_other);
+        let audit_text: String = guard
+            .audit
+            .iter()
+            .map(|a| a.summary.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!audit_text.contains(".aws/credentials"));
+        assert!(!audit_text.contains("secret-marker-justification"));
+        assert!(!audit_text.contains("renew-marker-text"));
+    }
+    state
+        .create_suppression(
+            &resp,
+            suppression_input(credential_scope("dev-z"), in_days(14)),
+        )
+        .await
+        .expect("create in ORG");
+    {
+        let guard = state.inner.read().await;
+        assert!(
+            guard
+                .respond
+                .suppressions
+                .iter()
+                .any(|s| s.suppression_id == "sup_other_expired"),
+            "ORG pruning must never delete another tenant's records"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn round2_provider_auth_user_refusal_device_groups_and_disk_reload() {
+    let (state, dir) = store();
+    let tenant_author = author();
+    let provider = provider_author();
+    let err = state
+        .set_rule_tunable(
+            &tenant_author,
+            SetRuleTunableInput {
+                rule_id: MASS_CHANGE.into(),
+                name: "count_threshold".into(),
+                layer: LayerKind::Provider,
+                scope_id: None,
+                value: Some(TunableValue::Integer(150)),
+                locked: true,
+                reason: None,
+            },
+        )
+        .await
+        .expect_err("tenant author cannot write provider layer");
+    assert_eq!(err.code, CODE_UNAUTHORIZED);
+
+    state
+        .set_rule_tunable(
+            &provider,
+            SetRuleTunableInput {
+                rule_id: MASS_CHANGE.into(),
+                name: "count_threshold".into(),
+                layer: LayerKind::Provider,
+                scope_id: None,
+                value: Some(TunableValue::Integer(150)),
+                locked: true,
+                reason: Some("secret-tunable-note".into()),
+            },
+        )
+        .await
+        .expect("provider technician may write provider layer");
+
+    let user_err = state
+        .set_rule_tunable(
+            &tenant_author,
+            SetRuleTunableInput {
+                rule_id: MASS_CHANGE.into(),
+                name: "count_threshold".into(),
+                layer: LayerKind::User,
+                scope_id: Some("u-1".into()),
+                value: Some(TunableValue::Integer(100)),
+                locked: false,
+                reason: None,
+            },
+        )
+        .await
+        .expect_err("user layer refused");
+    assert_eq!(user_err.code, "GRDR-DETECT-0009");
+
+    {
+        let mut guard = state.inner.write().await;
+        guard
+            .respond
+            .device_groups
+            .insert(format!("{ORG}::dev-g"), vec!["group-ml".into()]);
+        assert!(!guard.audit[0].summary.contains("secret-tunable-note"));
+    }
+    state
+        .set_rule_tunable(
+            &tenant_author,
+            SetRuleTunableInput {
+                rule_id: MASS_CHANGE.into(),
+                name: "count_threshold".into(),
+                layer: LayerKind::Group,
+                scope_id: Some("group-ml".into()),
+                value: Some(TunableValue::Integer(120)),
+                locked: true,
+                reason: None,
+            },
+        )
+        .await
+        .expect("tighter group lock");
+    let dev_err = state
+        .set_rule_tunable(
+            &tenant_author,
+            SetRuleTunableInput {
+                rule_id: MASS_CHANGE.into(),
+                name: "count_threshold".into(),
+                layer: LayerKind::Device,
+                scope_id: Some("dev-g".into()),
+                value: Some(TunableValue::Integer(140)),
+                locked: false,
+                reason: None,
+            },
+        )
+        .await
+        .expect_err("device cannot loosen locked member group");
+    assert_eq!(dev_err.code, "GRDR-DETECT-0010");
+
+    state
+        .create_suppression(
+            &responder(),
+            suppression_input(credential_scope("dev-g"), in_days(14)),
+        )
+        .await
+        .expect("persisted suppression");
+    drop(state);
+
+    let reloaded = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("reload");
+    assert_eq!(
+        reloaded
+            .list_suppressions(ORG, Some(RULE), false)
+            .await
+            .len(),
+        1
+    );
+    let tunables = reloaded
+        .list_rule_tunables(ORG, Some(MASS_CHANGE), None, Some("dev-g"))
+        .await;
+    let count = tunables
+        .iter()
+        .find(|t| t.name == "count_threshold")
+        .expect("reloaded tunable");
+    assert_eq!(count.effective_value, TunableValue::Integer(120));
     let _ = std::fs::remove_dir_all(dir);
 }

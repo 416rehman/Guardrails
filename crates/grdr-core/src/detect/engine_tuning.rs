@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use grdr_model::Suppression;
+use jiff::Timestamp;
 
 use crate::detect::suppression::{
     SuppressionMatchInput, match_and_count_suppression, observable_matches,
@@ -23,6 +24,9 @@ pub struct EngineTuningState {
     pub suppressions: Vec<Suppression>,
     pub tunable_overrides: Vec<TunableLayerOverride>,
     pub device_groups: BTreeMap<String, Vec<String>>,
+    /// Server wall clock for suppression expiry evaluation; falls back to `ev.observed_at` only in
+    /// standalone unit tests that do not set it.
+    pub clock_now: Option<Timestamp>,
 }
 
 impl EngineTuningState {
@@ -36,6 +40,24 @@ impl EngineTuningState {
 
     pub fn set_device_groups(&mut self, device_id: impl Into<String>, groups: Vec<String>) {
         self.device_groups.insert(device_id.into(), groups);
+    }
+
+    pub fn set_clock_now(&mut self, now: Timestamp) {
+        self.clock_now = Some(now);
+    }
+
+    #[must_use]
+    pub fn max_override_timespan_secs(&self) -> i64 {
+        self.tunable_overrides
+            .iter()
+            .filter_map(|ov| match (&ov.name, &ov.value) {
+                (name, TunableValue::DurationSecs(secs)) if name == "timespan_secs" => {
+                    i64::try_from(*secs).ok()
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
     }
 
     #[must_use]
@@ -69,7 +91,7 @@ impl EngineTuningState {
             agent_type: ev.agent_name,
             device_id: ev.device_id,
             group_ids: groups,
-            observed_at: ev.observed_at,
+            observed_at: self.clock_now.unwrap_or(ev.observed_at),
         };
         let Some(matched) = match_and_count_suppression(&mut self.suppressions, &input) else {
             return false;
@@ -124,7 +146,12 @@ impl EngineTuningState {
                 continue;
             }
             let candidate = match field.as_deref() {
-                Some(f) => ev.fields.get(f).copied().unwrap_or(ev.target),
+                Some(f) => {
+                    let Some(val) = ev.fields.get(f).copied() else {
+                        continue;
+                    };
+                    val
+                }
                 None => ev.target,
             };
             if items.iter().any(|item| observable_matches(item, candidate)) {

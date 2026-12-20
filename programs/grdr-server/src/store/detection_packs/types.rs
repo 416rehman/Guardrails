@@ -3,7 +3,7 @@
 
 //! State types and pure helpers for installed detection packs, layer modes, and 7-day simulated counts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -78,8 +78,12 @@ pub struct DetectionPacksState {
     /// Per-organisation detect state; persisted in tenant-scoped KV rows, never in the shared row.
     #[serde(skip)]
     pub detect: BTreeMap<String, OrgDetectState>,
-    #[serde(default)]
+    /// Per-organisation rule tunable overrides; persisted in tenant-scoped KV rows, never in the shared row.
+    #[serde(skip)]
     pub tunable_overrides: Vec<TunableLayerOverride>,
+    /// Structural index of organisations with persisted suppressions or rule tunables.
+    #[serde(default)]
+    pub org_tuning_index: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

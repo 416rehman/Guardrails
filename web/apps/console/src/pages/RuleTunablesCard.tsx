@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type RuleTunable, type TunableLayer, type TunableValue } from "@grdr/api";
 import { EntityLink, type EntityTarget } from "@grdr/kit";
-import { Badge, Banner, Button, Card, Dialog, GrdrIcon, GrdrSelect, Heading, HStack, Text, TextInput, VStack } from "@grdr/ui";
+import { Badge, Banner, Button, Card, CheckboxInput, Dialog, GrdrIcon, GrdrSelect, Heading, HStack, Text, TextInput, VStack } from "@grdr/ui";
 
 const EDITABLE_LAYERS: { value: TunableLayer; label: string }[] = [
   { value: "org", label: "Whole organisation" },
@@ -18,9 +18,9 @@ type ListState =
 
 type EditState =
   | { kind: "closed" }
-  | { kind: "editing"; tunable: RuleTunable; layer: TunableLayer; scopeId: string; raw: string; reason: string }
+  | { kind: "editing"; tunable: RuleTunable; layer: TunableLayer; scopeId: string; raw: string; locked: boolean; reason: string }
   | { kind: "saving"; tunable: RuleTunable }
-  | { kind: "failed"; tunable: RuleTunable; layer: TunableLayer; scopeId: string; raw: string; reason: string; message: string };
+  | { kind: "failed"; tunable: RuleTunable; layer: TunableLayer; scopeId: string; raw: string; locked: boolean; reason: string; message: string };
 
 export function formatTunableValue(value: TunableValue): string {
   switch (value.kind) {
@@ -74,10 +74,26 @@ export function RuleTunablesCard({
   }, [load]);
 
   async function save(state: Extract<EditState, { kind: "editing" | "failed" }>, reset: boolean) {
+    if (state.layer !== "org" && state.scopeId.trim() === "") {
+      setEdit({ ...state, kind: "failed", message: "Enter a group or device ID." });
+      return;
+    }
     const value = reset ? null : parseTunableInput(state.tunable.default_value, state.raw);
     if (!reset && !value) {
       setEdit({ ...state, kind: "failed", message: "Enter a whole number, or a comma-separated list." });
       return;
+    }
+    if (!reset && value && value.kind !== "list") {
+      const min = state.tunable.min_bound;
+      const max = state.tunable.max_bound;
+      if ((min !== null && value.value < min) || (max !== null && value.value > max)) {
+        setEdit({
+          ...state,
+          kind: "failed",
+          message: `Enter a value between ${min ?? 0} and ${max ?? "the limit"}.`,
+        });
+        return;
+      }
     }
     setEdit({ kind: "saving", tunable: state.tunable });
     try {
@@ -87,6 +103,7 @@ export function RuleTunablesCard({
         layer: state.layer,
         scope_id: state.layer === "org" ? undefined : state.scopeId.trim(),
         value: value ?? undefined,
+        locked: reset ? false : state.locked,
         reset,
         reason: state.reason.trim() || undefined,
       });
@@ -161,9 +178,10 @@ export function RuleTunablesCard({
                           setEdit({
                             kind: "editing",
                             tunable: item,
-                            layer: "org",
-                            scopeId: "",
+                            layer: item.source_layer === "group" || item.source_layer === "device" ? item.source_layer : "org",
+                            scopeId: item.scope_id ?? "",
                             raw: rawFor(item.effective_value),
+                            locked: item.locked,
                             reason: "",
                           })
                         }
@@ -219,6 +237,11 @@ export function RuleTunablesCard({
                   value={form.reason}
                   onChange={(reason) => setEdit({ ...form, kind: "editing", reason })}
                   width="100%"
+                />
+                <CheckboxInput
+                  label="Lock against loosening at lower layers"
+                  value={form.locked}
+                  onChange={(locked) => setEdit({ ...form, kind: "editing", locked })}
                 />
               </>
             )}
