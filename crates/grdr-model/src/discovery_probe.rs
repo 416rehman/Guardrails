@@ -44,6 +44,9 @@ pub struct CatalogueRoutePlan {
     pub probes: Vec<RouteProbe>,
     /// Model hosts of every catalogued agent, lower case.
     pub llm_hosts: Vec<String>,
+    /// Command-line markers of catalogued agents for local matching before IPC.
+    #[serde(default)]
+    pub cmdline_markers: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +127,16 @@ pub enum CataloguePackKind {
     Catalogue,
     /// An organisation's entries: add types, never modify a global entry.
     OrgCatalogue,
+}
+
+impl CataloguePackKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Catalogue => "catalogue",
+            Self::OrgCatalogue => "org-catalogue",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

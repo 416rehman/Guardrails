@@ -22,7 +22,7 @@ pub(crate) fn extract_yaml_mcp_servers(
     config_path: &Path,
     out: &mut Vec<McpServerEntry>,
 ) -> Result<(), String> {
-    let root = parse_yaml(raw).map_err(|err| err.to_string())?;
+    let root = parse_yaml(raw).map_err(|err| structural_yaml_error(&err.0))?;
     let servers = std::iter::once(preferred_key)
         .chain(FALLBACK_KEYS)
         .filter(|key| !key.is_empty())
@@ -50,10 +50,28 @@ pub(crate) fn extract_yaml_mcp_servers(
             source_agent: source_agent.to_owned(),
             source_agents: vec![source_agent.to_owned()],
             config_path: display_path(config_path),
-            pinned: cfg.get("digest").is_some() || cfg.get("sha256").is_some(),
+            pinned: is_non_empty_yaml_str(cfg.get("digest"))
+                || is_non_empty_yaml_str(cfg.get("sha256")),
         });
     }
     Ok(())
+}
+
+fn is_non_empty_yaml_str(val: Option<&YamlValue>) -> bool {
+    val.and_then(YamlValue::as_str)
+        .is_some_and(|text| !text.trim().is_empty())
+}
+
+fn structural_yaml_error(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let line = lower.split_once("line ").and_then(|(_, rest)| {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        (!digits.is_empty()).then_some(digits)
+    });
+    match line {
+        Some(num) => format!("invalid YAML syntax at line {num}"),
+        None => "invalid YAML syntax".to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -102,8 +120,27 @@ mod tests {
     fn config_without_servers_yields_none_and_bad_yaml_is_an_error() {
         assert!(servers("name: cfg\nmodels: []\n", "mcpServers").is_empty());
         let mut out = Vec::new();
-        assert!(
-            extract_yaml_mcp_servers("a: [unclosed", "", "x", Path::new("p"), &mut out).is_err()
+        let err = extract_yaml_mcp_servers(
+            "secret_line: [unclosed_CANARY_TOKEN",
+            "",
+            "x",
+            Path::new("p"),
+            &mut out,
+        )
+        .expect_err("bad yaml");
+        assert!(!err.contains("CANARY_TOKEN"), "{err}");
+    }
+
+    #[test]
+    fn empty_or_non_string_digest_is_not_pinned() {
+        let found = servers(
+            "mcpServers:\n  a:\n    command: npx\n    digest: \"\"\n  b:\n    command: npx\n    sha256: null\n  c:\n    command: npx\n    digest: true\n  d:\n    command: npx\n    sha256: abc123\n",
+            "mcpServers",
         );
+        assert_eq!(found.len(), 4);
+        assert!(!found[0].pinned);
+        assert!(!found[1].pinned);
+        assert!(!found[2].pinned);
+        assert!(found[3].pinned);
     }
 }

@@ -84,7 +84,7 @@ pub(crate) fn scan_route_set(
                         fs,
                         warnings,
                     ) {
-                        out.absorb(resolved_path(&target), kind_tag(spec.kind), entry);
+                        out.absorb(resolved_path(fs, &target), kind_tag(spec.kind), entry);
                     }
                 }
             }
@@ -143,7 +143,7 @@ fn scan_dir_children(
             fs,
             warnings,
         ) {
-            out.absorb(resolved_path(&child_path), kind_tag(spec.kind), entry);
+            out.absorb(resolved_path(fs, &child_path), kind_tag(spec.kind), entry);
         }
     }
 }
@@ -195,7 +195,7 @@ fn scan_markdown_children(
             fs,
             warnings,
         ) {
-            out.absorb(resolved_path(&child_path), kind_tag(spec.kind), entry);
+            out.absorb(resolved_path(fs, &child_path), kind_tag(spec.kind), entry);
         }
     }
 }

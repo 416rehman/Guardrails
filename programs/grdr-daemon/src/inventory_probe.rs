@@ -16,8 +16,12 @@ use grdr_model::discovery_probe::{
     CatalogueRoutePlan, DiscoveryProbeFile, DiscoveryProbeSnapshot, ProbeEntry, ProbeKind,
     ProbeRoot, RouteProbe,
 };
+use grdr_peer_os::fs_open::{
+    OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_dir, open_nofollow_file,
+};
 use grdr_ports::validate_safe_rel_path;
 use grdr_schema::limits::EndpointDiscoveryLimits;
+use grdr_store_local::fs_hardening::is_symlink_or_reparse;
 
 /// The roots probe paths hang from on this machine.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,25 +40,29 @@ struct Budget {
     entries_left: usize,
     bytes_left: usize,
     max_depth: usize,
+    max_rel_path_len: usize,
+    max_dir_entries_per_walk: usize,
     truncated: bool,
 }
 
-/// One visited path: its location under the root, and whether it is a directory.
+/// One opened, validated path: its location under the root, handle, and metadata from that handle.
 struct Visit<'a> {
     root: ProbeRoot,
     rel_path: &'a str,
-    abs_path: &'a Path,
     is_dir: bool,
+    file: Option<fs::File>,
     meta: &'a fs::Metadata,
 }
 
 impl ProbeRoots {
-    /// The home and application-data directories of the account the daemon runs as.
+    /// The home and application-data directories of the account the daemon runs as, keeping only
+    /// absolute, traversal-free, non-symlink directories.
     pub(crate) fn from_environment() -> Self {
         let env_dir = |key: &str| {
             std::env::var_os(key)
                 .map(PathBuf::from)
                 .filter(|path| !path.as_os_str().is_empty())
+                .and_then(validate_probe_root)
         };
         Self {
             home: env_dir("HOME").or_else(|| env_dir("USERPROFILE")),
@@ -68,6 +76,16 @@ impl ProbeRoots {
             ProbeRoot::AppData => self.appdata.as_deref(),
         }
     }
+}
+
+fn validate_probe_root(path: PathBuf) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    check_no_ancestor_symlinks(&path).ok()?;
+    let handle = open_nofollow_dir(&path).ok()?;
+    let meta = handle.metadata().ok()?;
+    (!is_symlink_or_reparse(&meta) && meta.is_dir()).then_some(path)
 }
 
 /// Copies what the plan names into a snapshot, within the discovery limits.
@@ -90,7 +108,10 @@ pub(crate) fn capture(
             });
             return true;
         }
-        let Some(bytes) = read_within(visit.abs_path, visit.meta.len(), budget) else {
+        let Some(file) = visit.file.take() else {
+            return false;
+        };
+        let Some(bytes) = read_within(file, visit.meta.len(), budget) else {
             return false;
         };
         snapshot.files.push(DiscoveryProbeFile {
@@ -140,6 +161,8 @@ impl Budget {
             entries_left: limits.max_probe_files,
             bytes_left: limits.max_probe_total_bytes,
             max_depth: limits.max_probe_depth,
+            max_rel_path_len: limits.max_rel_path_len,
+            max_dir_entries_per_walk: limits.max_dir_entries_per_walk,
             truncated: false,
         }
     }
@@ -163,13 +186,18 @@ fn walk_plan(
     roots: &ProbeRoots,
     limits: &EndpointDiscoveryLimits,
     budget: &mut Budget,
-    mut visit: impl FnMut(&Visit<'_>, &mut Budget) -> bool,
+    mut visit: impl FnMut(&mut Visit<'_>, &mut Budget) -> bool,
 ) {
     for probe in plan.probes.iter().take(limits.max_watched_routes) {
         let Some(root_dir) = roots.dir(probe.root) else {
             continue;
         };
-        if validate_safe_rel_path(&probe.rel_path, false, false, false).is_err() {
+        if validate_probe_root(root_dir.to_path_buf()).is_none() {
+            continue;
+        }
+        if probe.rel_path.len() > budget.max_rel_path_len
+            || validate_safe_rel_path(&probe.rel_path, false, false, false).is_err()
+        {
             continue;
         }
         walk_probe(root_dir, probe, budget, &mut visit);
@@ -180,58 +208,29 @@ fn walk_probe(
     root_dir: &Path,
     probe: &RouteProbe,
     budget: &mut Budget,
-    visit: &mut impl FnMut(&Visit<'_>, &mut Budget) -> bool,
+    visit: &mut impl FnMut(&mut Visit<'_>, &mut Budget) -> bool,
 ) {
     let abs_path = root_dir.join(&probe.rel_path);
-    let Ok(meta) = fs::symlink_metadata(&abs_path) else {
+    if check_no_ancestor_symlinks(&abs_path).is_err() {
+        return;
+    }
+    let Ok(pre) = fs::symlink_metadata(&abs_path) else {
         return;
     };
-    match (probe.kind, meta.is_dir(), meta.is_file()) {
-        (ProbeKind::File, _, true) => {
-            visit_entry(
-                probe.root,
-                &probe.rel_path,
-                &abs_path,
-                &meta,
-                false,
-                budget,
-                visit,
-            );
+    if is_symlink_or_reparse(&pre) {
+        return;
+    }
+    match (probe.kind, pre.is_dir(), pre.is_file()) {
+        (ProbeKind::File | ProbeKind::Tree, _, true) => {
+            visit_file_nofollow(probe.root, &probe.rel_path, &abs_path, budget, visit);
         }
         (ProbeKind::Dir, true, _) => {
-            visit_entry(
-                probe.root,
-                &probe.rel_path,
-                &abs_path,
-                &meta,
-                true,
-                budget,
-                visit,
-            );
+            visit_dir_nofollow(probe.root, &probe.rel_path, &abs_path, budget, visit);
         }
-        (ProbeKind::Tree, true, _) => {
-            if visit_entry(
-                probe.root,
-                &probe.rel_path,
-                &abs_path,
-                &meta,
-                true,
-                budget,
-                visit,
-            ) {
-                walk_tree(probe.root, &probe.rel_path, &abs_path, 1, budget, visit);
-            }
-        }
-        (ProbeKind::Tree, _, true) => {
-            visit_entry(
-                probe.root,
-                &probe.rel_path,
-                &abs_path,
-                &meta,
-                false,
-                budget,
-                visit,
-            );
+        (ProbeKind::Tree, true, _)
+            if visit_dir_nofollow(probe.root, &probe.rel_path, &abs_path, budget, visit) =>
+        {
+            walk_tree(probe.root, &probe.rel_path, &abs_path, 1, budget, visit);
         }
         _ => {}
     }
@@ -243,27 +242,49 @@ fn walk_tree(
     abs_dir: &Path,
     depth: usize,
     budget: &mut Budget,
-    visit: &mut impl FnMut(&Visit<'_>, &mut Budget) -> bool,
+    visit: &mut impl FnMut(&mut Visit<'_>, &mut Budget) -> bool,
 ) {
     if depth > budget.max_depth {
         budget.truncated = true;
         return;
     }
+    if check_no_ancestor_symlinks(abs_dir).is_err() || open_nofollow_dir(abs_dir).is_err() {
+        return;
+    }
     let Ok(listing) = fs::read_dir(abs_dir) else {
         return;
     };
-    let mut names: Vec<_> = listing
-        .filter_map(Result::ok)
-        .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
-        .collect();
-    names.sort();
-    for (name, abs_path) in names {
-        let Ok(meta) = fs::symlink_metadata(&abs_path) else {
+    let mut names = Vec::new();
+    for (idx, item) in listing.enumerate() {
+        if idx >= budget.max_dir_entries_per_walk {
+            budget.truncated = true;
+            break;
+        }
+        let Ok(entry) = item else {
             continue;
         };
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        names.push((name, entry.path()));
+    }
+    names.sort();
+    for (name, abs_path) in names {
         let rel_path = format!("{rel_dir}/{name}");
-        if meta.is_dir() {
-            if visit_entry(root, &rel_path, &abs_path, &meta, true, budget, visit) {
+        if rel_path.len() > budget.max_rel_path_len
+            || validate_safe_rel_path(&rel_path, false, false, false).is_err()
+        {
+            budget.truncated = true;
+            continue;
+        }
+        let Ok(pre) = fs::symlink_metadata(&abs_path) else {
+            continue;
+        };
+        if is_symlink_or_reparse(&pre) {
+            continue;
+        }
+        if pre.is_dir() {
+            if visit_dir_nofollow(root, &rel_path, &abs_path, budget, visit) {
                 walk_tree(
                     root,
                     &rel_path,
@@ -273,30 +294,68 @@ fn walk_tree(
                     visit,
                 );
             }
-        } else if meta.is_file() {
-            visit_entry(root, &rel_path, &abs_path, &meta, false, budget, visit);
+        } else if pre.is_file() {
+            visit_file_nofollow(root, &rel_path, &abs_path, budget, visit);
         }
     }
+}
+
+fn visit_dir_nofollow(
+    root: ProbeRoot,
+    rel_path: &str,
+    abs_path: &Path,
+    budget: &mut Budget,
+    visit: &mut impl FnMut(&mut Visit<'_>, &mut Budget) -> bool,
+) -> bool {
+    let Ok(handle) = open_nofollow_dir(abs_path) else {
+        return false;
+    };
+    let Ok(meta) = handle.metadata() else {
+        return false;
+    };
+    if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+        return false;
+    }
+    visit_entry(root, rel_path, None, &meta, true, budget, visit)
+}
+
+fn visit_file_nofollow(
+    root: ProbeRoot,
+    rel_path: &str,
+    abs_path: &Path,
+    budget: &mut Budget,
+    visit: &mut impl FnMut(&mut Visit<'_>, &mut Budget) -> bool,
+) -> bool {
+    let Ok(handle) = open_nofollow_file(abs_path, OpenNofollowAccess::ReadOnly, 0o600) else {
+        return false;
+    };
+    let Ok(meta) = handle.metadata() else {
+        return false;
+    };
+    if is_symlink_or_reparse(&meta) || !meta.is_file() {
+        return false;
+    }
+    visit_entry(root, rel_path, Some(handle), &meta, false, budget, visit)
 }
 
 fn visit_entry(
     root: ProbeRoot,
     rel_path: &str,
-    abs_path: &Path,
+    file: Option<fs::File>,
     meta: &fs::Metadata,
     is_dir: bool,
     budget: &mut Budget,
-    visit: &mut impl FnMut(&Visit<'_>, &mut Budget) -> bool,
+    visit: &mut impl FnMut(&mut Visit<'_>, &mut Budget) -> bool,
 ) -> bool {
     if !budget.take_entry() {
         return false;
     }
     let kept = visit(
-        &Visit {
+        &mut Visit {
             root,
             rel_path,
-            abs_path,
             is_dir,
+            file,
             meta,
         },
         budget,
@@ -307,14 +366,17 @@ fn visit_entry(
     kept
 }
 
-/// The file's bytes, when it fits what is left of the content budget and still has the size it
-/// had when it was listed.
-fn read_within(path: &Path, listed_len: u64, budget: &mut Budget) -> Option<Vec<u8>> {
+/// Reads from the already-opened file handle when it fits the remaining content budget and keeps
+/// the size read from `fstat`.
+fn read_within(file: fs::File, listed_len: u64, budget: &mut Budget) -> Option<Vec<u8>> {
+    let meta = file.metadata().ok()?;
+    if is_symlink_or_reparse(&meta) || !meta.is_file() || meta.len() != listed_len {
+        return None;
+    }
     let len = usize::try_from(listed_len).ok()?;
     if len > budget.bytes_left {
         return None;
     }
-    let file = fs::File::open(path).ok()?;
     let mut bytes = Vec::with_capacity(len);
     file.take(listed_len.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -343,7 +405,13 @@ mod tests {
             max_probe_files: 8,
             max_probe_total_bytes: 64,
             max_probe_depth: 3,
+            max_rel_path_len: 256,
+            max_dir_entries_per_walk: 64,
             max_declaration_bytes: 1_024,
+            max_declaration_total_bytes: 2_048,
+            max_cmdline_bytes: 512,
+            max_process_rows: 64,
+            max_host_len: 253,
             behavior_window_s: 600,
             behavior_max_processes: 16,
             behavior_max_events_per_process: 16,
@@ -354,6 +422,7 @@ mod tests {
         CatalogueRoutePlan {
             probes,
             llm_hosts: Vec::new(),
+            cmdline_markers: Vec::new(),
         }
     }
 
@@ -461,6 +530,7 @@ mod tests {
             &limits(),
         );
         assert!(found.snapshot.files.is_empty() && found.snapshot.dirs.is_empty());
+        assert!(validate_probe_root(PathBuf::from("relative/home")).is_none());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("link"))
@@ -471,6 +541,26 @@ mod tests {
                 &limits(),
             );
             assert!(linked.snapshot.files.is_empty());
+            assert!(validate_probe_root(dir.path().join("link")).is_none());
+        }
+        #[cfg(windows)]
+        {
+            let link = dir.path().join("link");
+            let target = dir.path().join("real");
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&target)
+                .status()
+                .expect("mklink junction");
+            assert!(status.success());
+            let linked = capture(
+                &plan(vec![probe("link", ProbeKind::Tree)]),
+                &roots,
+                &limits(),
+            );
+            assert!(linked.snapshot.files.is_empty());
+            assert!(validate_probe_root(link).is_none());
         }
         let _ = dir;
     }

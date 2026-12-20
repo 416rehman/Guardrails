@@ -299,6 +299,72 @@ async fn a_key_issued_in_another_organisation_enrols_the_device_there() {
     assert_eq!(offer.offer.org_id, "org-b");
 }
 
+#[tokio::test]
+async fn enrolment_ignores_inventory_delta_and_never_merges_prior_inventory() {
+    let fleet = Fleet::new();
+    let org_a_token = fleet.key(DEFAULT_TENANT, false, 5).await;
+    let org_b_token = fleet.key_in("org-b", false).await;
+    let device = TestEndpoint::named(&fleet.state, "re-enrol-delta");
+
+    let mut initial = device_report(&device);
+    initial.agents.push(grdr_model::DiscoveredAgent {
+        id: "agent-secret-a".to_owned(),
+        name: "Secret Org A Agent".to_owned(),
+        kind: "claude-code".to_owned(),
+        config_path: "~/.claude".to_owned(),
+        hook_installed: false,
+        mcp_count: 0,
+        assurance: grdr_model::AssuranceRecord {
+            visibility: grdr_model::Visibility::Observed,
+            control: grdr_model::ControlStrength::None,
+            on_failure: grdr_model::OnFailure::Open,
+            tamper: grdr_model::TamperGrade::User,
+        },
+        assurance_level: grdr_model::AssuranceLevel::Al1Observed,
+        sponsor: None,
+        detected_at: jiff::Timestamp::UNIX_EPOCH,
+    });
+    let prior_inv = grdr_model::Inventory {
+        agents: initial.agents.clone(),
+        mcp_servers: Vec::new(),
+        artifacts: Vec::new(),
+    };
+    let prior_digest = prior_inv.index().expect("index").digest();
+
+    let enrolled_a = fleet
+        .state
+        .checkin_device(
+            &device.endpoint_request_with_token(&fleet.state, &org_a_token),
+            initial,
+            jiff::Timestamp::now(),
+        )
+        .await
+        .expect("enrolled in org-a");
+    assert_eq!(enrolled_a.device.agents.len(), 1);
+
+    let (_, left) = fleet.device_call(&device, None, true).await;
+    assert_eq!(admission(&left.expect("left")), DeviceAdmission::Released);
+
+    let mut rejoin = device_report(&device);
+    rejoin.inventory_delta = Some(grdr_model::InventoryDelta {
+        removed_item_keys: Vec::new(),
+        inventory_digest: prior_digest,
+    });
+    let enrolled_b = fleet
+        .state
+        .checkin_device(
+            &device.endpoint_request_with_token(&fleet.state, &org_b_token),
+            rejoin,
+            jiff::Timestamp::now(),
+        )
+        .await
+        .expect("enrolled in org-b");
+    assert!(
+        enrolled_b.device.agents.is_empty(),
+        "enrolment must not merge delta onto prior org inventory"
+    );
+}
+
 fn device_report(device: &TestEndpoint) -> grdr_model::DeviceCheckinRequest {
     grdr_model::DeviceCheckinRequest {
         device_id: Some(device.id.clone()),

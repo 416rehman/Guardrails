@@ -105,6 +105,7 @@ pub use install::{
 pub use install_entries::HookTimeoutRounding;
 pub use install_journal::{detect_state_dir, state_dir_for_home};
 pub use mdm_render::{MdmTemplateFormat, render_mdm_snippet};
+pub use parse::{redact_display_path, redact_executable_path};
 pub use triage::{
     TriageDisposition, TriageItem, TriageObservationUpdate, TriageReopenTrigger,
     apply_triage_disposition, evaluate_triage_reopen, triage_finding_from_assessment,

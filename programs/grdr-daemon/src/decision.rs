@@ -121,14 +121,14 @@ impl DaemonState {
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
+            if origin == DecisionOrigin::Interactive {
+                crate::session_lineage::validate_decide_control_point(&guard, req, &principal)?;
+            }
             if let Ok(class) = WireActionClass::try_from(req.action_class) {
-                let now_ms = u64::try_from(now.as_millisecond()).unwrap_or(0);
+                let now_ms = guard.inventory.tracker.mono_now_ms();
                 guard
                     .inventory
                     .observe(&req.agent, class, &req.target, now_ms);
-            }
-            if origin == DecisionOrigin::Interactive {
-                crate::session_lineage::validate_decide_control_point(&guard, req, &principal)?;
             }
             let resolved = crate::session_lineage::resolve_caller_session(
                 &mut guard, req, &principal, origin, now,

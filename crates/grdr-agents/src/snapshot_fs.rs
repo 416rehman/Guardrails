@@ -68,8 +68,26 @@ impl SnapshotLocalFs {
 }
 
 impl LocalFsPort for SnapshotLocalFs {
-    fn check_no_ancestor_symlinks(&self, _path: &Path) -> Result<(), String> {
-        Ok(())
+    /// Snapshot entries were opened nofollow by the daemon before serialization; here we reject
+    /// traversal segments and any path outside the virtual roots.
+    fn check_no_ancestor_symlinks(&self, path: &Path) -> Result<(), String> {
+        let raw = path.to_string_lossy();
+        if raw.chars().any(|c| c == '\0' || c.is_control()) {
+            return Err("snapshot path contains NUL or control character".to_owned());
+        }
+        let slash = raw.replace('\\', "/");
+        if slash == HOME_ROOT || slash == APPDATA_ROOT {
+            return Ok(());
+        }
+        let rest = slash
+            .strip_prefix(&format!("{HOME_ROOT}/"))
+            .or_else(|| slash.strip_prefix(&format!("{APPDATA_ROOT}/")))
+            .ok_or_else(|| "snapshot path is outside virtual roots".to_owned())?;
+        validate_safe_rel_path(rest, false, false, false)
+    }
+
+    fn canonical_path(&self, path: &Path) -> PathBuf {
+        PathBuf::from(normalise(path))
     }
 
     fn inspect_nofollow(&self, path: &Path) -> Result<RegularEntryKind, String> {

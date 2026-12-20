@@ -163,8 +163,11 @@ impl SchedulerCadence {
             self.handover_requested = true;
         }
         if !self.discovery_worker.is_running() {
-            if self.discovery_worker.finish() == Some(ScanOutcome::Changed) {
-                self.next_checkin_tick = seq;
+            if let Some(outcome) = self.discovery_worker.finish() {
+                self.scan_schedule.record_outcome(seq, outcome, state);
+                if outcome == ScanOutcome::Changed {
+                    self.next_checkin_tick = seq;
+                }
             }
             if let Some(cycle) = self.scan_schedule.begin_cycle(seq, state) {
                 let state = state.clone();

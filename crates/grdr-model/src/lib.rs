@@ -70,7 +70,9 @@ pub use domain::*;
 pub use error::*;
 pub use identity::*;
 pub use install_profile::UnknownInstallProfile;
-pub use inventory_delta::{DigestMismatch, Inventory, InventoryDelta, InventoryIndex};
+pub use inventory_delta::{
+    DigestMismatch, Inventory, InventoryDelta, InventoryIndex, is_valid_sha256_hex,
+};
 pub use key_purpose::*;
 pub use log_safe::*;
 pub use policy::*;

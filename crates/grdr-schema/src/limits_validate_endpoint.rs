@@ -9,17 +9,43 @@ use crate::limits_validate::{bound_err, ensure_le, ensure_positive_u64};
 use crate::limits_validate_enrolment::validate_enrolment;
 use crate::limits_validate_windows::validate_windows_sensor;
 
-const PROBE_FILE_JSON_OVERHEAD_BYTES: u64 = 160;
+const PROBE_ENTRY_JSON_OVERHEAD_BYTES: u64 = 80;
+const PROCESS_ROW_JSON_OVERHEAD_BYTES: u64 = 160;
+const OBSERVATION_FIXED_OVERHEAD_BYTES: u64 = 128;
+const TIMESTAMP_JSON_MAX_BYTES: u64 = 15;
+const HOST_JSON_OVERHEAD_BYTES: u64 = 4;
 const DISCOVERY_REQUEST_FIXED_BYTES: u64 = 8_192;
 
-/// The most one discovery request can weigh once its file bytes are base64 text in JSON.
+/// The most one discovery request can weigh once files are base64 text and every section fills
+/// its configured cap.
 fn discovery_request_bytes(limits: &crate::limits_discovery::EndpointDiscoveryLimits) -> u64 {
     let content = (limits.max_probe_total_bytes as u64)
         .div_ceil(3)
         .saturating_mul(4);
-    let framing = (limits.max_probe_files as u64).saturating_mul(PROBE_FILE_JSON_OVERHEAD_BYTES);
+    let probe_entries = (limits.max_probe_files as u64).saturating_mul(
+        (limits.max_rel_path_len as u64).saturating_add(PROBE_ENTRY_JSON_OVERHEAD_BYTES),
+    );
+    let processes = (limits.max_process_rows as u64).saturating_mul(
+        (limits.max_cmdline_bytes as u64)
+            .saturating_add(limits.max_rel_path_len as u64)
+            .saturating_add(PROCESS_ROW_JSON_OVERHEAD_BYTES),
+    );
+    let declarations = (limits.max_declaration_total_bytes as u64).saturating_mul(2);
+    let per_obs_timestamps = (limits.behavior_max_events_per_process as u64)
+        .saturating_mul(3)
+        .saturating_mul(TIMESTAMP_JSON_MAX_BYTES);
+    let per_obs_hosts = (limits.behavior_max_events_per_process as u64)
+        .saturating_mul((limits.max_host_len as u64).saturating_add(HOST_JSON_OVERHEAD_BYTES));
+    let observations = (limits.behavior_max_processes as u64).saturating_mul(
+        per_obs_timestamps
+            .saturating_add(per_obs_hosts)
+            .saturating_add(OBSERVATION_FIXED_OVERHEAD_BYTES),
+    );
     content
-        .saturating_add(framing)
+        .saturating_add(probe_entries)
+        .saturating_add(processes)
+        .saturating_add(declarations)
+        .saturating_add(observations)
         .saturating_add(DISCOVERY_REQUEST_FIXED_BYTES)
 }
 

@@ -6,7 +6,7 @@
 //! (`docs/design/05` DI-31). The endpoint and the server both build the index here, so a
 //! digest that matches on both sides proves they hold the same inventory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_crypto::sha256_hex;
 use jiff::Timestamp;
@@ -15,7 +15,55 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CODE_INVALID_INPUT, CodedError};
 use crate::{ArtifactEntry, DiscoveredAgent, McpServerEntry};
 
-const DIGEST_DOMAIN: &str = "grdr.inventory-snapshot.v1";
+const DIGEST_DOMAIN: &str = "grdr.inventory-snapshot.v2";
+const SHA256_HEX_LEN: usize = 64;
+
+/// Whether `value` is a 64-character lower-case hexadecimal SHA-256 digest.
+#[must_use]
+pub fn is_valid_sha256_hex(value: &str) -> bool {
+    value.len() == SHA256_HEX_LEN
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+fn encode_key_parts(parts: &[&str]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        out.push_str(&part.len().to_string());
+        out.push(':');
+        out.push_str(part);
+        out.push(';');
+    }
+    out
+}
+
+fn agent_key(agent: &DiscoveredAgent) -> String {
+    encode_key_parts(&["agent", &agent.id])
+}
+
+fn mcp_key(server: &McpServerEntry) -> String {
+    encode_key_parts(&["mcp", &server.config_path, &server.name])
+}
+
+fn artifact_key(artifact: &ArtifactEntry) -> String {
+    encode_key_parts(&["artifact", &artifact.id])
+}
+
+fn insert_unique(
+    items: &mut BTreeMap<String, String>,
+    key: String,
+    hash: String,
+) -> Result<(), CodedError> {
+    if items.insert(key, hash).is_some() {
+        return Err(CodedError::new(
+            CODE_INVALID_INPUT,
+            "Inventory contains a duplicate item key.",
+            "Remove duplicate entries before building or merging the inventory snapshot.",
+        ));
+    }
+    Ok(())
+}
 
 /// What a check-in changed in the device's inventory since the snapshot the sender last saw
 /// the server hold. A check-in without one carries the full inventory.
@@ -53,18 +101,15 @@ impl InventoryIndex {
         for agent in &inventory.agents {
             let mut stable = agent.clone();
             stable.detected_at = Timestamp::UNIX_EPOCH;
-            items.insert(format!("agent:{}", agent.id), content_hash(&stable)?);
+            insert_unique(&mut items, agent_key(agent), content_hash(&stable)?)?;
         }
         for server in &inventory.mcp_servers {
-            items.insert(
-                format!("mcp:{}:{}", server.source_agent, server.name),
-                content_hash(server)?,
-            );
+            insert_unique(&mut items, mcp_key(server), content_hash(server)?)?;
         }
         for artifact in &inventory.artifacts {
             let mut stable = artifact.clone();
             stable.detected_at = Timestamp::UNIX_EPOCH;
-            items.insert(format!("artifact:{}", artifact.id), content_hash(&stable)?);
+            insert_unique(&mut items, artifact_key(artifact), content_hash(&stable)?)?;
         }
         Ok(Self(items))
     }
@@ -74,8 +119,12 @@ impl InventoryIndex {
         let mut body = String::from(DIGEST_DOMAIN);
         body.push('\n');
         for (key, hash) in &self.0 {
+            body.push_str(&key.len().to_string());
+            body.push(':');
             body.push_str(key);
-            body.push('\0');
+            body.push(':');
+            body.push_str(&hash.len().to_string());
+            body.push(':');
             body.push_str(hash);
             body.push('\n');
         }
@@ -120,25 +169,24 @@ impl Inventory {
         acked: &InventoryIndex,
     ) -> Result<(Self, InventoryDelta), CodedError> {
         let index = self.index()?;
-        let changed: Vec<&String> = index.changed_keys(acked).collect();
-        let keep = |key: String| changed.iter().any(|candidate| **candidate == key);
+        let changed: BTreeSet<&str> = index.changed_keys(acked).map(String::as_str).collect();
         let changed_items = Self {
             agents: self
                 .agents
                 .iter()
-                .filter(|a| keep(format!("agent:{}", a.id)))
+                .filter(|a| changed.contains(agent_key(a).as_str()))
                 .cloned()
                 .collect(),
             mcp_servers: self
                 .mcp_servers
                 .iter()
-                .filter(|m| keep(format!("mcp:{}:{}", m.source_agent, m.name)))
+                .filter(|m| changed.contains(mcp_key(m).as_str()))
                 .cloned()
                 .collect(),
             artifacts: self
                 .artifacts
                 .iter()
-                .filter(|a| keep(format!("artifact:{}", a.id)))
+                .filter(|a| changed.contains(artifact_key(a).as_str()))
                 .cloned()
                 .collect(),
         };
@@ -150,36 +198,51 @@ impl Inventory {
     }
 
     /// The inventory a server holds once `changed` and `delta` are applied to it. The merge is
-    /// refused when the result does not hash to the digest the endpoint reported.
+    /// refused when the result contains duplicates or does not hash to the claimed digest.
     pub fn apply_delta(
         &self,
         changed: Self,
         delta: &InventoryDelta,
     ) -> Result<Result<Self, DigestMismatch>, CodedError> {
+        if !is_valid_sha256_hex(&delta.inventory_digest) {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Inventory delta digest is not a valid SHA-256 hex digest.",
+                "Send a 64-character lower-case hex SHA-256 digest.",
+            ));
+        }
+        let _ = self.index()?;
         let changed_index = changed.index()?;
-        let dropped = |key: &str| {
-            delta.removed_item_keys.iter().any(|removed| removed == key)
-                || changed_index.0.contains_key(key)
-        };
+        let mut removed = BTreeSet::new();
+        for key in &delta.removed_item_keys {
+            if !removed.insert(key.as_str()) {
+                return Err(CodedError::new(
+                    CODE_INVALID_INPUT,
+                    "Inventory delta contains a duplicate removed item key.",
+                    "List each removed item key once.",
+                ));
+            }
+        }
+        let is_dropped = |key: &str| removed.contains(key) || changed_index.0.contains_key(key);
         let merged = Self {
             agents: self
                 .agents
                 .iter()
-                .filter(|a| !dropped(&format!("agent:{}", a.id)))
+                .filter(|a| !is_dropped(&agent_key(a)))
                 .cloned()
                 .chain(changed.agents)
                 .collect(),
             mcp_servers: self
                 .mcp_servers
                 .iter()
-                .filter(|m| !dropped(&format!("mcp:{}:{}", m.source_agent, m.name)))
+                .filter(|m| !is_dropped(&mcp_key(m)))
                 .cloned()
                 .chain(changed.mcp_servers)
                 .collect(),
             artifacts: self
                 .artifacts
                 .iter()
-                .filter(|a| !dropped(&format!("artifact:{}", a.id)))
+                .filter(|a| !is_dropped(&artifact_key(a)))
                 .cloned()
                 .chain(changed.artifacts)
                 .collect(),
@@ -286,7 +349,7 @@ mod tests {
         let ids: Vec<&str> = changed.agents.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["a", "c"]);
         assert!(changed.mcp_servers.is_empty());
-        assert_eq!(delta.removed_item_keys, ["agent:b"]);
+        assert_eq!(delta.removed_item_keys, ["5:agent;1:b;"]);
         assert_eq!(delta.inventory_digest, now.index().expect("index").digest());
     }
 
@@ -329,5 +392,33 @@ mod tests {
             .expect_err("a base without agent a cannot reach the claimed digest");
         assert_eq!(refusal.claimed, delta.inventory_digest);
         assert_ne!(refusal.merged, refusal.claimed);
+    }
+
+    #[test]
+    fn duplicate_keys_and_ambiguous_colons_are_handled_safely() {
+        let dup = inventory(vec![agent("a", true, 1), agent("a", false, 2)], Vec::new());
+        assert!(dup.index().is_err());
+
+        let mut left = mcp("b:c");
+        left.config_path = "a".to_owned();
+        let mut right = mcp("c");
+        right.config_path = "a:b".to_owned();
+        assert_ne!(mcp_key(&left), mcp_key(&right));
+        let distinct = inventory(Vec::new(), vec![left, right]);
+        assert_eq!(distinct.index().expect("distinct keys").len(), 2);
+
+        let base = inventory(vec![agent("a", true, 1)], Vec::new());
+        let dup_key = agent_key(&agent("a", true, 1));
+        let dup_delta = InventoryDelta {
+            removed_item_keys: vec![dup_key.clone(), dup_key],
+            inventory_digest: Inventory::default().index().expect("empty").digest(),
+        };
+        assert!(base.apply_delta(Inventory::default(), &dup_delta).is_err());
+
+        let bad_digest = InventoryDelta {
+            removed_item_keys: Vec::new(),
+            inventory_digest: "NOT-HEX".to_owned(),
+        };
+        assert!(base.apply_delta(Inventory::default(), &bad_digest).is_err());
     }
 }

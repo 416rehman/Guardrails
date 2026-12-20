@@ -32,7 +32,7 @@ use crate::discover_routes::{
     absorb_mcp_servers, assurance_for_hook, build_program_identity, empty_report,
     find_matching_process, scan_manifest_filesystem_routes,
 };
-use crate::parse::display_path;
+use crate::parse::{display_path, redact_display_path, redact_executable_path};
 use crate::resolved_set::ResolvedSet;
 use crate::windows_process_parse::WindowsProcessEntry;
 
@@ -235,15 +235,20 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
             catalogued_processes.insert(proc_entry.image_name.to_ascii_lowercase());
         }
 
-        let mcp_count = absorb_mcp_servers(&mut mcp_servers, declared_mcp);
+        let mcp_count = absorb_mcp_servers(fs, &mut mcp_servers, declared_mcp);
         let match_state = evaluate_pass1_routes(matched_routes.len());
         if matched_routes.is_empty() {
             continue;
         }
 
         let exe_path = running_proc
-            .and_then(|p| p.executable_path.clone())
-            .or_else(|| primary_path.as_ref().map(|p| display_path(p)))
+            .and_then(|p| p.executable_path.as_deref())
+            .map(redact_executable_path)
+            .or_else(|| {
+                primary_path
+                    .as_ref()
+                    .map(|p| redact_display_path(&display_path(p)))
+            })
             .unwrap_or_default();
         let program_identity = build_program_identity(manifest, &exe_path);
 
@@ -307,7 +312,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         };
         state.observed_artifacts = artifacts
             .iter()
-            .filter(|artifact| artifact.source_agent == manifest.name)
+            .filter(|artifact| artifact.source_agents.contains(&manifest.name))
             .map(|artifact| (artifact.id.clone(), artifact.content_digest.clone()))
             .collect();
     }
@@ -332,13 +337,24 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
     let inventory_diff = reconcile_inventory_diff(declarations, &observed_states);
     let abom = build_agent_bom(device_name, &inventory_diff, &observed_states);
 
+    let mut mcp_servers = mcp_servers.into_entries();
+    for server in &mut mcp_servers {
+        server.config_path = redact_display_path(&server.config_path);
+    }
+    let mut artifacts = artifacts;
+    for artifact in &mut artifacts {
+        artifact.path = redact_display_path(&artifact.path);
+    }
+    for scanned in &mut scanned_paths {
+        *scanned = redact_display_path(scanned);
+    }
     let report = DiscoveryReport {
         device_name: device_name.into(),
         os: env::consts::OS.into(),
         arch: env::consts::ARCH.into(),
         install_profile: profile,
         agents,
-        mcp_servers: mcp_servers.into_entries(),
+        mcp_servers,
         artifacts,
         scanned_paths,
         warnings,
@@ -398,7 +414,8 @@ fn shadow_agents(
                 let exe_path = processes
                     .iter()
                     .find(|proc_entry| proc_entry.image_name.eq_ignore_ascii_case(&key))
-                    .and_then(|proc_entry| proc_entry.executable_path.clone())
+                    .and_then(|proc_entry| proc_entry.executable_path.as_deref())
+                    .map(redact_executable_path)
                     .unwrap_or_default();
                 DiscoveredAgent {
                     id: format!("shadow-{}", slug(&key)),
@@ -502,5 +519,28 @@ mod tests {
         assert_eq!(protected.level(), AssuranceLevel::Al1Observed);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn path_and_url_redaction_strips_home_prefixes_and_path_tokens() {
+        assert_eq!(
+            crate::parse::redact_display_path("/Users/alice/.claude/settings.json"),
+            "~/.claude/settings.json"
+        );
+        assert_eq!(
+            crate::parse::redact_display_path(r"C:\Users\bob\AppData\Local\cursor\mcp.json"),
+            "~/AppData/Local/cursor/mcp.json"
+        );
+        assert_eq!(
+            crate::parse::redact_executable_path(r"D:\alice-private\bot.exe"),
+            "bot.exe"
+        );
+        let url = crate::parse::strip_url_query(
+            "https://user:pw@hooks.test/sk-proj-AbCdEfGhIjKlMnOpQrSt/mcp?token=abc",
+        );
+        assert!(!url.contains("pw"));
+        assert!(!url.contains("sk-proj-"));
+        assert!(!url.contains("token="));
+        assert_eq!(url, "https://hooks.test/<redacted>/mcp");
     }
 }

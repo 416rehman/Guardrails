@@ -29,9 +29,15 @@ use crate::supervisor::child_link::ChildLink;
 
 const CATALOGUE_PACKS_SUBDIR: &str = "catalogue-packs";
 const CATALOGUE_PACK_EXTENSION: &str = "json";
-const CATALOGUE_PACK_SIGNATURE_DOMAIN: &str = "grdr.catalogue-pack.v1";
+const CATALOGUE_PACK_SIGNATURE_DOMAIN: &str = "grdr.catalogue-pack.v2";
 const CATALOGUE_PACK_REFUSAL_CODE: &str = "GRDR-DAEM-0023";
 const ENGINE_CMD_CATALOGUE_PACKS_SYNC: &str = "catalogue_packs_sync";
+const PACK_SYNC_FRAME_HEADROOM_BYTES: usize = 4_096;
+const DEFAULT_DIR_ENTRY_CAP: usize = 1_024;
+const DEFAULT_HOST_LEN_CAP: usize = 253;
+const DEFAULT_REL_PATH_CAP: usize = 256;
+const MAX_CMDLINE_MARKERS: usize = 512;
+const MAX_CMDLINE_MARKER_LEN: usize = 128;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,7 +54,11 @@ pub(crate) fn packs_fingerprint(data_dir: &Path) -> String {
     let Ok(listing) = std::fs::read_dir(data_dir.join(CATALOGUE_PACKS_SUBDIR)) else {
         return String::new();
     };
+    let entry_cap = embedded_limits().map_or(DEFAULT_DIR_ENTRY_CAP, |l| {
+        l.discovery.max_dir_entries_per_walk
+    });
     let mut rows: Vec<String> = listing
+        .take(entry_cap)
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let meta = std::fs::symlink_metadata(entry.path()).ok()?;
@@ -161,34 +171,44 @@ fn verified_packs(
     })?;
     let limits = embedded_limits()
         .map_err(|e| format!("{CATALOGUE_PACK_REFUSAL_CODE}: limits unavailable: {e}"))?;
-    let mut remaining = u64::try_from(limits.max_frame_bytes).unwrap_or(u64::MAX);
-    let mut packs = Vec::new();
-    for path in list_pack_files(&dir)? {
+    let frame_budget = limits
+        .max_frame_bytes
+        .saturating_sub(PACK_SYNC_FRAME_HEADROOM_BYTES);
+    let mut sync = CataloguePacksSync { packs: Vec::new() };
+    for path in list_pack_files(&dir, limits.discovery.max_dir_entries_per_walk)? {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let cap = remaining.min(limits.catalogue_file_max_bytes);
-        if cap == 0 {
-            tracing::warn!(
-                "{CATALOGUE_PACK_REFUSAL_CODE}: catalogue packs reached the frame cap; the rest were not read"
-            );
-            break;
-        }
-        let raw = match read_verified_private_text(&path, cap) {
+        let raw = match read_verified_private_text(&path, limits.catalogue_file_max_bytes) {
             Ok(raw) => raw,
             Err(reason) => {
                 log_refusal(&path, &reason);
                 continue;
             }
         };
-        remaining = remaining.saturating_sub(u64::try_from(raw.len()).unwrap_or(u64::MAX));
-        match verified_pack(&raw, trusted_keys) {
-            Ok((kind, yaml)) => packs.push(CataloguePackSource { name, kind, yaml }),
-            Err(reason) => log_refusal(&path, &reason),
+        let (kind, yaml) = match verified_pack(&raw, trusted_keys) {
+            Ok(verified) => verified,
+            Err(reason) => {
+                log_refusal(&path, &reason);
+                continue;
+            }
+        };
+        sync.packs.push(CataloguePackSource { name, kind, yaml });
+        let encoded_len = serde_json::to_vec(&sync).map_or(usize::MAX, |bytes| bytes.len());
+        if encoded_len > frame_budget {
+            sync.packs.pop();
+            tracing::warn!(
+                "{CATALOGUE_PACK_REFUSAL_CODE}: catalogue packs reached the frame cap; the rest were not included"
+            );
+            break;
         }
     }
-    Ok(CataloguePacksSync { packs })
+    Ok(sync)
+}
+
+fn signed_pack_payload(kind: CataloguePackKind, pack: &str) -> Vec<u8> {
+    format!("{}\0{pack}", kind.as_str()).into_bytes()
 }
 
 fn verified_pack(
@@ -202,10 +222,11 @@ fn verified_pack(
         .into_iter()
         .find(|key| key.key_id == envelope.key_id)
         .ok_or_else(|| "signing key is not trusted for catalogue packs".to_owned())?;
+    let payload = signed_pack_payload(envelope.kind, &envelope.pack);
     verify_bytes(
         &signer.public_key_b64,
         CATALOGUE_PACK_SIGNATURE_DOMAIN,
-        envelope.pack.as_bytes(),
+        &payload,
         &envelope.signature,
     )
     .map_err(|e| format!("signature invalid: {e}"))?;
@@ -215,19 +236,51 @@ fn verified_pack(
 /// Keeps only the plan paths that stay inside the probe roots. The engine derived the plan from
 /// verified catalogue text, but the daemon is the one that opens files, so it checks each path.
 pub(crate) fn safe_route_plan(plan: CatalogueRoutePlan) -> CatalogueRoutePlan {
+    let (max_rel_path, max_host_len) =
+        embedded_limits().map_or((DEFAULT_REL_PATH_CAP, DEFAULT_HOST_LEN_CAP), |limits| {
+            (
+                limits.discovery.max_rel_path_len,
+                limits.discovery.max_host_len,
+            )
+        });
     CatalogueRoutePlan {
         probes: plan
             .probes
             .into_iter()
-            .filter(|probe| validate_safe_rel_path(&probe.rel_path, false, false, false).is_ok())
+            .filter(|probe| {
+                probe.rel_path.len() <= max_rel_path
+                    && validate_safe_rel_path(&probe.rel_path, false, false, false).is_ok()
+            })
             .collect(),
         llm_hosts: plan
             .llm_hosts
             .into_iter()
             .map(|host| host.trim().to_ascii_lowercase())
-            .filter(|host| !host.is_empty() && !host.contains(['/', ' ']))
+            .filter(|host| is_valid_llm_host(host, max_host_len))
+            .collect(),
+        cmdline_markers: plan
+            .cmdline_markers
+            .into_iter()
+            .map(|marker| marker.trim().to_ascii_lowercase())
+            .filter(|marker| {
+                !marker.is_empty()
+                    && marker.len() <= MAX_CMDLINE_MARKER_LEN
+                    && !marker.chars().any(char::is_control)
+            })
+            .take(MAX_CMDLINE_MARKERS)
             .collect(),
     }
+}
+
+fn is_valid_llm_host(host: &str, max_host_len: usize) -> bool {
+    !host.is_empty()
+        && host.len() <= max_host_len
+        && !host.starts_with(['.', '-'])
+        && !host.ends_with(['.', '-'])
+        && !host.contains("..")
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
 }
 
 fn log_refusal(path: &Path, reason: &str) {
@@ -237,7 +290,7 @@ fn log_refusal(path: &Path, reason: &str) {
     );
 }
 
-fn list_pack_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+fn list_pack_files(dir: &Path, entry_cap: usize) -> Result<Vec<PathBuf>, String> {
     let listing = match std::fs::read_dir(dir) {
         Ok(listing) => listing,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -249,6 +302,7 @@ fn list_pack_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
         }
     };
     let mut paths: Vec<PathBuf> = listing
+        .take(entry_cap)
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.extension().and_then(|e| e.to_str()) == Some(CATALOGUE_PACK_EXTENSION))
@@ -266,10 +320,11 @@ mod tests {
     use super::*;
 
     fn envelope(key: &SigningKeypair, kind: &str, pack: &str) -> String {
+        let payload = format!("{kind}\0{pack}");
         serde_json::json!({
             "kind": kind,
             "key_id": key.key_id(),
-            "signature": key.sign_bytes(CATALOGUE_PACK_SIGNATURE_DOMAIN, pack.as_bytes()),
+            "signature": key.sign_bytes(CATALOGUE_PACK_SIGNATURE_DOMAIN, payload.as_bytes()),
             "pack": pack,
         })
         .to_string()
@@ -301,6 +356,14 @@ mod tests {
     }
 
     #[test]
+    fn flipping_org_catalogue_to_catalogue_is_refused() {
+        let key = SigningKeypair::generate().expect("key");
+        let signed = envelope(&key, "org-catalogue", "id: zephyr\n");
+        let flipped = signed.replace("\"org-catalogue\"", "\"catalogue\"");
+        assert!(verified_pack(&flipped, &trusted(&key, KeyPurpose::CataloguePack)).is_err());
+    }
+
+    #[test]
     fn route_plan_paths_outside_the_roots_are_dropped() {
         let probe = |rel: &str| RouteProbe {
             root: ProbeRoot::Home,
@@ -313,7 +376,15 @@ mod tests {
                 probe("../etc/passwd"),
                 probe("/etc"),
             ],
-            llm_hosts: vec!["API.Zephyr.Test".to_owned(), "bad/host".to_owned()],
+            llm_hosts: vec![
+                "API.Zephyr.Test".to_owned(),
+                "bad/host".to_owned(),
+                "api.test:443".to_owned(),
+                "user@api.test".to_owned(),
+                "https://api.test".to_owned(),
+                "bad\nhost".to_owned(),
+            ],
+            cmdline_markers: Vec::new(),
         });
         assert_eq!(plan.probes, vec![probe(".zephyr/config.json")]);
         assert_eq!(plan.llm_hosts, ["api.zephyr.test"]);

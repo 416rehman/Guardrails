@@ -4,8 +4,16 @@
 //! The inventory a check-in leaves on a device: the reported lists as they are, or the reported
 //! changes merged onto what the server already holds.
 
-use grdr_model::{Device, Inventory, InventoryDelta};
+use grdr_model::{Device, Inventory, InventoryDelta, is_valid_sha256_hex};
 use grdr_schema::limits::LimitsConfig;
+
+fn safe_digest_for_log(raw: &str) -> &str {
+    if is_valid_sha256_hex(raw) {
+        raw
+    } else {
+        "<invalid>"
+    }
+}
 
 pub(super) fn stored_inventory(
     previous: Option<&Device>,
@@ -29,8 +37,8 @@ pub(super) fn stored_inventory(
         }
         Ok(Err(mismatch)) => {
             tracing::warn!(
-                claimed = %mismatch.claimed,
-                merged = %mismatch.merged,
+                claimed = safe_digest_for_log(&mismatch.claimed),
+                merged = safe_digest_for_log(&mismatch.merged),
                 "inventory delta refused: merged inventory does not match the reported digest"
             );
             held

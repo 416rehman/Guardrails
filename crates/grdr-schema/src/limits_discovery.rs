@@ -19,7 +19,13 @@ pub(crate) const DISCOVERY_KEYS: &[&str] = &[
     "max_probe_files",
     "max_probe_total_bytes",
     "max_probe_depth",
+    "max_rel_path_len",
+    "max_dir_entries_per_walk",
     "max_declaration_bytes",
+    "max_declaration_total_bytes",
+    "max_cmdline_bytes",
+    "max_process_rows",
+    "max_host_len",
     "behavior_window_s",
     "behavior_max_processes",
     "behavior_max_events_per_process",
@@ -32,7 +38,13 @@ const MAX_ROUTES: usize = 4_096;
 const MAX_PROBE_FILES: usize = 4_096;
 const MAX_PROBE_BYTES: usize = 4_194_304;
 const MAX_PROBE_DEPTH: usize = 32;
+const MAX_REL_PATH_LEN: usize = 4_096;
+const MAX_DIR_ENTRIES_PER_WALK: usize = 16_384;
 const MAX_DECLARATION_BYTES: usize = 1_048_576;
+const MAX_DECLARATION_TOTAL_BYTES: usize = 4_194_304;
+const MAX_CMDLINE_BYTES: usize = 65_536;
+const MAX_PROCESS_ROWS: usize = 4_096;
+const MAX_HOST_LEN: usize = 253;
 const MAX_BEHAVIOR_WINDOW_S: u64 = 86_400;
 const MAX_BEHAVIOR_PROCESSES: usize = 16_384;
 const MAX_BEHAVIOR_EVENTS: usize = 65_536;
@@ -57,8 +69,20 @@ pub struct EndpointDiscoveryLimits {
     pub max_probe_total_bytes: usize,
     /// Directory levels walked below a catalogue route.
     pub max_probe_depth: usize,
+    /// Longest relative path or image name sent in one discovery request.
+    pub max_rel_path_len: usize,
+    /// Maximum directory entries read from a single folder before sorting or allocating.
+    pub max_dir_entries_per_walk: usize,
     /// Largest `grdr-agent.toml` declaration read from disk.
     pub max_declaration_bytes: usize,
+    /// Combined byte cap across all `grdr-agent.toml` declarations in one scan.
+    pub max_declaration_total_bytes: usize,
+    /// Maximum command-line bytes read or forwarded per process row.
+    pub max_cmdline_bytes: usize,
+    /// Maximum process rows forwarded in one discovery request.
+    pub max_process_rows: usize,
+    /// Longest DNS or IP host label tracked for behavioral discovery.
+    pub max_host_len: usize,
     /// How far back sensor activity counts towards classifying a program.
     pub behavior_window_s: u64,
     /// Programs whose activity is remembered at once.
@@ -81,7 +105,13 @@ pub(crate) fn parse_discovery(
         max_probe_files: req_usize(sections, s, "max_probe_files")?,
         max_probe_total_bytes: req_usize(sections, s, "max_probe_total_bytes")?,
         max_probe_depth: req_usize(sections, s, "max_probe_depth")?,
+        max_rel_path_len: req_usize(sections, s, "max_rel_path_len")?,
+        max_dir_entries_per_walk: req_usize(sections, s, "max_dir_entries_per_walk")?,
         max_declaration_bytes: req_usize(sections, s, "max_declaration_bytes")?,
+        max_declaration_total_bytes: req_usize(sections, s, "max_declaration_total_bytes")?,
+        max_cmdline_bytes: req_usize(sections, s, "max_cmdline_bytes")?,
+        max_process_rows: req_usize(sections, s, "max_process_rows")?,
+        max_host_len: req_usize(sections, s, "max_host_len")?,
         behavior_window_s: req_u64(sections, s, "behavior_window_s")?,
         behavior_max_processes: req_usize(sections, s, "behavior_max_processes")?,
         behavior_max_events_per_process: req_usize(sections, s, "behavior_max_events_per_process")?,
@@ -128,10 +158,36 @@ pub(crate) fn validate_discovery(limits: &EndpointDiscoveryLimits) -> Result<(),
         ),
         ("max_probe_depth", limits.max_probe_depth, MAX_PROBE_DEPTH),
         (
+            "max_rel_path_len",
+            limits.max_rel_path_len,
+            MAX_REL_PATH_LEN,
+        ),
+        (
+            "max_dir_entries_per_walk",
+            limits.max_dir_entries_per_walk,
+            MAX_DIR_ENTRIES_PER_WALK,
+        ),
+        (
             "max_declaration_bytes",
             limits.max_declaration_bytes,
             MAX_DECLARATION_BYTES,
         ),
+        (
+            "max_declaration_total_bytes",
+            limits.max_declaration_total_bytes,
+            MAX_DECLARATION_TOTAL_BYTES,
+        ),
+        (
+            "max_cmdline_bytes",
+            limits.max_cmdline_bytes,
+            MAX_CMDLINE_BYTES,
+        ),
+        (
+            "max_process_rows",
+            limits.max_process_rows,
+            MAX_PROCESS_ROWS,
+        ),
+        ("max_host_len", limits.max_host_len, MAX_HOST_LEN),
         (
             "behavior_max_processes",
             limits.behavior_max_processes,
@@ -146,6 +202,12 @@ pub(crate) fn validate_discovery(limits: &EndpointDiscoveryLimits) -> Result<(),
         if value == 0 || value > max {
             return Err(bad(key, &format!("must be in 1..={max}")));
         }
+    }
+    if limits.max_declaration_bytes > limits.max_declaration_total_bytes {
+        return Err(bad(
+            "max_declaration_bytes",
+            "must be <= max_declaration_total_bytes",
+        ));
     }
     if limits.behavior_window_s == 0 || limits.behavior_window_s > MAX_BEHAVIOR_WINDOW_S {
         return Err(bad("behavior_window_s", "must be in 1..=86400"));
@@ -166,12 +228,18 @@ mod tests {
             full_resync_interval_s: 86_400,
             max_watched_routes: 256,
             max_probe_files: 512,
-            max_probe_total_bytes: 393_216,
+            max_probe_total_bytes: 262_144,
             max_probe_depth: 8,
-            max_declaration_bytes: 131_072,
+            max_rel_path_len: 256,
+            max_dir_entries_per_walk: 1_024,
+            max_declaration_bytes: 32_768,
+            max_declaration_total_bytes: 65_536,
+            max_cmdline_bytes: 512,
+            max_process_rows: 64,
+            max_host_len: 253,
             behavior_window_s: 600,
-            behavior_max_processes: 256,
-            behavior_max_events_per_process: 512,
+            behavior_max_processes: 32,
+            behavior_max_events_per_process: 24,
         }
     }
 

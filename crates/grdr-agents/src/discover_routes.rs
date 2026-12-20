@@ -20,7 +20,7 @@ use grdr_ports::{LocalFsPort, validate_safe_rel_path};
 use crate::catalogue::AgentManifest;
 use crate::parse::{
     display_path, extract_mcp_servers_by_key, extract_toml_mcp_headers, json_contains_hook_command,
-    read_json,
+    read_json, redact_display_path,
 };
 use crate::parse_yaml_mcp::extract_yaml_mcp_servers;
 use crate::resolved_set::{ResolvedSet, resolved_path};
@@ -134,13 +134,14 @@ pub(crate) fn scan_manifest_filesystem_routes(
 /// declares. A server read from the same real file under the same name, whether through two
 /// routes of one agent or through two agents, is one entry that lists every agent.
 pub(crate) fn absorb_mcp_servers(
+    fs: &dyn LocalFsPort,
     inventory: &mut ResolvedSet<McpServerEntry>,
     declared: Vec<McpServerEntry>,
 ) -> usize {
     declared
         .into_iter()
         .map(|server| {
-            let file = resolved_path(Path::new(&server.config_path));
+            let file = resolved_path(fs, Path::new(&server.config_path));
             let name = server.name.clone();
             inventory.absorb(file, &name, server)
         })
@@ -204,6 +205,7 @@ fn inspect_config_file(
         return;
     }
     if ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml") {
+        let safe_path = redact_display_path(&display_path(path));
         match fs.read_bounded_regular_string(path, MAX_CONFIG_READ_BYTES) {
             Ok(raw) => {
                 if let Err(err) = extract_yaml_mcp_servers(
@@ -213,14 +215,15 @@ fn inspect_config_file(
                     path,
                     mcp_servers,
                 ) {
-                    warnings.push(format!("Could not parse {} ({err})", path.display()));
+                    warnings.push(format!("Could not parse {safe_path} ({err})"));
                 }
             }
-            Err(err) => warnings.push(format!("Could not read {} ({err})", path.display())),
+            Err(_) => warnings.push(format!("Could not read {safe_path} (read error)")),
         }
         return;
     }
     if ext.eq_ignore_ascii_case("json") {
+        let safe_path = redact_display_path(&display_path(path));
         match read_json(path, fs) {
             Ok(val) => {
                 if json_contains_hook_command(&val, &manifest.hook.root_key, hook_command) {
@@ -234,7 +237,7 @@ fn inspect_config_file(
                     mcp_servers,
                 );
             }
-            Err(err) => warnings.push(format!("Could not parse {} ({err})", path.display())),
+            Err(err) => warnings.push(format!("Could not parse {safe_path} ({err})")),
         }
     }
 }

@@ -126,7 +126,7 @@ fn a_yaml_mcp_configuration_lists_its_servers_without_secrets() {
             .report
             .mcp_servers
             .iter()
-            .all(|server| server.config_path.starts_with("$HOME/"))
+            .all(|server| server.config_path.starts_with("~/"))
     );
 }
 

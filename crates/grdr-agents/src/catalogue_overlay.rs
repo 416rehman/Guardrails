@@ -51,6 +51,7 @@ impl AgentCatalogue {
     pub fn route_plan(&self) -> CatalogueRoutePlan {
         let mut probes = BTreeSet::new();
         let mut hosts = BTreeSet::new();
+        let mut cmdline_markers = BTreeSet::new();
         for agent in self.agents() {
             let routes = &agent.routes;
             for rel in &routes.state_dirs {
@@ -73,6 +74,13 @@ impl AgentCatalogue {
                     .iter()
                     .map(|host| host.trim().to_ascii_lowercase()),
             );
+            cmdline_markers.extend(
+                routes
+                    .cmdline_markers
+                    .iter()
+                    .map(|marker| marker.trim().to_ascii_lowercase())
+                    .filter(|marker| !marker.is_empty()),
+            );
         }
         let (home_routes, _) = build_routes_from_catalogue(self);
         for spec in home_routes {
@@ -86,6 +94,7 @@ impl AgentCatalogue {
         CatalogueRoutePlan {
             probes: probes.into_iter().collect(),
             llm_hosts: hosts.into_iter().collect(),
+            cmdline_markers: cmdline_markers.into_iter().collect(),
         }
     }
 }

@@ -87,6 +87,7 @@ pub(crate) struct InventoryState {
     pub(crate) checkin: CheckinStatus,
     pub(crate) server_held: ServerHeld,
     pub(crate) last_full_sent_unix_s: Option<i64>,
+    pub(crate) pending_full_sent_unix_s: Option<i64>,
     pub(crate) drift: Vec<AgentDrift>,
     pub(crate) tracker: ObservationTracker,
 }
@@ -158,6 +159,7 @@ impl InventoryState {
             checkin: CheckinStatus::NeverTried,
             server_held: ServerHeld::Unknown,
             last_full_sent_unix_s: None,
+            pending_full_sent_unix_s: None,
             drift: Vec::new(),
             tracker: embedded_limits().map_or_else(
                 |_| ObservationTracker::default(),
@@ -241,6 +243,9 @@ impl InventoryState {
     /// The server's verified reply names the inventory it holds; the next check-in is the
     /// difference from it, so anything the server lost is sent again without being asked.
     pub(crate) fn note_server_copy(&mut self, device: &Device) {
+        if let Some(sent_at) = self.pending_full_sent_unix_s.take() {
+            self.last_full_sent_unix_s = Some(sent_at);
+        }
         let held = Inventory {
             agents: device.agents.clone(),
             mcp_servers: device.mcp_servers.clone(),
@@ -252,24 +257,44 @@ impl InventoryState {
         };
     }
 
-    /// The scan and check-in state `grdr status` shows. A caller that may not see the endpoint's
-    /// details still sees when and whether, and the registered code, but not the reason text.
+    /// The scan and check-in state `grdr status` shows. An unprivileged caller sees only coarse
+    /// lifecycle state, timestamps, and registered error codes: no reasons, counts, or drift.
     pub(crate) fn status_json(&self, reveal_reasons: bool) -> serde_json::Value {
-        let (scan, checkin) = if reveal_reasons {
-            (self.scan.clone(), self.checkin.clone())
-        } else {
-            (self.scan.without_reasons(), self.checkin.without_reasons())
+        if reveal_reasons {
+            return serde_json::json!({
+                "scan": self.scan,
+                "checkin": self.checkin,
+                "scan_interval_s": self.scan_interval_s,
+                "catalogue_loaded": self.catalogue.plan().is_some(),
+                "server_holds_items": match &self.server_held {
+                    ServerHeld::Unknown => None,
+                    ServerHeld::Echoed(index) => Some(index.len()),
+                },
+                "drift": self.drift,
+            });
+        }
+        let redacted_scan = match self.scan.without_reasons() {
+            ScanStatus::NeverRun => serde_json::json!({ "state": "never_run" }),
+            ScanStatus::Succeeded { last } => serde_json::json!({
+                "state": "succeeded",
+                "last": { "at_unix_s": last.at_unix_s },
+            }),
+            ScanStatus::Failed {
+                failure,
+                last_success,
+            } => serde_json::json!({
+                "state": "failed",
+                "failure": failure,
+                "last_success": last_success.map(|last| serde_json::json!({ "at_unix_s": last.at_unix_s })),
+            }),
         };
         serde_json::json!({
-            "scan": scan,
-            "checkin": checkin,
+            "scan": redacted_scan,
+            "checkin": self.checkin.without_reasons(),
             "scan_interval_s": self.scan_interval_s,
             "catalogue_loaded": self.catalogue.plan().is_some(),
-            "server_holds_items": match &self.server_held {
-                ServerHeld::Unknown => None,
-                ServerHeld::Echoed(index) => Some(index.len()),
-            },
-            "drift": self.drift,
+            "server_holds_items": serde_json::Value::Null,
+            "drift": serde_json::json!([]),
         })
     }
 }
@@ -339,7 +364,7 @@ pub(crate) fn shape_checkin_inventory(
             request.artifacts = changed.artifacts;
             request.inventory_delta = Some(delta);
         }
-        None => state.last_full_sent_unix_s = Some(now_unix_s),
+        None => state.pending_full_sent_unix_s = Some(now_unix_s),
     }
 }
 
@@ -410,7 +435,28 @@ mod tests {
         shape_checkin_inventory(&mut req, &mut state, CheckinIntent::Routine, 1_000);
         assert_eq!(req.agents.len(), 1);
         assert!(req.inventory_delta.is_none());
+        assert_eq!(state.last_full_sent_unix_s, None);
+        assert_eq!(state.pending_full_sent_unix_s, Some(1_000));
+        state.note_server_copy(&Device {
+            id: "dev".to_owned(),
+            hostname: "host".to_owned(),
+            os: "linux".to_owned(),
+            arch: "x86_64".to_owned(),
+            install_profile: InstallProfile::User,
+            daemon_version: "0".to_owned(),
+            online: true,
+            hook_effective: true,
+            agents: req.agents,
+            mcp_servers: Vec::new(),
+            artifacts: Vec::new(),
+            user_id: None,
+            user_display: None,
+            last_seen: Timestamp::UNIX_EPOCH,
+            public_key: None,
+            last_refusal: None,
+        });
         assert_eq!(state.last_full_sent_unix_s, Some(1_000));
+        assert_eq!(state.pending_full_sent_unix_s, None);
     }
 
     #[test]
@@ -435,7 +481,7 @@ mod tests {
         assert_eq!(req.agents.len(), 1);
         assert_eq!(req.agents.first().map(|a| a.id.as_str()), Some("c"));
         let delta = req.inventory_delta.expect("delta");
-        assert_eq!(delta.removed_item_keys, ["agent:b"]);
+        assert_eq!(delta.removed_item_keys, ["5:agent;1:b;"]);
     }
 
     #[test]
@@ -451,7 +497,8 @@ mod tests {
         let mut routine = request(vec![agent("a")]);
         shape_checkin_inventory(&mut routine, &mut state, CheckinIntent::Routine, day_later);
         assert!(routine.inventory_delta.is_none() && routine.agents.len() == 1);
-        assert_eq!(state.last_full_sent_unix_s, Some(day_later));
+        assert_eq!(state.last_full_sent_unix_s, Some(1_000));
+        assert_eq!(state.pending_full_sent_unix_s, Some(day_later));
     }
 
     #[test]
@@ -481,5 +528,38 @@ mod tests {
         assert_eq!(json["checkin"]["last_delivered_unix_s"], 5);
         assert_eq!(json["checkin"]["failure"]["code"], "GRDR-DAEM-0002");
         assert_eq!(json["scan"]["state"], "never_run");
+    }
+
+    #[test]
+    fn unprivileged_status_redacts_counts_drift_and_server_items() {
+        let mut state = InventoryState::new(None);
+        state.server_held = held(&[agent("a")]);
+        state.record_scan(
+            &DiscoveryReport {
+                device_name: "host".to_owned(),
+                os: "linux".to_owned(),
+                arch: "x86_64".to_owned(),
+                install_profile: InstallProfile::User,
+                agents: vec![agent("a")],
+                mcp_servers: Vec::new(),
+                artifacts: Vec::new(),
+                scanned_paths: Vec::new(),
+                warnings: Vec::new(),
+                scanned_at: Timestamp::UNIX_EPOCH,
+            },
+            vec![AgentDrift {
+                agent_id: "a".to_owned(),
+                diff_state: "ShadowOrDrift".to_owned(),
+                drift_kinds: vec!["Unexpected".to_owned()],
+            }],
+        );
+        let unpriv = state.status_json(false);
+        assert!(unpriv["server_holds_items"].is_null());
+        assert_eq!(unpriv["drift"], serde_json::json!([]));
+        assert!(unpriv["scan"]["last"].get("agents").is_none());
+        let priv_json = state.status_json(true);
+        assert_eq!(priv_json["server_holds_items"], 1);
+        assert_eq!(priv_json["drift"].as_array().map(Vec::len), Some(1));
+        assert_eq!(priv_json["scan"]["last"]["agents"], 1);
     }
 }

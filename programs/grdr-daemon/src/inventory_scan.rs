@@ -25,12 +25,15 @@ const DECLARATION_EXTENSION: &str = "toml";
 const PROBE_TRUNCATED_WARNING: &str =
     "The scan reached its size bound; some agent files were not read.";
 const NO_ENGINE_REASON: &str = "the engine is not running, so nothing could parse the scan";
+const FIRST_RETRY_MIN_BACKOFF_S: u64 = 5;
 
 /// What a finished scan tells the scheduler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScanOutcome {
     /// The scan did not run: the engine had not told the daemon where to look yet.
     NotReady,
+    /// The engine process was not running when the scan tried to reach it.
+    EngineUnavailable,
     /// Nothing changed on disk and the interval has not passed.
     NotDue,
     Failed,
@@ -42,8 +45,10 @@ pub(crate) enum ScanOutcome {
 /// When the next scan is due by the clock.
 #[derive(Debug, Clone, Copy)]
 enum ScanTimer {
-    /// No scan has run since the daemon started.
-    First,
+    /// No scan has completed yet; retries use a short backoff when the engine is absent.
+    First {
+        retry_at_s: u64,
+    },
     Every {
         next_s: u64,
     },
@@ -93,6 +98,7 @@ struct ScanInputs {
     limits: grdr_schema::limits::EndpointDiscoveryLimits,
     process_cap: usize,
     cmdline_deadline: std::time::Duration,
+    max_frame_bytes: usize,
 }
 
 impl RouteWatch {
@@ -116,7 +122,7 @@ impl RouteWatch {
 impl ScanSchedule {
     pub(crate) fn new() -> Self {
         Self {
-            timer: ScanTimer::First,
+            timer: ScanTimer::First { retry_at_s: 0 },
             watch: Arc::new(Mutex::new(RouteWatch::Unarmed)),
             next_poll_s: 0,
         }
@@ -127,28 +133,60 @@ impl ScanSchedule {
     /// `watch_debounce_s`, and a scan starts when the interval has passed or a change has settled.
     pub(crate) fn begin_cycle(&mut self, seq: u64, state: &DaemonState) -> Option<ScanCycle> {
         let debounce_s = embedded_limits().ok()?.discovery.watch_debounce_s;
-        let interval_s = {
+        {
             let guard = state.inner.lock().ok()?;
             guard.inventory.catalogue.plan()?;
-            guard.inventory.scan_interval_s
-        };
+        }
         let clock_due = match self.timer {
-            ScanTimer::First => true,
+            ScanTimer::First { retry_at_s } => seq >= retry_at_s,
             ScanTimer::Every { next_s } => seq >= next_s,
         };
-        if !clock_due && seq < self.next_poll_s {
+        if !clock_due && (matches!(self.timer, ScanTimer::First { .. }) || seq < self.next_poll_s) {
             return None;
         }
         self.next_poll_s = seq.saturating_add(debounce_s);
         if clock_due {
-            self.timer = ScanTimer::Every {
-                next_s: seq.saturating_add(interval_s),
-            };
+            let backoff_s = debounce_s.max(FIRST_RETRY_MIN_BACKOFF_S);
+            if let ScanTimer::First { retry_at_s } = &mut self.timer {
+                *retry_at_s = seq.saturating_add(backoff_s);
+            }
         }
         Some(ScanCycle {
             clock_due,
             watch: Arc::clone(&self.watch),
         })
+    }
+
+    /// Updates the scan timer from a completed cycle. While still waiting for the first scan, an
+    /// absent engine keeps `ScanTimer::First` with a short retry backoff.
+    pub(crate) fn record_outcome(&mut self, seq: u64, outcome: ScanOutcome, state: &DaemonState) {
+        let debounce_s = embedded_limits().map_or(FIRST_RETRY_MIN_BACKOFF_S, |l| {
+            l.discovery.watch_debounce_s.max(FIRST_RETRY_MIN_BACKOFF_S)
+        });
+        let interval_s = state
+            .inner
+            .lock()
+            .ok()
+            .map_or(debounce_s, |guard| guard.inventory.scan_interval_s);
+        match (self.timer, outcome) {
+            (ScanTimer::First { .. }, ScanOutcome::EngineUnavailable) => {
+                self.timer = ScanTimer::First {
+                    retry_at_s: seq.saturating_add(debounce_s.min(interval_s)),
+                };
+            }
+            (
+                _,
+                ScanOutcome::Changed
+                | ScanOutcome::Unchanged
+                | ScanOutcome::Failed
+                | ScanOutcome::EngineUnavailable,
+            ) => {
+                self.timer = ScanTimer::Every {
+                    next_s: seq.saturating_add(interval_s),
+                };
+            }
+            (_, ScanOutcome::NotReady | ScanOutcome::NotDue) => {}
+        }
     }
 }
 
@@ -204,6 +242,7 @@ impl ScanInputs {
             limits: limits.discovery,
             process_cap: limits.process_snapshot_max,
             cmdline_deadline: std::time::Duration::from_millis(limits.lineage_query_timeout_ms),
+            max_frame_bytes: limits.max_frame_bytes,
         })
     }
 }
@@ -211,9 +250,11 @@ impl ScanInputs {
 /// Runs one scan end to end and records the result in the daemon state.
 pub(crate) fn run_scan(state: &DaemonState) -> ScanOutcome {
     resync_if_changed(state);
+    let Some(link) = crate::child_loop::live_link(&state.engine) else {
+        record_failure(state, NO_ENGINE_REASON);
+        return ScanOutcome::EngineUnavailable;
+    };
     let ask_engine = |payload: Vec<u8>| {
-        let link = crate::child_loop::live_link(&state.engine)
-            .ok_or_else(|| NO_ENGINE_REASON.to_owned())?;
         link.send_control_request(ENGINE_CMD_DISCOVER, payload)
             .map(|(_, bytes)| bytes)
             .map_err(|err| err.to_string())
@@ -231,21 +272,39 @@ fn run_scan_with(
         return ScanOutcome::NotReady;
     };
     let captured = capture(&inputs.plan, roots, &inputs.limits);
+    let raw_processes = grdr_peer_os::process_table::list(
+        inputs.process_cap,
+        inputs.cmdline_deadline,
+        inputs.limits.max_cmdline_bytes,
+    );
+    let observations = observations(state);
+    let processes = minimize_processes(
+        raw_processes,
+        &inputs.plan.cmdline_markers,
+        &observations,
+        &inputs.limits,
+    );
     let request = DiscoveryRequest {
         device_name: inputs.hostname,
         profile: inputs.profile,
         snapshot: captured.snapshot,
-        processes: grdr_peer_os::process_table::list(inputs.process_cap, inputs.cmdline_deadline),
-        observations: observations(state),
+        processes,
+        observations,
         declaration_tomls: read_declarations(&inputs.data_dir, &inputs.limits),
     };
-    let reply = serde_json::to_vec(&request)
+    let encoded = serde_json::to_vec(&request)
         .map_err(|err| format!("encode the scan request: {err}"))
-        .and_then(ask_engine)
         .and_then(|bytes| {
-            serde_json::from_slice::<DiscoveryResult>(&bytes)
-                .map_err(|_| "the engine sent an unreadable scan result".to_owned())
+            if bytes.len() > inputs.max_frame_bytes {
+                Err("the scan request exceeds the IPC frame limit".to_owned())
+            } else {
+                Ok(bytes)
+            }
         });
+    let reply = encoded.and_then(ask_engine).and_then(|bytes| {
+        serde_json::from_slice::<DiscoveryResult>(&bytes)
+            .map_err(|_| "the engine sent an unreadable scan result".to_owned())
+    });
     match reply {
         Ok(mut result) => {
             if captured.truncated {
@@ -263,11 +322,78 @@ fn run_scan_with(
     }
 }
 
+fn minimize_processes(
+    rows: Vec<grdr_model::discovery_probe::ProcessRow>,
+    markers: &[String],
+    observations: &[grdr_model::discovery_probe::ProcessObservation],
+    limits: &grdr_schema::limits::EndpointDiscoveryLimits,
+) -> Vec<grdr_model::discovery_probe::ProcessRow> {
+    let observed: std::collections::BTreeSet<&str> = observations
+        .iter()
+        .map(|obs| obs.process_name.as_str())
+        .collect();
+    let mut matched_rows = Vec::new();
+    let mut other_rows = Vec::new();
+    for mut row in rows {
+        let matched_markers: Vec<&str> = row
+            .command_line
+            .as_deref()
+            .map(|line| {
+                let lower = line.to_ascii_lowercase();
+                markers
+                    .iter()
+                    .filter(|marker| !marker.is_empty() && lower.contains(marker.as_str()))
+                    .map(String::as_str)
+                    .collect()
+            })
+            .unwrap_or_default();
+        row.command_line = if matched_markers.is_empty() {
+            None
+        } else {
+            Some(truncate_utf8(
+                matched_markers.join(" "),
+                limits.max_cmdline_bytes,
+            ))
+        };
+        row.image_name = truncate_utf8(row.image_name, limits.max_rel_path_len);
+        row.executable_path = row
+            .executable_path
+            .as_deref()
+            .and_then(|path| path.rsplit(['/', '\\']).next())
+            .filter(|name| !name.is_empty())
+            .map(|name| truncate_utf8(name.to_owned(), limits.max_rel_path_len));
+        let is_priority = !matched_markers.is_empty()
+            || observed.contains(row.image_name.to_ascii_lowercase().as_str());
+        if is_priority {
+            matched_rows.push(row);
+        } else {
+            other_rows.push(row);
+        }
+    }
+    matched_rows.extend(other_rows);
+    matched_rows.truncate(limits.max_process_rows);
+    matched_rows
+}
+
+fn truncate_utf8(mut text: String, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    text.truncate(end);
+    text
+}
+
 fn observations(state: &DaemonState) -> Vec<grdr_model::discovery_probe::ProcessObservation> {
-    let now_ms = u64::try_from(now_wall().as_millisecond()).unwrap_or(0);
     state.inner.lock().map_or_else(
         |_| Vec::new(),
-        |mut guard| guard.inventory.tracker.snapshot(now_ms),
+        |mut guard| {
+            let now_ms = guard.inventory.tracker.mono_now_ms();
+            guard.inventory.tracker.snapshot(now_ms)
+        },
     )
 }
 
@@ -327,17 +453,26 @@ fn read_declarations(
         return Vec::new();
     };
     let max_bytes = u64::try_from(limits.max_declaration_bytes).unwrap_or(0);
+    let mut remaining_bytes = limits.max_declaration_total_bytes;
     let mut paths: Vec<_> = listing
+        .take(limits.max_dir_entries_per_walk)
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some(DECLARATION_EXTENSION))
         .collect();
     paths.sort();
-    paths
-        .iter()
-        .take(limits.max_probe_files)
-        .filter_map(|path| read_verified_private_text(path, max_bytes).ok())
-        .collect()
+    let mut declarations = Vec::new();
+    for path in paths.iter().take(limits.max_probe_files) {
+        let cap = max_bytes.min(u64::try_from(remaining_bytes).unwrap_or(0));
+        if cap == 0 {
+            break;
+        }
+        if let Ok(text) = read_verified_private_text(path, cap) {
+            remaining_bytes = remaining_bytes.saturating_sub(text.len());
+            declarations.push(text);
+        }
+    }
+    declarations
 }
 
 #[cfg(test)]
@@ -539,6 +674,7 @@ mod tests {
                         },
                     ],
                     llm_hosts: Vec::new(),
+                    cmdline_markers: Vec::new(),
                 },
                 String::new(),
             );
@@ -585,7 +721,7 @@ mod tests {
             assert!(removed.artifacts.is_empty());
             assert_eq!(
                 removed.inventory_delta.expect("delta").removed_item_keys,
-                ["artifact:skill-review"]
+                ["8:artifact;12:skill-review;"]
             );
 
             let guard = state.inner.lock().expect("lock");
@@ -631,6 +767,56 @@ mod tests {
             assert_eq!(status["scan"]["state"], "failed");
             assert_eq!(status["scan"]["failure"]["code"], SCAN_FAILURE_CODE);
             let _ = fs::remove_dir_all(&base);
+        }
+
+        #[test]
+        fn missing_engine_on_first_scan_retries_with_short_backoff() {
+            let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+                ".grdr-scan-retry-{}",
+                uuid::Uuid::now_v7().simple()
+            ));
+            let state = DaemonState::initialize(
+                base.join("data"),
+                base.join("state"),
+                InstallProfile::User,
+            )
+            .expect("daemon state");
+            state
+                .inner
+                .lock()
+                .expect("lock")
+                .inventory
+                .set_route_plan(CatalogueRoutePlan::default(), String::new());
+            let mut schedule = ScanSchedule::new();
+            assert!(schedule.begin_cycle(0, &state).is_some());
+            schedule.record_outcome(0, ScanOutcome::EngineUnavailable, &state);
+            assert!(schedule.begin_cycle(4, &state).is_none());
+            assert!(schedule.begin_cycle(5, &state).is_some());
+            let _ = fs::remove_dir_all(&base);
+        }
+
+        #[test]
+        fn minimize_processes_strips_secrets_and_keeps_matched_markers() {
+            let limits = embedded_limits().expect("limits").discovery;
+            let rows = vec![grdr_model::discovery_probe::ProcessRow {
+                pid: 42,
+                parent_pid: 1,
+                image_name: "node".to_owned(),
+                executable_path: Some("/Users/alice/bin/node".to_owned()),
+                command_line: Some("node @anthropic-ai/claude-code --api-key sk-SECRET".to_owned()),
+            }];
+            let minimized = minimize_processes(
+                rows,
+                &["@anthropic-ai/claude-code".to_owned()],
+                &[],
+                &limits,
+            );
+            assert_eq!(minimized.len(), 1);
+            assert_eq!(
+                minimized[0].command_line.as_deref(),
+                Some("@anthropic-ai/claude-code")
+            );
+            assert_eq!(minimized[0].executable_path.as_deref(), Some("node"));
         }
     }
 

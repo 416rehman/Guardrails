@@ -23,8 +23,6 @@ use grdr_wire::limits::embedded_limits;
 use crate::types::EngineError;
 
 const HOOK_COMMAND: &str = "grdr-hook";
-const HOME_VIRTUAL_PREFIX: &str = "$HOME/";
-const HOME_DISPLAY_PREFIX: &str = "~/";
 
 pub(crate) struct DiscoveryState {
     base: AgentCatalogue,
@@ -97,16 +95,13 @@ impl DiscoveryState {
             process_facts: &process_facts,
         });
         let mut report = four_pass.report;
+        for agent in &mut report.agents {
+            agent.config_path = grdr_agents::redact_executable_path(&agent.config_path);
+        }
         for path in report
-            .agents
+            .mcp_servers
             .iter_mut()
-            .map(|agent| &mut agent.config_path)
-            .chain(
-                report
-                    .mcp_servers
-                    .iter_mut()
-                    .map(|mcp| &mut mcp.config_path),
-            )
+            .map(|mcp| &mut mcp.config_path)
             .chain(
                 report
                     .artifacts
@@ -240,12 +235,7 @@ fn drift_name(kind: &DriftKind) -> String {
 }
 
 fn home_display(path: &str) -> String {
-    path.replace('\\', "/")
-        .strip_prefix(HOME_VIRTUAL_PREFIX)
-        .map_or_else(
-            || path.to_owned(),
-            |rest| format!("{HOME_DISPLAY_PREFIX}{rest}"),
-        )
+    grdr_agents::redact_display_path(path)
 }
 
 #[cfg(test)]

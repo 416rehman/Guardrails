@@ -15,7 +15,9 @@ use grdr_model::proto_conv::{
     capped_collect, proto_to_agent, proto_to_artifact, proto_to_install_profile, proto_to_key,
     proto_to_mcp, proto_to_refusal, proto_to_spki_pins,
 };
-use grdr_model::{DeviceCheckinRequest as ModelCheckinReq, InventoryDelta, ServerTlsReport};
+use grdr_model::{
+    DeviceCheckinRequest as ModelCheckinReq, InventoryDelta, ServerTlsReport, is_valid_sha256_hex,
+};
 use grdr_proto::api::inventory::{
     DeviceCheckinRequest, DeviceCheckinResponse, EnrolDeviceRequest, EnrolDeviceResponse,
 };
@@ -153,7 +155,7 @@ pub(crate) fn decode_checkin_request(
     })?;
     let inventory_delta = req
         .inventory_delta
-        .map(|delta| decode_inventory_delta(item_limits, delta))
+        .map(|delta| decode_inventory_delta(limits, delta))
         .transpose()?;
     let device_public_key = req.device_public_key.map(parse_enrol_key).transpose()?;
     let last_refusal = req
@@ -205,9 +207,10 @@ pub(crate) fn decode_checkin_request(
 }
 
 fn decode_inventory_delta(
-    item_limits: &grdr_schema::limits::ModelRepeatedItemLimits,
+    limits: &LimitsConfig,
     delta: grdr_proto::api::inventory::InventoryDelta,
 ) -> Result<InventoryDelta, ApiError> {
+    let item_limits = &limits.model.max_repeated_items;
     let cap = item_limits
         .device_agents
         .saturating_add(item_limits.device_mcp_servers)
@@ -217,6 +220,32 @@ fn decode_inventory_delta(
             "INVALID_INVENTORY_DELTA",
             "inventory_delta.removed_item_keys exceeds the device inventory limits".to_owned(),
             "Report fewer removed items, or send the full inventory.",
+        ));
+    }
+    if !is_valid_sha256_hex(&delta.inventory_digest) {
+        return Err(bad_checkin_field(
+            "INVALID_INVENTORY_DELTA",
+            "inventory_delta.inventory_digest must be a 64-character lower-case hex SHA-256 digest"
+                .to_owned(),
+            "Send a valid SHA-256 hex digest, or send the full inventory.",
+        ));
+    }
+    let max_key_len = limits
+        .endpoint
+        .discovery
+        .max_rel_path_len
+        .saturating_mul(2)
+        .saturating_add(128);
+    if delta
+        .removed_item_keys
+        .iter()
+        .any(|key| key.is_empty() || key.len() > max_key_len || key.chars().any(char::is_control))
+    {
+        return Err(bad_checkin_field(
+            "INVALID_INVENTORY_DELTA",
+            "inventory_delta.removed_item_keys contains an empty, oversized, or invalid key"
+                .to_owned(),
+            "Report valid bounded item keys, or send the full inventory.",
         ));
     }
     Ok(InventoryDelta {
@@ -239,4 +268,53 @@ pub(crate) fn parse_enrol_key(
 
 fn bad_checkin_field(reason: &'static str, msg: String, fix: &'static str) -> ApiError {
     ApiError::invalid_argument(CODE_API_BAD_REQUEST, reason, msg, fix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_inventory_delta_validates_digest_and_removed_keys() {
+        let limits = grdr_schema::limits::embedded_limits().expect("embedded limits");
+        let valid_digest = "a".repeat(64);
+        assert!(
+            decode_inventory_delta(
+                limits,
+                grdr_proto::api::inventory::InventoryDelta {
+                    removed_item_keys: vec!["5:agent;1:a;".to_owned()],
+                    inventory_digest: valid_digest.clone(),
+                },
+            )
+            .is_ok()
+        );
+        for bad_digest in ["", "A".repeat(64).as_str(), "xyz"] {
+            assert!(
+                decode_inventory_delta(
+                    limits,
+                    grdr_proto::api::inventory::InventoryDelta {
+                        removed_item_keys: Vec::new(),
+                        inventory_digest: bad_digest.to_owned(),
+                    },
+                )
+                .is_err()
+            );
+        }
+        for bad_key in [
+            "".to_owned(),
+            "bad\nkey".to_owned(),
+            "k".repeat(limits.endpoint.discovery.max_rel_path_len * 2 + 200),
+        ] {
+            assert!(
+                decode_inventory_delta(
+                    limits,
+                    grdr_proto::api::inventory::InventoryDelta {
+                        removed_item_keys: vec![bad_key],
+                        inventory_digest: valid_digest.clone(),
+                    },
+                )
+                .is_err()
+            );
+        }
+    }
 }

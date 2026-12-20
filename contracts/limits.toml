@@ -693,14 +693,20 @@ watch_debounce_s = 2
 full_resync_interval_s = 86400
 max_watched_routes = 256
 max_probe_files = 512
-# One scan request must fit one IPC frame (endpoint.ipc.max_frame_bytes) after base64.
-max_probe_total_bytes = 393216
+# One scan request must fit one IPC frame (endpoint.ipc.max_frame_bytes) after base64 and overhead.
+max_probe_total_bytes = 262144
 max_probe_depth = 8
-# Largest grdr-agent.toml declaration the daemon or the command line reads.
-max_declaration_bytes = 131072
+max_rel_path_len = 256
+max_dir_entries_per_walk = 1024
+# Largest grdr-agent.toml declaration the daemon or the command line reads, and total per scan.
+max_declaration_bytes = 32768
+max_declaration_total_bytes = 65536
+max_cmdline_bytes = 512
+max_process_rows = 64
+max_host_len = 253
 behavior_window_s = 600
-behavior_max_processes = 256
-behavior_max_events_per_process = 512
+behavior_max_processes = 32
+behavior_max_events_per_process = 24
 
 [endpoint.proxy_mitm]
 body_read_deadline_s = 60

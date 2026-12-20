@@ -129,6 +129,11 @@ impl AppState {
             (enrolled_key, None)
         };
 
+        let delta = if endpoint.enrol_token.is_some() {
+            None
+        } else {
+            req.inventory_delta.as_ref()
+        };
         let Inventory {
             agents,
             mcp_servers,
@@ -140,7 +145,7 @@ impl AppState {
                 mcp_servers: req.mcp_servers,
                 artifacts: req.artifacts,
             },
-            req.inventory_delta.as_ref(),
+            delta,
             &self.limits,
         );
         let device = Device {
