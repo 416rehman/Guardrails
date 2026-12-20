@@ -309,3 +309,16 @@ proto_enum_codec!(ContainmentStatus, containment_status_serde, [
     ContainmentStatus::Released => "CONTAINMENT_STATUS_RELEASED" | "released",
     ContainmentStatus::Expired => "CONTAINMENT_STATUS_EXPIRED" | "expired",
 ]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+#[repr(i32)]
+pub enum OrgIntelSignerRole {
+    Unspecified = 0,
+    Deployment = 1,
+    Organisation = 2,
+}
+proto_enum_codec!(OrgIntelSignerRole, org_intel_signer_role_serde, [
+    OrgIntelSignerRole::Unspecified => "ORG_INTEL_SIGNER_ROLE_UNSPECIFIED",
+    OrgIntelSignerRole::Deployment => "ORG_INTEL_SIGNER_ROLE_DEPLOYMENT" | "deployment",
+    OrgIntelSignerRole::Organisation => "ORG_INTEL_SIGNER_ROLE_ORGANISATION" | "organisation",
+]);

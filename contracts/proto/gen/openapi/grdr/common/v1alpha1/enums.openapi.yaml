@@ -485,6 +485,14 @@ components:
         - ON_FAILURE_OPEN
         - ON_FAILURE_CLOSED
       description: Failure disposition when an enforcer is unreachable.
+    grdr.common.v1alpha1.OrgIntelSignerRole:
+      type: string
+      title: OrgIntelSignerRole
+      enum:
+        - ORG_INTEL_SIGNER_ROLE_UNSPECIFIED
+        - ORG_INTEL_SIGNER_ROLE_DEPLOYMENT
+        - ORG_INTEL_SIGNER_ROLE_ORGANISATION
+      description: Authorised signer role for an organisation intel pack.
     grdr.common.v1alpha1.PathClass:
       type: string
       title: PathClass

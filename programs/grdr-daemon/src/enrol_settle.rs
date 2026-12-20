@@ -7,13 +7,16 @@
 //! reply: a join becomes `Pending` or `Joined` when that reply says so, an approval turns a
 //! pending machine into a joined one, and a release returns the machine to standalone.
 
+use grdr_model::DeviceEnrolment;
 use grdr_model::enrolment::{CaptureLevel, DeviceAdmission, DeviceLifecycleState};
 use grdr_model::enrolment_join::JoinProgress;
-use grdr_model::{ContainmentOrigin, DeviceEnrolment, Grant};
 use grdr_wire::limits::embedded_limits;
 
 use crate::enrol_files::{current_record, remove_enrolment_key, rollback_join, write_record};
 use crate::enrol_join::{CODE_JOIN_REFUSED, CODE_JOIN_TIMEOUT, CODE_STATE, TIMEOUT_REASON, as_i64};
+use crate::enrol_shed::{
+    has_non_local_policy_for_standalone, shed_org_policy_for_standalone, shed_org_policy_locally,
+};
 use crate::p8_scrub::scrub_p8_text;
 use crate::runtime_loops::check_in_now;
 use crate::state::{DaemonState, now_wall};
@@ -195,125 +198,6 @@ pub(crate) fn apply_server_terms(
         state.push_bundle_in_order(order)?;
     }
     Ok(Some(next))
-}
-
-pub(crate) fn has_non_local_policy_for_standalone(state: &DaemonState) -> bool {
-    let Ok(guard) = state.inner.lock() else {
-        return true;
-    };
-    let local_key_id = guard.signing_key.key_id();
-    let essentials = grdr_model::eval::essentials_pack();
-    let has_non_local_pack = guard
-        .packs
-        .iter()
-        .any(|pack| !is_local_pack(pack, local_key_id));
-    let has_non_local_grant = guard
-        .grants
-        .iter()
-        .any(|grant| !is_local_grant(&guard.local_grant_owners, grant));
-    let has_org_containment = guard
-        .containments
-        .iter()
-        .any(|record| record.origin == ContainmentOrigin::Server);
-    let has_non_local_floor_rule = guard.floor.doc.rules.iter().any(|rule| {
-        !essentials.rules.iter().any(|e| e.id == rule.rule_id)
-            && !guard
-                .packs
-                .iter()
-                .filter(|pack| is_local_pack(pack, local_key_id))
-                .any(|pack| pack.rules.iter().any(|r| r.id == rule.rule_id))
-    });
-    has_non_local_pack
-        || has_non_local_grant
-        || has_org_containment
-        || has_non_local_floor_rule
-        || guard.fleet != crate::state::FleetEnrollment::Unenrolled
-        || !matches!(guard.uplink, crate::state::UplinkState::LocalOnly)
-}
-
-/// Sheds organisation policy in memory and persists the standalone snapshot while holding
-/// `order`, before `enrolment-state.json` or the running engine is updated.
-pub(crate) fn shed_org_policy_locally(
-    state: &DaemonState,
-    _order: &crate::engine_bundle::BundleOrder<'_>,
-) -> Result<(), String> {
-    let now = crate::receipt_audit::now_wall_checked()?;
-    let mut guard = state
-        .inner
-        .lock()
-        .map_err(|_| "daemon state lock poisoned".to_owned())?;
-    if guard.lifecycle.is_recovery() {
-        retain_local_policy_for_standalone(&mut guard, now);
-        guard.fleet = crate::state::FleetEnrollment::Unenrolled;
-        guard.uplink = crate::state::UplinkState::LocalOnly;
-        return Ok(());
-    }
-    let backup = crate::state::RuleStateBackup::capture(&guard);
-    retain_local_policy_for_standalone(&mut guard, now);
-    if let Err(err) = state.prepare_engine_bundle_from_data(&mut guard) {
-        backup.restore(&mut guard);
-        return Err(err);
-    }
-    guard.fleet = crate::state::FleetEnrollment::Unenrolled;
-    guard.uplink = crate::state::UplinkState::LocalOnly;
-    Ok(())
-}
-
-/// Drops organisation packs, grants, kill switches, and compiled org floor rules when returning
-/// to standalone, keeping locally signed packs and local approvals, then recompiles and pushes
-/// the standalone bundle to the engine.
-pub(crate) fn shed_org_policy_for_standalone(state: &DaemonState) -> Result<(), String> {
-    let order = state.bundle_order();
-    shed_org_policy_locally(state, &order)?;
-    state.push_bundle_in_order(&order)
-}
-
-fn is_local_pack(pack: &grdr_model::PolicyPack, local_key_id: &str) -> bool {
-    pack.key_id.as_deref() == Some(local_key_id)
-}
-
-fn is_local_grant(
-    local_grant_owners: &std::collections::HashMap<String, crate::state::CallerPrincipal>,
-    grant: &Grant,
-) -> bool {
-    local_grant_owners.contains_key(&grant.grant_id)
-        || grant.grant_id.starts_with(Grant::LOCAL_APPROVAL_PREFIX)
-}
-
-fn retain_local_policy_for_standalone(guard: &mut crate::state::DaemonData, now: jiff::Timestamp) {
-    let local_key_id = guard.signing_key.key_id().to_owned();
-    if guard
-        .packs
-        .iter()
-        .any(|pack| !is_local_pack(pack, &local_key_id))
-    {
-        let previous_packs = std::mem::take(&mut guard.packs);
-        guard.packs = previous_packs
-            .iter()
-            .filter(|pack| is_local_pack(pack, &local_key_id))
-            .cloned()
-            .collect();
-        crate::approval_mutations::invalidate_approvals_for_rule_changes(
-            guard,
-            &previous_packs,
-            now,
-        );
-    }
-    let local_grant_owners = &guard.local_grant_owners;
-    guard
-        .grants
-        .retain(|grant| is_local_grant(local_grant_owners, grant));
-    if guard
-        .containments
-        .iter()
-        .any(|record| record.origin == ContainmentOrigin::Server)
-    {
-        crate::approval_ops::invalidate_kill_switch_approvals(guard);
-        guard
-            .containments
-            .retain(|record| record.origin == ContainmentOrigin::Local);
-    }
-    guard.prior_floor_rules.clear();
 }
 
 fn next_record(record: DeviceLifecycleState, terms: &DeviceEnrolment, history: usize) -> Next {

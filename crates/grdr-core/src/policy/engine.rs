@@ -58,6 +58,7 @@ pub struct Engine {
     pub(crate) session_label_epochs: BTreeMap<String, u64>,
     pub(crate) session_last_taint_at: BTreeMap<String, Timestamp>,
     pub(crate) spent_once_grants: BTreeMap<String, Timestamp>,
+    pub(crate) max_tracked_sessions: usize,
     pub(crate) sessions: BTreeMap<String, SessionRuleState>,
     pub(crate) session_lru_seq: BTreeMap<String, u64>,
     pub(crate) lru_counter: u64,
@@ -92,6 +93,7 @@ impl Engine {
                 detail: "snapshot_key must not be all zeros".into(),
             });
         }
+        let max_tracked_sessions = tracked_sessions_limit()?;
         let (effective_packs, compiled, interest, layer_overrides) =
             compile_verified_bundle(&bundle, now)?;
         Ok(Self {
@@ -107,6 +109,7 @@ impl Engine {
             session_label_epochs: BTreeMap::new(),
             session_last_taint_at: BTreeMap::new(),
             spent_once_grants: BTreeMap::new(),
+            max_tracked_sessions,
             sessions: BTreeMap::new(),
             session_lru_seq: BTreeMap::new(),
             lru_counter: 0,
@@ -321,7 +324,7 @@ impl Engine {
             &snapshot,
             snapshot_key,
             MAX_ACTIVE_GRANTS,
-            session_join_limits.max_tracked_sessions,
+            tracked_sessions_limit()?,
             MAX_SPENT_TOMBSTONES,
             containment_limits,
         )?;
@@ -502,6 +505,13 @@ impl Engine {
             session_state_seq: self.session_state_seq,
         })
     }
+}
+
+fn tracked_sessions_limit() -> Result<usize, PolicyError> {
+    Ok(super::caps::cached_limits()?
+        .endpoint
+        .session
+        .hot_tracked_sessions)
 }
 
 fn load_session_join_limits() -> Result<EndpointSessionJoinLimits, PolicyError> {

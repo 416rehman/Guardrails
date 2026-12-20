@@ -61,6 +61,9 @@ hook:
   events: [PreTool]
   payload_session_keys: [acme_session]
   response_format: decision-reason
+  observe_response:
+    stdout: \"\"
+    exit_code: 0
   default_event: PreTool
 ";
 /// Fields whose values name catalogue agents, in packs and contracts.

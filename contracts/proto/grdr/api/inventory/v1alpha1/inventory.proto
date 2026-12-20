@@ -317,6 +317,8 @@ message DeviceCheckinResponse {
   repeated string tls_pins = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // The machine's enrolment as the server records it.
   DeviceEnrolment enrolment = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Signed organisation threat-intelligence packs delivered to this device.
+  repeated grdr.common.v1alpha1.SignedOrgIntelPack org_intel_packs = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

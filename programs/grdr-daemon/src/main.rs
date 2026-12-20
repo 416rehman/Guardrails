@@ -32,6 +32,7 @@ mod engine_snapshot;
 mod enrol_files;
 mod enrol_join;
 mod enrol_settle;
+mod enrol_shed;
 mod enrolment_record;
 mod fleet_trust;
 mod floor_compiler;
@@ -40,10 +41,12 @@ mod floor_grant_tests;
 mod grant_ops;
 mod grant_signer;
 mod intel_packs;
+mod intel_packs_plan;
 mod ipc_server;
 mod ladder_codec;
 mod local_dispatch;
 mod local_queries;
+mod managed_config;
 #[cfg(target_os = "linux")]
 mod node_fronts;
 #[cfg(target_os = "linux")]
@@ -59,6 +62,7 @@ mod receipt_audit;
 #[cfg(test)]
 mod receipt_ownership_tests;
 mod rule_ops;
+mod rule_state_backup;
 mod runtime_loops;
 mod self_test;
 mod sensor_health;

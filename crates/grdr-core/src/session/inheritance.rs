@@ -66,6 +66,18 @@ impl SessionRuleState {
         combined
     }
 
+    /// True while the session holds any label, taint axis or tripped breaker that policy reads.
+    #[must_use]
+    pub fn carries_active_labels(&self) -> bool {
+        !(self.labels.is_empty()
+            && self.inherited_labels.is_empty()
+            && self.extra_labels.is_empty()
+            && self.inherited_extra_labels.is_empty()
+            && self.taint.integrity.is_empty()
+            && self.taint.confidentiality.is_empty()
+            && self.breaker_state == MassChangeBreakerState::Normal)
+    }
+
     #[must_use]
     pub fn has_effective_label(&self, label: SessionLabel) -> bool {
         self.labels.contains(&label) || self.inherited_labels.contains(&label)
