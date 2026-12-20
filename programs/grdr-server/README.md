@@ -28,6 +28,8 @@ grdr server init --tls private-ca --data-dir ./grdr-data \
 grdr-server --config ./grdr-data/server.toml
 ```
 
+The Console shows one setup checklist, declared in `contracts/interface/setup.toml`. A step is done only when a stored record shows it: a machine reported its inventory, the rules reached it, the install mode was confirmed and machines report running it, a hook fired, and a passkey is enrolled. Confirming the install mode sets the organisation's target and leaves every machine's record alone.
+
 Setup writes three separate credentials and a private CA into the data directory, and an `enrol.toml` signed with the server's fleet key that names the server, its deployment ID, its CA and the enrolment key. Send each machine a copy over a trusted channel: the file is the machine's root of trust for the server, and its signature shows only that the copy is whole. Run `grdr join https://guardrails.example.com:8443 --enrol-file ./enrol.toml` on the machine. The CLI verifies the file's signature, the connection and the server's signed terms before the machine joins. Setup also prints the console certificate's fingerprint: without the file, `grdr join <server> --server-fingerprint sha256:<hex> --key-file <key>` pins that certificate key instead, and the service trusts the server by that key alone. Keep the CA signing key, HTTPS private keys, Console token and Operator token under the server account.
 
 The DEB and RPM server packages include the setup CLI. Run it as the service account before starting `grdr-server.service`.
