@@ -9,15 +9,15 @@ env_vars_to_set = []
 mcp_servers_to_start = []
 
 [[reads]]
-path = "mcp.identity_pinned"
+path = "resource.identity_pinned"
 data_class = "structural"
 
 [[reads]]
-path = "mcp.manifest_pinned"
+path = "resource.manifest_pinned"
 data_class = "structural"
 
 [[reads]]
-path = "mcp.write_capable"
+path = "resource.write_capable"
 data_class = "structural"
 
 [[reads]]

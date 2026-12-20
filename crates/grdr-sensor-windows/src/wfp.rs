@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::path::{Component, Path};
+use std::path::Path;
 
 use grdr_schema::{WindowsChildRole, WindowsNetworkRule, WindowsServiceModel};
 use serde::{Deserialize, Serialize};
@@ -335,7 +335,7 @@ pub(crate) fn validate_wfp_app_path(path: &Path) -> Result<String, WindowsSensor
                 .into(),
         ));
     }
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+    if raw.split(['\\', '/']).any(|segment| segment == "..") {
         return Err(WindowsSensorError::Wfp(format!(
             "WFP app_path `{raw}` must not contain `..` traversal"
         )));

@@ -2111,6 +2111,7 @@ fn signed_checkin_fixture(
             version: "1.0.0".to_owned(),
             channel: "test".to_owned(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -3165,6 +3166,7 @@ fn standalone_cleanup_pushes_bundle_without_org_packs_grants_or_kill_switch_to_e
             reason_template: "local".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };

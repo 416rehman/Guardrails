@@ -97,7 +97,21 @@ impl OutboxTuning {
         seconds_to_ms(self.outbox.breaker_open_cooldown_secs)
     }
 
-    pub(crate) fn clamp_delay_ms(&self, delay_ms: u64) -> i64 {
+    /// Delay before the next try: the longer of the backoff and the destination's `Retry-After`
+    /// hint, held between the policy's `initial_backoff_ms` and `max_backoff_ms`.
+    pub(crate) fn retry_delay_ms(
+        &self,
+        attempts: u32,
+        retry_after_secs: Option<u64>,
+        jitter_unit: f64,
+    ) -> i64 {
+        let hinted_ms = retry_after_secs
+            .unwrap_or(0)
+            .saturating_mul(MS_PER_SECOND_INT);
+        self.clamp_delay_ms(hinted_ms.max(self.backoff_ms(attempts, jitter_unit)))
+    }
+
+    fn clamp_delay_ms(&self, delay_ms: u64) -> i64 {
         let bounded = delay_ms.clamp(self.retry.initial_backoff_ms, self.retry.max_backoff_ms);
         i64::try_from(bounded).unwrap_or(i64::MAX)
     }
@@ -133,6 +147,24 @@ mod tests {
         assert!(third_low <= nominal && nominal <= third_high);
         assert!(t.clamp_delay_ms(u64::MAX) <= i64::try_from(t.retry.max_backoff_ms).expect("fits"));
         assert!(t.clamp_delay_ms(0) >= i64::try_from(t.retry.initial_backoff_ms).expect("fits"));
+    }
+
+    #[test]
+    fn retry_after_sets_the_delay_inside_the_policy_bounds() {
+        let t = tuning().expect("tuning");
+        let max = i64::try_from(t.retry.max_backoff_ms).expect("fits");
+        let hinted = t.retry_delay_ms(1, Some(2), 0.0);
+        assert!(hinted >= 2_000, "waited {hinted} ms");
+        assert!(hinted <= max);
+        assert_eq!(t.retry_delay_ms(1, Some(u64::MAX), 0.5), max);
+        assert_eq!(
+            t.retry_delay_ms(2, None, 0.5),
+            i64::try_from(t.backoff_ms(2, 0.5)).expect("fits")
+        );
+        assert!(
+            t.retry_delay_ms(1, Some(0), 0.5)
+                >= i64::try_from(t.retry.initial_backoff_ms).expect("fits")
+        );
     }
 
     #[test]

@@ -60,6 +60,9 @@ role = "targets"
 uri = "https://github.com/416rehman/Guardrails/releases/download"
 priority = 20
 immutable_cache = true
+# GitHub Release assets have flat names: the layout path binaries/<os>/<arch>/<component>/<version>/<file>
+# is served as the asset <file> of the release tag <namespace>-v<version> (docs/design/22 section 6.4).
+target_template = "{namespace}-v{version}/{file}"
 
 [[updates.sources]]
 id = "project-jsdelivr-mirror"
