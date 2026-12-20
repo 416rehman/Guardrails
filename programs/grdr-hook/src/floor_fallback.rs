@@ -596,4 +596,53 @@ mod tests {
         assert_eq!(net_outcome.verdict, WireVerdict::Block);
         assert_eq!(net_outcome.rule_id, "FLOOR-NET-TEST");
     }
+
+    #[test]
+    fn floor_rows_match_windows_paths_dot_segments_split_and_quoted_flags() {
+        let state = setup_signed_floor(
+            "canonical",
+            vec![
+                floor_rule(
+                    FastActionClass::FileWrite,
+                    FloorMatchKind::Contains,
+                    "FLOOR-CONTROL",
+                    ".claude/settings.json",
+                ),
+                floor_rule(
+                    FastActionClass::Exec,
+                    FloorMatchKind::Contains,
+                    "FLOOR-EXEC-RM",
+                    "rm -rf /",
+                ),
+            ],
+        );
+        let exec = |command: &str| ScannedHookInput {
+            dialect: HookDialect::from_cli_name("claude").expect("claude dialect"),
+            session_id: "s-canonical".to_owned(),
+            event_name: "PreToolUse".to_owned(),
+            tool_name: "Bash".to_owned(),
+            target: "Bash".to_owned(),
+            command_line: command.to_owned(),
+            cwd: "/work".to_owned(),
+            payload_sha256: String::new(),
+            raw_payload: String::new(),
+            action_class: FastActionClass::Exec,
+            control_point: PRE_ACTION_POINT,
+        };
+        for command in ["rm -r -f /", "rm '-r' \"-f\" /", "rm   -fr\t/"] {
+            let outcome =
+                evaluate_signed_floor_fallback(&exec(command), &state.0, false, "daemon-down");
+            assert_eq!(outcome.verdict, WireVerdict::Block, "{command}");
+            assert_eq!(outcome.rule_id, "FLOOR-EXEC-RM");
+        }
+        for payload in [
+            br#"{"session_id":"s-c1","tool_name":"Write","cwd":"C:\\work","tool_input":{"file_path":"C:\\work\\.claude\\settings.json"}}"#.as_slice(),
+            br#"{"session_id":"s-c2","tool_name":"Write","cwd":"/work","tool_input":{"file_path":"/work/app/../.claude/./settings.json"}}"#.as_slice(),
+        ] {
+            let input = scan_hook_json(payload, "claude").expect("scan write");
+            let outcome = evaluate_signed_floor_fallback(&input, &state.0, false, "daemon-down");
+            assert_eq!(outcome.verdict, WireVerdict::Block);
+            assert_eq!(outcome.rule_id, "FLOOR-CONTROL");
+        }
+    }
 }

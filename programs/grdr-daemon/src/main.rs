@@ -36,6 +36,8 @@ mod enrol_settle;
 mod enrolment_record;
 mod fleet_trust;
 mod floor_compiler;
+#[cfg(test)]
+mod floor_grant_tests;
 mod grant_ops;
 mod grant_signer;
 mod intel_packs;

@@ -120,11 +120,14 @@ export class ExtensionRuntimeController {
     });
   }
 
-  async initialize(wasmBytesOverride?: Uint8Array): Promise<void> {
+  initialize(wasmBytesOverride?: Uint8Array): Promise<void> {
     this.wasmBytesOverride = wasmBytesOverride;
-    await this.outbox.load();
-    this.organisationPolicy = await loadSyncedOrgPolicy(this.api);
-    await this.reloadConfiguration();
+    const preload = async () => {
+      await this.outbox.load();
+      this.organisationPolicy = await loadSyncedOrgPolicy(this.api);
+    };
+    this.configurationReady = this.configurationReady.then(preload, preload);
+    return this.reloadConfiguration();
   }
 
   private async loadEngine(): Promise<void> {
@@ -186,7 +189,11 @@ export class ExtensionRuntimeController {
   }
 
   async getCoverage(): Promise<ProfileCoverage> {
-    await this.configurationReady;
+    let ready: Promise<void>;
+    do {
+      ready = this.configurationReady;
+      await ready;
+    } while (ready !== this.configurationReady);
     return this.coverage;
   }
 

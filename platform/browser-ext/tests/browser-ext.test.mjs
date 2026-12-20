@@ -48,6 +48,7 @@ const {
   parseManagedConfig,
   registerAlarmListener,
   registerRuntimeMessageListener,
+  startExtension,
 } = await import(
   pathToFileURL(resolve(DIST_ROOT, "lib/service-worker.mjs")).href
 );
@@ -1997,4 +1998,90 @@ test("Native hello syncs daemon identity, policy digest, and org-policy failClos
   assert.equal(snap4.nativeStatus.kind, "connected");
   assert.equal(snap4.managedConfig.failClosedOnDegraded, false);
   assert.equal(snap4.managedConfig.failClosedSource, "managed");
+});
+
+test("startExtension holds snapshot and coverage responses until preload and overlapping reloads settle", async (t) => {
+  const wasmBytes = readFileSync(resolve(DIST_ROOT, "chrome/wasm/grdr_browser_wasm.wasm"));
+  t.mock.method(globalThis, "fetch", async () => new Response(wasmBytes));
+
+  const createHarness = (initialEmail, localValues = {}) => {
+    let email = initialEmail;
+    let messageListener = null;
+    let signInChangedListener = null;
+    const localStore = new Map(Object.entries(localValues));
+    const sessionStore = new Map();
+    const wait = (ms) => new Promise((resolveTimer) => setTimeout(resolveTimer, ms));
+    const api = {
+      runtime: {
+        id: "self-init-race",
+        getURL: (path) => `chrome-extension://self-init-race/${path}`,
+        getManifest: () => ({ version: PACKAGE_VERSION }),
+        onMessage: { addListener: (fn) => (messageListener = fn) },
+      },
+      identity: {
+        getProfileUserInfo: async () => {
+          await wait(10);
+          return { email };
+        },
+        onSignInChanged: { addListener: (fn) => (signInChangedListener = fn) },
+      },
+      storage: {
+        managed: {
+          get: async () => ({
+            profileScope: "work-only",
+            organizationDomain: "work.example",
+          }),
+        },
+        local: {
+          get: async (keys) => {
+            await wait(25);
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.map((key) => [key, localStore.get(key)]));
+          },
+          set: async (values) => {
+            for (const [key, value] of Object.entries(values)) localStore.set(key, value);
+          },
+        },
+        session: {
+          get: async (keys) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(list.map((key) => [key, sessionStore.get(key)]));
+          },
+          set: async (values) => {
+            for (const [key, value] of Object.entries(values)) sessionStore.set(key, value);
+          },
+        },
+      },
+    };
+    startExtension(api);
+    const getSnapshot = () =>
+      new Promise((resolveResponse) => {
+        messageListener(
+          { type: "ext:get_snapshot" },
+          { id: "self-init-race", url: "chrome-extension://self-init-race/ui/options.html" },
+          resolveResponse,
+        );
+      });
+    return {
+      getSnapshot,
+      setEmailAndNotify(nextEmail) {
+        email = nextEmail;
+        signInChangedListener();
+      },
+    };
+  };
+
+  const excluded = createHarness("personal@work.example.other.example");
+  assert.deepEqual(await excluded.getSnapshot(), { coverage: "excluded" });
+
+  const active = createHarness("personal@other.example", {
+    syncedOrgPolicy: { failClosedOnDegraded: true, updatedAtMs: 1 },
+  });
+  const pendingRead = active.getSnapshot();
+  await new Promise((resolveTimer) => setTimeout(resolveTimer, 5));
+  active.setEmailAndNotify("employee@work.example");
+  const snap = await pendingRead;
+  assert.equal(snap.coverage, "active");
+  assert.equal(snap.managedConfig.failClosedOnDegraded, true);
+  assert.equal(snap.managedConfig.failClosedSource, "organisation-policy");
 });
