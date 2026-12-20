@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_crypto::validate_public_key_b64;
 use grdr_model::enrolment::DeviceAdmission;
@@ -166,6 +166,19 @@ impl AppState {
             .get(CREDENTIALS, crate::auth::DEFAULT_TENANT)
             .map_err(storage_error)?
             .map_or_else(DeviceCredentials::default, |r| r.value))
+    }
+
+    pub(crate) fn inactive_device_ids_for_org(
+        &self,
+        org_id: &str,
+    ) -> Result<BTreeSet<String>, CodedError> {
+        Ok(self
+            .credentials()?
+            .devices
+            .into_iter()
+            .filter(|(_, device)| device.org_id == org_id && !is_active_credential(device))
+            .map(|(id, _)| id)
+            .collect())
     }
 
     pub(super) fn update_credentials<T>(
@@ -409,7 +422,7 @@ impl AppState {
         }
         let token_digest = self.enrolment_key_digest(token);
         let max_devices = self.limits.server.enrolment.max_devices_default as usize;
-        {
+        let expected_org_id = {
             let snapshot = self.credentials()?;
             let entry =
                 find_active_deployment_key(&snapshot.deployment_keys, &token_digest, now)
@@ -422,22 +435,20 @@ impl AppState {
                 existing_inventory,
                 max_devices,
             )?;
-        }
+            entry.org_id.clone()
+        };
         self.update_credentials(|credentials| {
             let device_id = &proof.device_id;
-            let org_id = find_deployment_key_mut(&mut credentials.deployment_keys, &token_digest)
-                .ok_or_else(|| forbidden("Deployment key is unavailable for enrollment."))?
-                .org_id
-                .clone();
             check_enrol_slot(
                 credentials,
-                &org_id,
+                &expected_org_id,
                 device_id,
                 key,
                 existing_inventory,
                 max_devices,
             )?;
             let entry = find_deployment_key_mut(&mut credentials.deployment_keys, &token_digest)
+                .filter(|entry| entry.org_id == expected_org_id)
                 .ok_or_else(|| forbidden("Deployment key is unavailable for enrollment."))?;
             let now = Timestamp::now();
             if proof.expires_at <= now.as_second() {
@@ -461,7 +472,7 @@ impl AppState {
                     previous_keys,
                     issuer: CredentialIssuer::DeploymentKey(deployment_key.id.clone()),
                     status: CredentialStatus::Active,
-                    org_id,
+                    org_id: expected_org_id.clone(),
                     admission: initial_admission(&deployment_key),
                 },
             );
@@ -544,15 +555,16 @@ impl AppState {
     }
 }
 
+fn is_active_credential(device: &DeviceCredential) -> bool {
+    matches!(device.status, CredentialStatus::Active)
+        && device.admission != DeviceAdmission::Released
+}
+
 fn active_org_device_count(credentials: &DeviceCredentials, org_id: &str) -> usize {
     credentials
         .devices
         .values()
-        .filter(|device| {
-            device.org_id == org_id
-                && matches!(device.status, CredentialStatus::Active)
-                && device.admission != DeviceAdmission::Released
-        })
+        .filter(|device| device.org_id == org_id && is_active_credential(device))
         .count()
 }
 

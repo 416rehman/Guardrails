@@ -212,4 +212,30 @@ fn spoofed_shadowed_and_malformed_claims_are_rejected() {
     .claim_view(FederatedWorkloadSource::GitHubActionsOidc)
     .expect("view");
     assert_eq!(collided.get("a.b"), None);
+
+    // Mismatched GitHub ref and GitLab ref_type/ref claims rejected.
+    assert!(
+        token(
+            "repo:org/app:ref:refs/heads/main",
+            json!({"repository": "org/app", "ref": "refs/heads/evil"}),
+        )
+        .claim_view(FederatedWorkloadSource::GitHubActionsOidc)
+        .is_err()
+    );
+    assert!(
+        token(
+            "project_path:org/app:ref_type:branch:ref:main",
+            json!({"project_path": "org/app", "ref_type": "tag"}),
+        )
+        .claim_view(FederatedWorkloadSource::GitLabOidc)
+        .is_err()
+    );
+    assert!(
+        token(
+            "project_path:org/app:ref_type:branch:ref:main",
+            json!({"project_path": "org/app", "ref": "other"}),
+        )
+        .claim_view(FederatedWorkloadSource::GitLabOidc)
+        .is_err()
+    );
 }

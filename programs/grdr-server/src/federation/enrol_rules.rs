@@ -324,9 +324,16 @@ fn validate_oidc_spec(
         }
         if matcher.operator == MatchOperator::Prefix {
             let trimmed = matcher.value.trim_end_matches(['/', ':']);
-            if trimmed.is_empty() || !matcher.value.ends_with(['/', ':']) {
+            if matcher.value.trim() != matcher.value
+                || trimmed.is_empty()
+                || !matcher.value.ends_with(['/', ':'])
+                || matches!(
+                    matcher.value.as_str(),
+                    "repo:" | "project_path:" | "system:serviceaccount:" | "spiffe://"
+                )
+            {
                 return Err(api_bad_request(
-                    "prefix match values must end with / or : at a segment boundary",
+                    "prefix match values must end with / or : beyond a bare subject prefix",
                 ));
             }
         }

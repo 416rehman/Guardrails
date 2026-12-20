@@ -644,19 +644,32 @@ async fn rule_validation_source_binding_pseudonymisation_and_root_removal_hold()
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "must reject {bad_claim}");
     }
-    let (status, _) = h
-        .call(
-            "POST",
-            &create,
-            CONSOLE,
-            Some(json!({
-                "name": "bad-prefix", "kind": "workload_oidc", "source": "git_hub_actions_oidc",
-                "issuer": GITHUB,
-                "claim_matchers": [{"claim": "repository", "value": "org/app", "operator": "prefix"}],
-            })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for bad_prefix in [
+        "org/app",
+        "repo:",
+        "project_path:",
+        "system:serviceaccount:",
+        "spiffe://",
+        " org/app/",
+    ] {
+        let (status, _) = h
+            .call(
+                "POST",
+                &create,
+                CONSOLE,
+                Some(json!({
+                    "name": "bad-prefix", "kind": "workload_oidc", "source": "git_hub_actions_oidc",
+                    "issuer": GITHUB,
+                    "claim_matchers": [{"claim": "repository", "value": bad_prefix, "operator": "prefix"}],
+                })),
+            )
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "must reject prefix {bad_prefix:?}"
+        );
+    }
 
     // H6: unknown fields rejected.
     let (status, _) = h
@@ -805,6 +818,42 @@ async fn rule_validation_source_binding_pseudonymisation_and_root_removal_hold()
         !after_rules["rules"].to_string().contains("Laptops"),
         "removing pinned root must prune dangling rule: {after_rules}"
     );
+
+    // H-R1: conflicting kind fields rejected; removing workload issuer prunes its rules.
+    for bad_rm in [
+        json!({"kind": "workload_oidc", "hardware_vendor": "tpm2", "root_id": "abc"}),
+        json!({"kind": "idp_jag", "issuer_url": GITHUB}),
+        json!({"kind": "ssf_transmitter", "issuer_url": GITHUB}),
+        json!({"issuer_url": GITHUB, "hardware_vendor": "tpm2", "root_id": "abc"}),
+    ] {
+        let (bad_rm_st, _) = h
+            .call(
+                "POST",
+                &format!("{IDENTITY}/RemoveTrustAnchor"),
+                CONSOLE,
+                Some(bad_rm.clone()),
+            )
+            .await;
+        assert_eq!(bad_rm_st, StatusCode::BAD_REQUEST, "{bad_rm}");
+    }
+    let (rm_wl, _) = h
+        .call(
+            "POST",
+            &format!("{IDENTITY}/RemoveTrustAnchor"),
+            CONSOLE,
+            Some(json!({"kind": "workload_oidc", "issuer_url": GITHUB})),
+        )
+        .await;
+    assert_eq!(rm_wl, StatusCode::OK);
+    let (_, final_rules) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/ListEnrolmentRules"),
+            CONSOLE,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(final_rules["rules"], json!([]));
 }
 
 #[tokio::test]

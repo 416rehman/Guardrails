@@ -81,6 +81,10 @@ pub async fn admit_deployment_key(
                 .is_some(),
             None => false,
         };
+        let inactive = st
+            .app
+            .inactive_device_ids_for_org(&ctx.tenant_id)
+            .map_err(|e| api_internal(&e.message))?;
         let tenant = rt.tenant_mut(&ctx.tenant_id);
         if tenant.enrolled_devices.contains_key(&req.device_id)
             || store_guard.devices.iter().any(|d| d.id == req.device_id)
@@ -90,8 +94,10 @@ pub async fn admit_deployment_key(
         }
         let active_count = tenant
             .enrolled_devices
-            .values()
-            .filter(|device| device.state != ServerEnrolmentState::Rejected)
+            .iter()
+            .filter(|(id, device)| {
+                device.state != ServerEnrolmentState::Rejected && !inactive.contains(id.as_str())
+            })
             .count();
         if active_count >= rt.limits.max_devices {
             return Err(api_denied("tenant enrolled device cap reached"));

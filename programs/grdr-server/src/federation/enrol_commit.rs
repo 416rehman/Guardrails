@@ -156,10 +156,16 @@ pub(super) async fn commit_rule_join(
         {
             return Err(api_conflict("Device cannot be enrolled."));
         }
+        let inactive = st
+            .app
+            .inactive_device_ids_for_org(join.tenant_id)
+            .map_err(|e| api_internal(&e.message))?;
         let active_count = tenant
             .enrolled_devices
-            .values()
-            .filter(|device| device.state != ServerEnrolmentState::Rejected)
+            .iter()
+            .filter(|(id, device)| {
+                device.state != ServerEnrolmentState::Rejected && !inactive.contains(id.as_str())
+            })
             .count();
         if active_count >= max_devices {
             return Err(api_denied("tenant enrolled device cap reached"));

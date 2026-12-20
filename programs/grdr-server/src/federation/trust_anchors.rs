@@ -642,18 +642,39 @@ pub async fn remove_trust_anchor(
     }
     let actor = auth_actor(auth.as_deref());
     let now = Timestamp::now();
-    let is_hardware = req.kind == Some(TrustAnchorKind::HardwareCa)
-        || req.hardware_vendor.is_some()
-        || req.root_id.is_some();
     let mut store = st.app.inner.write().await;
     let mut rt = st.runtime.write().await;
     let prev_tenant = rt.tenants.get(&ctx.tenant_id).cloned();
-    if is_hardware {
-        if req.issuer_url.is_some() {
+    let has_hardware_fields = req.hardware_vendor.is_some() || req.root_id.is_some();
+    match req.kind {
+        Some(TrustAnchorKind::HardwareCa) => {
+            if req.issuer_url.is_some() {
+                return Err(api_bad_request(
+                    "provide hardware_vendor and root_id for hardware_ca removal",
+                ));
+            }
+        }
+        Some(TrustAnchorKind::WorkloadOidc) => {
+            if has_hardware_fields {
+                return Err(api_bad_request(
+                    "hardware_vendor and root_id apply only to hardware_ca removal",
+                ));
+            }
+        }
+        Some(TrustAnchorKind::IdpJag | TrustAnchorKind::SsfTransmitter) => {
             return Err(api_bad_request(
-                "provide hardware_vendor and root_id for hardware_ca removal",
+                "remove_trust_anchor supports workload_oidc and hardware_ca anchors",
             ));
         }
+        None if has_hardware_fields && req.issuer_url.is_some() => {
+            return Err(api_bad_request(
+                "provide either issuer_url or hardware_vendor and root_id",
+            ));
+        }
+        None => {}
+    }
+    let is_hardware = req.kind == Some(TrustAnchorKind::HardwareCa) || has_hardware_fields;
+    if is_hardware {
         let vendor = req
             .hardware_vendor
             .as_deref()
@@ -705,14 +726,17 @@ pub async fn remove_trust_anchor(
             .as_deref()
             .filter(|url| !url.trim().is_empty())
             .ok_or_else(|| api_bad_request("issuer_url is required"))?;
-        update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
+        let removed_rules = update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
             tenant
                 .workload_trust_anchors
                 .remove(issuer)
                 .ok_or_else(|| api_not_found("workload issuer not registered"))?;
-            Ok(())
+            Ok(prune_workload_rules(tenant, issuer))
         })?;
-        let summary = format!("Removed workload_oidc anchor `{}`", audit_text(issuer));
+        let summary = format!(
+            "Removed workload_oidc anchor `{}` ({removed_rules} rule(s) removed)",
+            audit_text(issuer)
+        );
         append_anchor_audit_or_rollback(
             &st,
             &mut store,
@@ -729,6 +753,18 @@ pub async fn remove_trust_anchor(
         )?;
     }
     Ok(Json(()))
+}
+
+fn prune_workload_rules(tenant: &mut TenantFederationState, removed_issuer: &str) -> usize {
+    let mut removed = 0usize;
+    tenant.enrolment_rules.retain(|_, rule| match &rule.spec {
+        RuleSpec::WorkloadOidc { issuer, .. } if issuer == removed_issuer => {
+            removed = removed.saturating_add(1);
+            false
+        }
+        _ => true,
+    });
+    removed
 }
 
 fn prune_hardware_rules(

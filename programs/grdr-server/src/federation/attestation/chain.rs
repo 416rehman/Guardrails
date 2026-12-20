@@ -176,7 +176,14 @@ fn pinned_root_of(
         } else {
             intermediate_count
         };
-        if validate_ca_extensions(&parsed_root, Some(subordinate_cas), "pinned root").is_err() {
+        if validate_ca_extensions(&parsed_root, Some(subordinate_cas), "pinned root").is_err()
+            || reject_unknown_critical_extensions(
+                &parsed_root,
+                CA_ALLOWED_CRITICAL_OIDS,
+                "pinned root",
+            )
+            .is_err()
+        {
             continue;
         }
         let issues_last = (chain_len > 1 && root_der == last)

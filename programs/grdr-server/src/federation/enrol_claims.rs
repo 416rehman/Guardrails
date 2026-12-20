@@ -297,7 +297,7 @@ fn derived_claims(
             {
                 return Err("repository claim does not match token subject");
             }
-            let workload_refs = github_workload_refs(suffix)?;
+            let workload_refs = github_workload_refs(suffix, other)?;
             Ok(DerivedClaims {
                 fields: vec![("repository".to_owned(), repo.to_owned())],
                 workload_refs,
@@ -316,7 +316,7 @@ fn derived_claims(
             {
                 return Err("project_path claim does not match token subject");
             }
-            let workload_refs = gitlab_workload_refs(suffix)?;
+            let workload_refs = gitlab_workload_refs(suffix, other)?;
             Ok(DerivedClaims {
                 fields: vec![("project_path".to_owned(), project.to_owned())],
                 workload_refs,
@@ -333,10 +333,18 @@ fn is_repo_path(path: &str) -> bool {
             .all(|part| !part.is_empty() && !matches!(*part, "." | "..") && !part.contains(':'))
 }
 
-fn github_workload_refs(suffix: &str) -> Result<Vec<String>, &'static str> {
+fn github_workload_refs(
+    suffix: &str,
+    other: &BTreeMap<String, Value>,
+) -> Result<Vec<String>, &'static str> {
     if let Some(git_ref) = suffix.strip_prefix("ref:") {
         if git_ref.is_empty() {
             return Err("invalid GitHub Actions ref subject");
+        }
+        if let Some(claim_ref) = other.get("ref")
+            && claim_ref.as_str() != Some(git_ref)
+        {
+            return Err("ref claim does not match token subject");
         }
         let mut refs = vec![git_ref.to_owned()];
         if let Some(branch) = git_ref.strip_prefix("refs/heads/")
@@ -362,14 +370,42 @@ fn github_workload_refs(suffix: &str) -> Result<Vec<String>, &'static str> {
     Err("unsupported GitHub Actions subject suffix")
 }
 
-fn gitlab_workload_refs(suffix: &str) -> Result<Vec<String>, &'static str> {
-    if let Some(git_ref) = suffix
-        .split_once(":ref:")
-        .map(|(_, value)| value)
-        .or_else(|| suffix.strip_prefix("ref:"))
+fn gitlab_workload_refs(
+    suffix: &str,
+    other: &BTreeMap<String, Value>,
+) -> Result<Vec<String>, &'static str> {
+    if let Some(after_type) = suffix.strip_prefix("ref_type:") {
+        let Some((ref_type, git_ref)) = after_type.split_once(":ref:") else {
+            return Err("unsupported GitLab subject suffix");
+        };
+        if ref_type.is_empty()
+            || ref_type.contains(':')
+            || git_ref.is_empty()
+            || git_ref.contains(':')
+        {
+            return Err("unsupported GitLab subject suffix");
+        }
+        if let Some(claim_type) = other.get("ref_type")
+            && claim_type.as_str() != Some(ref_type)
+        {
+            return Err("ref_type claim does not match token subject");
+        }
+        if let Some(claim_ref) = other.get("ref")
+            && claim_ref.as_str() != Some(git_ref)
+        {
+            return Err("ref claim does not match token subject");
+        }
+        return Ok(vec![git_ref.to_owned()]);
+    }
+    if let Some(git_ref) = suffix.strip_prefix("ref:")
         && !git_ref.is_empty()
         && !git_ref.contains(':')
     {
+        if let Some(claim_ref) = other.get("ref")
+            && claim_ref.as_str() != Some(git_ref)
+        {
+            return Err("ref claim does not match token subject");
+        }
         return Ok(vec![git_ref.to_owned()]);
     }
     Err("unsupported GitLab subject suffix")
