@@ -3,15 +3,15 @@
 
 //! Shared shell canonicalisation budget, status merging, and literal argv fact collection.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::analyze::cmd::{CanonicalClause, CommandTree};
 use crate::analyze::cmd_dialects::ParsedClause;
 use crate::analyze::cmd_wrappers::unwrap_prefix_command;
 use crate::analyze::decode::DecodeBudget;
 use crate::analyze::types::{
-    AnalyzeFact, AnalyzeLimits, FactOriginTag, LimitKind, Resolution, ShellLimits, Span,
-    UnresolvedKind, UnresolvedReason,
+    AnalyzeFact, AnalyzeLimits, FactOriginTag, LimitKind, Resolution, ShellDialect, ShellLimits,
+    Span, UnresolvedKind, UnresolvedReason,
 };
 
 pub(super) struct CanonicaliseBudget {
@@ -232,4 +232,78 @@ pub(super) fn push_clause_record(
         separator: sep_name.to_owned(),
     });
     Ok(())
+}
+
+pub(super) fn decode_env_utf8(
+    raw_env: &BTreeMap<Vec<u8>, Vec<u8>>,
+    limits: &ShellLimits,
+) -> Result<BTreeMap<String, String>, Resolution<CommandTree>> {
+    let mut env_total: usize = 0;
+    let env_max = usize::try_from(limits.env_max).unwrap_or(usize::MAX);
+    let mut env_str: BTreeMap<String, String> = BTreeMap::new();
+    for (k, v) in raw_env {
+        env_total = env_total.saturating_add(k.len()).saturating_add(v.len());
+        if env_total > env_max {
+            return Err(Resolution::Unresolved(vec![UnresolvedReason {
+                kind: UnresolvedKind::LimitExceeded(LimitKind::EnvBytes),
+                span: Span::from_usize(0, env_total),
+                detail: "environment exceeds env-max".into(),
+            }]));
+        }
+        let (Ok(ks), Ok(vs)) = (std::str::from_utf8(k), std::str::from_utf8(v)) else {
+            return Err(Resolution::Unresolved(vec![UnresolvedReason {
+                kind: UnresolvedKind::UnsupportedConstruct,
+                span: Span::from_usize(0, 0),
+                detail: "non-UTF8 env entry".into(),
+            }]));
+        };
+        env_str.insert(ks.to_owned(), vs.to_owned());
+    }
+    Ok(env_str)
+}
+
+pub(super) fn resolve_pipeline_sink_dialect(
+    downstream: &[ParsedClause],
+    current: ShellDialect,
+) -> ShellDialect {
+    if current == ShellDialect::PowerShell {
+        return ShellDialect::PowerShell;
+    }
+    let mut saw_cmd = false;
+    for clause in downstream {
+        let unwrapped = unwrap_prefix_command(&clause.argv);
+        if let Some(cmd0) = unwrapped.first() {
+            match crate::analyze::cmd_wrappers::detect_shell_dialect(cmd0) {
+                ShellDialect::PowerShell => return ShellDialect::PowerShell,
+                ShellDialect::Cmd => saw_cmd = true,
+                ShellDialect::Posix => {}
+            }
+        }
+    }
+    if saw_cmd { ShellDialect::Cmd } else { current }
+}
+
+pub(super) fn infer_child_dialect(cmd0: Option<&String>, current: ShellDialect) -> ShellDialect {
+    if current == ShellDialect::PowerShell {
+        return ShellDialect::PowerShell;
+    }
+    if cmd0.is_some_and(|a| {
+        let bin = a.rsplit(['/', '\\']).next().unwrap_or(a);
+        bin.eq_ignore_ascii_case("pwsh")
+            || bin.eq_ignore_ascii_case("pwsh.exe")
+            || bin.eq_ignore_ascii_case("powershell")
+            || bin.eq_ignore_ascii_case("powershell.exe")
+    }) {
+        ShellDialect::PowerShell
+    } else {
+        current
+    }
+}
+
+pub(super) fn non_empty_partial(tree: CommandTree) -> Option<CommandTree> {
+    if tree.clauses.is_empty() && tree.decoded_children.is_empty() && tree.facts.is_empty() {
+        None
+    } else {
+        Some(tree)
+    }
 }

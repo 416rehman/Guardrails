@@ -28,6 +28,8 @@ grdr server init --tls private-ca --data-dir ./grdr-data \
 grdr-server --config ./grdr-data/server.toml
 ```
 
+The Console shows one setup checklist, declared in `contracts/interface/setup.toml`. A step is done only when a stored record shows it: a machine reported its inventory, the rules reached it, the install mode was confirmed and machines report running it, a hook fired, and a passkey is enrolled. Confirming the install mode sets the organisation's target and leaves every machine's record alone.
+
 Setup writes three separate credentials and a private CA into the data directory, and an `enrol.toml` signed with the server's fleet key that names the server, its deployment ID, its CA and the enrolment key. Send each machine a copy over a trusted channel: the file is the machine's root of trust for the server, and its signature shows only that the copy is whole. Run `grdr join https://guardrails.example.com:8443 --enrol-file ./enrol.toml` on the machine. The CLI verifies the file's signature, the connection and the server's signed terms before the machine joins. Setup also prints the console certificate's fingerprint: without the file, `grdr join <server> --server-fingerprint sha256:<hex> --key-file <key>` pins that certificate key instead, and the service trusts the server by that key alone. Keep the CA signing key, HTTPS private keys, Console token and Operator token under the server account.
 
 The DEB and RPM server packages include the setup CLI. Run it as the service account before starting `grdr-server.service`.
@@ -94,6 +96,8 @@ List the web pages that may call the API from a browser in `server.api.allowed_o
 Write each entry as an exact origin, such as `https://docs.example.com` or `https://tools.example.com:8443`: no path, trailing slash, wildcard or credentials, and `https` unless the host is `localhost` or a loopback address. The server refuses to start on any other entry, including `*`, and `GRDR-BOOT-0002` names the entry and the form it expects.
 
 A listed page can call with `Authorization: Bearer`. It can never use a console session cookie, because the API does not allow credentials. A request from any other origin gets `403` (`GRDR-API-0024`) before authentication, and requests without an `Origin` header, such as the CLI and SDKs, are unaffected. `/mcp` accepts the same browser origins. The Operator Plane has its own `--operator-cors-origins` list and never reads this one. Browsers cache a preflight answer for `server.rest.cors_preflight_max_age_secs` in [`contracts/limits.toml`](../../contracts/limits.toml).
+
+The operator console's upgrade check lists no target until you choose a release the server knows. The server reads releases from `grdr.release-manifest.v1` files in `releases/` under its state directory (an imported offline bundle or a mirror sync puts them there), and refuses a version that is not listed. The check judges the path from the running version, any schema or wire change, and the daemon version every enrolled machine reported; each blocker names its fix. A server run with `--memory` has no state directory and knows no releases. Operator health probes write and remove a scratch file in the object store folder, so a missing folder shows as degraded. A folder holds at most `server.operator.max_release_manifests` manifests of `max_release_manifest_bytes` each ([limits](../../contracts/limits.toml)).
 
 For containers and Kubernetes see [`deploy/`](../../deploy/).
 

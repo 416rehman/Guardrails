@@ -849,6 +849,7 @@ fn round3_pending_grant_binding_idempotent_mcp_taint_and_flag_parsing() -> TestR
                 cedar: None,
             },
         ],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
