@@ -690,3 +690,128 @@ desc = "Origin of a trace step corroborated across sources"
 max = 32
 risk = "normal"
 msg = "Reconciled"
+
+["common.support.state_active"]
+desc = "Support grant state: access is open"
+max = 16
+risk = "normal"
+msg = "Active"
+
+["common.support.state_expired"]
+desc = "Support grant state: access ran out or was ended"
+max = 16
+risk = "normal"
+msg = "Ended"
+
+["common.support.state_denied"]
+desc = "Support grant state: the organisation declined the request"
+max = 16
+risk = "normal"
+msg = "Declined"
+
+["common.support.state_withdrawn"]
+desc = "Support grant state: the requester withdrew the request"
+max = 16
+risk = "normal"
+msg = "Withdrawn"
+
+["common.support.state_revoked"]
+desc = "Support grant state: access was ended early by someone other than the requester"
+max = 16
+risk = "normal"
+msg = "Revoked"
+
+["common.support.state_unknown"]
+desc = "Support grant state shown when the server sends a state this version does not know"
+max = 24
+risk = "normal"
+msg = "Unknown state"
+
+["common.support.request_support"]
+desc = "Support grant title: support access, with who asked and the ticket"
+max = 80
+risk = "safety"
+msg = "Support access for {$requester}, ticket {$ticket}"
+
+["common.support.request_emergency"]
+desc = "Support grant title: emergency access, with who asked and the ticket"
+max = 88
+risk = "safety"
+msg = "Emergency access for {$requester}, ticket {$ticket}"
+
+["common.support.reads"]
+desc = "Support grant line: how many times the account information was read and when last; count is the number of reads"
+max = 56
+risk = "safety"
+msg = '''
+.input {$count :number}
+.match $count
+one {{Read once, last {$when}}}
+* {{Read {$count} times, last {$when}}}
+'''
+
+["common.support.when_until"]
+desc = "Support grant timing for active access: when it ends"
+max = 24
+risk = "normal"
+msg = "Until {$when}"
+
+["common.support.when_asked"]
+desc = "Support grant timing for a pending request: when it was asked"
+max = 24
+risk = "normal"
+msg = "Asked {$when}"
+
+["common.support.when_ended"]
+desc = "Support grant timing for finished access: when it ended"
+max = 24
+risk = "normal"
+msg = "Ended {$when}"
+
+["common.support.col_request"]
+desc = "Support grants table column heading: the request"
+max = 16
+risk = "normal"
+msg = "Request"
+
+["common.support.col_status"]
+desc = "Support grants table column heading: the state of the grant"
+max = 16
+risk = "normal"
+msg = "Status"
+
+["common.support.col_when"]
+desc = "Support grants table column heading: timing of the grant"
+max = 16
+risk = "normal"
+msg = "When"
+
+["common.support.col_actions"]
+desc = "Support grants table accessible heading of the actions column"
+max = 16
+risk = "normal"
+msg = "Actions"
+
+["common.support.col_time"]
+desc = "Support audit table column heading: when the entry happened"
+max = 16
+risk = "normal"
+msg = "Time"
+
+["common.support.col_actor"]
+desc = "Support audit table column heading: who did it"
+max = 16
+risk = "normal"
+msg = "Actor"
+
+["common.support.col_summary"]
+desc = "Support audit table column heading: what happened"
+max = 16
+risk = "normal"
+msg = "Summary"
+
+["common.support.save_failed"]
+desc = "Support access change failed and the server gave no message"
+max = 40
+risk = "normal"
+msg = "The change was not saved."
