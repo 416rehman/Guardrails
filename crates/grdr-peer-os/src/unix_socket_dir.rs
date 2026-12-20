@@ -47,9 +47,9 @@ pub fn verify_private_plugin_ipc_dir(
             dir_path.display()
         )));
     }
-    let names = read_dir_names_at(dir_fd, dir_path).map_err(|e| UnixFsError::Io {
+    let names = read_dir_names_at(dir_fd).map_err(|e| UnixFsError::Io {
         path: dir_path.display().to_string(),
-        kind: ErrorKind::Other,
+        kind: e.kind(),
         detail: e.to_string(),
     })?;
     let allowed = allowed_leaf.as_bytes();
@@ -71,7 +71,8 @@ pub fn unlink_socket_in_dir(
     dir_path: &Path,
     leaf: &OsStr,
 ) -> Result<(), UnixFsError> {
-    let leaf_cstr = to_c_string(leaf.as_bytes()).map_err(UnixFsError::SymlinkOrUnsafe)?;
+    let leaf_cstr =
+        to_c_string(leaf.as_bytes(), &dir_path.join(leaf)).map_err(UnixFsError::SymlinkOrUnsafe)?;
     let st = match fstatat_nofollow(dir_fd, &leaf_cstr) {
         Ok(st) => st,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),

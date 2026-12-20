@@ -122,7 +122,7 @@ class CiScopeTest(unittest.TestCase):
         self.assertEqual(self.active(["platform/windows/grdr-driver/src/lib.rs"]), {"windows_driver"})
         self.assertEqual(
             self.active(["crates/grdr-windows-wire/src/lib.rs"]),
-            {"rust", "postgres", "windows_driver"},
+            {"rust", "postgres", "windows_driver", "qa_e2e"},
         )
         self.assertTrue(self.classify(["crates/grdr-windows-wire/src/lib.rs"])["fuzz"])
         self.assertEqual(

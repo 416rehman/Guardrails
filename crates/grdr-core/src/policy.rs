@@ -489,6 +489,8 @@ fn build_receipt(
 }
 
 #[cfg(test)]
+mod engine_session_cap_tests;
+#[cfg(test)]
 mod tests_wave1;
 
 #[cfg(test)]

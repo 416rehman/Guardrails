@@ -23,6 +23,8 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+grdr-core = { workspace = true }
+grdr-session-join = { workspace = true }
 prost = { workspace = true }
 grdr-model = { workspace = true, features = ["testkit"] }
 grdr-ports-testkit = { workspace = true }
