@@ -74,8 +74,8 @@ pub struct DetectionPacksState {
     pub simulated_hits: Vec<SimulatedDetectionRecord>,
     #[serde(default)]
     pub experimental_hits: BTreeMap<String, BTreeMap<String, u64>>,
-    /// What the server detect stage keeps per organisation between ingested batches.
-    #[serde(default)]
+    /// Per-organisation detect state; persisted in tenant-scoped KV rows, never in the shared row.
+    #[serde(skip)]
     pub detect: BTreeMap<String, OrgDetectState>,
 }
 

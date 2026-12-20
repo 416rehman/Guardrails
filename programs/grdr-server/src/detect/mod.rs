@@ -15,7 +15,7 @@ mod rpc_tests;
 mod tests;
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 use jiff::Timestamp;
@@ -25,24 +25,33 @@ use grdr_core::analyze::content::redact_sensitive_text;
 use grdr_core::detect::engine::{SKIP_REASON_PLACEMENT, SigmaDetectionEngine};
 use grdr_core::detect::modes::ResolvedDetectionPackModes;
 use grdr_core::detect::types::{
-    DeploymentScope, DetectOutput, DetectState, DetectionEngine as _, HostProfile, SkippedRule,
+    CODE_DETECT_STATE_RESTORE, DeploymentScope, DetectOutput, DetectionEngine as _, HostProfile,
+    SkippedRule,
 };
 use grdr_core::session::SessionRuleState;
-use grdr_model::{ActionAttempt, BatchEventsInput, CodedError, DecisionReceipt, Finding, Verdict};
+use grdr_crypto::sha256_hex;
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_UNAUTHORIZED};
+use grdr_model::proto_conv::is_valid_event_id;
+use grdr_model::{
+    ActionAttempt, BatchEventsInput, CodedError, DecisionReceipt, Finding, FindingClass,
+    FindingLifecycle, FindingSeverity, Verdict, receipt_target_fingerprint, strip_control_and_bidi,
+};
+use grdr_schema::limits::ServerDetectLimits;
 
 use self::facts::EventFacts;
 pub(crate) use self::facts::ObservedAction;
 use self::pack::ShippedPack;
+use self::state::EventDecision;
 pub(crate) use self::state::OrgDetectState;
 use crate::auth::DEFAULT_TENANT;
-use crate::store::{AppState, SERVER_ACTOR, StoreData};
+use crate::store::{AppState, SERVER_ACTOR, StoreData, org_owns_record};
 
 /// Which rules of the shipped pack this server runs, and why it skips the others.
 #[derive(Debug)]
 pub(crate) struct DetectCoverage {
     pub(crate) pack_id: String,
     pub(crate) version: String,
-    /// SHA-256 of the signed manifest, equal on every server and device carrying the same pack.
+    /// SHA-256 of the signed manifest payload (`manifest_sha256`).
     pub(crate) digest: String,
     pub(crate) loaded_rules: Vec<String>,
     /// Rules placed on the device only, because they read content the server never sees.
@@ -58,20 +67,43 @@ pub(crate) struct DetectClock {
     pub(crate) max_future_skew_secs: u64,
 }
 
+/// Corrupt per-organisation detection state set aside for operator inspection before reset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QuarantinedDetectState {
+    pub(crate) org_id: String,
+    pub(crate) digest: String,
+    pub(crate) encoded: String,
+}
+
+/// Outcome of evaluating one batch inside the caller's verified organisation.
+#[derive(Debug, Default)]
+pub(crate) struct DetectEvalReport {
+    pub(crate) findings_created: usize,
+    pub(crate) quarantined: Vec<QuarantinedDetectState>,
+}
+
 pub(crate) struct DetectHost {
     pack: ShippedPack,
     facts: EventFacts,
+    limits: ServerDetectLimits,
     coverage: DetectCoverage,
-    engines: Mutex<BTreeMap<String, CachedEngine>>,
+    engines: Mutex<EngineCache>,
+}
+
+#[derive(Default)]
+struct EngineCache {
+    tick: u64,
+    by_org: BTreeMap<String, CachedEngine>,
 }
 
 struct CachedEngine {
     modes: ResolvedDetectionPackModes,
     engine: SigmaDetectionEngine,
+    last_used: u64,
 }
 
 impl DetectHost {
-    pub(crate) fn load() -> Result<Self, CodedError> {
+    pub(crate) fn load(limits: &ServerDetectLimits) -> Result<Self, CodedError> {
         let pack = ShippedPack::load()?;
         let facts = EventFacts::embedded()?;
         let (_, report) = SigmaDetectionEngine::load_with_overrides(
@@ -95,8 +127,9 @@ impl DetectHost {
         let host = Self {
             pack,
             facts,
+            limits: limits.clone(),
             coverage,
-            engines: Mutex::new(BTreeMap::new()),
+            engines: Mutex::new(EngineCache::default()),
         };
         host.report_coverage();
         Ok(host)
@@ -118,29 +151,64 @@ impl DetectHost {
         );
     }
 
-    /// Judges `actions` in session order and stores the Findings they raise in `data`.
-    /// Returns how many new Findings were raised. `data` is changed only on success.
+    /// Judges `actions` strictly inside the verified `org_id` in session order and stores the
+    /// Findings they raise in `data`. Rejects any action belonging to another organisation (or
+    /// unbound when `!local`) before mutating state.
     pub(crate) fn evaluate(
         &self,
         data: &mut StoreData,
-        actions: Vec<ObservedAction>,
+        org_id: &str,
+        local: bool,
+        mut actions: Vec<ObservedAction>,
         clock: DetectClock,
-    ) -> Result<usize, CodedError> {
-        let mut by_org: BTreeMap<String, Vec<ObservedAction>> = BTreeMap::new();
-        for action in actions {
+    ) -> Result<DetectEvalReport, CodedError> {
+        if org_id.trim().is_empty() {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Detection evaluation requires a non-empty organisation ID.",
+                "Specify the verified caller organisation ID.",
+            ));
+        }
+        for action in &actions {
             let attempt = &action.attempt;
-            let org_id = data
-                .org_for_record(&attempt.session_id, &attempt.device_id)
-                .to_owned();
-            by_org.entry(org_id).or_default().push(action);
+            if !org_owns_record(data, org_id, &attempt.session_id, &attempt.device_id, local) {
+                return Err(CodedError::new(
+                    CODE_UNAUTHORIZED,
+                    "Detection action does not belong to the caller organisation.",
+                    "Submit actions strictly within the authenticated tenant organisation.",
+                ));
+            }
+            self.validate_action_ids(attempt)?;
         }
-        let mut raised = 0_usize;
-        for (org_id, mut org_actions) in by_org {
-            org_actions.sort_by_key(|action| action.attempt.timestamp);
-            raised =
-                raised.saturating_add(self.evaluate_org(data, &org_id, &org_actions, clock)?);
+        actions.sort_by_key(|action| action.attempt.timestamp);
+        self.evaluate_org(data, org_id, &actions, clock)
+    }
+
+    fn validate_action_ids(&self, attempt: &ActionAttempt) -> Result<(), CodedError> {
+        if !is_valid_event_id(&attempt.id, self.limits.max_id_bytes) {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Detection event ID is empty, too long, or contains disallowed characters.",
+                "Provide a valid attempt ID within server.detect.max_id_bytes.",
+            ));
         }
-        Ok(raised)
+        if attempt.device_id.is_empty() || attempt.device_id.len() > self.limits.max_id_bytes {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Detection device ID is empty or exceeds server.detect.max_id_bytes.",
+                "Provide a bounded device ID.",
+            ));
+        }
+        if attempt.session_id.is_empty()
+            || attempt.session_id.len() > self.limits.max_session_id_bytes
+        {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Detection session ID is empty or exceeds server.detect.max_session_id_bytes.",
+                "Provide a bounded session ID.",
+            ));
+        }
+        Ok(())
     }
 
     fn evaluate_org(
@@ -149,7 +217,7 @@ impl DetectHost {
         org_id: &str,
         actions: &[ObservedAction],
         clock: DetectClock,
-    ) -> Result<usize, CodedError> {
+    ) -> Result<DetectEvalReport, CodedError> {
         let pack_id = self.pack.content.pack_id.as_str();
         let modes = data.detections.resolved_modes(org_id, pack_id)?;
         let mut org = data
@@ -158,35 +226,79 @@ impl DetectHost {
             .get(org_id)
             .cloned()
             .unwrap_or_default();
-        let mut engines = self.engines.lock().unwrap_or_else(PoisonError::into_inner);
-        let cached = match engines.entry(org_id.to_owned()) {
+        let mut cache = self.engines.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.tick = cache.tick.saturating_add(1);
+        let stamp = cache.tick;
+        let cached = match cache.by_org.entry(org_id.to_owned()) {
             Entry::Occupied(entry) => {
                 let cached = entry.into_mut();
                 if cached.modes != modes {
-                    *cached = self.compile(org_id, modes)?;
+                    *cached = self.compile(org_id, modes, stamp)?;
+                } else {
+                    cached.last_used = stamp;
                 }
                 cached
             }
-            Entry::Vacant(entry) => entry.insert(self.compile(org_id, modes)?),
+            Entry::Vacant(_) => {
+                let compiled = self.compile(org_id, modes, stamp)?;
+                let max_entries = self.limits.max_engines_cache;
+                while cache.by_org.len() >= max_entries {
+                    let Some(oldest) = cache
+                        .by_org
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.last_used)
+                        .map(|(id, _)| id.clone())
+                    else {
+                        break;
+                    };
+                    cache.by_org.remove(&oldest);
+                }
+                cache.by_org.insert(org_id.to_owned(), compiled);
+                match cache.by_org.get_mut(org_id) {
+                    Some(slot) => slot,
+                    None => {
+                        return Err(CodedError::new(
+                            CODE_DETECT_STATE_RESTORE,
+                            "Detection engine cache entry missing after insertion.",
+                            "Retry detection evaluation.",
+                        ));
+                    }
+                }
+            }
         };
-        restore_windows(&mut cached.engine, &mut org, org_id)?;
+
+        let mut report = DetectEvalReport::default();
+        let mut raised: Vec<Finding> = Vec::new();
+        if let Some((quarantined, finding)) = restore_org_state(
+            &mut cached.engine,
+            &mut org,
+            org_id,
+            &self.limits,
+            clock.now,
+        )? {
+            report.quarantined.push(quarantined);
+            raised.push(finding);
+        }
 
         let latest_believed = clock
             .now
             .as_second()
             .saturating_add(i64::try_from(clock.max_future_skew_secs).unwrap_or(i64::MAX));
         let mut sessions: BTreeMap<String, SessionRuleState> = BTreeMap::new();
-        let mut raised: Vec<Finding> = Vec::new();
-        let mut newest = Timestamp::MIN;
         for action in actions {
             let attempt = &action.attempt;
-            if !org.first_sight(&attempt.id) {
+            let decision = org.claim_event(
+                &attempt.device_id,
+                &attempt.id,
+                action.verdict,
+                &self.limits,
+            );
+            if decision == EventDecision::Skip {
                 continue;
             }
             let observed_at =
                 Timestamp::from_second(attempt.timestamp.as_second().min(latest_believed))
                     .unwrap_or(clock.now);
-            newest = newest.max(observed_at);
             let analysis = classify_target(attempt.action_class, &attempt.target);
             let session = sessions
                 .entry(attempt.session_id.clone())
@@ -204,30 +316,30 @@ impl DetectHost {
             );
             data.detections
                 .record_output(org_id, pack_id, observed_at, &out);
-            session.record_outcome_with_context(
-                attempt,
-                &analysis,
-                action.verdict.unwrap_or(Verdict::StepUp),
-                None,
-                None,
-                action.verdict.is_none(),
-            );
+            if matches!(decision, EventDecision::Evaluate { finalized: true })
+                && let Some(verdict) = action.verdict
+            {
+                session.record_outcome_with_context(attempt, &analysis, verdict, None, None, false);
+            }
         }
         let mut tick = DetectOutput::default();
-        cached.engine.on_tick(newest, &mut tick);
+        cached.engine.on_tick(clock.now, &mut tick);
 
         org.engine = cached.engine.snapshot();
+        let now_sec = clock.now.as_second();
         for (session_id, session) in &sessions {
-            org.remember_session(session_id, session, newest.as_second());
+            org.remember_session(session_id, session, now_sec, &self.limits);
         }
         data.detections.detect.insert(org_id.to_owned(), org);
-        Ok(store_findings(data, raised))
+        report.findings_created = store_findings(data, raised);
+        Ok(report)
     }
 
     fn compile(
         &self,
         org_id: &str,
         modes: ResolvedDetectionPackModes,
+        last_used: u64,
     ) -> Result<CachedEngine, CodedError> {
         let content = grdr_core::detect::types::VerifiedDetectionContent {
             pack_mode: modes.pack_mode,
@@ -239,13 +351,18 @@ impl DetectHost {
             &host_profile(org_id),
         )
         .map_err(CodedError::from)?;
-        Ok(CachedEngine { modes, engine })
+        Ok(CachedEngine {
+            modes,
+            engine,
+            last_used,
+        })
     }
 
-    /// Names the pack and the event behind a Finding, and keeps secrets out of its target.
+    /// Names the pack and sanitized event behind a Finding, and keeps secrets out of its target.
     fn attribute(&self, mut finding: Finding, event_id: &str) -> Finding {
+        let safe_event_id = safe_summary_event_id(event_id, self.limits.max_id_bytes);
         finding.summary = format!(
-            "{} pack={}@{} event={event_id}",
+            "{} pack={}@{} event={safe_event_id}",
             finding.summary, self.pack.content.pack_id, self.pack.content.version
         );
         finding.target = redact_sensitive_text(&finding.target);
@@ -263,13 +380,25 @@ impl AppState {
 }
 
 /// The actions a device's batch carries: each attempt with the verdict of its receipt, and each
-/// receipt whose attempt did not come with it.
-pub(crate) fn observe_batch(batch: &BatchEventsInput, device_name: &str) -> Vec<ObservedAction> {
-    let verdicts: BTreeMap<&str, Verdict> = batch
-        .receipts
-        .iter()
-        .map(|receipt| (receipt.attempt_id.as_str(), receipt.verdict))
-        .collect();
+/// receipt whose attempt did not come with it (recovering stored attempts when available).
+/// Rejects duplicate `attempt_id` receipts carrying conflicting verdicts in the same batch.
+pub(crate) fn observe_batch(
+    batch: &BatchEventsInput,
+    existing_attempts: &[ActionAttempt],
+    device_name: &str,
+) -> Result<Vec<ObservedAction>, CodedError> {
+    let mut verdicts: BTreeMap<&str, Verdict> = BTreeMap::new();
+    for receipt in &batch.receipts {
+        if let Some(previous) = verdicts.insert(receipt.attempt_id.as_str(), receipt.verdict)
+            && previous != receipt.verdict
+        {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Batch contains conflicting receipt verdicts for the same attempt ID.",
+                "Send one consistent verdict per attempt ID.",
+            ));
+        }
+    }
     let attempt_ids: BTreeSet<&str> = batch.attempts.iter().map(|a| a.id.as_str()).collect();
     let named = |mut attempt: ActionAttempt| {
         if attempt.device_name.is_empty() {
@@ -285,8 +414,23 @@ pub(crate) fn observe_batch(batch: &BatchEventsInput, device_name: &str) -> Vec<
         .receipts
         .iter()
         .filter(|receipt| !attempt_ids.contains(receipt.attempt_id.as_str()))
-        .map(|receipt| ObservedAction::from_receipt(receipt, device_name));
-    attempts.chain(receipts).collect()
+        .map(|receipt| {
+            let stored = existing_attempts.iter().find(|attempt| {
+                attempt.id == receipt.attempt_id
+                    && attempt.device_id == receipt.device_id
+                    && attempt.session_id == receipt.session_id
+                    && attempt.action_class == receipt.action_class
+                    && (receipt.target == attempt.target
+                        || receipt.target == receipt_target_fingerprint(&attempt.target))
+            });
+            match stored {
+                Some(attempt) => {
+                    ObservedAction::from_attempt(named(attempt.clone()), Some(receipt.verdict))
+                }
+                None => ObservedAction::from_receipt(receipt, device_name),
+            }
+        });
+    Ok(attempts.chain(receipts).collect())
 }
 
 /// The action the server itself decided for a local Evaluate call.
@@ -300,19 +444,59 @@ pub(crate) fn observe_decision(
     )]
 }
 
-/// Hands the engine the windows kept for the organisation. Windows the store cannot restore are
-/// logged and start afresh, so one corrupt snapshot cannot stop an organisation's ingest.
-fn restore_windows(
+fn safe_summary_event_id(event_id: &str, max_chars: usize) -> String {
+    let redacted = redact_sensitive_text(event_id);
+    strip_control_and_bidi(&redacted, max_chars)
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect()
+}
+
+/// Validates and restores the engine windows and state kept for `org_id`. When invalid,
+/// quarantines the corrupt blob, emits a Tamper finding, and resets state cleanly.
+fn restore_org_state(
     engine: &mut SigmaDetectionEngine,
     org: &mut OrgDetectState,
     org_id: &str,
-) -> Result<(), CodedError> {
-    let Err(err) = engine.restore(&org.engine) else {
-        return Ok(());
+    limits: &ServerDetectLimits,
+    now: Timestamp,
+) -> Result<Option<(QuarantinedDetectState, Finding)>, CodedError> {
+    let reason = match org.validate(limits) {
+        Ok(()) => match engine.restore(&org.engine) {
+            Ok(()) => return Ok(None),
+            Err(err) => err.to_string(),
+        },
+        Err(err) => err.to_string(),
     };
-    tracing::error!(org = %org_id, error = %err, "Detection windows could not be restored; they start afresh");
-    org.engine = DetectState::default();
-    engine.restore(&org.engine).map_err(CodedError::from)
+    let encoded = serde_json::to_string(org).unwrap_or_else(|_| "{}".to_owned());
+    let digest = sha256_hex(encoded.as_bytes());
+    tracing::error!(org = %org_id, digest = %digest, error = %reason, "Detection state failed integrity check; quarantined and reset");
+    *org = OrgDetectState::default();
+    engine.restore(&org.engine).map_err(CodedError::from)?;
+    let quarantined = QuarantinedDetectState {
+        org_id: org_id.to_owned(),
+        digest: digest.clone(),
+        encoded,
+    };
+    let finding = Finding {
+        id: format!("fnd_detect_corrupt_{digest}"),
+        session_id: String::new(),
+        device_id: SERVER_ACTOR.to_owned(),
+        device_name: SERVER_ACTOR.to_owned(),
+        agent_name: String::new(),
+        class: FindingClass::Tamper,
+        finding_class_other: None,
+        severity: FindingSeverity::High,
+        lifecycle: FindingLifecycle::Open,
+        rule_id: None,
+        title: "Detection state reset after integrity failure".into(),
+        summary: format!(
+            "{CODE_DETECT_STATE_RESTORE} Corrupt detection state was quarantined before reset."
+        ),
+        target: digest,
+        detected_at: now,
+    };
+    Ok(Some((quarantined, finding)))
 }
 
 fn host_profile(org_id: &str) -> HostProfile {
@@ -335,13 +519,10 @@ fn session_labels(session: &SessionRuleState) -> BTreeSet<String> {
 }
 
 fn store_findings(data: &mut StoreData, findings: Vec<Finding>) -> usize {
+    let mut existing: HashSet<String> = data.findings.iter().map(|f| f.id.clone()).collect();
     let mut stored = 0_usize;
     for finding in findings {
-        if data
-            .findings
-            .iter()
-            .any(|existing| existing.id == finding.id)
-        {
+        if !existing.insert(finding.id.clone()) {
             continue;
         }
         data.findings.insert(0, finding);

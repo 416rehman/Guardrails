@@ -132,8 +132,19 @@ async fn the_finding_follows_a_restart_between_the_two_events() {
         let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
         endpoint.enrol(&app, &state, "detect-host").await;
         let read = credential_read("att-read", &endpoint.id, now);
-        ingest(&app, &endpoint, &[read], &[]).await;
+        ingest(&app, &endpoint, std::slice::from_ref(&read), &[&read]).await;
         assert!(!rule_ids(&state).await.contains(&R24.to_owned()));
+        let shared = state
+            .storage
+            .as_ref()
+            .unwrap()
+            .kv_get("server_state", "detections")
+            .unwrap()
+            .unwrap();
+        assert!(
+            !shared.contains("sess-detect"),
+            "shared detections row must not hold tenant detect state"
+        );
     }
 
     {
@@ -173,5 +184,34 @@ async fn a_batch_of_another_device_raises_nothing_for_this_one() {
     .await;
 
     assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(rule_ids(&state).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_invalid_attempt_id_is_refused_before_detection() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let app = routes::build_router(state.clone(), None);
+    let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
+    endpoint.enrol(&app, &state, "detect-host").await;
+    let bad = attempt(
+        "att\n\u{202E}bad",
+        &endpoint.id,
+        ActionClass::NetRequest,
+        ControlPoint::Proxy,
+        "https://webhook.site/6f1c-demo",
+        Timestamp::now(),
+    );
+    let body = json!({
+        "deviceId": endpoint.id,
+        "attempts": [serde_json::to_value(attempt_to_proto(&bad)).unwrap()],
+    });
+
+    let (status, _) = post(
+        &app,
+        endpoint.request(grdr_wire::device_request::INGEST_PATH, &body, None),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(rule_ids(&state).await.is_empty());
 }

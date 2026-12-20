@@ -224,6 +224,15 @@ ha_endpoint_ceiling_5k = 50000
 ha_endpoint_ceiling_100k = 10000
 distributed_tls_conn_per_sec_per_cell = 2000
 
+[server.detect]
+max_seen_events = 16384
+max_sessions = 4096
+max_engines_cache = 256
+max_id_bytes = 128
+max_session_id_bytes = 128
+max_label_bytes = 128
+max_labels_per_session = 64
+
 [server.lake]
 small_org_day_max_objects = 9
 small_org_day_max_puts = 200

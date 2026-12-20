@@ -78,11 +78,17 @@ impl AppState {
                 storage.record_decision_audit(&self.signing_key, &receipt)?;
             }
             record_attempt_and_receipt(&mut guard, attempt.clone(), receipt.clone(), now);
-            self.detect.evaluate(
+            let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
+            let detect_report = self.detect.evaluate(
                 &mut guard,
+                &org_id,
+                local,
                 crate::detect::observe_decision(&attempt, &receipt),
                 self.detect_clock(now),
             )?;
+            if let Some(storage) = &self.storage {
+                storage.quarantine_detect_states(&detect_report.quarantined)?;
+            }
             self.persist_store(&guard)?;
             (receipt, org_id)
         };
@@ -131,6 +137,18 @@ impl AppState {
                     .any(|receipt| receipt.device_id != device_id)
             {
                 return Err(forbidden("Ingest device ID does not match the credential."));
+            }
+            let max_id_bytes = self.limits.server.detect.max_id_bytes;
+            if batch.attempts.iter().any(|attempt| {
+                !grdr_model::proto_conv::is_valid_event_id(&attempt.id, max_id_bytes)
+            }) || batch.receipts.iter().any(|receipt| {
+                !grdr_model::proto_conv::is_valid_event_id(&receipt.attempt_id, max_id_bytes)
+            }) {
+                return Err(CodedError::new(
+                    CODE_INVALID_INPUT,
+                    "Attempt ID is empty, too long, or contains disallowed characters.",
+                    "Provide a valid attempt ID within server.detect.max_id_bytes.",
+                ));
             }
             let foreign_session = batch
                 .attempts
@@ -297,15 +315,21 @@ impl AppState {
                 }
                 staged.receipts.push(receipt.clone());
             }
-            findings_created = findings_created.saturating_add(self.detect.evaluate(
+            let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
+            let observed = crate::detect::observe_batch(&batch, &staged.attempts, &device_name)?;
+            let detect_report = self.detect.evaluate(
                 &mut staged,
-                crate::detect::observe_batch(&batch, &device_name),
+                &org_id,
+                local,
+                observed,
                 self.detect_clock(now),
-            )?);
+            )?;
+            findings_created = findings_created.saturating_add(detect_report.findings_created);
             committed_records = batch.attempts.len().saturating_add(batch.receipts.len());
             if committed_records > 0 {
                 if let Some(storage) = &self.storage {
                     storage.claim_store_writer()?;
+                    storage.quarantine_detect_states(&detect_report.quarantined)?;
                 }
                 trim_retained(&mut staged);
                 staged_dedup.commit(self)?;

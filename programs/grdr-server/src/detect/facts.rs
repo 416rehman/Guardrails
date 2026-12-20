@@ -13,8 +13,8 @@ use grdr_core::analyze::TargetAnalysis;
 use grdr_core::detect::types::EventView;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
-    ActionAttempt, ActionClass, CodedError, DecisionReceipt, LogSafe as _, ProvenanceSource,
-    Verdict,
+    ActionAttempt, ActionClass, CodedError, ControlPoint, DecisionReceipt, LogSafe as _,
+    ProvenanceSource, Verdict,
 };
 
 const FACTS_TOML: &str = include_str!("../../../../contracts/detect-facts.toml");
@@ -86,9 +86,15 @@ impl ObservedAction {
         }
     }
 
-    /// An action only its receipt reached the server for. The receipt carries no summary or
-    /// provenance of its own, so provenance follows the control point that decided it.
+    /// An action only its receipt reached the server for. A device-signed receipt does not
+    /// authenticate the claimed control point independently, so provenance stays at Claimed
+    /// (verified device key) or Unverified.
     pub(super) fn from_receipt(receipt: &DecisionReceipt, device_name: &str) -> Self {
+        let provenance = if receipt.signature_verified == Some(true) {
+            ProvenanceSource::Claimed
+        } else {
+            ProvenanceSource::Unverified
+        };
         let attempt = ActionAttempt {
             id: receipt.attempt_id.clone(),
             session_id: receipt.session_id.clone(),
@@ -99,7 +105,7 @@ impl ObservedAction {
             control_point: receipt.control_point,
             target: receipt.target.clone(),
             timestamp: receipt.decided_at,
-            provenance: ProvenanceSource::from_verified_source(receipt.control_point),
+            provenance,
             ..Default::default()
         };
         Self {
@@ -164,6 +170,36 @@ impl EventFacts {
         for key in class_keys {
             if ActionClass::from_name(key).as_str() != key {
                 return Err(invalid(format!("`{key}` is not an action class")));
+            }
+        }
+        for key in facts.service.keys() {
+            if !is_control_point(key) {
+                return Err(invalid(format!("`{key}` is not a control point")));
+            }
+        }
+        require_non_empty_values(&facts.category, "category")?;
+        require_non_empty_values(&facts.service, "service")?;
+        require_non_empty_values(&facts.service_by_action, "service_by_action")?;
+        for (class, fields) in &facts.target_fields {
+            if fields.is_empty() || fields.iter().any(|f| f.trim().is_empty()) {
+                return Err(invalid(format!(
+                    "`target_fields.{class}` must contain non-empty field names"
+                )));
+            }
+        }
+        if facts.actor_lineage.named_agent.trim().is_empty()
+            || facts.actor_lineage.other.trim().is_empty()
+        {
+            return Err(invalid("`actor_lineage` values cannot be empty".into()));
+        }
+        for mapping in &facts.class {
+            if mapping.tag.trim().is_empty()
+                || mapping.field.trim().is_empty()
+                || mapping.value.trim().is_empty()
+            {
+                return Err(invalid(
+                    "`class` mappings require non-empty tag, field and value".into(),
+                ));
             }
         }
         Ok(facts)
@@ -234,6 +270,22 @@ impl EventFacts {
             list_fields,
         }
     }
+}
+
+fn is_control_point(key: &str) -> bool {
+    serde_json::from_value::<ControlPoint>(serde_json::Value::String(key.to_owned())).is_ok()
+}
+
+fn require_non_empty_values(
+    map: &BTreeMap<String, String>,
+    section: &str,
+) -> Result<(), CodedError> {
+    for (key, value) in map {
+        if value.trim().is_empty() {
+            return Err(invalid(format!("`{section}.{key}` cannot be empty")));
+        }
+    }
+    Ok(())
 }
 
 fn invalid(reason: String) -> CodedError {

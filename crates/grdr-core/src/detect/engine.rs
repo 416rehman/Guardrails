@@ -355,7 +355,11 @@ impl SigmaDetectionEngine {
                 .unwrap_or(0)
                 .saturating_add(1);
             self.experimental_hits.insert(rule.rule_id.clone(), count);
-            out.experimental_hits.insert(rule.rule_id.clone(), count);
+            let delta = out
+                .experimental_hits
+                .entry(rule.rule_id.clone())
+                .or_insert(0);
+            *delta = delta.saturating_add(1);
             out.finding_dispositions
                 .push(experimental_disposition(rule, effective_mode));
             return;

@@ -20,7 +20,7 @@ use super::persistence::{
 };
 use super::{AppState, StoreData};
 
-const QUARANTINE: &str = "store_quarantine";
+pub(super) const QUARANTINE: &str = "store_quarantine";
 const RECEIPT_KEY_PINS: &str = "receipt_key_pins";
 const RECEIPT_KEY_DOMAIN: &str = "grdr.store.receipt_key_pin.v1";
 
