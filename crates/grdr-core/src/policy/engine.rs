@@ -2,15 +2,18 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Sans-IO Policy `Engine::{load, step, interest, snapshot, restore}` (`docs/design/03`, `D-05`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use grdr_model::eval::CacheScope;
-use grdr_model::{ExecutedVerb, Grant, GrantScope, KillSwitchState, Mode, PolicyPack, Verdict};
+use grdr_model::{
+    ActionClass, ControlPoint, ExecutedVerb, Grant, GrantScope, KillSwitchState, Mode, PolicyPack,
+    Verdict,
+};
 use grdr_schema::limits::EndpointSessionJoinLimits;
 use jiff::Timestamp;
 
 use super::PolicyError;
-use super::caps::Entropy;
+use super::caps::{Entropy, Obligation};
 use super::compiler::{CompileOptions, CompiledPolicyBundle, compile_packs_with_options};
 use super::engine_bundle::{
     compile_verified_bundle, profile_layer, verify_grant_signature_for_bundle,
@@ -20,12 +23,39 @@ use super::engine_types::{
     EngineInput, EngineOutput, EngineSnapshot, InterestSet, SessionSnapshotEntry, VerifiedBundle,
 };
 use super::layers::EffectiveLayerRule;
+use crate::analyze::content_sources::OrgContentPolicy;
 use crate::session::SessionRuleState;
 use crate::session::baseline::WorkspaceBaselineTracker;
 use crate::session::file_labels::WrittenFileLabels;
 
 pub(crate) const MAX_ACTIVE_GRANTS: usize = 1024;
 pub(crate) const MAX_SPENT_TOMBSTONES: usize = 4096;
+pub(crate) const MAX_PENDING_GRANT_ATTEMPTS: usize = 256;
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingGrantAttempt {
+    pub(crate) bundle_hash: String,
+    pub(crate) action_class: ActionClass,
+    pub(crate) control_point: ControlPoint,
+    pub(crate) agent_name: String,
+    pub(crate) device_id: String,
+    pub(crate) content_sha256: Option<String>,
+    pub(crate) egress_payload_digest: Option<String>,
+    pub(crate) local_approval_context: String,
+    pub(crate) post_eval_label_epoch: u64,
+    pub(crate) grant_epochs: BTreeMap<String, (u64, Option<u64>)>,
+    pub(crate) target_fingerprint: String,
+    pub(crate) consumed_grant_ids: Vec<String>,
+    pub(crate) executed_verb: ExecutedVerb,
+    pub(crate) obligations: Vec<Obligation>,
+    pub(crate) receipt_id: String,
+    pub(crate) rule_id: Option<String>,
+    pub(crate) pack_id: Option<String>,
+    pub(crate) mode_applied: Option<Mode>,
+    pub(crate) grant_id: Option<String>,
+    pub(crate) reason: String,
+    pub(crate) next_step: String,
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct CachedVerdictEntry {
@@ -56,6 +86,7 @@ pub struct Engine {
     pub(crate) session_label_epochs: BTreeMap<String, u64>,
     pub(crate) session_last_taint_at: BTreeMap<String, Timestamp>,
     pub(crate) spent_once_grants: BTreeMap<String, Timestamp>,
+    pub(crate) max_tracked_sessions: usize,
     pub(crate) sessions: BTreeMap<String, SessionRuleState>,
     pub(crate) session_lru_seq: BTreeMap<String, u64>,
     pub(crate) lru_counter: u64,
@@ -66,6 +97,9 @@ pub struct Engine {
     pub(crate) session_state_seq: u64,
     pub(crate) verdict_cache: BTreeMap<String, CachedVerdictEntry>,
     pub(crate) session_join_limits: EndpointSessionJoinLimits,
+    pub(crate) org_content_policy: OrgContentPolicy,
+    pub(crate) pending_grant_attempts: BTreeMap<(String, String), PendingGrantAttempt>,
+    pub(crate) pending_grant_order: VecDeque<(String, String)>,
 }
 
 impl Engine {
@@ -90,6 +124,7 @@ impl Engine {
                 detail: "snapshot_key must not be all zeros".into(),
             });
         }
+        let max_tracked_sessions = tracked_sessions_limit()?;
         let (effective_packs, compiled, interest, layer_overrides) =
             compile_verified_bundle(&bundle, now)?;
         Ok(Self {
@@ -105,6 +140,7 @@ impl Engine {
             session_label_epochs: BTreeMap::new(),
             session_last_taint_at: BTreeMap::new(),
             spent_once_grants: BTreeMap::new(),
+            max_tracked_sessions,
             sessions: BTreeMap::new(),
             session_lru_seq: BTreeMap::new(),
             lru_counter: 0,
@@ -115,7 +151,15 @@ impl Engine {
             session_state_seq: 0,
             verdict_cache: BTreeMap::new(),
             session_join_limits,
+            org_content_policy: OrgContentPolicy::from_embedded_catalog(),
+            pending_grant_attempts: BTreeMap::new(),
+            pending_grant_order: VecDeque::new(),
         })
+    }
+
+    pub fn set_org_content_policy(&mut self, policy: OrgContentPolicy) {
+        self.org_content_policy = policy;
+        self.verdict_cache.clear();
     }
 
     pub fn interest(&self) -> &InterestSet {
@@ -156,6 +200,7 @@ impl Engine {
     ) -> Result<EngineOutput, PolicyError> {
         match input {
             EngineInput::ReloadBundle { bundle } => {
+                let prev_effective_hash = self.compiled.effective_hash.clone();
                 let (effective_packs, compiled, interest, layer_overrides) =
                     compile_verified_bundle(&bundle, now)?;
                 self.bundle = bundle;
@@ -181,6 +226,18 @@ impl Engine {
                     self.grants.iter().map(|g| g.grant_id.as_str()).collect();
                 self.grant_label_epochs
                     .retain(|gid, _| live_ids.contains(gid.as_str()));
+                if self.compiled.effective_hash != prev_effective_hash {
+                    self.pending_grant_attempts.clear();
+                    self.pending_grant_order.clear();
+                } else {
+                    self.pending_grant_attempts.retain(|_, p| {
+                        p.consumed_grant_ids
+                            .iter()
+                            .all(|id| live_ids.contains(id.as_str()))
+                    });
+                    self.pending_grant_order
+                        .retain(|k| self.pending_grant_attempts.contains_key(k));
+                }
                 self.verdict_cache.clear();
                 self.session_state_seq = self.session_state_seq.saturating_add(1);
                 Ok(EngineOutput::BundleLoaded {
@@ -251,6 +308,9 @@ impl Engine {
             EngineInput::IssueDeclassificationGrant { grant } => {
                 self.step_issue_declassification_grant(grant, now)
             }
+            EngineInput::RecordSessionLabels { session_id, labels } => {
+                self.step_record_session_labels(session_id, labels, now)
+            }
         }
     }
 
@@ -266,6 +326,7 @@ impl Engine {
                 parent_session_id: s.parent_session_id.clone(),
                 root_session_id: s.root_session_id.clone(),
                 extra_labels: s.extra_labels.clone(),
+                advisory_labels: s.advisory_labels.clone(),
                 taint: s.taint.clone(),
                 baseline: s.baseline.clone(),
                 breaker_state: s.breaker_state,
@@ -316,7 +377,7 @@ impl Engine {
             &snapshot,
             snapshot_key,
             MAX_ACTIVE_GRANTS,
-            session_join_limits.max_tracked_sessions,
+            tracked_sessions_limit()?,
             MAX_SPENT_TOMBSTONES,
         )?;
         let mut engine =
@@ -371,6 +432,7 @@ impl Engine {
                     inherited_labels: entry.inherited_labels,
                     inherited_extra_labels: entry.inherited_extra_labels,
                     extra_labels: entry.extra_labels,
+                    advisory_labels: entry.advisory_labels,
                     taint: entry.taint,
                     action_history: entry.action_history,
                     bulk_mutations: entry.bulk_mutations,
@@ -387,6 +449,17 @@ impl Engine {
             );
         }
         Ok(engine)
+    }
+
+    pub fn record_advisory_label(&mut self, session_id: &str, raw_label: &str) -> bool {
+        let Some(state) = self.sessions.get_mut(session_id) else {
+            return false;
+        };
+        let inserted = state.record_advisory_label(raw_label);
+        if inserted {
+            self.session_state_seq = self.session_state_seq.saturating_add(1);
+        }
+        inserted
     }
 
     pub(crate) fn compile_for_state(
@@ -496,6 +569,13 @@ impl Engine {
             session_state_seq: self.session_state_seq,
         })
     }
+}
+
+fn tracked_sessions_limit() -> Result<usize, PolicyError> {
+    Ok(super::caps::cached_limits()?
+        .endpoint
+        .session
+        .hot_tracked_sessions)
 }
 
 fn load_session_join_limits() -> Result<EndpointSessionJoinLimits, PolicyError> {

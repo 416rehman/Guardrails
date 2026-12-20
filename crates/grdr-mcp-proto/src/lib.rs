@@ -257,6 +257,43 @@ pub fn parse_mcp_request_value(value: &Value) -> Result<McpRequest, McpProtoErro
     })
 }
 
+/// Returns a P8-safe origin label for a `resources/read` URI, stripping userinfo, path, query, and fragment.
+#[must_use]
+pub fn redacted_resource_source(raw_uri: &str) -> String {
+    let trimmed = raw_uri.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return "resources/read".to_owned();
+    };
+    let low_scheme = scheme.to_ascii_lowercase();
+    if !matches!(low_scheme.as_str(), "http" | "https" | "ssh") {
+        return "resources/read".to_owned();
+    }
+    let after_auth = match rest.split_once('/') {
+        Some((auth, _)) => auth,
+        None => rest,
+    };
+    let after_query = after_auth.split(['?', '#']).next().unwrap_or(after_auth);
+    let host_port = after_query
+        .rsplit_once('@')
+        .map_or(after_query, |(_, h)| h)
+        .trim();
+    if host_port.is_empty() || host_port.contains('\\') || host_port.chars().any(char::is_control) {
+        return "resources/read".to_owned();
+    }
+    let host = if host_port.starts_with('[') {
+        host_port
+            .find(']')
+            .and_then(|end| host_port.get(..=end))
+            .unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return "resources/read".to_owned();
+    }
+    format!("{low_scheme}://{}", host.to_ascii_lowercase())
+}
+
 pub fn mcp_call_to_attempt(
     req: &McpRequest,
     ctx: &McpAttemptContext,
@@ -317,6 +354,18 @@ pub fn mcp_call_to_attempt(
         ),
     };
 
+    let safe_summary = match req.method {
+        McpMethod::ResourcesRead | McpMethod::ResourcesSubscribe => {
+            let safe_server = ctx
+                .server_name
+                .trim()
+                .replace(|c: char| c.is_whitespace() || c.is_control(), "_");
+            let safe_src = redacted_resource_source(req.target_hint.as_deref().unwrap_or(""));
+            format!("mcp:{safe_server} {safe_src}")
+        }
+        _ => format!("MCP {} ({})", req.method.as_wire(), target),
+    };
+
     Ok(ActionAttempt {
         id: ctx.attempt_id.clone(),
         session_id: ctx.session_id.clone(),
@@ -325,8 +374,8 @@ pub fn mcp_call_to_attempt(
         agent_name: ctx.agent_name.clone(),
         action_class,
         control_point: ControlPoint::McpBroker,
-        target: target.clone(),
-        summary: format!("MCP {} ({})", req.method.as_wire(), target),
+        target,
+        summary: safe_summary,
         timestamp: ctx.timestamp,
         ..Default::default()
     })

@@ -60,6 +60,7 @@ pub struct VerifiedSignedPack {
     pub pack_id: String,
     pub version: String,
     pub signer_ref: String,
+    pub manifest_sha256: String,
     pub verified_file_sha256s: BTreeMap<String, (String, u64)>,
     pub verified_rule_sha256s: BTreeSet<String>,
 }
@@ -181,6 +182,14 @@ pub fn verify_project_pack_signature_json(
     verify_pack_manifest(sig_json, EMBEDDED_TRUST_ROOTS_TOML, None)
 }
 
+/// Verifies the manifest against the embedded project trust roots and pins `expected_pack_id`.
+pub fn verify_project_pack_signature_for(
+    sig_json: &str,
+    expected_pack_id: &str,
+) -> Result<VerifiedSignedPack, DetectError> {
+    verify_pack_manifest(sig_json, EMBEDDED_TRUST_ROOTS_TOML, Some(expected_pack_id))
+}
+
 fn verify_pack_manifest(
     sig_json: &str,
     trust_roots_toml: &str,
@@ -274,6 +283,7 @@ fn verify_pack_manifest(
         pack_id: sig.pack_id,
         version: sig.version,
         signer_ref: sig.signer_ref,
+        manifest_sha256: manifest_digest,
         verified_file_sha256s,
         verified_rule_sha256s,
     })

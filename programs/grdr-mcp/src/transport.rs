@@ -15,6 +15,8 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use grdr_broker::BrokerOutcome;
+use grdr_core::analyze::content_sources::OrgContentPolicy;
+use grdr_core::analyze::mcp_content::sanitize_diag_label;
 use grdr_core::policy::control_point_caps_without_hold;
 use grdr_mcp_proto::{
     McpAttemptContext, McpMethod, McpRequest, McpResponse, ToolDescriptor,
@@ -38,6 +40,7 @@ use crate::http_upstream::{
 };
 use crate::oauth::{OAuthIssuerPinRegistry, TokenDigestRegistry};
 use crate::pinning::PinRegistry;
+use crate::response_scan::McpResponseTracker;
 use crate::revisions::{McpProtocolRevision, McpSessionStore, format_mediated_method_response};
 use crate::sse_filter::mediate_server_payload;
 
@@ -60,6 +63,7 @@ pub struct McpBrokerService<S> {
     pub issuer_pins: OAuthIssuerPinRegistry,
     pub include_progressive_tools: bool,
     pub controls: McpRuntimeControls,
+    pub response_tracker: McpResponseTracker,
 }
 
 impl<S: AsyncDecisionSource> McpBrokerService<S> {
@@ -70,6 +74,16 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
         session_id: impl Into<String>,
     ) -> Result<Self, McpBrokerError> {
         let server_name_str = server_name.into();
+        let session_id_str = session_id.into();
+        if session_id_str.is_empty()
+            || session_id_str.len() > grdr_wire::messages::MAX_MCP_OBS_ID_BYTES
+            || sanitize_diag_label(&session_id_str) != session_id_str
+        {
+            return Err(McpBrokerError::SessionBinding(
+                "invalid MCP session_id: must be 1..=128 bytes without control or invisible chars"
+                    .to_owned(),
+            ));
+        }
         let mcp_limits = load_embedded_limits()
             .map_err(|e| McpBrokerError::FailClosed(format!("embedded limits.toml invalid: {e}")))?
             .endpoint
@@ -83,7 +97,7 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
             server_argv: vec![server_name_str.clone()],
             server_name: server_name_str,
             agent_name: agent_name.into(),
-            session_id: session_id.into(),
+            session_id: session_id_str,
             default_revision: McpProtocolRevision::Rev2025_11_25,
             mcp_limits,
             descriptors: BTreeMap::new(),
@@ -95,7 +109,20 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
             issuer_pins: OAuthIssuerPinRegistry::new(),
             include_progressive_tools: false,
             controls,
+            response_tracker: McpResponseTracker::from_embedded_catalog(),
         })
+    }
+
+    #[must_use]
+    pub fn with_org_content_policy(mut self, policy: OrgContentPolicy) -> Self {
+        self.response_tracker.org_policy = policy;
+        self
+    }
+
+    #[must_use]
+    pub fn with_org_mcp_servers(mut self, servers: Vec<String>) -> Self {
+        self.response_tracker.org_policy.org_mcp_servers = servers;
+        self
     }
 
     #[must_use]
@@ -202,7 +229,10 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
             Ok(res) => {
                 self.degraded = res.degraded;
                 match res.outcome {
-                    BrokerOutcome::Forward => Ok(None),
+                    BrokerOutcome::Forward => {
+                        self.response_tracker.record_pending_request(req);
+                        Ok(None)
+                    }
                     BrokerOutcome::Ask { receipt, .. } | BrokerOutcome::Block { receipt, .. } => {
                         Ok(Some(format_mediated_method_response(
                             req.id.clone(),

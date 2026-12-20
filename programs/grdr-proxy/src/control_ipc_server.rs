@@ -444,7 +444,7 @@ fn build_windows_control_security_for_token(
         NamedPipeAccessRight::Synchronize,
     ];
     if profile == Profile::Protected {
-        if !identities.proxy_token_matches(current_sid) {
+        if !identities.daemon_token_matches(current_sid) {
             return Err(ProxyError::PolicyDenied(format!(
                 "proxy process token `{current_sid}` does not match declared Protected identity"
             )));
@@ -496,53 +496,37 @@ fn build_server_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grdr_schema::WindowsServiceRole;
     use grdr_wire::windows_identity::{
         DeclaredWindowsIdentities, SID_LOCAL_SERVICE, SID_LOCAL_SYSTEM, SID_NETWORK_SERVICE,
         SID_TRUSTED_INSTALLER, derive_windows_service_sid,
     };
 
     #[test]
-    fn protected_control_security_allows_only_declared_proxy_or_daemon_identity() {
+    fn protected_control_security_allows_only_the_declared_daemon_identity() {
         let embedded = DeclaredWindowsIdentities::embedded().expect("embedded");
-        let proxy_sid = &embedded
-            .service(WindowsServiceRole::Proxy)
-            .expect("proxy")
-            .account_sid;
-        let engine_sid = &embedded
-            .service(WindowsServiceRole::Engine)
-            .expect("engine")
-            .account_sid;
         let spooler_sid = derive_windows_service_sid("Spooler").unwrap();
+        let retired_sids: Vec<String> = ["grdr-engine", "grdr-uplink", "grdr-proxy"]
+            .into_iter()
+            .map(|name| derive_windows_service_sid(name).unwrap())
+            .collect();
 
-        let (sddl_proxy, allowed_proxy) = build_windows_control_security_for_token(
-            r"\\.\pipe\grdr-proxy-control",
-            Profile::Protected,
-            proxy_sid,
-            embedded,
-        )
-        .expect("declared proxy SID accepted");
-        assert!(sddl_proxy.contains(&format!("(A;;GA;;;{proxy_sid})")));
-        assert!(sddl_proxy.contains("(A;;GA;;;SY)"));
-        assert_eq!(allowed_proxy, vec![SID_LOCAL_SYSTEM.to_owned()]);
-
-        let (sddl_daemon, _) = build_windows_control_security_for_token(
+        let (sddl_daemon, allowed_daemon) = build_windows_control_security_for_token(
             r"\\.\pipe\grdr-proxy-control",
             Profile::Protected,
             SID_LOCAL_SYSTEM,
             embedded,
         )
-        .expect("declared daemon inheritance accepted");
+        .expect("declared daemon identity accepted");
         assert!(sddl_daemon.contains(&format!("(A;;GA;;;{SID_LOCAL_SYSTEM})")));
+        assert_eq!(allowed_daemon, vec![SID_LOCAL_SYSTEM.to_owned()]);
 
-        for rejected in [
-            engine_sid.as_str(),
+        for rejected in retired_sids.iter().map(String::as_str).chain([
             spooler_sid.as_str(),
             SID_TRUSTED_INSTALLER,
             SID_LOCAL_SERVICE,
             SID_NETWORK_SERVICE,
             "S-1-5-21-1-2-3-1001",
-        ] {
+        ]) {
             assert!(
                 build_windows_control_security_for_token(
                     r"\\.\pipe\grdr-proxy-control",
@@ -567,15 +551,6 @@ mod tests {
               "sid_type": "unrestricted",
               "network": "none",
               "outbound_network": false
-            },
-            {
-              "role": "proxy",
-              "brand_key": "windows_proxy_service",
-              "account_kind": "virtual_service",
-              "start_type": "demand",
-              "sid_type": "restricted",
-              "network": "loopback_and_policy_upstreams",
-              "outbound_network": true
             }
           ]
         }"#;
@@ -590,17 +565,13 @@ mod tests {
             .is_err(),
             "undeclared LocalSystem must be rejected"
         );
-        let custom_proxy = &ids
-            .service(WindowsServiceRole::Proxy)
-            .expect("proxy")
-            .account_sid;
         let (custom_sddl, custom_allowed) = build_windows_control_security_for_token(
             r"\\.\pipe\grdr-proxy-control",
             Profile::Protected,
-            custom_proxy,
+            SID_LOCAL_SERVICE,
             &ids,
         )
-        .expect("custom proxy accepted");
+        .expect("custom daemon accepted");
         assert!(!custom_sddl.contains(";;;SY)"));
         assert!(!custom_sddl.contains(SID_LOCAL_SYSTEM));
         assert_eq!(custom_allowed, vec![SID_LOCAL_SERVICE.to_owned()]);

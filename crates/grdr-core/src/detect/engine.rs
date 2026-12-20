@@ -35,6 +35,9 @@ use crate::detect::types::{
     MAX_ENGINE_LINEAGES, SigmaRule, SigmaStatus, SkippedRule, VerifiedDetectionContent,
 };
 
+/// `SkippedRule::reason` of a rule whose placement does not match the host that loaded it.
+pub const SKIP_REASON_PLACEMENT: &str = "could not evaluate: host placement scope mismatch";
+
 const JUDGE_PROBE_WINDOW_SECS: i64 = 600;
 const BYTES_PER_MIB: usize = 1_048_576;
 const DEFAULT_SINGLE_DEDUP_BUCKET_SECS: i64 = 60;
@@ -217,7 +220,7 @@ impl SigmaDetectionEngine {
                     if !scope_permits_rule(host.scope, rule.scope) {
                         report.skipped_rules.push(SkippedRule {
                             rule_id: rule.rule_id,
-                            reason: "could not evaluate: host placement scope mismatch".into(),
+                            reason: SKIP_REASON_PLACEMENT.into(),
                         });
                         continue;
                     }
@@ -322,7 +325,7 @@ impl SigmaDetectionEngine {
             return;
         };
 
-        let container_key = correlation_container_key(corr, ev);
+        let container_key = correlation_container_key(corr, &rule.rule_id, ev);
         if !self.state.by_lineage.contains_key(&container_key)
             && self.state.by_lineage.len() >= MAX_ENGINE_LINEAGES
             && let Some(oldest) = self
@@ -386,7 +389,11 @@ impl SigmaDetectionEngine {
                 .unwrap_or(0)
                 .saturating_add(1);
             self.experimental_hits.insert(rule.rule_id.clone(), count);
-            out.experimental_hits.insert(rule.rule_id.clone(), count);
+            let delta = out
+                .experimental_hits
+                .entry(rule.rule_id.clone())
+                .or_insert(0);
+            *delta = delta.saturating_add(1);
             out.finding_dispositions
                 .push(experimental_disposition(rule, effective_mode));
             return;
