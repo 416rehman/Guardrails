@@ -16,16 +16,18 @@ use grdr_discover::yaml::{YamlValue, parse_yaml};
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 
-use crate::catalogue::{AgentCatalogue, AgentManifest};
+use crate::catalogue::{AgentCatalogue, AgentManifest, ObserveResponse};
 
 pub const HOOK_CLASSIFICATION_SCHEMA: &str = "grdr.hook-classification/v1alpha1";
 /// The `grdr-hook --agent` value that asks the shim to detect the format from the payload.
 pub const AUTO_DETECT_NAME: &str = "auto";
 
-pub const CLASSIFICATION_KEYS: [&str; 16] = [
+pub const CLASSIFICATION_KEYS: [&str; 18] = [
     "mcp_prefixes",
     "mcp_events",
     "prompt_events",
+    "session_start_events",
+    "session_end_events",
     "post_event_prefixes",
     "exec_exact",
     "exec_substrings",
@@ -39,6 +41,16 @@ pub const CLASSIFICATION_KEYS: [&str; 16] = [
     "read_events",
     "net_substrings",
     "mcp_substrings",
+];
+const REQUIRED_CLASSIFICATION_KEYS: [&str; 2] = ["session_start_events", "session_end_events"];
+const EVENT_CLASSIFICATION_KEYS: [&str; 7] = [
+    "mcp_events",
+    "prompt_events",
+    "session_start_events",
+    "session_end_events",
+    "exec_events",
+    "write_events",
+    "read_events",
 ];
 
 /// The facts a hook payload carries; `fields` in the classification document names the keys of each.
@@ -96,10 +108,12 @@ pub struct HookDialectSpec {
     pub aliases: Vec<String>,
     pub session_keys: Vec<String>,
     pub events: Vec<String>,
+    pub hook_events: Vec<String>,
     pub event_hints: Vec<String>,
     pub tool_hints: Vec<String>,
     pub response_format: HookResponseFormat,
     pub block_signal: BlockSignal,
+    pub observe_response: ObserveResponse,
     pub modify_field: String,
     pub default_event: String,
 }
@@ -143,6 +157,17 @@ impl HookResponseFormat {
             "permission-decision" => Some(Self::PermissionDecision),
             "cancel-flag" => Some(Self::CancelFlag),
             _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn expects_json_stdout(self) -> bool {
+        match self {
+            Self::HookSpecificOutput
+            | Self::ContinuePermission
+            | Self::DecisionReason
+            | Self::PermissionDecision
+            | Self::CancelFlag => true,
         }
     }
 }
@@ -222,10 +247,12 @@ impl HookDialectTable {
                 aliases: agent.aliases.clone(),
                 session_keys: agent.hook.payload_session_keys.clone(),
                 events,
+                hook_events: agent.hook.events.clone(),
                 event_hints: format.event_hints.clone(),
                 tool_hints: format.tool_hints.clone(),
                 response_format: format.response_format,
                 block_signal: format.block_signal,
+                observe_response: format.observe_response.clone(),
                 modify_field: format.modify_field.clone(),
                 default_event: format.default_event.clone(),
             });
@@ -306,8 +333,14 @@ fn parse_classification_doc(raw: &str) -> Result<ClassificationDoc, CodedError> 
     reject_unknown_keys(body, &CLASSIFICATION_KEYS, "classification")?;
     let mut classification = BTreeMap::new();
     for key in CLASSIFICATION_KEYS {
-        classification.insert(key, string_list(body, key)?);
+        let items = if REQUIRED_CLASSIFICATION_KEYS.contains(&key) {
+            req_non_empty_string_list(body, key)?
+        } else {
+            string_list(body, key)?
+        };
+        classification.insert(key, items);
     }
+    reject_overlapping_classification_events(&classification)?;
     let fields = match map.get("fields") {
         None => BTreeMap::new(),
         Some(val) => parse_fields(val)?,
@@ -341,6 +374,32 @@ fn parse_fields(val: &YamlValue) -> Result<BTreeMap<&'static str, HookFieldKeys>
         );
     }
     Ok(out)
+}
+
+/// One event name must belong to at most one classification event set so lifecycle, prompt, and
+/// tool routing cannot conflict or silently shadow each other.
+fn reject_overlapping_classification_events(
+    classification: &BTreeMap<&'static str, Vec<String>>,
+) -> Result<(), CodedError> {
+    let mut seen: BTreeMap<&str, &'static str> = BTreeMap::new();
+    for key in EVENT_CLASSIFICATION_KEYS {
+        let Some(items) = classification.get(key) else {
+            continue;
+        };
+        for event in items {
+            if let Some(prev_key) = seen.insert(event.as_str(), key) {
+                if prev_key == key {
+                    return Err(table_err(format!(
+                        "classification `{key}` repeats event `{event}`"
+                    )));
+                }
+                return Err(table_err(format!(
+                    "event `{event}` appears in both `{prev_key}` and `{key}`"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// One key must name one fact in each scope, or a payload could not be read unambiguously.
@@ -419,6 +478,22 @@ fn reject_unknown_keys(
     }
 }
 
+fn req_non_empty_string_list(
+    map: &BTreeMap<String, YamlValue>,
+    key: &str,
+) -> Result<Vec<String>, CodedError> {
+    if !map.contains_key(key) {
+        return Err(table_err(format!(
+            "classification missing required `{key}`"
+        )));
+    }
+    let items = string_list(map, key)?;
+    if items.is_empty() {
+        return Err(table_err(format!("classification `{key}` cannot be empty")));
+    }
+    Ok(items)
+}
+
 fn string_list(map: &BTreeMap<String, YamlValue>, key: &str) -> Result<Vec<String>, CodedError> {
     let Some(val) = map.get(key) else {
         return Ok(Vec::new());
@@ -442,10 +517,9 @@ fn string_list(map: &BTreeMap<String, YamlValue>, key: &str) -> Result<Vec<Strin
 mod tests {
     use super::*;
 
-    const CLASSIFICATION: &str =
-        "schema: grdr.hook-classification/v1alpha1\nclassification:\n  mcp_prefixes: [\"mcp__\"]\n";
+    const CLASSIFICATION: &str = "schema: grdr.hook-classification/v1alpha1\nclassification:\n  mcp_prefixes: [\"mcp__\"]\n  session_start_events: [\"SessionStart\"]\n  session_end_events: [\"SessionEnd\"]\n";
     const ACME: &str = "schema: grdr.catalogue/v1alpha1\nid: acme-bot\naliases: [acme, bot99]\nname: Acme Bot\nroutes:
-  binaries: [acme]\nhook:\n  supported: true\n  config_rel: .acme/hooks.json\n  payload_session_keys: [run_id]\n  response_format: decision-reason\n  modify_field: rewrittenInput\n  default_event: AcmePreTool\n";
+  binaries: [acme]\nhook:\n  supported: true\n  config_rel: .acme/hooks.json\n  payload_session_keys: [run_id]\n  response_format: decision-reason\n  observe_response:\n    stdout: \"\"\n    exit_code: 0\n  modify_field: rewrittenInput\n  default_event: AcmePreTool\n";
 
     fn table_for(docs: &[&str]) -> Result<HookDialectTable, CodedError> {
         let catalogue = AgentCatalogue::from_agent_yamls(docs.iter().copied())?;
@@ -482,6 +556,10 @@ mod tests {
     fn an_entry_without_a_response_format_has_no_hook_format() {
         let bare = ACME
             .replace("  response_format: decision-reason\n", "")
+            .replace(
+                "  observe_response:\n    stdout: \"\"\n    exit_code: 0\n",
+                "",
+            )
             .replace("  modify_field: rewrittenInput\n", "")
             .replace("  default_event: AcmePreTool\n", "");
         let table = table_for(&[&bare]).unwrap();
@@ -500,6 +578,77 @@ mod tests {
         assert!(err.message.contains("claude-ish"), "{}", err.message);
         let no_event = ACME.replace("  default_event: AcmePreTool\n", "");
         assert!(AgentCatalogue::from_agent_yamls([no_event.as_str()]).is_err());
+        let no_observe = ACME.replace(
+            "  observe_response:\n    stdout: \"\"\n    exit_code: 0\n",
+            "",
+        );
+        assert!(AgentCatalogue::from_agent_yamls([no_observe.as_str()]).is_err());
+        let no_stdout = ACME.replace("    stdout: \"\"\n", "");
+        assert!(AgentCatalogue::from_agent_yamls([no_stdout.as_str()]).is_err());
+        let no_exit = ACME.replace("    exit_code: 0\n", "");
+        assert!(AgentCatalogue::from_agent_yamls([no_exit.as_str()]).is_err());
+        let bad_exit = ACME.replace("    exit_code: 0\n", "    exit_code: 300\n");
+        assert!(AgentCatalogue::from_agent_yamls([bad_exit.as_str()]).is_err());
+        let nonzero_exit = ACME.replace("    exit_code: 0\n", "    exit_code: 1\n");
+        assert!(AgentCatalogue::from_agent_yamls([nonzero_exit.as_str()]).is_err());
+        for bad_stdout in ["\"{not-json\"", "\"[]\"", "\"   \""] {
+            let bad_obs =
+                ACME.replace("    stdout: \"\"\n", &format!("    stdout: {bad_stdout}\n"));
+            assert!(
+                AgentCatalogue::from_agent_yamls([bad_obs.as_str()]).is_err(),
+                "expected invalid observe_response stdout rejection for {bad_stdout}"
+            );
+        }
+        for verdict_stdout in [
+            "\"{\\\"decision\\\":\\\"allow\\\"}\"",
+            "\"{\\\"continue\\\":true}\"",
+            "\"allow\"",
+            "\"{\\\"\\\\u0064ecision\\\":\\\"\\\\u0061llow\\\"}\"",
+            r#"'{"\u0064ecision":"\u0061llow"}'"#,
+            r#"'{"permission\u0044ecision":"\u0064eny"}'"#,
+            r#"'{"nested":{"\u0062lock":true}}'"#,
+            r#"'{"items":["\u0061sk"]}'"#,
+            r#"'{"\u0063ontinue":true}'"#,
+            r#"'{"suppressOutput":"\u0061llow","suppressOutput":"ok"}'"#,
+            r#"'{"note":"permission"}'"#,
+            r#"'{"\u0070ermission":true}'"#,
+        ] {
+            let bad_obs = ACME.replace(
+                "    stdout: \"\"\n",
+                &format!("    stdout: {verdict_stdout}\n"),
+            );
+            let err = AgentCatalogue::from_agent_yamls([bad_obs.as_str()]).unwrap_err();
+            assert_eq!(err.code, "GRDR-AGENTS-0004");
+            assert!(
+                err.message.contains("contains verdict token"),
+                "expected verdict token rejection for {verdict_stdout}, got: {}",
+                err.message
+            );
+        }
+        for dup_stdout in [
+            r#"'{"suppressOutput":true,"suppressOutput":false}'"#,
+            r#"'{"\u0061":1,"a":2}'"#,
+        ] {
+            let bad_obs =
+                ACME.replace("    stdout: \"\"\n", &format!("    stdout: {dup_stdout}\n"));
+            let err = AgentCatalogue::from_agent_yamls([bad_obs.as_str()]).unwrap_err();
+            assert_eq!(err.code, "GRDR-AGENTS-0004");
+            assert!(
+                err.message.contains("duplicate JSON key"),
+                "expected duplicate JSON key rejection for {dup_stdout}, got: {}",
+                err.message
+            );
+        }
+        for ok_stdout in [
+            "\"{\\\"suppressOutput\\\":true}\"",
+            r#"'{"\u0073uppressOutput":true}'"#,
+        ] {
+            let ok_json = ACME.replace("    stdout: \"\"\n", &format!("    stdout: {ok_stdout}\n"));
+            assert!(
+                AgentCatalogue::from_agent_yamls([ok_json.as_str()]).is_ok(),
+                "expected valid observe_response stdout for {ok_stdout}"
+            );
+        }
         let stray = ACME.replace("  response_format: decision-reason\n", "");
         assert!(AgentCatalogue::from_agent_yamls([stray.as_str()]).is_err());
         let unsupported = ACME.replace("supported: true", "supported: false");
@@ -527,6 +676,10 @@ mod tests {
 
         let without_format = ACME
             .replace("  response_format: decision-reason\n", "")
+            .replace(
+                "  observe_response:\n    stdout: \"\"\n    exit_code: 0\n",
+                "",
+            )
             .replace("  modify_field: rewrittenInput\n", "")
             .replace("  default_event: AcmePreTool\n", "");
         let stray = format!("{without_format}  block_signal: reply\n");
@@ -548,6 +701,25 @@ mod tests {
         assert!(HookDialectTable::from_catalogue(&catalogue, &typo).is_err());
         let schema = CLASSIFICATION.replace("v1alpha1", "v9");
         assert!(HookDialectTable::from_catalogue(&catalogue, &schema).is_err());
+        let missing_start =
+            CLASSIFICATION.replace("  session_start_events: [\"SessionStart\"]\n", "");
+        assert!(HookDialectTable::from_catalogue(&catalogue, &missing_start).is_err());
+        let missing_end = CLASSIFICATION.replace("  session_end_events: [\"SessionEnd\"]\n", "");
+        assert!(HookDialectTable::from_catalogue(&catalogue, &missing_end).is_err());
+        let empty_start = CLASSIFICATION.replace("[\"SessionStart\"]", "[]");
+        assert!(HookDialectTable::from_catalogue(&catalogue, &empty_start).is_err());
+        let overlap = format!(
+            "{CLASSIFICATION}  prompt_events: [\"UserPromptSubmit\"]\n  exec_events: [\"UserPromptSubmit\"]\n"
+        );
+        let overlap_err = HookDialectTable::from_catalogue(&catalogue, &overlap).unwrap_err();
+        assert!(
+            overlap_err.message.contains("UserPromptSubmit"),
+            "{}",
+            overlap_err.message
+        );
+        let dup_same = format!("{CLASSIFICATION}  prompt_events: [\"SameEv\", \"SameEv\"]\n");
+        let dup_err = HookDialectTable::from_catalogue(&catalogue, &dup_same).unwrap_err();
+        assert!(dup_err.message.contains("SameEv"), "{}", dup_err.message);
     }
 
     #[test]

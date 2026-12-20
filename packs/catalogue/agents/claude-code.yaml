@@ -55,6 +55,9 @@ hook:
   payload_session_keys: [session_id, sessionId]
   response_format: hook-specific-output
   block_signal: reply
+  observe_response:
+    stdout: ""
+    exit_code: 0
   modify_field: updatedInput
   default_event: PreToolUse
   event_hints: [UserPromptSubmit, PermissionRequest, ConfigChange]

@@ -16,15 +16,15 @@ use grdr_os_clock::{Clock, SystemClock};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::WireVerdict;
 
+use grdr_hook_capture::{AUTO_AGENT, AgentSelection, HookCodecError, HookDialect, is_shell_tool};
+
 use grdr_hook::dialect::{
-    AgentSelection, DecisionRenderExtras, HookDialect, PRE_ACTION_POINT, bound_control_point,
-    classify_action, is_shell_tool, reply_block_supported,
+    DecisionRenderExtras, PRE_ACTION_POINT, ScannedHookInput, bound_control_point, classify_action,
+    reply_block_supported, scan_hook_json,
 };
 use grdr_hook::floor_fallback::HookVerdictOutcome;
 use grdr_hook::ipc_client::{evaluate_against_daemon_or_floor, is_protected_profile_active};
-use grdr_hook::json_scan::{
-    HookCodecError, ScannedHookInput, max_hook_stdin_bytes, scan_hook_json,
-};
+use grdr_hook::max_hook_stdin_bytes;
 use grdr_hook::offline_spool::{
     OfflineSpoolEntry, enqueue_offline_entry_within, resolve_offline_spool_dir,
     resolve_protected_state_dir, shim_deadline_from,
@@ -39,7 +39,7 @@ use grdr_hook::watchdog::{WatchdogWait, WorkerMessage, wait_for_worker};
 #[derive(Debug, Parser)]
 #[command(name = "grdr-hook", about = "Thin fail-closed endpoint hook shim")]
 struct Args {
-    #[arg(long, default_value = grdr_hook::dialect_pack::AUTO_AGENT)]
+    #[arg(long, default_value = AUTO_AGENT)]
     agent: String,
     /// The agent event this hook entry is installed for; it fixes the pre- or post-action phase.
     #[arg(long)]
@@ -317,10 +317,7 @@ fn main() -> ExitCode {
                     protected,
                     &spool_dir,
                     OfflineSpoolEntry {
-                        agent: cli_dialect.map_or(
-                            grdr_hook::dialect_pack::AUTO_AGENT,
-                            HookDialect::as_agent_str,
-                        ),
+                        agent: cli_dialect.map_or(AUTO_AGENT, HookDialect::as_agent_str),
                         session_id: cli_session.as_deref().unwrap_or_default(),
                         target: "watchdog-timeout",
                         verdict: "hook-timeout-open",

@@ -12,9 +12,10 @@ use std::time::Instant;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_wire::messages::WireVerdict;
 
-use crate::dialect::{DecisionRenderExtras, HookDialect, format_dialect_decision_ext};
+use grdr_hook_capture::{HookCodecError, HookDialect};
+
+use crate::dialect::{DecisionRenderExtras, ScannedHookInput, format_dialect_decision_ext};
 use crate::floor_fallback::HookVerdictOutcome;
-use crate::json_scan::{HookCodecError, ScannedHookInput};
 use crate::offline_spool::{
     OfflineSpoolEntry, enqueue_offline_entry_within, resolve_offline_spool_dir, shim_deadline_from,
 };
@@ -244,7 +245,7 @@ mod tests {
         });
         ready_rx.recv().expect("held");
 
-        let scanned = crate::json_scan::scan_hook_json(
+        let scanned = crate::dialect::scan_hook_json(
             br#"{"session_id":"s-resp","tool_name":"Bash","tool_input":{"command":"echo ok"}}"#,
             "claude",
         )

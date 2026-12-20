@@ -14,10 +14,9 @@ use crate::catalogue::{
     AdminConfigPaths, AgentArtifactRoutes, AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier,
     HookEntryStyle, HookSpec, MacosSandbox, MdmIds, NativeSandbox, SandboxDelegation, TimeoutUnit,
 };
-use crate::catalogue_hook::{
-    all_registered_events, parse_hook_format, parse_hook_script, parse_install_layout,
-};
+use crate::catalogue_hook::{all_registered_events, parse_hook_script, parse_install_layout};
 use crate::catalogue_keys::check_entry_keys;
+use crate::catalogue_parse_hook::parse_hook_format;
 use crate::fs_safe;
 
 const MAX_MANIFEST_BYTES: u64 = 1_048_576;

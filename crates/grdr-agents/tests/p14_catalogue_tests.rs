@@ -213,6 +213,9 @@ routes:
 hook:
   supported: true
   response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
   default_event: PreToolUse
   config_rel: .novabot/hooks.json
   config_format: json
@@ -711,6 +714,9 @@ routes:
 hook:
   supported: true
   response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
   default_event: PreToolUse
   config_rel: .customhook/config.json
   root_key: lifecycleHooks
@@ -758,6 +764,9 @@ routes:
 hook:
   supported: true
   response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
   default_event: PreToolUse
   config_rel: .eventbot/hooks.json
   root_key: hooks
@@ -1012,6 +1021,9 @@ routes:
 hook:
   supported: true
   response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
   default_event: PreToolUse
   config_rel: .keydriven/hooks.json
   events: [CustomPreTool]
@@ -1037,6 +1049,9 @@ routes:
 hook:
   supported: true
   response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
   default_event: PreToolUse
   config_rel: .mdmflags/hooks.json
   root_key: lifecycle

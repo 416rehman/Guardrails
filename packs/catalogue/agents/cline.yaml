@@ -48,6 +48,9 @@ hook:
   payload_session_keys: [taskId]
   response_format: cancel-flag
   block_signal: reply
+  observe_response:
+    stdout: ""
+    exit_code: 0
   default_event: PreToolUse
   timeout_ms: 250
   fail_mode: closed
