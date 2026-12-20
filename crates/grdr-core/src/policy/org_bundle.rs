@@ -204,6 +204,14 @@ fn verify_signature(
                 signature.key_id
             ),
         })?;
+    if signature.public_key_b64 != key.public_key_b64 {
+        return Err(OrgBundleError::UntrustedSigner {
+            detail: format!(
+                "signature metadata public key does not match pinned key `{}`",
+                key.key_id
+            ),
+        });
+    }
     verify_bytes(
         &key.public_key_b64,
         SIGNATURE_DOMAIN,

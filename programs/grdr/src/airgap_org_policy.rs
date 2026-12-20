@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_policy::validate_real_dir;
 use crate::airgap_limits::airgap_limits;
+#[cfg(test)]
 use crate::airgap_verify::load_parsed_tar_bundle;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
 
@@ -112,6 +113,7 @@ pub fn policy_input<'a>(
 
 /// What the bundle at `bundle` carries, after the same verification `grdr airgap verify` runs,
 /// with the request that imports it on a server.
+#[cfg(test)]
 pub fn bundle_org_policy(
     bundle: &Path,
     trusted: &[TrustedKeyInfo],
@@ -120,7 +122,15 @@ pub fn bundle_org_policy(
     let Some(verified) = verify_embedded_org_policy(&parsed.artifacts, trusted)? else {
         return Ok(None);
     };
-    let files = embedded_tree(&parsed.artifacts)
+    build_embedded_org_policy(&parsed.artifacts, verified).map(Some)
+}
+
+/// Converts already-verified embedded policy artifacts into the summary and import request body.
+pub fn build_embedded_org_policy(
+    artifacts: &[AirgapArtifact],
+    verified: VerifiedOrgBundle,
+) -> Result<EmbeddedOrgPolicy, AirgapCliError> {
+    let files = embedded_tree(artifacts)
         .into_iter()
         .map(|(path, bytes)| {
             String::from_utf8(bytes)
@@ -131,11 +141,11 @@ pub fn bundle_org_policy(
     let import_request = serde_json::to_vec_pretty(&serde_json::json!({ "files": files }))
         .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
     let packs = verified.packs.clone();
-    Ok(Some(EmbeddedOrgPolicy {
+    Ok(EmbeddedOrgPolicy {
         summary: OrgPolicySummary::from(verified),
         packs,
         import_request,
-    }))
+    })
 }
 
 /// Reads the repository, refuses it unless a pinned organisation key signed it, and returns its

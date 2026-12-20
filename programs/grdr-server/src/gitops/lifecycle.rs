@@ -308,6 +308,7 @@ impl GitopsStore {
         }
         let mut rec = loaded.value;
         revalidate_for_rollout(&self.kv, &rec, auth, intent)?;
+        self.ensure_pending_bundle_fresh(&rec)?;
         let candidate_packs = self.load_candidates(auth, change_id)?.ok_or_else(|| {
             failed_precondition(
                 "CHECK_REQUIRED",

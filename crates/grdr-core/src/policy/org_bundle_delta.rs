@@ -87,6 +87,12 @@ pub fn classify_rule_delta(prev: &PolicyRule, next: &PolicyRule) -> RuleDelta {
             ),
         );
     }
+    if prev.locked && !next.locked {
+        return widening(
+            promotes,
+            format!("Rule {} unlocked from locked=true to locked=false", next.id),
+        );
+    }
     if prev.cedar != next.cedar || prev.matcher != next.matcher {
         return widening(
             promotes,

@@ -41,7 +41,7 @@ use super::types::{
 
 const NS_EXPORTED_REVISIONS: &str = "gitops.bundle_exports";
 const NS_IMPORTED_REVISIONS: &str = "gitops.bundle_imports";
-const NS_PENDING_IMPORTS: &str = "gitops.bundle_pending";
+pub(super) const NS_PENDING_IMPORTS: &str = "gitops.bundle_pending";
 const FIRST_REVISION: u64 = 1;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -194,7 +194,17 @@ impl GitopsStore {
             .collect();
         let verified =
             verify_org_bundle(&tree, &app_state.org_policy_signers).map_err(bundle_error)?;
-        self.ensure_fresh_import(&auth.tenant_id, &verified)?;
+        if verified.manifest.organisation_id != auth.tenant_id {
+            return Err(bundle_org_mismatch(
+                &verified.manifest.organisation_id,
+                &auth.tenant_id,
+            ));
+        }
+        self.ensure_revision_fresh(
+            &auth.tenant_id,
+            &verified.manifest.organisation_id,
+            verified.manifest.revision,
+        )?;
         let source_ref = format!(
             "offline-bundle:{}@{}:{}",
             verified.manifest.organisation_id,
@@ -230,6 +240,10 @@ impl GitopsStore {
         self.note_pending_import(&created, &verified)?;
         let checked = self.check_change(app_state, auth, &created.id).await?;
         if checked.state == PolicyChangeState::Failed {
+            self.kv.delete(
+                NS_PENDING_IMPORTS,
+                &tenant_key(&created.tenant_id, &created.id),
+            )?;
             return Err(invalid_arg(
                 "BUNDLE_REJECTED_BY_CHECK",
                 &format!(
@@ -240,16 +254,19 @@ impl GitopsStore {
             ));
         }
         let change = self.apply_change(app_state, auth, &created.id).await?;
-        record_bundle_audit(
-            app_state,
-            auth,
-            "policy.bundle.imported",
-            format!(
-                "Imported organisation policy bundle {} revision {} as change {}",
-                verified.manifest.organisation_id, verified.manifest.revision, change.id
-            ),
-        )
-        .await?;
+        let (audit_kind, audit_verb) = if matches!(
+            change.state,
+            PolicyChangeState::Applied | PolicyChangeState::RollingOut
+        ) {
+            ("policy.bundle.imported", "Imported")
+        } else {
+            ("policy.bundle.import_proposed", "Proposed")
+        };
+        let summary = format!(
+            "{audit_verb} organisation policy bundle {} revision {} as change {}",
+            verified.manifest.organisation_id, verified.manifest.revision, change.id
+        );
+        record_bundle_audit(app_state, auth, audit_kind, summary).await?;
         Ok(ImportedPolicyBundle {
             change,
             organisation_id: verified.manifest.organisation_id,
@@ -287,26 +304,48 @@ impl GitopsStore {
         Ok(revision)
     }
 
-    fn ensure_fresh_import(
+    fn ensure_revision_fresh(
         &self,
         tenant_id: &str,
-        bundle: &VerifiedOrgBundle,
+        organisation_id: &str,
+        revision: u64,
     ) -> Result<(), ApiError> {
-        let key = import_key(tenant_id, &bundle.manifest.organisation_id);
+        let key = import_key(tenant_id, organisation_id);
         let last = self
             .kv
             .get::<u64>(NS_IMPORTED_REVISIONS, &key)?
             .map_or(0, |v| v.value);
-        if bundle.manifest.revision <= last {
+        if revision <= last {
             return Err(failed_precondition(
                 "BUNDLE_REVISION_STALE",
                 &format!(
-                    "Revision {} of this organisation's bundle is not newer than the last import, revision {last}.",
-                    bundle.manifest.revision
+                    "Revision {revision} of this organisation's bundle is not newer than the last import, revision {last}."
                 ),
             ));
         }
         Ok(())
+    }
+
+    /// Re-checks a pending bundle change's organisation and revision watermark before commit.
+    pub(crate) fn ensure_pending_bundle_fresh(
+        &self,
+        change: &PolicyChangeRecord,
+    ) -> Result<(), ApiError> {
+        let key = tenant_key(&change.tenant_id, &change.id);
+        let Some(pending) = self.kv.get::<PendingImport>(NS_PENDING_IMPORTS, &key)? else {
+            return Ok(());
+        };
+        if pending.value.organisation_id != change.tenant_id {
+            return Err(bundle_org_mismatch(
+                &pending.value.organisation_id,
+                &change.tenant_id,
+            ));
+        }
+        self.ensure_revision_fresh(
+            &change.tenant_id,
+            &pending.value.organisation_id,
+            pending.value.revision,
+        )
     }
 
     fn note_pending_import(
@@ -353,8 +392,30 @@ impl GitopsStore {
     }
 }
 
-fn import_key(tenant_id: &str, organisation_id: &str) -> String {
-    format!("{tenant_id}/{organisation_id}")
+pub(super) fn import_key(tenant_id: &str, organisation_id: &str) -> String {
+    format!("{}:{}:{organisation_id}", tenant_id.len(), tenant_id)
+}
+
+fn bundle_org_mismatch(bundle_org: &str, tenant_id: &str) -> ApiError {
+    bundle_denied(
+        "BUNDLE_ORG_MISMATCH",
+        format!(
+            "Bundle is for organisation `{bundle_org}` and cannot be imported into `{tenant_id}`."
+        ),
+        "Import a bundle exported for this organisation.",
+    )
+}
+
+fn bundle_denied(reason: &str, message: String, fix: &str) -> ApiError {
+    ApiError::new(ApiErrorInner {
+        code: ConnectCode::PermissionDenied,
+        grdr_code: CODE_POLICY_DENIED.into(),
+        reason: reason.into(),
+        class: ErrorClass::Permission,
+        message,
+        fix: fix.into(),
+        metadata: BTreeMap::new(),
+    })
 }
 
 fn refuse_agent(auth: &AuthContext, verb: &str) -> Result<(), ApiError> {
@@ -390,16 +451,11 @@ async fn record_bundle_audit(
 
 fn bundle_error(err: OrgBundleError) -> ApiError {
     match err {
-        OrgBundleError::UntrustedSigner { .. } => ApiError::new(ApiErrorInner {
-            code: ConnectCode::PermissionDenied,
-            grdr_code: CODE_POLICY_DENIED.into(),
-            reason: "UNTRUSTED_BUNDLE_SIGNATURE".into(),
-            class: ErrorClass::Permission,
-            message: err.to_string(),
-            fix: "Pin the exporting server's key with --trusted-org-signer and import again."
-                .into(),
-            metadata: BTreeMap::new(),
-        }),
+        OrgBundleError::UntrustedSigner { .. } => bundle_denied(
+            "UNTRUSTED_BUNDLE_SIGNATURE",
+            err.to_string(),
+            "Pin the exporting server's key with --trusted-org-signer and import again.",
+        ),
         OrgBundleError::Integrity { .. } => {
             invalid_arg("BUNDLE_INTEGRITY_FAILED", &err.to_string())
         }

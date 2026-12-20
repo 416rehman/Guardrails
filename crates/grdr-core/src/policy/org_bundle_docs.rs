@@ -84,6 +84,8 @@ struct PackFile {
     description: String,
     version: String,
     channel: String,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    declared_reads: BTreeSet<String>,
     #[serde(default)]
     rules: Vec<RuleEntry>,
 }
@@ -184,6 +186,7 @@ fn render_pack(
         description: pack.description.clone(),
         version: pack.version.clone(),
         channel: pack.channel.clone(),
+        declared_reads: pack.declared_reads.clone(),
         rules: entries,
     };
     let path = pack_file_path(&pack.id);
@@ -305,7 +308,7 @@ fn build_pack(
         rules,
         key_id: None,
         signature: None,
-        declared_reads: Default::default(),
+        declared_reads: doc.declared_reads,
     })
 }
 

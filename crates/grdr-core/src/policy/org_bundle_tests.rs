@@ -346,4 +346,56 @@ fn a_policy_change_is_read_rule_by_rule() {
     let delta = classify_policy_change(&before, &added);
     assert_eq!(delta.effect, ChangeEffect::Narrowing);
     assert!(delta.promotes_enforcement);
+
+    let mut unlocked_before = before.clone();
+    unlocked_before[0].rules[0].locked = true;
+    let delta = classify_policy_change(&unlocked_before, &before);
+    assert_eq!(delta.effect, ChangeEffect::Widening);
+    assert!(
+        delta.reasons.iter().any(|r| r.contains("unlocked")),
+        "{:?}",
+        delta.reasons
+    );
+
+    let mut locking = before.clone();
+    locking[0].rules[0].locked = true;
+    assert_eq!(
+        classify_policy_change(&before, &locking).effect,
+        ChangeEffect::Neutral
+    );
+}
+
+#[test]
+fn mismatched_signature_public_key_metadata_is_untrusted() {
+    let mut tree = export(&packs());
+    let attacker = SigningKeypair::from_seed([11; 32]);
+    let mut sig: serde_json::Value =
+        serde_json::from_slice(&tree[PATH_SIGNATURE]).expect("signature json");
+    sig["public_key_b64"] = serde_json::Value::String(
+        attacker
+            .public_info_for(&[KeyPurpose::PolicyBundle])
+            .public_key_b64,
+    );
+    tree.insert(
+        PATH_SIGNATURE.into(),
+        serde_json::to_vec(&sig).expect("encode signature"),
+    );
+
+    let err = verify_org_bundle(&tree, &trusted(&signer())).expect_err("mismatched key");
+    assert!(
+        matches!(err, OrgBundleError::UntrustedSigner { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn declared_reads_round_trip_and_match_effective_hash() {
+    let mut original = packs();
+    original[0].declared_reads = ["context.cloud", "resource.classes"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let tree = export(&original);
+    let verified = verify_org_bundle(&tree, &trusted(&signer())).expect("verifies");
+    assert_eq!(by_id(verified.packs), by_id(counters_cleared(&original)));
 }

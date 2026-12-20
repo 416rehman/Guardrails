@@ -14,11 +14,11 @@ use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_sign::{AssembleSigning, BuildSigning, sign_manifest_file};
 use crate::airgap::airgap_custody::{CustodyArgs, RootAccess};
 use crate::airgap::airgap_org_policy::{
-    OrgPolicySummary, bundle_org_policy, compare_with_baseline, parse_org_trust_keys, policy_input,
+    OrgPolicySummary, compare_with_baseline, parse_org_trust_keys, policy_input,
     write_import_request,
 };
 use crate::airgap::airgap_verify_flow::{
-    AirgapVerifyRequest, inspect_bundle_root, verify_airgap_tar,
+    AirgapVerifyRequest, inspect_bundle_root, verify_airgap_tar_with_policy,
 };
 use crate::airgap_bundle::{
     AirgapBuildOutcome, AirgapBuildRequest, AirgapFullBuildRequest, build_full_airgap_tar,
@@ -268,7 +268,7 @@ pub fn handle_verify_args(args: &AirgapVerifyArgs) -> Result<ExitCode, AirgapCli
     }
     let halted = parse_halts(&args.halts)?;
     let org_trust = parse_org_trust_keys(&args.org_trust_keys)?;
-    let res = verify_airgap_tar(&AirgapVerifyRequest {
+    let (res, mut embedded) = match verify_airgap_tar_with_policy(&AirgapVerifyRequest {
         override_root: args.root.as_deref(),
         expected_fingerprint: args.expected_fingerprint.as_deref(),
         state_dir: args.state_dir.as_deref(),
@@ -279,10 +279,9 @@ pub fn handle_verify_args(args: &AirgapVerifyArgs) -> Result<ExitCode, AirgapCli
         extract_dir: args.extract.as_deref(),
         org_trust_keys: &org_trust,
         ..AirgapVerifyRequest::new(&args.bundle, &args.operator_id)
-    });
-    let mut embedded = match &res {
-        Ok(_) => bundle_org_policy(&args.bundle, &org_trust)?,
-        Err(_) => None,
+    }) {
+        Ok((outcome, manifest_sha256, policy)) => (Ok((outcome, manifest_sha256)), policy),
+        Err(err) => (Err(err), None),
     };
     if let (Some(policy), Some(baseline)) = (embedded.as_mut(), &args.org_baseline) {
         compare_with_baseline(policy, baseline, &org_trust)?;

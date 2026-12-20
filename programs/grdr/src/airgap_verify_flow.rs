@@ -11,7 +11,9 @@ use grdr_update::{
     RolloutHaltEntry, UpdateError, UpdateTrust, verify_airgap_bundle,
 };
 
-use crate::airgap::airgap_org_policy::verify_embedded_org_policy;
+use crate::airgap::airgap_org_policy::{
+    EmbeddedOrgPolicy, build_embedded_org_policy, verify_embedded_org_policy,
+};
 use crate::airgap::airgap_state::{
     checked_now, commit_airgap_state, load_airgap_journal, read_installed_channel_manifest_sha,
     read_installed_channel_version, resolve_trust_anchor, validate_incoming_security_floor,
@@ -83,6 +85,13 @@ pub fn inspect_bundle_root(
 pub fn verify_airgap_tar(
     req: &AirgapVerifyRequest<'_>,
 ) -> Result<(AirgapVerificationOutcome, String), AirgapCliError> {
+    verify_airgap_tar_with_policy(req)
+        .map(|(outcome, manifest_sha256, _)| (outcome, manifest_sha256))
+}
+
+pub fn verify_airgap_tar_with_policy(
+    req: &AirgapVerifyRequest<'_>,
+) -> Result<(AirgapVerificationOutcome, String, Option<EmbeddedOrgPolicy>), AirgapCliError> {
     let _state_lock = req
         .state_dir
         .map(|dir| {
@@ -171,7 +180,9 @@ pub fn verify_airgap_tar(
     )?;
     let security_floor = extended.as_ref().and_then(|e| e.security_floor.as_deref());
     validate_incoming_security_floor(&outcome.bundle_id, &outcome.bundle_version, security_floor)?;
-    verify_embedded_org_policy(&parsed.artifacts, req.org_trust_keys)?;
+    let embedded_policy = verify_embedded_org_policy(&parsed.artifacts, req.org_trust_keys)?
+        .map(|verified| build_embedded_org_policy(&parsed.artifacts, verified))
+        .transpose()?;
     if let Some(dest) = req.extract_dir {
         extract_verified_artifacts(dest, &parsed.artifacts)?;
     }
@@ -185,7 +196,7 @@ pub fn verify_airgap_tar(
             &parsed.manifest_sha256,
         )?;
     }
-    Ok((outcome, parsed.manifest_sha256))
+    Ok((outcome, parsed.manifest_sha256, embedded_policy))
 }
 
 #[cfg(test)]
