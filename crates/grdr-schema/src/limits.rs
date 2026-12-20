@@ -20,6 +20,7 @@ pub use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 use crate::limits_proxy_mitm::parse_proxy_mitm;
 pub use crate::limits_response_scan::ResponseScanLimits;
 use crate::limits_server::parse_server;
+pub use crate::limits_session::EndpointSessionLimits;
 pub use crate::limits_session_join::EndpointSessionJoinLimits;
 use crate::limits_session_join::parse_session_join;
 pub use crate::limits_types::*;
@@ -171,6 +172,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
         hook: crate::limits_hook::parse_hook(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,
         mcp: parse_mcp(sections)?,
+        session: crate::limits_session::parse_session(sections)?,
     })
 }
 
@@ -182,6 +184,8 @@ fn parse_packs(sections: &SectionMap<'_>) -> Result<PackLimits, LimitsError> {
         intel_base_max_mb: req_u32(sections, s, "intel_base_max_mb")?,
         intel_daily_segment_max_kb: req_u32(sections, s, "intel_daily_segment_max_kb")?,
         max_pack_bundle_mb: req_u32(sections, s, "max_pack_bundle_mb")?,
+        org_intel_max_kb: req_u32(sections, s, "org_intel_max_kb")?,
+        org_intel_max_files: req_u32(sections, s, "org_intel_max_files")?,
     })
 }
 
@@ -827,6 +831,9 @@ mod tests {
                 "driver_max_payload_bytes = 65536",
                 "driver_max_payload_bytes = 0",
             ),
+            ("org_intel_max_kb = 512", "org_intel_max_kb = 0"),
+            ("org_intel_max_kb = 512", "org_intel_max_kb = 1025"),
+            ("org_intel_max_files = 32", "org_intel_max_files = 0"),
             (
                 "wfp_bfe_lag_rearm_max_attempts = 3",
                 "wfp_bfe_lag_rearm_max_attempts = 0",
@@ -865,6 +872,8 @@ mod tests {
             "driver_floor_patterns_max = 32\n",
             "driver_floor_pattern_max_chars = 64\n",
             "driver_max_payload_bytes = 65536\n",
+            "org_intel_max_kb = 512\n",
+            "org_intel_max_files = 32\n",
             "wfp_bfe_lag_rearm_max_attempts = 3\n",
             "cas_attempts = 4\n",
         ] {

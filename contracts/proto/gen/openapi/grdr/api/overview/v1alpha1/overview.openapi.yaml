@@ -1068,9 +1068,10 @@ components:
             type: string
           title: purposes
           description: |-
-            What the key may verify: policy-bundle, grant, receipt, org-intel, checkin-reply,
-             kernel-object, envelope, evidence or model-pack. A name a reader does not know
-             grants nothing, and a key with no purposes is trusted for nothing.
+            What the key may verify: policy-bundle, grant, receipt, org-intel,
+             org-intel-organisation, checkin-reply, kernel-object, envelope, evidence or
+             model-pack. A name a reader does not know grants nothing, and a key with no
+             purposes is trusted for nothing.
       title: TrustedKeyInfo
       additionalProperties: false
       description: Ed25519 trusted verification public key record.

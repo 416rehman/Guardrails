@@ -281,6 +281,9 @@ pub struct DeviceCheckinResponse {
     pub tls_pins: Vec<String>,
     #[serde(default)]
     pub enrolment: Option<DeviceEnrolment>,
+    /// Signed organisation threat-intelligence packs distributed at check-in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub org_intel_packs: Vec<crate::org_intel::SignedOrgIntelPack>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
