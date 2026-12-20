@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::path::{Component, Path};
+
+use grdr_schema::{WindowsChildRole, WindowsNetworkRule, WindowsServiceModel};
 use serde::{Deserialize, Serialize};
 
 use crate::WindowsSensorError;
@@ -25,9 +28,21 @@ pub enum WfpLayer {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WfpPrincipalKey {
-    SandboxSid { sid: String },
-    AppContainerPackageSid { package_sid: String },
-    ServiceSid { service_sid: String },
+    SandboxSid {
+        sid: String,
+    },
+    AppContainerPackageSid {
+        package_sid: String,
+    },
+    ServiceSid {
+        service_sid: String,
+    },
+    /// Combines a Windows service SID with an executable image path (`ALE_APP_ID` is never used
+    /// alone).
+    ServiceSidAndAppId {
+        service_sid: String,
+        app_path: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +50,9 @@ pub enum WfpPrincipalKey {
 pub enum WfpFilterAction {
     HardBlock,
     AllowLoopbackProxyOnly,
+    /// Soft permit inside the Guardrails sublayer only (`FWPS_RIGHT_ACTION_WRITE` stays set so
+    /// blocks in other products' sublayers still win).
+    AllowServiceChildEgress,
 }
 
 /// Which flows a rule matches by the ALE loopback flag.
@@ -221,6 +239,115 @@ pub fn plan_service_wfp_filters(
     })
 }
 
+/// Plans dynamic (non-persistent) soft permits for a declared daemon-spawned child whose manifest
+/// entry allows outbound network (`grdr-uplink`, `grdr-proxy`). Refuses roles marked `network = "none"`.
+pub fn plan_daemon_child_egress_permit(
+    daemon_service_sid: &str,
+    role: WindowsChildRole,
+    app_path: &Path,
+) -> Result<WfpSublayerPlan, WindowsSensorError> {
+    let model =
+        WindowsServiceModel::embedded().map_err(|err| WindowsSensorError::Wfp(err.to_string()))?;
+    plan_daemon_child_egress_permit_for_model(&model, daemon_service_sid, role, app_path)
+}
+
+/// Manifest-parameterized variant of [`plan_daemon_child_egress_permit`] for unit testing.
+pub fn plan_daemon_child_egress_permit_for_model(
+    model: &WindowsServiceModel,
+    daemon_service_sid: &str,
+    role: WindowsChildRole,
+    app_path: &Path,
+) -> Result<WfpSublayerPlan, WindowsSensorError> {
+    let child = model.child(role).ok_or_else(|| {
+        WindowsSensorError::Wfp(format!(
+            "daemon child role `{role:?}` is missing from grdr-services.json"
+        ))
+    })?;
+    if !child.outbound_network || child.network == WindowsNetworkRule::None {
+        return Err(WindowsSensorError::Wfp(format!(
+            "daemon child `{role:?}` declares outbound_network=false and cannot receive an egress permit"
+        )));
+    }
+    let path_str = validate_wfp_app_path(app_path)?;
+    let principal = WfpPrincipalKey::ServiceSidAndAppId {
+        service_sid: daemon_service_sid.to_string(),
+        app_path: path_str,
+    };
+    validate_principal(&principal)?;
+    let limits = windows_sensor_limits()?;
+    if limits.wfp_weight_allow_proxy <= limits.wfp_weight_block_all {
+        return Err(WindowsSensorError::Wfp(
+            "wfp_weight_allow_proxy must exceed wfp_weight_block_all for child egress permits"
+                .into(),
+        ));
+    }
+    let namespace = &grdr_schema::brand::embedded()
+        .map_err(|err| WindowsSensorError::Wfp(err.to_string()))?
+        .identity
+        .namespace;
+    let role_label = match role {
+        WindowsChildRole::Engine => "engine",
+        WindowsChildRole::Uplink => "uplink",
+        WindowsChildRole::Proxy => "proxy",
+        WindowsChildRole::Updater => "updater",
+    };
+    let mut rules = Vec::with_capacity(2);
+    for layer in [WfpLayer::AleAuthConnectV4, WfpLayer::AleAuthConnectV6] {
+        rules.push(WfpFilterRule {
+            rule_name: format!("{namespace}-child-egress-permit-{role_label}-{daemon_service_sid}"),
+            layer,
+            principal: principal.clone(),
+            action: WfpFilterAction::AllowServiceChildEgress,
+            weight: limits.wfp_weight_allow_proxy,
+            persistent: false,
+            remote_port: None,
+            traffic: WfpTraffic::Any,
+            protocol: None,
+            remote_address: None,
+        });
+    }
+    Ok(WfpSublayerPlan {
+        provider_key: WFP_PROVIDER_KEY,
+        sublayer_key: WFP_SUBLAYER_KEY,
+        sublayer_weight: limits.wfp_sublayer_weight,
+        rules,
+    })
+}
+
+pub(crate) fn validate_wfp_app_path(path: &Path) -> Result<String, WindowsSensorError> {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| WindowsSensorError::Wfp("WFP app_path must be valid UTF-8".into()))?;
+    if raw.trim().is_empty()
+        || raw != raw.trim()
+        || raw.contains('\0')
+        || raw.chars().any(char::is_control)
+    {
+        return Err(WindowsSensorError::Wfp(
+            "WFP app_path must be non-empty without whitespace padding or control characters"
+                .into(),
+        ));
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(WindowsSensorError::Wfp(format!(
+            "WFP app_path `{raw}` must not contain `..` traversal"
+        )));
+    }
+    let has_drive_prefix = {
+        let b = raw.as_bytes();
+        b.len() >= 3
+            && b.first().is_some_and(u8::is_ascii_alphabetic)
+            && b.get(1) == Some(&b':')
+            && matches!(b.get(2), Some(b'\\' | b'/'))
+    };
+    if !path.is_absolute() && !has_drive_prefix {
+        return Err(WindowsSensorError::Wfp(format!(
+            "WFP app_path `{raw}` must be an absolute executable path"
+        )));
+    }
+    Ok(raw.to_string())
+}
+
 pub fn validate_sid_syntax(raw_sid: &str) -> Result<(), WindowsSensorError> {
     grdr_os_service::validate_windows_sid(raw_sid)
         .map(|_| ())
@@ -244,6 +371,13 @@ pub fn principal_match(
         WfpPrincipalKey::SandboxSid { sid } => (sid, "sandbox"),
         WfpPrincipalKey::AppContainerPackageSid { package_sid } => (package_sid, "AppContainer"),
         WfpPrincipalKey::ServiceSid { service_sid } => (service_sid, "service"),
+        WfpPrincipalKey::ServiceSidAndAppId {
+            service_sid,
+            app_path,
+        } => {
+            validate_wfp_app_path(Path::new(app_path))?;
+            (service_sid, "service-and-app")
+        }
     };
     validate_sid_syntax(sid)?;
     let is_package = sid.starts_with(APPCONTAINER_PACKAGE_SID_PREFIX);
@@ -256,7 +390,9 @@ pub fn principal_match(
         WfpPrincipalKey::AppContainerPackageSid { .. } if !is_package => {
             refuse("not an AppContainer package SID")
         }
-        WfpPrincipalKey::ServiceSid { .. } if !sid.starts_with(SERVICE_SID_PREFIX) => {
+        WfpPrincipalKey::ServiceSid { .. } | WfpPrincipalKey::ServiceSidAndAppId { .. }
+            if !sid.starts_with(SERVICE_SID_PREFIX) =>
+        {
             refuse("not a service SID")
         }
         _ if sid.starts_with(CAPABILITY_SID_PREFIX) => refuse("capability SIDs are not principals"),
@@ -425,6 +561,50 @@ mod tests {
                 .rules
                 .iter()
                 .all(|r| r.rule_name.starts_with(&names.wfp_service_egress_block))
+        );
+    }
+
+    #[test]
+    fn child_egress_permit_follows_manifest_and_requires_service_sid_and_abs_path() {
+        let sid = "S-1-5-80-123456-789";
+        let abs_path = Path::new(r"C:\Program Files\Guardrails ADR\grdr-uplink.exe");
+        let limits = windows_sensor_limits().expect("limits");
+
+        for allowed_role in [WindowsChildRole::Uplink, WindowsChildRole::Proxy] {
+            let plan = plan_daemon_child_egress_permit(sid, allowed_role, abs_path)
+                .expect("egress child receives dynamic soft permit");
+            assert_eq!(plan.rules.len(), 2);
+            assert!(plan.rules.iter().all(|r| !r.persistent
+                && r.action == WfpFilterAction::AllowServiceChildEgress
+                && r.weight > limits.wfp_weight_block_all));
+            assert!(plan.rules.iter().all(|r| matches!(
+                &r.principal,
+                WfpPrincipalKey::ServiceSidAndAppId { service_sid, app_path }
+                    if service_sid == sid && app_path == abs_path.to_str().unwrap()
+            )));
+        }
+
+        for denied_role in [WindowsChildRole::Engine, WindowsChildRole::Updater] {
+            assert!(
+                plan_daemon_child_egress_permit(sid, denied_role, abs_path).is_err(),
+                "{denied_role:?} must never receive an egress permit"
+            );
+        }
+        assert!(
+            plan_daemon_child_egress_permit("S-1-5-18", WindowsChildRole::Uplink, abs_path)
+                .is_err()
+        );
+        assert!(
+            plan_daemon_child_egress_permit(sid, WindowsChildRole::Uplink, Path::new("grdr.exe"))
+                .is_err()
+        );
+        assert!(
+            plan_daemon_child_egress_permit(
+                sid,
+                WindowsChildRole::Uplink,
+                Path::new(r"C:\Program Files\..\Temp\grdr-uplink.exe")
+            )
+            .is_err()
         );
     }
 }

@@ -96,18 +96,18 @@ struct Win32BfeHandles {
     fired: Box<AtomicBool>,
 }
 
-struct FilterEnumGuard<'a> {
-    engine: &'a WfpEngineGuard,
+struct FilterEnumGuard {
+    engine_handle: HANDLE,
     handle: HANDLE,
 }
 
-impl Drop for FilterEnumGuard<'_> {
+impl Drop for FilterEnumGuard {
     fn drop(&mut self) {
         if !self.handle.is_null() {
             #[allow(unsafe_code, reason = "Destroy the WFP filter enumeration cursor.")]
-            // SAFETY: handle came from FwpmFilterCreateEnumHandle0 on this engine.
+            // SAFETY: handle came from FwpmFilterCreateEnumHandle0 on self.engine_handle.
             unsafe {
-                let _ = FwpmFilterDestroyEnumHandle0(self.engine.handle, self.handle);
+                let _ = FwpmFilterDestroyEnumHandle0(self.engine_handle, self.handle);
             }
         }
     }
@@ -318,17 +318,33 @@ impl WfpBfeWatch {
 fn session_filter_ids() -> Result<BTreeSet<u64>, WfpCallError> {
     let engine =
         WfpEngineGuard::open().map_err(|rc| WfpCallError::from_status("FwpmEngineOpen0", rc))?;
+    provider_filter_ids(engine.handle, &GRDR_WFP_PROVIDER_DYNAMIC_GUID)
+}
+
+/// Ids of every filter BFE holds under `provider_guid` on an open engine handle.
+pub(crate) fn provider_filter_ids(
+    engine_handle: HANDLE,
+    provider_guid: &windows_sys::core::GUID,
+) -> Result<BTreeSet<u64>, WfpCallError> {
     let mut raw: HANDLE = null_mut();
     #[allow(unsafe_code, reason = "Open a WFP filter enumeration cursor.")]
-    // SAFETY: engine.handle is open; a null template enumerates every filter.
-    let rc = unsafe { FwpmFilterCreateEnumHandle0(engine.handle, null(), &mut raw) };
+    // SAFETY: engine_handle is open; a null template enumerates every filter.
+    let rc = unsafe { FwpmFilterCreateEnumHandle0(engine_handle, null(), &mut raw) };
     let cursor = FilterEnumGuard {
-        engine: &engine,
+        engine_handle,
         handle: raw,
     };
     if rc != 0 {
         return Err(WfpCallError::from_status("FwpmFilterCreateEnumHandle0", rc));
     }
+    enumerate_provider_filter_ids(engine_handle, cursor.handle, provider_guid)
+}
+
+fn enumerate_provider_filter_ids(
+    engine_handle: HANDLE,
+    cursor_handle: HANDLE,
+    provider_guid: &windows_sys::core::GUID,
+) -> Result<BTreeSet<u64>, WfpCallError> {
     let mut ids = BTreeSet::new();
     loop {
         let mut entries: *mut *mut FWPM_FILTER0 = null_mut();
@@ -337,8 +353,8 @@ fn session_filter_ids() -> Result<BTreeSet<u64>, WfpCallError> {
         // SAFETY: the cursor is live and entries/count receive a BFE allocation freed below.
         let rc = unsafe {
             FwpmFilterEnum0(
-                engine.handle,
-                cursor.handle,
+                engine_handle,
+                cursor_handle,
                 FILTER_ENUM_PAGE,
                 &mut entries,
                 &mut count,
@@ -352,7 +368,8 @@ fn session_filter_ids() -> Result<BTreeSet<u64>, WfpCallError> {
             for &filter in page {
                 #[allow(unsafe_code, reason = "Dereference a filter BFE returned.")]
                 // SAFETY: filter is a non-null entry of the page, read before it is freed.
-                let ours = !filter.is_null() && unsafe { is_ours(&*filter) };
+                let ours =
+                    !filter.is_null() && unsafe { matches_provider(&*filter, provider_guid) };
                 if ours {
                     #[allow(unsafe_code, reason = "Read the id of our filter.")]
                     // SAFETY: filter was checked non-null above.
@@ -377,17 +394,17 @@ fn session_filter_ids() -> Result<BTreeSet<u64>, WfpCallError> {
     }
 }
 
-fn is_ours(filter: &FWPM_FILTER0) -> bool {
+fn matches_provider(filter: &FWPM_FILTER0, expected: &windows_sys::core::GUID) -> bool {
     if filter.providerKey.is_null() {
         return false;
     }
     #[allow(unsafe_code, reason = "Read the provider key of a BFE filter.")]
     // SAFETY: providerKey was checked non-null and points into the live BFE page.
     let key = unsafe { *filter.providerKey };
-    key.data1 == GRDR_WFP_PROVIDER_DYNAMIC_GUID.data1
-        && key.data2 == GRDR_WFP_PROVIDER_DYNAMIC_GUID.data2
-        && key.data3 == GRDR_WFP_PROVIDER_DYNAMIC_GUID.data3
-        && key.data4 == GRDR_WFP_PROVIDER_DYNAMIC_GUID.data4
+    key.data1 == expected.data1
+        && key.data2 == expected.data2
+        && key.data3 == expected.data3
+        && key.data4 == expected.data4
 }
 
 #[allow(

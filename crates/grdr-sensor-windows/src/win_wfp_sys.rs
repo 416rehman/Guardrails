@@ -19,7 +19,7 @@ use windows_sys::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 use windows_sys::core::GUID;
 
 use crate::WindowsSensorError;
-use crate::wfp::{WfpPrincipalKey, WfpSublayerPlan};
+use crate::wfp::{WfpFilterAction, WfpFilterRule, WfpPrincipalKey, WfpSublayerPlan};
 use crate::win_wfp::{AppliedWfpRules, WfpCoexistenceReport, WfpEngineAccess, WfpProviderInfo};
 use crate::win_wfp_filters::{encode_utf16_nul, install_single_filter, validate_wfp_sid_str};
 
@@ -260,10 +260,77 @@ fn validate_wfp_plan_inputs(plan: &WfpSublayerPlan) -> Result<(), WfpCallError> 
             WfpPrincipalKey::SandboxSid { sid } => sid,
             WfpPrincipalKey::AppContainerPackageSid { package_sid } => package_sid,
             WfpPrincipalKey::ServiceSid { service_sid } => service_sid,
+            WfpPrincipalKey::ServiceSidAndAppId {
+                service_sid,
+                app_path,
+            } => {
+                crate::wfp::validate_wfp_app_path(std::path::Path::new(app_path))
+                    .map_err(|err| WfpCallError::InvalidInput(err.to_string()))?;
+                service_sid
+            }
         };
         validate_wfp_sid_str(sid)?;
     }
     Ok(())
+}
+
+pub(crate) fn sync_persistent_win_wfp_plan(
+    plan: &WfpSublayerPlan,
+) -> Result<AppliedWfpRules, WindowsSensorError> {
+    match sync_persistent_win_wfp_plan_tx(plan) {
+        Ok(applied) => Ok(applied),
+        Err(WfpCallError::AccessDenied { op, code }) => Ok(AppliedWfpRules {
+            applied: false,
+            filter_ids: Vec::new(),
+            detail: format!("{op} denied (0x{code:08x})"),
+        }),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn sync_persistent_win_wfp_plan_tx(
+    plan: &WfpSublayerPlan,
+) -> Result<AppliedWfpRules, WfpCallError> {
+    if plan.rules.iter().any(|r| !r.persistent) {
+        return Err(WfpCallError::InvalidInput(
+            "persistent service WFP sync refuses non-persistent rules".to_string(),
+        ));
+    }
+    validate_wfp_plan_inputs(plan)?;
+    let guard =
+        WfpEngineGuard::open().map_err(|rc| WfpCallError::from_status("FwpmEngineOpen0", rc))?;
+    let tx = WfpTxGuard::begin(&guard)
+        .map_err(|rc| WfpCallError::from_status("FwpmTransactionBegin0", rc))?;
+    ensure_tier_provider_and_sublayer(guard.handle, plan.sublayer_weight, true)?;
+    let existing =
+        crate::win_wfp_bfe::provider_filter_ids(guard.handle, &GRDR_WFP_PROVIDER_PERSISTENT_GUID)?;
+    for id in existing {
+        #[allow(
+            unsafe_code,
+            reason = "Delete stale persistent WFP filter in sync transaction."
+        )]
+        // SAFETY: guard.handle is open in a transaction and id came from our persistent provider.
+        let rc = unsafe { FwpmFilterDeleteById0(guard.handle, id) };
+        if rc != 0 {
+            return Err(WfpCallError::from_status("FwpmFilterDeleteById0", rc));
+        }
+    }
+    let mut filter_ids = Vec::with_capacity(plan.rules.len());
+    for rule in &plan.rules {
+        filter_ids.push(install_single_filter(
+            guard.handle,
+            rule,
+            GRDR_WFP_PROVIDER_PERSISTENT_GUID,
+            GRDR_WFP_SUBLAYER_PERSISTENT_GUID,
+        )?);
+    }
+    tx.commit()
+        .map_err(|rc| WfpCallError::from_status("FwpmTransactionCommit0", rc))?;
+    Ok(AppliedWfpRules {
+        applied: true,
+        filter_ids,
+        detail: format!("synced {} persistent WFP filters", plan.rules.len()),
+    })
 }
 
 fn apply_win_wfp_plan_tx(plan: &WfpSublayerPlan) -> Result<AppliedWfpRules, WfpCallError> {
@@ -274,17 +341,20 @@ fn apply_win_wfp_plan_tx(plan: &WfpSublayerPlan) -> Result<AppliedWfpRules, WfpC
         .map_err(|rc| WfpCallError::from_status("FwpmTransactionBegin0", rc))?;
 
     let mut filter_ids = Vec::with_capacity(plan.rules.len());
-    let has_dyn = plan.rules.iter().any(|r| !r.persistent);
-    let has_pers = plan.rules.iter().any(|r| r.persistent);
-    if has_dyn || plan.rules.is_empty() {
+    let needs_dyn = plan.rules.iter().any(|r| !r.persistent);
+    let needs_pers = plan
+        .rules
+        .iter()
+        .any(|r| r.persistent || r.action == WfpFilterAction::AllowServiceChildEgress);
+    if needs_dyn || plan.rules.is_empty() {
         ensure_tier_provider_and_sublayer(guard.handle, plan.sublayer_weight, false)?;
     }
-    if has_pers {
+    if needs_pers {
         ensure_tier_provider_and_sublayer(guard.handle, plan.sublayer_weight, true)?;
     }
 
     for rule in &plan.rules {
-        let (prov_guid, sub_guid) = tier_guids(rule.persistent);
+        let (prov_guid, sub_guid) = rule_tier_guids(rule);
         filter_ids.push(install_single_filter(
             guard.handle,
             rule,
@@ -491,6 +561,21 @@ fn check_sublayer_present(engine: HANDLE, sub_guid: &GUID) -> Result<bool, WfpCa
         return Ok(false);
     }
     Err(WfpCallError::from_status("FwpmSubLayerGetByKey0", sub_rc))
+}
+
+/// Returns `(provider_guid, sublayer_guid)` for a filter rule. Non-persistent child egress
+/// permits share the persistent sublayer with the service-SID block so their higher weight
+/// overrides the block within that sublayer while disappearing on BFE restart (`docs/design/08`).
+const fn rule_tier_guids(rule: &WfpFilterRule) -> (GUID, GUID) {
+    match rule.action {
+        WfpFilterAction::AllowServiceChildEgress => (
+            GRDR_WFP_PROVIDER_DYNAMIC_GUID,
+            GRDR_WFP_SUBLAYER_PERSISTENT_GUID,
+        ),
+        WfpFilterAction::HardBlock | WfpFilterAction::AllowLoopbackProxyOnly => {
+            tier_guids(rule.persistent)
+        }
+    }
 }
 
 const fn tier_guids(persistent: bool) -> (GUID, GUID) {
@@ -786,6 +871,10 @@ pub(crate) mod tests {
             rules: vec![base_rule],
         };
         assert!(validate_wfp_plan_inputs(&valid_plan).is_ok());
+        assert!(
+            sync_persistent_win_wfp_plan(&valid_plan).is_err(),
+            "persistent sync must refuse dynamic rules"
+        );
     }
 
     #[test]
@@ -851,5 +940,132 @@ pub(crate) mod tests {
         assert!(tx.active);
         drop(tx);
         assert_eq!(ops_retry_abort.abort_calls.get(), 2);
+    }
+
+    #[test]
+    fn child_egress_permit_shares_persistent_sublayer_under_dynamic_provider() {
+        let block = WfpFilterRule {
+            rule_name: "block".into(),
+            layer: crate::wfp::WfpLayer::AleAuthConnectV4,
+            principal: WfpPrincipalKey::ServiceSid {
+                service_sid: "S-1-5-80-1-2-3-4-5".into(),
+            },
+            action: WfpFilterAction::HardBlock,
+            weight: 100,
+            persistent: true,
+            remote_port: None,
+            traffic: crate::wfp::WfpTraffic::Any,
+            protocol: None,
+            remote_address: None,
+        };
+        let permit = WfpFilterRule {
+            action: WfpFilterAction::AllowServiceChildEgress,
+            weight: 200,
+            persistent: false,
+            ..block.clone()
+        };
+        let (block_prov, block_sub) = rule_tier_guids(&block);
+        let (permit_prov, permit_sub) = rule_tier_guids(&permit);
+        assert_eq!(
+            format_guid(&block_prov),
+            format_guid(&GRDR_WFP_PROVIDER_PERSISTENT_GUID)
+        );
+        assert_eq!(
+            format_guid(&permit_prov),
+            format_guid(&GRDR_WFP_PROVIDER_DYNAMIC_GUID)
+        );
+        assert_eq!(format_guid(&block_sub), format_guid(&permit_sub));
+    }
+
+    #[test]
+    #[ignore = "requires elevated Windows VM with BFE write access"]
+    fn vm_persistent_block_and_dynamic_child_permit_coexist_and_sync_idempotently() {
+        let test_sid = std::env::var("GRDR_VM_TEST_SERVICE_SID").unwrap_or_else(|_| {
+            "S-1-5-80-1000000001-1000000002-1000000003-1000000004-1000000005".into()
+        });
+        let allow_exe = std::env::var("GRDR_VM_TEST_ALLOW_EXE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::env::current_exe().expect("current exe"));
+        let hold_secs: u64 = std::env::var("GRDR_VM_HOLD_SECS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let ready_file = std::env::var("GRDR_VM_READY_FILE").ok();
+
+        let block_plan = crate::wfp::plan_service_wfp_filters(std::slice::from_ref(&test_sid))
+            .expect("plan persistent block");
+        let first_block = sync_persistent_win_wfp_plan(&block_plan).expect("first sync");
+        assert!(
+            first_block.applied,
+            "expected elevated BFE write access: {}",
+            first_block.detail
+        );
+        assert_eq!(first_block.filter_ids.len(), 2);
+
+        struct Cleanup {
+            pers: AppliedWfpRules,
+            dyn_permit: Option<AppliedWfpRules>,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Some(ref d) = self.dyn_permit {
+                    let _ = remove_win_wfp_filters(d);
+                }
+                let _ = remove_win_wfp_filters(&self.pers);
+            }
+        }
+        let mut cleanup = Cleanup {
+            pers: first_block,
+            dyn_permit: None,
+        };
+
+        let second_block = sync_persistent_win_wfp_plan(&block_plan).expect("second sync");
+        assert!(
+            second_block.applied,
+            "second sync denied: {}",
+            second_block.detail
+        );
+        assert_eq!(second_block.filter_ids.len(), 2);
+        cleanup.pers = second_block;
+
+        let permit_plan = crate::wfp::plan_daemon_child_egress_permit(
+            &test_sid,
+            grdr_schema::WindowsChildRole::Uplink,
+            &allow_exe,
+        )
+        .expect("plan dynamic child permit");
+        let applied_permit = apply_win_wfp_plan(&permit_plan).expect("apply dynamic permit");
+        assert!(
+            applied_permit.applied,
+            "permit denied: {}",
+            applied_permit.detail
+        );
+        assert_eq!(applied_permit.filter_ids.len(), 2);
+        cleanup.dyn_permit = Some(applied_permit);
+
+        let third_block = sync_persistent_win_wfp_plan(&block_plan).expect("third sync");
+        assert!(
+            third_block.applied,
+            "third sync denied: {}",
+            third_block.detail
+        );
+        cleanup.pers = third_block;
+
+        if let Some(path) = ready_file {
+            std::fs::write(&path, "ready").expect("write ready marker");
+        }
+        if hold_secs > 0 {
+            let stop_file = std::env::var("GRDR_VM_STOP_FILE").ok();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(hold_secs);
+            while std::time::Instant::now() < deadline {
+                if stop_file
+                    .as_ref()
+                    .is_some_and(|p| std::path::Path::new(p).exists())
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
     }
 }

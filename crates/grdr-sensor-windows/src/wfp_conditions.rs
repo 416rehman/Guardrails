@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::WindowsSensorError;
 use crate::wfp::{
-    WfpFilterRule, WfpLayer, WfpPrincipalMatch, WfpProtocol, WfpRemoteAddress, WfpTraffic,
-    principal_match,
+    WfpFilterRule, WfpLayer, WfpPrincipalKey, WfpPrincipalMatch, WfpProtocol, WfpRemoteAddress,
+    WfpTraffic, principal_match, validate_wfp_app_path,
 };
 
 const IPPROTO_TCP: u8 = 6;
@@ -20,6 +20,10 @@ const LOOPBACK_V6: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 #[serde(tag = "field", rename_all = "snake_case")]
 pub enum WfpConditionSpec {
     Principal(WfpPrincipalMatch),
+    /// `FWPM_CONDITION_ALE_APP_ID` paired strictly with a service SID principal condition.
+    AppId {
+        app_path: String,
+    },
     RemotePort {
         port: u16,
     },
@@ -41,6 +45,11 @@ pub fn rule_conditions(rule: &WfpFilterRule) -> Result<Vec<WfpConditionSpec>, Wi
     let mut out = vec![WfpConditionSpec::Principal(principal_match(
         &rule.principal,
     )?)];
+    if let WfpPrincipalKey::ServiceSidAndAppId { app_path, .. } = &rule.principal {
+        out.push(WfpConditionSpec::AppId {
+            app_path: validate_wfp_app_path(std::path::Path::new(app_path))?,
+        });
+    }
     if let Some(port) = rule.remote_port {
         out.push(WfpConditionSpec::RemotePort { port });
     }

@@ -5,6 +5,7 @@
 //! Child supervision loop (`grdr-engine`, `grdr-uplink`, `grdr-updater`) and CLI arg assembly.
 
 use std::path::{Path, PathBuf};
+#[cfg(any(not(windows), test))]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -12,13 +13,18 @@ use std::time::Instant;
 use grdr_model::InstallProfile;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::ladder::{LadderAction, LadderRung};
+#[cfg(any(not(windows), test))]
 use grdr_peer_os::fs_open::create_private_dir_all;
+#[cfg(any(not(windows), test))]
 use grdr_sandbox_engine::spawn::{ContainedLaunch, prepare_contained_spawn};
+#[cfg(any(not(windows), test))]
 use grdr_sandbox_engine::worker::engine_worker_spec;
+#[cfg(any(not(windows), test))]
 use grdr_store_local::fs_hardening::redact_path_label;
 use grdr_wire::install_layout::UpdateAuthorityKind;
 use jiff::Timestamp;
 
+#[cfg(any(not(windows), test))]
 use self::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
 use crate::DaemonError;
 use crate::state::{ChildSlot, DaemonState, now_wall};
@@ -68,6 +74,7 @@ pub(crate) struct UpdaterSpecConfig<'a> {
 
 /// A child command ready to start, with the checked binary handle it must be started from and,
 /// for the engine, the containment that must be attached to it and outlive it.
+#[cfg(any(not(windows), test))]
 pub(crate) struct PreparedChild {
     pub(crate) command: Command,
     pub(crate) containment: Option<ContainedLaunch>,
@@ -86,6 +93,7 @@ pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
         .collect()
 }
 
+#[cfg(any(not(windows), test))]
 pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, SupervisorError> {
     let binary = verify_binary_ancestors_and_file(&spec.bin_path, spec.protected_profile)
         .map_err(SupervisorError::ChildError)?;
@@ -132,7 +140,7 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
 }
 
 /// The folders of the child's binary and of every helper it starts, each once.
-fn install_dirs(spec: &RestartSpec) -> Vec<PathBuf> {
+pub(crate) fn install_dirs(spec: &RestartSpec) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     for bin in std::iter::once(&spec.bin_path).chain(&spec.helper_bins) {
         if let Some(dir) = bin.parent()
@@ -546,6 +554,8 @@ pub(crate) fn build_updater_spec(
         ladder_path: cfg.data_dir.join("updater-ladder.bin"),
         protected_profile: cfg.is_protected,
         helper_bins: Vec::new(),
+        #[cfg(windows)]
+        windows_egress: None,
     })
 }
 
@@ -559,7 +569,8 @@ pub(crate) fn reconcile_updater_child(
         retire_slot(&state.updater_child);
         return;
     };
-    let new_spec = match build_updater_spec(bin_path, cfg) {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut new_spec = match build_updater_spec(bin_path, cfg) {
         Ok(spec) => spec,
         Err(err) => {
             tracing::warn!(error = %err, "refusing invalid deployment_id on updater reconcile");
@@ -577,6 +588,10 @@ pub(crate) fn reconcile_updater_child(
             .is_some_and(|existing| existing.extra_args == new_spec.extra_args)
         {
             return;
+        }
+        #[cfg(windows)]
+        {
+            new_spec.windows_egress = slot.spec.as_ref().and_then(|s| s.windows_egress.clone());
         }
         if let Some(mut old) = slot.child.take() {
             old.kill_and_wait();

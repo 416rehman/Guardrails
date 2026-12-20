@@ -336,6 +336,8 @@ fn user_profile_discovers_and_starts_engine_from_user_layout() {
         protected_profile: false,
         helper_bins: Vec::new(),
         uplink_origin: None,
+        #[cfg(windows)]
+        windows_egress: None,
     };
     let prepared = build_child_command(&spec).expect("build contained engine command");
     let launch = prepared.containment.expect("engine containment plan");

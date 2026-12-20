@@ -2708,6 +2708,7 @@ dependencies = [
  "grdr-schema",
  "grdr-sensor-host",
  "grdr-sensor-linux",
+ "grdr-sensor-windows",
  "grdr-session-join",
  "grdr-store-local",
  "grdr-update",

@@ -7,15 +7,17 @@
 //! over each child's [`ChildLink`], so a heartbeat check never waits on a request in flight.
 
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+#[cfg(any(not(windows), test))]
+use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
 use grdr_os_service::ladder::{CrashLoopLadder, HealthTransitionEvent};
+#[cfg(not(windows))]
 use grdr_os_service::rss::child_process_rss_bytes;
 use grdr_os_service::supervision::{ChildHeartbeatMonitor, ChildLifecycle};
-use grdr_sandbox_engine::spawn::{ContainedLaunch, ENGINE_SANDBOX_PARTIAL};
+use grdr_sandbox_engine::spawn::ContainedProcess;
 use grdr_wire::frame::{IPC_WIRE_VERSION, embedded_max_frame_bytes};
 use grdr_wire::messages::{ChannelProfileKind, EndpointServiceKind, HeartbeatFrame, HelloFrame};
 use grdr_wire::peer_auth::{
@@ -27,7 +29,6 @@ use thiserror::Error;
 use self::bundle_delivery::ResendAction;
 use self::child_link::{ChildLink, LinkBudget, LinkHealth};
 use self::link_fault::{CHILD_UNRESPONSIVE, LinkFault};
-use crate::child_loop::{PreparedChild, build_child_command};
 use crate::ladder_codec::{load_ladder_state, persist_ladder_state};
 use crate::uplink_transport::TransportLease;
 
@@ -35,6 +36,7 @@ pub(crate) mod bundle_delivery;
 pub(crate) mod child_link;
 pub(crate) mod link_fault;
 pub(crate) mod link_io;
+mod spawn_child;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SupervisorError {
@@ -77,12 +79,16 @@ pub struct RestartSpec {
     /// Programs the child starts itself; a contained child may run them from their folders.
     pub helper_bins: Vec<PathBuf>,
     pub(crate) uplink_origin: Option<crate::uplink_transport::UplinkOrigin>,
+    #[cfg(windows)]
+    pub(crate) windows_egress: Option<Arc<crate::win_egress::DaemonWfpEgress>>,
 }
 
 pub struct SupervisedChild {
     pub role: ChildRole,
     pub ladder_path: PathBuf,
-    pub child: Child,
+    pub child: ContainedProcess,
+    #[cfg(windows)]
+    _egress_lease: Option<crate::win_egress::ChildEgressLease>,
     link: ChildLink,
     pub monitor: ChildHeartbeatMonitor,
     pub ladder: CrashLoopLadder,
@@ -90,9 +96,6 @@ pub struct SupervisedChild {
     pub last_rss_bytes: u64,
     pub unhealthy_reason: Option<String>,
     pub sandbox_partial_reason: Option<String>,
-    /// The engine's containment, held for as long as the process runs: on Windows dropping it
-    /// closes the job object and stops the process.
-    containment: Option<ContainedLaunch>,
     awaiting_heartbeat: bool,
     /// The policy epoch in the child's newest heartbeat reply.
     acked_epoch: Option<u64>,
@@ -187,28 +190,12 @@ impl Drop for SupervisedChild {
 
 impl SupervisedChild {
     pub fn spawn(spec: &RestartSpec, now: Timestamp) -> Result<Self, SupervisorError> {
-        let PreparedChild {
-            mut command,
-            containment,
-            binary,
-        } = build_child_command(spec)?;
-        command.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut child = binary
-            .spawn(&mut command)
-            .map_err(|err| SupervisorError::ChildError(format!("{}: {err}", spec.role.name())))?;
-        drop(binary);
-        if let Some(launch) = &containment
-            && let Err(err) = launch.attach(&child)
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(SupervisorError::ChildError(format!(
-                "{}: sandbox attach failed: {err}",
-                spec.role.name()
-            )));
-        }
-        let pipes = child.stdout.take().zip(child.stdin.take());
-        let Some((child_stdout, child_stdin)) = pipes else {
+        let spawned = spawn_child::spawn_platform_child(spec)?;
+        let mut child = spawned.process;
+        let sandbox_partial_reason = spawned.sandbox_partial_reason;
+        #[cfg(windows)]
+        let egress_lease = spawned.egress_lease;
+        let Some((child_stdout, child_stdin)) = child.stdout.take().zip(child.stdin.take()) else {
             let _ = child.kill();
             let _ = child.wait();
             return Err(SupervisorError::ChildError(
@@ -246,19 +233,39 @@ impl SupervisedChild {
                 "configure child stream timeouts: {err}"
             )));
         }
-        let mut supervised = Self::from_channel(spec, child, channel, budget, now)?;
-        supervised.sandbox_partial_reason = containment
-            .as_ref()
-            .and_then(|launch| launch.sandbox_report.partial_reason.as_deref())
-            .map(|reason| format!("{ENGINE_SANDBOX_PARTIAL}: {reason}"));
-        supervised.containment = containment;
+        let mut supervised = Self::from_contained_channel(spec, child, channel, budget, now)?;
+        supervised.sandbox_partial_reason = sandbox_partial_reason;
+        #[cfg(windows)]
+        {
+            supervised._egress_lease = egress_lease;
+        }
         Ok(supervised)
     }
 
     /// Supervises `child`, whose requests travel over the already opened `channel`.
+    #[cfg(any(not(windows), test))]
     pub(crate) fn from_channel<S>(
         spec: &RestartSpec,
-        mut child: Child,
+        child: Child,
+        channel: AuthenticatedChannel<S>,
+        budget: LinkBudget,
+        now: Timestamp,
+    ) -> Result<Self, SupervisorError>
+    where
+        S: FrameStream + Send + 'static,
+    {
+        Self::from_contained_channel(
+            spec,
+            ContainedProcess::from_std_child(child),
+            channel,
+            budget,
+            now,
+        )
+    }
+
+    fn from_contained_channel<S>(
+        spec: &RestartSpec,
+        mut child: ContainedProcess,
         channel: AuthenticatedChannel<S>,
         budget: LinkBudget,
         now: Timestamp,
@@ -281,6 +288,8 @@ impl SupervisedChild {
             role: spec.role,
             ladder_path: spec.ladder_path.clone(),
             child,
+            #[cfg(windows)]
+            _egress_lease: None,
             link,
             monitor,
             ladder,
@@ -288,7 +297,6 @@ impl SupervisedChild {
             last_rss_bytes: 0,
             unhealthy_reason: None,
             sandbox_partial_reason: None,
-            containment: None,
             awaiting_heartbeat: false,
             acked_epoch: None,
             crash_epochs_s,
@@ -344,7 +352,15 @@ impl SupervisedChild {
         if !alive {
             return false;
         }
-        self.last_rss_bytes = match child_process_rss_bytes(&mut self.child) {
+        #[cfg(windows)]
+        let kernel_rss =
+            grdr_os_service::rss::process_handle_rss_bytes(self.child.process_handle());
+        #[cfg(not(windows))]
+        let kernel_rss = self
+            .child
+            .as_std_child_mut()
+            .and_then(child_process_rss_bytes);
+        self.last_rss_bytes = match kernel_rss {
             Some(kernel_bytes) => kernel_bytes.max(reported_rss.unwrap_or(0)),
             None => reported_rss.unwrap_or(self.last_rss_bytes),
         };
