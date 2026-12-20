@@ -47,6 +47,7 @@ mod receipt_audit;
 mod receipt_dedup;
 mod response_ops;
 mod session_evidence;
+pub(crate) use session_evidence::receipt_matches_attempt;
 mod session_ops;
 mod state_types;
 pub(crate) mod support_access;
@@ -239,6 +240,7 @@ pub struct AppState {
     /// Serialises pending support audit flushes inside one process.
     pub(crate) support_flush_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) detect: Arc<crate::detect::DetectHost>,
     pub(crate) activity_reads: Arc<activity_reads::ActivityReadGate>,
     pub(crate) tail_polls: Arc<activity_reads::TailPollGate>,
     /// Makes store snapshots fail, to test what callers do when the store refuses a write.
@@ -342,6 +344,14 @@ impl AppState {
             data.respond = respond;
         }
         data.respond.validate_on_restore()?;
+        if let Some(store) = &storage {
+            let mut org_ids = std::collections::BTreeSet::new();
+            org_ids.insert(crate::auth::DEFAULT_TENANT.to_owned());
+            org_ids.extend(data.respond.device_orgs.values().cloned());
+            org_ids.extend(data.respond.session_orgs.values().cloned());
+            org_ids.extend(data.detections.org_layers.keys().cloned());
+            data.detections.detect = store.load_detect_states(&org_ids)?;
+        }
 
         match seed {
             SeedMode::Empty => {}
@@ -389,6 +399,7 @@ impl AppState {
         } else {
             Vec::new()
         };
+        let detect = Arc::new(crate::detect::DetectHost::load(&limits.server.detect)?);
         let state = Self {
             limits: Arc::new(limits),
             defaults,
@@ -401,6 +412,7 @@ impl AppState {
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            detect,
             activity_reads: Arc::default(),
             tail_polls: Arc::default(),
             #[cfg(test)]
