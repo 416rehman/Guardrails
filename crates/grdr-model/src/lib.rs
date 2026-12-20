@@ -32,13 +32,14 @@ pub mod key_purpose;
 pub mod log_safe;
 pub mod policy;
 mod policy_audit;
+mod policy_floor;
 pub mod proto_conv;
 pub mod query_catalog;
 pub mod query_ir;
 pub mod redaction;
 pub mod secret_markers;
 mod secret_spans;
-pub mod session_join;
+pub mod session_limits;
 pub mod signing;
 mod trace;
 pub mod update;
@@ -70,6 +71,7 @@ pub use install_profile::UnknownInstallProfile;
 pub use key_purpose::*;
 pub use log_safe::*;
 pub use policy::*;
+pub use policy_floor::FloorPattern;
 pub use query_catalog::*;
 pub use query_ir::*;
 pub use redaction::{
@@ -79,6 +81,7 @@ pub use redaction::{
 pub use secret_markers::{
     CODE_SECRET_MARKERS, SecretMarkerError, SecretMarkerPack, SecretSpans, default_secret_markers,
 };
+pub use session_limits::session_join_limits;
 pub use signing::*;
 pub use trace::{is_target_fingerprint, receipt_target_fingerprint};
 pub use update::{
