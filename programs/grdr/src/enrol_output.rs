@@ -292,26 +292,26 @@ mod tests {
 
         let (refused_status, refused_detail) =
             classify_enrol_error(&EnrolCliError::ProtectRefused {
-                code: "GRDR-ENROL-0012",
+                code: "GRDR-ENROL-0016",
                 detail: "isolated blocked".to_owned(),
             });
         assert_eq!(refused_status, ExitStatusCode::Refused);
-        assert_eq!(refused_detail.code, "GRDR-ENROL-0012");
+        assert_eq!(refused_detail.code, "GRDR-ENROL-0016");
         assert_eq!(refused_detail.class, "PERMISSION_DENIED");
 
         let (unreach_status, unreach_detail) =
             classify_enrol_error(&EnrolCliError::ProtectUnreachable {
-                code: "GRDR-ENROL-0013",
+                code: "GRDR-ENROL-0017",
                 detail: "daemon unreachable".to_owned(),
             });
         assert_eq!(unreach_status, ExitStatusCode::Unreachable);
-        assert_eq!(unreach_detail.code, "GRDR-ENROL-0013");
+        assert_eq!(unreach_detail.code, "GRDR-ENROL-0017");
         assert_eq!(unreach_detail.class, "UNAVAILABLE");
 
         let (no_src_status, no_src_detail) =
             classify_enrol_error(&EnrolCliError::ProtectSourceUnavailable("none".to_owned()));
         assert_eq!(no_src_status, ExitStatusCode::NegativeAnswer);
-        assert_eq!(no_src_detail.code, "GRDR-ENROL-0011");
+        assert_eq!(no_src_detail.code, "GRDR-ENROL-0015");
 
         let (io_status, io_detail) = classify_enrol_error(&EnrolCliError::Io {
             path: "/var/lib/grdr/state".to_owned(),

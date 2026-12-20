@@ -75,8 +75,8 @@ fn protect_with_no_source_exits_nonzero_with_coded_error_and_changes_no_file()
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        if !combined.contains("GRDR-ENROL-0011") {
-            return Err(format!("missing GRDR-ENROL-0011 in output: {combined}").into());
+        if !combined.contains("GRDR-ENROL-0015") {
+            return Err(format!("missing GRDR-ENROL-0015 in output: {combined}").into());
         }
         if !(combined.contains("--package")
             && combined.contains("--from")
@@ -193,7 +193,7 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
     let isolated_doc: serde_json::Value = serde_json::from_slice(&isolated_out.stdout)?;
     expect_eq(
         isolated_doc["error"]["code"].as_str(),
-        Some("GRDR-ENROL-0012"),
+        Some("GRDR-ENROL-0016"),
         "isolated error code",
     )?;
     expect_eq(
@@ -300,7 +300,7 @@ fn protect_enforces_cli_exit_codes_envelope_preview_and_doctor_ignores_profile_h
     let conflict_doc: serde_json::Value = serde_json::from_slice(&conflict_out.stdout)?;
     expect_eq(
         conflict_doc["error"]["code"].as_str(),
-        Some("GRDR-ENROL-0012"),
+        Some("GRDR-ENROL-0016"),
         "pin conflict error code",
     )?;
     expect_cond(

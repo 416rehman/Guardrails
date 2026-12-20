@@ -252,22 +252,15 @@ class DeployManifestTests(unittest.TestCase):
         self.assertEqual(win_svc["pipes"]["local"], r"\\.\pipe\grdr-protected-local")
         self.assertNotIn("child_workers", win_svc)
         by_role = {s["role"]: s for s in win_svc["services"]}
-        self.assertEqual(set(by_role), {"daemon", "engine", "uplink", "proxy"})
+        self.assertEqual(set(by_role), {"daemon"})
         self.assertEqual(by_role["daemon"]["brand_key"], "windows_daemon_service")
         self.assertEqual(by_role["daemon"]["args"], ["--service", "--profile", "protected"])
         self.assertEqual(by_role["daemon"]["account_kind"], "local_system")
         self.assertEqual(by_role["daemon"]["start_type"], "auto")
         self.assertEqual(by_role["daemon"]["sid_type"], "unrestricted")
         self.assertFalse(by_role["daemon"]["outbound_network"])
-        for role, expected_outbound in (("engine", False), ("uplink", True), ("proxy", True)):
-            entry = by_role[role]
-            self.assertEqual(entry["brand_key"], f"windows_{role}_service")
-            self.assertIn(entry["brand_key"], os_id)
-            self.assertNotIn("--sandboxed", entry["args"])
-            self.assertEqual(entry["account_kind"], "virtual_service")
-            self.assertEqual(entry["start_type"], "demand")
-            self.assertEqual(entry["sid_type"], "restricted")
-            self.assertEqual(entry["outbound_network"], expected_outbound)
+        for retired in ("engine", "uplink", "proxy"):
+            self.assertNotIn(f"windows_{retired}_service", os_id)
 
     def test_every_daemon_launch_definition_leaves_enrolment_to_the_record(self) -> None:
         brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
@@ -281,27 +274,49 @@ class DeployManifestTests(unittest.TestCase):
             "deploy/packaging/wix/Package.wxs",
             "deploy/helm/grdr-node-sensor/templates/daemonset.yaml",
         )
+        helm_chart = "deploy/helm/grdr-node-sensor/templates/daemonset.yaml"
         for rel in launch_definitions:
             text = (ROOT / rel).read_text("utf-8")
-            for flag in ("--uplink-bin", "--server", "--spki-pin", "--pinned-key", "--deployment-id"):
+            flags = ["--uplink-bin", "--server", "--spki-pin", "--deployment-id"]
+            if rel != helm_chart:
+                flags.append("--pinned-key")
+            for flag in flags:
                 self.assertNotIn(flag, text, f"{rel} hands the daemon {flag}")
 
-        helm_args = re.search(
-            r'args:\n((?:\s+- "[^"]+"\n)+)',
-            (ROOT / "deploy/helm/grdr-node-sensor/templates/daemonset.yaml").read_text("utf-8"),
-        )
+        helm_text = (ROOT / helm_chart).read_text("utf-8")
+        helm_lines = helm_text.splitlines()
+        for idx, line in enumerate(helm_lines):
+            if "--pinned-key" not in line:
+                continue
+            self.assertEqual(line.strip(), '- "--pinned-key"', f"{helm_chart}:{idx + 1}")
+            prev_line = helm_lines[idx - 1].strip() if idx > 0 else ""
+            next_line = helm_lines[idx + 1].strip() if idx + 1 < len(helm_lines) else ""
+            is_values_pinned_key = (
+                prev_line == "{{- range .Values.server.pinnedKeys }}"
+                and next_line == "- {{ . | quote }}"
+            )
+            is_kernel_object_key = (
+                prev_line == "{{- if .Values.daemonset.kernelObject.path }}"
+                and "kernel-object:grdr-kernel-object-manifest=" in next_line
+                and ".Values.daemonset.kernelObject.manifestPublicKey" in next_line
+            )
+            self.assertTrue(
+                is_values_pinned_key or is_kernel_object_key,
+                f"{helm_chart}:{idx + 1} passes unexpected --pinned-key: {prev_line} | {next_line}",
+            )
+
+        helm_args = re.search(r'args:\n((?:\s+- "[^"]+"\n)+)', helm_text)
         self.assertIsNotNone(helm_args)
         self.assertEqual(re.findall(r'"([^"]+)"', helm_args.group(1)), ["--profile", "protected"])
 
         win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
         os_id = brand["os_identity"]
-        expected_roles = ["daemon", "engine", "uplink", "proxy"]
+        expected_roles = ["daemon"]
         self.assertEqual([s["role"] for s in win_svc["services"]], expected_roles)
         wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
         ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
         wxs_text = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
-        for svc_key in ("windows_daemon_service", "windows_engine_service", "windows_uplink_service", "windows_proxy_service"):
-            svc_literal = os_id[svc_key]
+        for svc_literal in (os_id["windows_daemon_service"], "grdr-engine", "grdr-uplink", "grdr-proxy"):
             self.assertIsNone(
                 re.search(rf'(?:Name|Account|User|ServiceSid)\s*=\s*"[^"]*{re.escape(svc_literal)}', wxs_text),
                 f"Package.wxs must not hardcode {svc_literal}",
@@ -374,14 +389,17 @@ class DeployManifestTests(unittest.TestCase):
             "grdr-services.wxi",
             "core-datadir-aces.wxi",
             "core-statedir-aces.wxi",
-            "proxy-datadir-aces.wxi",
             "daemon-service-aces.wxi",
+        ):
+            self.assertIn(inc, wxs_text, f"Package.wxs missing generated include {inc}")
+        for retired in (
+            "proxy-datadir-aces.wxi",
             "engine-service-aces.wxi",
             "uplink-service-aces.wxi",
             "proxy-service-aces.wxi",
+            "worker-service-aces.wxi",
         ):
-            self.assertIn(inc, wxs_text, f"Package.wxs missing generated include {inc}")
-        self.assertNotIn("worker-service-aces.wxi", wxs_text)
+            self.assertNotIn(retired, wxs_text)
 
         wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
         ns = {
@@ -482,17 +500,10 @@ class DeployManifestTests(unittest.TestCase):
                 self.assertEqual(flat_defines[f"{p}SidType"], svc["sid_type"])
 
             data_aces = ET.parse(pathlib.Path(tmpdir) / "core-datadir-aces.wxi").findall("util:PermissionEx", ns)
-            self.assertEqual(
-                {el.attrib["User"] for el in data_aces},
-                {os_id["windows_daemon_service"], os_id["windows_engine_service"], os_id["windows_uplink_service"]},
-            )
+            self.assertEqual({el.attrib["User"] for el in data_aces}, {os_id["windows_daemon_service"]})
             state_aces = ET.parse(pathlib.Path(tmpdir) / "core-statedir-aces.wxi").findall("util:PermissionEx", ns)
-            self.assertEqual(
-                {el.attrib["User"] for el in state_aces},
-                {os_id["windows_daemon_service"], os_id["windows_engine_service"], os_id["windows_uplink_service"]},
-            )
-            proxy_aces = ET.parse(pathlib.Path(tmpdir) / "proxy-datadir-aces.wxi").findall("util:PermissionEx", ns)
-            self.assertEqual({el.attrib["User"] for el in proxy_aces}, {os_id["windows_proxy_service"]})
+            self.assertEqual({el.attrib["User"] for el in state_aces}, {os_id["windows_daemon_service"]})
+            self.assertFalse((pathlib.Path(tmpdir) / "proxy-datadir-aces.wxi").exists())
             for svc in win_svc["services"]:
                 svc_aces = ET.parse(pathlib.Path(tmpdir) / f"{svc['role']}-service-aces.wxi").findall("util:PermissionEx", ns)
                 self.assertGreaterEqual(len(svc_aces), 2, f"{svc['role']}-service-aces.wxi must have ACEs")
@@ -610,7 +621,6 @@ __proto__ = "polluted"
 windows_daemon_service = "acme-daemon"
 windows_engine_service = "acme-engine"
 windows_uplink_service = "acme-uplink"
-windows_proxy_service = "acme-proxy"
 windows_program_dir = "Acme$Dir"
 windows_data_dir = "acme"
 windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
@@ -624,30 +634,12 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             },
             "services": [
                 {
-                    "role": "proxy",
-                    "var_prefix": "Proxy",
-                    "brand_key": "windows_proxy_service",
-                    "feature": "Proxy",
-                    "display_name": "Proxy",
-                    "description": "Proxy $(Bin)",
-                    "account_kind": "network_service",
-                    "start_type": "demand",
-                    "sid_type": "none",
-                    "dir_acls": {"DataDir": "read"},
-                    "service_dacl": {
-                        "allow_system": False,
-                        "allow_administrators": True,
-                        "allow_service_sid_query": True,
-                        "allow_daemon_service_sid": False,
-                    },
-                },
-                {
                     "role": "uplink",
                     "var_prefix": "Uplink",
                     "brand_key": "windows_uplink_service",
                     "feature": "Core",
                     "display_name": "Uplink",
-                    "description": "Uplink",
+                    "description": "Uplink $(Bin)",
                     "account_kind": "local_service",
                     "start_type": "demand",
                     "sid_type": "restricted",
@@ -723,7 +715,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             self.assertIn('<?define ProductName = "Acme$$Guard" ?>', wxi_text)
             self.assertIn('<?define Manufacturer = "Acme$$(Corp)" ?>', wxi_text)
             self.assertIn('<?define WindowsProgramDir = "Acme$$Dir" ?>', wxi_text)
-            self.assertIn('<?define ProxyDescription = "Proxy $$(Bin)" ?>', wxi_text)
+            self.assertIn('<?define UplinkDescription = "Uplink $$(Bin)" ?>', wxi_text)
 
             core_data = ET.parse(out_dir / "core-datadir-aces.wxi").findall("util:PermissionEx", ns)
             self.assertEqual(
@@ -735,11 +727,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                 [(el.get("Domain"), el.get("User")) for el in core_state],
                 [(None, r"NT AUTHORITY\LocalService")],
             )
-            proxy_data = ET.parse(out_dir / "proxy-datadir-aces.wxi").findall("util:PermissionEx", ns)
-            self.assertEqual(
-                [(el.get("Domain"), el.get("User")) for el in proxy_data],
-                [(None, r"NT AUTHORITY\NetworkService")],
-            )
+            self.assertFalse((out_dir / "proxy-datadir-aces.wxi").exists())
 
             uplink_aces = ET.parse(out_dir / "uplink-service-aces.wxi").findall("util:PermissionEx", ns)
             self.assertEqual(
@@ -748,11 +736,6 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                     ("NT SERVICE", "acme-uplink", "yes", None),
                     ("NT SERVICE", "acme-daemon", None, "yes"),
                 ],
-            )
-            proxy_svc_aces = ET.parse(out_dir / "proxy-service-aces.wxi").findall("util:PermissionEx", ns)
-            self.assertEqual(
-                [(el.get("Domain"), el.get("User")) for el in proxy_svc_aces],
-                [(None, "Administrators"), ("NT SERVICE", "acme-proxy")],
             )
             daemon_aces = ET.parse(out_dir / "daemon-service-aces.wxi").findall("util:PermissionEx", ns)
             self.assertEqual(
@@ -948,6 +931,8 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         self.assertEqual(srv_rendered.count("mountPath: /etc/grdr/server.toml"), 3)
         self.assertIn("GRDR_SCHEMA_POSTGRES_DSN", srv_rendered)
         self.assertIn("key: migration-url", srv_rendered)
+        self.assertIn("GRDR_OPERATOR_POSTGRES_DSN", srv_rendered)
+        self.assertIn("key: operator-url", srv_rendered)
         self.assertEqual(boot["storage"]["outbox"]["key_file"], "/etc/grdr/secrets/outbox-key")
         self.assertEqual(srv_rendered.count("mountPath: /etc/grdr/secrets/outbox-key"), 2)
         self.assertNotIn("GRDR_OUTBOX_KEY_FILE", srv_rendered)

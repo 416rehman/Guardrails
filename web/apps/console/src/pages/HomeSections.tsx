@@ -4,58 +4,37 @@ import type { Device, SetupStep } from "@grdr/api";
 import { CONSOLE_ROUTES, pluralize, routeTitle, type ConsoleRouteId } from "@grdr/i18n";
 import { AssuranceBadge, EntityLink, type EntityTarget, OsLabel } from "@grdr/kit";
 import { Badge, Button, EmptyState, GrdrIcon, HStack, ProgressBar, Text, VStack } from "@grdr/ui";
+import { SetupChecklist, setupProgress } from "./SetupChecklist";
 
 export function SetupReadinessCard({
   steps,
-  completedSteps,
-  totalSteps,
-  readinessPct,
   onNavigate,
 }: {
   steps: SetupStep[];
-  completedSteps: number;
-  totalSteps: number;
-  readinessPct: number;
   onNavigate: (route: ConsoleRouteId) => void;
 }) {
+  const { done, total, pct } = setupProgress(steps);
   return (
     <div className="ledger-section">
       <div className="ledger-header">
         <h2 className="ledger-title">Setup readiness</h2>
-        <Text size="sm" color="secondary" className="tabular">
-          {`${completedSteps} of ${totalSteps} ready (${readinessPct}%)`}
+        {total > 0 && (
+          <Text size="sm" color="secondary" className="tabular">
+            {`${done} of ${total} done`}
+          </Text>
+        )}
+      </div>
+
+      {total === 0 ? (
+        <Text size="sm" color="secondary">
+          Setup status has not loaded yet.
         </Text>
-      </div>
-
-      <ProgressBar value={readinessPct} max={100} label="Setup readiness" isLabelHidden />
-
-      <div className="checklist">
-        {steps.map((step) => (
-          <div key={step.id} className="check-row">
-            <HStack gap={2} align="center">
-              <GrdrIcon
-                name={step.done ? "check-circle" : "circle"}
-                size={15}
-                color={step.done ? "var(--tone-allow)" : "var(--ink-muted)"}
-              />
-              <div>
-                <div style={{ fontWeight: 500 }}>{step.label}</div>
-                <Text size="sm" color="secondary">
-                  {step.detail}
-                </Text>
-              </div>
-            </HStack>
-            {!step.done && (
-              <Button
-                size="sm"
-                variant="ghost"
-                label="Finish"
-                onClick={() => onNavigate("setup")}
-              />
-            )}
-          </div>
-        ))}
-      </div>
+      ) : (
+        <>
+          <ProgressBar value={pct} max={100} label="Setup readiness" isLabelHidden />
+          <SetupChecklist steps={steps} onNavigate={onNavigate} />
+        </>
+      )}
     </div>
   );
 }

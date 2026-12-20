@@ -23,6 +23,7 @@ mod cli_startup;
 mod daemon_runtime;
 mod data_dir_lock;
 mod decision;
+mod decision_mcp;
 mod decision_outcome;
 mod dir_guard;
 mod engine_bundle;
@@ -47,6 +48,7 @@ mod ladder_codec;
 mod local_dispatch;
 mod local_queries;
 mod managed_config;
+mod mcp_obs;
 #[cfg(target_os = "linux")]
 mod node_fronts;
 #[cfg(target_os = "linux")]

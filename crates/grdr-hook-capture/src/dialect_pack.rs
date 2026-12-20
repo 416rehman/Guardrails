@@ -13,6 +13,14 @@ pub enum ResponseEnvelope {
     ContinuePermission,
     DecisionReason,
     PermissionDecision,
+    CancelFlag,
+}
+
+/// How the agent learns that its action is blocked; the exit status or the reply alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockSignal {
+    ExitCode,
+    Reply,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +39,7 @@ pub struct DialectSpec {
     pub event_hints: &'static [&'static str],
     pub tool_hints: &'static [&'static str],
     pub response_format: ResponseEnvelope,
+    pub block_signal: BlockSignal,
     pub observe_response: NativeResponse,
     pub modify_field: &'static str,
     pub default_event: &'static str,
@@ -43,6 +52,7 @@ pub enum FieldSlot {
     Event,
     FallbackEvent,
     Tool,
+    McpServer,
     Session,
     Command,
     FilePath,
@@ -223,6 +233,7 @@ mod tests {
                 event_hints: EMPTY_LIST,
                 tool_hints: EMPTY_LIST,
                 response_format: ResponseEnvelope::DecisionReason,
+                block_signal: BlockSignal::ExitCode,
                 observe_response: NativeResponse {
                     stdout: "",
                     exit_code: 0,
@@ -239,6 +250,7 @@ mod tests {
                 event_hints: SHARED_HINT,
                 tool_hints: EMPTY_LIST,
                 response_format: ResponseEnvelope::DecisionReason,
+                block_signal: BlockSignal::ExitCode,
                 observe_response: NativeResponse {
                     stdout: "",
                     exit_code: 0,

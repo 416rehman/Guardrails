@@ -16,7 +16,7 @@ impl Folders {
         std::fs::create_dir_all(root.join("data")).expect("data dir");
         std::fs::create_dir_all(root.join("state")).expect("state dir");
         if let Some(text) = install_toml {
-            std::fs::write(root.join("state").join("install.toml"), text).expect("install.toml");
+            std::fs::write(root.join("data").join("install.toml"), text).expect("install.toml");
         }
         Self { root }
     }

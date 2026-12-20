@@ -27,10 +27,10 @@ use crate::protect_source::resolve_verified_protect_package;
 
 const CODE_ENROL_INVALID: &str = "GRDR-ENROL-0001";
 pub(crate) const CODE_ENROL_SERVICE_UNREACHABLE: &str = "GRDR-ENROL-0007";
-pub(crate) const CODE_ENROL_PROTECT_NO_SOURCE: &str = "GRDR-ENROL-0011";
-pub(crate) const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0012";
-pub(crate) const CODE_ENROL_PROTECT_ACTIVATE: &str = "GRDR-ENROL-0013";
-pub(crate) const CODE_ENROL_PROTECT_STATE_NOT_SAVED: &str = "GRDR-ENROL-0014";
+pub(crate) const CODE_ENROL_PROTECT_NO_SOURCE: &str = "GRDR-ENROL-0015";
+pub(crate) const CODE_ENROL_PROTECT_VERIFY: &str = "GRDR-ENROL-0016";
+pub(crate) const CODE_ENROL_PROTECT_ACTIVATE: &str = "GRDR-ENROL-0017";
+pub(crate) const CODE_ENROL_PROTECT_STATE_NOT_SAVED: &str = "GRDR-ENROL-0018";
 
 #[derive(Debug, Clone)]
 pub struct ProtectOptions {

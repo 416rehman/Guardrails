@@ -316,6 +316,14 @@ agent_callable = false
 effect = "mutate"
 
 [[command]]
+name = "release"
+kind = "top-level"
+desc = "Build, sign, check and publish the project TUF metadata of a release"
+flags = ["--json", "--plain", "--lang", "--context"]
+agent_callable = false
+effect = "mutate"
+
+[[command]]
 name = "verify-artefact"
 kind = "top-level"
 desc = "Verify one release artefact offline against a Sigstore bundle and pinned trusted root"

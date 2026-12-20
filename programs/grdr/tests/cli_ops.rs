@@ -978,8 +978,8 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         String::from_utf8_lossy(&protect.stderr)
     );
     check(
-        protect_err.contains("GRDR-ENROL-0012"),
-        "packs-only protect refusal must report GRDR-ENROL-0012",
+        protect_err.contains("GRDR-ENROL-0016"),
+        "packs-only protect refusal must report GRDR-ENROL-0016",
     )?;
     let protect_apply = run_cli(
         &[
@@ -1028,10 +1028,10 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         String::from_utf8_lossy(&no_src.stderr)
     );
     check(
-        no_src_out.contains("GRDR-ENROL-0011")
+        no_src_out.contains("GRDR-ENROL-0015")
             && no_src_out.contains("--package")
             && no_src_out.contains("--from"),
-        "protect with no source must emit GRDR-ENROL-0011 naming package sources",
+        "protect with no source must emit GRDR-ENROL-0015 naming package sources",
     )?;
     check(
         fs::read_dir(&no_src_dir)?.count() == 1,
