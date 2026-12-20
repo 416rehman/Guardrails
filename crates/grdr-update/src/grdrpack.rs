@@ -295,7 +295,7 @@ pub fn extract_and_verify_grdrpack(pack_bytes: &[u8]) -> Result<ExtractedGrdrPac
 fn max_pack_bytes() -> Result<usize, UpdateError> {
     let limits = tar_limits()
         .map_err(|e| UpdateError::MalformedMetadata(format!("load tar limits: {e}")))?;
-    Ok(usize::try_from(limits.max_reassembled_archive_bytes).unwrap_or(64 * 1024 * 1024))
+    Ok(usize::try_from(limits.max_buffered_archive_bytes).unwrap_or(64 * 1024 * 1024))
 }
 
 fn normalize_pack_path(raw: &str) -> Result<String, UpdateError> {

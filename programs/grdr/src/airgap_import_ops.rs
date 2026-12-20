@@ -7,12 +7,13 @@ use std::path::Path;
 
 use grdr_blob::FilesystemBlobStore;
 use grdr_ports::{BlobPort as _, SingleCtx, TenantCtx, TenantPath};
-use grdr_update::{AirgapArtifact, UpdateError, canonical_sha256};
+use grdr_update::{AirgapArtifactDigest, UpdateError};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::airgap::AirgapCliError;
 use crate::airgap_limits::airgap_limits;
+use crate::airgap_stream::{BundleSource, MemberReader, MemberSink, replay_members};
 use crate::fs_safe::{
     append_regular_nofollow, atomic_write_bytes, ensure_safe_dir_all, path_exists_nofollow,
     read_bounded_regular,
@@ -58,8 +59,9 @@ pub struct BlobStagingPlan<'a> {
     pub ctx: &'a SingleCtx,
     pub session_id: &'a str,
     pub bundle_version: &'a str,
+    pub source: &'a BundleSource,
+    pub artifacts: &'a [AirgapArtifactDigest],
     pub manifest_sha256: &'a str,
-    pub artifacts: &'a [AirgapArtifact],
     pub pause_after_blobs: Option<usize>,
 }
 
@@ -69,6 +71,148 @@ pub struct StagedUploadSession {
     state: ResumableUploadState,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredObject {
+    Missing,
+    Matches,
+    Differs,
+}
+
+struct BlobStageSink<'a> {
+    store: FilesystemBlobStore,
+    store_dir: &'a Path,
+    ctx: &'a SingleCtx,
+    read_ctx: TenantCtx,
+    session_id: &'a str,
+    bundle_version: &'a str,
+    session_path: std::path::PathBuf,
+    state: ResumableUploadState,
+    chunk_bytes: usize,
+    pause_after_blobs: Option<usize>,
+    imported_blobs: usize,
+    resumed_skipped_blobs: usize,
+}
+
+impl BlobStageSink<'_> {
+    fn staging_path(&self, member: &str) -> Result<(String, TenantPath), AirgapCliError> {
+        tenant_path(
+            self.ctx,
+            &format!(
+                "staging/{}/{}/{member}",
+                self.session_id, self.bundle_version
+            ),
+        )
+    }
+
+    fn final_state(
+        &self,
+        member: &str,
+        expected: &AirgapArtifactDigest,
+    ) -> Result<StoredObject, AirgapCliError> {
+        let (_, final_tp) = tenant_path(
+            self.ctx,
+            &format!("bundles/{}/{member}", self.bundle_version),
+        )?;
+        stored_state(
+            &self.store,
+            &self.read_ctx,
+            &final_tp,
+            expected,
+            self.chunk_bytes,
+        )
+    }
+
+    fn io(&self, detail: &impl ToString) -> AirgapCliError {
+        io_err(self.store_dir, &detail.to_string())
+    }
+}
+
+impl MemberSink for BlobStageSink<'_> {
+    fn wants(&self, _path: &str) -> bool {
+        true
+    }
+
+    fn accept(&mut self, member: &mut MemberReader<'_>) -> Result<(), AirgapCliError> {
+        let path = member.path().to_owned();
+        let (staging_rel, staging_tp) = self.staging_path(&path)?;
+        if self.state.uploaded_paths.contains(&path) {
+            let staged = stored_state(
+                &self.store,
+                &self.read_ctx,
+                &staging_tp,
+                member.expected(),
+                self.chunk_bytes,
+            )?;
+            let promoted_already = staged == StoredObject::Missing
+                && self.final_state(&path, member.expected())? == StoredObject::Matches;
+            if staged != StoredObject::Matches && !promoted_already {
+                let detail = match staged {
+                    StoredObject::Missing => "resumed staging blob missing from blob store",
+                    _ => "resumed staging blob digest mismatch",
+                };
+                return Err(UpdateError::ArtifactIntegrity {
+                    target: staging_rel,
+                    detail: detail.into(),
+                }
+                .into());
+            }
+            self.resumed_skipped_blobs = self.resumed_skipped_blobs.saturating_add(1);
+            return Ok(());
+        }
+
+        self.store
+            .put_stream(self.ctx, &staging_tp, member, self.chunk_bytes)
+            .map_err(|e| self.io(&e))?;
+        if let Err(mismatch) = member.verify_complete() {
+            self.store
+                .delete(self.ctx, &staging_tp)
+                .map_err(|e| self.io(&e))?;
+            return Err(mismatch);
+        }
+        self.state.uploaded_paths.insert(path);
+        self.state.updated_at = Timestamp::now();
+        self.imported_blobs = self.imported_blobs.saturating_add(1);
+        persist_upload_state(&self.session_path, &self.state)?;
+
+        match self.pause_after_blobs {
+            Some(limit) if self.imported_blobs >= limit => {
+                Err(AirgapCliError::InvalidInput(format!(
+                    "resumable upload paused at blob {} (staging only); resume with --resume-session {}",
+                    self.imported_blobs, self.session_id
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn tenant_path(ctx: &SingleCtx, rel: &str) -> Result<(String, TenantPath), AirgapCliError> {
+    TenantPath::parse(ctx, rel)
+        .map(|tp| (rel.to_owned(), tp))
+        .map_err(|e| AirgapCliError::InvalidInput(format!("tenant path `{rel}`: {e}")))
+}
+
+fn stored_state(
+    store: &FilesystemBlobStore,
+    read_ctx: &TenantCtx,
+    path: &TenantPath,
+    expected: &AirgapArtifactDigest,
+    chunk_bytes: usize,
+) -> Result<StoredObject, AirgapCliError> {
+    let found = store
+        .digest(read_ctx, path, chunk_bytes)
+        .map_err(|e| io_err(store.root_dir(), &e.to_string()))?;
+    Ok(match found {
+        None => StoredObject::Missing,
+        Some((sha256, length)) if sha256 == expected.sha256 && length == expected.length => {
+            StoredObject::Matches
+        }
+        Some(_) => StoredObject::Differs,
+    })
+}
+
+/// Streams the verified bundle into the blob store's staging area, one member at a time, and
+/// records progress so a paused import resumes where it stopped.
 pub fn stage_bundle_blobs(
     plan: &BlobStagingPlan<'_>,
     now: Timestamp,
@@ -79,78 +223,45 @@ pub fn stage_bundle_blobs(
         ctx,
         session_id,
         bundle_version,
-        manifest_sha256,
+        source,
         artifacts,
+        manifest_sha256,
         pause_after_blobs,
     } = *plan;
-    let blob_store = FilesystemBlobStore::open(blob_store_dir)
+    let store = FilesystemBlobStore::open(blob_store_dir)
         .map_err(|e| io_err(blob_store_dir, &e.to_string()))?;
     let session_path = state_dir.join(format!("upload-{session_id}.json"));
-    let mut upload_state = load_or_init_upload_state(
+    let state = load_or_init_upload_state(
         &session_path,
         session_id,
         manifest_sha256,
         artifacts.len(),
         now,
     )?;
-
-    let read_ctx = TenantCtx::Single(ctx.clone());
-    let mut imported_blobs = 0usize;
-    let mut resumed_skipped_blobs = 0usize;
-
-    for item in artifacts {
-        let staging_rel = format!("staging/{session_id}/{bundle_version}/{}", item.path);
-        let staging_tp = TenantPath::parse(ctx, &staging_rel).map_err(|e| {
-            AirgapCliError::InvalidInput(format!("staging tenant path `{staging_rel}`: {e}"))
-        })?;
-        let expected_sha = canonical_sha256(&item.bytes);
-
-        if upload_state.uploaded_paths.contains(&item.path) {
-            let existing_blob = blob_store
-                .get(&read_ctx, &staging_tp)
-                .map_err(|e| io_err(blob_store_dir, &e.to_string()))?;
-            let Some(blob) = existing_blob else {
-                return Err(UpdateError::ArtifactIntegrity {
-                    target: staging_rel,
-                    detail: "resumed staging blob missing from blob store".into(),
-                }
-                .into());
-            };
-            if canonical_sha256(&blob.bytes) != expected_sha {
-                return Err(UpdateError::ArtifactIntegrity {
-                    target: staging_rel,
-                    detail: "resumed staging blob digest mismatch".into(),
-                }
-                .into());
-            }
-            resumed_skipped_blobs = resumed_skipped_blobs.saturating_add(1);
-            continue;
-        }
-
-        blob_store
-            .put(ctx, &staging_tp, &item.bytes)
-            .map_err(|e| io_err(blob_store_dir, &e.to_string()))?;
-        upload_state.uploaded_paths.insert(item.path.clone());
-        upload_state.updated_at = Timestamp::now();
-        imported_blobs = imported_blobs.saturating_add(1);
-        persist_upload_state(&session_path, &upload_state)?;
-
-        if let Some(limit) = pause_after_blobs
-            && imported_blobs >= limit
-        {
-            return Err(AirgapCliError::InvalidInput(format!(
-                "resumable upload paused at blob {imported_blobs} (staging only); resume with --resume-session {session_id}"
-            )));
-        }
-    }
-
+    let mut sink = BlobStageSink {
+        store,
+        store_dir: blob_store_dir,
+        ctx,
+        read_ctx: TenantCtx::Single(ctx.clone()),
+        session_id,
+        bundle_version,
+        session_path,
+        state,
+        chunk_bytes: airgap_limits()?.stream_chunk_bytes,
+        pause_after_blobs,
+        imported_blobs: 0,
+        resumed_skipped_blobs: 0,
+    };
+    replay_members(source, artifacts, &mut sink)?;
     Ok(StagedUploadSession {
-        imported_blobs,
-        resumed_skipped_blobs,
-        state: upload_state,
+        imported_blobs: sink.imported_blobs,
+        resumed_skipped_blobs: sink.resumed_skipped_blobs,
+        state: sink.state,
     })
 }
 
+/// Moves each staged member to its final path after re-hashing it on disk; nothing is visible
+/// under `bundles/` until the whole bundle staged and verified.
 pub fn promote_staged_bundle_blobs(
     plan: &BlobStagingPlan<'_>,
     mut staged: StagedUploadSession,
@@ -164,38 +275,41 @@ pub fn promote_staged_bundle_blobs(
         artifacts,
         ..
     } = *plan;
-    let blob_store = FilesystemBlobStore::open(blob_store_dir)
+    let store = FilesystemBlobStore::open(blob_store_dir)
         .map_err(|e| io_err(blob_store_dir, &e.to_string()))?;
     let read_ctx = TenantCtx::Single(ctx.clone());
     let session_path = state_dir.join(format!("upload-{session_id}.json"));
+    let chunk_bytes = airgap_limits()?.stream_chunk_bytes;
 
     for item in artifacts {
-        let staging_rel = format!("staging/{session_id}/{bundle_version}/{}", item.path);
-        let final_rel = format!("bundles/{bundle_version}/{}", item.path);
-        let staging_tp = TenantPath::parse(ctx, &staging_rel).map_err(|e| {
-            AirgapCliError::InvalidInput(format!("staging tenant path `{staging_rel}`: {e}"))
-        })?;
-        let final_tp = TenantPath::parse(ctx, &final_rel).map_err(|e| {
-            AirgapCliError::InvalidInput(format!("bundle tenant path `{final_rel}`: {e}"))
-        })?;
-        let expected_sha = canonical_sha256(&item.bytes);
-        let staged_obj = blob_store
-            .get(&read_ctx, &staging_tp)
-            .map_err(|e| io_err(blob_store_dir, &e.to_string()))?
-            .ok_or_else(|| UpdateError::ArtifactIntegrity {
-                target: staging_rel.clone(),
-                detail: "staged blob disappeared before promotion".into(),
-            })?;
-        if canonical_sha256(&staged_obj.bytes) != expected_sha {
-            return Err(UpdateError::ArtifactIntegrity {
-                target: staging_rel,
-                detail: "staged blob digest changed before promotion".into(),
+        let (staging_rel, staging_tp) = tenant_path(
+            ctx,
+            &format!("staging/{session_id}/{bundle_version}/{}", item.path),
+        )?;
+        let (_, final_tp) = tenant_path(ctx, &format!("bundles/{bundle_version}/{}", item.path))?;
+        match stored_state(&store, &read_ctx, &staging_tp, item, chunk_bytes)? {
+            StoredObject::Matches => store
+                .rename_object(ctx, &staging_tp, &final_tp)
+                .map_err(|e| io_err(blob_store_dir, &e.to_string()))?,
+            StoredObject::Differs => {
+                return Err(UpdateError::ArtifactIntegrity {
+                    target: staging_rel,
+                    detail: "staged blob digest changed before promotion".into(),
+                }
+                .into());
             }
-            .into());
+            StoredObject::Missing => {
+                if stored_state(&store, &read_ctx, &final_tp, item, chunk_bytes)?
+                    != StoredObject::Matches
+                {
+                    return Err(UpdateError::ArtifactIntegrity {
+                        target: staging_rel,
+                        detail: "staged blob disappeared before promotion".into(),
+                    }
+                    .into());
+                }
+            }
         }
-        blob_store
-            .put(ctx, &final_tp, &staged_obj.bytes)
-            .map_err(|e| io_err(blob_store_dir, &e.to_string()))?;
     }
 
     staged.state.status = UploadSessionStatus::Completed;

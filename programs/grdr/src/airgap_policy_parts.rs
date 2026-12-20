@@ -90,7 +90,43 @@ pub fn split_archive_to_parts(
     Ok((manifest, parts_manifest_path))
 }
 
-pub fn reassemble_verified_parts(parts_manifest_path: &Path) -> Result<Vec<u8>, AirgapCliError> {
+/// A split bundle whose parts manifest passed its bounds checks; the parts themselves are read
+/// and verified by [`PartsReader`] as they stream.
+#[derive(Debug, Clone)]
+pub struct PartsPlan {
+    manifest: PartsSplitManifest,
+    ordered: Vec<SplitPartRecord>,
+    base_dir: PathBuf,
+}
+
+/// A part or the reassembled whole differs from what the parts manifest declares. Carried inside
+/// an `io::Error` so it survives the `Read` boundary; [`parts_integrity_error`] unwraps it.
+#[derive(Debug)]
+pub struct PartsIntegrityFailure {
+    target: String,
+    detail: String,
+}
+
+impl std::fmt::Display for PartsIntegrityFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.target, self.detail)
+    }
+}
+
+impl std::error::Error for PartsIntegrityFailure {}
+
+pub fn parts_integrity_error(err: std::io::Error) -> Result<AirgapCliError, std::io::Error> {
+    match err.downcast::<PartsIntegrityFailure>() {
+        Ok(failure) => Ok(UpdateError::ArtifactIntegrity {
+            target: failure.target,
+            detail: failure.detail,
+        }
+        .into()),
+        Err(other) => Err(other),
+    }
+}
+
+pub fn load_parts_plan(parts_manifest_path: &Path) -> Result<PartsPlan, AirgapCliError> {
     let limits = AirgapArchiveLimits::from_limits()?;
     let raw_manifest = read_bounded_regular(
         parts_manifest_path,
@@ -159,39 +195,143 @@ pub fn reassemble_verified_parts(parts_manifest_path: &Path) -> Result<Vec<u8>, 
 
     let base_dir = parts_manifest_path
         .parent()
-        .unwrap_or_else(|| Path::new("."));
-    let _ = usize::try_from(manifest.whole_bytes)
-        .map_err(|_| UpdateError::MalformedMetadata("whole_bytes exceeds usize".into()))?;
-    let mut reassembled = Vec::new();
-    for part in &ordered {
-        let part_path = base_dir.join(&part.filename);
-        let chunk =
-            read_bounded_regular(&part_path, part.bytes).map_err(|e| AirgapCliError::Io {
-                path: part_path.display().to_string(),
-                detail: e.to_string(),
-            })?;
-        let actual_len = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
-        if actual_len != part.bytes || canonical_sha256(&chunk) != part.sha256 {
-            return Err(UpdateError::ArtifactIntegrity {
-                target: part.filename.clone(),
-                detail: "split part size or digest mismatch".into(),
-            }
-            .into());
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    Ok(PartsPlan {
+        manifest,
+        ordered,
+        base_dir,
+    })
+}
+
+struct OpenPart {
+    file: fs::File,
+    record: SplitPartRecord,
+    hasher: Sha256Hasher,
+    read: u64,
+}
+
+enum PartsCursor {
+    Between { next: usize },
+    Reading { index: usize, part: OpenPart },
+    Done,
+}
+
+/// Reads the parts in order as one stream. Each part's size and digest are checked as the part
+/// ends, and the whole's at the end of the stream; memory stays at one caller buffer.
+pub struct PartsReader {
+    plan: PartsPlan,
+    cursor: PartsCursor,
+    whole: Sha256Hasher,
+    whole_read: u64,
+}
+
+impl PartsPlan {
+    pub fn reader(self) -> PartsReader {
+        PartsReader {
+            plan: self,
+            cursor: PartsCursor::Between { next: 0 },
+            whole: Sha256Hasher::new(),
+            whole_read: 0,
         }
-        reassembled.extend_from_slice(&chunk);
+    }
+}
+
+fn integrity_io(target: &str, detail: impl Into<String>) -> std::io::Error {
+    std::io::Error::other(PartsIntegrityFailure {
+        target: target.to_owned(),
+        detail: detail.into(),
+    })
+}
+
+impl PartsReader {
+    fn open_part(&self, index: usize) -> std::io::Result<Option<OpenPart>> {
+        let Some(record) = self.plan.ordered.get(index) else {
+            return Ok(None);
+        };
+        let part_path = self.plan.base_dir.join(&record.filename);
+        let file = open_regular_read(&part_path)
+            .map_err(|e| std::io::Error::other(format!("{}: {e}", part_path.display())))?;
+        let on_disk = file.metadata()?.len();
+        if on_disk != record.bytes {
+            return Err(integrity_io(
+                &record.filename,
+                format!(
+                    "split part size {on_disk} differs from declared {}",
+                    record.bytes
+                ),
+            ));
+        }
+        Ok(Some(OpenPart {
+            file,
+            record: record.clone(),
+            hasher: Sha256Hasher::new(),
+            read: 0,
+        }))
     }
 
-    let actual_total = u64::try_from(reassembled.len()).unwrap_or(u64::MAX);
-    if actual_total != manifest.whole_bytes
-        || canonical_sha256(&reassembled) != manifest.whole_sha256
-    {
-        return Err(UpdateError::ArtifactIntegrity {
-            target: manifest.bundle_id,
-            detail: "reassembled archive digest mismatch".into(),
+    fn finish_part(part: OpenPart) -> std::io::Result<()> {
+        if part.read != part.record.bytes || part.hasher.finalize_hex() != part.record.sha256 {
+            return Err(integrity_io(
+                &part.record.filename,
+                "split part size or digest mismatch",
+            ));
         }
-        .into());
+        Ok(())
     }
-    Ok(reassembled)
+
+    fn finish_whole(&mut self) -> std::io::Result<()> {
+        let digest = std::mem::take(&mut self.whole).finalize_hex();
+        if self.whole_read != self.plan.manifest.whole_bytes
+            || digest != self.plan.manifest.whole_sha256
+        {
+            return Err(integrity_io(
+                &self.plan.manifest.bundle_id,
+                "reassembled archive digest mismatch",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Read for PartsReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            match std::mem::replace(&mut self.cursor, PartsCursor::Done) {
+                PartsCursor::Done => return Ok(0),
+                PartsCursor::Between { next } => match self.open_part(next)? {
+                    Some(part) => self.cursor = PartsCursor::Reading { index: next, part },
+                    None => {
+                        self.finish_whole()?;
+                        return Ok(0);
+                    }
+                },
+                PartsCursor::Reading { index, mut part } => {
+                    let left = part.record.bytes.saturating_sub(part.read);
+                    let want = usize::try_from(left).map_or(buf.len(), |l| l.min(buf.len()));
+                    let n = match buf.get_mut(..want) {
+                        Some(window) if want > 0 => part.file.read(window)?,
+                        _ => 0,
+                    };
+                    if n == 0 {
+                        Self::finish_part(part)?;
+                        self.cursor = PartsCursor::Between {
+                            next: index.saturating_add(1),
+                        };
+                        continue;
+                    }
+                    let chunk = buf.get(..n).unwrap_or(&[]);
+                    part.hasher.update(chunk);
+                    self.whole.update(chunk);
+                    let added = u64::try_from(n).unwrap_or(u64::MAX);
+                    part.read = part.read.saturating_add(added);
+                    self.whole_read = self.whole_read.saturating_add(added);
+                    self.cursor = PartsCursor::Reading { index, part };
+                    return Ok(n);
+                }
+            }
+        }
+    }
 }
 
 fn validate_part_filename(name: &str) -> Result<(), AirgapCliError> {

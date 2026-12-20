@@ -359,20 +359,11 @@ pub(super) fn ensure_safe_dir_all_not_unix(
 }
 
 #[cfg(not(unix))]
-pub(super) fn read_bounded_regular_not_unix(
-    path: &Path,
-    max_bytes: u64,
-) -> Result<Vec<u8>, FsSafeError> {
+pub(super) fn open_regular_not_unix(path: &Path) -> Result<fs::File, FsSafeError> {
     reject_symlinks_on_existing_prefixes(path)?;
     let meta = fs::symlink_metadata(path).map_err(|e| io_err(path, &e.to_string()))?;
     if is_symlink_or_reparse(&meta) || !meta.is_file() {
         return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
-    }
-    if meta.len() > max_bytes {
-        return Err(FsSafeError::PolicyViolation {
-            path: path.display().to_string(),
-            detail: format!("size {} exceeds bound {max_bytes}", meta.len()),
-        });
     }
 
     let mut open_opts = OpenOptions::new();
@@ -386,7 +377,25 @@ pub(super) fn read_bounded_regular_not_unix(
         return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
     }
     verify_same_file_identity(path, &meta, &handle_meta)?;
+    Ok(file)
+}
 
+#[cfg(not(unix))]
+pub(super) fn read_bounded_regular_not_unix(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Vec<u8>, FsSafeError> {
+    let file = open_regular_not_unix(path)?;
+    let len = file
+        .metadata()
+        .map_err(|e| io_err(path, &e.to_string()))?
+        .len();
+    if len > max_bytes {
+        return Err(FsSafeError::PolicyViolation {
+            path: path.display().to_string(),
+            detail: format!("size {len} exceeds bound {max_bytes}"),
+        });
+    }
     read_file_bounded(path, file, max_bytes)
 }
 

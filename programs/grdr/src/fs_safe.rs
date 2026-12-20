@@ -4,6 +4,8 @@
 
 #[path = "fs_safe_os.rs"]
 mod os;
+#[path = "fs_safe_stream.rs"]
+mod stream;
 #[path = "fs_safe_tree.rs"]
 mod tree;
 
@@ -18,8 +20,10 @@ use os::{
 };
 #[cfg(not(unix))]
 use os::{
-    atomic_write_bytes_not_unix, ensure_safe_dir_all_not_unix, read_bounded_regular_not_unix,
+    atomic_write_bytes_not_unix, ensure_safe_dir_all_not_unix, open_regular_not_unix,
+    read_bounded_regular_not_unix,
 };
+pub use stream::stage_file_stream;
 pub use tree::{
     remove_dir_tree_nofollow, remove_dir_tree_nofollow_status, remove_regular_file_nofollow_status,
     secure_delete_file, secure_remove_dir_tree_nofollow,
@@ -276,6 +280,18 @@ pub fn restrict_private_file(path: &Path) -> Result<(), FsSafeError> {
     let file = opts.open(path).map_err(|e| io_err(path, &e.to_string()))?;
     set_private_file_handle_mode(path, &file)?;
     file.sync_all().map_err(|e| io_err(path, &e.to_string()))
+}
+
+/// Opens a regular file for streaming reads without following links; the caller bounds the read.
+pub fn open_regular_read(path: &Path) -> Result<fs::File, FsSafeError> {
+    #[cfg(unix)]
+    {
+        grdr_peer_os::unix_local_fs::open_nofollow_read_checked(path).map_err(map_unix_fs_err)
+    }
+    #[cfg(not(unix))]
+    {
+        open_regular_not_unix(path)
+    }
 }
 
 pub fn read_bounded_regular(path: &Path, max_bytes: u64) -> Result<Vec<u8>, FsSafeError> {

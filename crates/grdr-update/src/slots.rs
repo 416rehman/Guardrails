@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
 pub use crate::airgap_bundle_verify::{
-    AirgapArtifact, AirgapBundleEntry, AirgapBundleManifest, AirgapBundlePayload,
-    AirgapVerificationOutcome, BundleApprovalState, RolloutHaltEntry, verify_airgap_bundle,
+    AirgapArtifact, AirgapArtifactDigest, AirgapBundleEntry, AirgapBundleManifest,
+    AirgapBundlePayload, AirgapDigestPayload, AirgapVerificationOutcome, BundleApprovalState,
+    RolloutHaltEntry, verify_airgap_bundle, verify_airgap_digests,
 };
 pub use crate::airgap_journal::{
     AIRGAP_STATE_JOURNAL_DOMAIN, AirgapBundleEpoch, AirgapStateJournal, AirgapTufChain,

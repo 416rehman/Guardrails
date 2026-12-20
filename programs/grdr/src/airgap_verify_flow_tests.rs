@@ -51,6 +51,7 @@ pub(crate) fn request<'a>(
         terraform_dir: None,
         models_dir: None,
         csaf_dir: None,
+        oci_layout_dir: None,
         sources_dir: None,
         sbom_path: None,
         vex_path: None,

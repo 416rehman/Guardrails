@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::UNIX_EPOCH;
 
-use grdr_crypto::sha256_hex;
+use grdr_crypto::{Sha256Hasher, sha256_hex};
 use uuid::Uuid;
 
 use grdr_model::CodedError;
@@ -139,6 +139,129 @@ impl FilesystemBlobStore {
         fs::write(&ver_path, existing).map_err(|e| blob_io(&ver_path, &e))?;
         Ok(())
     }
+}
+
+/// Streaming access that the port's byte-slice calls cannot give: a multi-gigabyte object moves
+/// through one copy buffer and is never held in memory.
+impl FilesystemBlobStore {
+    /// Copies `source` to `path` through a `chunk_bytes` buffer, hashing as it goes. The object
+    /// appears only when the copy finished, so a failed read leaves nothing at `path`.
+    pub fn put_stream(
+        &self,
+        ctx: &SingleCtx,
+        path: &TenantPath,
+        source: &mut dyn Read,
+        chunk_bytes: usize,
+    ) -> Result<BlobMetadata, CodedError> {
+        check_single_scope(ctx, path)?;
+        let org_root = {
+            let _guard = self.lock_write()?;
+            self.resolve_object_path(path, true)?.0
+        };
+        let tmp_dir = org_root.join(INTERNAL_TMP_DIR);
+        fs::create_dir_all(&tmp_dir).map_err(|e| blob_io(&tmp_dir, &e))?;
+        let tmp_path = tmp_dir.join(format!("blob-{}.tmp", Uuid::now_v7().simple()));
+        let copied = copy_hashed(source, &tmp_path, chunk_bytes);
+        let (size_bytes, etag) = match copied {
+            Ok(done) => done,
+            Err(err) => return Err(remove_tmp_after(&tmp_path, err)),
+        };
+        let _guard = self.lock_write()?;
+        let renamed = self
+            .resolve_object_path(path, true)
+            .and_then(|(_, target)| {
+                fs::rename(&tmp_path, &target).map_err(|e| blob_io(&target, &e))?;
+                Ok(target)
+            });
+        match renamed {
+            Ok(target) => Ok(BlobMetadata {
+                path: path.clone(),
+                size_bytes,
+                version_id: Some(etag.clone()),
+                etag,
+                updated_at_ms: file_mtime_ms(&target),
+            }),
+            Err(err) => Err(remove_tmp_after(&tmp_path, err)),
+        }
+    }
+
+    /// SHA-256 and length of an object, read through a `chunk_bytes` buffer.
+    pub fn digest(
+        &self,
+        ctx: &TenantCtx,
+        path: &TenantPath,
+        chunk_bytes: usize,
+    ) -> Result<Option<(String, u64)>, CodedError> {
+        check_read_scope(ctx, path)?;
+        let (_org_root, target) = self.resolve_object_path(path, false)?;
+        if !target.is_file() {
+            return Ok(None);
+        }
+        let mut file = fs::File::open(&target).map_err(|e| blob_io(&target, &e))?;
+        let mut hasher = Sha256Hasher::new();
+        let mut buf = vec![0_u8; chunk_bytes.max(1)];
+        let mut total: u64 = 0;
+        loop {
+            let n = file.read(&mut buf).map_err(|e| blob_io(&target, &e))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(buf.get(..n).unwrap_or(&[]));
+            total = total.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+        }
+        Ok(Some((hasher.finalize_hex(), total)))
+    }
+
+    /// Moves an object within one organisation. The destination is replaced.
+    pub fn rename_object(
+        &self,
+        ctx: &SingleCtx,
+        from: &TenantPath,
+        to: &TenantPath,
+    ) -> Result<(), CodedError> {
+        check_single_scope(ctx, from)?;
+        check_single_scope(ctx, to)?;
+        let _guard = self.lock_write()?;
+        let (_, source) = self.resolve_object_path(from, false)?;
+        let (_, target) = self.resolve_object_path(to, true)?;
+        fs::rename(&source, &target).map_err(|e| blob_io(&target, &e))
+    }
+}
+
+fn remove_tmp_after(tmp_path: &Path, mut err: CodedError) -> CodedError {
+    if let Err(rm) = fs::remove_file(tmp_path)
+        && rm.kind() != std::io::ErrorKind::NotFound
+    {
+        err.message = format!("{}; staging cleanup failed: {rm}", err.message);
+    }
+    err
+}
+
+fn copy_hashed(
+    source: &mut dyn Read,
+    tmp_path: &Path,
+    chunk_bytes: usize,
+) -> Result<(u64, String), CodedError> {
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(tmp_path)
+        .map_err(|e| blob_io(tmp_path, &e))?;
+    let mut hasher = Sha256Hasher::new();
+    let mut buf = vec![0_u8; chunk_bytes.max(1)];
+    let mut total: u64 = 0;
+    loop {
+        let n = source.read(&mut buf).map_err(|e| blob_io(tmp_path, &e))?;
+        if n == 0 {
+            break;
+        }
+        let chunk = buf.get(..n).unwrap_or(&[]);
+        hasher.update(chunk);
+        file.write_all(chunk).map_err(|e| blob_io(tmp_path, &e))?;
+        total = total.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+    }
+    file.sync_all().map_err(|e| blob_io(tmp_path, &e))?;
+    Ok((total, hasher.finalize_hex()))
 }
 
 impl BlobPort for FilesystemBlobStore {

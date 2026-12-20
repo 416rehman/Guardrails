@@ -46,6 +46,26 @@ pub struct AirgapArtifact {
     pub bytes: Vec<u8>,
 }
 
+/// What the verifier needs of one archive member: its path, SHA-256 and length, hashed while the
+/// member streamed past, so a multi-gigabyte member is never held in memory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AirgapArtifactDigest {
+    pub path: String,
+    pub sha256: String,
+    pub length: u64,
+}
+
+impl AirgapArtifact {
+    #[must_use]
+    pub fn digest(&self) -> AirgapArtifactDigest {
+        AirgapArtifactDigest {
+            path: self.path.clone(),
+            sha256: canonical_sha256(&self.bytes),
+            length: u64::try_from(self.bytes.len()).unwrap_or(u64::MAX),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "approval", rename_all = "snake_case")]
 pub enum BundleApprovalState {
@@ -70,10 +90,44 @@ pub struct AirgapBundlePayload<'a> {
     pub artifacts: &'a [AirgapArtifact],
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct AirgapDigestPayload<'a> {
+    pub envelope: &'a DsseEnvelope,
+    pub artifacts: &'a [AirgapArtifactDigest],
+}
+
 pub fn verify_airgap_bundle(
     trust: &mut UpdateTrust,
     chain: &AirgapTufChain<'_>,
     bundle: &AirgapBundlePayload<'_>,
+    approval: &BundleApprovalState,
+    external_halts: &[RolloutHaltEntry],
+    journal: &mut AirgapStateJournal,
+    now: Timestamp,
+) -> Result<AirgapVerificationOutcome, UpdateError> {
+    let digests: Vec<AirgapArtifactDigest> = bundle
+        .artifacts
+        .iter()
+        .map(AirgapArtifact::digest)
+        .collect();
+    verify_airgap_digests(
+        trust,
+        chain,
+        &AirgapDigestPayload {
+            envelope: bundle.envelope,
+            artifacts: &digests,
+        },
+        approval,
+        external_halts,
+        journal,
+        now,
+    )
+}
+
+pub fn verify_airgap_digests(
+    trust: &mut UpdateTrust,
+    chain: &AirgapTufChain<'_>,
+    bundle: &AirgapDigestPayload<'_>,
     approval: &BundleApprovalState,
     external_halts: &[RolloutHaltEntry],
     journal: &mut AirgapStateJournal,
@@ -90,13 +144,10 @@ pub fn verify_airgap_bundle(
         });
     }
 
-    let mut artifact_map: BTreeMap<&str, &[u8]> = BTreeMap::new();
+    let mut artifact_map: BTreeMap<&str, &AirgapArtifactDigest> = BTreeMap::new();
     for item in bundle.artifacts {
         validate_relative_bundle_path(&item.path)?;
-        if artifact_map
-            .insert(item.path.as_str(), item.bytes.as_slice())
-            .is_some()
-        {
+        if artifact_map.insert(item.path.as_str(), item).is_some() {
             return Err(UpdateError::MalformedMetadata(format!(
                 "duplicate artifact path `{}` in air-gap bundle",
                 item.path
@@ -163,26 +214,24 @@ pub fn verify_airgap_bundle(
             )));
         }
 
-        let Some(raw) = artifact_map.get(entry.path.as_str()) else {
+        let Some(actual) = artifact_map.get(entry.path.as_str()) else {
             return Err(UpdateError::ArtifactIntegrity {
                 target: entry.path.clone(),
                 detail: "artifact missing from air-gap bundle".into(),
             });
         };
 
-        let actual_len = u64::try_from(raw.len()).unwrap_or(u64::MAX);
-        if actual_len != entry.length {
+        if actual.length != entry.length {
             return Err(UpdateError::ArtifactIntegrity {
                 target: entry.path.clone(),
-                detail: format!("length {actual_len} != expected {}", entry.length),
+                detail: format!("length {} != expected {}", actual.length, entry.length),
             });
         }
 
-        let actual_sha = canonical_sha256(raw);
-        if actual_sha != entry.sha256 {
+        if actual.sha256 != entry.sha256 {
             return Err(UpdateError::ArtifactIntegrity {
                 target: entry.path.clone(),
-                detail: format!("sha256 {actual_sha} != expected {}", entry.sha256),
+                detail: format!("sha256 {} != expected {}", actual.sha256, entry.sha256),
             });
         }
     }

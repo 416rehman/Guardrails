@@ -56,4 +56,43 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn streamed_objects_hash_while_copying_and_move_without_a_buffer() {
+        let dir = std::env::temp_dir().join(format!("grdr-blob-stream-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let blobs = FilesystemBlobStore::open(&dir).unwrap();
+        let ctx = SingleCtx::new(OrgId::new("org-fs-2").unwrap());
+        let read_ctx = TenantCtx::Single(ctx.clone());
+        let staged = TenantPath::parse(&ctx, "staging/s1/big.bin").unwrap();
+        let body = vec![7_u8; 300_000];
+
+        let meta = blobs
+            .put_stream(&ctx, &staged, &mut body.as_slice(), 4096)
+            .unwrap();
+        assert_eq!(meta.size_bytes, 300_000);
+        assert_eq!(meta.etag, grdr_crypto::sha256_hex(&body));
+        let (digest, len) = blobs.digest(&read_ctx, &staged, 4096).unwrap().unwrap();
+        assert_eq!((digest, len), (meta.etag.clone(), 300_000));
+
+        let final_path = TenantPath::parse(&ctx, "bundles/1.0.0/big.bin").unwrap();
+        blobs.rename_object(&ctx, &staged, &final_path).unwrap();
+        assert!(blobs.get(&read_ctx, &staged).unwrap().is_none());
+        assert_eq!(
+            blobs.get(&read_ctx, &final_path).unwrap().unwrap().bytes,
+            body
+        );
+
+        struct Broken;
+        impl std::io::Read for Broken {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("media gone"))
+            }
+        }
+        let aborted = TenantPath::parse(&ctx, "staging/s1/aborted.bin").unwrap();
+        assert!(blobs.put_stream(&ctx, &aborted, &mut Broken, 4096).is_err());
+        assert!(blobs.get(&read_ctx, &aborted).unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

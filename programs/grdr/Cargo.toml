@@ -76,6 +76,7 @@ zeroize = { workspace = true }
 grdr-test-features = { package = "grdr", path = ".", features = ["test-caller-override"] }
 grdr-keys = { workspace = true, features = ["testkit"] }
 grdr-model = { workspace = true, features = ["testkit"] }
+grdr-os-service = { workspace = true }
 grdr-ports-testkit = { workspace = true }
 
 [lints]

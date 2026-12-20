@@ -10,9 +10,9 @@ use clap::{Args, Subcommand};
 use grdr_crypto::{SigningKeypair, constant_time_eq};
 use grdr_ports::{OrgId, SingleCtx};
 use grdr_update::{
-    AirgapBundlePayload, BundleApprovalState, FreshnessVouchRequest, RootMetadata, SignedMetadata,
+    AirgapDigestPayload, BundleApprovalState, FreshnessVouchRequest, RootMetadata, SignedMetadata,
     SnapshotMetadata, UpdateError, UpdateTrust, canonical_sha256, issue_freshness_vouch,
-    verify_airgap_bundle, verify_root_self,
+    verify_airgap_digests, verify_root_self,
 };
 use jiff::Timestamp;
 
@@ -34,7 +34,7 @@ use crate::airgap::{AirgapCliError, exit_code_of};
 use crate::airgap_bundle::{PATH_MANIFEST_JSON, root_fingerprint};
 use crate::airgap_limits::resolve_vouch_hours;
 use crate::airgap_verify::{
-    embedded_tuf_chain, extract_verified_artifacts, load_parsed_tar_bundle, load_yanks_for_verify,
+    embedded_tuf_chain, extract_verified_members, load_parsed_tar_bundle, load_yanks_for_verify,
     read_root_metadata_file, verify_extended_bundle_rules, verify_required_bundle_envelope,
     yanks_to_halts,
 };
@@ -42,6 +42,7 @@ use crate::enrol_state::load_enrolment_root_pins;
 use crate::fs_safe::{acquire_state_dir_lock, atomic_write_bytes, ensure_safe_dir_all};
 
 const SECONDS_PER_HOUR: i64 = 3_600;
+const REGISTRY_PREFIXES: [&str; 3] = ["images/", "charts/", "blobs/"];
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum ServerAirgapCommand {
@@ -287,10 +288,10 @@ pub fn run_server_airgap_import(
     let halts = yanks_to_halts(&yanks);
     let mut journal = load_airgap_journal(&args.state_dir)?;
     let tuf_chain = embedded_tuf_chain(&parsed)?;
-    let outcome = verify_airgap_bundle(
+    let outcome = verify_airgap_digests(
         &mut trust,
         &tuf_chain,
-        &AirgapBundlePayload {
+        &AirgapDigestPayload {
             envelope: &parsed.envelope,
             artifacts: &parsed.artifacts,
         },
@@ -344,8 +345,9 @@ pub fn run_server_airgap_import(
         ctx: &ctx,
         session_id: &session_id,
         bundle_version: &outcome.bundle_version,
-        manifest_sha256: &parsed.manifest_sha256,
+        source: &parsed.source,
         artifacts: &parsed.artifacts,
+        manifest_sha256: &parsed.manifest_sha256,
         pause_after_blobs: args.pause_after_blobs,
     };
     let staged_session = stage_bundle_blobs(&staging_plan, now)?;
@@ -354,14 +356,12 @@ pub fn run_server_airgap_import(
 
     let mut registry_images_staged = 0usize;
     if let Some(reg_dir) = &args.registry_out {
-        let image_items: Vec<_> = parsed
+        registry_images_staged = parsed
             .artifacts
             .iter()
-            .filter(|a| a.path.starts_with("images/") || a.path.starts_with("charts/"))
-            .cloned()
-            .collect();
-        registry_images_staged = image_items.len();
-        extract_verified_artifacts(reg_dir, &image_items)?;
+            .filter(|a| is_registry_member(&a.path))
+            .count();
+        extract_verified_members(reg_dir, &parsed, is_registry_member)?;
     }
 
     let freshness_vouch_issued = if let Some(vouch_bytes) = prepared_vouch {
@@ -402,6 +402,12 @@ pub fn run_server_airgap_import(
     };
     append_audit_entry(&args.state_dir.join("airgap-import-audit.jsonl"), &audit)?;
     Ok(audit)
+}
+
+fn is_registry_member(path: &str) -> bool {
+    REGISTRY_PREFIXES
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
 }
 
 fn prepare_deployment_signer(

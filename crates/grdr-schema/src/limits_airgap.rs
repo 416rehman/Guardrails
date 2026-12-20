@@ -16,6 +16,8 @@ pub(crate) const AIRGAP_KEYS: &[&str] = &[
     "max_part_bytes",
     "max_parts_count",
     "max_reassembled_archive_bytes",
+    "max_buffered_archive_bytes",
+    "stream_chunk_bytes",
     "max_archive_entries",
     "max_parts_manifest_bytes",
     "max_archive_entry_bytes",
@@ -45,10 +47,15 @@ pub struct AirgapLimits {
     pub max_asset_file_bytes: u64,
     pub max_part_bytes: u64,
     pub max_parts_count: usize,
+    /// Largest archive a streaming reader accepts, summed over every member and padding block.
     pub max_reassembled_archive_bytes: u64,
+    /// Largest archive a caller may hold in memory at once (packs, small exports).
+    pub max_buffered_archive_bytes: u64,
+    /// Copy buffer for streaming reads and writes.
+    pub stream_chunk_bytes: usize,
     pub max_archive_entries: usize,
     pub max_parts_manifest_bytes: u64,
-    pub max_archive_entry_bytes: usize,
+    pub max_archive_entry_bytes: u64,
     pub max_mirror_json_bytes: u64,
     pub max_mirror_target_bytes: u64,
     pub max_mirror_redirect_hops: usize,
@@ -77,9 +84,11 @@ pub(crate) fn parse_airgap(sections: &SectionMap<'_>) -> Result<AirgapLimits, Li
         max_part_bytes: req_u64(sections, s, "max_part_bytes")?,
         max_parts_count: req_usize(sections, s, "max_parts_count")?,
         max_reassembled_archive_bytes: req_u64(sections, s, "max_reassembled_archive_bytes")?,
+        max_buffered_archive_bytes: req_u64(sections, s, "max_buffered_archive_bytes")?,
+        stream_chunk_bytes: req_usize(sections, s, "stream_chunk_bytes")?,
         max_archive_entries: req_usize(sections, s, "max_archive_entries")?,
         max_parts_manifest_bytes: req_u64(sections, s, "max_parts_manifest_bytes")?,
-        max_archive_entry_bytes: req_usize(sections, s, "max_archive_entry_bytes")?,
+        max_archive_entry_bytes: req_u64(sections, s, "max_archive_entry_bytes")?,
         max_mirror_json_bytes: req_u64(sections, s, "max_mirror_json_bytes")?,
         max_mirror_target_bytes: req_u64(sections, s, "max_mirror_target_bytes")?,
         max_mirror_redirect_hops: req_usize(sections, s, "max_mirror_redirect_hops")?,
@@ -118,13 +127,18 @@ pub(crate) fn validate_airgap(l: &AirgapLimits) -> Result<(), LimitsError> {
             l.max_reassembled_archive_bytes,
         ),
         (
+            "airgap.max_buffered_archive_bytes",
+            l.max_buffered_archive_bytes,
+        ),
+        (
+            "airgap.stream_chunk_bytes",
+            u64::try_from(l.stream_chunk_bytes).unwrap_or(u64::MAX),
+        ),
+        (
             "airgap.max_archive_entries",
             u64::try_from(l.max_archive_entries).unwrap_or(u64::MAX),
         ),
-        (
-            "airgap.max_archive_entry_bytes",
-            u64::try_from(l.max_archive_entry_bytes).unwrap_or(u64::MAX),
-        ),
+        ("airgap.max_archive_entry_bytes", l.max_archive_entry_bytes),
         ("airgap.max_mirror_json_bytes", l.max_mirror_json_bytes),
         ("airgap.max_mirror_target_bytes", l.max_mirror_target_bytes),
         (
@@ -194,6 +208,12 @@ pub(crate) fn validate_airgap(l: &AirgapLimits) -> Result<(), LimitsError> {
             reason: "exceeds airgap.max_reassembled_archive_bytes".into(),
         });
     }
+    if l.max_buffered_archive_bytes > l.max_reassembled_archive_bytes {
+        return Err(LimitsError::InvalidBound {
+            key: "airgap.max_buffered_archive_bytes".into(),
+            reason: "exceeds airgap.max_reassembled_archive_bytes".into(),
+        });
+    }
     Ok(())
 }
 
@@ -231,6 +251,24 @@ mod tests {
             err.contains("airgap.default_freshness_vouch_hours"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn buffered_bound_above_the_stream_bound_is_rejected() {
+        let src = EMBEDDED_LIMITS_TOML.replace(
+            "max_buffered_archive_bytes = 67108864",
+            "max_buffered_archive_bytes = 137438953473",
+        );
+        let err = parse_limits_toml(&src).unwrap_err().to_string();
+        assert!(err.contains("airgap.max_buffered_archive_bytes"), "{err}");
+    }
+
+    #[test]
+    fn bundles_stream_in_parts_of_two_gibibytes() {
+        let limits = load_embedded_limits().unwrap().airgap;
+        assert_eq!(limits.max_part_bytes, 2 * 1024 * 1024 * 1024);
+        assert!(limits.max_reassembled_archive_bytes > limits.max_part_bytes);
+        assert!(limits.max_buffered_archive_bytes < limits.max_part_bytes);
     }
 
     #[test]

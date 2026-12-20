@@ -5,7 +5,7 @@
 //! Mirrors are untrusted: callers verify every byte read here against signed TUF metadata.
 
 use std::collections::BTreeMap;
-use std::io::Read as _;
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,8 +19,8 @@ use url::Url;
 use crate::airgap::AirgapCliError;
 use crate::airgap_limits::airgap_limits;
 use crate::egress::{NetworkMode, check_destination_allowed, parse_endpoint_host_port};
-use crate::fs_safe::{path_exists_nofollow, read_bounded_regular};
-use crate::tar_archive::{read_tar_file, validate_archive_rel_path};
+use crate::fs_safe::{open_regular_read, path_exists_nofollow, read_bounded_regular};
+use crate::tar_archive::{list_archive_members, validate_archive_rel_path};
 
 const USER_AGENT: &str = concat!("grdr-mirror/", env!("CARGO_PKG_VERSION"));
 
@@ -32,11 +32,19 @@ pub struct MirrorHttpPolicy {
     pub allow_loopback_for_tests: bool,
 }
 
+/// Where one member's payload sits inside a mirror export file.
+#[derive(Debug, Clone, Copy)]
+pub struct ArchiveMember {
+    offset: u64,
+    size: u64,
+}
+
 pub enum MirrorOrigin {
     Directory(PathBuf),
+    /// A mirror export file, indexed once and read member by member on demand.
     Archive {
-        label: String,
-        files: BTreeMap<String, Vec<u8>>,
+        path: PathBuf,
+        members: BTreeMap<String, ArchiveMember>,
     },
     Http {
         base: Url,
@@ -105,12 +113,22 @@ impl MirrorOrigin {
     }
 
     fn open_archive(spec: &str) -> Result<Self, AirgapCliError> {
-        let entries = read_tar_file(Path::new(spec))
+        let path = PathBuf::from(spec);
+        let headers = list_archive_members(&path)
             .map_err(|e| AirgapCliError::InvalidInput(format!("mirror export `{spec}`: {e}")))?;
-        Ok(Self::Archive {
-            label: spec.to_owned(),
-            files: entries.into_iter().map(|e| (e.path, e.bytes)).collect(),
-        })
+        let members = headers
+            .into_iter()
+            .map(|h| {
+                (
+                    h.path,
+                    ArchiveMember {
+                        offset: h.data_offset,
+                        size: h.size,
+                    },
+                )
+            })
+            .collect();
+        Ok(Self::Archive { path, members })
     }
 
     fn open_http(
@@ -144,7 +162,7 @@ impl MirrorOrigin {
         validate_archive_rel_path(rel).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
         match self {
             Self::Directory(root) => read_directory(root, rel, max_bytes),
-            Self::Archive { label, files } => read_archive(label, files, rel, max_bytes),
+            Self::Archive { path, members } => read_archive(path, members, rel, max_bytes),
             Self::Http {
                 base,
                 timeout,
@@ -161,7 +179,7 @@ impl MirrorOrigin {
                 .fold(root.clone(), |acc, seg| acc.join(seg))
                 .display()
                 .to_string(),
-            Self::Archive { label, .. } => format!("{label}!{rel}"),
+            Self::Archive { path, .. } => format!("{}!{rel}", path.display()),
             Self::Http { base, .. } => format!("{}/{rel}", base.as_str().trim_end_matches('/')),
         }
     }
@@ -288,21 +306,36 @@ fn resolve_and_validate_http_target(
 }
 
 fn read_archive(
-    label: &str,
-    files: &BTreeMap<String, Vec<u8>>,
+    archive: &Path,
+    members: &BTreeMap<String, ArchiveMember>,
     rel: &str,
     max_bytes: u64,
 ) -> Result<Option<Vec<u8>>, AirgapCliError> {
-    let Some(bytes) = files.get(rel) else {
+    let Some(member) = members.get(rel) else {
         return Ok(None);
     };
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+    let label = format!("{}!{rel}", archive.display());
+    if member.size > max_bytes {
         return Err(AirgapCliError::Io {
-            path: format!("{label}!{rel}"),
+            path: label,
             detail: format!("entry exceeds bound {max_bytes}"),
         });
     }
-    Ok(Some(bytes.clone()))
+    let io_err = |detail: String| AirgapCliError::Io {
+        path: label.clone(),
+        detail,
+    };
+    let mut file = open_regular_read(archive).map_err(|e| io_err(e.to_string()))?;
+    file.seek(SeekFrom::Start(member.offset))
+        .map_err(|e| io_err(e.to_string()))?;
+    let mut bytes = Vec::new();
+    file.take(member.size)
+        .read_to_end(&mut bytes)
+        .map_err(|e| io_err(e.to_string()))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) != member.size {
+        return Err(io_err("archive shrank after it was indexed".into()));
+    }
+    Ok(Some(bytes))
 }
 
 fn read_directory(

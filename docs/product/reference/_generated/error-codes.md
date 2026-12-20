@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (759 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (764 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -672,6 +672,8 @@ Generated automatically from `contracts/codes/registry.toml` (759 registered cod
 | `GRDR-TAR-0001` | `grdr` | `programs/grdr/src/tar_archive.rs` |
 | `GRDR-TAR-0002` | `grdr` | `programs/grdr/src/tar_archive.rs` |
 | `GRDR-TAR-0003` | `grdr` | `programs/grdr/src/tar_archive.rs` |
+| `GRDR-TAR-0004` | `grdr` | `programs/grdr/src/tar_archive.rs` |
+| `GRDR-TAR-0005` | `grdr` | `programs/grdr/src/tar_archive.rs` |
 | `GRDR-TENANT-0001` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-TENANT-0002` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |
 | `GRDR-TENANT-0003` | `grdr-ports` | `crates/grdr-ports/src/tenant.rs` |

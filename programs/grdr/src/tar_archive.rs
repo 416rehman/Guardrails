@@ -2,11 +2,14 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Thin CLI wrapper over the shared bounded POSIX ustar codec in `grdr-wire`.
 
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 use grdr_update::mirror::is_safe_relative_path;
+use grdr_wire::tar_stream::TarStreamError;
+pub use grdr_wire::tar_stream::{TarEntryKind, TarHeader, TarStreamReader};
 
-use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
+use crate::fs_safe::{atomic_write_bytes, open_regular_read, read_bounded_regular};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TarEntry {
@@ -22,6 +25,32 @@ pub enum TarError {
     InvalidPath(String),
     #[error("GRDR-TAR-0003: malformed POSIX ustar archive: {0}")]
     MalformedArchive(String),
+    #[error("GRDR-TAR-0004: non-zero block padding after archive member `{0}`")]
+    NonZeroPadding(String),
+    #[error(
+        "GRDR-TAR-0005: archive members `{first}` and `{second}` collide on a case-insensitive filesystem"
+    )]
+    CaseFoldCollision { first: String, second: String },
+}
+
+impl From<TarStreamError> for TarError {
+    fn from(err: TarStreamError) -> Self {
+        match err {
+            TarStreamError::UnsafePath(path) => Self::InvalidPath(path),
+            TarStreamError::DuplicateMember(path) => {
+                Self::InvalidPath(format!("{path} (duplicate member)"))
+            }
+            TarStreamError::CaseFoldCollision { first, second } => {
+                Self::CaseFoldCollision { first, second }
+            }
+            TarStreamError::NonZeroPadding(path) => Self::NonZeroPadding(path),
+            TarStreamError::Io(source) => Self::Io {
+                path: "archive stream".into(),
+                detail: source.to_string(),
+            },
+            other => Self::MalformedArchive(other.to_string()),
+        }
+    }
 }
 
 fn tar_limits() -> Result<grdr_schema::limits::AirgapLimits, TarError> {
@@ -53,42 +82,81 @@ pub fn encode_tar(entries: &[TarEntry]) -> Result<Vec<u8>, TarError> {
             entry.bytes.clone(),
         ));
     }
-    grdr_wire::tar_archive::encode_tar(&wire_entries).map_err(map_wire_tar_error)
+    grdr_wire::tar_archive::encode_tar(&wire_entries)
+        .map_err(|e| TarError::MalformedArchive(e.to_string()))
 }
 
+/// Reads a small archive into memory (support bundles, packs). Bundles and mirror exports of
+/// any size go through `open_tar_stream` instead.
 pub fn read_tar_file(src: &Path) -> Result<Vec<TarEntry>, TarError> {
-    let raw =
-        read_bounded_regular(src, tar_limits()?.max_reassembled_archive_bytes).map_err(|e| {
-            TarError::Io {
-                path: src.display().to_string(),
-                detail: e.to_string(),
-            }
-        })?;
+    let raw = read_bounded_regular(src, tar_limits()?.max_buffered_archive_bytes).map_err(|e| {
+        TarError::Io {
+            path: src.display().to_string(),
+            detail: e.to_string(),
+        }
+    })?;
     decode_tar(&raw)
 }
 
 pub fn decode_tar(raw: &[u8]) -> Result<Vec<TarEntry>, TarError> {
-    let decoded = grdr_wire::tar_archive::decode_tar(raw).map_err(map_wire_tar_error)?;
-    let mut out = Vec::with_capacity(decoded.len());
-    for entry in decoded {
-        validate_archive_rel_path(&entry.path)?;
+    let mut reader = open_tar_stream(raw)?;
+    let mut out = Vec::new();
+    while let Some(header) = next_member(&mut reader)? {
+        if header.kind != TarEntryKind::File {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map_err(stream_io_error)?;
         out.push(TarEntry {
-            path: entry.path,
-            bytes: entry.bytes,
+            path: header.path,
+            bytes,
         });
     }
     Ok(out)
 }
 
-fn map_wire_tar_error(err: grdr_wire::WireError) -> TarError {
-    let msg = err.to_string();
-    if msg.contains("unsafe or invalid archive member path")
-        || msg.contains("duplicate archive path")
-        || msg.contains("duplicate member")
-    {
-        TarError::InvalidPath(msg)
-    } else {
-        TarError::MalformedArchive(msg)
+/// Header of every regular member of an archive file, found by jumping over the payloads: a
+/// multi-gigabyte bundle is listed without being read.
+pub fn list_archive_members(src: &Path) -> Result<Vec<TarHeader>, TarError> {
+    let file = open_regular_read(src).map_err(|e| TarError::Io {
+        path: src.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    let mut reader = open_tar_stream(BufReader::new(file))?;
+    let mut members = Vec::new();
+    while let Some(header) = reader.next_entry_seeking()? {
+        validate_archive_rel_path(&header.path)?;
+        if header.kind == TarEntryKind::File {
+            members.push(header);
+        }
+    }
+    Ok(members)
+}
+
+pub fn open_tar_stream<R: Read>(reader: R) -> Result<TarStreamReader<R>, TarError> {
+    Ok(TarStreamReader::new(reader)?)
+}
+
+/// The next member of `reader`, its path checked against the bundle path rules as well as the
+/// codec's own.
+pub fn next_member<R: Read>(
+    reader: &mut TarStreamReader<R>,
+) -> Result<Option<TarHeader>, TarError> {
+    let Some(header) = reader.next_entry()? else {
+        return Ok(None);
+    };
+    validate_archive_rel_path(&header.path)?;
+    Ok(Some(header))
+}
+
+/// Maps a failure of `Read` on a member payload back to the typed archive error it carried.
+pub fn stream_io_error(err: std::io::Error) -> TarError {
+    match err.downcast::<TarStreamError>() {
+        Ok(typed) => typed.into(),
+        Err(plain) => TarError::Io {
+            path: "archive stream".into(),
+            detail: plain.to_string(),
+        },
     }
 }
 

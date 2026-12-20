@@ -74,7 +74,7 @@ pub fn resolve_staged_payload_bytes(
         let limits = grdr_wire::tar_archive::tar_limits().map_err(|e| UpdaterError::Io {
             detail: format!("load tar limits: {e}"),
         })?;
-        let cap = usize::try_from(limits.max_reassembled_archive_bytes).unwrap_or(64 * 1024 * 1024);
+        let cap = usize::try_from(limits.max_buffered_archive_bytes).unwrap_or(64 * 1024 * 1024);
         let full =
             grdr_wire::zstd_codec::decode_zstd_frame_with_prefix(&patch_bytes, &base_bytes, cap)
                 .map_err(|e| UpdaterError::DeltaFallbackRequired {
