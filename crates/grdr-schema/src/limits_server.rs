@@ -6,9 +6,9 @@
 use crate::limits_federation::parse_federation;
 use crate::limits_parse::{SectionMap, req_f64, req_u32, req_u64, req_usize};
 use crate::limits_types::{
-    LimitsError, ServerIngestLimits, ServerIntegrationsLimits, ServerLakeLimits, ServerLimits,
-    ServerOperatorLimits, ServerOutboxLimits, ServerPreflightLimits, ServerRelationalLimits,
-    ServerTenancyLimits,
+    LimitsError, ServerDetectLimits, ServerIngestLimits, ServerIntegrationsLimits,
+    ServerLakeLimits, ServerLimits, ServerOperatorLimits, ServerOutboxLimits,
+    ServerPreflightLimits, ServerRelationalLimits, ServerTenancyLimits,
 };
 
 pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, LimitsError> {
@@ -38,6 +38,15 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
                 i,
                 "distributed_tls_conn_per_sec_per_cell",
             )?,
+        },
+        detect: ServerDetectLimits {
+            max_seen_events: req_usize(sections, "server.detect", "max_seen_events")?,
+            max_sessions: req_usize(sections, "server.detect", "max_sessions")?,
+            max_engines_cache: req_usize(sections, "server.detect", "max_engines_cache")?,
+            max_id_bytes: req_usize(sections, "server.detect", "max_id_bytes")?,
+            max_session_id_bytes: req_usize(sections, "server.detect", "max_session_id_bytes")?,
+            max_label_bytes: req_usize(sections, "server.detect", "max_label_bytes")?,
+            max_labels_per_session: req_usize(sections, "server.detect", "max_labels_per_session")?,
         },
         lake: ServerLakeLimits {
             small_org_day_max_objects: req_u32(sections, l, "small_org_day_max_objects")?,
@@ -125,6 +134,8 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             bootstrap_holder_lease_s: req_u64(sections, o, "bootstrap_holder_lease_s")?,
             max_config_revisions: req_usize(sections, o, "max_config_revisions")?,
             max_backup_drills: req_usize(sections, o, "max_backup_drills")?,
+            max_release_manifests: req_usize(sections, o, "max_release_manifests")?,
+            max_release_manifest_bytes: req_u64(sections, o, "max_release_manifest_bytes")?,
             max_operator_note_chars: req_usize(sections, o, "max_operator_note_chars")?,
             max_audit_entries: req_usize(sections, o, "max_audit_entries")?,
             audit_archive_segment_entries: req_usize(sections, o, "audit_archive_segment_entries")?,

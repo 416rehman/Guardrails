@@ -5,6 +5,7 @@ use super::methods::{ALL_METHODS, IdempotencyLevel, MethodDescriptor};
 use super::methods_activity::ACTIVITY_METHODS;
 use super::methods_operations::OPERATIONS_METHODS;
 use super::methods_operator::OPERATOR_METHODS;
+use super::methods_policy::POLICY_METHODS;
 use super::methods_support::SUPPORT_ACCESS_METHODS;
 use super::methods_surfaces::SURFACES_METHODS;
 use super::types::{AuditClass, ConfirmClass, RateClass};
@@ -53,7 +54,6 @@ const fn critical_rpc(
         collection: None,
     }
 }
-
 pub const ROLE_METHODS: &[MethodDescriptor] = &[
     read_rpc(
         ROLE_SVC,
@@ -124,6 +124,7 @@ pub const SERVICE_ACCOUNT_METHODS: &[MethodDescriptor] = &[
 pub fn served_methods() -> impl Iterator<Item = &'static MethodDescriptor> {
     ALL_METHODS
         .iter()
+        .chain(POLICY_METHODS.iter())
         .chain(SURFACES_METHODS.iter())
         .chain(OPERATOR_METHODS.iter())
         .chain(ACTIVITY_METHODS.iter())

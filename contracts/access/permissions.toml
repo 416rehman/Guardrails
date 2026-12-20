@@ -144,6 +144,14 @@ widens = false
 summary = "See signing keys and enrolment keys"
 
 [[permission]]
+id = "keys.manage"
+realm = "console"
+resource = "EnrolmentKey"
+kind = "write"
+widens = true
+summary = "Register signing keys the organisation's devices and server trust"
+
+[[permission]]
 id = "integration.read"
 realm = "console"
 resource = "Integration"

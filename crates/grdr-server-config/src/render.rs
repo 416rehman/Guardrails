@@ -8,7 +8,7 @@ use grdr_ports::ProfileKind;
 use serde::Serialize;
 
 use crate::io::{parse_table, read_bounded_into, schema_error};
-use crate::schema::{BootFile, KeysBackendKind};
+use crate::schema::BootFile;
 use crate::{BootFileKind, BootFileTrust, BootSettings, invalid};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -140,6 +140,7 @@ pub fn is_unconfigured_defaults(path: &Path, trust: BootFileTrust<'_>) -> Result
         None | Some("127.0.0.1:44444" | "0.0.0.0:44444")
     );
     let storage_empty = parsed.storage.database.dsn_file.is_none()
+        && parsed.storage.database.operator_dsn_file.is_none()
         && parsed.storage.bus.url.is_none()
         && parsed.storage.bus.credentials_file.is_none()
         && parsed.storage.outbox.key_file.is_none()
@@ -149,10 +150,6 @@ pub fn is_unconfigured_defaults(path: &Path, trust: BootFileTrust<'_>) -> Result
         && parsed.storage.object_store.backup_bucket.is_none()
         && parsed.storage.object_store.region.is_none()
         && parsed.storage.object_store.path_style.is_none();
-    let keys_default = matches!(parsed.keys.backend, None | Some(KeysBackendKind::Local))
-        && parsed.keys.endpoint.is_none()
-        && parsed.keys.key_id.is_none()
-        && parsed.keys.pkcs11_socket.is_none();
     let tls_empty = parsed.tls.cert_file.is_none()
         && parsed.tls.key_file.is_none()
         && parsed.tls.next_cert_file.is_none()
@@ -173,6 +170,6 @@ pub fn is_unconfigured_defaults(path: &Path, trust: BootFileTrust<'_>) -> Result
         && parsed.server.operator.token_file.is_none()
         && parsed.server.management.listen.is_none()
         && storage_empty
-        && keys_default
+        && parsed.keys.config_file.is_none()
         && tls_empty)
 }

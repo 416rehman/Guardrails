@@ -15,9 +15,9 @@ use grdr_proto::common::SubjectRequestStatus;
 use crate::store::StoreData;
 use crate::store::defaults_source::{compliance_setting_sources_proto, config_options_to_proto};
 use crate::store::surfaces_comply_helpers::{
-    build_first_run_state, build_retention_summary, clean_customer_basis,
-    compute_disclosure_metrics, evaluate_live_evidence_with_lake, evidence_result_str,
-    hold_lifecycle_str, hold_notice_str, reid_to_proto, responsibility_str,
+    build_retention_summary, clean_customer_basis, compute_disclosure_metrics,
+    evaluate_live_evidence_with_lake, evidence_result_str, hold_lifecycle_str, hold_notice_str,
+    reid_to_proto, responsibility_str,
 };
 use crate::store::surfaces_types::{ComplianceGovernanceState, SubjectRequestLifecycle};
 
@@ -221,7 +221,6 @@ pub(crate) fn assemble_workspace_response(
         .unwrap_or_default();
 
     let disclosure_metrics = Some(compute_disclosure_metrics(&disclosures, now));
-    let first_run = Some(build_first_run_state(guard, evidence, tenant_id));
 
     GetComplianceWorkspaceResponse {
         frameworks,
@@ -233,7 +232,7 @@ pub(crate) fn assemble_workspace_response(
         reid_requests,
         disclosures,
         disclosure_metrics,
-        first_run,
+        first_run: None,
         revision: None,
         config_options: Some(config_options_to_proto(&guard.defaults.config.options)),
         setting_sources,

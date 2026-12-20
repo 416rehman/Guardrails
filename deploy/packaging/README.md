@@ -21,6 +21,18 @@ Release engineers, and IT teams who want to see exactly what an installer puts o
 
 The packages put the programs in standard locations and install the service units; the server packages run it under a dedicated service account. Their definitions are checked by `deploy/qa/test_deploy_manifests.py`.
 
+## Silent installs
+
+Every endpoint package reads one install settings file ([`contracts/install.schema.json`](../../contracts/install.schema.json), schema `grdr.install.v1alpha1`) and, once the service runs, applies it with `grdr install apply`: the file's settings are kept for the endpoint programs and the machine joins the server it names, with no per-machine step. No secret is ever an argument or part of the file; the file names an enrolment file or key file, and those are deleted once the join is accepted.
+
+| Package | Where the file goes | Applied by |
+| --- | --- | --- |
+| MSI | `msiexec /i <msi> /qn GRDR_INSTALL_FILE=<path>` | a deferred step after the services start; a bad file never rolls the install back |
+| deb, rpm | `/etc/grdr/install.toml`, or `GRDR_INSTALL_FILE=<path>` for the install command | the package's post-install script |
+| macOS pkg | `/Library/Application Support/grdr/install.toml` | the package's post-install script |
+
+`[install] start = false` installs the service without starting it, so nothing is applied until it starts. Installing again with the same file changes nothing. A file that cannot be applied leaves the machine standalone, and `grdr doctor` shows the coded error.
+
 ## Use it
 
 The package definitions take their inputs from environment variables, for example `GRDR_VERSION` and `GRDR_BIN_DIR` for a Debian package:
