@@ -49,7 +49,9 @@ mod receipt_audit;
 mod receipt_dedup;
 mod response_ops;
 mod session_evidence;
+pub(crate) use session_evidence::receipt_matches_attempt;
 mod session_ops;
+pub(crate) mod setup_progress;
 mod state_types;
 pub(crate) mod support_access;
 pub(crate) mod support_access_audit;
@@ -67,6 +69,7 @@ mod surfaces_holds;
 mod surfaces_operator;
 mod surfaces_operator_helpers;
 mod surfaces_operator_ops;
+mod surfaces_operator_releases;
 mod surfaces_provider;
 #[cfg_attr(
     not(test),
@@ -170,7 +173,8 @@ use crate::chat::ChatCallbacks;
 #[cfg(any(test, feature = "demo-seed"))]
 use crate::demo;
 use crate::feed::EventFeed;
-use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
+use crate::fleet_key::FleetKey;
+use crate::fleet_reply::FleetReplySigner;
 use crate::vpa::VpaHooks;
 pub(crate) use connect::CODE_CONNECT_NOT_FOUND;
 pub(crate) use operator_realm::{
@@ -217,6 +221,7 @@ pub struct AppState {
     pub signing_key: SigningKeypair,
     /// Keys the digests enrolment keys are stored as; independent of the fleet signing key.
     pub(crate) enrolment_digest_key: Arc<grdr_crypto::Zeroizing<[u8; grdr_crypto::SECRET_KEY_LEN]>>,
+    pub(crate) fleet_key: Arc<FleetKey>,
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
@@ -241,6 +246,7 @@ pub struct AppState {
     /// Serialises pending support audit flushes inside one process.
     pub(crate) support_flush_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) detect: Arc<crate::detect::DetectHost>,
     pub(crate) activity_reads: Arc<activity_reads::ActivityReadGate>,
     pub(crate) tail_polls: Arc<activity_reads::TailPollGate>,
     /// Makes store snapshots fail, to test what callers do when the store refuses a write.
@@ -344,6 +350,14 @@ impl AppState {
             data.respond = respond;
         }
         data.respond.validate_on_restore()?;
+        if let Some(store) = &storage {
+            let mut org_ids = std::collections::BTreeSet::new();
+            org_ids.insert(crate::auth::DEFAULT_TENANT.to_owned());
+            org_ids.extend(data.respond.device_orgs.values().cloned());
+            org_ids.extend(data.respond.session_orgs.values().cloned());
+            org_ids.extend(data.detections.org_layers.keys().cloned());
+            data.detections.detect = store.load_detect_states(&org_ids)?;
+        }
 
         match seed {
             SeedMode::Empty => {}
@@ -369,10 +383,9 @@ impl AppState {
             | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
             StorageBackend::Memory => None,
         };
-        let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
-            identity_dir,
-            limits.server.keys.max_deployment_id_bytes,
-        )?));
+        let (fleet_key, deployment_id) =
+            FleetKey::load(identity_dir, &signing_key, &limits.server.keys)?;
+        let fleet_replies = Arc::new(FleetReplySigner::new(deployment_id));
         let enrolment_digest_key = Arc::new(deployment_credentials::load_enrolment_digest_key(
             identity_dir,
         )?);
@@ -391,6 +404,7 @@ impl AppState {
         } else {
             Vec::new()
         };
+        let detect = Arc::new(crate::detect::DetectHost::load(&limits.server.detect)?);
         let state = Self {
             limits: Arc::new(limits),
             defaults,
@@ -403,6 +417,7 @@ impl AppState {
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            detect,
             activity_reads: Arc::default(),
             tail_polls: Arc::default(),
             #[cfg(test)]
@@ -421,6 +436,7 @@ impl AppState {
             outbox_key_file: None,
             signing_key,
             enrolment_digest_key,
+            fleet_key: Arc::new(fleet_key),
             fleet_replies,
             page_key,
             revisions: Arc::new(RevisionTable::new()),

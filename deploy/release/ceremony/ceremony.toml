@@ -9,10 +9,17 @@ kind = "project"
 expires_days = 730
 # Where the combined root goes is dist.toml `trust.initial_root_path`; its transcript goes here.
 transcript_path = "deploy/release/tuf/1.root.transcript.json"
-# The only workflows that may run in a custodian environment (22 section 6.1).
-workflows = [".github/workflows/root-ceremony.yml"]
 # The environment whose ceremony app opens the pull request that commits the root.
 proposer_environment = "release-signer"
+# The only workflows that may run in a custodian environment (22 section 6.1). A workflow with no
+# `jobs` list may use one in any of its jobs; one with a list may use one only in the jobs it names,
+# and in those only by a literal environment name.
+[[workflows]]
+path = ".github/workflows/root-ceremony.yml"
+
+[[workflows]]
+path = ".github/workflows/release.yml"
+jobs = ["tuf-sign-release", "tuf-cosign-rebuilder"]
 
 # Root, targets and binaries are each 2 of 2: one key in the release-signer environment and one in
 # the rebuilder environment. Every other role has its own release-signer key. `secret` names the

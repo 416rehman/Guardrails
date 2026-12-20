@@ -154,5 +154,5 @@ extend google.protobuf.MethodOptions {
   // Catalogue permission (contracts/access/permissions.toml) a caller needs to invoke the method.
   string permission = 50006;
   // Response carries a one-time secret that must never be cached or replayed from idempotency storage.
-  bool non_replayable_secret = 50007;
+  bool non_replayable_secret = 50008;
 }

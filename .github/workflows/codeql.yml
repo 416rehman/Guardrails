@@ -11,6 +11,7 @@ name: codeql
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -26,6 +27,7 @@ concurrency:
 jobs:
   repository:
     name: Visibility and languages
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -54,10 +56,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          EVENT_VISIBILITY: ${{ github.event.repository.visibility }}
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          visibility=$(gh api "repos/$REPOSITORY" --jq .visibility)
+          visibility="$EVENT_VISIBILITY"
+          if [ -z "$visibility" ]; then
+            visibility=$(gh api "repos/$REPOSITORY" --jq .visibility)
+          fi
           scan_actions=false
           scan_rust=false
           scan_js=false

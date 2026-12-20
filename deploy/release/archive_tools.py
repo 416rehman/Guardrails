@@ -273,9 +273,42 @@ def _verify_single_rebuilder_target(
     return rebuilt_hashes
 
 
+def _reproduced_assets(
+    target_os: str,
+    target_triple: str,
+    bundle_version: str,
+    fips_enabled: bool,
+    source_date_epoch: int,
+    primary_dir: Path,
+    root: Path,
+    target_dir_override: dict[str, Path] | None,
+) -> dict[str, str]:
+    """The release assets the rebuilt binaries pack into byte for byte, with their SHA-256."""
+    with tempfile.TemporaryDirectory() as repack_tmp:
+        repacked = pack_release_assets(
+            target_os,
+            target_triple,
+            bundle_version,
+            fips_enabled,
+            source_date_epoch,
+            Path(repack_tmp),
+            root=root,
+            target_dir_override=target_dir_override,
+        )
+        reproduced: dict[str, str] = {}
+        for path in repacked:
+            primary = primary_dir / path.name
+            digest = sha256_file(path)
+            if not primary.is_symlink() and primary.is_file() and sha256_file(primary) == digest:
+                reproduced[path.name] = digest
+    return reproduced
+
+
 def verify_rebuilder_pairs(
     bundle_version: str,
     pairs: list[tuple[str, bool, Path]],
+    *,
+    source_date_epoch: int,
     root: Path = ROOT,
     out_file: Path | None = None,
     target_dir_overrides: dict[str, dict[str, Path]] | None = None,
@@ -285,6 +318,7 @@ def verify_rebuilder_pairs(
     triple_map = support_triple_map(root)
     fips_suffix = str(cfg["fips"]["asset_suffix"])
     attestation: dict[str, Any] = {"bundle_version": bundle_version, "rebuilder_verified": True}
+    assets: dict[str, str] = {}
 
     for target_triple, fips_enabled, primary_dir in pairs:
         if target_triple not in triple_map:
@@ -301,6 +335,19 @@ def verify_rebuilder_pairs(
         attestation[label] = _verify_single_rebuilder_target(
             cfg, brand, target_os, target_triple, bundle_version, fips_enabled, primary_dir, label, built, root
         )
+        assets.update(
+            _reproduced_assets(
+                target_os,
+                target_triple,
+                bundle_version,
+                fips_enabled,
+                source_date_epoch,
+                primary_dir,
+                root,
+                (target_dir_overrides or {}).get(label),
+            )
+        )
+    attestation["assets"] = dict(sorted(assets.items()))
 
     if out_file is not None:
         out_file.parent.mkdir(parents=True, exist_ok=True)

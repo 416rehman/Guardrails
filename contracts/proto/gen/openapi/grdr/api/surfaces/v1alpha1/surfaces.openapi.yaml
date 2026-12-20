@@ -966,6 +966,10 @@ components:
           type: string
           title: detail
           description: Detailed guidance or completion summary.
+        action:
+          type: string
+          title: action
+          description: Route id the step's button opens; empty when the step has no console action.
       title: SetupStep
       additionalProperties: false
       description: Guided setup checklist item on the console overview.

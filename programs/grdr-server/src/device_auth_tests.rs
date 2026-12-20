@@ -686,7 +686,7 @@ async fn rotation_reenrollment_and_revocation_require_the_right_keys_and_realm()
     }
     assert_eq!(
         console(&app, REVOKE_DEVICE, "other-org", &revoke).await,
-        StatusCode::FORBIDDEN
+        StatusCode::NOT_FOUND
     );
     assert_eq!(
         console(&app, REVOKE_DEVICE, "read-only", &revoke).await,
