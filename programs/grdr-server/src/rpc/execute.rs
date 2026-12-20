@@ -86,7 +86,14 @@ impl Call {
         F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
     {
-        let fail = |err: &ApiError| encode_connect_error(self.encoding, &self.request_id, err);
+        let non_replayable_secret = self.desc.non_replayable_secret;
+        let fail = |err: &ApiError| {
+            let mut resp = encode_connect_error(self.encoding, &self.request_id, err);
+            if non_replayable_secret {
+                crate::routes::rest::idempotency::set_no_store(resp.headers_mut());
+            }
+            resp
+        };
 
         let bytes = match to_bytes(body, usize::MAX).await {
             Ok(b) => b,
@@ -302,8 +309,8 @@ impl Execution {
             .await;
         let abort_replay = outcome
             .as_ref()
-            .is_err_and(ExecuteFailure::should_abort_replay);
-        let response = match outcome {
+            .is_err_and(|f| f.should_abort_replay() || call.desc.non_replayable_secret);
+        let mut response = match outcome {
             Ok((resp_msg, rev)) => encode_connect_response(
                 enc,
                 &parts.method,
@@ -314,15 +321,21 @@ impl Execution {
             ),
             Err(failure) => encode_connect_error(enc, &call.request_id, &failure.into_error()),
         };
+        if call.desc.non_replayable_secret {
+            crate::routes::rest::idempotency::set_no_store(response.headers_mut());
+        }
         match replay {
             Replay::Record { composite, request } => {
                 call.rpc_contract
                     .finish_replay(
                         &state.limits,
                         &call.auth,
-                        &composite,
-                        &request,
-                        abort_replay,
+                        call.desc,
+                        contract::ReplayFinish {
+                            composite: &composite,
+                            request: &request,
+                            abort: abort_replay,
+                        },
                         response,
                     )
                     .await

@@ -32,6 +32,10 @@ enum IdempotencyRecord {
         body_b64: String,
         completed_unix: i64,
     },
+    CompletedRedacted {
+        request_hash: String,
+        completed_unix: i64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -42,6 +46,7 @@ pub enum IdempotencyLookup {
         content_type: Option<String>,
         body: Vec<u8>,
     },
+    CompletedNoReplay,
     InFlight,
     PayloadConflict,
     QuotaExceeded,
@@ -57,16 +62,17 @@ pub struct IdempotencyCache {
 impl IdempotencyRecord {
     fn request_hash(&self) -> &str {
         match self {
-            Self::InFlight { request_hash, .. } | Self::Completed { request_hash, .. } => {
-                request_hash
-            }
+            Self::InFlight { request_hash, .. }
+            | Self::Completed { request_hash, .. }
+            | Self::CompletedRedacted { request_hash, .. } => request_hash,
         }
     }
 
     fn started_unix(&self) -> i64 {
         match self {
             Self::InFlight { started_unix, .. } => *started_unix,
-            Self::Completed { completed_unix, .. } => *completed_unix,
+            Self::Completed { completed_unix, .. }
+            | Self::CompletedRedacted { completed_unix, .. } => *completed_unix,
         }
     }
 
@@ -74,7 +80,7 @@ impl IdempotencyRecord {
         let rest = &limits.server.rest;
         let ttl = match self {
             Self::InFlight { .. } => rest.idempotency_in_flight_secs,
-            Self::Completed { .. } => rest.idempotency_ttl_secs,
+            Self::Completed { .. } | Self::CompletedRedacted { .. } => rest.idempotency_ttl_secs,
         };
         let age = now.saturating_sub(self.started_unix());
         u64::try_from(age).is_ok_and(|age| age >= ttl)
@@ -164,6 +170,26 @@ impl IdempotencyCache {
         Ok(())
     }
 
+    /// Records completion without caching the response body, for endpoints carrying one-time secrets.
+    pub async fn finish_redacted(
+        &self,
+        tenant_id: &str,
+        composite_key: &str,
+        request_bytes: &[u8],
+    ) -> Result<(), KvError> {
+        let _gate = self.kv.lock().await;
+        self.kv.put(
+            NAMESPACE,
+            &record_key(tenant_id, composite_key),
+            Expect::Any,
+            &IdempotencyRecord::CompletedRedacted {
+                request_hash: sha256_hex(request_bytes),
+                completed_unix: Timestamp::now().as_second(),
+            },
+        )?;
+        Ok(())
+    }
+
     pub async fn abort(&self, tenant_id: &str, composite_key: &str) -> Result<(), KvError> {
         let _gate = self.kv.lock().await;
         let key = record_key(tenant_id, composite_key);
@@ -202,7 +228,13 @@ impl IdempotencyCache {
         if live.len() >= cap {
             let oldest_completed = live
                 .iter()
-                .filter(|(_, r)| matches!(r, IdempotencyRecord::Completed { .. }))
+                .filter(|(_, r)| {
+                    matches!(
+                        r,
+                        IdempotencyRecord::Completed { .. }
+                            | IdempotencyRecord::CompletedRedacted { .. }
+                    )
+                })
                 .min_by_key(|(_, r)| r.started_unix())
                 .map(|(k, _)| k.clone());
             let Some(victim) = oldest_completed else {
@@ -267,7 +299,26 @@ fn classify(record: &IdempotencyRecord, request_hash: &str) -> IdempotencyLookup
             },
             Err(_) => IdempotencyLookup::Unavailable,
         },
+        IdempotencyRecord::CompletedRedacted { .. } => IdempotencyLookup::CompletedNoReplay,
     }
+}
+
+pub(crate) const NON_REPLAYABLE_SECRET_REASON: &str = "IDEMPOTENCY_RESPONSE_NOT_REPLAYABLE";
+pub(crate) const NON_REPLAYABLE_SECRET_MESSAGE: &str = "This operation already completed with this Idempotency-Key; its one-time secret cannot be shown again.";
+
+pub(crate) fn set_no_store(headers: &mut axum::http::HeaderMap) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+}
+
+pub fn non_replayable_secret_response() -> Response {
+    let body = json!({
+        "code": "failed_precondition",
+        "reason": NON_REPLAYABLE_SECRET_REASON,
+        "message": NON_REPLAYABLE_SECRET_MESSAGE,
+    });
+    let mut resp = (StatusCode::CONFLICT, axum::Json(body)).into_response();
+    set_no_store(resp.headers_mut());
+    resp
 }
 
 /// Doc 23 section 3: a missing key or a reused key is `INVALID_ARGUMENT` (HTTP 400 and 422),

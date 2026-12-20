@@ -146,42 +146,41 @@ impl AppState {
         &self,
         org_id: &str,
         approval_id: &str,
+        actor: &str,
         input: DecideApprovalInput,
     ) -> Result<ApprovalRequest, CodedError> {
-        self.decide_approval_with_auth(org_id, approval_id, input, None)
+        self.decide_approval_with_auth(org_id, approval_id, actor, input, None)
             .await
     }
 
     pub(crate) async fn decide_approval_as(
         &self,
         approval_id: &str,
-        mut input: DecideApprovalInput,
+        input: DecideApprovalInput,
         auth: &AuthContext,
     ) -> Result<ApprovalRequest, CodedError> {
-        input.actor = Some(auth.principal_id.clone());
-        self.decide_approval_with_auth(&auth.tenant_id, approval_id, input, Some(auth))
-            .await
+        self.decide_approval_with_auth(
+            &auth.tenant_id,
+            approval_id,
+            &auth.principal_id,
+            input,
+            Some(auth),
+        )
+        .await
     }
 
     async fn decide_approval_with_auth(
         &self,
         org_id: &str,
         approval_id: &str,
+        actor: &str,
         input: DecideApprovalInput,
         auth: Option<&AuthContext>,
     ) -> Result<ApprovalRequest, CodedError> {
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = super::connect::require_non_empty_actor(actor, "Approval decision")?;
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
-        let actor = auth
-            .map(|a| a.principal_id.clone())
-            .or(input.actor)
-            .ok_or_else(|| {
-                CodedError::new(
-                    grdr_model::error::CODE_INVALID_INPUT,
-                    "An approval decision needs the name of who decided it.",
-                    "Decide the approval as a signed-in person.",
-                )
-            })?;
         let note = input.note.unwrap_or_default();
         let scope = input.scope.unwrap_or(GrantScope::Session);
 
@@ -328,6 +327,8 @@ impl AppState {
         actor: &str,
         input: UpdateFindingInput,
     ) -> Result<Finding, CodedError> {
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = super::connect::require_non_empty_actor(actor, "Finding update")?;
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let finding = {

@@ -21,7 +21,10 @@ use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, CODE_API_IDEMPOTENCY,
     CODE_API_PRECONDITION_UNSUPPORTED, CODE_API_RATE_LIMITED, ConnectCode, WireEncoding,
 };
-use crate::routes::rest::idempotency::{IdempotencyCache, IdempotencyLookup, replay_response};
+use crate::routes::rest::idempotency::{
+    IdempotencyCache, IdempotencyLookup, NON_REPLAYABLE_SECRET_MESSAGE,
+    NON_REPLAYABLE_SECRET_REASON, replay_response, set_no_store,
+};
 use crate::routes::rest::rate_limit::{RateDecision, attach_rate_limit_headers};
 use crate::store::AppState;
 use crate::store::kv::etag_mismatch;
@@ -49,6 +52,12 @@ pub(crate) enum Replay {
     Record { composite: String, request: Vec<u8> },
     /// The key answered before with the same request: this is that answer.
     Stored(Response),
+}
+
+pub(crate) struct ReplayFinish<'a> {
+    pub(crate) composite: &'a str,
+    pub(crate) request: &'a [u8],
+    pub(crate) abort: bool,
 }
 
 impl RpcContract {
@@ -125,6 +134,12 @@ impl RpcContract {
                 content_type,
                 body,
             } => Ok(Replay::Stored(replay_response(status, content_type, body))),
+            IdempotencyLookup::CompletedNoReplay => Err(idempotency_error(
+                ConnectCode::FailedPrecondition,
+                NON_REPLAYABLE_SECRET_REASON,
+                NON_REPLAYABLE_SECRET_MESSAGE,
+                "Use the existing resource metadata or send a new Idempotency-Key to issue a new secret.",
+            )),
             IdempotencyLookup::InFlight => Err(idempotency_error(
                 ConnectCode::Aborted,
                 "REQUEST_IN_FLIGHT",
@@ -158,23 +173,41 @@ impl RpcContract {
         &self,
         limits: &LimitsConfig,
         auth: &AuthContext,
-        composite: &str,
-        request: &[u8],
-        abort_replay: bool,
+        desc: &MethodDescriptor,
+        finish: ReplayFinish<'_>,
         response: Response,
     ) -> Response {
-        if abort_replay {
-            let freed = self.idempotency.abort(&auth.tenant_id, composite).await;
+        let abort = finish.abort || (desc.non_replayable_secret && !response.status().is_success());
+        if abort {
+            let freed = self
+                .idempotency
+                .abort(&auth.tenant_id, finish.composite)
+                .await;
             return flag_unrecorded(response, freed.is_err());
+        }
+        if desc.non_replayable_secret {
+            let recorded = self
+                .idempotency
+                .finish_redacted(&auth.tenant_id, finish.composite, finish.request)
+                .await;
+            let mut response = flag_unrecorded(response, recorded.is_err());
+            set_no_store(response.headers_mut());
+            return response;
         }
         let (parts, body) = response.into_parts();
         let Ok(bytes) = to_bytes(body, usize::MAX).await else {
-            let _ = self.idempotency.abort(&auth.tenant_id, composite).await;
+            let _ = self
+                .idempotency
+                .abort(&auth.tenant_id, finish.composite)
+                .await;
             return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
         let response = Response::from_parts(parts, Body::from(bytes.clone()));
         if bytes.len() > limits.server.rpc.idempotency_body_max_bytes {
-            let _ = self.idempotency.abort(&auth.tenant_id, composite).await;
+            let _ = self
+                .idempotency
+                .abort(&auth.tenant_id, finish.composite)
+                .await;
             return flag_unrecorded(response, true);
         }
         let content_type = response
@@ -186,8 +219,8 @@ impl RpcContract {
             .idempotency
             .finish(
                 &auth.tenant_id,
-                composite,
-                request,
+                finish.composite,
+                finish.request,
                 response.status().as_u16(),
                 content_type,
                 &bytes,

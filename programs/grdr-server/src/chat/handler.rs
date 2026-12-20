@@ -209,7 +209,7 @@ pub(super) async fn callback(
         actor: Some(principal.clone()),
     };
     match state
-        .decide_approval(&spec.organisation_id, &approval.id, input)
+        .decide_approval(&spec.organisation_id, &approval.id, principal, input)
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),

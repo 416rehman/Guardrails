@@ -368,7 +368,7 @@ export function normDeploymentKey(raw: RawRecord): DeploymentKey {
     install_profile: enumWireValue(
       INSTALL_PROFILE_VALUES,
       raw.installProfile ?? raw.install_profile,
-      "protected",
+      "user",
     ) as InstallProfile,
     wave: str(raw.wave),
     max_uses: num(raw.maxUses ?? raw.max_uses),

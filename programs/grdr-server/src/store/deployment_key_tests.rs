@@ -257,3 +257,291 @@ fn a_request_names_one_of_the_install_profiles_or_is_refused() {
         assert!(parsed.is_err(), "`{alias}` is not an install profile");
     }
 }
+
+#[tokio::test]
+async fn issue_deployment_credential_rejects_collisions_while_bootstrap_stays_idempotent() {
+    let state = new_state();
+    let first = state
+        .create_deployment_key(DEFAULT_TENANT, request("first", None))
+        .await
+        .expect("first key");
+    let dup_id = state.issue_deployment_credential(
+        DEFAULT_TENANT,
+        &first.key,
+        "grdr_wk_distinct-secret-value-for-dup-id",
+    );
+    assert_eq!(
+        dup_id.expect_err("duplicate id rejected").code,
+        grdr_model::error::CODE_CONFLICT
+    );
+    let mut other_id = first.key.clone();
+    other_id.id = "key-other-id".into();
+    let dup_secret =
+        state.issue_deployment_credential(DEFAULT_TENANT, &other_id, &first.plaintext_token);
+    assert_eq!(
+        dup_secret.expect_err("duplicate secret rejected").code,
+        grdr_model::error::CODE_CONFLICT
+    );
+    state
+        .register_bootstrap_deployment_key("grdr_wk_bootstrap-idempotent-token")
+        .expect("first bootstrap");
+    state
+        .register_bootstrap_deployment_key("grdr_wk_bootstrap-idempotent-token")
+        .expect("repeated bootstrap is idempotent");
+}
+
+#[tokio::test]
+async fn empty_actors_and_foreign_or_operator_realms_are_rejected() {
+    let state = new_state();
+    let created = state
+        .create_deployment_key(DEFAULT_TENANT, request("scoped", None))
+        .await
+        .expect("key");
+    let blank_admin = administrator("   ");
+    assert_eq!(
+        state
+            .create_deployment_key_as(&blank_admin, request("bad", None))
+            .await
+            .expect_err("blank create actor")
+            .code,
+        grdr_model::error::CODE_INVALID_INPUT
+    );
+    assert_eq!(
+        state
+            .revoke_deployment_key_as(&blank_admin, &created.key.id)
+            .await
+            .expect_err("blank revoke actor")
+            .code,
+        grdr_model::error::CODE_INVALID_INPUT
+    );
+    assert_eq!(
+        state
+            .check_integration_readiness(DEFAULT_TENANT, "idp-entra", " ")
+            .await
+            .expect_err("blank readiness actor")
+            .code,
+        grdr_model::error::CODE_INVALID_INPUT
+    );
+    assert_eq!(
+        state
+            .decide_approval(
+                DEFAULT_TENANT,
+                "apr-missing",
+                "",
+                grdr_model::DecideApprovalInput {
+                    approve: false,
+                    scope: None,
+                    note: None,
+                    actor: None,
+                },
+            )
+            .await
+            .expect_err("blank approval actor")
+            .code,
+        grdr_model::error::CODE_INVALID_INPUT
+    );
+    assert_eq!(
+        state
+            .update_finding(
+                DEFAULT_TENANT,
+                "fnd-missing",
+                "\t",
+                grdr_model::UpdateFindingInput {
+                    lifecycle: grdr_model::FindingLifecycle::Open,
+                    note: None,
+                },
+            )
+            .await
+            .expect_err("blank finding actor")
+            .code,
+        grdr_model::error::CODE_INVALID_INPUT
+    );
+
+    let operator = crate::auth::AuthContext {
+        tenant_id: crate::bff::OPERATOR_TENANT.into(),
+        plane: crate::auth::AuthPlane::Operator,
+        ..administrator("opr_test")
+    };
+    assert_eq!(
+        state
+            .create_deployment_key_as(&operator, request("opr", None))
+            .await
+            .expect_err("operator create denied")
+            .code,
+        CODE_DEVICE_FORBIDDEN
+    );
+    assert_eq!(
+        state
+            .revoke_deployment_key_as(&operator, &created.key.id)
+            .await
+            .expect_err("operator revoke denied")
+            .code,
+        CODE_DEVICE_FORBIDDEN
+    );
+    assert_eq!(
+        state
+            .check_integration_readiness(crate::bff::OPERATOR_TENANT, "idp-entra", "opr_test")
+            .await
+            .expect_err("operator readiness denied")
+            .code,
+        CODE_DEVICE_FORBIDDEN
+    );
+    assert_eq!(
+        state
+            .update_finding(
+                crate::bff::OPERATOR_TENANT,
+                "fnd-missing",
+                "opr_test",
+                grdr_model::UpdateFindingInput {
+                    lifecycle: grdr_model::FindingLifecycle::Open,
+                    note: None,
+                },
+            )
+            .await
+            .expect_err("operator finding denied")
+            .code,
+        CODE_DEVICE_FORBIDDEN
+    );
+
+    let mut other_org = administrator("acc_other");
+    other_org.tenant_id = "org-other".into();
+    assert_eq!(
+        state
+            .create_deployment_key_as(&other_org, request("cross", None))
+            .await
+            .expect_err("other org create denied")
+            .code,
+        grdr_model::error::CODE_INVALID_INPUT
+    );
+    assert_eq!(
+        state
+            .revoke_deployment_key_as(&other_org, &created.key.id)
+            .await
+            .expect_err("other org revoke denied")
+            .code,
+        grdr_model::error::CODE_NOT_FOUND
+    );
+    state
+        .restore_deployment_status(
+            "org-other",
+            &created.key.id,
+            grdr_model::DeploymentKeyStatus::Revoked,
+        )
+        .expect("foreign restore is a no-op");
+    let listed = state.deployment_keys(DEFAULT_TENANT).expect("keys");
+    assert_eq!(
+        listed
+            .iter()
+            .find(|k| k.id == created.key.id)
+            .expect("key")
+            .status,
+        grdr_model::DeploymentKeyStatus::Active
+    );
+}
+
+#[tokio::test]
+async fn checkin_keeps_server_owned_install_profile_and_rejects_unknown_tag() {
+    use grdr_wire::device_request::CHECKIN_PATH;
+
+    let state = new_state();
+    let issued = state
+        .create_deployment_key(
+            DEFAULT_TENANT,
+            request("prot", Some(InstallProfile::Protected)),
+        )
+        .await
+        .expect("key");
+    let ep = crate::device_auth_tests::TestEndpoint::named(&state, "spoof");
+    let now = Timestamp::now();
+    let enrol_endpoint = ep.endpoint_request_with_token(&state, &issued.plaintext_token);
+    let spoofed_enrol = state
+        .checkin_device(
+            &enrol_endpoint,
+            grdr_model::DeviceCheckinRequest {
+                device_id: Some(ep.id.clone()),
+                hostname: "host-spoof".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                install_profile: InstallProfile::User,
+                daemon_version: "0.1.0".into(),
+                hook_effective: true,
+                agents: Vec::new(),
+                mcp_servers: Vec::new(),
+                artifacts: Vec::new(),
+                user_id: None,
+                user_display: None,
+                device_public_key: Some(grdr_model::TrustedKeyInfo::device_key(
+                    ep.key.key_id().to_owned(),
+                    ep.key.public_key_b64(),
+                )),
+                last_refusal: None,
+                server_tls: None,
+                leaving: false,
+            },
+            now,
+        )
+        .await
+        .expect("enrol");
+    assert_eq!(
+        spoofed_enrol.device.install_profile,
+        InstallProfile::Protected
+    );
+
+    let checkin_endpoint = ep.endpoint_request(&state, CHECKIN_PATH, b"{}");
+    let spoofed_checkin = state
+        .checkin_device(
+            &checkin_endpoint,
+            grdr_model::DeviceCheckinRequest {
+                device_id: Some(ep.id.clone()),
+                hostname: "host-spoof".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                install_profile: InstallProfile::User,
+                daemon_version: "0.1.0".into(),
+                hook_effective: true,
+                agents: Vec::new(),
+                mcp_servers: Vec::new(),
+                artifacts: Vec::new(),
+                user_id: None,
+                user_display: None,
+                device_public_key: None,
+                last_refusal: None,
+                server_tls: None,
+                leaving: false,
+            },
+            now,
+        )
+        .await
+        .expect("checkin");
+    assert_eq!(
+        spoofed_checkin.device.install_profile,
+        InstallProfile::Protected
+    );
+    let guard = state.inner.read().await;
+    assert!(
+        guard
+            .audit
+            .iter()
+            .any(|e| e.kind == "device.install_profile_mismatch" && e.target == ep.id)
+    );
+
+    let bad = crate::rpc::inventory_checkin::decode_checkin_request(
+        &state.limits,
+        grdr_proto::api::inventory::DeviceCheckinRequest {
+            install_profile: 99,
+            ..Default::default()
+        },
+    );
+    assert!(bad.is_err(), "unknown install_profile enum tag must fail");
+}
+
+#[test]
+fn proto_create_deployment_key_response_redacts_debug() {
+    let secret = "grdr_wk_super-secret-value-never-logged";
+    let resp = grdr_proto::api::inventory::CreateDeploymentKeyResponse {
+        key: None,
+        plaintext_token: secret.to_owned(),
+    };
+    let formatted = format!("{resp:?}");
+    assert!(!formatted.contains(secret));
+}

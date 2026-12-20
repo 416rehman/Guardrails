@@ -31,6 +31,7 @@ const fn role_rpc(
         confirm,
         mcp_exposed: false,
         collection: None,
+        non_replayable_secret: false,
     }
 }
 

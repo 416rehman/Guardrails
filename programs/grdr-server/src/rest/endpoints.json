@@ -639,6 +639,7 @@
       "path": "/deployment-keys",
       "summary": "Create deployment key",
       "permission": "device.enrol",
+      "rpc_method": "/grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey",
       "idempotent": true,
       "terraform": {
         "resource": "grdr_deployment_key",

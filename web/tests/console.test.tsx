@@ -542,7 +542,7 @@ function installFetchMock(opts?: {
           status: "active" as const,
           created_at: "2026-11-24T10:00:00Z",
           expires_at: "2026-12-24T10:00:00Z",
-          created_by: "console-operator",
+          created_by: "admin@acme.dev",
           requires_approval: true,
           readers: ["security@acme.dev"],
         },

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use grdr_crypto::validate_public_key_b64;
 use grdr_model::enrolment::DeviceAdmission;
-use grdr_model::{CodedError, DeploymentKey, TrustedKeyInfo, error::CODE_STORE_IO};
+use grdr_model::{CodedError, DeploymentKey, InstallProfile, TrustedKeyInfo, error::CODE_STORE_IO};
 use grdr_wire::device_request::{DEVICE_NOT_ENROLLED, DeviceRequestProof, device_id_for_key};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -62,6 +62,7 @@ pub(crate) struct EnrolRollback {
 }
 
 /// The admission a deployment key gives a machine that joins with it.
+/// `federation::enrol::boot_key_admission` further holds `User` keys pending for boot key certs.
 pub(crate) fn initial_admission(key: &DeploymentKey) -> DeviceAdmission {
     if key.requires_approval {
         DeviceAdmission::Pending
@@ -258,15 +259,6 @@ impl AppState {
         }
         let max_devices = self.limits.server.enrolment.max_devices_default as usize;
         self.update_credentials(|credentials| {
-            if credentials.devices.contains_key(device_id) {
-                return Err(forbidden("Device ID is unavailable for enrollment."));
-            }
-            if credentials.devices.len() >= max_devices {
-                return Err(forbidden("Organisation device limit reached."));
-            }
-            if used_key(credentials, device_id, key) {
-                return Err(forbidden("The proposed device key is already registered."));
-            }
             let entry = credentials
                 .deployment_keys
                 .get_mut(deployment_key_id)
@@ -281,6 +273,15 @@ impl AppState {
             let admission = admission_for(&entry.key);
             let org_id = entry.org_id.clone();
             let deployment_key = use_deployment_key(entry, Timestamp::now())?;
+            if credentials.devices.contains_key(device_id) {
+                return Err(forbidden("Device ID is unavailable for enrollment."));
+            }
+            if credentials.devices.len() >= max_devices {
+                return Err(forbidden("Organisation device limit reached."));
+            }
+            if used_key(credentials, device_id, key) {
+                return Err(forbidden("The proposed device key is already registered."));
+            }
             let normalized =
                 TrustedKeyInfo::device_key(key.key_id.clone(), key.public_key_b64.clone());
             credentials.devices.insert(
@@ -308,7 +309,7 @@ impl AppState {
         key: &TrustedKeyInfo,
         token: &str,
         existing_inventory: bool,
-    ) -> Result<(TrustedKeyInfo, EnrolRollback), CodedError> {
+    ) -> Result<(TrustedKeyInfo, InstallProfile, EnrolRollback), CodedError> {
         valid_key(key)?;
         proof
             .verify_device_key(&key.key_id, &key.public_key_b64)
@@ -366,6 +367,7 @@ impl AppState {
             );
             Ok((
                 normalized,
+                deployment_key.install_profile,
                 EnrolRollback {
                     prior_device: previous,
                     deployment_key_id: deployment_key.id,

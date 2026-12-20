@@ -21,8 +21,7 @@ use super::enrol_json::{
     MAX_HARDWARE_ATTESTATION_BYTES, has_forbidden_control_bytes, parse_hardware_attestation_payload,
 };
 use super::runtime::{
-    api_bad_request, api_conflict, api_denied, api_internal, api_not_found, auth_actor,
-    console_caller,
+    api_bad_request, api_conflict, api_denied, api_internal, api_not_found, console_caller,
 };
 use super::types::{
     EnrolledDeviceRecord, EnrolmentMethod, FedError, FederationState, ServerEnrolmentState,
@@ -97,29 +96,6 @@ pub async fn admit_deployment_key(
     let now = Timestamp::now();
     let mut store_guard = st.app.inner.write().await;
     let mut rt = st.runtime.write().await;
-    {
-        let existing_inventory = match &st.app.storage {
-            Some(storage) => storage
-                .inventory_device(&req.device_id)
-                .map_err(|e| api_internal(&e.message))?
-                .is_some(),
-            None => false,
-        };
-        let tenant = rt.tenant_mut(&ctx.tenant_id);
-        if tenant.enrolled_devices.contains_key(&req.device_id)
-            || store_guard.devices.iter().any(|d| d.id == req.device_id)
-            || existing_inventory
-        {
-            return Err(api_conflict(&format!(
-                "device_id `{}` is already enrolled",
-                req.device_id
-            )));
-        }
-        if tenant.enrolled_devices.len() >= rt.limits.max_devices {
-            return Err(api_denied("tenant enrolled device cap reached"));
-        }
-    }
-
     let trusted_key =
         grdr_model::TrustedKeyInfo::device_key(dev_key_id.clone(), req.public_key_b64.clone());
     let (deployment_key, rollback) = st
@@ -144,6 +120,33 @@ pub async fn admit_deployment_key(
                 api_internal(&err.message)
             }
         })?;
+    {
+        let existing_inventory = match &st.app.storage {
+            Some(storage) => match storage.inventory_device(&req.device_id) {
+                Ok(found) => found.is_some(),
+                Err(e) => {
+                    let _ = st.app.revert_endpoint_enrolment(&req.device_id, &rollback);
+                    return Err(api_internal(&e.message));
+                }
+            },
+            None => false,
+        };
+        let tenant = rt.tenant_mut(&ctx.tenant_id);
+        if tenant.enrolled_devices.contains_key(&req.device_id)
+            || store_guard.devices.iter().any(|d| d.id == req.device_id)
+            || existing_inventory
+        {
+            let _ = st.app.revert_endpoint_enrolment(&req.device_id, &rollback);
+            return Err(api_conflict(&format!(
+                "device_id `{}` is already enrolled",
+                req.device_id
+            )));
+        }
+        if tenant.enrolled_devices.len() >= rt.limits.max_devices {
+            let _ = st.app.revert_endpoint_enrolment(&req.device_id, &rollback);
+            return Err(api_denied("tenant enrolled device cap reached"));
+        }
+    }
     let profile = deployment_key.install_profile;
     let essentials_locked = profile == InstallProfile::Protected;
     let initial_state = match boot_key_admission(&deployment_key) {
@@ -207,7 +210,7 @@ pub async fn admit_deployment_key(
     let entry = AuditEntry {
         id: format!("aud-{}", Uuid::now_v7().simple()),
         kind: "connect.enrol.deployment_key".into(),
-        actor: auth_actor(auth.as_deref()).to_owned(),
+        actor: ctx.principal_id.clone(),
         summary: format!(
             "Enrolled device `{}` via deployment key (profile={:?}, state={:?})",
             dev.device_id, dev.profile, dev.state

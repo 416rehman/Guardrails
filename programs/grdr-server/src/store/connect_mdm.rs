@@ -7,7 +7,7 @@ use super::connect_mdm_scripts::{ScriptMaterial, render_join_script};
 
 pub(crate) const CODE_CONNECT_INVALID: &str = "GRDR-CONNECT-0001";
 
-pub(crate) fn default_installers(origin: &str) -> Vec<InstallerSpec> {
+pub(crate) fn default_installers(origin: &str, default_profile: &str) -> Vec<InstallerSpec> {
     vec![
         InstallerSpec {
             platform: "macos".into(),
@@ -26,7 +26,7 @@ pub(crate) fn default_installers(origin: &str) -> Vec<InstallerSpec> {
             label: "Windows MSI (/MT static)".into(),
             version: "0.4.2".into(),
             command: format!(
-                "msiexec /i {origin}/dl/guardrails-0.4.2-x64.msi /qn INSTALL_PROFILE=standard"
+                "msiexec /i {origin}/dl/guardrails-0.4.2-x64.msi /qn INSTALL_PROFILE={default_profile}"
             ),
             sha256: "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4".into(),
             doctor_command: "grdr.exe doctor net".into(),
@@ -38,7 +38,7 @@ pub(crate) fn default_installers(origin: &str) -> Vec<InstallerSpec> {
             label: "Linux apt / dnf package".into(),
             version: "0.4.2".into(),
             command: format!(
-                "curl -fsSL {origin}/dl/linux-install.sh | sudo sh -s -- --profile standard"
+                "curl -fsSL {origin}/dl/linux-install.sh | sudo sh -s -- --profile {default_profile}"
             ),
             sha256: "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae".into(),
             doctor_command: "grdr doctor net".into(),

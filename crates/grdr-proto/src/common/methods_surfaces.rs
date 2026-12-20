@@ -21,6 +21,7 @@ macro_rules! ext_rpc {
             confirm: $confirm,
             mcp_exposed: $mcp,
             collection: $col,
+            non_replayable_secret: false,
         }
     };
 }

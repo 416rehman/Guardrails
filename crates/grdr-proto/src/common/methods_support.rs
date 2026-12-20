@@ -20,6 +20,7 @@ macro_rules! support_rpc {
             confirm: $confirm,
             mcp_exposed: false,
             collection: None,
+            non_replayable_secret: false,
         }
     };
 }

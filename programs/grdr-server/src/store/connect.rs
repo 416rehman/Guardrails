@@ -23,6 +23,18 @@ use super::connect_mdm_scripts::ScriptMaterial;
 pub(crate) const CODE_CONNECT_NOT_FOUND: &str = "GRDR-CONNECT-0002";
 const SECONDS_PER_DAY: i64 = 86_400;
 
+pub(super) fn require_non_empty_actor(actor: &str, action: &str) -> Result<String, CodedError> {
+    let trimmed = actor.trim();
+    if trimmed.is_empty() {
+        return Err(CodedError::new(
+            grdr_model::error::CODE_INVALID_INPUT,
+            format!("{action} requires a non-empty actor identity."),
+            "Run the action as an authenticated principal.",
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
 /// The readers a key names, trimmed and deduplicated, within the bounds an enrolment record
 /// accepts, so every machine that joins with the key can record them.
 fn normalized_readers(readers: &[String]) -> Result<Vec<String>, CodedError> {
@@ -72,8 +84,9 @@ impl AppState {
             .collect();
 
         let origin = self.device_endpoint.origin.clone().unwrap_or_default();
+        let default_profile = &self.defaults.config.deployment_key.default_profile;
         Ok(ConnectConfigResponse {
-            installers: default_installers(&origin),
+            installers: default_installers(&origin, default_profile),
             server_origin: origin,
             deployment_keys,
             otlp: {
@@ -83,7 +96,7 @@ impl AppState {
             },
             integrations,
             deployment_key_profile_options: self.defaults.config.options.install_profiles.clone(),
-            default_key_profile: self.defaults.config.deployment_key.default_profile.clone(),
+            default_key_profile: default_profile.clone(),
             default_key_wave: self.defaults.config.deployment_key.default_wave.clone(),
             default_key_max_uses: self.defaults.config.deployment_key.default_max_uses,
             default_key_ttl_days: self.defaults.config.deployment_key.default_ttl_days,
@@ -106,6 +119,8 @@ impl AppState {
         req: CreateDeploymentKeyRequest,
     ) -> Result<CreateDeploymentKeyResponse, CodedError> {
         let org_id = auth.tenant_id.as_str();
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = require_non_empty_actor(&auth.principal_id, "Deployment key creation")?;
         let key_defaults = &self.defaults.config.deployment_key;
         let label = req.label.trim();
         let readers = normalized_readers(&req.readers)?;
@@ -162,7 +177,6 @@ impl AppState {
             Some(profile) => profile,
             None => self.default_install_profile()?,
         };
-        let actor = auth.principal_id.clone();
         let key = DeploymentKey {
             id: key_id,
             label: label.to_string(),
@@ -201,7 +215,9 @@ impl AppState {
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
-            let _ = self.remove_deployment_credential(&key.id);
+            if let Err(undo) = self.remove_deployment_credential(org_id, &key.id) {
+                return Err(super::device_admission::unaudited_change(&err, &undo));
+            }
             return Err(err);
         }
         auth.mark_confirm_audit_recorded();
@@ -228,11 +244,12 @@ impl AppState {
         id: &str,
     ) -> Result<DeploymentKey, CodedError> {
         let org_id = auth.tenant_id.as_str();
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = require_non_empty_actor(&auth.principal_id, "Deployment key revocation")?;
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
         let (updated, previous_status) = self.revoke_deployment_credential(org_id, id)?;
 
-        let actor = auth.principal_id.clone();
         let base_summary = format!("Revoked deployment key `{}`", updated.label);
         let summary = auth.with_confirm_note(base_summary);
         let entry = AuditEntry {
@@ -246,7 +263,10 @@ impl AppState {
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
-            let _ = self.restore_deployment_status(&updated.id, previous_status);
+            if let Err(undo) = self.restore_deployment_status(org_id, &updated.id, previous_status)
+            {
+                return Err(super::device_admission::unaudited_change(&err, &undo));
+            }
             return Err(err);
         }
         auth.mark_confirm_audit_recorded();
@@ -379,6 +399,8 @@ impl AppState {
         id: &str,
         actor: &str,
     ) -> Result<IntegrationEntry, CodedError> {
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = require_non_empty_actor(actor, "Integration readiness check")?;
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
         let idx = guard
@@ -420,7 +442,7 @@ impl AppState {
                 policy_change: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: "integration.readiness.checked".into(),
-                actor: actor.to_owned(),
+                actor,
                 summary: format!("Checked readiness for `{}`", updated.name),
                 target: updated.id.clone(),
                 timestamp: now,

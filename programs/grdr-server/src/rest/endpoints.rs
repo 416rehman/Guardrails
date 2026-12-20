@@ -266,6 +266,11 @@ impl EndpointSpec {
         self.rpc_method.as_deref().and_then(find_method)
     }
 
+    pub fn is_non_replayable_secret(&self) -> bool {
+        self.method_descriptor()
+            .is_some_and(|desc| desc.non_replayable_secret)
+    }
+
     pub fn confirm_class(&self) -> ConfirmClass {
         if let Some(rule) = self.confirm {
             return rule.to_confirm_class();

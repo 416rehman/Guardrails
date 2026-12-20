@@ -20,6 +20,7 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         confirm: ConfirmClass::None,
         mcp_exposed: true,
         collection: Some(CollectionKind::Sessions),
+        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: SESSION_SVC,
@@ -32,6 +33,7 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         confirm: ConfirmClass::None,
         mcp_exposed: true,
         collection: Some(CollectionKind::Sessions),
+        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: SESSION_SVC,
@@ -44,6 +46,7 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         confirm: ConfirmClass::None,
         mcp_exposed: false,
         collection: None,
+        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: SESSION_SVC,
@@ -56,6 +59,7 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         confirm: ConfirmClass::None,
         mcp_exposed: false,
         collection: None,
+        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: SESSION_SVC,
@@ -68,6 +72,7 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         confirm: ConfirmClass::None,
         mcp_exposed: false,
         collection: None,
+        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: SESSION_SVC,
@@ -80,6 +85,7 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         confirm: ConfirmClass::None,
         mcp_exposed: false,
         collection: None,
+        non_replayable_secret: false,
     },
     read(
         ACTIVITY_SVC,
@@ -200,6 +206,7 @@ const fn read(
         confirm: ConfirmClass::None,
         mcp_exposed: false,
         collection: None,
+        non_replayable_secret: false,
     }
 }
 
@@ -215,5 +222,6 @@ const fn write(method: &'static str, path: &'static str) -> MethodDescriptor {
         confirm: ConfirmClass::None,
         mcp_exposed: false,
         collection: None,
+        non_replayable_secret: false,
     }
 }

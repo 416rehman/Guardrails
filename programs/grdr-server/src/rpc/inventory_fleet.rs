@@ -31,6 +31,7 @@ static REPORT_UPDATE_DESC: MethodDescriptor = MethodDescriptor {
     confirm: ConfirmClass::None,
     mcp_exposed: false,
     collection: Some(CollectionKind::Devices),
+    non_replayable_secret: false,
 };
 
 static PENDING_COMMANDS_DESC: MethodDescriptor = MethodDescriptor {
@@ -44,6 +45,7 @@ static PENDING_COMMANDS_DESC: MethodDescriptor = MethodDescriptor {
     confirm: ConfirmClass::None,
     mcp_exposed: false,
     collection: Some(CollectionKind::Devices),
+    non_replayable_secret: false,
 };
 
 pub async fn report_update(

@@ -68,9 +68,17 @@ fn idempotency_wire_to_rust(raw: u64) -> Result<IdempotencyLevel, String> {
     }
 }
 
-fn resolve_method_option_tags(
-    set: &DescriptorSet,
-) -> Result<(i32, i32, i32, i32, i32, i32), String> {
+struct MethodOptionTags {
+    permission: i32,
+    audit: i32,
+    rate: i32,
+    confirm: i32,
+    mcp: i32,
+    secret: i32,
+    idem: i32,
+}
+
+fn resolve_method_option_tags(set: &DescriptorSet) -> Result<MethodOptionTags, String> {
     let options_file = set
         .files
         .iter()
@@ -103,14 +111,15 @@ fn resolve_method_option_tags(
             .copied()
             .ok_or_else(|| format!("MethodOptions.{k} missing"))
     };
-    Ok((
-        get("permission")?,
-        get("audit")?,
-        get("rate_class")?,
-        get("confirm")?,
-        get("mcp_exposed")?,
-        idem_tag,
-    ))
+    Ok(MethodOptionTags {
+        permission: get("permission")?,
+        audit: get("audit")?,
+        rate: get("rate_class")?,
+        confirm: get("confirm")?,
+        mcp: get("mcp_exposed")?,
+        secret: get("non_replayable_secret")?,
+        idem: idem_tag,
+    })
 }
 
 fn ensure(cond: bool, msg: String) -> Result<(), String> {
@@ -128,8 +137,15 @@ fn ensure_eq<T: PartialEq + core::fmt::Debug>(a: &T, b: &T, ctx: &str) -> Result
 #[test]
 fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), String> {
     let set = load_embedded_descriptor_set().map_err(|e| e.to_string())?;
-    let (permission_tag, audit_tag, rate_tag, confirm_tag, mcp_tag, idem_tag) =
-        resolve_method_option_tags(&set)?;
+    let MethodOptionTags {
+        permission: permission_tag,
+        audit: audit_tag,
+        rate: rate_tag,
+        confirm: confirm_tag,
+        mcp: mcp_tag,
+        secret: secret_tag,
+        idem: idem_tag,
+    } = resolve_method_option_tags(&set)?;
 
     let mut rust_methods = BTreeMap::new();
     for entry in served_methods() {
@@ -186,6 +202,10 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
                     .map_err(|e| e.to_string())?
                     .unwrap_or(0)
                     != 0;
+                let non_replayable_secret = read_varint_option(&method.raw_options, secret_tag)
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or(0)
+                    != 0;
                 let idem = read_varint_option(&method.raw_options, idem_tag)
                     .map_err(|e| e.to_string())?
                     .unwrap_or(0);
@@ -214,6 +234,11 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
                     &mcp,
                     &rust.mcp_exposed,
                     &format!("mcp_exposed drift on {}.{}", svc_fqn, method.name),
+                )?;
+                ensure_eq(
+                    &non_replayable_secret,
+                    &rust.non_replayable_secret,
+                    &format!("non_replayable_secret drift on {}.{}", svc_fqn, method.name),
                 )?;
                 ensure_eq(
                     &idempotency_wire_to_rust(idem)?,

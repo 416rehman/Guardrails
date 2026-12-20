@@ -127,13 +127,29 @@ pub struct CreateDeploymentKeyRequest {
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[prost(skip_debug)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateDeploymentKeyResponse {
     #[prost(message, optional, tag = "1")]
+    #[serde(default)]
     pub key: Option<DeploymentKey>,
     #[prost(string, tag = "2")]
-    #[serde(alias = "plaintext_token")]
+    #[serde(default, alias = "plaintext_token")]
     pub plaintext_token: String,
+}
+
+impl std::fmt::Debug for CreateDeploymentKeyResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateDeploymentKeyResponse")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for CreateDeploymentKeyResponse {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.plaintext_token);
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

@@ -28,10 +28,27 @@ pub struct MethodDescriptor {
     /// The collection a read returns, or the one a mutation writes: its revision is the etag an
     /// `If-Match` on the mutation names (AIP-154).
     pub collection: Option<CollectionKind>,
+    /// True when the response carries a one-time secret that must never be stored for replay.
+    pub non_replayable_secret: bool,
 }
 
 macro_rules! rpc {
     ($svc:expr, $name:literal, $path:literal, $idem:expr, $permission:literal, $audit:expr, $rate:expr, $confirm:expr, $mcp:expr, $col:expr) => {
+        rpc!(
+            $svc,
+            $name,
+            $path,
+            $idem,
+            $permission,
+            $audit,
+            $rate,
+            $confirm,
+            $mcp,
+            $col,
+            false
+        )
+    };
+    ($svc:expr, $name:literal, $path:literal, $idem:expr, $permission:literal, $audit:expr, $rate:expr, $confirm:expr, $mcp:expr, $col:expr, $secret:expr) => {
         MethodDescriptor {
             service: $svc,
             method: $name,
@@ -43,6 +60,7 @@ macro_rules! rpc {
             confirm: $confirm,
             mcp_exposed: $mcp,
             collection: $col,
+            non_replayable_secret: $secret,
         }
     };
 }
@@ -430,7 +448,8 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        Some(CollectionKind::Keys)
+        Some(CollectionKind::Keys),
+        true
     ),
     rpc!(
         INVENTORY_SVC,

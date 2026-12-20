@@ -836,7 +836,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let key = created.key.unwrap();
+    let key = created.key.clone().unwrap();
     let (st, mdm): (_, RenderMdmConfigResponse) = rpc_post_json(
         &app,
         "/grdr.api.inventory.v1alpha1.InventoryService/RenderMdmConfig",
