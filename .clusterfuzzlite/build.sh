@@ -35,6 +35,7 @@ fi
 for target in \
   fuzz_normalizers \
   fuzz_hook_codec \
+  fuzz_hook_capture \
   fuzz_wire_frame \
   fuzz_cedar_compile \
   fuzz_mcp_jsonrpc \

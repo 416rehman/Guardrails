@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use grdr_crypto::{open_token, seal_token};
+use grdr_jobs::SqliteJobJournal;
+use grdr_ports::JobPort;
+use grdr_rel_sqlite::SqliteRelationalStore;
+use grdr_server_config::state_layout::{LAKE_KEK_FILE, ROOT_KEY_FILE, SIGNING_KEY_FILE};
+
+use super::super::LeaseConfig;
+use super::super::open::ClusterStore;
+use super::*;
+use crate::store::{BackendTrust, EmbeddedStorage};
+
+const DOMAIN: &str = "lake.kek.v1";
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        Self(std::env::temp_dir().join(format!(
+            "grdr-cluster-keys-{name}-{}",
+            uuid::Uuid::now_v7().simple()
+        )))
+    }
+
+    fn database(&self) -> PathBuf {
+        self.0.join("shared.sqlite3")
+    }
+
+    fn replica(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn keys_config(&self, root_key: &str) -> String {
+        serde_json::json!({
+            "backend": "local",
+            "key_file": self.0.join(root_key).display().to_string(),
+        })
+        .to_string()
+    }
+
+    fn jobs(&self) -> Arc<dyn JobPort + Send + Sync> {
+        Arc::new(SqliteJobJournal::open(&self.0.join("jobs.sqlite3")).unwrap())
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn open_replica(
+    scratch: &Scratch,
+    name: &str,
+    keys_config: &str,
+) -> Result<ClusterStore, CodedError> {
+    std::fs::create_dir_all(&scratch.0).unwrap();
+    let limits = grdr_schema::limits::load_embedded_limits().unwrap();
+    EmbeddedStorage::open_replica_on_shared_database(
+        &scratch.replica(name),
+        &scratch.database(),
+        scratch.jobs(),
+        LeaseConfig::shared(&limits),
+        BackendTrust {
+            keys_config: Some(keys_config),
+            ..BackendTrust::default()
+        },
+    )
+}
+
+fn secrets_of(scratch: &Scratch, state_dir: &Path, keys_config: &str) -> ClusterSecrets {
+    let relational = ServerRelational::Sqlite(Arc::new(
+        SqliteRelationalStore::open(&scratch.database()).unwrap(),
+    ));
+    let port = open_back_end(state_dir, Some(keys_config)).unwrap();
+    open_secrets(&relational, port.as_ref(), DOMAIN).unwrap()
+}
+
+#[test]
+fn two_replicas_sign_and_unwrap_with_the_same_keys_and_keep_no_key_file() {
+    let scratch = Scratch::new("shared");
+    let config = scratch.keys_config("root.key");
+    let first = open_replica(&scratch, "a", &config).unwrap();
+    let second = open_replica(&scratch, "b", &config).unwrap();
+    assert_eq!(first.signing_key.key_id(), second.signing_key.key_id());
+    assert_eq!(
+        first.signing_key.public_key_b64(),
+        second.signing_key.public_key_b64()
+    );
+    drop((first, second));
+
+    let from_a = secrets_of(&scratch, &scratch.replica("a"), &config);
+    let from_b = secrets_of(&scratch, &scratch.replica("b"), &config);
+    let sealed = seal_token(&from_a.lake_kek, "lake", b"aad", b"event").unwrap();
+    assert_eq!(
+        open_token(&from_b.lake_kek, "lake", b"aad", &sealed).unwrap(),
+        b"event"
+    );
+
+    for replica in ["a", "b"] {
+        let dir = scratch.replica(replica);
+        for secret_file in [SIGNING_KEY_FILE, LAKE_KEK_FILE, ROOT_KEY_FILE] {
+            assert!(
+                !dir.join(secret_file).exists(),
+                "replica {replica} kept {secret_file}"
+            );
+        }
+    }
+    assert!(scratch.0.join("root.key").is_file());
+}
+
+#[test]
+fn a_replica_on_another_root_key_refuses_to_start() {
+    let scratch = Scratch::new("foreign");
+    let first = open_replica(&scratch, "a", &scratch.keys_config("root.key")).unwrap();
+    drop(first);
+    let err = open_replica(&scratch, "b", &scratch.keys_config("other-root.key"))
+        .err()
+        .unwrap();
+    assert_eq!(err.code, grdr_ports::CODE_KEYS_CONFIG);
+}
+
+#[test]
+fn unreadable_keys_settings_refuse_to_start() {
+    let scratch = Scratch::new("settings");
+    for bad in ["not json", r#"{"backend":"local","unknown":1}"#] {
+        let err = open_replica(&scratch, "a", bad).err().unwrap();
+        assert_eq!(err.code, grdr_ports::CODE_KEYS_CONFIG, "{bad}");
+    }
+}
+
+#[test]
+fn without_settings_the_back_end_is_the_local_root_key_in_the_state_directory() {
+    let scratch = Scratch::new("default");
+    let state = scratch.replica("a");
+    std::fs::create_dir_all(&state).unwrap();
+    open_back_end(&state, None).unwrap();
+    assert!(state.join(ROOT_KEY_FILE).is_file());
+}
