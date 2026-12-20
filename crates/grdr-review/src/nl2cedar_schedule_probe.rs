@@ -56,33 +56,83 @@ impl ScheduleProbeState {
     }
 }
 
-pub(crate) fn reject_unprobeable_schedule_permits(draft_set: &PolicySet) -> Result<(), CodedError> {
+pub(crate) fn reject_schedule_permits(draft_set: &PolicySet) -> Result<(), CodedError> {
     for policy in draft_set.policies() {
         if policy.effect() != Effect::Permit {
             continue;
         }
-        let normalized = normalize_schedule_text(&policy.to_string());
-        if !normalized.contains("schedule") {
-            continue;
-        }
-        let unprobeable = normalized.contains("window_tags.isEmpty(")
-            || normalized.contains("contexthasschedule")
-            || normalized.contains("contexthas\"schedule\"")
-            || normalized.contains("schedule.utc_hour+")
-            || normalized.contains("schedule.utc_hour-")
-            || normalized.contains("schedule.utc_hour*")
-            || normalized.contains("schedule.utc_weekday+")
-            || normalized.contains("schedule.utc_weekday-")
-            || normalized.contains("schedule.utc_weekday*");
-        if unprobeable {
+        let no_comments = strip_cedar_comments(&policy.to_string());
+        let normalized = normalize_schedule_text(&no_comments);
+        if references_schedule(&no_comments, &normalized) {
             return Err(CodedError::new(
                 CODE_REV_NL2CEDAR_FORBIDDEN,
-                "draft permit uses unprobeable context.schedule expression",
-                "Only simple schedule comparisons and tag membership checks can be probed.",
+                "draft permit must not reference context.schedule",
+                "Use a Watch-only forbid rule instead of a schedule-gated permit.",
             ));
         }
     }
     Ok(())
+}
+
+fn references_schedule(no_comments: &str, normalized: &str) -> bool {
+    let mut normalized_no_strings = String::with_capacity(normalized.len());
+    let norm_bytes = normalized.as_bytes();
+    let mut idx: usize = 0;
+    while let Some(&b) = norm_bytes.get(idx) {
+        if b == b'"' || b == b'\'' {
+            let mut tmp = String::new();
+            idx = copy_quoted(normalized, idx, b, &mut tmp);
+            normalized_no_strings.push(' ');
+            continue;
+        }
+        let Some(ch) = normalized.get(idx..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        normalized_no_strings.push(ch);
+        idx = idx.saturating_add(ch.len_utf8());
+    }
+    if normalized_no_strings.contains("context.schedule") {
+        return true;
+    }
+
+    let bytes = no_comments.as_bytes();
+    let mut i: usize = 0;
+    let mut tokens: Vec<&str> = Vec::new();
+    while let Some(&b) = bytes.get(i) {
+        if b == b'"' || b == b'\'' {
+            let start = i.saturating_add(1);
+            let mut tmp = String::new();
+            let end = copy_quoted(no_comments, i, b, &mut tmp);
+            let inner_end = end.saturating_sub(1).max(start);
+            if no_comments.get(start..inner_end) == Some("schedule") {
+                tokens.push("\"schedule\"");
+            } else {
+                tokens.push("");
+            }
+            i = end;
+            continue;
+        }
+        if b.is_ascii_alphanumeric() || b == b'_' {
+            let start = i;
+            while bytes
+                .get(i)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+            {
+                i = i.saturating_add(1);
+            }
+            if let Some(word) = no_comments.get(start..i) {
+                tokens.push(word);
+            }
+            continue;
+        }
+        let Some(ch) = no_comments.get(i..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        i = i.saturating_add(ch.len_utf8());
+    }
+    tokens
+        .windows(3)
+        .any(|w| matches!(w, ["context", "has", "schedule" | "\"schedule\""]))
 }
 
 pub(crate) fn build_schedule_probe_states(
@@ -225,11 +275,14 @@ fn strip_cedar_comments(input: &str) -> String {
             continue;
         }
         if b == b'"' || b == b'\'' {
-            i = copy_quoted(bytes, i, b, &mut out);
+            i = copy_quoted(input, i, b, &mut out);
             continue;
         }
-        out.push(b as char);
-        i = i.saturating_add(1);
+        let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        out.push(ch);
+        i = i.saturating_add(ch.len_utf8());
     }
     out
 }
@@ -241,7 +294,7 @@ fn normalize_schedule_text(src: &str) -> String {
     let mut out = String::with_capacity(no_comments.len());
     while let Some(&b) = bytes.get(i) {
         if b == b'"' || b == b'\'' {
-            i = copy_quoted(bytes, i, b, &mut out);
+            i = copy_quoted(&no_comments, i, b, &mut out);
             continue;
         }
         if b.is_ascii_whitespace() {
@@ -260,18 +313,20 @@ fn normalize_schedule_text(src: &str) -> String {
             i = next_idx;
             continue;
         }
-        out.push(b as char);
-        i = i.saturating_add(1);
+        let Some(ch) = no_comments.get(i..).and_then(|s| s.chars().next()) else {
+            break;
+        };
+        out.push(ch);
+        i = i.saturating_add(ch.len_utf8());
     }
     out
 }
 
-fn copy_quoted(bytes: &[u8], start: usize, quote: u8, out: &mut String) -> usize {
-    out.push(quote as char);
+fn copy_quoted(src: &str, start: usize, quote: u8, out: &mut String) -> usize {
+    let bytes = src.as_bytes();
     let mut i = start.saturating_add(1);
     let mut escaped = false;
     while let Some(&b) = bytes.get(i) {
-        out.push(b as char);
         i = i.saturating_add(1);
         if escaped {
             escaped = false;
@@ -280,6 +335,9 @@ fn copy_quoted(bytes: &[u8], start: usize, quote: u8, out: &mut String) -> usize
         } else if b == quote {
             break;
         }
+    }
+    if let Some(segment) = src.get(start..i) {
+        out.push_str(segment);
     }
     i
 }
@@ -439,5 +497,30 @@ mod tests {
                 .contains(&format!("exceeded {MAX_SCHEDULE_PROBE_STATES} states")),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn normalize_preserves_multibyte_utf8_in_strings_and_comments() {
+        let src = r#"// café 東京
+forbid (principal, action, resource) when { context.schedule.window_tags.contains("日本語") };"#;
+        let normalized = normalize_schedule_text(src);
+        assert!(normalized.contains("\"日本語\""), "got: {normalized}");
+        let tags = extract_referenced_window_tags(&normalized);
+        assert!(tags.contains("日本語"));
+
+        let stripped = strip_cedar_comments("let x = \"café 東京\"; /* note */");
+        assert_eq!(stripped, "let x = \"café 東京\";  ");
+    }
+
+    #[test]
+    fn build_states_combines_conjunctions_contains_all_reversed_and_bracket_forms() {
+        let conj = r#"when { context.schedule.window_tags.containsAll(["a", "b"]) && 18 <= context.schedule["utc_hour"] && context.schedule.utc_weekday >= 6 };"#;
+        let states = build_schedule_probe_states("", conj).expect("bounded states");
+        assert!(states.iter().any(|s| {
+            s.window_tags.contains("a")
+                && s.window_tags.contains("b")
+                && s.utc_hour >= 18
+                && s.utc_weekday >= 6
+        }));
     }
 }

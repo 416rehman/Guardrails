@@ -15,7 +15,7 @@ use grdr_schema::cedar::{CedarPlane, parse_schema, validate_policy_source};
 use crate::inert::is_disallowed_display_char;
 use crate::nl2cedar::CODE_REV_NL2CEDAR_FORBIDDEN;
 use crate::nl2cedar_schedule_probe::{
-    ScheduleProbeState, build_schedule_probe_states, reject_unprobeable_schedule_permits,
+    ScheduleProbeState, build_schedule_probe_states, reject_schedule_permits,
 };
 
 pub(crate) struct InvarianceProbe<'a> {
@@ -118,7 +118,7 @@ pub(crate) fn verify_no_new_allows(probe: &InvarianceProbe<'_>) -> Result<(), Co
             "Verify draft Cedar statements.",
         )
     })?;
-    reject_unprobeable_schedule_permits(&draft_set)?;
+    reject_schedule_permits(&draft_set)?;
     let combined_source = format!("{}\n{}", probe.baseline_src, probe.draft_src);
     let combined = validate_policy_source(CedarPlane::Runtime, &combined_source).map_err(|e| {
         probe_err(
@@ -300,6 +300,9 @@ mod tests {
             r#"@id("draft.all") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context.schedule.window_tags.containsAll(["a", "b"]) };"#,
             r#"@id("draft.rev") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { 18 <= context.schedule.utc_hour };"#,
             r#"@id("draft.bracket") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context.schedule["utc_hour"] >= 18 };"#,
+            r#"@id("draft.lhs") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { 1 + context.schedule.utc_hour >= 10 };"#,
+            r#"@id("draft.neg") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { !(context.schedule.window_tags.contains("a") && context.schedule.utc_weekday >= 6) };"#,
+            r#"@id("draft.has") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context has schedule };"#,
         ];
         for draft in widening_drafts {
             let probe = InvarianceProbe {
@@ -313,7 +316,7 @@ mod tests {
             let err = verify_no_new_allows(&probe)
                 .expect_err(&format!("expected widening draft to be rejected: {draft}"));
             assert!(
-                err.to_string().contains("non-Allow into Allow"),
+                err.to_string().contains("context.schedule"),
                 "unexpected error for {draft}: {err}"
             );
         }
