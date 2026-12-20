@@ -124,7 +124,7 @@ fn effect_bound() -> usize {
 /// Effects of a shell command without a starting working directory.
 #[must_use]
 pub fn analyze_command(tree: Option<&CommandTree>, raw: &str) -> EffectAnalysis {
-    analyze_command_with_cwd(tree, raw, None)
+    analyze_command_with_cwd_and_status(tree, raw, None, tree.is_some())
 }
 
 /// Effects of a shell command tracked from `start_cwd` through `cd` and wrapper chdirs.
@@ -134,13 +134,36 @@ pub fn analyze_command_with_cwd(
     raw: &str,
     start_cwd: Option<&str>,
 ) -> EffectAnalysis {
+    analyze_command_with_cwd_and_status(tree, raw, start_cwd, tree.is_some())
+}
+
+/// Like `analyze_command`, also scanning redirection targets when the tree is partial.
+#[must_use]
+pub fn analyze_command_with_status(
+    tree: Option<&CommandTree>,
+    raw: &str,
+    fully_resolved: bool,
+) -> EffectAnalysis {
+    analyze_command_with_cwd_and_status(tree, raw, None, fully_resolved)
+}
+
+/// Effects of a shell command with `start_cwd` tracking and partial-tree redirection scanning.
+#[must_use]
+pub fn analyze_command_with_cwd_and_status(
+    tree: Option<&CommandTree>,
+    raw: &str,
+    start_cwd: Option<&str>,
+    fully_resolved: bool,
+) -> EffectAnalysis {
     default_argument_role_catalog().map_or_else(
         |_| EffectAnalysis {
             actions: Vec::new(),
             overflow: true,
             unresolved: false,
         },
-        |catalog| analyze_command_with_catalog_and_cwd(catalog, tree, raw, start_cwd),
+        |catalog| {
+            analyze_command_with_catalog_cwd_status(catalog, tree, raw, start_cwd, fully_resolved)
+        },
     )
 }
 
@@ -151,87 +174,74 @@ pub fn analyze_command_with(
     tree: Option<&CommandTree>,
     raw: &str,
 ) -> EffectAnalysis {
-    analyze_command_with_catalog_and_cwd(catalog, tree, raw, None)
+    analyze_command_with_catalog_cwd_status(catalog, tree, raw, None, tree.is_some())
 }
 
-fn analyze_command_with_catalog_and_cwd(
+fn analyze_command_with_catalog_cwd_status(
     catalog: &ArgumentRoleCatalog,
     tree: Option<&CommandTree>,
     raw: &str,
     start_cwd: Option<&str>,
+    fully_resolved: bool,
 ) -> EffectAnalysis {
     let mut set = EffectSet::default();
-    match tree {
-        Some(tree) => {
-            for (clause, cwds) in track_command_cwds(catalog, &tree.clauses, start_cwd) {
-                let unwrapped = unwrap_prefix_command(&clause.argv);
-                clause_effects_with_cwd(catalog, unwrapped, &cwds, &mut set);
-                let (prefix_chdirs, _) = extract_prefix_chdirs(catalog, &clause.argv);
-                let has_chdir = !prefix_chdirs.is_empty();
-                if has_chdir {
-                    match &cwds {
-                        CwdState::Unknown => set.mark_unresolved(),
-                        CwdState::Known(dirs) => {
-                            for (_, inner) in extract_wrapper_invocations(&clause.argv) {
-                                for dir in dirs {
-                                    let limits = crate::analyze::types::ShellLimits::from_schema();
-                                    let sub = crate::analyze::cmd::canonicalise_shell_plausible(
-                                        inner.as_bytes(),
-                                        &BTreeMap::new(),
-                                        &limits,
-                                    );
-                                    if let crate::analyze::types::Resolution::Resolved(sub_tree) =
-                                        sub
-                                    {
-                                        for (sub_clause, sub_cwds) in track_command_cwds(
+    if let Some(tree) = tree {
+        for (clause, cwds) in track_command_cwds(catalog, &tree.clauses, start_cwd) {
+            let unwrapped = unwrap_prefix_command(&clause.argv);
+            clause_effects_with_cwd(catalog, unwrapped, &cwds, &mut set);
+            let (prefix_chdirs, _) = extract_prefix_chdirs(catalog, &clause.argv);
+            let has_chdir = !prefix_chdirs.is_empty();
+            if has_chdir {
+                match &cwds {
+                    CwdState::Unknown => set.mark_unresolved(),
+                    CwdState::Known(dirs) => {
+                        for (_, inner) in extract_wrapper_invocations(&clause.argv) {
+                            for dir in dirs {
+                                let limits = crate::analyze::types::ShellLimits::from_schema();
+                                let sub = crate::analyze::cmd::canonicalise_shell_plausible(
+                                    inner.as_bytes(),
+                                    &BTreeMap::new(),
+                                    &limits,
+                                );
+                                if let crate::analyze::types::Resolution::Resolved(sub_tree) = sub {
+                                    for (sub_clause, sub_cwds) in track_command_cwds(
+                                        catalog,
+                                        &sub_tree.clauses,
+                                        Some(dir.as_str()),
+                                    ) {
+                                        clause_effects_with_cwd(
                                             catalog,
-                                            &sub_tree.clauses,
-                                            Some(dir.as_str()),
-                                        ) {
-                                            clause_effects_with_cwd(
-                                                catalog,
-                                                unwrap_prefix_command(&sub_clause.argv),
-                                                &sub_cwds,
-                                                &mut set,
-                                            );
-                                        }
-                                    } else {
-                                        set.mark_unresolved();
+                                            unwrap_prefix_command(&sub_clause.argv),
+                                            &sub_cwds,
+                                            &mut set,
+                                        );
                                     }
+                                } else {
+                                    set.mark_unresolved();
                                 }
                             }
                         }
-                        CwdState::Unspecified => {}
                     }
+                    CwdState::Unspecified => {}
                 }
             }
         }
-        None => {
-            for target in redirect_targets(raw, &catalog.redirect_operators) {
-                set.push(Effect {
-                    class: ActionClass::FileWrite,
-                    target,
-                    program: REDIRECT_COMMAND.into(),
-                    recursive: false,
-                });
-            }
+    }
+    if !fully_resolved {
+        for target in redirect_targets(raw, &catalog.redirect_operators) {
+            set.push(Effect {
+                class: ActionClass::FileWrite,
+                target,
+                program: REDIRECT_COMMAND.into(),
+                recursive: false,
+            });
         }
     }
     set.finish()
 }
 
 fn canonical_program(catalog: &ArgumentRoleCatalog, raw: &str) -> String {
-    let base = raw
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(raw)
-        .to_ascii_lowercase();
-    let stripped = catalog
-        .executable_suffixes
-        .iter()
-        .find_map(|suffix| base.strip_suffix(suffix.as_str()))
-        .map(str::to_owned);
-    stripped.unwrap_or(base)
+    catalog.canonical_program_name(raw)
 }
 
 pub(crate) fn is_flag(catalog: &ArgumentRoleCatalog, arg: &str) -> bool {

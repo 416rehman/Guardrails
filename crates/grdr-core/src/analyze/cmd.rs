@@ -9,14 +9,16 @@ use std::fmt;
 use grdr_model::DataClass;
 
 use crate::analyze::cmd_budget::{
-    CanonicaliseBudget, collect_literal_argv_facts, merge_opt_err, merge_resolved_trees,
-    merge_sub_tree, pick_worse_resolution, push_clause_record,
+    CanonicaliseBudget, collect_literal_argv_facts, decode_env_utf8, infer_child_dialect,
+    merge_opt_err, merge_resolved_trees, merge_sub_tree, non_empty_partial, pick_worse_resolution,
+    push_clause_record, resolve_pipeline_sink_dialect,
 };
 use crate::analyze::cmd_dialects::{SegmentSep, parse_dialect_clauses_with_depth};
 use crate::analyze::cmd_wrappers::{
     extract_wrapper_invocations, plausible_dialects, unwrap_prefix_command,
     unwrap_prefix_command_checked,
 };
+use crate::analyze::cmd_wrappers_catalog::classify_unresolved_wrapper;
 use crate::analyze::decode::{
     DecodeOutcome, DecodeStatus, decode_pipe_only_clauses, extract_and_decode_for_dialect,
 };
@@ -124,7 +126,7 @@ pub fn canonicalise_shell(input: &ShellInput, limits: &ShellLimits) -> Resolutio
         Err(res) => return res,
     };
     let mut budget = CanonicaliseBudget::from_limits(limits);
-    canonicalise_inner(
+    canonicalise_inner_with_partial(
         &input.command,
         input.dialect,
         &env_str,
@@ -132,6 +134,7 @@ pub fn canonicalise_shell(input: &ShellInput, limits: &ShellLimits) -> Resolutio
         0,
         &mut budget,
     )
+    .0
 }
 
 /// Lowers `command` under every plausible dialect and returns the merged tree with worst status.
@@ -141,24 +144,38 @@ pub fn canonicalise_shell_plausible(
     env: &BTreeMap<Vec<u8>, Vec<u8>>,
     limits: &ShellLimits,
 ) -> Resolution<CommandTree> {
+    canonicalise_shell_plausible_with_partial(command, env, limits).0
+}
+
+pub(crate) fn canonicalise_shell_plausible_with_partial(
+    command: &[u8],
+    env: &BTreeMap<Vec<u8>, Vec<u8>>,
+    limits: &ShellLimits,
+) -> (Resolution<CommandTree>, Option<CommandTree>) {
     if limits.nesting_depth_max == 0 {
-        return Resolution::Unresolved(vec![UnresolvedReason {
-            kind: UnresolvedKind::LimitExceeded(LimitKind::NestingDepth),
-            span: Span::from_usize(0, command.len()),
-            detail: "wrapper recursion nesting depth exceeded".into(),
-        }]);
+        return (
+            Resolution::Unresolved(vec![UnresolvedReason {
+                kind: UnresolvedKind::LimitExceeded(LimitKind::NestingDepth),
+                span: Span::from_usize(0, command.len()),
+                detail: "wrapper recursion nesting depth exceeded".into(),
+            }]),
+            None,
+        );
     }
     let input_max = usize::try_from(limits.input_max).unwrap_or(usize::MAX);
     if command.len() > input_max {
-        return Resolution::Unresolved(vec![UnresolvedReason {
-            kind: UnresolvedKind::LimitExceeded(LimitKind::InputBytes),
-            span: Span::from_usize(0, command.len()),
-            detail: "command exceeds input-max".into(),
-        }]);
+        return (
+            Resolution::Unresolved(vec![UnresolvedReason {
+                kind: UnresolvedKind::LimitExceeded(LimitKind::InputBytes),
+                span: Span::from_usize(0, command.len()),
+                detail: "command exceeds input-max".into(),
+            }]),
+            None,
+        );
     }
     let env_str = match decode_env_utf8(env, limits) {
         Ok(m) => m,
-        Err(res) => return res,
+        Err(res) => return (res, None),
     };
     let text = String::from_utf8_lossy(command);
     let dialects = plausible_dialects(&text);
@@ -167,7 +184,9 @@ pub fn canonicalise_shell_plausible(
     let mut worst_err: Option<Resolution<CommandTree>> = None;
 
     for dialect in dialects {
-        match canonicalise_inner(command, dialect, &env_str, limits, 0, &mut budget) {
+        let (res, partial) =
+            canonicalise_inner_with_partial(command, dialect, &env_str, limits, 0, &mut budget);
+        match res {
             Resolution::Resolved(tree) => {
                 best_tree = Some(match best_tree {
                     None => tree,
@@ -175,6 +194,12 @@ pub fn canonicalise_shell_plausible(
                 });
             }
             other => {
+                if let Some(p) = partial {
+                    best_tree = Some(match best_tree {
+                        None => p,
+                        Some(acc) => merge_resolved_trees(acc, p),
+                    });
+                }
                 worst_err = Some(match worst_err {
                     None => other,
                     Some(prev) => pick_worse_resolution(prev, other),
@@ -184,9 +209,9 @@ pub fn canonicalise_shell_plausible(
     }
 
     if let Some(err) = worst_err {
-        return err;
+        return (err, best_tree);
     }
-    best_tree.map_or_else(
+    let resolved = best_tree.clone().map_or_else(
         || {
             Resolution::Unresolved(vec![UnresolvedReason {
                 kind: UnresolvedKind::UnsupportedConstruct,
@@ -195,51 +220,64 @@ pub fn canonicalise_shell_plausible(
             }])
         },
         Resolution::Resolved,
-    )
+    );
+    (resolved, best_tree)
 }
 
-fn canonicalise_inner(
+fn canonicalise_inner_with_partial(
     command: &[u8],
     dialect: ShellDialect,
     env_str: &BTreeMap<String, String>,
     limits: &ShellLimits,
     depth: u32,
     budget: &mut CanonicaliseBudget,
-) -> Resolution<CommandTree> {
+) -> (Resolution<CommandTree>, Option<CommandTree>) {
     if depth >= limits.nesting_depth_max {
-        return Resolution::Unresolved(vec![UnresolvedReason {
-            kind: UnresolvedKind::LimitExceeded(LimitKind::NestingDepth),
-            span: Span::from_usize(0, command.len()),
-            detail: "wrapper recursion nesting depth exceeded".into(),
-        }]);
+        return (
+            Resolution::Unresolved(vec![UnresolvedReason {
+                kind: UnresolvedKind::LimitExceeded(LimitKind::NestingDepth),
+                span: Span::from_usize(0, command.len()),
+                detail: "wrapper recursion nesting depth exceeded".into(),
+            }]),
+            None,
+        );
     }
     let input_max = usize::try_from(limits.input_max).unwrap_or(usize::MAX);
     if command.len() > input_max {
-        return Resolution::Unresolved(vec![UnresolvedReason {
-            kind: UnresolvedKind::LimitExceeded(LimitKind::InputBytes),
-            span: Span::from_usize(0, command.len()),
-            detail: "command exceeds input-max".into(),
-        }]);
+        return (
+            Resolution::Unresolved(vec![UnresolvedReason {
+                kind: UnresolvedKind::LimitExceeded(LimitKind::InputBytes),
+                span: Span::from_usize(0, command.len()),
+                detail: "command exceeds input-max".into(),
+            }]),
+            None,
+        );
     }
     if command.contains(&0) {
-        return Resolution::Unresolved(vec![UnresolvedReason {
-            kind: UnresolvedKind::UnsupportedConstruct,
-            span: Span::from_usize(0, command.len()),
-            detail: "NUL byte in command".into(),
-        }]);
+        return (
+            Resolution::Unresolved(vec![UnresolvedReason {
+                kind: UnresolvedKind::UnsupportedConstruct,
+                span: Span::from_usize(0, command.len()),
+                detail: "NUL byte in command".into(),
+            }]),
+            None,
+        );
     }
     let Ok(text) = std::str::from_utf8(command) else {
-        return Resolution::Unresolved(vec![UnresolvedReason {
-            kind: UnresolvedKind::UnsupportedConstruct,
-            span: Span::from_usize(0, command.len()),
-            detail: "invalid UTF-8 command bytes".into(),
-        }]);
+        return (
+            Resolution::Unresolved(vec![UnresolvedReason {
+                kind: UnresolvedKind::UnsupportedConstruct,
+                span: Span::from_usize(0, command.len()),
+                detail: "invalid UTF-8 command bytes".into(),
+            }]),
+            None,
+        );
     };
 
     let clauses = match parse_dialect_clauses_with_depth(text, dialect, env_str, limits, depth) {
         Resolution::Resolved(c) => c,
-        Resolution::Unresolved(u) => return Resolution::Unresolved(u),
-        Resolution::Malformed(m) => return Resolution::Malformed(m),
+        Resolution::Unresolved(u) => return (Resolution::Unresolved(u), None),
+        Resolution::Malformed(m) => return (Resolution::Malformed(m), None),
     };
 
     let mut tree = CommandTree {
@@ -268,14 +306,23 @@ fn canonicalise_inner(
         usize::try_from(limits.nesting_depth_max.saturating_sub(depth)).unwrap_or(0);
     for clause in &clauses {
         if !budget.take_clause() {
-            return Resolution::Unresolved(vec![UnresolvedReason {
-                kind: UnresolvedKind::LimitExceeded(LimitKind::Words),
-                span: Span::from_usize(0, text.len()),
-                detail: "canonical clause budget exceeded".into(),
-            }]);
+            return (
+                Resolution::Unresolved(vec![UnresolvedReason {
+                    kind: UnresolvedKind::LimitExceeded(LimitKind::Words),
+                    span: Span::from_usize(0, text.len()),
+                    detail: "canonical clause budget exceeded".into(),
+                }]),
+                non_empty_partial(tree),
+            );
         }
 
         if let Err(unr) = unwrap_prefix_command_checked(&clause.argv, remaining_depth) {
+            deferred_err = Some(merge_opt_err(
+                deferred_err,
+                Resolution::Unresolved(vec![unr]),
+            ));
+        }
+        if let Some(unr) = classify_unresolved_wrapper(&clause.argv) {
             deferred_err = Some(merge_opt_err(
                 deferred_err,
                 Resolution::Unresolved(vec![unr]),
@@ -302,26 +349,35 @@ fn canonicalise_inner(
 
         for (wrapped_dialect, wrapped_cmd) in extract_wrapper_invocations(&clause.argv) {
             if !budget.take_output_bytes(wrapped_cmd.len()) {
-                return Resolution::Unresolved(vec![UnresolvedReason {
-                    kind: UnresolvedKind::LimitExceeded(LimitKind::ExpandedBytes),
-                    span: Span::from_usize(0, text.len()),
-                    detail: "wrapper recursion byte budget exceeded".into(),
-                }]);
+                return (
+                    Resolution::Unresolved(vec![UnresolvedReason {
+                        kind: UnresolvedKind::LimitExceeded(LimitKind::ExpandedBytes),
+                        span: Span::from_usize(0, text.len()),
+                        detail: "wrapper recursion byte budget exceeded".into(),
+                    }]),
+                    non_empty_partial(tree),
+                );
             }
-            match canonicalise_inner(
+            let (sub_res, sub_partial) = canonicalise_inner_with_partial(
                 wrapped_cmd.as_bytes(),
                 wrapped_dialect,
                 env_str,
                 limits,
                 depth.saturating_add(1),
                 budget,
-            ) {
+            );
+            match sub_res {
                 Resolution::Resolved(sub) => {
                     if let Err(e) = merge_sub_tree(&mut tree, sub, budget, text.len()) {
-                        return e;
+                        return (e, non_empty_partial(tree));
                     }
                 }
-                err => deferred_err = Some(merge_opt_err(deferred_err, err)),
+                err => {
+                    if let Some(sub) = sub_partial {
+                        let _ = merge_sub_tree(&mut tree, sub, budget, text.len());
+                    }
+                    deferred_err = Some(merge_opt_err(deferred_err, err));
+                }
             }
         }
 
@@ -332,42 +388,14 @@ fn canonicalise_inner(
             budget,
             text.len(),
         ) {
-            return e;
+            return (e, non_empty_partial(tree));
         }
     }
 
     if let Some(err) = deferred_err {
-        return err;
+        return (err, non_empty_partial(tree));
     }
-    Resolution::Resolved(tree)
-}
-
-fn decode_env_utf8(
-    raw_env: &BTreeMap<Vec<u8>, Vec<u8>>,
-    limits: &ShellLimits,
-) -> Result<BTreeMap<String, String>, Resolution<CommandTree>> {
-    let mut env_total: usize = 0;
-    let env_max = usize::try_from(limits.env_max).unwrap_or(usize::MAX);
-    let mut env_str: BTreeMap<String, String> = BTreeMap::new();
-    for (k, v) in raw_env {
-        env_total = env_total.saturating_add(k.len()).saturating_add(v.len());
-        if env_total > env_max {
-            return Err(Resolution::Unresolved(vec![UnresolvedReason {
-                kind: UnresolvedKind::LimitExceeded(LimitKind::EnvBytes),
-                span: Span::from_usize(0, env_total),
-                detail: "environment exceeds env-max".into(),
-            }]));
-        }
-        let (Ok(ks), Ok(vs)) = (std::str::from_utf8(k), std::str::from_utf8(v)) else {
-            return Err(Resolution::Unresolved(vec![UnresolvedReason {
-                kind: UnresolvedKind::UnsupportedConstruct,
-                span: Span::from_usize(0, 0),
-                detail: "non-UTF8 env entry".into(),
-            }]));
-        };
-        env_str.insert(ks.to_owned(), vs.to_owned());
-    }
-    Ok(env_str)
+    (Resolution::Resolved(tree), None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -421,44 +449,6 @@ fn decode_pipeline_groups(
     }
 }
 
-fn resolve_pipeline_sink_dialect(
-    downstream: &[crate::analyze::cmd_dialects::ParsedClause],
-    current: ShellDialect,
-) -> ShellDialect {
-    if current == ShellDialect::PowerShell {
-        return ShellDialect::PowerShell;
-    }
-    let mut saw_cmd = false;
-    for clause in downstream {
-        let unwrapped = unwrap_prefix_command(&clause.argv);
-        if let Some(cmd0) = unwrapped.first() {
-            match detect_shell_dialect(cmd0) {
-                ShellDialect::PowerShell => return ShellDialect::PowerShell,
-                ShellDialect::Cmd => saw_cmd = true,
-                ShellDialect::Posix => {}
-            }
-        }
-    }
-    if saw_cmd { ShellDialect::Cmd } else { current }
-}
-
-fn infer_child_dialect(cmd0: Option<&String>, current: ShellDialect) -> ShellDialect {
-    if current == ShellDialect::PowerShell {
-        return ShellDialect::PowerShell;
-    }
-    if cmd0.is_some_and(|a| {
-        let bin = a.rsplit(['/', '\\']).next().unwrap_or(a);
-        bin.eq_ignore_ascii_case("pwsh")
-            || bin.eq_ignore_ascii_case("pwsh.exe")
-            || bin.eq_ignore_ascii_case("powershell")
-            || bin.eq_ignore_ascii_case("powershell.exe")
-    }) {
-        ShellDialect::PowerShell
-    } else {
-        current
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn apply_decode_outcome(
     dec: DecodeOutcome,
@@ -501,7 +491,7 @@ fn apply_decode_outcome(
                 }]));
             }
             tree.decoded_children.push(payload.clone());
-            match canonicalise_inner(
+            match canonicalise_inner_with_partial(
                 payload.as_bytes(),
                 child_dialect,
                 env_str,
@@ -509,12 +499,15 @@ fn apply_decode_outcome(
                 depth.saturating_add(1),
                 budget,
             ) {
-                Resolution::Resolved(sub) => {
+                (Resolution::Resolved(sub), _) => {
                     if let Err(e) = merge_sub_tree(tree, sub, budget, span_end) {
                         err_res = Some(merge_opt_err(err_res, e));
                     }
                 }
-                sub_err => {
+                (sub_err, sub_partial) => {
+                    if let Some(sub) = sub_partial {
+                        let _ = merge_sub_tree(tree, sub, budget, span_end);
+                    }
                     err_res = Some(merge_opt_err(err_res, sub_err));
                 }
             }
