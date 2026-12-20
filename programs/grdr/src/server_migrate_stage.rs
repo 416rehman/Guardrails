@@ -54,13 +54,9 @@ impl StagedDir {
             target: target.to_path_buf(),
             sensitive,
         };
-        let stamp = serde_json::to_vec(&Stamp {
-            source_fingerprint: fingerprint.to_string(),
-        })
-        .map_err(|e| io_err(format!("Failed encoding the migration stamp: {e}")))?;
-        if let Err(err) = fs::write(staged.staging.join(STAMP_FILE), stamp) {
+        if let Err(err) = write_stamp(&staged.staging, fingerprint) {
             staged.discard();
-            return Err(io_err(format!("Failed writing the migration stamp: {err}")));
+            return Err(err);
         }
         Ok(staged)
     }
@@ -237,9 +233,69 @@ pub(super) fn target_dir_state(
     }
 }
 
+/// Creates `target` if missing and writes or checks the stamp for `fingerprint`. Returns `true`
+/// when this call created `target`.
+pub(super) fn prepare_stamped_target(target: &Path, fingerprint: &str) -> Result<bool, CodedError> {
+    let created = match fs::symlink_metadata(target) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            return Err(io_err(format!(
+                "Target `{}` is a symlink or not a directory.",
+                target.display()
+            )));
+        }
+        Ok(_) => false,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            fs_safe::ensure_safe_dir_all(target, true)
+                .map_err(|e| io_err(format!("Failed creating `{}`: {e}", target.display())))?;
+            true
+        }
+        Err(err) => {
+            return Err(io_err(format!(
+                "Failed inspecting `{}`: {err}",
+                target.display()
+            )));
+        }
+    };
+    match read_stamp(target) {
+        Some(existing) if existing == fingerprint => Ok(created),
+        Some(_) => Err(io_err(format!(
+            "Target `{}` belongs to another migration.",
+            target.display()
+        ))),
+        None => {
+            if !created {
+                let mut entries = fs::read_dir(target)
+                    .map_err(|e| io_err(format!("Failed reading `{}`: {e}", target.display())))?;
+                if entries.next().is_some() {
+                    return Err(io_err(format!(
+                        "Target `{}` is not empty and carries no matching migration stamp.",
+                        target.display()
+                    )));
+                }
+            }
+            if let Err(err) = write_stamp(target, fingerprint) {
+                if created {
+                    remove_tree(target, false);
+                }
+                return Err(err);
+            }
+            Ok(created)
+        }
+    }
+}
+
 /// Removes the stamp once the migration is complete; a leftover stamp is harmless.
 pub(super) fn clear_stamp(dir: &Path) {
     let _ = fs::remove_file(dir.join(STAMP_FILE));
+}
+
+fn write_stamp(dir: &Path, fingerprint: &str) -> Result<(), CodedError> {
+    let stamp = serde_json::to_vec(&Stamp {
+        source_fingerprint: fingerprint.to_string(),
+    })
+    .map_err(|e| io_err(format!("Failed encoding the migration stamp: {e}")))?;
+    fs::write(dir.join(STAMP_FILE), stamp)
+        .map_err(|e| io_err(format!("Failed writing the migration stamp: {e}")))
 }
 
 fn read_stamp(dir: &Path) -> Option<String> {

@@ -67,6 +67,12 @@ fn compare_values(actual: &FilterValue, op: CompareOp, expected: &FilterValue) -
             CompareOp::Ne => a != b,
             _ => false,
         },
+        (FilterValue::EnumSet(set), FilterValue::Enum(wanted)) => match op {
+            CompareOp::Eq | CompareOp::Has => set.contains(wanted),
+            CompareOp::Ne => !set.contains(wanted),
+            _ => false,
+        },
+        (FilterValue::EnumSet(set), FilterValue::Present) => !set.is_empty(),
         _ => false,
     }
 }

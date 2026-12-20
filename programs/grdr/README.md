@@ -27,6 +27,7 @@ More commands (run each with `--help`):
 
 | Command | What it does |
 | --- | --- |
+| `status [--json]` | Show what the daemon reports about itself: its version, the strictest Mode in effect, whether its rule bundle is current, the kill switch, the active packs and the state of each helper; a figure it does not report reads `unavailable` |
 | `run -- <command>` | Run a command with secrets stripped from its environment, contained by default |
 | `mcp-proxy -- <command>` | Wrap a stdio MCP server and judge each tool call |
 | `egress` | Show which outbound destinations this machine would use |

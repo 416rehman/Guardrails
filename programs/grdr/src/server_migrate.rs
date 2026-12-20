@@ -7,6 +7,8 @@ mod bus;
 mod copy;
 #[path = "server_migrate_jobs.rs"]
 mod jobs;
+#[path = "server_migrate_keys.rs"]
+mod keys;
 #[path = "server_migrate_lake.rs"]
 mod lake;
 #[path = "server_migrate_objects.rs"]
@@ -81,6 +83,9 @@ pub struct MigrateOptions<'a> {
     pub nats_url: Option<&'a str>,
     pub nats_credentials: Option<&'a str>,
     pub ca_pem: Option<&'a str>,
+    /// The cluster's Keys back end settings (`keys.config_file`); unset means a `local` root
+    /// key that moves into the cluster's state directory with the other state.
+    pub keys_config: Option<&'a str>,
     /// The cluster's shared outbox key (`storage.outbox.key_file`).
     pub outbox_key_file: Option<&'a Path>,
     pub dry_run: bool,
@@ -96,6 +101,7 @@ struct Plan {
     /// Read when `outbox_import` is set, and handed to the outbox import when the run
     /// connects.
     outbox_key: Option<AeadKey>,
+    keys: keys::PreparedKeys,
     layout: ClusterLayout,
     resume: bool,
     chunk_bytes: usize,
@@ -156,6 +162,11 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
     target::required_targets(profile, opts)?;
     let inventory = source::inspect_source(opts.from_data_dir)?;
     let layout = ClusterLayout::resolve(profile.as_str(), opts)?;
+    for (entry, path) in &inventory.entries {
+        if entry.migration == Migration::Keys {
+            keys::plan_entry(entry, path)?;
+        }
+    }
     for (dir, _) in layout.local_dirs() {
         if dirs_overlap(opts.from_data_dir, dir) {
             return Err(CodedError::new(
@@ -190,25 +201,26 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
     } else {
         None
     };
+    let key_bounds = state::KeyFileBounds {
+        deployment_key_set_bytes: usize::try_from(limits.server.keys.max_deployment_key_set_bytes)
+            .unwrap_or(usize::MAX),
+        root_key_bytes: grdr_keys::max_root_key_file_bytes(
+            limits.server.keys.max_root_key_versions,
+        ),
+    };
+    let keys = keys::prepare(opts.keys_config, limits.server.keys)?;
     let plan = Plan {
         profile,
         inventory,
         outbox,
         outbox_import,
         outbox_key,
+        keys,
         layout,
         resume: opts.resume,
         chunk_bytes: limits.server.relational.migration_copy_chunk_bytes,
         bus_batch: limits.server.relational.migration_bus_batch,
-        key_bounds: state::KeyFileBounds {
-            deployment_key_set_bytes: usize::try_from(
-                limits.server.keys.max_deployment_key_set_bytes,
-            )
-            .unwrap_or(usize::MAX),
-            root_key_bytes: grdr_keys::max_root_key_file_bytes(
-                limits.server.keys.max_root_key_versions,
-            ),
-        },
+        key_bounds,
     };
     copy::check_source_tables(plan.source(RELATIONAL_FILE)?)?;
     if matches!(plan.layout.lake, LakeTarget::Bucket(_))
@@ -291,7 +303,7 @@ fn write_targets(
             .raise_fence_floor(jobs::fence_floor(&plan.inventory)?)
             .map(|()| v)
     });
-    let verification = match copied {
+    let mut verification = match copied {
         Ok(v) => v,
         Err(err) => {
             staged.discard();
@@ -314,6 +326,15 @@ fn write_targets(
             ),
             "Inspect the target.",
         )));
+    }
+    // Last before the commit, so a run that stops earlier creates no root key and stores no
+    // wrapped server secret; once import begins, any generated root.key lives in state_dir.
+    match keys::import_into(plan, t, &staged) {
+        Ok(imported) => verification.extend(imported),
+        Err(err) => {
+            staged.discard();
+            return Err(incomplete(err));
+        }
     }
     staged.commit().map_err(incomplete)?;
     for org in orgs {
@@ -450,6 +471,12 @@ fn copy_everything(
             }
             // Keystore secrets are sealed to this host, and the lock file belongs to a
             // running server.
+            (Migration::Keys, _) => {
+                if targets.is_none() {
+                    verification.push(keys::plan_entry(entry, path)?);
+                }
+                continue;
+            }
             (Migration::Rows | Migration::HostBound | Migration::Runtime, _) => continue,
         };
         verification.push(state::copy_entry(
