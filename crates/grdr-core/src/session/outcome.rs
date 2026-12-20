@@ -45,6 +45,10 @@ fn map_risk_tag(tag: &str) -> Option<RiskAxisMapping> {
             ConfidentialityAxis::HoneytokenTouched,
             "honeytoken-touched",
         )),
+        "untrusted-web" => Some(RiskAxisMapping::Int(
+            IntegrityTaintAxis::UntrustedWeb,
+            "untrusted-web",
+        )),
         "untrusted-mcp" => Some(RiskAxisMapping::Int(
             IntegrityTaintAxis::UntrustedMcp,
             "untrusted-mcp",
@@ -147,11 +151,21 @@ pub(super) fn apply_executed_read_and_tag_labels(
                 state.taint.record_confidentiality(axis);
             }
             Some(RiskAxisMapping::Int(axis, lbl)) => {
+                if axis == IntegrityTaintAxis::UntrustedWeb {
+                    state.labels.insert(SessionLabel::UntrustedWebFetched);
+                }
                 state.extra_labels.insert(lbl.to_owned());
                 state.extra_labels.insert("untrusted-input".into());
                 state.taint.record_integrity_taint(axis);
             }
-            None => {}
+            None => {
+                let norm = tag.trim().to_ascii_lowercase().replace('_', "-");
+                if norm.starts_with("untrusted-") && norm.len() > "untrusted-".len() {
+                    state.extra_labels.insert(norm);
+                    state.extra_labels.insert("untrusted-input".into());
+                    state.extra_labels.insert("untrusted".into());
+                }
+            }
         }
     }
 

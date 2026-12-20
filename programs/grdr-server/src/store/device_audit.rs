@@ -12,6 +12,7 @@ use uuid::Uuid;
 use super::audit_actor::AuditActor;
 use super::audit_limiter::{Admission, WindowBounds};
 use super::audit_retention::AuditExpiry;
+use super::device_credentials::CredentialIssuer;
 use super::persistence::{EmbeddedStorage, KV_NAMESPACE_STATE};
 use super::{AppState, StoreData};
 
@@ -383,7 +384,10 @@ impl AppState {
                     credentials
                         .devices
                         .get(&entry.target)
-                        .map(|device| device.deployment_key_id.clone())
+                        .map(|device| match &device.issuer {
+                            CredentialIssuer::DeploymentKey(id) => id.clone(),
+                            CredentialIssuer::EnrolmentRule(id) => format!("rule:{id}"),
+                        })
                 })
                 .unwrap_or_else(|| entry.target.clone()),
             AuditLimitSubject::Source => {

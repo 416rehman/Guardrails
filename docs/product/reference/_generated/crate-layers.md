@@ -17,7 +17,7 @@ title: Workspace Crate Layers
 
 # Workspace Crate Layers (`contracts/architecture.toml`)
 
-Generated automatically from `contracts/architecture.toml` (73 registered crates).
+Generated automatically from `contracts/architecture.toml` (74 registered crates).
 
 | Layer | Crate |
 | --- | --- |

@@ -54,6 +54,8 @@ pub struct PolicyPack {
     pub version: String,
     pub channel: String,
     pub rules: Vec<PolicyRule>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub declared_reads: BTreeSet<String>,
     #[serde(default)]
     pub key_id: Option<String>,
     #[serde(default)]
