@@ -1287,8 +1287,7 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
     )
     .await;
     assert_eq!(st_cross_anchor, StatusCode::FORBIDDEN);
-    let (st_collide, collide_body, acme_collide_id) =
-        enrol_acme_hardware(&acme_app, &kp_def).await;
+    let (st_collide, collide_body, acme_collide_id) = enrol_acme_hardware(&acme_app, &kp_def).await;
     assert_eq!(st_collide, StatusCode::OK, "{collide_body}");
 
     // 7. ReenrolmentAllowed drops AL3 -> AL1, and Pseudonymous masks Agent.sponsor_id & includes meta

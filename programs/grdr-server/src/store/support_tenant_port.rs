@@ -81,10 +81,14 @@ impl TenantMaintenance {
             .all_open_apps()
             .into_iter()
             .find_map(|app| app.storage.clone())
-            .or_else(|| self.primary_storage.as_ref().and_then(std::sync::Weak::upgrade));
+            .or_else(|| {
+                self.primary_storage
+                    .as_ref()
+                    .and_then(std::sync::Weak::upgrade)
+            });
         let Some(storage) = storage else {
             return Ok(Ok(
-                "No event lake: this server keeps data in memory only".to_owned(),
+                "No event lake: this server keeps data in memory only".to_owned()
             ));
         };
         Ok(match storage.lake_manifest() {
