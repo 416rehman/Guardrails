@@ -4,16 +4,17 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::IpAddr;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ipnet::IpNet;
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, ClientBuilder, Method, Proxy, Response};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::EgressError;
 use crate::policy::EgressPolicy;
+use crate::retry_after::retry_after_from_headers;
 use crate::target::{PinnedTarget, pin_url};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,11 +98,7 @@ pub async fn send_pinned(
             "HTTP {http_status} redirect refused"
         )));
     }
-    let retry_after_secs = resp
-        .headers()
-        .get(RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok());
+    let retry_after_secs = retry_after_from_headers(resp.headers(), SystemTime::now());
     let headers = resp
         .headers()
         .iter()

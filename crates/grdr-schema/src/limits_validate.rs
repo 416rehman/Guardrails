@@ -33,6 +33,7 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     crate::limits_filter::validate_filter_limits(&cfg.filter)?;
     crate::limits_model::validate_model(&cfg.model)?;
     crate::limits_docs::validate_docs(&cfg.docs)?;
+    crate::limits_release_tuf::validate_release_tuf(&cfg.release_tuf)?;
     Ok(())
 }
 
@@ -371,6 +372,18 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             u64::try_from(s.operator.max_backup_drills).unwrap_or(u64::MAX),
             1,
             4_096,
+        ),
+        (
+            "server.operator.max_release_manifests",
+            u64::try_from(s.operator.max_release_manifests).unwrap_or(u64::MAX),
+            1,
+            4_096,
+        ),
+        (
+            "server.operator.max_release_manifest_bytes",
+            s.operator.max_release_manifest_bytes,
+            1_024,
+            16_777_216,
         ),
         (
             "server.operator.max_operator_note_chars",
