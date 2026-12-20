@@ -89,6 +89,7 @@ mod uplink;
 mod uplink_launch;
 mod uplink_transport;
 mod workspace_artifacts;
+mod workspace_cache;
 mod workspace_hash;
 mod workspace_routes;
 

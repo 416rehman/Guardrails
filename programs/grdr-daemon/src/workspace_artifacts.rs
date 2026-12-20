@@ -9,7 +9,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::mpsc::{SyncSender, sync_channel};
 
 use grdr_model::ArtifactEntry;
 use grdr_peer_os::OsLocalFs;
@@ -22,39 +21,12 @@ use grdr_wire::limits::embedded_limits;
 use jiff::Timestamp;
 
 use crate::state::DaemonState;
+pub(crate) use crate::workspace_cache::WorkspaceArtifactCache;
+use crate::workspace_cache::{InFlightGuard, WsScanJob, submit_scan_job};
 use crate::workspace_hash::{build_entry, collect_ws_skill_files};
 use crate::workspace_routes::{WorkspaceRouteSet, WsRoute, WsScanMode, load_workspace_route_set};
 
 static WORKSPACE_ROUTE_SET: OnceLock<WorkspaceRouteSet> = OnceLock::new();
-static WORKSPACE_WORKER: OnceLock<Option<SyncSender<WsScanJob>>> = OnceLock::new();
-
-struct WsScanJob {
-    state: DaemonState,
-    raw_path: PathBuf,
-    tentative_key: (PathBuf, String),
-    digest: String,
-    device_name: String,
-    now: Timestamp,
-    limits: WsScanLimits,
-}
-
-struct InFlightGuard<'a> {
-    state: &'a DaemonState,
-    keys: Vec<(PathBuf, String)>,
-}
-
-impl Drop for InFlightGuard<'_> {
-    fn drop(&mut self) {
-        if self.keys.is_empty() {
-            return;
-        }
-        if let Ok(mut guard) = self.state.inner.lock() {
-            for key in self.keys.drain(..) {
-                guard.workspace_artifacts.abandon(&key);
-            }
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WsScanLimits {
@@ -66,15 +38,6 @@ pub(crate) struct WsScanLimits {
     pub(crate) manifest_max_bytes: u64,
     pub(crate) max_referenced_files: usize,
     pub(crate) max_cache_entries: usize,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct WorkspaceArtifactCache {
-    entries: BTreeMap<(PathBuf, String), Vec<ArtifactEntry>>,
-    lru_order: VecDeque<(PathBuf, String)>,
-    in_flight: BTreeSet<(PathBuf, String)>,
-    #[cfg(test)]
-    pub(crate) scan_count: usize,
 }
 
 struct WsSkillFrame {
@@ -98,67 +61,6 @@ impl WsScanLimits {
             max_referenced_files: lim.discovery_artifact_max_referenced_files,
             max_cache_entries: lim.discovery_artifact_max_workspace_cache_entries,
         })
-    }
-}
-
-impl WorkspaceArtifactCache {
-    /// Marks `key` most-recently used when cached; returns `true` if cached.
-    pub(crate) fn touch(&mut self, key: &(PathBuf, String)) -> bool {
-        if !self.entries.contains_key(key) {
-            return false;
-        }
-        self.lru_order.retain(|existing| existing != key);
-        self.lru_order.push_back(key.clone());
-        true
-    }
-
-    pub(crate) fn try_begin(&mut self, key: &(PathBuf, String), max_in_flight: usize) -> bool {
-        if self.touch(key)
-            || self.in_flight.contains(key)
-            || self.in_flight.len() >= max_in_flight.max(1)
-        {
-            return false;
-        }
-        self.in_flight.insert(key.clone());
-        true
-    }
-
-    pub(crate) fn finish(
-        &mut self,
-        key: (PathBuf, String),
-        items: Vec<ArtifactEntry>,
-        max_entries: usize,
-    ) {
-        self.in_flight.remove(&key);
-        self.lru_order.retain(|existing| existing != &key);
-        while self.entries.len() >= max_entries.max(1) {
-            if let Some(evicted) = self.lru_order.pop_front() {
-                self.entries.remove(&evicted);
-            } else {
-                break;
-            }
-        }
-        self.lru_order.push_back(key.clone());
-        self.entries.insert(key, items);
-        #[cfg(test)]
-        {
-            self.scan_count = self.scan_count.saturating_add(1);
-        }
-    }
-
-    pub(crate) fn abandon(&mut self, key: &(PathBuf, String)) {
-        self.in_flight.remove(key);
-    }
-
-    pub(crate) fn merge_into(&self, target: &mut Vec<ArtifactEntry>) {
-        let mut seen: BTreeSet<String> = target.iter().map(|a| a.id.clone()).collect();
-        for items in self.entries.values() {
-            for item in items {
-                if seen.insert(item.id.clone()) {
-                    target.push(item.clone());
-                }
-            }
-        }
     }
 }
 
@@ -187,35 +89,15 @@ pub(crate) fn enqueue_session_workspace(state: &DaemonState, cwd: &str, now: Tim
         }
         guard.hostname.clone()
     };
-    let job = WsScanJob {
+    submit_scan_job(WsScanJob {
         state: state.clone(),
         raw_path,
-        tentative_key: tentative_key.clone(),
+        tentative_key,
         digest: route_set.digest_hex.clone(),
         device_name,
         now,
         limits,
-    };
-    let tx = WORKSPACE_WORKER.get_or_init(|| spawn_worker(limits.max_cache_entries.max(1)));
-    let queued = tx
-        .as_ref()
-        .is_some_and(|sender| sender.try_send(job).is_ok());
-    if !queued && let Ok(mut guard) = state.inner.lock() {
-        guard.workspace_artifacts.abandon(&tentative_key);
-    }
-}
-
-fn spawn_worker(queue_cap: usize) -> Option<SyncSender<WsScanJob>> {
-    let (tx, rx) = sync_channel::<WsScanJob>(queue_cap);
-    std::thread::Builder::new()
-        .name("grdr-ws-scan".into())
-        .spawn(move || {
-            for job in rx {
-                run_workspace_scan(job);
-            }
-        })
-        .ok()
-        .map(|_| tx)
+    });
 }
 
 /// Pure pre-OS gate rejecting UNC/device/network paths, relative paths, and root-adjacent dirs.
@@ -231,11 +113,8 @@ pub(crate) fn accept_workspace_cwd(cwd: &str) -> Option<PathBuf> {
     Some(raw_path.to_path_buf())
 }
 
-fn run_workspace_scan(job: WsScanJob) {
-    let mut inflight = InFlightGuard {
-        state: &job.state,
-        keys: vec![job.tentative_key],
-    };
+pub(crate) fn run_workspace_scan(job: WsScanJob) {
+    let mut inflight = InFlightGuard::new(&job.state, job.tentative_key);
     let Ok(canonical_ws) = OsLocalFs.canonicalize_dir(&job.raw_path) else {
         return;
     };
@@ -247,16 +126,8 @@ fn run_workspace_scan(job: WsScanJob) {
     }
     let route_set = WORKSPACE_ROUTE_SET.get_or_init(load_workspace_route_set);
     let canon_key = (canonical_ws.clone(), job.digest);
-    if inflight.keys.first() != Some(&canon_key) {
-        let claimed = job.state.inner.lock().is_ok_and(|mut guard| {
-            guard
-                .workspace_artifacts
-                .try_begin(&canon_key, job.limits.max_cache_entries)
-        });
-        if !claimed {
-            return;
-        }
-        inflight.keys.push(canon_key.clone());
+    if inflight.current_key() != Some(&canon_key) && !inflight.swap_to_canonical(&canon_key) {
+        return;
     }
     let found = scan_workspace_routes(
         &canonical_ws,
