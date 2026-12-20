@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! WSL2 guest helper. `grdr-wsl.dll` starts it inside the utility VM with
+//! WSL2 guest helper. `grdr_wsl.dll` starts it inside the utility VM with
 //! `--enroll-stdin --vsock-port <port> --timeout-ms <ms> --session-id <id>` and writes the
 //! single-use enrollment token to stdin. The helper forwards the token and the WSL session id
 //! to the host daemon in one `GWSL` frame over `AF_VSOCK`. Once the host accepted it, the
