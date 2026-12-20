@@ -11,7 +11,45 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::IpcError;
+use crate::unix_domain::UnixDomainLink;
+#[cfg(not(target_os = "linux"))]
 use crate::unix_domain_bind::set_fd_cloexec;
+use grdr_wire::frame::IpcFrameError;
+
+impl UnixDomainLink {
+    pub fn write_all_raw_until(&mut self, data: &[u8], deadline: Instant) -> Result<(), IpcError> {
+        self.write_all_cumulative_until(data, deadline)
+            .map_err(map_frame_err_to_ipc)
+    }
+
+    pub fn read_exact_raw_until(
+        &mut self,
+        buf: &mut [u8],
+        deadline: Instant,
+    ) -> Result<(), IpcError> {
+        let mut offset = 0usize;
+        while offset < buf.len() {
+            let Some(chunk) = buf.get_mut(offset..) else {
+                return Err(IpcError::Io("buffer offset out of bounds".to_owned()));
+            };
+            let n = self
+                .read_chunk_cumulative(chunk, deadline)
+                .map_err(map_frame_err_to_ipc)?;
+            if n == 0 {
+                return Err(IpcError::Io("unexpected EOF on IPC stream".to_owned()));
+            }
+            offset = offset.saturating_add(n);
+        }
+        Ok(())
+    }
+}
+
+fn map_frame_err_to_ipc(err: IpcFrameError) -> IpcError {
+    match err {
+        IpcFrameError::TimedOut { timeout_ms } => IpcError::DeadlineExceeded { timeout_ms },
+        other => IpcError::Io(other.to_string()),
+    }
+}
 
 /// Connects to a Unix domain socket without blocking past `deadline`, returning a blocking
 /// `UnixStream` with `FD_CLOEXEC` set.
@@ -30,18 +68,18 @@ pub fn connect_unix_deadline(path: &Path, deadline: Instant) -> Result<UnixStrea
             bytes.len()
         )));
     }
-    let timeout_ms = u64::try_from(
-        deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis(),
-    )
-    .unwrap_or(u64::MAX);
-    if timeout_ms == 0 {
+    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
         return Err(IpcError::DeadlineExceeded { timeout_ms: 0 });
-    }
+    };
+    let timeout_ms = u64::try_from(remaining.as_millis().max(1)).unwrap_or(u64::MAX);
+
+    #[cfg(target_os = "linux")]
+    let sock_type = libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+    #[cfg(not(target_os = "linux"))]
+    let sock_type = libc::SOCK_STREAM;
 
     // SAFETY: creates a fresh AF_UNIX stream fd owned immediately by OwnedFd below.
-    let raw_fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    let raw_fd = unsafe { libc::socket(libc::AF_UNIX, sock_type, 0) };
     if raw_fd < 0 {
         return Err(IpcError::Io(format!(
             "socket(AF_UNIX) failed: {}",
@@ -51,10 +89,13 @@ pub fn connect_unix_deadline(path: &Path, deadline: Instant) -> Result<UnixStrea
     // SAFETY: raw_fd is a valid uniquely owned descriptor returned by libc::socket.
     let owned = unsafe { OwnedFd::from_raw_fd(raw_fd) };
     let stream = UnixStream::from(owned);
-    set_fd_cloexec(&stream)?;
-    stream
-        .set_nonblocking(true)
-        .map_err(|err| IpcError::Io(format!("set nonblocking failed: {err}")))?;
+    #[cfg(not(target_os = "linux"))]
+    {
+        set_fd_cloexec(&stream)?;
+        stream
+            .set_nonblocking(true)
+            .map_err(|err| IpcError::Io(format!("set nonblocking failed: {err}")))?;
+    }
 
     addr.sun_family = libc::sa_family_t::try_from(libc::AF_UNIX)
         .map_err(|_| IpcError::Io("AF_UNIX family overflow".to_owned()))?;

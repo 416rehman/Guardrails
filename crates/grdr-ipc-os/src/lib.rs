@@ -15,6 +15,8 @@ pub mod unix_domain_connect;
 #[cfg(windows)]
 pub mod windows_pipe;
 #[cfg(windows)]
+mod windows_pipe_raw;
+#[cfg(windows)]
 pub mod windows_pipe_server;
 
 use grdr_model::CodedError;

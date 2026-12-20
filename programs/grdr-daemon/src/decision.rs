@@ -502,12 +502,12 @@ pub(crate) fn commit_outcome_and_queue_with_trust(
     }
     let spent_grants = if origin_may_spend_grants(origin, req) && !out.consumed_grant_ids.is_empty()
     {
+        let mut seen_ids = std::collections::BTreeSet::new();
         let all_valid = out.consumed_grant_ids.iter().all(|id| {
-            !guard.revoked_grant_ids.iter().any(|rev| rev == id)
+            seen_ids.insert(id.as_str())
+                && !guard.revoked_grant_ids.iter().any(|rev| rev == id)
                 && guard.grants.iter().any(|g| {
-                    g.grant_id == *id
-                        && (g.scope != grdr_model::GrantScope::Once
-                            || g.remaining_uses.is_some_and(|n| n > 0))
+                    g.grant_id == *id && g.is_active(now) && g.remaining_uses.is_none_or(|n| n > 0)
                 })
         });
         if all_valid {
@@ -2480,7 +2480,7 @@ mod tests {
             grant_id: active_id.clone(),
             rule_id: "rule.ask".to_owned(),
             session_id: "sess-r2".to_owned(),
-            device_id,
+            device_id: device_id.clone(),
             action_class: grdr_model::ActionClass::Exec,
             target_pattern: "echo ok".to_owned(),
             scope: grdr_model::GrantScope::Once,
@@ -2535,6 +2535,63 @@ mod tests {
                 .iter()
                 .any(|g| g.grant_id == active_id && g.remaining_uses == Some(1)),
             "unrevoked sibling grant must not be burned"
+        );
+
+        // Duplicate IDs and expired grants must also fail closed without spending.
+        let expired_id = "grant-expired-once".to_owned();
+        let past = jiff::Timestamp::from_second(now.as_second().saturating_sub(120)).expect("past");
+        let expired_at =
+            jiff::Timestamp::from_second(now.as_second().saturating_sub(60)).expect("expired");
+        guard.grants.push(grdr_model::Grant {
+            grant_id: expired_id.clone(),
+            rule_id: "rule.ask".to_owned(),
+            session_id: "sess-r2".to_owned(),
+            device_id,
+            action_class: grdr_model::ActionClass::Exec,
+            target_pattern: "echo ok".to_owned(),
+            scope: grdr_model::GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            granted_at: past,
+            expires_at: Some(expired_at),
+            remaining_uses: Some(1),
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        });
+        for bad_ids in [vec![active_id.clone(), active_id.clone()], vec![expired_id]] {
+            let bad_out = crate::decision_outcome::EngineOutcome {
+                verdict: WireVerdict::Allow,
+                rule_id: "rule.ask".to_owned(),
+                reason: "allowed by grant".to_owned(),
+                labels: Vec::new(),
+                floor_fallback: false,
+                degraded_reason: String::new(),
+                consumed_grant_ids: bad_ids,
+                authored_records: Vec::new(),
+                approval: None,
+                approval_denied: false,
+            };
+            let (bad_frame, bad_spent) = commit_outcome_and_queue(
+                &mut guard,
+                "att-r3",
+                &req,
+                bad_out,
+                now,
+                default_principal(),
+                DecisionOrigin::Interactive,
+                None,
+            )
+            .expect("commit fails closed cleanly");
+            assert_eq!(bad_frame.verdict, WireVerdict::Block as i32);
+            assert_eq!(bad_frame.rule_id, "system.invalid-grant-claim");
+            assert!(!bad_spent);
+        }
+        assert!(
+            guard
+                .grants
+                .iter()
+                .any(|g| g.grant_id == active_id && g.remaining_uses == Some(1)),
+            "duplicate claim must not burn the active grant"
         );
         drop(guard);
         let _ = std::fs::remove_dir_all(&base);

@@ -463,39 +463,6 @@ impl UnixDomainLink {
         use std::os::fd::AsFd;
         self.inner.stream().as_fd()
     }
-
-    pub fn write_all_raw_until(&mut self, data: &[u8], deadline: Instant) -> Result<(), IpcError> {
-        self.write_all_cumulative_until(data, deadline)
-            .map_err(map_frame_err_to_ipc)
-    }
-
-    pub fn read_exact_raw_until(
-        &mut self,
-        buf: &mut [u8],
-        deadline: Instant,
-    ) -> Result<(), IpcError> {
-        let mut offset = 0usize;
-        while offset < buf.len() {
-            let Some(chunk) = buf.get_mut(offset..) else {
-                return Err(IpcError::Io("buffer offset out of bounds".to_owned()));
-            };
-            let n = self
-                .read_chunk_cumulative(chunk, deadline)
-                .map_err(map_frame_err_to_ipc)?;
-            if n == 0 {
-                return Err(IpcError::Io("unexpected EOF on IPC stream".to_owned()));
-            }
-            offset = offset.saturating_add(n);
-        }
-        Ok(())
-    }
-}
-
-fn map_frame_err_to_ipc(err: IpcFrameError) -> IpcError {
-    match err {
-        IpcFrameError::TimedOut { timeout_ms } => IpcError::DeadlineExceeded { timeout_ms },
-        other => IpcError::Io(other.to_string()),
-    }
 }
 
 impl std::os::fd::AsRawFd for UnixDomainLink {
