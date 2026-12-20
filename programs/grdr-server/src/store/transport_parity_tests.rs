@@ -7,7 +7,7 @@ use grdr_ports::ProfileKind;
 use grdr_ports_testkit::transport_cases::{
     BACKEND_TRANSPORT_CASES, BackendTransportCase, DEPLOYMENT_CA_PEM,
 };
-use grdr_rel_postgres::CODE_PG_WIRE;
+use grdr_rel_postgres::CODE_PG_UNREACHABLE;
 use zeroize::Zeroizing;
 
 use super::{AppState, BackendTrust, SeedMode, StorageBackend, validate_backend_endpoints};
@@ -49,6 +49,7 @@ fn startup_judges_shared_backend_transport_cases() {
             ca_pem: Some(DEPLOYMENT_CA_PEM),
             bus_credentials: None,
             object_store_endpoint: case.object_store_endpoint,
+            keys_config: None,
         };
         let verdict = validate_backend_endpoints(
             case.profile,
@@ -72,7 +73,11 @@ fn startup_judges_shared_backend_transport_cases() {
         .err()
         .map(|err| err.code);
         // Accepted settings get as far as dialing 127.0.0.1:1, which nothing answers.
-        let expected = case.refusals.first().copied().unwrap_or(CODE_PG_WIRE);
+        let expected = case
+            .refusals
+            .first()
+            .copied()
+            .unwrap_or(CODE_PG_UNREACHABLE);
         assert_eq!(started.as_deref(), Some(expected), "{case:?}");
     }
     let _ = std::fs::remove_dir_all(&base);
@@ -84,6 +89,7 @@ fn embedded_start_ignores_backend_transport_rule() {
         ca_pem: None,
         bus_credentials: None,
         object_store_endpoint: Some("http://s3.example.test"),
+        keys_config: None,
     };
     assert!(
         AppState::init_with_boot_trust(

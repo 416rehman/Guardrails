@@ -3,30 +3,40 @@
 
 //! The last applied runtime settings revision, kept on local disk (`20-O-3`, `D-56`). A server
 //! that restarts while the relational store is unreachable starts on it instead of refusing to
-//! start. The file is replaced atomically and signed under a key derived from the server key, so
-//! a torn, edited or foreign file is refused rather than trusted.
+//! start. The snapshot holds non-secret operator configuration fields, replaced atomically and
+//! wrapped with authenticated encryption through the Keys back end (`KeyPort::root_wrap`, bound to
+//! `grdr:server:runtime-settings`), so a torn, edited, cross-purpose or foreign file is refused
+//! rather than trusted and no local `signing.key` is created on cluster replicas.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use grdr_crypto::{SigningKeypair, domain_sha256_digest, verify_bytes};
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
 use grdr_peer_os::PeerError;
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
 use grdr_peer_os::local_fs::atomic_write_private_in_verified_dir;
+use grdr_ports::{RootBinding, WrappedRootSecret};
 use grdr_rel_postgres::CODE_PG_UNREACHABLE;
 use serde::{Deserialize, Serialize};
 
 use super::operator_realm::RealmSource;
+use super::persistence::{SnapshotKey, SnapshotOpenError};
 use super::surfaces_types::{ConfigRevLifecycle, OperatorConfigSnapshot, OperatorGovernanceState};
 use super::{AppState, StorageBackend};
 
 pub(crate) const RUNTIME_SETTINGS_FILE: &str = "runtime-settings.json";
-const SIGNING_KEY_DOMAIN: &str = "grdr.operator.runtime-settings-key.v1";
-const SIGNATURE_DOMAIN: &str = "grdr.operator.runtime-settings.v1";
+const SNAPSHOT_BINDING_ORG: &str = "grdr:server:runtime-settings";
+const SNAPSHOT_KEY_VERSION: u32 = 1;
 const FORMAT_VERSION: u8 = 1;
+
+fn snapshot_binding() -> RootBinding<'static> {
+    RootBinding {
+        organisation: SNAPSHOT_BINDING_ORG,
+        kek_version: SNAPSHOT_KEY_VERSION,
+    }
+}
 
 /// The revision an operator last applied: what a restart without the relational store runs on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,18 +48,17 @@ pub(crate) struct AppliedRuntimeSettings {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Envelope {
     format: u8,
-    key_id: String,
-    payload: String,
-    signature: String,
+    wrapped: WrappedRootSecret,
 }
 
 /// The snapshot file of one state directory, and the revision it holds, so that recording the
 /// revision already on disk writes nothing.
 pub(crate) struct RuntimeSnapshotFile {
     path: PathBuf,
-    key: SigningKeypair,
+    snapshot_key: SnapshotKey,
     max_bytes: u64,
     written: Mutex<Option<AppliedRuntimeSettings>>,
 }
@@ -95,16 +104,21 @@ impl AppliedRuntimeSettings {
 }
 
 impl RuntimeSnapshots {
-    pub(crate) fn for_backend(
+    pub(in crate::store) fn for_backend(
         backend: &StorageBackend,
-        server_key: &SigningKeypair,
+        keys_config: Option<&str>,
+        snapshot_key: Option<SnapshotKey>,
         max_bytes: u64,
     ) -> Self {
         match backend {
             StorageBackend::Ha { state_dir, .. }
-            | StorageBackend::Distributed { state_dir, .. } => Self::Local(Arc::new(
-                RuntimeSnapshotFile::new(state_dir, server_key, max_bytes),
-            )),
+            | StorageBackend::Distributed { state_dir, .. } => {
+                let key = snapshot_key
+                    .unwrap_or_else(|| SnapshotKey::for_backend(state_dir, keys_config));
+                Self::Local(Arc::new(RuntimeSnapshotFile::new(
+                    state_dir, key, max_bytes,
+                )))
+            }
             StorageBackend::Memory | StorageBackend::Disk(_) => Self::Off,
         }
     }
@@ -184,13 +198,10 @@ impl RuntimeSnapshots {
 }
 
 impl RuntimeSnapshotFile {
-    fn new(state_dir: &Path, server_key: &SigningKeypair, max_bytes: u64) -> Self {
+    fn new(state_dir: &Path, snapshot_key: SnapshotKey, max_bytes: u64) -> Self {
         Self {
             path: state_dir.join(RUNTIME_SETTINGS_FILE),
-            key: SigningKeypair::from_seed(domain_sha256_digest(
-                SIGNING_KEY_DOMAIN,
-                server_key.seed_b64().as_bytes(),
-            )),
+            snapshot_key,
             max_bytes,
             written: Mutex::new(None),
         }
@@ -201,18 +212,16 @@ impl RuntimeSnapshotFile {
             return Ok(None);
         };
         let envelope: Envelope = serde_json::from_slice(&raw).map_err(|_| self.corrupt())?;
-        if envelope.format != FORMAT_VERSION || envelope.key_id != self.key.key_id() {
+        if envelope.format != FORMAT_VERSION {
             return Err(self.corrupt());
         }
-        verify_bytes(
-            &self.key.public_key_b64(),
-            SIGNATURE_DOMAIN,
-            envelope.payload.as_bytes(),
-            &envelope.signature,
-        )
-        .map_err(|_| self.corrupt())?;
-        let applied: AppliedRuntimeSettings =
-            serde_json::from_str(&envelope.payload).map_err(|_| self.corrupt())?;
+        let applied: AppliedRuntimeSettings = self
+            .snapshot_key
+            .open_json(&snapshot_binding(), &envelope.wrapped)
+            .map_err(|err| match err {
+                SnapshotOpenError::Corrupt => self.corrupt(),
+                SnapshotOpenError::Other(coded) => coded,
+            })?;
         if applied.revision_id.is_empty()
             || applied.config.revision_id != applied.revision_id
             || applied.config.version != applied.version
@@ -230,12 +239,13 @@ impl RuntimeSnapshotFile {
         if written.as_ref() == Some(applied) && self.path.exists() {
             return Ok(());
         }
-        let payload = serde_json::to_string(applied).map_err(|err| self.io(&err.to_string()))?;
+        let payload = serde_json::to_vec(applied).map_err(|err| self.io(&err.to_string()))?;
+        let wrapped = self
+            .snapshot_key
+            .seal_with_binding(&snapshot_binding(), &payload)?;
         let envelope = Envelope {
             format: FORMAT_VERSION,
-            key_id: self.key.key_id().to_owned(),
-            signature: self.key.sign_bytes(SIGNATURE_DOMAIN, payload.as_bytes()),
-            payload,
+            wrapped,
         };
         let bytes = serde_json::to_vec(&envelope).map_err(|err| self.io(&err.to_string()))?;
         atomic_write_private_in_verified_dir(&self.path, &bytes).map_err(|err| self.io(&err))?;
@@ -353,18 +363,46 @@ mod tests {
         dir
     }
 
-    fn file(dir: &Path, seed: u8) -> RuntimeSnapshotFile {
-        RuntimeSnapshotFile::new(dir, &SigningKeypair::from_seed([seed; 32]), 65_536)
+    fn keys_config(dir: &Path, root_name: &str) -> String {
+        serde_json::json!({
+            "backend": "local",
+            "key_file": dir.join(root_name).display().to_string(),
+        })
+        .to_string()
+    }
+
+    fn file(dir: &Path, root_name: &str) -> RuntimeSnapshotFile {
+        let config = keys_config(dir, root_name);
+        RuntimeSnapshotFile::new(dir, SnapshotKey::for_backend(dir, Some(&config)), 65_536)
+    }
+
+    fn flip_ciphertext(dir: &Path) {
+        let path = dir.join(RUNTIME_SETTINGS_FILE);
+        let mut envelope: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let ct = envelope["wrapped"]["ciphertext"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut bytes = ct.into_bytes();
+        let last = bytes.len() - 1;
+        bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
+        envelope["wrapped"]["ciphertext"] =
+            serde_json::Value::String(String::from_utf8(bytes).unwrap());
+        std::fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
     }
 
     #[test]
     fn the_applied_revision_round_trips_and_other_states_are_not_saved() {
         let dir = scratch("round-trip");
-        let snapshot = file(&dir, 1);
+        let snapshot = file(&dir, "root.key");
         assert_eq!(snapshot.load().unwrap(), None);
+        assert!(!dir.join("root.key").exists());
         let applied = AppliedRuntimeSettings::of(&governance(2)).unwrap();
         assert_eq!(applied.revision_id, "cfg-rev-2");
         snapshot.record(&applied).unwrap();
+        let raw = std::fs::read_to_string(dir.join(RUNTIME_SETTINGS_FILE)).unwrap();
+        assert!(!raw.contains("metadata-only"));
         assert_eq!(snapshot.load().unwrap(), Some(applied));
         let mut no_applied = governance(2);
         no_applied
@@ -376,30 +414,109 @@ mod tests {
     #[test]
     fn an_edited_file_is_refused() {
         let dir = scratch("edited");
-        let snapshot = file(&dir, 1);
+        let snapshot = file(&dir, "root.key");
         snapshot
             .record(&AppliedRuntimeSettings::of(&governance(2)).unwrap())
             .unwrap();
-        let text = std::fs::read_to_string(dir.join(RUNTIME_SETTINGS_FILE)).unwrap();
-        let widened = text.replace("metadata-only", "metadata-and-signals");
-        assert_ne!(text, widened);
-        std::fs::write(dir.join(RUNTIME_SETTINGS_FILE), widened).unwrap();
-        assert_eq!(file(&dir, 1).load().unwrap_err().code, CODE_STORE_CORRUPT);
+        flip_ciphertext(&dir);
+        assert_eq!(
+            file(&dir, "root.key").load().unwrap_err().code,
+            CODE_STORE_CORRUPT
+        );
     }
 
     #[test]
-    fn a_file_signed_by_another_server_is_refused() {
+    fn a_file_wrapped_by_another_root_key_is_refused() {
         let dir = scratch("foreign");
-        file(&dir, 1)
+        file(&dir, "root-a.key")
             .record(&AppliedRuntimeSettings::of(&governance(2)).unwrap())
             .unwrap();
-        assert_eq!(file(&dir, 2).load().unwrap_err().code, CODE_STORE_CORRUPT);
+        let other = file(&dir, "root-b.key");
+        other.snapshot_key.init_port_for_test().unwrap();
+        assert_eq!(other.load().unwrap_err().code, CODE_STORE_CORRUPT);
+    }
+
+    #[test]
+    fn a_cross_purpose_wrapped_blob_is_refused() {
+        let dir = scratch("cross-purpose");
+        let config = keys_config(&dir, "root.key");
+        let key = SnapshotKey::for_backend(&dir, Some(&config));
+        let applied = AppliedRuntimeSettings::of(&governance(2)).unwrap();
+        let payload = serde_json::to_vec(&applied).unwrap();
+        let wrong_binding = RootBinding {
+            organisation: "grdr:server:signing-key",
+            kek_version: 1,
+        };
+        let wrapped = key.seal_with_binding(&wrong_binding, &payload).unwrap();
+        let envelope = Envelope {
+            format: FORMAT_VERSION,
+            wrapped,
+        };
+        std::fs::write(
+            dir.join(RUNTIME_SETTINGS_FILE),
+            serde_json::to_vec(&envelope).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            file(&dir, "root.key").load().unwrap_err().code,
+            CODE_STORE_CORRUPT
+        );
+    }
+
+    #[test]
+    fn a_legacy_or_wrong_version_envelope_is_refused() {
+        let dir = scratch("version");
+        let snapshot = file(&dir, "root.key");
+        snapshot
+            .record(&AppliedRuntimeSettings::of(&governance(2)).unwrap())
+            .unwrap();
+        let mut wrong_ver: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(RUNTIME_SETTINGS_FILE)).unwrap())
+                .unwrap();
+        wrong_ver["format"] = serde_json::json!(2);
+        std::fs::write(
+            dir.join(RUNTIME_SETTINGS_FILE),
+            serde_json::to_vec(&wrong_ver).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            file(&dir, "root.key").load().unwrap_err().code,
+            CODE_STORE_CORRUPT
+        );
+
+        let legacy = serde_json::json!({
+            "format": 1,
+            "key_id": "k1",
+            "payload": "{}",
+            "signature": "sig",
+        });
+        std::fs::write(
+            dir.join(RUNTIME_SETTINGS_FILE),
+            serde_json::to_vec(&legacy).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            file(&dir, "root.key").load().unwrap_err().code,
+            CODE_STORE_CORRUPT
+        );
+    }
+
+    #[test]
+    fn a_missing_root_key_fails_closed_without_creating_one() {
+        let dir = scratch("missing-root");
+        file(&dir, "root.key")
+            .record(&AppliedRuntimeSettings::of(&governance(2)).unwrap())
+            .unwrap();
+        let root_path = dir.join("root.key");
+        std::fs::remove_file(&root_path).unwrap();
+        assert!(file(&dir, "root.key").load().is_err());
+        assert!(!root_path.exists());
     }
 
     #[test]
     fn a_truncated_or_oversized_file_is_refused() {
         let dir = scratch("truncated");
-        let snapshot = file(&dir, 1);
+        let snapshot = file(&dir, "root.key");
         snapshot
             .record(&AppliedRuntimeSettings::of(&governance(2)).unwrap())
             .unwrap();
@@ -408,14 +525,16 @@ mod tests {
         std::fs::write(dir.join(RUNTIME_SETTINGS_FILE), &bytes[..half]).unwrap();
         assert_eq!(snapshot.load().unwrap_err().code, CODE_STORE_CORRUPT);
         std::fs::write(dir.join(RUNTIME_SETTINGS_FILE), &bytes).unwrap();
-        let small = RuntimeSnapshotFile::new(&dir, &SigningKeypair::from_seed([1; 32]), 16);
+        let config = keys_config(&dir, "root.key");
+        let small =
+            RuntimeSnapshotFile::new(&dir, SnapshotKey::for_backend(&dir, Some(&config)), 16);
         assert_eq!(small.load().unwrap_err().code, CODE_STORE_CORRUPT);
     }
 
     #[test]
     fn recording_recreates_a_missing_file_and_skips_rewriting_an_existing_one() {
         let dir = scratch("idempotent");
-        let snapshot = file(&dir, 1);
+        let snapshot = file(&dir, "root.key");
         let path = dir.join(RUNTIME_SETTINGS_FILE);
         let applied = AppliedRuntimeSettings::of(&governance(2)).unwrap();
         snapshot.record(&applied).unwrap();
@@ -438,9 +557,9 @@ mod tests {
     }
 
     #[test]
-    fn a_signed_snapshot_with_mismatched_fields_is_refused() {
+    fn a_wrapped_snapshot_with_mismatched_fields_is_refused() {
         let dir = scratch("inconsistent");
-        let snapshot = file(&dir, 1);
+        let snapshot = file(&dir, "root.key");
         let mut bad = AppliedRuntimeSettings::of(&governance(2)).unwrap();
         bad.config.revision_id = "cfg-rev-99".to_owned();
         snapshot.record(&bad).unwrap();
@@ -459,8 +578,7 @@ mod tests {
 
     #[test]
     fn only_the_cluster_profiles_keep_a_snapshot() {
-        let key = SigningKeypair::from_seed([1; 32]);
-        let off = RuntimeSnapshots::for_backend(&StorageBackend::Memory, &key, 65_536);
+        let off = RuntimeSnapshots::for_backend(&StorageBackend::Memory, None, None, 65_536);
         assert!(matches!(off, RuntimeSnapshots::Off));
         let ha = StorageBackend::Ha {
             postgres_dsn: grdr_crypto::Zeroizing::new(String::new()),
@@ -468,7 +586,7 @@ mod tests {
             state_dir: PathBuf::from("state"),
         };
         assert!(matches!(
-            RuntimeSnapshots::for_backend(&ha, &key, 65_536),
+            RuntimeSnapshots::for_backend(&ha, None, None, 65_536),
             RuntimeSnapshots::Local(_)
         ));
     }

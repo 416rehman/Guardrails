@@ -46,37 +46,6 @@ impl AppState {
         let policy = backend.transport_policy()?;
 
         let now = Timestamp::now();
-        let signing_key = match &backend {
-            StorageBackend::Disk(dir) => load_or_create_keypair(
-                &dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
-            )
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed initializing server signing key: {e}"),
-                    "Verify write permissions in --data-dir.",
-                )
-            })?,
-            StorageBackend::Ha { state_dir, .. }
-            | StorageBackend::Distributed { state_dir, .. } => load_or_create_keypair(
-                &state_dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
-            )
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed initializing server signing key: {e}"),
-                    "Verify write permissions in state directory.",
-                )
-            })?,
-            StorageBackend::Memory => SigningKeypair::generate().map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed generating ephemeral signing key: {e}"),
-                    "Check OS entropy availability.",
-                )
-            })?,
-        };
-
         let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
             CodedError::new(
                 CODE_STORE_IO,
@@ -84,15 +53,29 @@ impl AppState {
                 "Restore contracts/limits.toml.",
             )
         })?;
-        let runtime_snapshots = RuntimeSnapshots::for_backend(
-            &backend,
-            &signing_key,
-            limits.server.operator.boot_file_max_bytes,
-        );
-        let (storage, without_store) = match EmbeddedStorage::open_backend(&backend, policy, trust)
-        {
-            Ok(storage) => (storage.map(Arc::new), None),
-            Err(err) => (None, Some(runtime_snapshots.resume_without_store(err)?)),
+        let opened = open_signing_key_and_storage(&backend, policy, trust);
+        let (signing_key, storage, runtime_snapshots, without_store) = match opened {
+            Ok(opened) => {
+                let snapshots = RuntimeSnapshots::for_backend(
+                    &backend,
+                    trust.keys_config,
+                    opened.snapshot_key,
+                    limits.server.operator.boot_file_max_bytes,
+                );
+                (opened.signing_key, opened.storage, snapshots, None)
+            }
+            Err(err) => {
+                let snapshots = RuntimeSnapshots::for_backend(
+                    &backend,
+                    trust.keys_config,
+                    None,
+                    limits.server.operator.boot_file_max_bytes,
+                );
+                let resumed = snapshots.resume_without_store(err)?;
+                // Only management /livez and /readyz run in this mode (startup_degraded.rs);
+                // nothing signs tokens, receipts, bundles or check-in replies with this key.
+                (ephemeral_signing_key()?, None, snapshots, Some(resumed))
+            }
         };
 
         let schema_version = storage
@@ -120,8 +103,11 @@ impl AppState {
                 defaults.config.install.recommended_profile.clone();
         }
         let signed_essentials = integrity::normalize_restored_packs(&signing_key, &mut data)?;
-        if let Some(respond) =
-            surfaces_respond_store::load_persisted_respond(&backend, &signing_key)?
+        // Degraded boot uses an ephemeral signing key, so skip respond-ops.json sealed under the
+        // cluster key rather than failing on key_id mismatch; management probes never read it.
+        if without_store.is_none()
+            && let Some(respond) =
+                surfaces_respond_store::load_persisted_respond(&backend, &signing_key)?
         {
             data.respond = respond;
         }
