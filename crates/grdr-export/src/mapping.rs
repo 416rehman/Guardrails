@@ -39,7 +39,8 @@ const NATIVE_DIALECT: &str = "native";
 const TEXT_FIELD_SEPARATOR: char = ',';
 const LIST_MARKER: &str = "[]";
 
-static EMBEDDED_MANIFESTS: OnceLock<Vec<ExportMappingManifest>> = OnceLock::new();
+static EMBEDDED_MANIFESTS: OnceLock<Result<Vec<ExportMappingManifest>, ExportError>> =
+    OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MappingSchemaRef {
@@ -60,7 +61,9 @@ pub struct ExportMappingManifest {
     pub field_bindings: BTreeMap<String, String>,
     /// Record fields that carry agent-written text and so are redacted before they leave.
     pub redacted_text_fields: Vec<String>,
-    /// Record fields holding multi-line source text whose newlines and length are kept.
+    /// Free-text metadata fields withheld under `MetadataOnly` and secret-scrubbed otherwise.
+    pub free_text_fields: Vec<String>,
+    /// Exact JSON paths holding multi-line source text whose newlines and bounded length are kept.
     pub multiline_fields: Vec<String>,
     pub ocsf: OcsfTables,
 }
@@ -98,6 +101,7 @@ impl ExportMappingManifest {
             cef_severities: scalar_map(&root, "cef_severities")?,
             field_bindings: scalar_map(&root, "field_bindings")?,
             redacted_text_fields: text_list("redacted_text_fields"),
+            free_text_fields: text_list("free_text_fields"),
             multiline_fields: text_list("multiline_fields"),
             ocsf: OcsfTables::from_tree(&root)?,
         })
@@ -161,16 +165,22 @@ fn scalar_map<T: FromStr>(
         .collect()
 }
 
-#[must_use]
-pub fn embedded_mapping_manifests() -> &'static [ExportMappingManifest] {
+/// Parses and caches all embedded mapping manifests, failing with `GRDR-EXP-0007` if any fails.
+pub fn try_embedded_mapping_manifests() -> Result<&'static [ExportMappingManifest], ExportError> {
     EMBEDDED_MANIFESTS
         .get_or_init(|| {
             EMBEDDED_SOURCES
                 .iter()
-                .filter_map(|source| ExportMappingManifest::from_yaml(source).ok())
+                .map(|source| ExportMappingManifest::from_yaml(source))
                 .collect()
         })
-        .as_slice()
+        .as_deref()
+        .map_err(Clone::clone)
+}
+
+#[must_use]
+pub fn embedded_mapping_manifests() -> &'static [ExportMappingManifest] {
+    try_embedded_mapping_manifests().unwrap_or(&[])
 }
 
 #[must_use]
@@ -178,7 +188,15 @@ pub fn find_mapping_manifest(
     dialect: &str,
     version_prefix: Option<&str>,
 ) -> Option<&'static ExportMappingManifest> {
-    embedded_mapping_manifests().iter().find(|m| {
+    find_in(embedded_mapping_manifests(), dialect, version_prefix)
+}
+
+fn find_in<'a>(
+    manifests: &'a [ExportMappingManifest],
+    dialect: &str,
+    version_prefix: Option<&str>,
+) -> Option<&'a ExportMappingManifest> {
+    manifests.iter().find(|m| {
         m.dialect.eq_ignore_ascii_case(dialect)
             && version_prefix.is_none_or(|vp| m.version.starts_with(vp))
     })
@@ -186,13 +204,13 @@ pub fn find_mapping_manifest(
 
 /// The OCSF 1.9 manifest every OCSF record is written from.
 pub fn ocsf_manifest() -> Result<&'static ExportMappingManifest, ExportError> {
-    find_mapping_manifest(OCSF_DIALECT, Some("1.9"))
+    find_in(try_embedded_mapping_manifests()?, OCSF_DIALECT, Some("1.9"))
         .ok_or_else(|| ExportError::Mapping("the OCSF 1.9 mapping manifest is missing".to_owned()))
 }
 
 /// The manifest of the native record form, which names the fields that hold agent-written text.
 pub fn native_manifest() -> Result<&'static ExportMappingManifest, ExportError> {
-    find_mapping_manifest(NATIVE_DIALECT, None)
+    find_in(try_embedded_mapping_manifests()?, NATIVE_DIALECT, None)
         .ok_or_else(|| ExportError::Mapping("the native mapping manifest is missing".to_owned()))
 }
 

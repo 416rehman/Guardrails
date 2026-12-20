@@ -9,11 +9,13 @@ use grdr_model::{
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
-use crate::ocsf::{ExportPerson, ExportedAction, OcsfContext, OcsfSubject, map_ocsf};
+use crate::ocsf::{
+    ExportPerson, ExportedAction, ExportedAudit, OcsfContext, OcsfSubject, map_ocsf,
+};
 use crate::ocsf_facts::ValueName;
 use crate::ocsf_schema_check::validate_event;
 use crate::redaction::{RedactionPolicy, embedded_brand_identity};
-use crate::{embedded_mapping_manifests, ocsf_manifest};
+use crate::{ExportMappingManifest, ocsf_manifest, try_embedded_mapping_manifests};
 
 const ALL_ACTION_CLASSES: [ActionClass; 15] = [
     ActionClass::Exec,
@@ -128,8 +130,8 @@ fn finding(lifecycle: FindingLifecycle) -> Finding {
     }
 }
 
-fn audit(change: Option<PolicyAuditChange>) -> AuditEntry {
-    AuditEntry {
+fn audit(change: Option<PolicyAuditChange>) -> ExportedAudit {
+    let entry = AuditEntry {
         id: "aud-1".into(),
         timestamp: Timestamp::UNIX_EPOCH,
         kind: "policy.rule.mode_updated".into(),
@@ -138,7 +140,15 @@ fn audit(change: Option<PolicyAuditChange>) -> AuditEntry {
         target: "essentials.test".into(),
         org_id: None,
         policy_change: change.map(Box::new),
-    }
+    };
+    ExportedAudit::new(
+        entry,
+        ExportPerson::Named {
+            uid: "admin@example.com".into(),
+            name: None,
+        },
+        ExportPerson::Unattributed,
+    )
 }
 
 fn change(before: bool, after: bool) -> PolicyAuditChange {
@@ -186,7 +196,12 @@ fn assert_valid(event: &Value) {
 
 #[test]
 fn every_embedded_mapping_file_loads() {
-    assert_eq!(embedded_mapping_manifests().len(), 8);
+    assert_eq!(
+        try_embedded_mapping_manifests()
+            .expect("embedded manifests")
+            .len(),
+        8
+    );
     assert!(ocsf_manifest().is_ok());
 }
 
@@ -374,11 +389,28 @@ fn text_an_agent_wrote_is_redacted_in_every_class() {
     hostile.target = SECRET.into();
     let event = map(&OcsfSubject::Finding(&hostile), RedactionPolicy::StrictP8);
     assert!(!event.to_string().contains("sk-live"));
-    let mut entry = audit(None);
+    let mut entry = AuditEntry {
+        id: "aud-1".into(),
+        timestamp: Timestamp::UNIX_EPOCH,
+        kind: "policy.rule.mode_updated".into(),
+        actor: "admin@example.com".into(),
+        summary: SECRET.into(),
+        target: SECRET.into(),
+        org_id: None,
+        policy_change: None,
+    };
     entry.summary = SECRET.into();
-    entry.target = SECRET.into();
-    let event = map(&OcsfSubject::Audit(&entry), RedactionPolicy::StrictP8);
+    let exported = ExportedAudit::new(
+        entry,
+        ExportPerson::Pseudonym {
+            pseudonym: "prn_admin".into(),
+        },
+        ExportPerson::Unattributed,
+    );
+    let event = map(&OcsfSubject::Audit(&exported), RedactionPolicy::StrictP8);
     assert!(!event.to_string().contains("sk-live"));
+    assert!(!event.to_string().contains("admin@example.com"));
+    assert_eq!(event["actor"]["user"]["uid"], "prn_admin");
 }
 
 #[test]
@@ -508,4 +540,72 @@ fn the_schema_check_rejects_what_the_schema_forbids() {
     let mut bad_type = valid;
     bad_type["actor"]["user"]["uid"] = json!(7);
     assert!(validate_event(&bad_type).is_err());
+}
+
+#[test]
+fn deserialising_exported_wrappers_clears_raw_identity_fields() {
+    let raw_action = serde_json::to_value(named_action(ActionClass::Exec, "ls")).expect("json");
+    let mut poisoned = raw_action;
+    poisoned["attempt"]["user_id"] = json!("raw-user-id");
+    poisoned["attempt"]["user_display"] = json!("Raw Name");
+    let decoded: ExportedAction = serde_json::from_value(poisoned).expect("decode");
+    assert_eq!(decoded.attempt().user_id, None);
+    assert_eq!(decoded.attempt().user_display, None);
+
+    let mut raw_audit = serde_json::to_value(audit(Some(change(true, true)))).expect("json");
+    raw_audit["entry"]["actor"] = json!("raw-admin@example.com");
+    raw_audit["entry"]["policy_change"]["approver"] = json!("raw-approver@example.com");
+    let decoded: ExportedAudit = serde_json::from_value(raw_audit).expect("decode");
+    assert!(decoded.entry().actor.is_empty());
+    assert_eq!(
+        decoded
+            .entry()
+            .policy_change
+            .as_deref()
+            .and_then(|c| c.approver.as_deref()),
+        None
+    );
+}
+
+#[test]
+fn bad_field_bindings_and_invalid_literal_json_are_rejected() {
+    let bad_binding = "\
+schema: grdr.export-mapping.v1
+dialect: ocsf
+version: 1.9.0
+mapping_rev: bad@r1
+classes:
+  c:
+    class_uid: 1007
+    class_name: Process Activity
+    category_uid: 1
+    category_name: System Activity
+    activities:
+      launch:
+        id: 1
+        name: Launch
+    fields:
+      \"process.uid\": nonexistent_field
+";
+    assert!(ExportMappingManifest::from_yaml(bad_binding).is_err());
+
+    let bad_literal = "\
+schema: grdr.export-mapping.v1
+dialect: ocsf
+version: 1.9.0
+mapping_rev: bad@r2
+classes:
+  c:
+    class_uid: 1007
+    class_name: Process Activity
+    category_uid: 1
+    category_name: System Activity
+    activities:
+      launch:
+        id: 1
+        name: Launch
+    fields:
+      \"file.type_id\": \"literal:{not-json}\"
+";
+    assert!(ExportMappingManifest::from_yaml(bad_literal).is_err());
 }

@@ -21,6 +21,7 @@ pub(crate) const MODEL_KEYS: &[&str] = &[
     "key_purposes",
     "server_tls_pins",
     "attempt_workload_field_bytes",
+    "cedar_rule_max_chars",
 ];
 
 /// Bounds enforced by `grdr-model` when converting API and proto messages.
@@ -43,6 +44,8 @@ pub struct ModelRepeatedItemLimits {
     pub server_tls_pins: u64,
     /// Bytes of each field of an attempt's Kubernetes workload identity.
     pub attempt_workload_field_bytes: u64,
+    /// Characters allowed in a single Cedar policy rule source.
+    pub cedar_rule_max_chars: u64,
 }
 
 pub(crate) fn parse_model(sections: &SectionMap<'_>) -> Result<ModelLimits, LimitsError> {
@@ -59,6 +62,7 @@ pub(crate) fn parse_model(sections: &SectionMap<'_>) -> Result<ModelLimits, Limi
             key_purposes: req_u64(sections, s, "key_purposes")?,
             server_tls_pins: req_u64(sections, s, "server_tls_pins")?,
             attempt_workload_field_bytes: req_u64(sections, s, "attempt_workload_field_bytes")?,
+            cedar_rule_max_chars: req_u64(sections, s, "cedar_rule_max_chars")?,
         },
     })
 }
@@ -97,6 +101,10 @@ pub(crate) fn validate_model(model: &ModelLimits) -> Result<(), LimitsError> {
             "model.max_repeated_items.attempt_workload_field_bytes",
             m.attempt_workload_field_bytes,
         ),
+        (
+            "model.max_repeated_items.cedar_rule_max_chars",
+            m.cedar_rule_max_chars,
+        ),
     ] {
         ensure_positive_u64(key, value)?;
     }
@@ -127,6 +135,7 @@ mod tests {
             |l: &mut LimitsConfig| l.model.max_repeated_items.key_purposes = 0,
             |l: &mut LimitsConfig| l.model.max_repeated_items.server_tls_pins = 0,
             |l: &mut LimitsConfig| l.model.max_repeated_items.attempt_workload_field_bytes = 0,
+            |l: &mut LimitsConfig| l.model.max_repeated_items.cedar_rule_max_chars = 0,
         ] {
             let mut bad = good.clone();
             mutate(&mut bad);

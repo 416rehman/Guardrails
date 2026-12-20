@@ -7,7 +7,7 @@
 //! are applied here, before serialisation, and cannot be skipped by a caller.
 
 use grdr_model::{ActionAttempt, AuditEntry, DecisionReceipt, Finding};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::ExportError;
@@ -29,12 +29,21 @@ pub enum ExportPerson {
     Pseudonym { pseudonym: String },
 }
 
-/// An attempt as it is exported: the person lives in `person`, so the attempt's own user fields
-/// are cleared on the way in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// An attempt as it is exported: the person lives in `person`, and the attempt's own user fields
+/// are cleared on construction and deserialisation so raw identity cannot leak through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExportedAction {
-    pub attempt: ActionAttempt,
-    pub person: ExportPerson,
+    attempt: ActionAttempt,
+    person: ExportPerson,
+}
+
+/// An audit entry as it is exported: the actor and policy-change approver live in `actor` and
+/// `approver`, and the entry's raw fields are cleared on construction and deserialisation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExportedAudit {
+    entry: AuditEntry,
+    actor: ExportPerson,
+    approver: ExportPerson,
 }
 
 pub enum OcsfSubject<'a> {
@@ -46,7 +55,7 @@ pub enum OcsfSubject<'a> {
     /// A decision whose attempt is no longer known.
     Decision(&'a DecisionReceipt),
     Finding(&'a Finding),
-    Audit(&'a AuditEntry),
+    Audit(&'a ExportedAudit),
 }
 
 pub struct OcsfContext<'a> {
@@ -55,12 +64,99 @@ pub struct OcsfContext<'a> {
     pub redaction: RedactionPolicy,
 }
 
+#[derive(Deserialize)]
+struct RawExportedAction {
+    attempt: ActionAttempt,
+    person: ExportPerson,
+}
+
+#[derive(Deserialize)]
+struct RawExportedAudit {
+    entry: AuditEntry,
+    actor: ExportPerson,
+    approver: ExportPerson,
+}
+
 impl ExportedAction {
     #[must_use]
     pub fn new(mut attempt: ActionAttempt, person: ExportPerson) -> Self {
         attempt.user_id = None;
         attempt.user_display = None;
         Self { attempt, person }
+    }
+
+    #[must_use]
+    pub fn attempt(&self) -> &ActionAttempt {
+        &self.attempt
+    }
+
+    #[must_use]
+    pub fn person(&self) -> &ExportPerson {
+        &self.person
+    }
+}
+
+impl<'de> Deserialize<'de> for ExportedAction {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawExportedAction::deserialize(deserializer)?;
+        Ok(Self::new(raw.attempt, raw.person))
+    }
+}
+
+impl ExportedAudit {
+    #[must_use]
+    pub fn new(mut entry: AuditEntry, actor: ExportPerson, approver: ExportPerson) -> Self {
+        entry.actor.clear();
+        if let Some(change) = entry.policy_change.as_deref_mut() {
+            change.approver = None;
+        }
+        Self {
+            entry,
+            actor,
+            approver,
+        }
+    }
+
+    #[must_use]
+    pub fn entry(&self) -> &AuditEntry {
+        &self.entry
+    }
+
+    #[must_use]
+    pub fn actor(&self) -> &ExportPerson {
+        &self.actor
+    }
+
+    #[must_use]
+    pub fn approver(&self) -> &ExportPerson {
+        &self.approver
+    }
+
+    /// Returns a copy carrying the masked actor and approver values for native JSONL export.
+    #[must_use]
+    pub fn masked_entry(&self) -> AuditEntry {
+        let mut entry = self.entry.clone();
+        entry.actor = person_label(&self.actor);
+        if let Some(change) = entry.policy_change.as_deref_mut() {
+            change.approver = (!matches!(self.approver, ExportPerson::Unattributed))
+                .then(|| person_label(&self.approver));
+        }
+        entry
+    }
+}
+
+impl<'de> Deserialize<'de> for ExportedAudit {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawExportedAudit::deserialize(deserializer)?;
+        Ok(Self::new(raw.entry, raw.actor, raw.approver))
+    }
+}
+
+fn person_label(person: &ExportPerson) -> String {
+    match person {
+        ExportPerson::Unattributed => String::new(),
+        ExportPerson::Named { uid, .. } => uid.clone(),
+        ExportPerson::Pseudonym { pseudonym } => pseudonym.clone(),
     }
 }
 
@@ -141,7 +237,7 @@ fn render(
             event.insert(name.to_owned(), value);
         }
     }
-    bind_class_fields(&mut event, route.class, facts);
+    bind_class_fields(&mut event, route.class, facts)?;
     Ok(Value::Object(event))
 }
 
@@ -164,16 +260,32 @@ fn metadata(facts: &Facts, manifest: &ExportMappingManifest, ctx: &OcsfContext<'
     metadata
 }
 
-fn bind_class_fields(event: &mut Map<String, Value>, class: &OcsfClass, facts: &Facts) {
+fn bind_class_fields(
+    event: &mut Map<String, Value>,
+    class: &OcsfClass,
+    facts: &Facts,
+) -> Result<(), ExportError> {
     for (path, source) in &class.fields {
         let value = match source.strip_prefix(LITERAL_PREFIX) {
-            Some(literal) => serde_json::from_str(literal).ok(),
-            None => ValueName::parse(source)
-                .and_then(|name| facts.values.get(&name))
-                .map(|text| json!(text)),
+            Some(literal) => Some(serde_json::from_str(literal).map_err(|err| {
+                mapping_error(format!(
+                    "class `{}` field `{path}` has invalid literal JSON: {err}",
+                    class.class_name
+                ))
+            })?),
+            None => {
+                let name = ValueName::parse(source).ok_or_else(|| {
+                    mapping_error(format!(
+                        "class `{}` field `{path}` names unknown value `{source}`",
+                        class.class_name
+                    ))
+                })?;
+                facts.values.get(&name).map(|text| json!(text))
+            }
         };
         if let Some(value) = value {
             insert_dotted_value(event, path, value);
         }
     }
+    Ok(())
 }

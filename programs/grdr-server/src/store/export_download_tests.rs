@@ -5,29 +5,40 @@ use std::collections::BTreeSet;
 
 use grdr_export::redaction::RedactionPolicy;
 use grdr_model::{
-    ActionAttempt, ActionClass, AuditEntry, ControlPoint, DecisionReceipt, Finding, FindingClass,
-    FindingLifecycle, FindingSeverity, IdentityMode, Mode, ProvenanceSource, SpanKind, Verdict,
+    ActionAttempt, ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry,
+    ControlPoint, DecisionReceipt, Finding, FindingClass, FindingLifecycle, FindingSeverity,
+    IdentityMode, Mode, PolicyAuditChange, PolicyAuditSource, PolicyRule, ProvenanceSource,
+    RuleMatch, SpanKind, Verdict,
 };
 use grdr_ports::{OrgId, SingleCtx};
 use jiff::Timestamp;
 use serde_json::Value;
 
+use super::surfaces_comply_seed::ensure_compliance_seeded_for;
 use super::users::DirectoryUserRecord;
-use super::{AppState, StorageBackend, StoreData};
+use super::{AppState, DeviceOwner, StorageBackend, StoreData};
 use crate::feed::{changes_since, envelope};
 
 const ORG_A: &str = "org-a";
 const ORG_B: &str = "org-b";
+const SECRET_TOKEN: &str = "Bearer sk-live-secret-token-value";
 const SECRET_NOTE: &str = "used Bearer sk-live-secret-token-value from /home/ada/.ssh/id_rsa";
 
-fn attempt(tag: &str, user: &str, summary: &str) -> ActionAttempt {
+fn set_capture(data: &mut StoreData, org: &str, level: &str) {
+    ensure_compliance_seeded_for(data, org, Timestamp::UNIX_EPOCH);
+    if let Some(c) = data.surfaces.compliance_by_org.get_mut(org) {
+        c.capture_level = level.to_owned();
+    }
+}
+
+fn attempt(tag: &str, class: ActionClass, user: &str, summary: &str) -> ActionAttempt {
     ActionAttempt {
         id: format!("att-{tag}"),
         session_id: format!("sess-{tag}"),
         device_id: format!("dev-{tag}"),
         device_name: format!("laptop-{tag}"),
         agent_name: "Claude Code".into(),
-        action_class: ActionClass::Exec,
+        action_class: class,
         control_point: ControlPoint::Hook,
         target: "cat /home/ada/.ssh/id_rsa".into(),
         summary: summary.into(),
@@ -48,14 +59,14 @@ fn attempt(tag: &str, user: &str, summary: &str) -> ActionAttempt {
     }
 }
 
-fn receipt(tag: &str) -> DecisionReceipt {
+fn receipt(tag: &str, receipt_id: &str, class: ActionClass) -> DecisionReceipt {
     DecisionReceipt {
-        receipt_id: format!("rcpt-{tag}"),
+        receipt_id: receipt_id.into(),
         attempt_id: format!("att-{tag}"),
         session_id: format!("sess-{tag}"),
         device_id: format!("dev-{tag}"),
         agent_name: "Claude Code".into(),
-        action_class: ActionClass::Exec,
+        action_class: class,
         control_point: ControlPoint::Hook,
         target: "cat /home/ada/.ssh/id_rsa".into(),
         verdict: Verdict::Deny,
@@ -95,7 +106,61 @@ fn finding(tag: &str) -> Finding {
     }
 }
 
-fn audit_entry(tag: &str, org: &str) -> AuditEntry {
+fn approval(tag: &str) -> ApprovalRequest {
+    ApprovalRequest {
+        id: format!("apr-{tag}"),
+        receipt_id: format!("rcpt-{tag}"),
+        session_id: format!("sess-{tag}"),
+        device_id: format!("dev-{tag}"),
+        device_name: format!("laptop-{tag}"),
+        agent_name: "Claude Code".into(),
+        action_class: ActionClass::Exec,
+        target: "/home/ada/.ssh/id_rsa".into(),
+        rule_id: "essentials.test".into(),
+        rule_title: format!("Rule {SECRET_TOKEN} \x1b[31mred\x1b[0m"),
+        required_grade: ApprovalGrade::G1,
+        reason: SECRET_NOTE.into(),
+        requested_at: Timestamp::UNIX_EPOCH,
+        state: ApprovalState::Pending {
+            expires_at: Timestamp::UNIX_EPOCH,
+        },
+    }
+}
+
+fn policy_change(tag: &str, approver: &str, cedar: &str) -> PolicyAuditChange {
+    let rule = PolicyRule {
+        id: format!("rule-{tag}"),
+        title: format!("Rule {tag} {SECRET_TOKEN}"),
+        description: format!("Desc {SECRET_TOKEN}"),
+        mode: Mode::Block,
+        min_grade: ApprovalGrade::G1,
+        enabled: true,
+        locked: false,
+        matcher: RuleMatch {
+            action_classes: vec![ActionClass::Exec],
+            target_prefixes: vec![SECRET_TOKEN.into()],
+            target_contains: vec![SECRET_TOKEN.into()],
+            agents: Vec::new(),
+        },
+        hits: 0,
+        would_ask_hits: 0,
+        would_block_hits: 0,
+        reason_template: format!("Reason {SECRET_TOKEN}"),
+        cedar: Some(cedar.into()),
+    };
+    PolicyAuditChange {
+        change_id: format!("chg-{tag}"),
+        source: PolicyAuditSource::Console,
+        source_ref: Some(SECRET_TOKEN.into()),
+        approver: Some(approver.into()),
+        pack_id: "pack-test".into(),
+        revision_digest: None,
+        before: Some(rule.clone()),
+        after: Some(rule),
+    }
+}
+
+fn audit_entry(tag: &str, org: &str, change: Option<PolicyAuditChange>) -> AuditEntry {
     AuditEntry {
         id: format!("aud-{tag}"),
         timestamp: Timestamp::UNIX_EPOCH,
@@ -104,19 +169,38 @@ fn audit_entry(tag: &str, org: &str) -> AuditEntry {
         summary: "signed in".into(),
         target: "console".into(),
         org_id: Some(org.into()),
-        policy_change: None,
+        policy_change: change.map(Box::new),
     }
 }
 
 fn seed(data: &mut StoreData, tag: &str, org: &str) {
+    seed_with_class(data, tag, org, ActionClass::Exec, None);
+}
+
+fn seed_with_class(
+    data: &mut StoreData,
+    tag: &str,
+    org: &str,
+    class: ActionClass,
+    change: Option<PolicyAuditChange>,
+) {
     let user = format!("usr-{tag}");
     data.respond
         .device_orgs
         .insert(format!("dev-{tag}"), org.into());
-    data.attempts.push(attempt(tag, &user, SECRET_NOTE));
-    data.receipts.push(receipt(tag));
+    data.device_owners.insert(
+        format!("dev-{tag}"),
+        DeviceOwner {
+            user_id: format!("owner-{tag}@example.test"),
+            bound_at: Timestamp::UNIX_EPOCH,
+        },
+    );
+    data.attempts.push(attempt(tag, class, &user, SECRET_NOTE));
+    data.receipts
+        .push(receipt(tag, &format!("rcpt-{tag}"), class));
     data.findings.push(finding(tag));
-    data.audit.push(audit_entry(tag, org));
+    data.approvals.push(approval(tag));
+    data.audit.push(audit_entry(tag, org, change));
     data.user_directory.push(DirectoryUserRecord {
         id: user,
         display_name: format!("Person usr-{tag}"),
@@ -124,6 +208,14 @@ fn seed(data: &mut StoreData, tag: &str, org: &str) {
         department: "Engineering".into(),
         idp_source: "oidc".into(),
         pseudonym_id: format!("prn_{tag}"),
+    });
+    data.user_directory.push(DirectoryUserRecord {
+        id: format!("admin-{tag}"),
+        display_name: format!("Admin {tag}"),
+        email: format!("admin-{tag}@example.test"),
+        department: "Security".into(),
+        idp_source: "oidc".into(),
+        pseudonym_id: format!("prn_admin_{tag}"),
     });
 }
 
@@ -146,7 +238,7 @@ async fn download(state: &AppState, org: &str) -> Vec<Value> {
 
 async fn stream_records(state: &AppState, org: &str) -> Vec<Value> {
     let guard = state.inner.read().await;
-    changes_since(&guard, org, &BTreeSet::new())
+    changes_since(&guard, org, false, &BTreeSet::new())
         .0
         .iter()
         .map(|event| envelope(org, event).expect("envelope").record)
@@ -161,21 +253,30 @@ fn with_uid<'a>(events: &'a [Value], uid: &str) -> &'a Value {
 }
 
 #[tokio::test]
-async fn each_organisation_downloads_only_its_own_records() {
+async fn each_organisation_downloads_and_streams_only_its_own_records() {
     let state = state_with(|data| {
         seed(data, "a", ORG_A);
         seed(data, "b", ORG_B);
+        data.privacy_by_org
+            .entry(ORG_A.into())
+            .or_default()
+            .identity_mode = IdentityMode::Pseudonymous;
+        set_capture(data, ORG_A, "metadata-only");
+        set_capture(data, ORG_B, "metadata-and-signals");
     })
     .await;
 
     for (org, own, other) in [(ORG_A, "a", "b"), (ORG_B, "b", "a")] {
         let ocsf = serde_json::to_string(&download(&state, org).await).expect("json");
+        let stream = serde_json::to_string(&stream_records(&state, org).await).expect("json");
         let jsonl = state
             .org_audit_jsonl(&tenant(org), org)
             .await
             .expect("audit jsonl");
-        for body in [&ocsf, &jsonl] {
-            for kind in ["att", "rcpt", "fnd", "aud", "usr", "dev", "sess"] {
+        for body in [&ocsf, &stream, &jsonl] {
+            for kind in [
+                "att", "rcpt", "fnd", "apr", "aud", "usr", "dev", "sess", "owner", "admin",
+            ] {
                 assert!(
                     !body.contains(&format!("{kind}-{other}")),
                     "{org} sees {kind}-{other}"
@@ -185,29 +286,67 @@ async fn each_organisation_downloads_only_its_own_records() {
         for kind in ["rcpt", "fnd", "aud"] {
             assert!(
                 ocsf.contains(&format!("{kind}-{own}")),
-                "{org} lacks {kind}-{own}"
+                "{org} download lacks {kind}-{own}"
+            );
+            assert!(
+                stream.contains(&format!("{kind}-{own}")),
+                "{org} stream lacks {kind}-{own}"
             );
         }
-        assert!(jsonl.contains(&format!("rcpt-{own}")) && jsonl.contains(&format!("aud-{own}")));
+        assert!(stream.contains(&format!("apr-{own}")));
+        assert!(
+            jsonl.contains(&format!("rcpt-{own}"))
+                && jsonl.contains(&format!("aud-{own}"))
+                && jsonl.contains(&format!("fnd-{own}"))
+                && jsonl.contains("\"record_type\":\"incident\""),
+            "{jsonl}"
+        );
     }
+
+    let stream_a = serde_json::to_string(&stream_records(&state, ORG_A).await).expect("json");
+    let stream_b = serde_json::to_string(&stream_records(&state, ORG_B).await).expect("json");
+    assert!(!stream_a.contains("sha256="), "{stream_a}");
+    assert!(stream_b.contains("sha256="), "{stream_b}");
 }
 
 #[tokio::test]
-async fn a_download_and_a_stream_write_the_same_bytes_for_the_same_receipt() {
-    let state = state_with(|data| seed(data, "a", ORG_A)).await;
+async fn a_download_and_a_stream_write_the_same_bytes_across_action_classes() {
+    let state = state_with(|data| {
+        set_capture(data, ORG_A, "metadata-and-signals");
+        seed_with_class(data, "exec", ORG_A, ActionClass::Exec, None);
+        seed_with_class(data, "file", ORG_A, ActionClass::FileWrite, None);
+        seed_with_class(data, "conn", ORG_A, ActionClass::NetConnect, None);
+        seed_with_class(data, "http", ORG_A, ActionClass::NetRequest, None);
+    })
+    .await;
     let downloaded = download(&state, ORG_A).await;
     let streamed = stream_records(&state, ORG_A).await;
 
-    for uid in ["rcpt-a", "fnd-a", "aud-a"] {
-        let from_download = serde_json::to_string(with_uid(&downloaded, uid)).expect("json");
-        let from_stream = serde_json::to_string(with_uid(&streamed, uid)).expect("json");
-        assert_eq!(from_download, from_stream, "{uid}");
+    for tag in ["exec", "file", "conn", "http"] {
+        for uid in [
+            format!("rcpt-{tag}"),
+            format!("fnd-{tag}"),
+            format!("aud-{tag}"),
+        ] {
+            let from_download = serde_json::to_string(with_uid(&downloaded, &uid)).expect("json");
+            let from_stream = serde_json::to_string(with_uid(&streamed, &uid)).expect("json");
+            assert_eq!(from_download, from_stream, "{uid}");
+        }
     }
 }
 
 #[tokio::test]
-async fn a_download_and_a_stream_redact_a_secret_and_a_home_path_alike() {
-    let state = state_with(|data| seed(data, "a", ORG_A)).await;
+async fn a_download_and_a_stream_redact_secrets_paths_approvals_and_policy_changes() {
+    let state = state_with(|data| {
+        set_capture(data, ORG_A, "metadata-and-signals");
+        let chg = policy_change(
+            "a",
+            "admin-a@example.test",
+            &format!("forbid (principal) // {SECRET_TOKEN}"),
+        );
+        seed_with_class(data, "a", ORG_A, ActionClass::Exec, Some(chg));
+    })
+    .await;
     let downloaded = serde_json::to_string(&download(&state, ORG_A).await).expect("json");
     let streamed = serde_json::to_string(&stream_records(&state, ORG_A).await).expect("json");
     let jsonl = state
@@ -218,13 +357,15 @@ async fn a_download_and_a_stream_redact_a_secret_and_a_home_path_alike() {
     for body in [&downloaded, &streamed, &jsonl] {
         assert!(!body.contains("sk-live"), "secret leaked: {body}");
         assert!(!body.contains("/home/ada"), "home path leaked: {body}");
+        assert!(!body.contains("[31m"), "ANSI tail leaked: {body}");
     }
 }
 
 #[tokio::test]
-async fn a_pseudonymous_organisation_shows_the_pseudonym_in_a_download_and_a_stream() {
+async fn a_pseudonymous_organisation_masks_users_audit_actors_and_approvers() {
     let state = state_with(|data| {
-        seed(data, "a", ORG_A);
+        let chg = policy_change("a", "admin-a@example.test", "forbid (principal);");
+        seed_with_class(data, "a", ORG_A, ActionClass::Exec, Some(chg));
         data.privacy.identity_mode = IdentityMode::Pseudonymous;
     })
     .await;
@@ -233,14 +374,20 @@ async fn a_pseudonymous_organisation_shows_the_pseudonym_in_a_download_and_a_str
         download(&state, ORG_A).await,
         stream_records(&state, ORG_A).await,
     ] {
-        let event = with_uid(&events, "rcpt-a");
-        assert_eq!(event["actor"]["user"]["uid"], "prn_a");
-        let text = event.to_string();
-        assert!(
-            !text.contains("usr-a") && !text.contains("Person usr-a"),
-            "{text}"
-        );
+        let rcpt = with_uid(&events, "rcpt-a");
+        assert_eq!(rcpt["actor"]["user"]["uid"], "prn_a");
+        let aud = with_uid(&events, "aud-a");
+        assert_eq!(aud["actor"]["user"]["uid"], "prn_admin_a");
+        assert_eq!(aud["unmapped"]["policy_change"]["approver"], "prn_admin_a");
+        let text = aud.to_string();
+        assert!(!text.contains("admin-a@example.test"), "{text}");
     }
+    let jsonl = state
+        .org_audit_jsonl(&tenant(ORG_A), ORG_A)
+        .await
+        .expect("audit jsonl");
+    assert!(jsonl.contains("prn_admin_a"), "{jsonl}");
+    assert!(!jsonl.contains("admin-a@example.test"), "{jsonl}");
 }
 
 #[tokio::test]
@@ -257,14 +404,43 @@ async fn a_named_organisation_shows_the_person_in_a_download_and_a_stream() {
 }
 
 #[tokio::test]
-async fn an_organisation_recording_metadata_only_exports_lengths_not_digests() {
-    let state = state_with(|data| seed(data, "a", ORG_A)).await;
+async fn metadata_only_withholds_digests_and_cedar_across_download_stream_and_jsonl() {
+    let state = state_with(|data| {
+        let chg = policy_change("a", "admin-a@example.test", "forbid (\n  principal\n);");
+        seed_with_class(data, "a", ORG_A, ActionClass::Exec, Some(chg));
+    })
+    .await;
     let guard = state.inner.read().await;
     assert_eq!(
         super::export_download::export_redaction(&guard, ORG_A),
         RedactionPolicy::MetadataOnly
     );
     drop(guard);
-    let text = serde_json::to_string(&download(&state, ORG_A).await).expect("json");
-    assert!(!text.contains("sha256="), "{text}");
+    let downloaded = serde_json::to_string(&download(&state, ORG_A).await).expect("json");
+    let streamed = serde_json::to_string(&stream_records(&state, ORG_A).await).expect("json");
+    let jsonl = state
+        .org_audit_jsonl(&tenant(ORG_A), ORG_A)
+        .await
+        .expect("audit jsonl");
+    for body in [&downloaded, &streamed, &jsonl] {
+        assert!(!body.contains("sha256="), "{body}");
+        assert!(!body.contains("forbid ("), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn duplicate_attempt_keys_keep_every_receipt_in_downloads_and_streams() {
+    let state = state_with(|data| {
+        seed(data, "a", ORG_A);
+        data.receipts
+            .push(receipt("a", "rcpt-a-second", ActionClass::Exec));
+    })
+    .await;
+
+    let downloaded = download(&state, ORG_A).await;
+    let streamed = stream_records(&state, ORG_A).await;
+    for uid in ["rcpt-a", "rcpt-a-second"] {
+        assert_eq!(with_uid(&downloaded, uid)["metadata"]["uid"], uid);
+        assert_eq!(with_uid(&streamed, uid)["metadata"]["uid"], uid);
+    }
 }

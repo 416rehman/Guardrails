@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_export::redaction::{RedactionPolicy, embedded_brand_identity};
 use grdr_export::{
-    ExportError, ExportPerson, ExportedAction, OcsfContext, OcsfSubject, map_ocsf,
+    ExportError, ExportPerson, ExportedAction, ExportedAudit, OcsfContext, OcsfSubject, map_ocsf,
     sanitize_native_record,
 };
 use grdr_model::enrolment::CaptureLevel;
@@ -23,6 +23,8 @@ use super::device_admission::capture_level;
 use super::users::mask_attempts;
 
 type AttemptKey<'a> = (&'a str, &'a str, &'a str);
+
+const MASKED_PSEUDONYM: &str = "prn_masked";
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "record_type", rename_all = "snake_case")]
@@ -76,6 +78,21 @@ pub(crate) fn exported_actions(
         .collect()
 }
 
+/// An audit entry with its actor and policy-change approver resolved under the organisation's
+/// identity mode so raw admin identities never leave under `Pseudonymous`.
+pub(crate) fn exported_audit(data: &StoreData, org_id: &str, entry: &AuditEntry) -> ExportedAudit {
+    let mode = data.effective_privacy_for(org_id).identity_mode;
+    let actor = resolve_identity(data, mode, &entry.actor);
+    let approver = entry
+        .policy_change
+        .as_deref()
+        .and_then(|c| c.approver.as_deref())
+        .map_or(ExportPerson::Unattributed, |id| {
+            resolve_identity(data, mode, id)
+        });
+    ExportedAudit::new(entry.clone(), actor, approver)
+}
+
 pub(crate) fn attempt_key(attempt: &ActionAttempt) -> AttemptKey<'_> {
     (&attempt.device_id, &attempt.session_id, &attempt.id)
 }
@@ -92,41 +109,58 @@ pub(crate) fn export_failure(err: ExportError) -> CodedError {
     )
 }
 
-/// Every record of `owned` as an OCSF event: each attempt with its decision, the decisions
+/// Every record of `owned` as an OCSF event: each attempt with its decisions, the decisions
 /// whose attempt is gone, the Findings and the audit entries.
 pub(crate) fn ocsf_events(
+    store: &StoreData,
     owned: &StoreData,
     audit: &[AuditEntry],
     org_id: &str,
     redaction: RedactionPolicy,
 ) -> Result<Vec<Value>, CodedError> {
     let ctx = ocsf_context(redaction);
-    let receipts: BTreeMap<AttemptKey<'_>, &DecisionReceipt> = owned
-        .receipts
-        .iter()
-        .map(|receipt| (receipt_key(receipt), receipt))
-        .collect();
+    let mut receipts: BTreeMap<AttemptKey<'_>, Vec<(usize, &DecisionReceipt)>> = BTreeMap::new();
+    for (idx, receipt) in owned.receipts.iter().enumerate() {
+        receipts
+            .entry(receipt_key(receipt))
+            .or_default()
+            .push((idx, receipt));
+    }
     let attempts: Vec<&ActionAttempt> = owned.attempts.iter().collect();
-    let actions = exported_actions(owned, org_id, &attempts);
+    let actions = exported_actions(store, org_id, &attempts);
+    let exported_audits: Vec<ExportedAudit> = audit
+        .iter()
+        .map(|entry| exported_audit(store, org_id, entry))
+        .collect();
 
     let mut subjects = Vec::new();
-    let mut decided: BTreeSet<AttemptKey<'_>> = BTreeSet::new();
+    let mut matched: BTreeSet<usize> = BTreeSet::new();
     for (attempt, action) in owned.attempts.iter().zip(&actions) {
-        let receipt = receipts.get(&attempt_key(attempt)).copied();
-        if receipt.is_some() {
-            decided.insert(attempt_key(attempt));
+        if let Some(group) = receipts.get(&attempt_key(attempt)) {
+            for &(idx, receipt) in group {
+                matched.insert(idx);
+                subjects.push(OcsfSubject::Action {
+                    action,
+                    receipt: Some(receipt),
+                });
+            }
+        } else {
+            subjects.push(OcsfSubject::Action {
+                action,
+                receipt: None,
+            });
         }
-        subjects.push(OcsfSubject::Action { action, receipt });
     }
     subjects.extend(
         owned
             .receipts
             .iter()
-            .filter(|receipt| !decided.contains(&receipt_key(receipt)))
-            .map(OcsfSubject::Decision),
+            .enumerate()
+            .filter(|(idx, _)| !matched.contains(idx))
+            .map(|(_, receipt)| OcsfSubject::Decision(receipt)),
     );
     subjects.extend(owned.findings.iter().map(OcsfSubject::Finding));
-    subjects.extend(audit.iter().map(OcsfSubject::Audit));
+    subjects.extend(exported_audits.iter().map(OcsfSubject::Audit));
     subjects
         .iter()
         .map(|subject| map_ocsf(subject, &ctx).map_err(export_failure))
@@ -135,15 +169,21 @@ pub(crate) fn ocsf_events(
 
 /// The decisions, incidents and audit entries of `owned` as one JSON record per line.
 pub(crate) fn audit_jsonl(
+    store: &StoreData,
     owned: &StoreData,
     incidents: &[Incident],
     audit: &[AuditEntry],
+    org_id: &str,
     redaction: RedactionPolicy,
 ) -> Result<String, CodedError> {
     let summaries: BTreeMap<AttemptKey<'_>, &str> = owned
         .attempts
         .iter()
         .map(|attempt| (attempt_key(attempt), attempt.summary.as_str()))
+        .collect();
+    let masked_audits: Vec<AuditEntry> = audit
+        .iter()
+        .map(|entry| exported_audit(store, org_id, entry).masked_entry())
         .collect();
     let records = owned
         .receipts
@@ -158,7 +198,7 @@ pub(crate) fn audit_jsonl(
                 .map(|incident| AuditJsonlRecord::Incident { incident }),
         )
         .chain(
-            audit
+            masked_audits
                 .iter()
                 .map(|entry| AuditJsonlRecord::AuditEntry { entry }),
         );
@@ -184,5 +224,33 @@ fn person_of(attempt: &ActionAttempt, mode: IdentityMode) -> ExportPerson {
             name: None,
         },
         (_, _, None) => ExportPerson::Unattributed,
+    }
+}
+
+fn resolve_identity(data: &StoreData, mode: IdentityMode, raw: &str) -> ExportPerson {
+    if raw.is_empty() {
+        return ExportPerson::Unattributed;
+    }
+    if matches!(raw, "system" | super::SERVER_ACTOR) {
+        return ExportPerson::Named {
+            uid: raw.to_owned(),
+            name: None,
+        };
+    }
+    match mode {
+        IdentityMode::Named => ExportPerson::Named {
+            uid: raw.to_owned(),
+            name: None,
+        },
+        IdentityMode::Pseudonymous => {
+            let pseudonym = data
+                .user_directory
+                .iter()
+                .find(|u| u.id == raw || u.email.eq_ignore_ascii_case(raw))
+                .map_or(MASKED_PSEUDONYM, |u| u.pseudonym_id.as_str());
+            ExportPerson::Pseudonym {
+                pseudonym: pseudonym.to_owned(),
+            }
+        }
     }
 }

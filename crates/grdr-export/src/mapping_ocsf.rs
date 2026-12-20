@@ -7,9 +7,13 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::ExportError;
 use crate::mapping_yaml::{Map, Node};
+use crate::ocsf_facts::ValueName;
+
+const LITERAL_PREFIX: &str = "literal:";
 
 const SECTION_CLASSES: &str = "classes";
 const SECTION_ROUTES: &str = "routes";
@@ -83,6 +87,7 @@ impl OcsfTables {
             .collect::<Result<_, _>>()?,
         };
         tables.check_routes()?;
+        tables.check_field_bindings()?;
         Ok(tables)
     }
 
@@ -136,6 +141,25 @@ impl OcsfTables {
         self.routes
             .iter()
             .try_for_each(|(key, route)| self.resolve(key, route).map(drop))
+    }
+
+    fn check_field_bindings(&self) -> Result<(), ExportError> {
+        for (class_key, class) in &self.classes {
+            for (path, source) in &class.fields {
+                if let Some(literal) = source.strip_prefix(LITERAL_PREFIX) {
+                    serde_json::from_str::<Value>(literal).map_err(|err| {
+                        mapping_error(format!(
+                            "class `{class_key}` field `{path}` has invalid literal JSON: {err}"
+                        ))
+                    })?;
+                } else if ValueName::parse(source).is_none() {
+                    return Err(mapping_error(format!(
+                        "class `{class_key}` field `{path}` names unknown value `{source}`"
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 }
 

@@ -216,8 +216,9 @@ impl AppState {
 
     /// Records the store as it is now, so only records written after startup reach destinations.
     pub async fn start_event_feed(&self) -> Result<(), CodedError> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let data = self.inner.read().await;
-        self.feed.baseline(&data)
+        self.feed.baseline(&data, local)
     }
 
     pub async fn export_compliance_artifact(

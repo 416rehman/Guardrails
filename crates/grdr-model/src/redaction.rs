@@ -32,22 +32,82 @@ pub fn strip_control_and_bidi(raw: &str, max_chars: usize) -> String {
         .to_owned()
 }
 
-/// Strips bidi, invisible, and control characters except newlines and tabs, keeping full length
-/// for multi-line source text such as policy rules.
+/// Strips ANSI escapes, bidi, invisible, and control characters except newlines and tabs, bounded
+/// to `max_chars` for multi-line source text such as policy rules.
 #[must_use]
-pub fn strip_control_and_bidi_multiline(raw: &str) -> String {
-    raw.chars()
+pub fn strip_control_and_bidi_multiline(raw: &str, max_chars: usize) -> String {
+    strip_ansi_escapes(raw)
+        .chars()
         .filter(|c| !is_bidi_or_invisible(*c) && (!c.is_control() || matches!(*c, '\n' | '\t')))
+        .take(max_chars)
         .collect()
 }
 
+/// Character cap for a single Cedar rule from `contracts/limits.toml`.
+pub fn cedar_rule_max_chars() -> Result<usize, String> {
+    let raw = grdr_schema::limits::load_embedded_limits()
+        .map_err(|e| e.to_string())?
+        .model
+        .max_repeated_items
+        .cedar_rule_max_chars;
+    usize::try_from(raw).map_err(|_| format!("cedar_rule_max_chars exceeds usize: {raw}"))
+}
+
+/// Length-only placeholder emitted when content is withheld under `MetadataOnly` or fail-closed.
+#[must_use]
+pub fn metadata_redaction_placeholder(raw: &str) -> String {
+    redact_untrusted_text_metadata(raw)
+}
+
 fn strip_control_and_bidi_full(raw: &str) -> String {
-    raw.chars()
+    strip_ansi_escapes(raw)
+        .chars()
         .filter(|c| !is_bidi_or_invisible(*c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
         .trim()
         .to_owned()
+}
+
+fn strip_ansi_escapes(raw: &str) -> String {
+    if !raw.contains('\x1b') {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => skip_csi(&mut chars),
+            Some(']') => skip_osc(&mut chars),
+            Some('\x40'..='\x5f') => {}
+            Some(_) | None => {}
+        }
+    }
+    out
+}
+
+fn skip_csi(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    for c in chars.by_ref() {
+        if matches!(c, '\x40'..='\x7e') {
+            break;
+        }
+    }
+}
+
+fn skip_osc(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(c) = chars.next() {
+        if c == '\x07' {
+            break;
+        }
+        if c == '\x1b' && chars.peek() == Some(&'\\') {
+            let _ = chars.next();
+            break;
+        }
+    }
 }
 
 /// Bounds a field for export with the shipped marker list's limit.

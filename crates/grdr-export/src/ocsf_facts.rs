@@ -7,16 +7,14 @@
 
 use std::collections::BTreeMap;
 
-use grdr_model::{
-    ActionAttempt, AuditEntry, DecisionReceipt, Finding, FindingClass, FindingSeverity, Verdict,
-};
+use grdr_model::{ActionAttempt, DecisionReceipt, Finding, FindingClass, FindingSeverity, Verdict};
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::ExportError;
 use crate::mapping::verdict_key;
-use crate::ocsf::{ExportPerson, ExportedAction, OcsfContext, OcsfSubject};
+use crate::ocsf::{ExportPerson, ExportedAction, ExportedAudit, OcsfContext, OcsfSubject};
 use crate::scrub::Scrub;
 
 const OUTCOME_UNEVALUATED: &str = "unevaluated";
@@ -121,7 +119,7 @@ fn action_facts(
     receipt: Option<&DecisionReceipt>,
     scrub: &Scrub,
 ) -> Result<Facts, ExportError> {
-    let attempt = &action.attempt;
+    let attempt = action.attempt();
     let message = scrub.redact(&attempt.summary);
     let mut facts = match receipt {
         Some(receipt) => decision_facts(receipt, scrub)?,
@@ -148,7 +146,7 @@ fn action_facts(
         scrub,
         &attempt.agent_name,
         &attempt.session_id,
-        &action.person,
+        action.person(),
     ));
     Ok(facts)
 }
@@ -235,7 +233,9 @@ fn decision_facts(receipt: &DecisionReceipt, scrub: &Scrub) -> Result<Facts, Exp
 
 fn finding_facts(finding: &Finding, scrub: &Scrub) -> Result<Facts, ExportError> {
     let class_label = match (finding.class, finding.finding_class_other.as_deref()) {
-        (FindingClass::Other, Some(label)) if !label.trim().is_empty() => scrub.clean(label),
+        (FindingClass::Other, Some(label)) if !label.trim().is_empty() => {
+            scrub.clean_free_text(label)
+        }
         _ => serde_label(&finding.class)?,
     };
     let lifecycle = serde_label(&finding.lifecycle)?;
@@ -246,7 +246,7 @@ fn finding_facts(finding: &Finding, scrub: &Scrub) -> Result<Facts, ExportError>
     let summary = scrub.redact(&finding.summary);
     let values = Values::from([
         (ValueName::FindingId, scrub.clean(&finding.id)),
-        (ValueName::Title, scrub.clean(&finding.title)),
+        (ValueName::Title, scrub.clean_free_text(&finding.title)),
         (ValueName::Summary, summary.clone()),
         (ValueName::Target, scrub.redact(&finding.target)),
         (ValueName::ResourceType, scrub.clean(&class_label)),
@@ -279,10 +279,11 @@ fn finding_facts(finding: &Finding, scrub: &Scrub) -> Result<Facts, ExportError>
 }
 
 fn audit_facts(
-    entry: &AuditEntry,
+    audit: &ExportedAudit,
     ctx: &OcsfContext<'_>,
     scrub: &Scrub,
 ) -> Result<Facts, ExportError> {
+    let entry = audit.entry();
     let change = entry.policy_change.as_deref();
     let route = match change.map(|c| (c.before.is_some(), c.after.is_some())) {
         None => ROUTE_AUDIT,
@@ -294,7 +295,15 @@ fn audit_facts(
     if let Some(change) = change {
         let mut raw =
             serde_json::to_value(change).map_err(|e| ExportError::Serialization(e.to_string()))?;
-        scrub.sanitize_record(&mut raw)?;
+        scrub.sanitize_record_at(&mut raw, "policy_change")?;
+        if let Some(map) = raw.as_object_mut() {
+            let approver = match audit.approver() {
+                ExportPerson::Unattributed => Value::Null,
+                ExportPerson::Named { uid, .. } => Value::String(scrub.clean(uid)),
+                ExportPerson::Pseudonym { pseudonym } => Value::String(scrub.clean(pseudonym)),
+            };
+            map.insert("approver".to_owned(), approver);
+        }
         unmapped.insert("policy_change".to_owned(), raw);
     }
     let request_uid = change.map_or(&entry.id, |c| &c.change_id);
@@ -307,6 +316,7 @@ fn audit_facts(
         (ValueName::Service, scrub.clean(&ctx.brand.product_name)),
         (ValueName::SourceName, scrub.clean(source)),
     ]);
+    let actor = person_user(scrub, audit.actor()).map(|user| json!({ "user": user }));
     Ok(Facts {
         route: route.to_owned(),
         time: entry.timestamp,
@@ -319,7 +329,7 @@ fn audit_facts(
         correlation_uid: None,
         event_code: scrub.clean(&entry.kind),
         device: None,
-        actor: Some(json!({ "user": { "uid": scrub.clean(&entry.actor) } })),
+        actor,
         unmapped,
         values,
     })
@@ -333,12 +343,8 @@ fn device(scrub: &Scrub, id: &str, name: Option<&str>) -> Value {
     device
 }
 
-fn actor(scrub: &Scrub, agent_name: &str, session_id: &str, person: &ExportPerson) -> Value {
-    let mut actor = json!({
-        "process": { "name": scrub.clean(agent_name), "uid": scrub.clean(session_id) },
-        "session": { "uid": scrub.clean(session_id) },
-    });
-    let user = match person {
+fn person_user(scrub: &Scrub, person: &ExportPerson) -> Option<Value> {
+    match person {
         ExportPerson::Unattributed => None,
         ExportPerson::Named { uid, name } => {
             let mut user = json!({ "uid": scrub.clean(uid) });
@@ -348,8 +354,15 @@ fn actor(scrub: &Scrub, agent_name: &str, session_id: &str, person: &ExportPerso
             Some(user)
         }
         ExportPerson::Pseudonym { pseudonym } => Some(json!({ "uid": scrub.clean(pseudonym) })),
-    };
-    if let (Some(user), Some(map)) = (user, actor.as_object_mut()) {
+    }
+}
+
+fn actor(scrub: &Scrub, agent_name: &str, session_id: &str, person: &ExportPerson) -> Value {
+    let mut actor = json!({
+        "process": { "name": scrub.clean(agent_name), "uid": scrub.clean(session_id) },
+        "session": { "uid": scrub.clean(session_id) },
+    });
+    if let (Some(user), Some(map)) = (person_user(scrub, person), actor.as_object_mut()) {
         map.insert("user".to_owned(), user);
     }
     actor

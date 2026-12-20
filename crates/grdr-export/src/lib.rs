@@ -51,12 +51,14 @@ pub use grdr_model::{SecretMarkerError, SecretMarkerPack, SecretSpans, default_s
 pub use mapping::{
     ExportMappingManifest, MappingSchemaRef, downconvert_ocsf19_to_13, embedded_mapping_manifests,
     find_mapping_manifest, map_receipt_with_manifest, native_manifest, ocsf_manifest,
+    try_embedded_mapping_manifests,
 };
 pub use mapping_ocsf::{OcsfActivity, OcsfClass, OcsfRoute, OcsfTables, VerdictOutcome};
-pub use ocsf::{ExportPerson, ExportedAction, OcsfContext, OcsfSubject, map_ocsf};
+pub use ocsf::{ExportPerson, ExportedAction, ExportedAudit, OcsfContext, OcsfSubject, map_ocsf};
 pub use redaction::{
-    BrandExportIdentity, RedactionPolicy, embedded_brand_identity, export_field_max_chars,
-    redact_untrusted_text, redact_untrusted_text_with, strip_control_and_bidi,
+    BrandExportIdentity, RedactionPolicy, cedar_rule_max_chars, embedded_brand_identity,
+    export_field_max_chars, metadata_redaction_placeholder, redact_untrusted_text,
+    redact_untrusted_text_with, strip_control_and_bidi, strip_control_and_bidi_multiline,
 };
 pub use replay::{
     LakeReplayBatch, LakeReplayPlan, deliver_syslog_rfc5425, format_syslog_message,

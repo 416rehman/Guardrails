@@ -382,13 +382,7 @@ impl AppState {
         tenant_id: &str,
     ) -> Result<Vec<AuditEntry>, CodedError> {
         let mut entries = self.raw_audit_snapshot(data)?;
-        entries.retain(|entry| match entry.org_id.as_deref() {
-            Some(org) => org == tenant_id,
-            None => {
-                tenant_id == crate::auth::DEFAULT_TENANT
-                    && Budget::of(entry) != Budget::UnauthenticatedDenial
-            }
-        });
+        entries.retain(|entry| audit_belongs_to_org(entry, tenant_id));
         Ok(entries)
     }
 
@@ -510,6 +504,16 @@ impl AppState {
         trim(&mut data.audit);
         self.bump_revision(CollectionKind::AuditEvents);
         Ok(())
+    }
+}
+
+pub(crate) fn audit_belongs_to_org(entry: &AuditEntry, tenant_id: &str) -> bool {
+    match entry.org_id.as_deref() {
+        Some(org) => org == tenant_id,
+        None => {
+            tenant_id == crate::auth::DEFAULT_TENANT
+                && Budget::of(entry) != Budget::UnauthenticatedDenial
+        }
     }
 }
 
