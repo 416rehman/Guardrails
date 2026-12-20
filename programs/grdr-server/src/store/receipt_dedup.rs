@@ -4,15 +4,28 @@
 use std::collections::{BTreeMap, HashSet};
 
 use grdr_crypto::sha256_hex;
-use grdr_model::{ActionAttempt, CodedError, DecisionReceipt, summarize_sessions};
+use grdr_model::{
+    ActionAttempt, CodedError, DecisionReceipt, error::CODE_CONFLICT, summarize_sessions,
+};
 use grdr_schema::limits::LimitsConfig;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::device_credentials::{forbidden, invalid_proof, storage_error};
-use super::kv::Expect;
+use super::kv::{Expect, KvError};
 use super::lane_sequence::StagedStreams;
 use super::{AppState, StoreData};
+
+fn dedup_kv_error(error: KvError) -> CodedError {
+    match error {
+        KvError::Mismatch { .. } => CodedError::new(
+            CODE_CONFLICT,
+            "Receipt deduplication update conflicted with another write.",
+            "Retry the batch.",
+        ),
+        other => storage_error(other),
+    }
+}
 
 const RECEIPT_DEDUP_NS: &str = "receipt_dedup";
 
@@ -71,7 +84,7 @@ impl AppState {
         let existing = self
             .kv
             .get::<DedupSnapshot>(RECEIPT_DEDUP_NS, device_id)
-            .map_err(storage_error)?;
+            .map_err(dedup_kv_error)?;
         let (prior_version, prior_state) = existing.map_or_else(
             || (None, DedupSnapshot::default()),
             |record| (Some(record.version), record.value),
@@ -233,7 +246,7 @@ impl StagedReceiptDedup {
         let version = app
             .kv
             .put(RECEIPT_DEDUP_NS, &self.device_id, expect, &self.next_state)
-            .map_err(storage_error)?;
+            .map_err(dedup_kv_error)?;
         self.committed_version = Some(version);
         Ok(())
     }
@@ -251,7 +264,7 @@ impl StagedReceiptDedup {
             Expect::Version(version),
             &self.prior_state,
         ) {
-            let coded = storage_error(err);
+            let coded = dedup_kv_error(err);
             tracing::error!(code = %coded.code, device_id = %self.device_id, version, "failed to roll back receipt dedup state");
         }
     }

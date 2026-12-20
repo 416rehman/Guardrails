@@ -1784,7 +1784,7 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         .await
         .expect("unauth audit");
 
-    // 4. evaluate_and_record + ingest_batch route live events and rule hits strictly to org-alpha.
+    // 4. evaluate_and_record + push_batch route live events and rule hits strictly to org-alpha.
     let eval_receipt = state
         .evaluate_and_record(DecideInput {
             session_id: Some("sess-alpha-eval".into()),
@@ -1837,7 +1837,7 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         },
     )
     .await
-    .expect("ingest_batch");
+    .expect("push_batch");
     assert_eq!(ingested.accepted, 1);
 
     // 4b. An org-alpha device carrying a session_id owned by org-beta cannot inject into org-beta

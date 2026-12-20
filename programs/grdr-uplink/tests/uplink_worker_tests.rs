@@ -499,9 +499,14 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
         },
         &clock,
     );
-    if !epoch_ev.degraded_reason.is_empty() || st.queued_total() == 0 {
+    // Both seq 10 (backfill_from_seq) and seq 11 must be requeued on epoch change.
+    if !epoch_ev.degraded_reason.is_empty() || st.queued_total() != 2 {
         return Err(
-            format!("ServerEpochChanged must requeue backfill records: {epoch_ev:?}").into(),
+            format!(
+                "ServerEpochChanged must requeue backfill_from_seq and newer records (got {}): {epoch_ev:?}",
+                st.queued_total()
+            )
+            .into(),
         );
     }
 

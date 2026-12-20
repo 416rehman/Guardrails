@@ -228,6 +228,7 @@ function normTelemetryGap(raw: RawRecord): TelemetryGap {
     reason: optStr(raw.reason)
       ? enumWireValue(GAP_REASON_VALUES, raw.reason, "other")
       : null,
+    reason_other: optStr(raw.reasonOther ?? raw.reason_other),
     detected_at: str(raw.detectedAt ?? raw.detected_at),
   };
 }

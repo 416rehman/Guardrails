@@ -23,7 +23,8 @@ function rangeLabel(gap: TelemetryGap): string {
 function gapLine(gap: TelemetryGap): string {
   const where = `${gap.lane} lane, ${rangeLabel(gap)}`;
   if (gap.status === "open") return `${where} missing`;
-  const reason = GAP_REASON_LABELS[gap.reason ?? "other"] ?? GAP_REASON_LABELS.other;
+  const custom = gap.reason === "other" ? gap.reason_other?.trim() : undefined;
+  const reason = custom || GAP_REASON_LABELS[gap.reason ?? "other"] || GAP_REASON_LABELS.other;
   return `${where} lost: ${reason}`;
 }
 

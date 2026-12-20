@@ -14,7 +14,7 @@ use grdr_model::proto_conv::{
 };
 use grdr_proto::canonical::common_types::ProtoTimestamp;
 use grdr_proto::canonical::feed::GapRecord;
-use grdr_proto::canonical::ingest::{LaneAck, PushBatchRequest, PushBatchResponse};
+use grdr_proto::canonical::ingest::{LaneAck, LaneAckStatus, PushBatchRequest, PushBatchResponse};
 use grdr_proto::common::{
     AuditClass, CollectionKind, ConfirmClass, IdempotencyLevel, MethodDescriptor, RateClass,
 };
@@ -47,6 +47,7 @@ pub async fn push_batch(
     Extension(endpoint): Extension<Arc<EndpointRequest>>,
     request: Request<Body>,
 ) -> Response {
+    let now = Timestamp::now();
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
     let signing_state = state.clone();
     let reply = run_rpc_descriptor(
@@ -54,9 +55,15 @@ pub async fn push_batch(
         state,
         request,
         move |state, _auth, req: PushBatchRequest| async move {
-            let now = Timestamp::now();
             let lane = req.lane;
-            let batch = to_sequenced_batch(req, state.limits.server.rest.max_batch_events, now)?;
+            // Outer RFC 9421 request signature authenticates the batch; head_signature and
+            // signer_key_id are reserved for spool chain verification in follow-up work (#410).
+            let batch = to_sequenced_batch(
+                req,
+                state.limits.server.rest.max_batch_events,
+                state.limits.server.ingest.max_gaps_per_stream,
+                now,
+            )?;
             let device_id = batch.device_id.clone();
             let outcome = audit_denial(
                 &state,
@@ -65,15 +72,17 @@ pub async fn push_batch(
                 state.push_batch(&endpoint, batch).await,
             )
             .await?;
-            for collection in [
-                CollectionKind::Devices,
-                CollectionKind::Sessions,
-                CollectionKind::Approvals,
-                CollectionKind::Findings,
-                CollectionKind::Incidents,
-                CollectionKind::Users,
-            ] {
-                state.bump_revision(collection);
+            if outcome.status != LaneAckStatus::Duplicate {
+                for collection in [
+                    CollectionKind::Devices,
+                    CollectionKind::Sessions,
+                    CollectionKind::Approvals,
+                    CollectionKind::Findings,
+                    CollectionKind::Incidents,
+                    CollectionKind::Users,
+                ] {
+                    state.bump_revision(collection);
+                }
             }
             Ok((
                 PushBatchResponse {
@@ -89,6 +98,7 @@ pub async fn push_batch(
                         nanos: now.subsec_nanosecond(),
                     }),
                     device_id,
+                    // server_epoch remains 0 until snapshot-restore tracking lands.
                     ..PushBatchResponse::default()
                 },
                 None,
@@ -96,7 +106,7 @@ pub async fn push_batch(
         },
     )
     .await;
-    sign_checkin_response(&signing_state, &binding, reply, Timestamp::now()).await
+    sign_checkin_response(&signing_state, &binding, reply, now).await
 }
 
 fn bad_request(reason: &str, detail: String, next_step: &str) -> ApiError {
@@ -107,12 +117,13 @@ fn bad_request(reason: &str, detail: String, next_step: &str) -> ApiError {
 fn to_sequenced_batch(
     req: PushBatchRequest,
     max_records: usize,
+    max_gaps: usize,
     now: Timestamp,
 ) -> Result<SequencedBatch, ApiError> {
-    if req.epoch == 0 {
+    if req.epoch == 0 || req.epoch == u64::MAX {
         return Err(bad_request(
             "INVALID_EPOCH",
-            "Telemetry batch epoch must be 1 or more.".into(),
+            "Telemetry batch epoch must be between 1 and u64::MAX - 1.".into(),
             "Send the device's current telemetry epoch.",
         ));
     }
@@ -128,6 +139,13 @@ fn to_sequenced_batch(
             "EVENTS_NOT_SUPPORTED",
             "Canonical events are not accepted yet.".into(),
             "Send action attempts and decision receipts.",
+        ));
+    }
+    if req.gaps.len() > max_gaps {
+        return Err(bad_request(
+            "TOO_MANY_GAPS",
+            format!("Ingest batch exceeds max_gaps_per_stream ({max_gaps})."),
+            "Merge or limit gap records per batch to max_gaps_per_stream.",
         ));
     }
     let records = req
@@ -164,11 +182,17 @@ fn window_records(
     let range = SeqRange::new(req.first_seq, req.last_seq).ok_or_else(|| {
         bad_request(
             "INVALID_WINDOW",
-            "first_seq must be 1 or more and no greater than last_seq.".into(),
+            "first_seq must be 1 or more and no greater than last_seq (< u64::MAX).".into(),
             "Send the first and last sequence number of the records in the batch.",
         )
     })?;
-    let span = range.end.saturating_sub(range.start).saturating_add(1);
+    let span = range.len().ok_or_else(|| {
+        bad_request(
+            "INVALID_WINDOW",
+            "Sequence window length overflows u64.".into(),
+            "Send a valid bounded sequence window.",
+        )
+    })?;
     if u64::try_from(records).ok() != Some(span) {
         return Err(bad_request(
             "WINDOW_MISMATCH",
@@ -182,7 +206,7 @@ fn window_records(
     let gaps = req
         .gaps
         .iter()
-        .map(|gap| explicit_gap(gap, req, lane, now))
+        .map(|gap| explicit_gap(gap, req, lane, range, now))
         .collect::<Result<Vec<_>, _>>()?;
     let attempts = req
         .attempts
@@ -222,6 +246,7 @@ fn explicit_gap(
     gap: &GapRecord,
     req: &PushBatchRequest,
     lane: grdr_model::TelemetryLane,
+    window: SeqRange,
     now: Timestamp,
 ) -> Result<ExplicitGap, ApiError> {
     let invalid = |detail: &str| {
@@ -240,7 +265,20 @@ fn explicit_gap(
         ));
     }
     let range = SeqRange::new(gap.start_seq, gap.end_seq)
-        .ok_or_else(|| invalid("Gap record range is empty or starts at 0."))?;
+        .ok_or_else(|| invalid("Gap record range is empty, starts at 0, or reaches u64::MAX."))?;
+    let expected_dropped = range
+        .len()
+        .ok_or_else(|| invalid("Gap record range overflows u64."))?;
+    if gap.dropped_count != expected_dropped {
+        return Err(invalid(
+            "Gap record dropped_count does not match end_seq - start_seq + 1.",
+        ));
+    }
+    if range.end > window.end {
+        return Err(invalid(
+            "Gap record extends past the end of the batch sequence window.",
+        ));
+    }
     let reason = proto_to_gap_reason(gap.reason, gap.reason_other.clone())
         .map_err(|msg| invalid(&msg))?
         .ok_or_else(|| invalid("Gap record needs a reason."))?;
@@ -249,6 +287,7 @@ fn explicit_gap(
         .and_then(|ts| Timestamp::new(ts.seconds, ts.nanos).ok())
         .unwrap_or(now);
     Ok(ExplicitGap {
+        org_id: gap.org_id.clone(),
         range,
         reason,
         detected_at,

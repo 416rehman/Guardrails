@@ -12,8 +12,8 @@ use grdr_proto::canonical::ingest::LaneAckStatus;
 use jiff::Timestamp;
 
 use super::decision_state::{record_receipt_side_effects, trim_retained};
-use super::device_credentials::forbidden;
-use super::gap_findings::reconcile_gap_findings;
+use super::device_credentials::{ensure_tenant_realm, forbidden, not_enrolled};
+use super::gap_findings::reconcile_device_gap_findings;
 use super::lane_stream::{Disposition, ExplicitGap, SeqRange, StreamOutcome};
 use super::push_receipts::StagedReceipts;
 use super::receipt_dedup::StagedReceiptDedup;
@@ -79,6 +79,7 @@ fn empty_batch(device_id: &str) -> BatchEventsInput {
 fn check_ownership(
     guard: &StoreData,
     batch: &BatchEventsInput,
+    gaps: &[ExplicitGap],
     device_id: &str,
     org_id: &str,
 ) -> Result<(), CodedError> {
@@ -87,6 +88,12 @@ fn check_ownership(
         || batch.receipts.iter().any(|r| r.device_id != device_id)
     {
         return Err(forbidden("Ingest device ID does not match the credential."));
+    }
+    if gaps
+        .iter()
+        .any(|g| !g.org_id.is_empty() && g.org_id != org_id)
+    {
+        return Err(forbidden("Gap record belongs to a different organisation."));
     }
     let session_ids = batch
         .attempts
@@ -141,10 +148,35 @@ impl AppState {
         let guard = self.inner.read().await;
         self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
         let device_id = endpoint.proof.device_id.as_str();
-        let org_id = guard.org_for_device(device_id);
-        check_ownership(&guard, &empty_batch(batch_device_id), device_id, org_id)?;
+        let org_id = self.bound_device_org(&guard, device_id)?;
+        check_ownership(
+            &guard,
+            &empty_batch(batch_device_id),
+            &[],
+            device_id,
+            &org_id,
+        )?;
         let streams = self.load_lane_streams(device_id)?;
         Ok(outcome(streams.peek(epoch, lane), 0))
+    }
+
+    fn bound_device_org(&self, guard: &StoreData, device_id: &str) -> Result<String, CodedError> {
+        let cred_org = self
+            .credentials()?
+            .devices
+            .get(device_id)
+            .ok_or_else(not_enrolled)?
+            .org_id
+            .clone();
+        ensure_tenant_realm(&cred_org)?;
+        if let Some(bound_org) = guard.respond.device_orgs.get(device_id)
+            && bound_org != &cred_org
+        {
+            return Err(forbidden(
+                "Device organisation binding does not match enrollment.",
+            ));
+        }
+        Ok(cred_org)
     }
 
     async fn push_window(
@@ -169,8 +201,8 @@ impl AppState {
             let mut guard = self.inner.write().await;
             let (_, device_keys) = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
             let device_id = endpoint.proof.device_id.as_str();
-            org_id = guard.org_for_device(device_id).to_owned();
-            check_ownership(&guard, &batch, device_id, &org_id)?;
+            org_id = self.bound_device_org(&guard, device_id)?;
+            check_ownership(&guard, &batch, &window.gaps, device_id, &org_id)?;
             let mut streams = self.load_lane_streams(device_id)?;
             stream_outcome = streams.apply(
                 epoch,
@@ -200,6 +232,10 @@ impl AppState {
                 now,
             )?;
             batch.receipts = receipts;
+            if let Some(storage) = &self.storage {
+                // Claim the writer lease before pinning keys or writing any durable record.
+                storage.claim_store_writer()?;
+            }
             if !batch.receipts.is_empty()
                 && let Some(storage) = &self.storage
             {
@@ -217,26 +253,26 @@ impl AppState {
             if let Some(device) = staged.devices.iter_mut().find(|d| d.id == device_id) {
                 device.telemetry = streams.telemetry();
             }
-            reconcile_gap_findings(&mut staged, now, self.gap_finding_after_s());
+            reconcile_device_gap_findings(&mut staged, device_id, now, self.gap_finding_after_s());
 
             committed = batch.attempts.len().saturating_add(batch.receipts.len());
-            if let Some(storage) = &self.storage {
-                storage.claim_store_writer()?;
-            }
             trim_retained(&mut staged);
-            streams.commit(self)?;
-            if let Err(err) = staged_dedup.commit(self) {
-                streams.rollback(self);
-                return Err(err);
+            // Persist evidence and archive gaps before advancing lane_streams so a failure or
+            // crash can never make a retry appear as a Duplicate and drop records.
+            if let Some(storage) = &self.storage {
+                if committed > 0 {
+                    storage.append_and_commit_batch(&batch)?;
+                }
+                if !window.gaps.is_empty() {
+                    storage.append_and_commit_gap_records(device_id, epoch, lane, &window.gaps)?;
+                }
             }
-            if let Err(err) = self.persist_store_snapshot(&staged) {
+            self.persist_store_snapshot(&staged)?;
+            if let Err(err) = staged_dedup.commit(self) {
                 self.rollback_ingest_store(&guard, &staged, &staged_dedup, &streams);
                 return Err(err);
             }
-            if committed > 0
-                && let Some(storage) = &self.storage
-                && let Err(err) = storage.append_and_commit_batch(&batch)
-            {
+            if let Err(err) = streams.commit(self) {
                 self.rollback_ingest_store(&guard, &staged, &staged_dedup, &streams);
                 return Err(err);
             }

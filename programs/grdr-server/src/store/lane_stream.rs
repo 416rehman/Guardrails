@@ -8,7 +8,7 @@ use grdr_model::{GapReason, TelemetryGapState, TelemetryGapSummary, TelemetryLan
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-/// An inclusive range of lane sequence numbers, `1 <= start <= end`.
+/// An inclusive range of lane sequence numbers, `1 <= start <= end < u64::MAX`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SeqRange {
     pub(crate) start: u64,
@@ -35,6 +35,7 @@ struct OpenGap {
 /// A range the device says it will never send, with its reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExplicitGap {
+    pub(crate) org_id: String,
     pub(crate) range: SeqRange,
     pub(crate) reason: GapReason,
     pub(crate) detected_at: Timestamp,
@@ -73,7 +74,11 @@ pub(crate) struct LaneStream {
 
 impl SeqRange {
     pub(crate) fn new(start: u64, end: u64) -> Option<Self> {
-        (start >= 1 && end >= start).then_some(Self { start, end })
+        (start >= 1 && end >= start && end < u64::MAX).then_some(Self { start, end })
+    }
+
+    pub(crate) fn len(self) -> Option<u64> {
+        self.end.checked_sub(self.start)?.checked_add(1)
     }
 
     fn contains(self, other: Self) -> bool {
@@ -81,7 +86,9 @@ impl SeqRange {
     }
 
     fn touches(self, other: Self) -> bool {
-        self.start <= other.end.saturating_add(1) && other.start <= self.end.saturating_add(1)
+        let end_next = self.end.checked_add(1);
+        let other_next = other.end.checked_add(1);
+        other_next.is_none_or(|n| self.start <= n) && end_next.is_none_or(|n| other.start <= n)
     }
 
     /// The parts of `self` outside `other`: at most one before it and one after it.
@@ -90,10 +97,20 @@ impl SeqRange {
             return [Some(self), None];
         }
         let before = (other.start > self.start)
-            .then(|| Self::new(self.start, other.start.saturating_sub(1)))
+            .then(|| {
+                other
+                    .start
+                    .checked_sub(1)
+                    .and_then(|end| Self::new(self.start, end))
+            })
             .flatten();
         let after = (other.end < self.end)
-            .then(|| Self::new(other.end.saturating_add(1), self.end))
+            .then(|| {
+                other
+                    .end
+                    .checked_add(1)
+                    .and_then(|start| Self::new(start, self.end))
+            })
             .flatten();
         [before, after]
     }
@@ -120,6 +137,24 @@ impl RangeSet {
 
     fn contains(&self, range: SeqRange) -> bool {
         self.0.iter().any(|existing| existing.contains(range))
+    }
+
+    /// Subtracts every stored interval from `range`, returning the uncovered parts in order.
+    fn subtract_from(&self, range: SeqRange) -> Vec<SeqRange> {
+        let mut parts = vec![range];
+        for received in &self.0 {
+            let mut next = Vec::with_capacity(parts.len().saturating_add(1));
+            for part in parts {
+                for piece in part.minus(*received).into_iter().flatten() {
+                    next.push(piece);
+                }
+            }
+            parts = next;
+            if parts.is_empty() {
+                break;
+            }
+        }
+        parts
     }
 
     fn highest(&self) -> u64 {
@@ -177,10 +212,8 @@ impl LaneStream {
             return Ok(self.outcome(Disposition::Duplicate));
         }
         let mut next = self.clone();
-        let disposition = next.apply_new_window(window, gaps, now);
-        if next.open.len().saturating_add(next.explained.len()) > max_gaps {
-            return Err(GapQuotaExceeded);
-        }
+        let disposition = next.apply_new_window(window, gaps, now, max_gaps)?;
+        next.check_gap_quota(max_gaps)?;
         next.updated_at = now;
         *self = next;
         Ok(self.outcome(disposition))
@@ -196,60 +229,92 @@ impl LaneStream {
         }
     }
 
+    fn check_gap_quota(&self, max_gaps: usize) -> Result<(), GapQuotaExceeded> {
+        if self.open.len().saturating_add(self.explained.len()) > max_gaps {
+            return Err(GapQuotaExceeded);
+        }
+        Ok(())
+    }
+
     fn apply_new_window(
         &mut self,
         window: SeqRange,
         gaps: &[ExplicitGap],
         now: Timestamp,
-    ) -> Disposition {
+        max_gaps: usize,
+    ) -> Result<Disposition, GapQuotaExceeded> {
         let mut opened_gap = false;
         for gap in gaps {
-            opened_gap |= self.open_hole_before(gap.range, now);
-            self.explain(gap, now);
+            opened_gap |= self.open_hole_before(gap.range, now, max_gaps)?;
+            self.explain(gap, now, max_gaps)?;
         }
-        opened_gap |= self.open_hole_before(window, now);
+        opened_gap |= self.open_hole_before(window, now, max_gaps)?;
         self.remove_open(window);
         self.received.insert(window);
         self.drop_explained_inside_received();
-        if opened_gap {
+        self.check_gap_quota(max_gaps)?;
+        Ok(if opened_gap {
             Disposition::GapDetected
         } else {
             Disposition::Accepted
-        }
+        })
     }
 
     /// Opens a gap for the numbers between everything seen so far and the start of `incoming`.
-    fn open_hole_before(&mut self, incoming: SeqRange, now: Timestamp) -> bool {
+    fn open_hole_before(
+        &mut self,
+        incoming: SeqRange,
+        now: Timestamp,
+        max_gaps: usize,
+    ) -> Result<bool, GapQuotaExceeded> {
         let highest = self.covered().highest();
-        let Some(hole) = SeqRange::new(highest.saturating_add(1), incoming.start.saturating_sub(1))
+        let (Some(start), Some(end)) = (highest.checked_add(1), incoming.start.checked_sub(1))
         else {
-            return false;
+            return Ok(false);
+        };
+        let Some(hole) = SeqRange::new(start, end) else {
+            return Ok(false);
         };
         self.open.push(OpenGap {
             range: hole,
             detected_at: now,
         });
-        true
+        self.check_gap_quota(max_gaps)?;
+        Ok(true)
     }
 
-    fn explain(&mut self, gap: &ExplicitGap, now: Timestamp) {
-        self.remove_open(gap.range);
-        let mut kept = Vec::with_capacity(self.explained.len().saturating_add(1));
-        for existing in self.explained.drain(..) {
-            for part in existing.range.minus(gap.range).into_iter().flatten() {
-                kept.push(ExplainedRange {
-                    range: part,
-                    ..existing.clone()
-                });
-            }
+    fn explain(
+        &mut self,
+        gap: &ExplicitGap,
+        now: Timestamp,
+        max_gaps: usize,
+    ) -> Result<(), GapQuotaExceeded> {
+        // Never mark already-received sequence numbers as lost.
+        let uncovered = self.received.subtract_from(gap.range);
+        if uncovered.is_empty() {
+            return Ok(());
         }
-        kept.push(ExplainedRange {
-            range: gap.range,
-            reason: gap.reason.clone(),
-            detected_at: gap.detected_at.min(now),
-        });
-        kept.sort_by_key(|e| e.range.start);
-        self.explained = kept;
+        for sub in uncovered {
+            self.remove_open(sub);
+            let mut kept = Vec::with_capacity(self.explained.len().saturating_add(1));
+            for existing in self.explained.drain(..) {
+                for part in existing.range.minus(sub).into_iter().flatten() {
+                    kept.push(ExplainedRange {
+                        range: part,
+                        ..existing.clone()
+                    });
+                }
+            }
+            kept.push(ExplainedRange {
+                range: sub,
+                reason: gap.reason.clone(),
+                detected_at: gap.detected_at.min(now),
+            });
+            kept.sort_by_key(|e| e.range.start);
+            self.explained = merge_adjacent_explained(kept);
+            self.check_gap_quota(max_gaps)?;
+        }
+        Ok(())
     }
 
     fn remove_open(&mut self, range: SeqRange) {
@@ -266,9 +331,17 @@ impl LaneStream {
     }
 
     fn drop_explained_inside_received(&mut self) {
-        let received = &self.received;
-        self.explained
-            .retain(|explained| !received.contains(explained.range));
+        let mut kept = Vec::with_capacity(self.explained.len());
+        for explained in self.explained.drain(..) {
+            for part in self.received.subtract_from(explained.range) {
+                kept.push(ExplainedRange {
+                    range: part,
+                    reason: explained.reason.clone(),
+                    detected_at: explained.detected_at,
+                });
+            }
+        }
+        self.explained = merge_adjacent_explained(kept);
     }
 
     pub(crate) fn summaries(&self) -> impl Iterator<Item = TelemetryGapSummary> + '_ {
@@ -293,4 +366,23 @@ impl LaneStream {
                 detected_at,
             })
     }
+}
+
+fn merge_adjacent_explained(sorted: Vec<ExplainedRange>) -> Vec<ExplainedRange> {
+    let mut merged: Vec<ExplainedRange> = Vec::with_capacity(sorted.len());
+    for entry in sorted {
+        if let Some(prev) = merged.last_mut()
+            && prev.reason == entry.reason
+            && prev.range.touches(entry.range)
+        {
+            prev.range = SeqRange {
+                start: prev.range.start.min(entry.range.start),
+                end: prev.range.end.max(entry.range.end),
+            };
+            prev.detected_at = prev.detected_at.min(entry.detected_at);
+            continue;
+        }
+        merged.push(entry);
+    }
+    merged
 }

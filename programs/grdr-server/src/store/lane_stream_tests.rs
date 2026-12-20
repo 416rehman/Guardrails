@@ -29,6 +29,7 @@ fn stream() -> LaneStream {
 
 fn explained(start: u64, end: u64, reason: GapReason) -> ExplicitGap {
     ExplicitGap {
+        org_id: String::new(),
         range: range(start, end),
         reason,
         detected_at: at(5),
@@ -205,4 +206,61 @@ fn the_stream_survives_a_round_trip_through_storage() {
     let stored = serde_json::to_string(&s).unwrap();
     let restored: LaneStream = serde_json::from_str(&stored).unwrap();
     assert_eq!(restored, s);
+}
+
+#[test]
+fn seq_range_rejects_u64_max_and_overlapping_gap_keeps_received_records() {
+    assert!(SeqRange::new(1, u64::MAX).is_none());
+    let mut s = stream();
+    s.apply(range(1, 3), &[], at(1), MAX_GAPS).unwrap();
+    s.apply(
+        range(6, 6),
+        &[explained(2, 5, GapReason::SpoolFull)],
+        at(2),
+        MAX_GAPS,
+    )
+    .unwrap();
+    let summaries: Vec<_> = s.summaries().collect();
+    assert_eq!(summaries.len(), 1);
+    assert_eq!((summaries[0].start_seq, summaries[0].end_seq), (4, 5));
+    // Receiving sequence 4 trims only 4 and keeps 5 explained.
+    s.apply(range(4, 4), &[], at(3), MAX_GAPS).unwrap();
+    let after: Vec<_> = s.summaries().collect();
+    assert_eq!(after.len(), 1);
+    assert_eq!((after[0].start_seq, after[0].end_seq), (5, 5));
+}
+
+#[test]
+fn adjacent_explained_gaps_merge_and_nested_overflow_fails_immediately() {
+    let mut s = stream();
+    s.apply(
+        range(5, 5),
+        &[
+            explained(1, 2, GapReason::SpoolFull),
+            explained(3, 4, GapReason::SpoolFull),
+        ],
+        at(1),
+        1,
+    )
+    .unwrap();
+    let merged: Vec<_> = s.summaries().collect();
+    assert_eq!(merged.len(), 1);
+    assert_eq!((merged[0].start_seq, merged[0].end_seq), (1, 4));
+
+    let mut bounded = stream();
+    bounded.apply(range(1, 1), &[], at(1), 2).unwrap();
+    bounded.apply(range(10, 10), &[], at(2), 2).unwrap();
+    let before = bounded.clone();
+    let err = bounded.apply(
+        range(11, 11),
+        &[
+            explained(2, 9, GapReason::SpoolFull),
+            explained(3, 3, GapReason::ClockJump),
+            explained(5, 5, GapReason::Reinstall),
+        ],
+        at(3),
+        2,
+    );
+    assert_eq!(err, Err(GapQuotaExceeded));
+    assert_eq!(bounded, before);
 }

@@ -244,7 +244,7 @@ async fn failed_bus_commit_rolls_back_sqlite_finding_session_and_dedup() {
             },
         )
         .await;
-        assert!(err.is_err(), "stale bus fence must fail ingest_batch");
+        assert!(err.is_err(), "stale bus fence must fail push_batch");
         (
             Some(fail_attempt),
             Some(fail_receipt),

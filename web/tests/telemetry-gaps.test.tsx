@@ -63,4 +63,26 @@ describe("device activity record", () => {
     expect(screen.getByText("Nothing received yet")).toBeTruthy();
     expect(screen.queryByText("Complete")).toBeNull();
   });
+
+  it("shows custom GAP_REASON_OTHER text as plain text", () => {
+    renderCell({
+      telemetryCompleteThrough: 4,
+      openGapCount: 0,
+      telemetryGaps: [
+        {
+          epoch: 1,
+          lane: "LANE_DECISION",
+          startSeq: 2,
+          endSeq: 2,
+          status: "TELEMETRY_GAP_STATUS_EXPLAINED",
+          reason: "GAP_REASON_OTHER",
+          reasonOther: "<img src=x> disk reset",
+          detectedAt: "2026-12-01T10:00:00Z",
+        },
+      ],
+    });
+    expect(
+      screen.getByText("decision lane, record 2 lost: <img src=x> disk reset"),
+    ).toBeTruthy();
+  });
 });

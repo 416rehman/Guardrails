@@ -114,6 +114,8 @@ export interface TelemetryGap {
   status: TelemetryGapStatus;
   /** The device's reason in wire form, such as "spool-full"; absent while the gap is open. */
   reason?: string | null;
+  /** Device-supplied plain-text reason when `reason` is `"other"`. */
+  reason_other?: string | null;
   detected_at: string;
 }
 

@@ -452,9 +452,10 @@ impl UplinkWorkerState {
                     }
                 }
                 if let WatermarkAdvance::ServerEpochChanged { backfill_from_seq } = advance {
+                    // requeue_backfill_for_lane is strictly greater than its argument.
                     let _requeued = self
                         .batcher
-                        .requeue_backfill_for_lane(lane, backfill_from_seq);
+                        .requeue_backfill_for_lane(lane, backfill_from_seq.saturating_sub(1));
                 }
                 let wal_hash = if durable == 0 {
                     String::new()

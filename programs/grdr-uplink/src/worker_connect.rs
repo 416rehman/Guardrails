@@ -115,16 +115,22 @@ pub(crate) fn apply_push_ack(
             ),
         ));
     }
-    let Some(lane_ack) = ack
+    let mut matches = ack
         .acks
         .iter()
-        .find(|a| lane_from_proto(a.lane) == Some(lane))
-    else {
+        .filter(|a| lane_from_proto(a.lane) == Some(lane));
+    let Some(lane_ack) = matches.next() else {
         return Err(reject(
             watermarks,
             format!("PushBatchResponse has no acknowledgement for lane {lane:?}"),
         ));
     };
+    if matches.next().is_some() {
+        return Err(reject(
+            watermarks,
+            format!("PushBatchResponse contains duplicate acknowledgements for lane {lane:?}"),
+        ));
+    }
     match LaneAckStatus::try_from(lane_ack.status) {
         Ok(LaneAckStatus::Durable | LaneAckStatus::Duplicate | LaneAckStatus::GapDetected) => {}
         other => {
@@ -1487,11 +1493,33 @@ mod tests {
     #[test]
     fn a_reply_for_another_device_lane_or_refusal_moves_nothing() {
         let mut marks = WatermarkTracker::new();
+        let duplicate_lane_ack = serde_json::to_vec(&serde_json::json!({
+            "acks": [
+                {
+                    "lane": "LANE_SPINE",
+                    "ackedThrough": 2,
+                    "durableThrough": 2,
+                    "status": "LANE_ACK_STATUS_DURABLE",
+                    "expectedSeq": 3,
+                },
+                {
+                    "lane": "LANE_SPINE",
+                    "ackedThrough": 9,
+                    "durableThrough": 9,
+                    "status": "LANE_ACK_STATUS_DURABLE",
+                    "expectedSeq": 10,
+                }
+            ],
+            "serverEpoch": 1,
+            "deviceId": "dev-1",
+        }))
+        .expect("dup ack json");
         let bodies = [
             ack_body("dev-2", Lane::Spine, LaneAckStatus::Durable, 5),
             ack_body("dev-1", Lane::Bulk, LaneAckStatus::Durable, 5),
             ack_body("dev-1", Lane::Spine, LaneAckStatus::Shed, 5),
             ack_body("dev-1", Lane::Spine, LaneAckStatus::OutOfOrder, 5),
+            duplicate_lane_ack,
             b"not json".to_vec(),
         ];
         for body in bodies {

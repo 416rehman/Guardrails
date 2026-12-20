@@ -49,7 +49,7 @@ pub struct TelemetryGapSummary {
 /// How complete a device's telemetry is, as the server sees it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceTelemetry {
-    /// Highest sequence number every lane of the current epoch has received or had explained.
+    /// Highest sequence number every reported lane of the newest epoch has received or had explained.
     pub complete_through: Option<u64>,
     pub gaps: Vec<TelemetryGapSummary>,
 }

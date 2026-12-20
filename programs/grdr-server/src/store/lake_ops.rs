@@ -9,12 +9,13 @@ use serde_json::Value;
 use grdr_blob::FilesystemBlobStore;
 use grdr_lake::LakeStore;
 use grdr_model::error::CODE_STORE_IO;
-use grdr_model::{ActionAttempt, BatchEventsInput, CodedError, ProvenanceSource};
+use grdr_model::{ActionAttempt, BatchEventsInput, CodedError, ProvenanceSource, TelemetryLane};
 use grdr_ports::{
     BusAppendMessage, BusOffsetRange, EventsPort, FencingToken, LakeBatch, LakeObservable,
     LakeRecord, RetentionClass, SingleCtx,
 };
 
+use crate::store::lane_stream::ExplicitGap;
 use super::{EVENTS_STREAM, EmbeddedStorage, STORE_CONSUMER_GROUP};
 
 impl EmbeddedStorage {
@@ -24,6 +25,39 @@ impl EmbeddedStorage {
         payload_bytes: &[u8],
     ) -> Result<(), CodedError> {
         self.append_events(device_id, Vec::new(), payload_bytes)
+    }
+
+    pub(crate) fn append_and_commit_gap_records(
+        &self,
+        device_id: &str,
+        epoch: u64,
+        lane: TelemetryLane,
+        gaps: &[ExplicitGap],
+    ) -> Result<(), CodedError> {
+        let records: Vec<Value> = gaps
+            .iter()
+            .map(|gap| {
+                serde_json::json!({
+                    "kind": "gap_record",
+                    "device_id": device_id,
+                    "org_id": gap.org_id,
+                    "epoch": epoch,
+                    "lane": lane.as_str(),
+                    "start_seq": gap.range.start,
+                    "end_seq": gap.range.end,
+                    "reason": gap.reason,
+                    "detected_at": gap.detected_at.to_string(),
+                })
+            })
+            .collect();
+        let archive = serde_json::to_vec(&records).map_err(|_| {
+            CodedError::new(
+                CODE_STORE_IO,
+                "Could not encode gap records.",
+                "Retry sending the telemetry batch.",
+            )
+        })?;
+        self.append_events(device_id, Vec::new(), &archive)
     }
 
     pub(crate) fn append_and_commit_batch(

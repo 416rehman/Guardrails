@@ -3,14 +3,14 @@
 
 //! Durable per-device sequence streams: the high-water mark and gaps of every (epoch, lane).
 
-use grdr_model::{CodedError, DeviceTelemetry, TelemetryLane};
+use grdr_model::{CodedError, DeviceTelemetry, TelemetryLane, error::CODE_CONFLICT};
 use grdr_schema::limits::ServerIngestLimits;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
 use super::device_credentials::storage_error;
-use super::kv::Expect;
+use super::kv::{Expect, KvError};
 use super::lane_stream::{
     Disposition, ExplicitGap, GapQuotaExceeded, LaneStream, SeqRange, StreamOutcome,
 };
@@ -73,7 +73,8 @@ impl DeviceStreams {
         Ok(())
     }
 
-    /// How complete the device's telemetry is, over the streams of its newest epoch.
+    /// How complete the device's telemetry is across every reported lane of its newest epoch.
+    /// Lanes that have not reported in that epoch do not hold back `complete_through`.
     pub(super) fn telemetry(&self) -> DeviceTelemetry {
         let newest = self.streams.iter().map(|s| s.epoch).max();
         let complete_through = newest.and_then(|epoch| {
@@ -103,12 +104,23 @@ fn quota_error() -> CodedError {
     )
 }
 
+fn stream_kv_error(error: KvError) -> CodedError {
+    match error {
+        KvError::Mismatch { .. } => CodedError::new(
+            CODE_CONFLICT,
+            "Telemetry stream update conflicted with another write.",
+            "Retry the batch.",
+        ),
+        other => storage_error(other),
+    }
+}
+
 impl AppState {
     pub(super) fn load_lane_streams(&self, device_id: &str) -> Result<StagedStreams, CodedError> {
         let existing = self
             .kv
             .get::<DeviceStreams>(LANE_STREAMS_NS, device_id)
-            .map_err(storage_error)?;
+            .map_err(stream_kv_error)?;
         let (prior_version, prior) = existing.map_or_else(
             || (None, DeviceStreams::default()),
             |record| (Some(record.version), record.value),
@@ -173,7 +185,7 @@ impl StagedStreams {
         let version = app
             .kv
             .put(LANE_STREAMS_NS, &self.device_id, expect, &self.next)
-            .map_err(storage_error)?;
+            .map_err(stream_kv_error)?;
         self.committed_version = Some(version);
         Ok(())
     }
@@ -188,7 +200,7 @@ impl StagedStreams {
             Expect::Version(version),
             &self.prior,
         ) {
-            let coded = storage_error(err);
+            let coded = stream_kv_error(err);
             tracing::error!(code = %coded.code, device_id = %self.device_id, version, "failed to roll back lane streams");
         }
     }

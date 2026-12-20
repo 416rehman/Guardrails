@@ -386,6 +386,7 @@ mod tests {
         let gap = GapRecord {
             start_seq: 2,
             end_seq: 4,
+            dropped_count: 3,
             reason: grdr_proto::canonical::common_types::GapReason::SpoolFull as i32,
             ..GapRecord::default()
         };

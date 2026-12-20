@@ -115,6 +115,7 @@ async fn a_spool_full_gap_record_reaches_the_device_with_its_reason() {
         "lane": "LANE_DECISION",
         "startSeq": 2,
         "endSeq": 4,
+        "droppedCount": 3,
         "reason": "GAP_REASON_SPOOL_FULL",
         "detectedAt": "2026-12-01T10:00:00Z",
     }]);
@@ -175,12 +176,60 @@ async fn malformed_batches_are_refused_and_record_nothing() {
             b["lastSeq"] = json!(2);
             b
         }),
+        ("INVALID_EPOCH", {
+            let mut b = f.batch(1, &["x-max"]);
+            b["epoch"] = json!(u64::MAX);
+            b
+        }),
+        ("INVALID_GAP", {
+            let mut b = f.batch(2, &[]);
+            b["gaps"] = json!([{ "startSeq": 1, "endSeq": u64::MAX, "droppedCount": u64::MAX, "reason": "GAP_REASON_SPOOL_FULL" }]);
+            b["firstSeq"] = json!(2);
+            b["lastSeq"] = json!(2);
+            b
+        }),
+        ("INVALID_GAP", {
+            let mut b = f.batch(2, &[]);
+            b["gaps"] = json!([{ "startSeq": 1, "endSeq": 1, "droppedCount": 2, "reason": "GAP_REASON_SPOOL_FULL" }]);
+            b["firstSeq"] = json!(2);
+            b["lastSeq"] = json!(2);
+            b
+        }),
+        ("INVALID_GAP", {
+            let mut b = f.batch(2, &[]);
+            b["gaps"] = json!([{ "startSeq": 3, "endSeq": 4, "droppedCount": 2, "reason": "GAP_REASON_SPOOL_FULL" }]);
+            b["firstSeq"] = json!(2);
+            b["lastSeq"] = json!(2);
+            b
+        }),
     ];
     for (reason, body) in cases {
         let (status, reply) = f.push(body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{reason}: {reply}");
         assert!(reply.to_string().contains(reason), "{reason}: {reply}");
     }
+    let mut foreign_gap = f.batch(2, &[]);
+    foreign_gap["gaps"] = json!([{ "orgId": "org-other", "startSeq": 1, "endSeq": 1, "droppedCount": 1, "reason": "GAP_REASON_SPOOL_FULL" }]);
+    foreign_gap["firstSeq"] = json!(2);
+    foreign_gap["lastSeq"] = json!(2);
+    let (status, reply) = f.push(foreign_gap).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+
+    let max_gaps = f.state.limits.server.ingest.max_gaps_per_stream;
+    let mut too_many = f.batch(1, &[]);
+    too_many["firstSeq"] = json!(1);
+    too_many["lastSeq"] = json!(max_gaps + 1);
+    too_many["gaps"] = Value::Array(
+        (0..=max_gaps)
+            .map(|i| {
+                let seq = i + 1;
+                json!({ "startSeq": seq, "endSeq": seq, "droppedCount": 1, "reason": "GAP_REASON_SPOOL_FULL" })
+            })
+            .collect(),
+    );
+    let (status, reply) = f.push(too_many).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(reply.to_string().contains("TOO_MANY_GAPS"), "{reply}");
     assert!(f.state.inner.read().await.attempts.is_empty());
 }
 

@@ -142,6 +142,7 @@ async fn a_spool_full_gap_record_shows_on_the_device_with_its_reason() {
     let (state, endpoint) = enrolled().await;
     push(&state, &endpoint, 1, &["a1"]).await;
     let explained = ExplicitGap {
+        org_id: String::new(),
         range: SeqRange::new(2, 4).unwrap(),
         reason: GapReason::SpoolFull,
         detected_at: Timestamp::now(),
@@ -183,6 +184,7 @@ async fn a_gap_record_sent_after_the_fact_explains_an_open_gap() {
     assert_eq!(telemetry(&state, &endpoint.id).await.open_gap_count(), 1);
 
     let explained = ExplicitGap {
+        org_id: String::new(),
         range: SeqRange::new(2, 3).unwrap(),
         reason: GapReason::Reinstall,
         detected_at: Timestamp::now(),
@@ -363,4 +365,155 @@ async fn a_gap_older_than_the_organisation_setting_raises_one_finding_until_it_c
     let resolved = findings(&state).await;
     assert_eq!(resolved.len(), 1);
     assert_eq!(resolved[0].lifecycle, FindingLifecycle::Resolved);
+    let original_id = resolved[0].id.clone();
+
+    // Opening a new aged gap reopens the existing finding in place with accurate range text.
+    push(&state, &endpoint, 5, &["a5"]).await;
+    let due_again = due
+        .checked_add(jiff::SignedDuration::from_secs(after_s + 30))
+        .unwrap();
+    state.sweep_gap_findings(due_again).await;
+    let reopened = findings(&state).await;
+    assert_eq!(reopened.len(), 1);
+    assert_eq!(reopened[0].id, original_id);
+    assert_eq!(reopened[0].lifecycle, FindingLifecycle::Open);
+    assert!(reopened[0].summary.contains("Record 4"));
+}
+
+#[tokio::test]
+async fn transient_snapshot_or_stream_failure_allows_clean_retry_without_duplicate() {
+    use std::sync::atomic::Ordering;
+
+    let (state, endpoint) = enrolled().await;
+    let batch = || SequencedBatch {
+        device_id: endpoint.id.clone(),
+        epoch: TEST_EPOCH,
+        lane: TEST_LANE,
+        content: PushContent::Window(WindowRecords {
+            range: SeqRange::new(1, 1).unwrap(),
+            gaps: Vec::new(),
+            attempts: records(&endpoint.id, &["retry-1"]).attempts,
+            receipts: Vec::new(),
+        }),
+    };
+
+    state.fail_persist.store(true, Ordering::SeqCst);
+    assert!(
+        state
+            .push_batch(&proof(&state, &endpoint), batch())
+            .await
+            .is_err()
+    );
+    state.fail_persist.store(false, Ordering::SeqCst);
+    assert_eq!(stored_attempts(&state).await, 0);
+
+    state.kv.fail_writes_in(Some("lane_streams"));
+    assert!(
+        state
+            .push_batch(&proof(&state, &endpoint), batch())
+            .await
+            .is_err()
+    );
+    state.kv.fail_writes_in(None);
+    assert_eq!(stored_attempts(&state).await, 0);
+
+    let ok = state
+        .push_batch(&proof(&state, &endpoint), batch())
+        .await
+        .unwrap();
+    assert_eq!(ok.status, LaneAckStatus::Durable);
+    assert_eq!(ok.acked_through, 1);
+    assert_eq!(stored_attempts(&state).await, 1);
+}
+
+#[tokio::test]
+async fn foreign_org_gap_is_refused_and_gap_only_batch_persists_on_disk() {
+    let (state, endpoint) = enrolled().await;
+    let foreign_gap = ExplicitGap {
+        org_id: "org-other".into(),
+        range: SeqRange::new(1, 1).unwrap(),
+        reason: GapReason::SpoolFull,
+        detected_at: Timestamp::now(),
+    };
+    let err = state
+        .push_batch(
+            &proof(&state, &endpoint),
+            SequencedBatch {
+                device_id: endpoint.id.clone(),
+                epoch: TEST_EPOCH,
+                lane: TEST_LANE,
+                content: PushContent::Window(WindowRecords {
+                    range: SeqRange::new(2, 2).unwrap(),
+                    gaps: vec![foreign_gap],
+                    attempts: Vec::new(),
+                    receipts: Vec::new(),
+                }),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.code,
+        crate::store::device_credentials::CODE_DEVICE_FORBIDDEN
+    );
+
+    let dir = std::env::temp_dir().join(format!("grdr-gap-archive-{}", uuid::Uuid::now_v7()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let disk_state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    let app = routes::build_router(disk_state.clone(), None);
+    let ep = TestEndpoint::named(&disk_state, "disk-gap");
+    ep.enrol(&app, &disk_state, "disk-gap-host").await;
+    let org_id = disk_state.credentials().unwrap().devices[&ep.id]
+        .org_id
+        .clone();
+    let outcome = disk_state
+        .push_batch(
+            &proof(&disk_state, &ep),
+            SequencedBatch {
+                device_id: ep.id.clone(),
+                epoch: TEST_EPOCH,
+                lane: TEST_LANE,
+                content: PushContent::Window(WindowRecords {
+                    range: SeqRange::new(3, 3).unwrap(),
+                    gaps: vec![ExplicitGap {
+                        org_id,
+                        range: SeqRange::new(1, 2).unwrap(),
+                        reason: GapReason::SpoolFull,
+                        detected_at: Timestamp::now(),
+                    }],
+                    attempts: Vec::new(),
+                    receipts: Vec::new(),
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, LaneAckStatus::Durable);
+    assert_eq!(outcome.acked_through, 3);
+
+    // Standby replica skips sweep_gap_findings without mutating findings.
+    push(&disk_state, &ep, 5, &["g5"]).await;
+    disk_state
+        .storage
+        .as_ref()
+        .unwrap()
+        .force_standby_for_test();
+    let due = Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(
+            i64::from(disk_state.defaults.config.telemetry.gap_finding_after_s) + 30,
+        ))
+        .unwrap();
+    disk_state.sweep_gap_findings(due).await;
+    assert!(
+        disk_state
+            .inner
+            .read()
+            .await
+            .findings
+            .iter()
+            .all(|f| f.class != FindingClass::CoverageGap)
+    );
+    drop(app);
+    drop(disk_state);
+    let _ = std::fs::remove_dir_all(&dir);
 }
