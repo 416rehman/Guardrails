@@ -73,13 +73,13 @@ jobs:
                 run_osv=false
                 run_semgrep=false
                 run_grype=false
-                if printf '%s\n' "$changed" | grep -qiE '(^|/)(Cargo\.toml|Cargo\.lock|pnpm-lock\.yaml|package\.json|package-lock\.json|pnpm-workspace\.yaml|go\.mod|go\.sum|pyproject\.toml|uv\.lock|poetry\.lock|requirements[^/]*\.txt)$|^security/osv-scanner\.toml$|^desktop/grdr-desktop/osv-scanner\.toml$|^\.github/workflows/scan\.yml$|^\.github/actions/tree-paths/'; then
+                if grep -qiE '(^|/)(Cargo\.toml|Cargo\.lock|pnpm-lock\.yaml|package\.json|package-lock\.json|pnpm-workspace\.yaml|go\.mod|go\.sum|pyproject\.toml|uv\.lock|poetry\.lock|requirements[^/]*\.txt|osv-scanner\.toml)$|^\.github/workflows/scan\.yml$|^\.github/actions/tree-paths/' <<< "$changed"; then
                   run_osv=true
                 fi
-                if printf '%s\n' "$changed" | grep -qiE '(\.(rs|ts|tsx|js|jsx|mjs|cjs|mts|cts)$)|^security/supply-chain/build-tools\.toml$|^\.github/workflows/scan\.yml$|^\.github/actions/pins/|^\.github/actions/tree-paths/|^\.semgrepignore$'; then
+                if grep -qiE '(\.(rs|ts|tsx|js|jsx|mjs|cjs|mts|cts)$)|^security/supply-chain/build-tools\.toml$|^\.github/workflows/scan\.yml$|^\.github/actions/pins/|^\.github/actions/tree-paths/|(^|/)\.semgrepignore$' <<< "$changed"; then
                   run_semgrep=true
                 fi
-                if printf '%s\n' "$changed" | grep -qiE '(^|/)Cargo\.(toml|lock)$|^deploy/release/|^deploy/docker/|^security/supply-chain/|^security/advisories/|^\.github/workflows/scan\.yml$|^\.github/actions/pins/|^\.github/actions/tree-paths/|^rust-toolchain\.toml$'; then
+                if grep -qiE '(^|/)Cargo\.(toml|lock)$|^deploy/release/|^deploy/docker/|^security/supply-chain/|^security/advisories/|^security/fips-policy\.toml$|^\.cargo/|^\.github/workflows/scan\.yml$|^\.github/actions/pins/|^\.github/actions/tree-paths/|^rust-toolchain\.toml$' <<< "$changed"; then
                   run_grype=true
                 fi
               else
@@ -137,7 +137,7 @@ jobs:
 
   osv-scanner:
     needs: scan-fast
-    if: needs.scan-fast.outputs.run_osv == 'true'
+    if: needs.scan-fast.result != 'skipped' && !cancelled() && needs.scan-fast.outputs.run_osv != 'false'
     name: Dependencies (osv-scanner)
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -177,7 +177,7 @@ jobs:
 
   semgrep:
     needs: scan-fast
-    if: needs.scan-fast.outputs.run_semgrep == 'true'
+    if: needs.scan-fast.result != 'skipped' && !cancelled() && needs.scan-fast.outputs.run_semgrep != 'false'
     name: Source (Semgrep OSS)
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -233,7 +233,7 @@ jobs:
 
   grype-sbom:
     needs: scan-fast
-    if: needs.scan-fast.outputs.run_grype == 'true'
+    if: needs.scan-fast.result != 'skipped' && !cancelled() && needs.scan-fast.outputs.run_grype != 'false'
     name: Grype vulnerability pin verification and container SBOM check
     runs-on: ubuntu-26.04
     timeout-minutes: 15

@@ -27,6 +27,7 @@ on:
       - "bpf/grdr-sensor-linux-bpf/src/hooks_inventory.rs"
       - "spec/hook-broker/secret-indicators.yaml"
       - ".github/actions/ci-scope/**"
+      - ".github/actions/install-tool/**"
       - ".github/actions/tree-paths/**"
       - ".github/workflows/fuzz.yml"
   schedule:
