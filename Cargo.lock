@@ -2896,6 +2896,7 @@ dependencies = [
  "grdr-export",
  "grdr-model",
  "grdr-ports",
+ "grdr-ports-testkit",
  "grdr-schema",
  "jiff 1.1.0",
  "reqwest",

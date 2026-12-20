@@ -2,10 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_ports::{
-    DEVICE_LAST_SEEN_INDEX_SQL, DialectMigration, SQLITE_CORE_TABLES_SQL, SQLITE_NO_OP_SQL,
-    SQLITE_OPERATOR_KV_SQL, SQLITE_TOKEN_USE_LEDGER_SQL, STEP_CORE_TABLES,
-    STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV,
-    STEP_OPERATOR_KV_REALM, STEP_TOKEN_USE_LEDGER,
+    DEVICE_LAST_SEEN_INDEX_SQL, DialectMigration, SQLITE_CORE_TABLES_SQL,
+    SQLITE_JUDGE_VERDICT_CACHE_SQL, SQLITE_NO_OP_SQL, SQLITE_OPERATOR_KV_SQL,
+    SQLITE_TOKEN_USE_LEDGER_SQL, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH,
+    STEP_JOBS_AND_OUTBOX, STEP_JUDGE_VERDICT_CACHE, STEP_OPERATOR_KV, STEP_OPERATOR_KV_REALM,
+    STEP_TOKEN_USE_LEDGER,
 };
 
 const CORE_TABLES_SQL: &str = r#"
@@ -349,6 +350,49 @@ CREATE POLICY operator_kv_realm_rls ON operator_kv FOR ALL
     WITH CHECK (current_setting('grdr.realm', true) = 'operator');
 "#;
 
+const JUDGE_VERDICT_CACHE_PG_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS judge_verdict_cache (
+    organisation_id TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    content_digest TEXT NOT NULL CHECK (content_digest ~ '^[0-9a-f]{64}$'),
+    prompt_pack_version TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'resolved')),
+    verdict TEXT CHECK (verdict IS NULL OR verdict IN ('benign', 'suspicious', 'malicious')),
+    could_not_look_cause TEXT CHECK (could_not_look_cause IS NULL),
+    reason_code TEXT NOT NULL,
+    started_at_ms BIGINT NOT NULL,
+    recorded_at_ms BIGINT,
+    last_used_at_ms BIGINT NOT NULL,
+    CHECK (
+        (status = 'pending' AND verdict IS NULL AND recorded_at_ms IS NULL)
+        OR (status = 'resolved' AND verdict IS NOT NULL AND recorded_at_ms IS NOT NULL)
+    ),
+    PRIMARY KEY (organisation_id, purpose, content_digest, prompt_pack_version, model_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_judge_verdict_cache_lru
+    ON judge_verdict_cache (organisation_id, status, last_used_at_ms DESC);
+
+ALTER TABLE judge_verdict_cache ENABLE ROW LEVEL SECURITY;
+ALTER TABLE judge_verdict_cache FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS judge_verdict_cache_select_rls ON judge_verdict_cache;
+CREATE POLICY judge_verdict_cache_select_rls ON judge_verdict_cache FOR SELECT USING (
+    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+);
+DROP POLICY IF EXISTS judge_verdict_cache_insert_rls ON judge_verdict_cache;
+CREATE POLICY judge_verdict_cache_insert_rls ON judge_verdict_cache FOR INSERT WITH CHECK (
+    organisation_id = NULLIF(current_setting('app.org_id', true), '')
+);
+DROP POLICY IF EXISTS judge_verdict_cache_update_rls ON judge_verdict_cache;
+CREATE POLICY judge_verdict_cache_update_rls ON judge_verdict_cache FOR UPDATE
+    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''))
+    WITH CHECK (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+DROP POLICY IF EXISTS judge_verdict_cache_delete_rls ON judge_verdict_cache;
+CREATE POLICY judge_verdict_cache_delete_rls ON judge_verdict_cache FOR DELETE
+    USING (organisation_id = NULLIF(current_setting('app.org_id', true), ''));
+"#;
+
 pub const POSTGRES_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_CORE_TABLES,
@@ -377,6 +421,10 @@ pub const POSTGRES_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_OPERATOR_KV_REALM,
         sql: OPERATOR_KV_REALM_POSTGRES_SQL,
+    },
+    DialectMigration {
+        step: &STEP_JUDGE_VERDICT_CACHE,
+        sql: JUDGE_VERDICT_CACHE_PG_SQL,
     },
 ];
 
@@ -408,5 +456,9 @@ pub(crate) const OFFLINE_MIGRATIONS: &[DialectMigration] = &[
     DialectMigration {
         step: &STEP_OPERATOR_KV_REALM,
         sql: SQLITE_NO_OP_SQL,
+    },
+    DialectMigration {
+        step: &STEP_JUDGE_VERDICT_CACHE,
+        sql: SQLITE_JUDGE_VERDICT_CACHE_SQL,
     },
 ];

@@ -366,6 +366,7 @@ pub struct ServerLimits {
     pub rpc: ServerRpcLimits,
     pub outbox: ServerOutboxLimits,
     pub integrations: ServerIntegrationsLimits,
+    pub judge: crate::limits_judge::ServerJudgeLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

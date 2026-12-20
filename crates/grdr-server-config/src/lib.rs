@@ -9,6 +9,7 @@ mod allowed_origin;
 pub mod dir_lock;
 pub mod identity;
 mod io;
+pub mod judge;
 pub mod outbox_key;
 pub mod outbox_keystore;
 pub mod outbox_queries;
@@ -30,6 +31,7 @@ pub use allowed_origin::{AllowedOrigin, CODE_BOOT_ALLOWED_ORIGIN, parse_allowed_
 pub use io::{
     BootFileKind, BootFileTrust, BootReferences, BootTokens, read_trusted_file, valid_bearer_token,
 };
+pub use judge::{JudgePayer, JudgeSecretRef, parse_org_judge_setting_toml, save_org_judge_setting};
 pub use schema::{
     BootConfig, ListenerConfig, ObjectStoreConfig, OperatorConfig, ServerTlsConfig, TlsConfig,
 };

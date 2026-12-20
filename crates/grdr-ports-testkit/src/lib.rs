@@ -4,6 +4,7 @@
 
 pub mod contract_blob_jobs;
 pub mod contract_events;
+pub mod contract_judge_cache;
 pub mod contract_keys;
 pub mod contract_kv_race;
 pub mod contract_outbox;
@@ -16,6 +17,7 @@ pub mod mem_lake;
 pub mod mem_lake_ops;
 pub mod mem_outbox;
 pub mod mem_relational;
+mod mem_relational_judge_cache;
 mod mem_relational_token_use;
 pub mod query_eval;
 pub mod transport_cases;
@@ -26,6 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use contract_blob_jobs::{assert_blob_port_contract, assert_job_port_contract};
 pub use contract_events::assert_events_port_contract;
+pub use contract_judge_cache::assert_judge_cache_contract;
 pub use contract_keys::assert_key_port_contract;
 pub use contract_kv_race::assert_kv_conditional_write_race;
 pub use contract_outbox::assert_outbox_import_port_contract;
