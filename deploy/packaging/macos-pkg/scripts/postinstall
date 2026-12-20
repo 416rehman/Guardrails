@@ -46,6 +46,49 @@ ensure_server_role_account() {
   fi
 }
 
+bootout_and_wait() {
+  domain="$1"
+  if ! /bin/launchctl print "${domain}" >/dev/null 2>&1; then
+    return 0
+  fi
+  /bin/launchctl bootout "${domain}" >/dev/null 2>&1 || true
+  attempt=0
+  while [ "${attempt}" -lt 60 ] && /bin/launchctl print "${domain}" >/dev/null 2>&1; do
+    sleep 0.5
+    attempt=$((attempt + 1))
+  done
+  if /bin/launchctl print "${domain}" >/dev/null 2>&1; then
+    echo "GRDR-PKG-0003: ${domain} still loaded after bootout wait" >&2
+    /bin/launchctl print "${domain}" >&2 || true
+    return 1
+  fi
+  return 0
+}
+
+bootstrap_with_retry() {
+  domain="$1"
+  plist="$2"
+  attempt=0
+  err=""
+  while [ "${attempt}" -lt 10 ]; do
+    if err="$(/bin/launchctl bootstrap system "${plist}" 2>&1)"; then
+      return 0
+    fi
+    attempt=$((attempt + 1))
+    if [ "${attempt}" -lt 10 ]; then
+      if /bin/launchctl print "${domain}" >/dev/null 2>&1; then
+        /bin/launchctl bootout "${domain}" >/dev/null 2>&1 || true
+      fi
+      sleep 0.5
+    fi
+  done
+  echo "GRDR-PKG-0002: launchctl bootstrap system ${plist} failed: ${err}" >&2
+  /bin/launchctl print "${domain}" >&2 || true
+  /usr/bin/plutil -lint "${plist}" >&2 || true
+  ls -la "/Library/Application Support/grdr/run" >&2 || true
+  exit 1
+}
+
 ensure_server_role_account
 
 ensure_dir "/Library/Application Support/grdr" 0711 "root:wheel"
@@ -82,11 +125,12 @@ chmod 0755 "${UNINSTALL}"
 chown root:wheel "${UNINSTALL}"
 
 PLIST="/Library/LaunchDaemons/com.guardrailshq.grdr.daemon.plist"
+DOMAIN="system/com.guardrailshq.grdr.daemon"
 refuse_if_symlink "${PLIST}"
 if [ -f "${PLIST}" ]; then
   chmod 0644 "${PLIST}"
   chown root:wheel "${PLIST}"
-  /bin/launchctl bootout system/com.guardrailshq.grdr.daemon >/dev/null 2>&1 || true
-  /bin/launchctl bootstrap system "${PLIST}"
+  bootout_and_wait "${DOMAIN}"
+  bootstrap_with_retry "${DOMAIN}" "${PLIST}"
 fi
 exit 0
