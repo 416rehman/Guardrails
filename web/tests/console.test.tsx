@@ -408,6 +408,31 @@ function paginateItems<T>(items: T[], init?: RequestInit) {
   };
 }
 
+function summaryBody(devices: Device[]) {
+  const agents = devices.flatMap((d) => d.agents);
+  const artifacts = devices.flatMap((d) => d.artifacts ?? []);
+  const mcps = devices.flatMap((d) => d.mcp_servers);
+  const sandboxed = agents.filter((a) => a.assurance_level === "AL3" || a.assurance_level === "AL4");
+  const hooked = agents.filter((a) => a.hook_installed && !sandboxed.includes(a));
+  const kinds = new Map<string, number>();
+  for (const a of agents) kinds.set(a.kind, (kinds.get(a.kind) ?? 0) + 1);
+  return {
+    deviceCount: devices.length,
+    onlineDeviceCount: devices.filter((d) => d.online).length,
+    agentCount: agents.length,
+    agentSandboxedCount: sandboxed.length,
+    agentHookCount: hooked.length,
+    agentDiscoveryOnlyCount: agents.length - sandboxed.length - hooked.length,
+    mcpServerCount: mcps.length,
+    mcpPinnedCount: mcps.filter((m) => m.pinned).length,
+    mcpStdioCount: mcps.filter((m) => m.transport === "stdio").length,
+    artifactCount: artifacts.length,
+    artifactFlaggedCount: artifacts.filter((a) => a.risk_flags.length > 0).length,
+    artifactPinnedCount: artifacts.filter((a) => a.pinned).length,
+    agentKinds: [...kinds].map(([kind, count]) => ({ kind, count })),
+  };
+}
+
 function installFetchMock(opts?: {
   devices?: Device[];
   onListRequest?: (path: string, filter: string) => void;
@@ -464,6 +489,7 @@ function installFetchMock(opts?: {
       const { slice, pageInfo } = paginateItems(devicesList, init);
       return mockJsonResponse({ devices: slice, pageInfo });
     }
+    if (path === CONNECT_PATHS.getInventorySummary) return mockJsonResponse(summaryBody(devicesList));
     if (path === CONNECT_PATHS.listAgents) {
       const { slice, pageInfo } = paginateItems(agentItems, init);
       return mockJsonResponse({ items: slice, pageInfo });

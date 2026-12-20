@@ -48,6 +48,8 @@ mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
 mod http_routes;
+#[cfg(test)]
+mod inventory_totals_tests;
 mod listeners;
 #[cfg(test)]
 mod operator_ha_pg_tests;
