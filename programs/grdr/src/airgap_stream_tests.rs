@@ -733,3 +733,48 @@ fn read_oci_layout_rejects_airgap_manifest_media_type() {
     fs::write(base.join("index.json"), serde_json::to_vec(&index).unwrap()).unwrap();
     assert!(crate::airgap_oci::read_oci_layout(&base.0).is_err());
 }
+
+#[test]
+fn extract_sink_stages_more_than_300_members_without_holding_dir_fds() {
+    const COUNT: usize = 320;
+    let base = TestDir::new();
+    let mut tar = Vec::new();
+    for idx in 0..COUNT {
+        tar.extend(tar_member(
+            &format!("many/f-{idx:04}.txt"),
+            format!("item-{idx}").as_bytes(),
+        ));
+    }
+    tar.extend(tar_end());
+    let tar_path = base.join("many.tar");
+    fs::write(&tar_path, &tar).unwrap();
+    let source = BundleSource::resolve(&tar_path).unwrap();
+    let mut digests = Vec::with_capacity(COUNT);
+    for_each_member(&source, |header, payload| {
+        digests.push(digest_payload(&source, &header.path, payload)?);
+        Ok(())
+    })
+    .unwrap();
+    let dest = base.join("out");
+    #[cfg(target_os = "linux")]
+    let fds_before = fs::read_dir("/proc/self/fd").unwrap().count();
+    let mut sink = crate::airgap_stream::ExtractSink::new(&dest, |_| true).unwrap();
+    crate::airgap_stream::replay_members(&source, &digests, &mut sink).unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        let fds_after = fs::read_dir("/proc/self/fd").unwrap().count();
+        assert!(
+            fds_after < fds_before.saturating_add(16),
+            "staging {COUNT} members held open fds: before={fds_before} after={fds_after}"
+        );
+    }
+    sink.commit_all().unwrap();
+    assert_eq!(
+        fs::read_to_string(dest.join("many/f-0000.txt")).unwrap(),
+        "item-0"
+    );
+    assert_eq!(
+        fs::read_to_string(dest.join(format!("many/f-{:04}.txt", COUNT - 1))).unwrap(),
+        format!("item-{}", COUNT - 1)
+    );
+}

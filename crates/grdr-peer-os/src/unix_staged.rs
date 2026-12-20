@@ -16,8 +16,8 @@ use crate::unix_at_sys::{
     renameat_entry, unlinkat_entry,
 };
 use crate::unix_dir_walk::{
-    AncestorPolicy, DirPrivacy, ensure_dir_pinned, path_segments, reject_path_traversal,
-    split_parent_leaf, to_c_string, walk_dir_pinned,
+    AncestorPolicy, DirPrivacy, WalkFailure, ensure_dir_pinned, path_segments,
+    reject_path_traversal, split_parent_leaf, to_c_string, walk_dir_pinned,
 };
 use crate::unix_local_fs::{
     FilePrivacy, UnixFsError, WriteParentPolicy, ensure_leaf_target_safe, io_fs_err, map_walk_err,
@@ -30,9 +30,11 @@ const EXECUTABLE_FILE_MODE: u32 = 0o755;
 const MAX_TEMP_NAME_ATTEMPTS: usize = 8;
 
 /// A temporary file created beside its destination inside a pinned directory descriptor.
-/// Uncommitted instances unlink their temporary entry on drop.
+/// It releases its parent descriptor immediately after creation so staging many entries keeps
+/// open file descriptors `O(1)`. Uncommitted instances re-walk the parent without following
+/// symlinks and unlink their temporary entry on drop.
 pub struct UnixStagedFile {
-    parent_fd: Option<OwnedFd>,
+    parent_dir: PathBuf,
     tmp_name: CString,
     dest_name: CString,
     dest_label: PathBuf,
@@ -41,10 +43,18 @@ pub struct UnixStagedFile {
 
 impl Drop for UnixStagedFile {
     fn drop(&mut self) {
-        if self.armed
-            && let Some(fd) = self.parent_fd.take()
+        if !self.armed {
+            return;
+        }
+        self.armed = false;
+        if let Ok(parent_fd) = walk_dir_pinned(
+            &self.parent_dir,
+            DirOpenMode::Traverse,
+            AncestorPolicy::ParentOfChild,
+        ) && fstatat_nofollow(parent_fd.as_fd(), &self.tmp_name)
+            .is_ok_and(|st| is_regular_non_symlink(&st))
         {
-            let _ = unlinkat_entry(fd.as_fd(), &self.tmp_name, 0);
+            let _ = unlinkat_entry(parent_fd.as_fd(), &self.tmp_name, 0);
         }
     }
 }
@@ -71,10 +81,11 @@ impl UnixStagedFile {
         .map_err(|err| map_walk_err(parent, err))?;
         ensure_leaf_target_safe(parent_fd.as_fd(), &leaf_cstr, dest)?;
         let (file, tmp_cstr, _) = create_random_temp_at(&parent_fd, parent, privacy)?;
+        drop(parent_fd);
         Ok((
             file,
             Self {
-                parent_fd: Some(parent_fd),
+                parent_dir: parent.to_path_buf(),
                 tmp_name: tmp_cstr,
                 dest_name: leaf_cstr,
                 dest_label: dest.to_path_buf(),
@@ -84,43 +95,56 @@ impl UnixStagedFile {
     }
 
     pub fn commit(mut self) -> Result<(), UnixFsError> {
-        let Some(parent_fd) = self.parent_fd.take() else {
-            return Err(UnixFsError::Io {
-                path: self.dest_label.display().to_string(),
-                kind: ErrorKind::InvalidInput,
-                detail: "staged file handle already consumed".to_owned(),
-            });
-        };
-        let checked = ensure_leaf_target_safe(parent_fd.as_fd(), &self.dest_name, &self.dest_label)
-            .and_then(|()| {
-                renameat_entry(
-                    parent_fd.as_fd(),
-                    &self.tmp_name,
-                    parent_fd.as_fd(),
-                    &self.dest_name,
-                )
-                .map_err(|e| io_fs_err(&self.dest_label, e))
-            });
-        if let Err(err) = checked {
-            self.parent_fd = Some(parent_fd);
-            return Err(err);
+        let parent_fd = walk_dir_pinned(
+            &self.parent_dir,
+            DirOpenMode::Read,
+            AncestorPolicy::ParentOfChild,
+        )
+        .map_err(|err| map_walk_err(&self.parent_dir, err))?;
+        let tmp_stat = fstatat_nofollow(parent_fd.as_fd(), &self.tmp_name)
+            .map_err(|e| io_fs_err(&self.dest_label, e))?;
+        if !is_regular_non_symlink(&tmp_stat) {
+            return Err(UnixFsError::SymlinkOrUnsafe(format!(
+                "refusing symlink or non-regular staged file for {}",
+                self.dest_label.display()
+            )));
         }
+        ensure_leaf_target_safe(parent_fd.as_fd(), &self.dest_name, &self.dest_label)?;
+        renameat_entry(
+            parent_fd.as_fd(),
+            &self.tmp_name,
+            parent_fd.as_fd(),
+            &self.dest_name,
+        )
+        .map_err(|e| io_fs_err(&self.dest_label, e))?;
         self.armed = false;
-        let parent_label = self
-            .dest_label
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
         File::from(parent_fd)
             .sync_all()
-            .map_err(|e| io_fs_err(parent_label, e))
+            .map_err(|e| io_fs_err(&self.parent_dir, e))
     }
 
     pub fn discard(mut self) -> Result<(), UnixFsError> {
         self.armed = false;
-        let Some(parent_fd) = self.parent_fd.take() else {
-            return Ok(());
+        let parent_fd = match walk_dir_pinned(
+            &self.parent_dir,
+            DirOpenMode::Traverse,
+            AncestorPolicy::ParentOfChild,
+        ) {
+            Ok(fd) => fd,
+            Err(WalkFailure::Missing) => return Ok(()),
+            Err(err) => return Err(map_walk_err(&self.parent_dir, err)),
         };
+        match fstatat_nofollow(parent_fd.as_fd(), &self.tmp_name) {
+            Ok(st) if !is_regular_non_symlink(&st) => {
+                return Err(UnixFsError::SymlinkOrUnsafe(format!(
+                    "refusing to unlink non-regular staged file for {}",
+                    self.dest_label.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(io_fs_err(&self.dest_label, err)),
+        }
         match unlinkat_entry(parent_fd.as_fd(), &self.tmp_name, 0) {
             Err(err) if err.kind() != ErrorKind::NotFound => Err(io_fs_err(&self.dest_label, err)),
             _ => Ok(()),
@@ -334,7 +358,13 @@ fn create_random_temp_at(
             mode,
         ) {
             Ok(file) => {
-                let meta = fstat_fd(file.as_fd()).map_err(|e| io_fs_err(dir, e))?;
+                let meta = match fstat_fd(file.as_fd()) {
+                    Ok(meta) => meta,
+                    Err(err) => {
+                        let _ = unlinkat_entry(dir_fd.as_fd(), &tmp_cstr, 0);
+                        return Err(io_fs_err(dir, err));
+                    }
+                };
                 #[allow(
                     clippy::useless_conversion,
                     reason = "st_mode is u16 on Darwin/BSD and u32 on Linux"

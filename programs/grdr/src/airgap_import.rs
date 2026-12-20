@@ -343,29 +343,19 @@ pub fn run_server_airgap_import(
     let staged_session = stage_bundle_blobs(&staging_plan, now)?;
 
     let mut registry_images_staged = 0usize;
-    let staged_registry = match &args.registry_out {
-        Some(reg_dir) => {
-            registry_images_staged = parsed
-                .artifacts
-                .iter()
-                .filter(|a| is_registry_member(&a.path))
-                .count();
-            Some(stage_verified_members(
-                reg_dir,
-                &parsed,
-                is_registry_member,
-            )?)
-        }
-        None => None,
-    };
+    if let Some(reg_dir) = &args.registry_out {
+        registry_images_staged = parsed
+            .artifacts
+            .iter()
+            .filter(|a| is_registry_member(&a.path))
+            .count();
+        let sink = stage_verified_members(reg_dir, &parsed, is_registry_member)?;
+        sink.commit_all()?;
+    }
 
     let promoted = promote_staged_bundle_blobs_pending_commit(&staging_plan, staged_session)?;
     let (imported_blobs, resumed_skipped_blobs) =
         (promoted.imported_blobs, promoted.resumed_skipped_blobs);
-
-    if let Some(sink) = staged_registry {
-        sink.commit_all()?;
-    }
 
     let freshness_vouch_issued = if let Some(vouch_bytes) = prepared_vouch {
         atomic_write_bytes(

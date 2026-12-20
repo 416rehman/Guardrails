@@ -190,7 +190,16 @@ impl MemberSink for BlobStageSink<'_> {
                         }
                         .into()
                     }
-                    other => other,
+                    AirgapCliError::Io { path, detail } => AirgapCliError::Io {
+                        path,
+                        detail: format!("{detail}; staging cleanup failed: {rm_err}"),
+                    },
+                    AirgapCliError::InvalidInput(detail) => AirgapCliError::InvalidInput(format!(
+                        "{detail}; staging cleanup failed: {rm_err}"
+                    )),
+                    other => AirgapCliError::InvalidInput(format!(
+                        "{other}; staging cleanup failed: {rm_err}"
+                    )),
                 },
             });
         }
