@@ -422,7 +422,8 @@ impl AppState {
             | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
             StorageBackend::Memory => None,
         };
-        let (fleet_key, deployment_id) = FleetKey::load(identity_dir, &limits.server.keys)?;
+        let (fleet_key, deployment_id) =
+            FleetKey::load(identity_dir, &signing_key, &limits.server.keys)?;
         let fleet_replies = Arc::new(FleetReplySigner::new(deployment_id));
         let enrolment_digest_key = Arc::new(deployment_credentials::load_enrolment_digest_key(
             identity_dir,

@@ -11,11 +11,13 @@ use std::path::{Path, PathBuf};
 use axum::body::{Body, to_bytes};
 use axum::response::Response;
 use grdr_crypto::{KeyFileScope, write_private_key_bytes};
-use grdr_keys::{KeyBackendConfig, OnlineKeySet, open_key_port};
+use grdr_keys::{KeyBackendConfig, OnlineKeySet, open_existing_key_port, open_key_port};
 use grdr_model::{KeyPurpose, TrustedKeyInfo};
 use grdr_ports::{CODE_KEYS_CONFIG, CODE_KEYS_INTEGRITY};
 use grdr_schema::limits::load_embedded_limits;
-use grdr_server_config::state_layout::{DEPLOYMENT_ID_FILE, DEPLOYMENT_KEYS_FILE, ROOT_KEY_FILE};
+use grdr_server_config::state_layout::{
+    DEPLOYMENT_ID_FILE, DEPLOYMENT_KEYS_FILE, ROOT_KEY_FILE, SIGNING_KEY_FILE,
+};
 use grdr_update::{DEPLOYMENT_ONLINE_ROLES, tuf_role_name};
 use grdr_wire::checkin_reply::verify_checkin_reply;
 use grdr_wire::fleet_response::{
@@ -24,6 +26,7 @@ use grdr_wire::fleet_response::{
 use jiff::Timestamp;
 use uuid::Uuid;
 
+use crate::fleet_key::checked_key_set_limit;
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::store::{AppState, StorageBackend};
 
@@ -198,6 +201,17 @@ fn another_root_key_refuses_the_start_instead_of_falling_back() {
     )
     .unwrap();
     assert_eq!(refusal(dir.open()), CODE_KEYS_CONFIG);
+    assert!(!dir.path().join(DEPLOYMENT_ID_FILE).exists());
+}
+
+#[test]
+fn a_tampered_deployment_id_in_the_key_set_does_not_poison_deployment_id() {
+    let dir = StateDir::new();
+    let mut set = dir.place(DEPLOYMENT, &online_roles());
+    set.deployment_id = "dep-poisoned-0001".to_owned();
+    dir.write_set_bytes(&serde_json::to_vec(&set).unwrap());
+    assert_eq!(refusal(dir.open()), CODE_KEYS_INTEGRITY);
+    assert!(!dir.path().join(DEPLOYMENT_ID_FILE).exists());
 }
 
 #[test]
@@ -207,6 +221,7 @@ fn a_missing_root_key_refuses_the_start_and_creates_none() {
     std::fs::remove_file(dir.path().join(ROOT_KEY_FILE)).unwrap();
     assert!(dir.open().is_err());
     assert!(!dir.path().join(ROOT_KEY_FILE).exists());
+    assert!(!dir.path().join(DEPLOYMENT_ID_FILE).exists());
 }
 
 #[test]
@@ -218,6 +233,7 @@ fn a_set_without_a_fleet_key_refuses_the_start() {
         .collect();
     dir.place(DEPLOYMENT, &others);
     assert_eq!(refusal(dir.open()), CODE_KEYS_INTEGRITY);
+    assert!(!dir.path().join(DEPLOYMENT_ID_FILE).exists());
 }
 
 #[test]
@@ -225,4 +241,35 @@ fn a_malformed_set_file_refuses_the_start() {
     let dir = StateDir::new();
     dir.write_set_bytes(b"{\"deployment_id\":1}");
     assert_eq!(refusal(dir.open()), CODE_KEYS_INTEGRITY);
+}
+
+#[test]
+fn an_overflowing_key_set_size_limit_is_refused() {
+    let max = u128::try_from(usize::MAX).unwrap();
+    assert_eq!(checked_key_set_limit(max).unwrap(), usize::MAX);
+    let err = checked_key_set_limit(max.checked_add(1).unwrap()).unwrap_err();
+    assert_eq!(err.code, CODE_KEYS_CONFIG);
+}
+
+#[test]
+fn a_fleet_key_matching_the_server_signing_key_refuses_the_start() {
+    let dir = StateDir::new();
+    let set = dir.place(DEPLOYMENT, &online_roles());
+    let limits = load_embedded_limits().unwrap().server.keys;
+    let port = open_existing_key_port(
+        &KeyBackendConfig::default(),
+        &dir.path().join(ROOT_KEY_FILE),
+        &limits,
+    )
+    .unwrap();
+    let fleet = set.open_role(port.as_ref(), "fleet").unwrap();
+    write_private_key_bytes(
+        &dir.path().join(SIGNING_KEY_FILE),
+        fleet.seed_b64().as_bytes(),
+        KeyFileScope::User,
+        true,
+    )
+    .unwrap();
+    assert_eq!(refusal(dir.open()), CODE_KEYS_INTEGRITY);
+    assert!(!dir.path().join(DEPLOYMENT_ID_FILE).exists());
 }
