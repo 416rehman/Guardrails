@@ -875,7 +875,14 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(mdm.payload.contains("'join' 'https://grdr.example.test'"));
+    assert!(
+        mdm.payload
+            .contains("'install' 'apply' '--install-file' 'install.toml'")
+    );
+    assert!(
+        mdm.payload
+            .contains("server_origin = \"https://grdr.example.test\"")
+    );
     assert!(!mdm.payload.contains(&key.token_preview));
     let (st, _): (_, serde_json::Value) = rpc_post_json(
         &app,

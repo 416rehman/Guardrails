@@ -122,96 +122,12 @@ pub fn check_listeners_distinct(
     Ok(())
 }
 
-pub(crate) fn validate_kms_endpoint(raw: &str) -> Result<String, CodedError> {
-    if raw.chars().any(char::is_whitespace)
-        || raw.contains('@')
-        || raw.contains('?')
-        || raw.contains('#')
-    {
-        return Err(invalid(
-            "`keys.endpoint` must not contain whitespace, userinfo, query parameters, or fragments"
-                .into(),
-        ));
-    }
-    let (is_https, after_scheme) = if let Some(rest) = raw.strip_prefix("https://") {
-        (true, rest)
-    } else if let Some(rest) = raw.strip_prefix("http://") {
-        (false, rest)
-    } else {
-        return Err(invalid(
-            "`keys.endpoint` must use `https://` (or loopback `http://` for local development)"
-                .into(),
-        ));
-    };
-    let authority = after_scheme
-        .split_once('/')
-        .map_or(after_scheme, |(auth, _)| auth);
-    if authority.is_empty() {
-        return Err(invalid("`keys.endpoint` is missing a hostname".into()));
-    }
-    let host = extract_authority_host(authority)?;
-    if !is_https && !is_loopback_host(host) {
-        return Err(invalid(
-            "non-loopback `keys.endpoint` must use `https://`".into(),
-        ));
-    }
-    Ok(raw.to_owned())
-}
-
-fn extract_authority_host(authority: &str) -> Result<&str, CodedError> {
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let Some((ip_str, rest)) = after_open.split_once(']') else {
-            return Err(invalid(
-                "`keys.endpoint` has an unclosed IPv6 literal".into(),
-            ));
-        };
-        let ip: IpAddr = ip_str
-            .parse()
-            .map_err(|_| invalid("`keys.endpoint` has an invalid IPv6 literal".into()))?;
-        if !matches!(ip, IpAddr::V6(_)) {
-            return Err(invalid(
-                "`keys.endpoint` bracketed host must be IPv6".into(),
-            ));
-        }
-        if !rest.is_empty() {
-            let Some(port_str) = rest.strip_prefix(':') else {
-                return Err(invalid(
-                    "`keys.endpoint` has unexpected trailing characters after IPv6 host".into(),
-                ));
-            };
-            if port_str.parse::<u16>().ok().filter(|&p| p > 0).is_none() {
-                return Err(invalid("`keys.endpoint` has an invalid TCP port".into()));
-            }
-        }
-        return Ok(ip_str);
-    }
-    let host = match authority.split_once(':') {
-        Some((h, port_str)) => {
-            if port_str.parse::<u16>().ok().filter(|&p| p > 0).is_none() {
-                return Err(invalid("`keys.endpoint` has an invalid TCP port".into()));
-            }
-            h
-        }
-        None => authority,
-    };
-    if host.parse::<IpAddr>().is_ok() || is_valid_hostname(host) {
-        Ok(host)
-    } else {
-        Err(invalid("`keys.endpoint` has an invalid hostname".into()))
-    }
-}
-
 pub(crate) fn is_canonical_loopback(ip: IpAddr) -> bool {
     ip.to_canonical().is_loopback()
 }
 
 pub(crate) fn is_canonical_unspecified(ip: IpAddr) -> bool {
     ip.to_canonical().is_unspecified()
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host.parse::<IpAddr>().is_ok_and(is_canonical_loopback)
 }
 
 fn is_valid_hostname(host: &str) -> bool {

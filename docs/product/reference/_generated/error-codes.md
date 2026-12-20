@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (752 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (755 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -359,13 +359,13 @@ Generated automatically from `contracts/codes/registry.toml` (752 registered cod
 | `GRDR-GEN-0005` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/model.rs` |
 | `GRDR-GEN-0006` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/lib.rs` |
 | `GRDR-GEN-0007` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/toml_doc.rs` |
-| `GRDR-HOOK-0001` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0002` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0003` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0004` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0005` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0006` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0007` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0001` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0002` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0003` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0004` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0005` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0006` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0007` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
 | `GRDR-HOOK-0008` | `grdr-hook` | `programs/grdr-hook/src/ipc_client.rs` |
 | `GRDR-HOOK-0009` | `grdr-hook` | `programs/grdr-hook/benches/hook_lookup.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
@@ -397,6 +397,8 @@ Generated automatically from `contracts/codes/registry.toml` (752 registered cod
 | `GRDR-INFER-0005` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0006` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INGEST-0001` | `grdr-server` | `programs/grdr-server/src/store/lane_sequence.rs` |
+| `GRDR-INST-0001` | `grdr-wire` | `crates/grdr-wire/src/install_file.rs` |
+| `GRDR-INST-0002` | `grdr` | `programs/grdr/src/enrol_install.rs` |
 | `GRDR-INT-0001` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0002` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0003` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
@@ -610,6 +612,7 @@ Generated automatically from `contracts/codes/registry.toml` (752 registered cod
 | `GRDR-RUN-0005` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0006` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0007` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
+| `GRDR-RUN-0008` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-SAAS-0001` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SAAS-0002` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
 | `GRDR-SAAS-0003` | `grdr-saas` | `crates/grdr-saas/src/lib.rs` |
