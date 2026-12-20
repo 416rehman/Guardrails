@@ -223,19 +223,36 @@ fn evaluate_effect_attribution_inner(
     )
 }
 
+fn has_agent_signal(input: &SharedHostEffectInput) -> bool {
+    input.origin_candidate == ActorOriginCandidate::SessionOrAgentHost
+        || input
+            .human_disqualifiers
+            .contains(&HumanDisqualifier::AncestorIsSessionOrAgentHost)
+        || !input.effect.descendant_of_host_sessions.is_empty()
+        || input.effect.k2_session_id.is_some()
+        || input.effect.registered_stamp_session.is_some()
+        || input.effect.k3_tag_kernel.is_some()
+        || input.effect.parent_bound_tool_call.is_some()
+        || input.effect.agent_process_key.is_some()
+        || matches!(
+            input.effect.role,
+            EffectOriginRole::AgentDirectChild | EffectOriginRole::AgentInProcess
+        )
+}
+
 fn is_in_shared_host_scope(input: &SharedHostEffectInput, policy: &HostAttributionPolicy) -> bool {
-    policy.host_exclusivity == HostExclusivity::SharedHost
-        && (input.origin_candidate == ActorOriginCandidate::SessionOrAgentHost
-            || input
-                .human_disqualifiers
-                .contains(&HumanDisqualifier::AncestorIsSessionOrAgentHost)
-            || !input.effect.descendant_of_host_sessions.is_empty()
-            || input.effect.k2_session_id.is_some()
-            || input.effect.agent_process_key.is_some()
-            || matches!(
-                input.effect.role,
-                EffectOriginRole::AgentDirectChild | EffectOriginRole::AgentInProcess
-            ))
+    if policy.host_exclusivity != HostExclusivity::SharedHost {
+        return false;
+    }
+    let pure_human_or_system = matches!(
+        input.origin_candidate,
+        ActorOriginCandidate::InteractiveHumanEntry | ActorOriginCandidate::ServiceOrComponent
+    ) && !has_agent_signal(input);
+    if policy.attribution_scope == AttributionScope::InstanceLevel {
+        !pure_human_or_system
+    } else {
+        has_agent_signal(input)
+    }
 }
 
 fn is_agent_supporting_basis(basis: BasisValue) -> bool {
@@ -791,5 +808,93 @@ mod tests {
         let d_res = evaluate_effect_attribution(&desc_in, &policy, &mut desc_exps);
         assert_eq!(d_res.actor_kind, SessionActorKind::Undetermined);
         assert_eq!(desc_exps[0].state, ExpectationConsumption::Open);
+    }
+
+    #[test]
+    fn instance_level_covers_host_descendant_stamp_kernel_tag_and_parent_call() {
+        let policy = HostAttributionPolicy::shared_host(
+            AttributionScope::InstanceLevel,
+            EvidenceGrade::Grade2,
+            SharedHostBindingMode::SharedTerminalK4,
+        );
+        let cases = [
+            SharedHostEffectInput {
+                effect: ObservedEffect {
+                    effect_id: "ef-hd".into(),
+                    action_class: Some(ActionClass::Exec),
+                    observed_at_ms: 10_050,
+                    k4_cmd_hmac: Some("cmd-1".into()),
+                    role: EffectOriginRole::HostDescendant,
+                    ..ObservedEffect::default()
+                },
+                origin_candidate: ActorOriginCandidate::Other,
+                ..SharedHostEffectInput::default()
+            },
+            SharedHostEffectInput {
+                effect: ObservedEffect {
+                    effect_id: "ef-stamp".into(),
+                    action_class: Some(ActionClass::Exec),
+                    observed_at_ms: 10_050,
+                    registered_stamp_session: Some("ses-a".into()),
+                    k4_cmd_hmac: Some("cmd-1".into()),
+                    role: EffectOriginRole::HostDescendant,
+                    ..ObservedEffect::default()
+                },
+                origin_candidate: ActorOriginCandidate::InteractiveHumanEntry,
+                ..SharedHostEffectInput::default()
+            },
+            SharedHostEffectInput {
+                effect: ObservedEffect {
+                    effect_id: "ef-k3".into(),
+                    action_class: Some(ActionClass::Exec),
+                    observed_at_ms: 10_050,
+                    k3_tag_kernel: Some(("ses-a".into(), "tc-1".into())),
+                    k4_cmd_hmac: Some("cmd-1".into()),
+                    role: EffectOriginRole::HostDescendant,
+                    ..ObservedEffect::default()
+                },
+                origin_candidate: ActorOriginCandidate::InteractiveHumanEntry,
+                ..SharedHostEffectInput::default()
+            },
+            SharedHostEffectInput {
+                effect: ObservedEffect {
+                    effect_id: "ef-parent".into(),
+                    action_class: Some(ActionClass::Exec),
+                    observed_at_ms: 10_050,
+                    parent_bound_tool_call: Some((
+                        "ses-a".into(),
+                        "tc-1".into(),
+                        EvidenceGrade::Grade3,
+                    )),
+                    k4_cmd_hmac: Some("cmd-1".into()),
+                    role: EffectOriginRole::HostDescendant,
+                    ..ObservedEffect::default()
+                },
+                origin_candidate: ActorOriginCandidate::InteractiveHumanEntry,
+                ..SharedHostEffectInput::default()
+            },
+        ];
+        for input in cases {
+            let mut exps = vec![exec_expectation("ses-a", "tc-1", 42, "cmd-1", "cwd-1")];
+            let res = evaluate_effect_attribution(&input, &policy, &mut exps);
+            assert_eq!(
+                res.actor_kind,
+                SessionActorKind::Undetermined,
+                "{}",
+                input.effect.effect_id
+            );
+            assert_eq!(
+                res.effective_scope,
+                AttributionScope::InstanceLevel,
+                "{}",
+                input.effect.effect_id
+            );
+            assert_eq!(
+                exps[0].state,
+                ExpectationConsumption::Open,
+                "{}",
+                input.effect.effect_id
+            );
+        }
     }
 }
