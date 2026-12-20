@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (752 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (755 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -397,6 +397,8 @@ Generated automatically from `contracts/codes/registry.toml` (752 registered cod
 | `GRDR-INFER-0004` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0005` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0006` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
+| `GRDR-INST-0001` | `grdr-wire` | `crates/grdr-wire/src/install_file.rs` |
+| `GRDR-INST-0002` | `grdr` | `programs/grdr/src/enrol_install.rs` |
 | `GRDR-INT-0001` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0002` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0003` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |

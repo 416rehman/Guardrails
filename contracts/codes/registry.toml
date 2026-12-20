@@ -368,6 +368,8 @@ GRDR-INFER-0003 = { owner = "grdr-infer", file = "programs/grdr-infer/src/lib.rs
 GRDR-INFER-0004 = { owner = "grdr-infer", file = "programs/grdr-infer/src/lib.rs" }
 GRDR-INFER-0005 = { owner = "grdr-infer", file = "programs/grdr-infer/src/lib.rs" }
 GRDR-INFER-0006 = { owner = "grdr-infer", file = "programs/grdr-infer/src/lib.rs" }
+GRDR-INST-0001 = { owner = "grdr-wire", file = "crates/grdr-wire/src/install_file.rs", shared_with = ["grdr", "grdr-server"] }
+GRDR-INST-0002 = { owner = "grdr", file = "programs/grdr/src/enrol_install.rs" }
 GRDR-INT-0001 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
 GRDR-INT-0002 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
 GRDR-INT-0003 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
