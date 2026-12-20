@@ -212,10 +212,10 @@ fn read_dir_entries_unix(dir: &Path) -> Result<Vec<PathBuf>, String> {
         return Err("opened descriptor is not a regular directory".to_owned());
     }
     verify_same_entry_identity(dir, &pre_meta, &fd_meta)?;
-    let mut reader = rustix::fs::Dir::new(file)
+    let reader = rustix::fs::Dir::new(file)
         .map_err(|e| format!("failed reading directory {}: {e}", dir.display()))?;
     let mut out = Vec::new();
-    while let Some(entry) = reader.next() {
+    for entry in reader {
         let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
         let name = entry.file_name().to_bytes();
         if name == b"." || name == b".." {
