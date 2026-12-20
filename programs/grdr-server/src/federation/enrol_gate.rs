@@ -11,7 +11,7 @@ use axum::Json;
 use axum::extract::{ConnectInfo, Extension, State};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
-use grdr_crypto::{constant_time_eq, fill_random, hmac_sha256};
+use grdr_crypto::{constant_time_eq, hmac_sha256, random_bytes_16};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -140,9 +140,8 @@ pub(super) async fn issue_enrolment_challenge(
         )
     };
     let expires_at = Timestamp::now().as_second().saturating_add(ttl_secs);
-    let mut nonce = [0_u8; NONCE_BYTES];
-    fill_random(&mut nonce)
-        .map_err(|e| api_internal(&format!("entropy generation failed: {e}")))?;
+    let nonce: [u8; NONCE_BYTES] =
+        random_bytes_16().map_err(|e| api_internal(&format!("entropy generation failed: {e}")))?;
     let mac = challenge_mac(&key, &domain, &nonce, expires_at);
     let mut raw = Vec::with_capacity(NONCE_BYTES + EXPIRY_BYTES + MAC_BYTES);
     raw.extend_from_slice(&nonce);

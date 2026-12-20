@@ -158,12 +158,12 @@ pub async fn stream_upstream_response_with_options<C: ProxyDecisionClient + 'sta
         StreamInspectionMode::Sse {
             inspector: Some(Box::new(insp)),
             raw_event_buf: Vec::new(),
-            markdown: ResponseMarkdownTracker::default(),
+            markdown: ResponseMarkdownTracker::new(state.response_scan),
         }
     } else if is_aws_eventstream {
         StreamInspectionMode::AwsEventStream {
             buffer: Vec::new(),
-            markdown: ResponseMarkdownTracker::default(),
+            markdown: ResponseMarkdownTracker::new(state.response_scan),
         }
     } else {
         StreamInspectionMode::SniffPlain { ws_buf: Vec::new() }

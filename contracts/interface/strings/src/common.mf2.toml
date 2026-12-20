@@ -356,18 +356,21 @@ risk = "normal"
 msg = "Unpinned digest"
 
 ["approval.grade.g1"]
+rust_variant = "ApprovalGradeG1"
 desc = "Approval grade label: G1 personal authentication"
 max = 36
 risk = "safety"
 msg = "Approval required"
 
 ["approval.grade.g2"]
+rust_variant = "ApprovalGradeG2"
 desc = "Approval grade label: G2 administrator"
 max = 36
 risk = "safety"
 msg = "Admin approval"
 
 ["approval.grade.g3"]
+rust_variant = "ApprovalGradeG3"
 desc = "Approval grade label: G3 quorum"
 max = 36
 risk = "safety"

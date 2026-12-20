@@ -34,7 +34,17 @@ mod persist;
 mod route_permissions;
 mod runtime;
 mod scim;
-mod scim_resources;
+mod scim_agents;
+mod scim_deprovision;
+mod scim_filter;
+mod scim_groups;
+mod scim_patch_common;
+mod scim_patch_group;
+mod scim_patch_user;
+mod scim_protocol;
+#[cfg(test)]
+mod scim_tests;
+mod scim_wire;
 mod ssf;
 #[cfg(test)]
 mod tests;
@@ -54,6 +64,7 @@ use crate::http_routes::{
 #[cfg(test)]
 pub(crate) use mcp_access::TEST_SPONSOR;
 pub use persist::load_limits;
+pub use scim_protocol::scim_error_envelope_middleware;
 pub use types::FederationState;
 
 const HANDLERS: RouteHandlerTable<FederationState> = &[
@@ -88,20 +99,41 @@ const HANDLERS: RouteHandlerTable<FederationState> = &[
     ("authzen_evaluation", || {
         RouteBinding::post(oidc_authzen::post_authzen_evaluate)
     }),
+    ("scim_service_provider_config", || {
+        RouteBinding::get(scim_protocol::get_service_provider_config)
+    }),
+    ("scim_resource_types_collection", || {
+        RouteBinding::get(scim_protocol::list_resource_types)
+    }),
+    ("scim_resource_types_item", || {
+        RouteBinding::get(scim_protocol::get_resource_type)
+    }),
+    ("scim_schemas_collection", || {
+        RouteBinding::get(scim_protocol::list_schemas)
+    }),
+    ("scim_schemas_item", || {
+        RouteBinding::get(scim_protocol::get_schema)
+    }),
     ("scim_users_collection", || {
         RouteBinding::get(scim::list_scim_users).and_post(scim::create_scim_user)
     }),
     ("scim_users_item", || {
         RouteBinding::get(scim::get_scim_user)
+            .and_put(scim::put_scim_user)
             .and_patch(scim::patch_scim_user)
             .and_delete(scim::delete_scim_user)
     }),
     ("scim_groups_collection", || {
-        RouteBinding::get(scim_resources::list_scim_groups)
-            .and_post(scim_resources::create_scim_group)
+        RouteBinding::get(scim_groups::list_scim_groups).and_post(scim_groups::create_scim_group)
+    }),
+    ("scim_groups_item", || {
+        RouteBinding::get(scim_groups::get_scim_group)
+            .and_put(scim_groups::put_scim_group)
+            .and_patch(scim_groups::patch_scim_group)
+            .and_delete(scim_groups::delete_scim_group)
     }),
     ("scim_agents_collection", || {
-        RouteBinding::get(scim_resources::list_scim_agents)
+        RouteBinding::get(scim_agents::list_scim_agents)
     }),
     ("ssf_streams", || {
         RouteBinding::get(ssf::get_ssf_streams).and_post(ssf::post_ssf_streams)
@@ -149,6 +181,7 @@ pub fn device_enrolment_routes(state: FederationState) -> Router<()> {
 }
 
 pub fn try_protected_routes(state: FederationState) -> Result<Router<()>, RouteTableError> {
+    grdr_schema::scim::scim_contract().map_err(|err| RouteTableError::new(err.to_string()))?;
     let router = mount_owner_routes(
         OwnerModule::Federation,
         ListenerKind::Api,

@@ -14,6 +14,7 @@ use crate::auth::{
     self, AuthLayerState, ServerSecurityConfig, require_console_auth,
     require_dedicated_operator_auth,
 };
+use crate::cors::{BrowserOrigins, OriginGate, apply_cors};
 use crate::device_auth::require_device_proof;
 use crate::rpc;
 use crate::startup::attach_static_dir;
@@ -80,7 +81,8 @@ pub(crate) fn try_build_console_router_with_federation(
     security: ServerSecurityConfig,
     fed_state: crate::federation::FederationState,
 ) -> Result<Router, crate::http_routes::RouteTableError> {
-    let cors = auth::build_cors_layer(&security);
+    let origins = BrowserOrigins::new(&security.allowed_origins, &state.limits.server.rest)?;
+    let gate = OriginGate::new(origins.clone(), fed_state.clone(), security.bff.clone());
     let auth_state = AuthLayerState::new(security.clone(), state.clone());
 
     let public_routes = Router::new().route(
@@ -403,17 +405,23 @@ pub(crate) fn try_build_console_router_with_federation(
         .route_layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_console_auth,
+        ))
+        .layer(middleware::from_fn(
+            crate::federation::scim_error_envelope_middleware,
         ));
 
-    let api = Router::new()
+    let browser_routes = Router::new()
         .merge(public_routes)
+        .merge(console_routes)
+        .merge(rest::public_v1_router())
+        .merge(rest::v1_router(auth_state.clone()));
+
+    let api = Router::new()
+        .merge(gate.guard(browser_routes))
         .merge(enrolment_verify)
         .merge(device_routes)
-        .merge(console_routes)
         .merge(crate::vpa::try_routes()?)
         .merge(crate::chat::try_routes()?)
-        .merge(rest::public_v1_router())
-        .merge(rest::v1_router(auth_state.clone()))
         .merge(mcp_server::try_mcp_public_router()?)
         .merge(mcp_server::try_mcp_router(
             security.clone(),
@@ -434,7 +442,7 @@ pub(crate) fn try_build_console_router_with_federation(
         .layer(Extension(mcp_proposals))
         .layer(Extension(security.clone()))
         .layer(DefaultBodyLimit::max(security.max_body_bytes))
-        .layer(cors);
+        .layer(middleware::from_fn_with_state(origins, apply_cors));
 
     let api = if let Some(launch) = launch {
         api.merge(launch.try_router()?)
@@ -465,7 +473,7 @@ pub(crate) fn try_build_operator_router_with_security(
     mut security: ServerSecurityConfig,
 ) -> Result<Router, crate::http_routes::RouteTableError> {
     security.console_launch = None;
-    let cors = auth::build_operator_cors_layer(&security);
+    let origins = BrowserOrigins::new(&security.operator_cors_origins, &state.limits.server.rest)?;
     let auth_state = AuthLayerState::new(security.clone(), state.clone());
 
     let operator_routes = Router::new()
@@ -543,7 +551,7 @@ pub(crate) fn try_build_operator_router_with_security(
         .layer(Extension(op_limiter))
         .layer(Extension(op_gitops))
         .layer(DefaultBodyLimit::max(security.max_body_bytes))
-        .layer(cors);
+        .layer(middleware::from_fn_with_state(origins, apply_cors));
 
     let api = if let Some(bff) = security.bff {
         api.merge(bff.try_router(auth::AuthPlane::Operator)?)

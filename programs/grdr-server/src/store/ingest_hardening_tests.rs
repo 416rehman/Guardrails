@@ -295,7 +295,8 @@ async fn failed_bus_commit_does_not_leak_to_event_feed_or_outbox() {
     use crate::feed::FeedSubscription;
     use crate::store::outbox::OutboxWorker;
     use crate::store::outbox::bootstrap::resolve_org_id;
-    use crate::store::outbox::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
+    use crate::store::outbox::dispatch::OutboxDestinationSpec;
+    use crate::store::outbox::sink_spec::SinkSpec;
 
     let dir = std::env::temp_dir().join(format!("grdr-b1-feed-{}", uuid::Uuid::now_v7()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -314,7 +315,7 @@ async fn failed_bus_commit_does_not_leak_to_event_feed_or_outbox() {
                     destination_id: "b1-sink".into(),
                     endpoint_url: "http://127.0.0.1:9/hook".into(),
                     host_constraints: Vec::new(),
-                    sink_kind: OutboxSinkKind::WebhookEd25519,
+                    sink_kind: SinkSpec::webhook_ed25519(),
                     paused: false,
                     feed: FeedSubscription {
                         streams: BTreeSet::from([ExportStream::Finding]),
