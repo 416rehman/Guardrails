@@ -1378,6 +1378,7 @@ dependencies = [
  "libc",
  "serde",
  "thiserror",
+ "tracing",
  "windows-sys 0.101.0",
 ]
 
