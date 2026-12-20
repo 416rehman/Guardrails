@@ -373,6 +373,7 @@ pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysi
         Cow::Borrowed(inspect_corpus.as_str())
     };
     apply_pattern_risk(
+        target,
         &raw_lower,
         &corpus_slashed,
         action_class,

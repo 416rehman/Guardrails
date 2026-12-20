@@ -309,6 +309,7 @@ pub(crate) fn apply_content_risk(
 }
 
 pub(crate) fn apply_pattern_risk(
+    raw_target: &str,
     raw_lower: &str,
     corpus: &str,
     action_class: ActionClass,
@@ -320,6 +321,7 @@ pub(crate) fn apply_pattern_risk(
         return;
     };
     apply_pattern_risk_with_catalog(
+        raw_target,
         raw_lower,
         corpus,
         action_class,
@@ -330,6 +332,7 @@ pub(crate) fn apply_pattern_risk(
 }
 
 pub(crate) fn apply_pattern_risk_with_catalog(
+    raw_target: &str,
     raw_lower: &str,
     corpus: &str,
     action_class: ActionClass,
@@ -366,7 +369,7 @@ pub(crate) fn apply_pattern_risk_with_catalog(
         add_risk(risk_tags, risk_score, "external-network", 30);
     }
     if matches!(action_class, ActionClass::McpCall | ActionClass::McpConnect)
-        && crate::policy::signals_scan::mcp_tool_tokens(raw_lower)
+        && crate::policy::signals_scan::mcp_tool_tokens(raw_target)
             .iter()
             .any(|t| signals.mcp_write_tokens.iter().any(|w| w == t))
     {
@@ -553,6 +556,24 @@ mod tests {
             !plain.risk_tags.iter().any(|t| t == "host.multi-tenant-api"),
             "unexpected multi-tenant-api tag for plain domain: {:?}",
             plain.risk_tags
+        );
+    }
+
+    #[test]
+    fn camel_case_mcp_write_tools_keep_mcp_write_risk_tag() {
+        for target in ["github/createIssue", "fs/deleteFile", "slack/sendMessage"] {
+            let res = classify_target(ActionClass::McpCall, target);
+            assert!(
+                res.risk_tags.iter().any(|t| t == "mcp-write"),
+                "expected mcp-write tag for {target}, got {:?}",
+                res.risk_tags
+            );
+        }
+        let read_only = classify_target(ActionClass::McpCall, "github/readFile");
+        assert!(
+            !read_only.risk_tags.iter().any(|t| t == "mcp-write"),
+            "unexpected mcp-write tag for read tool: {:?}",
+            read_only.risk_tags
         );
     }
 }

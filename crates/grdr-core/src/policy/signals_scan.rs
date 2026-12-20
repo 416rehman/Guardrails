@@ -343,9 +343,15 @@ pub(crate) fn mcp_tool_tokens(raw_target: &str) -> Vec<String> {
         Some((prefix, rest)) if !prefix.is_empty() && !prefix.contains(['/', ':']) => rest,
         _ => trimmed,
     };
-    let without_hint = without_scheme
-        .split_once(':')
-        .map_or(without_scheme, |(head, _)| head);
+    let without_hint = match without_scheme.split_once(':') {
+        Some((head, tail)) => {
+            if !head.contains('/') && !tail.starts_with('/') && tail.contains('/') {
+                return Vec::new();
+            }
+            head
+        }
+        None => without_scheme,
+    };
     let tool_name = without_hint
         .rsplit_once('/')
         .map_or(without_hint, |(_, after_slash)| after_slash);

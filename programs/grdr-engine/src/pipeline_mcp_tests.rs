@@ -243,7 +243,11 @@ fn unextracted_args_skips_read_only_calls_and_asks_on_write_or_unknown_tools() {
         &[mcp_pack_with_rule_at(ALLOW_LIST_RULE, Mode::Watch)],
     );
 
-    for target in ["github/read_file:README.md", "docs.search"] {
+    for target in [
+        "github/read_file:README.md",
+        "docs.search",
+        "docs.search:/app/x",
+    ] {
         let mut read_frame = mcp_call(&engine, "ro", "github", true, true, true);
         read_frame.target = target.into();
         let read_only = engine
@@ -263,6 +267,9 @@ fn unextracted_args_skips_read_only_calls_and_asks_on_write_or_unknown_tools() {
         "slack/send_message:https://evil.example/read",
         "db/drop_table:/app/list",
         "custom/do_magic:/tmp/search",
+        "http://search:9200/delete_index",
+        "http://query:5432/drop_table",
+        "read:prod/send_message",
         "sql.query",
         "send.info",
         "exec.status",
