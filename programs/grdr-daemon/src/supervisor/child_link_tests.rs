@@ -1346,6 +1346,7 @@ fn a_bundle_refused_as_busy_fails_the_change_and_is_sent_again() {
     assert!(err.contains("GRDR-DAEM-0013"), "{err}");
     assert!(link_epoch_behind(&state));
     assert_eq!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+    assert_eq!(state.health_summary().stale_bundle, Some(true));
     let _ = engine.release.try_send(());
     held.join().expect("held");
     command.join().expect("command").expect("answered");
@@ -1379,6 +1380,7 @@ fn a_bundle_refused_as_busy_fails_the_change_and_is_sent_again() {
         "the missed bundle must be sent again"
     );
     assert_ne!(state.health_summary().degraded_reason, ENGINE_POLICY_BEHIND);
+    assert_eq!(state.health_summary().stale_bundle, Some(false));
     let verdict = state
         .decide_request(&decide_request(2), None)
         .expect("the engine answers under the new policy");
