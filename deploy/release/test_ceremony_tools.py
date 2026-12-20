@@ -11,10 +11,12 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -137,8 +139,12 @@ def _repo(tmp: Path, request: dict | None = None) -> Path:
     shutil.copy(rt.ROOT / "deploy" / "release" / "dist.toml", tmp / "deploy" / "release" / "dist.toml")
     request = request or REQUEST
     lines = [f"{k} = {json.dumps(request[k])}" for k in ("schema", "ceremony_id", "kind", "expires_days",
-                                                         "transcript_path", "workflows", "proposer_environment")
+                                                         "transcript_path", "proposer_environment")
              if k in request]
+    workflows = request.get("workflows")
+    if isinstance(workflows, list):
+        for workflow in workflows:
+            lines += ["[[workflows]]"] + [f"{k} = {json.dumps(v)}" for k, v in workflow.items()]
     for custodian in request["custodians"]:
         lines += ["[[custodians]]"] + [f"{k} = {json.dumps(v)}" for k, v in custodian.items()]
     (tmp / ct.REQUEST_PATH).write_text("\n".join(lines) + "\n", "utf-8")
@@ -437,6 +443,16 @@ class RoundTests(unittest.TestCase):
             "unknown kind": {"kind": "deployment"},
             "escaping transcript": {"transcript_path": "../transcript.json"},
             "no workflows": {"workflows": []},
+            "workflow without a path": {"workflows": [{"jobs": ["sign"]}]},
+            "workflow listed twice": {"workflows": [{"path": WORKFLOW}, {"path": WORKFLOW}]},
+            "workflow escaping the repository": {"workflows": [{"path": "../outside.yml"}]},
+            "empty job list": {"workflows": [{"path": WORKFLOW, "jobs": []}]},
+            "job listed twice": {"workflows": [{"path": WORKFLOW, "jobs": ["sign", "sign"]}]},
+            "job that is not an id": {"workflows": [{"path": WORKFLOW, "jobs": ["sign now"]}]},
+            "unknown workflow key": {"workflows": [{"path": WORKFLOW, "extra": "x"}]},
+            "duplicate normalized workflow path": {
+                "workflows": [{"path": WORKFLOW}, {"path": f"./{WORKFLOW}"}]
+            },
             "proposer outside the custodians": {"proposer_environment": "elsewhere"},
             "shared secret": {"custodians": [
                 {"role": "a-root", "environment": "e", "secret": "GRDR_TUF_ROOT_KEY"},
@@ -453,6 +469,18 @@ class RoundTests(unittest.TestCase):
 
     def test_the_committed_root_matches_its_transcript_once_made(self) -> None:
         ct.check_committed()
+
+
+class SigningSecretTests(unittest.TestCase):
+    def test_each_environment_names_the_secret_that_keeps_the_key_of_a_role(self) -> None:
+        self.assertEqual(ct.signing_secret("release-signer", "binaries", dry_run=False), "GRDR_TUF_BINARIES_KEY")
+        self.assertEqual(ct.signing_secret("rebuilder", "targets", dry_run=True), "GRDR_TUF_DRYRUN_TARGETS_KEY")
+        self.assertEqual(ct.signing_secret("release-signer", "timestamp", dry_run=False), "GRDR_TUF_TIMESTAMP_KEY")
+
+    def test_an_environment_that_keeps_no_key_for_a_role_is_refused(self) -> None:
+        for environment, role in (("rebuilder", "timestamp"), ("rebuilder", "snapshot"), ("elsewhere", "binaries")):
+            with self.subTest(environment, role=role), self.assertRaises(ValueError):
+                ct.signing_secret(environment, role, dry_run=False)
 
 
 class WorkflowTests(unittest.TestCase):
@@ -472,12 +500,87 @@ class WorkflowTests(unittest.TestCase):
                 (repo / ct.WORKFLOWS_DIR / "other.yml").write_text(text, "utf-8")
                 self.assertEqual(len(ct.check_workflows(root=repo)), 1)
 
+    def test_a_listed_workflow_may_use_a_custodian_environment_only_in_its_listed_jobs(self) -> None:
+        release = ".github/workflows/release.yml"
+        text = (
+            "name: release\njobs:\n"
+            "  verify:\n    runs-on: x\n    steps:\n      - run: echo\n"
+            "  tuf-sign-release:\n    environment: release-signer\n    steps:\n      - run: echo\n"
+            "  tuf-cosign-rebuilder:\n    environment:\n      name: rebuilder\n    steps:\n      - run: echo\n"
+        )
+        request = {**REQUEST, "workflows": [
+            {"path": WORKFLOW}, {"path": release, "jobs": ["tuf-sign-release", "tuf-cosign-rebuilder"]}]}
+        cases = {
+            "only the listed jobs": (text, []),
+            "another job": (text + "  rebuild:\n    environment: rebuilder\n", ["job `rebuild`"]),
+            "an inline environment on the first job": (
+                text.replace("  verify:\n", "  verify:\n    environment: release-signer\n"), ["job `verify`"]),
+            "an expression in a listed job": (
+                text.replace("environment: release-signer", "environment: ${{ inputs.env }}"), ["expression"]),
+        }
+        for name, (workflow_text, expected) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                repo = _repo(Path(tmp), request)
+                (repo / release).write_text(workflow_text, "utf-8")
+                problems = ct.check_workflows(root=repo)
+                self.assertEqual(len(problems), len(expected), problems)
+                for fragment, problem in zip(expected, problems):
+                    self.assertIn(fragment, problem)
+
+    def test_a_listed_workflow_without_jobs_may_use_them_in_any_job(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _repo(Path(tmp))
+            (repo / WORKFLOW).write_text("jobs:\n  one:\n    environment: rebuilder\n  two:\n    environment: release-signer\n", "utf-8")
+            self.assertEqual(ct.check_workflows(root=repo), [])
+
+    def test_the_committed_release_workflow_names_a_custodian_environment_in_exactly_its_signing_jobs(self) -> None:
+        request = ct.load_request()
+        listed = ct.workflow_jobs(request)[".github/workflows/release.yml"]
+        self.assertEqual(listed, {"tuf-sign-release", "tuf-cosign-rebuilder"})
+        text = (rt.ROOT / ".github" / "workflows" / "release.yml").read_text("utf-8")
+        owners = ct._owning_jobs(text)
+        by_job = {owners[line]: value for line, value in ct._environment_values(text) if value in ct.custodian_environments(request)}
+        self.assertEqual(by_job, {"tuf-sign-release": "release-signer", "tuf-cosign-rebuilder": "rebuilder"})
+
+    def test_the_signing_jobs_run_only_on_main_of_the_public_repository(self) -> None:
+        text = (rt.ROOT / ".github" / "workflows" / "release.yml").read_text("utf-8")
+        dist = tomllib.loads((rt.ROOT / "deploy" / "release" / "dist.toml").read_text("utf-8"))
+        main_ref = dist["signing"]["source_ref"]
+        for job in sorted(ct.workflow_jobs(ct.load_request())[".github/workflows/release.yml"]):
+            with self.subTest(job):
+                block = re.search(rf"^  {re.escape(job)}:\n((?:    .*\n|\n)+)", text, re.M)
+                self.assertIsNotNone(block)
+                condition = re.search(r"^    if: (.*)$", block.group(1), re.M)
+                self.assertIsNotNone(condition, f"{job} has no job-level if")
+                self.assertIn(f"github.ref == '{main_ref}'", condition.group(1))
+                self.assertIn("github.event.repository.private == false", condition.group(1))
+
     def test_other_environments_stay_allowed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = _repo(Path(tmp))
             (repo / ct.WORKFLOWS_DIR / "release.yml").write_text(
                 "jobs:\n  sign:\n    environment: kernel-object-signing\n", "utf-8")
             self.assertEqual(ct.check_workflows(root=repo), [])
+
+    def test_ambiguous_yaml_constructs_fail_closed(self) -> None:
+        cases = {
+            "flow mapping": "jobs:\n  steal:\n    environment: { name: release-signer }\n",
+            "quoted environment key": 'jobs:\n  steal:\n    "environment": release-signer\n',
+            "block scalar": "jobs:\n  steal:\n    environment: |\n      release-signer\n",
+            "anchor and alias": "jobs:\n  steal:\n    environment: &e release-signer\n",
+            "tab indentation": "jobs:\n\tsteal:\n\t\tenvironment: release-signer\n",
+            "quoted job id after valid job": (
+                "jobs:\n  allowed:\n    runs-on: ubuntu-latest\n"
+                '  "evil":\n    environment: release-signer\n'
+            ),
+        }
+        release = ".github/workflows/release.yml"
+        request = {**REQUEST, "workflows": [{"path": WORKFLOW}, {"path": release, "jobs": ["allowed"]}]}
+        for name, text in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                repo = _repo(Path(tmp), request)
+                (repo / release).write_text(text, "utf-8")
+                self.assertTrue(ct.check_workflows(root=repo), f"{name} should fail closed")
 
 
 if __name__ == "__main__":

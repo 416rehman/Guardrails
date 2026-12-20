@@ -10,6 +10,7 @@ mod ceremony_custody;
 pub mod ceremony_online;
 pub mod ceremony_phases;
 mod ceremony_verify;
+pub mod countersign;
 pub mod dsse;
 pub mod fips_pq;
 pub mod grdrpack;
@@ -43,6 +44,7 @@ pub use ceremony_phases::{
     CeremonyContribution, DraftSignature, RootDraft, SignDraftRequest, combine_draft, contribute,
     contribute_with_custody, draft_deployment_root, draft_project_root, sign_draft,
 };
+pub use countersign::{countersign_dsse_envelope, countersign_metadata};
 pub use dsse::{
     DsseEnvelope, DsseLimits, DsseSignature, DsseTargetStatement, airgap_manifest_payload_type,
     dsse_pae, sign_dsse_envelope, validate_dsse_payload_type_for_pack, verify_dsse_envelope,
