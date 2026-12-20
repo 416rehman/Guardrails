@@ -8,6 +8,7 @@ name: scan
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -21,12 +22,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  gitleaks:
-    name: Secrets (gitleaks)
+  scan-fast:
+    name: Fast scans (secrets, workflows, pins, advisories)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      run_osv: ${{ steps.scope.outputs.run_osv }}
+      run_semgrep: ${{ steps.scope.outputs.run_semgrep }}
+      run_grype: ${{ steps.scope.outputs.run_grype }}
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
@@ -44,15 +50,59 @@ jobs:
         env:
           CHANNEL: ${{ steps.toolchain.outputs.channel }}
         run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
-      - id: pins
+      - id: scope
+        name: Classify changed paths for downstream scanners
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          run_osv=true
+          run_semgrep=true
+          run_grype=true
+          if [ "$EVENT" = pull_request ]; then
+            sha_re='^[0-9a-f]{40}([0-9a-f]{24})?$'
+            if [[ "$PR_BASE" =~ $sha_re ]] && [[ "$PR_HEAD" =~ $sha_re ]] \
+              && [ -z "$(git --no-replace-objects for-each-ref --format='%(refname)' refs/replace/)" ] \
+              && git --no-replace-objects cat-file -e --end-of-options "${PR_BASE}^{commit}" 2>/dev/null \
+              && git --no-replace-objects cat-file -e --end-of-options "${PR_HEAD}^{commit}" 2>/dev/null; then
+              changed=""
+              diff_status=0
+              changed=$(git --no-replace-objects -c core.quotepath=false diff --name-only --no-renames --no-relative --ignore-submodules=none --end-of-options "${PR_BASE}...${PR_HEAD}" --) || diff_status=$?
+              if [ "$diff_status" -eq 0 ] && [ -n "$changed" ]; then
+                run_osv=false
+                run_semgrep=false
+                run_grype=false
+                if printf '%s\n' "$changed" | grep -qiE '(^|/)(Cargo\.toml|Cargo\.lock|pnpm-lock\.yaml|package\.json|package-lock\.json|pnpm-workspace\.yaml|go\.mod|go\.sum|pyproject\.toml|uv\.lock|poetry\.lock|requirements[^/]*\.txt)$|^security/osv-scanner\.toml$|^desktop/grdr-desktop/osv-scanner\.toml$|^\.github/workflows/scan\.yml$|^\.github/actions/tree-paths/'; then
+                  run_osv=true
+                fi
+                if printf '%s\n' "$changed" | grep -qiE '(\.(rs|ts|tsx|js|jsx|mjs|cjs|mts|cts)$)|^security/supply-chain/build-tools\.toml$|^\.github/workflows/scan\.yml$|^\.github/actions/pins/|^\.github/actions/tree-paths/|^\.semgrepignore$'; then
+                  run_semgrep=true
+                fi
+                if printf '%s\n' "$changed" | grep -qiE '(^|/)Cargo\.(toml|lock)$|^deploy/release/|^deploy/docker/|^security/supply-chain/|^security/advisories/|^\.github/workflows/scan\.yml$|^\.github/actions/pins/|^\.github/actions/tree-paths/|^rust-toolchain\.toml$'; then
+                  run_grype=true
+                fi
+              else
+                echo "::warning::Cannot evaluate PR paths for scan scope (exit $diff_status); running all downstream scanners"
+              fi
+            else
+              echo "::warning::Invalid PR commit SHAs or replacement refs present; running all downstream scanners"
+            fi
+          fi
+          {
+            echo "run_osv=$run_osv"
+            echo "run_semgrep=$run_semgrep"
+            echo "run_grype=$run_grype"
+          } >> "$GITHUB_OUTPUT"
+      - id: gitleaks-pins
         uses: $/.github/actions/pins
         with:
           tool: gitleaks
           keys: image config
-      - name: Scan the new commits, or the whole history on a schedule
+      - name: Secrets (gitleaks)
         env:
-          IMAGE: ${{ steps.pins.outputs.image }}
-          CONFIG: ${{ steps.pins.outputs.config }}
+          IMAGE: ${{ steps.gitleaks-pins.outputs.image }}
+          CONFIG: ${{ steps.gitleaks-pins.outputs.config }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
@@ -64,66 +114,30 @@ jobs:
           args=(git --redact --no-banner --exit-code 1 "--config=/repo/$CONFIG")
           if [ -n "$range" ]; then args+=("--log-opts=$range"); fi
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/repo" "$IMAGE" "${args[@]}" /repo
-
-  zizmor:
-    name: Workflows (zizmor)
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: toolchain
-        uses: $/.github/actions/tree-paths
-        with:
-          install: "false"
-      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
-        shell: bash
-        env:
-          CHANNEL: ${{ steps.toolchain.outputs.channel }}
-        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
-      - id: pins
+      - id: zizmor-pins
         uses: $/.github/actions/pins
         with:
           tool: zizmor
           keys: version
-      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+      - name: Workflows (zizmor)
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
-          version: ${{ steps.pins.outputs.version }}
+          version: ${{ steps.zizmor-pins.outputs.version }}
           online-audits: ${{ github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
           advanced-security: false
           annotations: true
-
-  pins:
-    name: Pin reader (seeded fixtures)
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: toolchain
-        uses: $/.github/actions/tree-paths
-        with:
-          install: "false"
-      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
-        shell: bash
-        env:
-          CHANNEL: ${{ steps.toolchain.outputs.channel }}
-        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
-      - run: python3 -I .github/actions/pins/test_read_pins.py
+      - name: Pin reader (seeded fixtures)
+        run: python3 -I .github/actions/pins/test_read_pins.py
+      - name: Validate advisories, VEX/CSAF generator, and FIPS policy
+        run: |
+          python3 -I -B security/advisories/generate_advisories.py --check-dir security/advisories/records
+          python3 -I -B security/advisories/test_advisories.py -v
+          python3 -I -B deploy/release/release_tools.py check-config
+          python3 -I -B deploy/release/test_release_tools.py -v
 
   osv-scanner:
+    needs: scan-fast
+    if: needs.scan-fast.outputs.run_osv == 'true'
     name: Dependencies (osv-scanner)
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -162,6 +176,8 @@ jobs:
             desktop/grdr-desktop
 
   semgrep:
+    needs: scan-fast
+    if: needs.scan-fast.outputs.run_semgrep == 'true'
     name: Source (Semgrep OSS)
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -215,36 +231,9 @@ jobs:
             --exclude third_party --exclude target \
             "${levels[@]}" "${configs[@]}"
 
-  advisories-and-vex:
-    name: PSIRT advisories, OpenVEX, CSAF, and FIPS policy
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: toolchain
-        uses: $/.github/actions/tree-paths
-        with:
-          install: "false"
-      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
-        shell: bash
-        env:
-          CHANNEL: ${{ steps.toolchain.outputs.channel }}
-        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
-      - name: Validate advisories, VEX/CSAF generator, and FIPS policy
-        run: |
-          python3 -I -B security/advisories/generate_advisories.py --check-dir security/advisories/records
-          python3 -I -B security/advisories/test_advisories.py -v
-          python3 -I -B deploy/release/release_tools.py check-config
-          python3 -I -B deploy/release/test_release_tools.py -v
-
   grype-sbom:
+    needs: scan-fast
+    if: needs.scan-fast.outputs.run_grype == 'true'
     name: Grype vulnerability pin verification and container SBOM check
     runs-on: ubuntu-26.04
     timeout-minutes: 15
