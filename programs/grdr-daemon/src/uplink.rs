@@ -686,6 +686,7 @@ mod tests {
             version: "1.0.0".to_owned(),
             channel: "test".to_owned(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -738,6 +739,7 @@ mod tests {
             version: "1.0.0".to_owned(),
             channel: "test".to_owned(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         }];

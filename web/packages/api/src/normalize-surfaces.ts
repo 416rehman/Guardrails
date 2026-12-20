@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-import { enumWireValue } from "./enum_helpers";
+import { enumWireValue, enumWireValueOr } from "./enum_helpers";
 import {
   BACKUP_DRILL_STATUS_VALUES,
   COMPAT_OUTCOME_KIND_VALUES,
@@ -56,6 +56,8 @@ import type {
   TargetHealthEntry,
   WhyExplanation,
 } from "./types-surfaces";
+
+const UNCHECKED_TARGET = "unchecked";
 
 export function normConfigOptionsList(raw: unknown): ConfigOption[] {
   return recArr(raw)
@@ -419,13 +421,13 @@ export function normConfigRevision(raw: RawRecord): ConfigRevisionEntry {
 }
 
 export function normCompatCheck(raw: RawRecord): CompatCheckEntry {
-  const st = enumWireValue(COMPAT_OUTCOME_KIND_VALUES, raw.status, "compatible");
+  const st = enumWireValue(COMPAT_OUTCOME_KIND_VALUES, raw.status, "incompatible");
   return {
     component: str(raw.component),
     current_version: str(raw.currentVersion ?? raw.current_version),
     target_version: str(raw.targetVersion ?? raw.target_version),
     supported_range: str(raw.supportedRange ?? raw.supported_range),
-    status: st === "compatible_with_warnings" || st === "incompatible" ? st : "compatible",
+    status: st === "compatible" || st === "compatible_with_warnings" ? st : "incompatible",
     agreed_capabilities: strArr(raw.agreedCapabilities ?? raw.agreed_capabilities),
     warnings: strArr(raw.warnings),
     remediation: str(raw.remediation),
@@ -433,13 +435,13 @@ export function normCompatCheck(raw: RawRecord): CompatCheckEntry {
 }
 
 export function normTargetHealth(raw: RawRecord): TargetHealthEntry {
-  const st = enumWireValue(TARGET_HEALTH_STATUS_VALUES, raw.status, "healthy");
+  const st = enumWireValueOr(TARGET_HEALTH_STATUS_VALUES, raw.status, UNCHECKED_TARGET);
   return {
     id: str(raw.id),
     name: str(raw.name),
     tier: num(raw.tier),
     kind: str(raw.kind),
-    status: st === "degraded" || st === "open_circuit" ? st : "healthy",
+    status: st,
     circuit_state: str(raw.circuitState ?? raw.circuit_state, "closed"),
     failure_count: num(raw.failureCount ?? raw.failure_count),
     latency_ms: num(raw.latencyMs ?? raw.latency_ms),
@@ -449,11 +451,11 @@ export function normTargetHealth(raw: RawRecord): TargetHealthEntry {
 }
 
 export function normBackupDrill(raw: RawRecord): BackupDrillRecord {
-  const st = enumWireValue(BACKUP_DRILL_STATUS_VALUES, raw.status, "passed");
+  const st = enumWireValue(BACKUP_DRILL_STATUS_VALUES, raw.status, "failed");
   return {
     drill_id: str(raw.drillId ?? raw.drill_id),
     kind: str(raw.kind, "backup"),
-    status: st === "running" || st === "failed" ? st : "passed",
+    status: st === "running" || st === "passed" ? st : "failed",
     snapshot_digest: str(raw.snapshotDigest ?? raw.snapshot_digest),
     record_count: num(raw.recordCount ?? raw.record_count),
     verified_tables: num(raw.verifiedTables ?? raw.verified_tables),
@@ -469,8 +471,8 @@ export function normOperatorState(raw: RawRecord): OperatorStateResponse {
     runtime_config: normOperatorConfig(rec(raw.runtimeConfig ?? raw.runtime_config)),
     revisions: recArr(raw.revisions).map(normConfigRevision),
     preflight_matrix: recArr(raw.preflightMatrix ?? raw.preflight_matrix).map(normCompatCheck),
-    target_version: str(raw.targetVersion ?? raw.target_version, "0.2.0"),
-    overall_compatible: Boolean(raw.overallCompatible ?? raw.overall_compatible ?? true),
+    target_version: str(raw.targetVersion ?? raw.target_version),
+    overall_compatible: Boolean(raw.overallCompatible ?? raw.overall_compatible),
     targets: recArr(raw.targets).map(normTargetHealth),
     drills: recArr(raw.drills).map(normBackupDrill),
     config_options: normConfigSchemaOptions(raw.configOptions ?? raw.config_options),

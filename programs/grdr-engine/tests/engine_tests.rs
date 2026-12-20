@@ -433,6 +433,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
             reason_template: "Need approval for curl".to_string(),
             cedar: None,
         }],
+        declared_reads: std::collections::BTreeSet::new(),
         key_id: None,
         signature: None,
     };
@@ -810,6 +811,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                 reason_template: "blocked".to_string(),
                 cedar: Some("this is not valid cedar :::".to_string()),
             }],
+            declared_reads: std::collections::BTreeSet::new(),
             key_id: None,
             signature: None,
         };
@@ -1419,6 +1421,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
         version: "1.0.0".to_string(),
         channel: "test".to_string(),
         rules: vec![rule],
+        declared_reads: std::collections::BTreeSet::new(),
         key_id: None,
         signature: None,
     };
@@ -1558,6 +1561,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
             version: "1.0.0".to_string(),
             channel: "test".to_string(),
             rules: Vec::new(),
+            declared_reads: std::collections::BTreeSet::new(),
             key_id: None,
             signature: None,
         };
@@ -1632,6 +1636,7 @@ fn run_cwd_context_checks() -> Result<(), Box<dyn Error>> {
             reason_template: "Vault reads are blocked".to_string(),
             cedar: None,
         }],
+        declared_reads: std::collections::BTreeSet::new(),
         key_id: None,
         signature: None,
     };
@@ -1895,6 +1900,10 @@ fn run_issue_676_engine_ipc_e2e() -> Result<(), Box<dyn Error>> {
                 ),
             },
         ],
+        declared_reads: std::collections::BTreeSet::from([
+            "context.session.labels".into(),
+            "resource.classes".into(),
+        ]),
         key_id: None,
         signature: None,
     };
@@ -2506,6 +2515,7 @@ fn engine_preserves_claimed_and_unspecified_proxy_provenance_without_promoting_t
                 .into(),
             ),
         }],
+        declared_reads: std::collections::BTreeSet::from(["context.tenant".into()]),
         key_id: None,
         signature: None,
     };

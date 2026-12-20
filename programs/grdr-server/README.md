@@ -97,6 +97,8 @@ Write each entry as an exact origin, such as `https://docs.example.com` or `http
 
 A listed page can call with `Authorization: Bearer`. It can never use a console session cookie, because the API does not allow credentials. A request from any other origin gets `403` (`GRDR-API-0024`) before authentication, and requests without an `Origin` header, such as the CLI and SDKs, are unaffected. `/mcp` accepts the same browser origins. The Operator Plane has its own `--operator-cors-origins` list and never reads this one. Browsers cache a preflight answer for `server.rest.cors_preflight_max_age_secs` in [`contracts/limits.toml`](../../contracts/limits.toml).
 
+The operator console's upgrade check lists no target until you choose a release the server knows. The server reads releases from `grdr.release-manifest.v1` files in `releases/` under its state directory (an imported offline bundle or a mirror sync puts them there), and refuses a version that is not listed. The check judges the path from the running version, any schema or wire change, and the daemon version every enrolled machine reported; each blocker names its fix. A server run with `--memory` has no state directory and knows no releases. Operator health probes write and remove a scratch file in the object store folder, so a missing folder shows as degraded. A folder holds at most `server.operator.max_release_manifests` manifests of `max_release_manifest_bytes` each ([limits](../../contracts/limits.toml)).
+
 For containers and Kubernetes see [`deploy/`](../../deploy/).
 
 ## Token issuer and workload trust

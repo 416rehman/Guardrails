@@ -32,7 +32,9 @@ use super::surfaces_operator_helpers::{
     compute_config_diff, config_to_proto, is_revision_widening, revision_to_proto,
     validate_operator_text_len,
 };
-use super::surfaces_operator_ops::{compute_compat_matrix, drill_to_proto, target_to_proto};
+use super::surfaces_operator_ops::{
+    compute_compat_matrix, drill_to_proto, refused_target_row, target_to_proto,
+};
 use super::surfaces_types::{
     ConfigRevLifecycle, OperatorConfigSnapshot, OperatorGovernanceState, OperatorRevisionRecord,
 };
@@ -100,12 +102,15 @@ impl AppState {
         if matches!(view, OperatorView::Configuration) {
             return Ok((response, rev));
         }
-        let target_ver = op.target_upgrade_version.clone();
-        let (preflight_matrix, overall_compatible) = compute_compat_matrix(&op, &target_ver)?;
-
-        response.preflight_matrix = preflight_matrix;
-        response.target_version = target_ver;
-        response.overall_compatible = overall_compatible;
+        if !op.target_upgrade_version.is_empty() {
+            let target_ver = op.target_upgrade_version.clone();
+            let inputs = self.preflight_inputs().await?;
+            let (matrix, compatible) = compute_compat_matrix(&op, &target_ver, &inputs)
+                .unwrap_or_else(|err| (vec![refused_target_row(&target_ver, &err)], false));
+            response.preflight_matrix = matrix;
+            response.overall_compatible = compatible;
+            response.target_version = target_ver;
+        }
         response.targets = op.targets.iter().map(target_to_proto).collect();
         response.drills = op.drills.iter().map(drill_to_proto).collect();
         Ok((response, rev))
