@@ -38,6 +38,7 @@ use crate::http_upstream::{
 };
 use crate::oauth::{OAuthIssuerPinRegistry, TokenDigestRegistry};
 use crate::pinning::PinRegistry;
+use crate::response_scan::McpResponseTracker;
 use crate::revisions::{McpProtocolRevision, McpSessionStore, format_mediated_method_response};
 use crate::sse_filter::mediate_server_payload;
 
@@ -60,6 +61,7 @@ pub struct McpBrokerService<S> {
     pub issuer_pins: OAuthIssuerPinRegistry,
     pub include_progressive_tools: bool,
     pub controls: McpRuntimeControls,
+    pub response_tracker: McpResponseTracker,
 }
 
 impl<S: AsyncDecisionSource> McpBrokerService<S> {
@@ -95,7 +97,14 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
             issuer_pins: OAuthIssuerPinRegistry::new(),
             include_progressive_tools: false,
             controls,
+            response_tracker: McpResponseTracker::from_embedded_catalog(),
         })
+    }
+
+    #[must_use]
+    pub fn with_org_mcp_servers(mut self, servers: Vec<String>) -> Self {
+        self.response_tracker.org_mcp_servers = servers;
+        self
     }
 
     #[must_use]
@@ -202,7 +211,10 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
             Ok(res) => {
                 self.degraded = res.degraded;
                 match res.outcome {
-                    BrokerOutcome::Forward => Ok(None),
+                    BrokerOutcome::Forward => {
+                        self.response_tracker.record_pending_request(req);
+                        Ok(None)
+                    }
                     BrokerOutcome::Ask { receipt, .. } | BrokerOutcome::Block { receipt, .. } => {
                         Ok(Some(format_mediated_method_response(
                             req.id.clone(),

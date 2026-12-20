@@ -266,6 +266,7 @@ impl Engine {
                 parent_session_id: s.parent_session_id.clone(),
                 root_session_id: s.root_session_id.clone(),
                 extra_labels: s.extra_labels.clone(),
+                advisory_labels: s.advisory_labels.clone(),
                 taint: s.taint.clone(),
                 baseline: s.baseline.clone(),
                 breaker_state: s.breaker_state,
@@ -371,6 +372,7 @@ impl Engine {
                     inherited_labels: entry.inherited_labels,
                     inherited_extra_labels: entry.inherited_extra_labels,
                     extra_labels: entry.extra_labels,
+                    advisory_labels: entry.advisory_labels,
                     taint: entry.taint,
                     action_history: entry.action_history,
                     bulk_mutations: entry.bulk_mutations,
@@ -387,6 +389,17 @@ impl Engine {
             );
         }
         Ok(engine)
+    }
+
+    pub fn record_advisory_label(&mut self, session_id: &str, raw_label: &str) -> bool {
+        let Some(state) = self.sessions.get_mut(session_id) else {
+            return false;
+        };
+        let inserted = state.record_advisory_label(raw_label);
+        if inserted {
+            self.session_state_seq = self.session_state_seq.saturating_add(1);
+        }
+        inserted
     }
 
     pub(crate) fn compile_for_state(

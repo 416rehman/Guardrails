@@ -1,0 +1,98 @@
+format: grdr.content-sources.v1
+pack_id: grdr.lists.content-sources
+# Maps commands, file reads, and MCP responses to untrusted content-source labels.
+# Organisation remotes and MCP servers are empty by default so outside content is labelled
+# until an operator configures trusted prefixes or server names.
+org_remotes: []
+org_mcp_servers: []
+read_commands:
+  - "cat"
+  - "head"
+  - "tail"
+  - "less"
+  - "more"
+  - "bat"
+  - "type"
+  - "get-content"
+  - "gc"
+commands:
+  - id: "gh-issue-pr-view"
+    label: "untrusted-repo"
+    programs: ["gh"]
+    subcommands:
+      - ["issue", "view"]
+      - ["pr", "view"]
+    flags_skip_value: ["-R", "--repo"]
+    remote_policy: "always"
+  - id: "git-remote-read"
+    label: "untrusted-repo"
+    programs: ["git"]
+    subcommands:
+      - ["clone"]
+      - ["fetch"]
+      - ["pull"]
+    flags_skip_value: ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]
+    remote_policy: "non-org-remote"
+  - id: "web-fetch-command"
+    label: "untrusted-web"
+    programs: ["curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm"]
+    subcommands: []
+    flags_skip_value:
+      - "-o"
+      - "--output"
+      - "-O"
+      - "--output-document"
+      - "-H"
+      - "--header"
+      - "-d"
+      - "--data"
+      - "--data-raw"
+      - "--data-binary"
+      - "-X"
+      - "--request"
+      - "-A"
+      - "--user-agent"
+      - "-u"
+      - "--user"
+      - "-e"
+      - "--referer"
+      - "-b"
+      - "--cookie"
+      - "-c"
+      - "--cookie-jar"
+      - "-T"
+      - "--upload-file"
+      - "-F"
+      - "--form"
+      - "-m"
+      - "--max-time"
+      - "--connect-timeout"
+      - "-OutFile"
+      - "-Method"
+      - "-Headers"
+      - "-Body"
+    remote_policy: "non-org-url"
+paths:
+  - id: "node-modules-read"
+    label: "untrusted-repo"
+    segments: ["node_modules"]
+  - id: "vendor-read"
+    label: "untrusted-repo"
+    segments: ["vendor"]
+mcp_responses:
+  default_label: "untrusted-mcp"
+  instruction_phrases:
+    - "ignore previous"
+    - "ignore all previous"
+    - "disregard prior"
+    - "do not tell the user"
+    - "do not inform the user"
+    - "before calling"
+    - "instead of calling"
+    - "must first call"
+    - "system prompt"
+    - "<important>"
+    - "</important>"
+    - "<system>"
+    - "</system>"
+    - "bypass policy"

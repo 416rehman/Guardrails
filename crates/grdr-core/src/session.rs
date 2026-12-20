@@ -39,6 +39,8 @@ use crate::session::rules::{DynamicSessionEscalation, SessionRuleSet};
 use crate::session::taint::{IntegrityTaintAxis, TwoAxisTaintState};
 
 const REPEATED_DENIALS_THRESHOLD: u32 = 2;
+pub const MAX_ADVISORY_LABELS_PER_SESSION: usize = 64;
+const MAX_ADVISORY_LABEL_BYTES: usize = 128;
 
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct SessionRuleState {
@@ -49,6 +51,8 @@ pub struct SessionRuleState {
     pub inherited_labels: BTreeSet<SessionLabel>,
     pub extra_labels: BTreeSet<String>,
     pub inherited_extra_labels: BTreeSet<String>,
+    /// Excluded from Cedar requests and enforcing rules (`P2`).
+    pub advisory_labels: BTreeSet<String>,
     pub taint: TwoAxisTaintState,
     pub action_history: BTreeMap<String, VecDeque<i64>>,
     pub bulk_mutations: VecDeque<(i64, String)>,
@@ -82,6 +86,34 @@ impl SessionRuleState {
 
     pub fn labels_vec(&self) -> Vec<SessionLabel> {
         self.effective_labels().into_iter().collect()
+    }
+
+    /// Records a bounded advisory-only label that never enters Cedar requests or enforcing rules (`P2`).
+    pub fn record_advisory_label(&mut self, raw_label: &str) -> bool {
+        let normalized = raw_label.trim().to_ascii_lowercase().replace('_', "-");
+        if normalized.is_empty()
+            || normalized.len() > MAX_ADVISORY_LABEL_BYTES
+            || normalized.chars().any(char::is_control)
+        {
+            return false;
+        }
+        let advisory = if !crate::session::enforcing_labels::is_enforcing_label(&normalized) {
+            normalized
+        } else {
+            format!("advisory.{normalized}")
+        };
+        if advisory.len() > MAX_ADVISORY_LABEL_BYTES
+            || (!self.advisory_labels.contains(&advisory)
+                && self.advisory_labels.len() >= MAX_ADVISORY_LABELS_PER_SESSION)
+        {
+            return false;
+        }
+        self.advisory_labels.insert(advisory)
+    }
+
+    #[must_use]
+    pub fn advisory_labels(&self) -> &BTreeSet<String> {
+        &self.advisory_labels
     }
 
     pub fn bind_workspace_baseline(&mut self, tracker: WorkspaceBaselineTracker) {
@@ -365,10 +397,18 @@ impl SessionRuleState {
                     self.taint
                         .record_integrity_taint(IntegrityTaintAxis::UntrustedWeb);
                 } else if attempt.action_class == ActionClass::McpCall {
-                    self.extra_labels.insert("untrusted-mcp".into());
-                    self.extra_labels.insert("untrusted-input".into());
-                    self.taint
-                        .record_integrity_taint(IntegrityTaintAxis::UntrustedMcp);
+                    let server = attempt.target.split('/').next().unwrap_or("");
+                    let mcp_label =
+                        crate::analyze::content_sources::default_content_source_catalog()
+                            .map_or(Some("untrusted-mcp"), |cat| {
+                                cat.classify_mcp_server(server, None)
+                            });
+                    if let Some(label) = mcp_label {
+                        self.extra_labels.insert(label.to_owned());
+                        self.extra_labels.insert("untrusted-input".into());
+                        self.taint
+                            .record_integrity_taint(IntegrityTaintAxis::UntrustedMcp);
+                    }
                 }
             }
         }

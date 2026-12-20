@@ -5,6 +5,7 @@
 
 use super::PolicyError;
 use super::engine_types::{SessionSnapshotEntry, push_len, push_opt};
+use crate::session::MAX_ADVISORY_LABELS_PER_SESSION;
 use crate::session::baseline::WorkspaceBaselineTracker;
 use crate::session::file_labels::{
     MAX_LABELS_PER_FILE, MAX_WRITTEN_FILE_LABELS, WrittenFileLabels,
@@ -29,6 +30,10 @@ pub(crate) fn append_extended_session_bytes(buf: &mut String, entry: &SessionSna
         entry.breaker_state,
     ));
     for lbl in &entry.extra_labels {
+        push_len(buf, lbl);
+    }
+    buf.push_str(&format!("AD{};", entry.advisory_labels.len()));
+    for lbl in &entry.advisory_labels {
         push_len(buf, lbl);
     }
     append_taint_bytes(buf, &entry.taint);
@@ -184,6 +189,7 @@ pub(crate) fn validate_extended_session_entry(
     entry: &SessionSnapshotEntry,
 ) -> Result<(), PolicyError> {
     if entry.extra_labels.len() > MAX_EXTRA_LABELS_PER_SESSION
+        || entry.advisory_labels.len() > MAX_ADVISORY_LABELS_PER_SESSION
         || entry.action_history.len() > MAX_ACTION_CLASSES_IN_HISTORY
         || entry
             .action_history

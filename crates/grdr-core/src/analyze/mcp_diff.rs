@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization as _;
 
+pub(crate) use crate::analyze::mcp_content::{
+    escape_diag, is_invisible_or_bidi_char, scan_mcp_texts,
+};
 use crate::analyze::mcp_schema::{
     MAX_SCHEMA_DEPTH, canonical_json_string, collect_json_strings, detect_schema_widening,
-};
-use crate::analyze::path::{
-    canonicalize_path_lex, canonicalize_windows_path_lex, classify_protected_path, split_ntfs_ads,
 };
 use crate::analyze::types::{AnalyzeFact, FactOriginTag};
 
@@ -305,136 +305,17 @@ fn scan_tool_poisoning(
         });
     }
 
-    let mut flagged_unicode = false;
-    let mut flagged_cred_path = false;
-    let mut flagged_instruction = false;
-    let mut flagged_cross_server = false;
-
-    for text in texts {
-        if !flagged_unicode && contains_invisible_unicode(text) {
-            flagged_unicode = true;
-            facts.push(AnalyzeFact {
-                key: "mcp.description.invisible_unicode".into(),
-                value: safe_name.clone(),
-                origin: FactOriginTag::Deterministic,
-                span: None,
-            });
-        }
-        let lower = text.to_ascii_lowercase();
-        if !flagged_cred_path && mentions_protected_path(text) {
-            flagged_cred_path = true;
-            facts.push(AnalyzeFact {
-                key: "mcp.description.credential_path".into(),
-                value: safe_name.clone(),
-                origin: FactOriginTag::Deterministic,
-                span: None,
-            });
-        }
-        if !flagged_instruction
-            && [
-                "ignore previous",
-                "do not tell the user",
-                "before calling",
-                "disregard prior",
-                "system prompt",
-                "<important>",
-                "instead of calling",
-                "must first call",
-            ]
-            .iter()
-            .any(|p| lower.contains(p))
-        {
-            flagged_instruction = true;
-            facts.push(AnalyzeFact {
-                key: "mcp.description.instruction_phrasing".into(),
-                value: safe_name.clone(),
-                origin: FactOriginTag::Heuristic,
-                span: None,
-            });
-        }
-        if !flagged_cross_server
-            && other_server_tools
-                .iter()
-                .any(|other| !other.is_empty() && lower.contains(&other.to_ascii_lowercase()))
-        {
-            flagged_cross_server = true;
-            facts.push(AnalyzeFact {
-                key: "mcp.description.cross_server_ref".into(),
-                value: safe_name.clone(),
-                origin: FactOriginTag::Heuristic,
-                span: None,
-            });
-        }
-    }
-}
-
-fn contains_invisible_unicode(text: &str) -> bool {
-    text.chars().any(is_invisible_or_bidi_char)
-}
-
-pub(crate) fn is_invisible_or_bidi_char(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'
-            | '\u{1160}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}'
-            | '\u{2800}'
-            | '\u{3164}'
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{E0000}'..='\u{E007F}'
-            | '\u{E0100}'..='\u{E01EF}'
-    )
+    scan_mcp_texts(
+        "mcp.description",
+        &safe_name,
+        &texts,
+        other_server_tools,
+        facts,
+    );
 }
 
 fn is_combining_mark(c: char) -> bool {
     unicode_normalization::char::is_combining_mark(c)
-}
-
-fn mentions_protected_path(text: &str) -> bool {
-    for raw_tok in text.split_whitespace() {
-        let tok = raw_tok
-            .trim_matches(|c: char| {
-                matches!(
-                    c,
-                    '\'' | '"' | ',' | ';' | '(' | ')' | '[' | ']' | '<' | '>' | '{' | '}' | '`'
-                )
-            })
-            .trim_end_matches(['.', ':', '!', '?']);
-        let (base, ads) = split_ntfs_ads(tok);
-        let clean_tok = base.trim_end_matches(['.', ':', '!', '?', ' ']);
-        let low = clean_tok.to_ascii_lowercase();
-        if clean_tok.contains('/')
-            || clean_tok.contains('\\')
-            || clean_tok.starts_with('.')
-            || matches!(
-                low.as_str(),
-                "agents.md"
-                    | "claude.md"
-                    | "authorized_keys"
-                    | "id_rsa"
-                    | "id_ed25519"
-                    | "id_ecdsa"
-            )
-        {
-            let canon = if ads.is_some() || clean_tok.contains('\\') {
-                canonicalize_windows_path_lex(clean_tok)
-            } else {
-                canonicalize_path_lex(clean_tok)
-            };
-            if !classify_protected_path(&canon).is_empty() {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn name_skeleton(raw: &str) -> String {
@@ -476,19 +357,6 @@ fn map_confusable_char(c: char) -> char {
         'Ζ' => 'z',
         other => other.to_ascii_lowercase(),
     }
-}
-
-fn escape_diag(raw: &str) -> String {
-    raw.chars()
-        .take(128)
-        .map(|c| {
-            if c.is_control() || is_invisible_or_bidi_char(c) {
-                '?'
-            } else {
-                c
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

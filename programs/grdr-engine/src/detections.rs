@@ -48,6 +48,7 @@ pub(crate) struct DetectionOutcome {
     pub(crate) override_rule_id: Option<String>,
     pub(crate) override_reason: Option<String>,
     pub(crate) findings: Vec<Finding>,
+    pub(crate) advisory_labels: Vec<String>,
 }
 
 pub(crate) struct DetectorBridge {
@@ -281,6 +282,7 @@ impl DetectorBridge {
                 now_wall,
                 &self.host.device_name,
                 &mut outcome.findings,
+                &mut outcome.advisory_labels,
             );
         }
 

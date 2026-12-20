@@ -38,6 +38,7 @@ impl core::fmt::Debug for SessionRuleState {
                 "inherited_extra_labels_count",
                 &self.inherited_extra_labels.len(),
             )
+            .field("advisory_labels_count", &self.advisory_labels.len())
             .field("taint", &self.taint)
             .field("bulk_mutations_count", &self.bulk_mutations.len())
             .field("latest_ts_sec", &self.latest_ts_sec)

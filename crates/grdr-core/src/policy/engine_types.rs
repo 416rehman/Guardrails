@@ -147,6 +147,8 @@ pub struct SessionSnapshotEntry {
     #[serde(default)]
     pub extra_labels: BTreeSet<String>,
     #[serde(default)]
+    pub advisory_labels: BTreeSet<String>,
+    #[serde(default)]
     pub taint: TwoAxisTaintState,
     #[serde(default)]
     pub baseline: Option<WorkspaceBaselineTracker>,
