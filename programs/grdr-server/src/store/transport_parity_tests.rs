@@ -60,6 +60,7 @@ fn startup_judges_shared_backend_transport_cases() {
             ca_pem: Some(DEPLOYMENT_CA_PEM),
             bus_credentials: None,
             object_store_endpoint: case.object_store_endpoint,
+            keys_config: None,
         };
         let verdict = validate_backend_endpoints(
             case.profile,
@@ -95,6 +96,7 @@ fn embedded_start_ignores_backend_transport_rule() {
         ca_pem: None,
         bus_credentials: None,
         object_store_endpoint: Some("http://s3.example.test"),
+        keys_config: None,
     };
     assert!(
         AppState::init_with_boot_trust(

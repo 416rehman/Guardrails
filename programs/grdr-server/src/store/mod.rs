@@ -137,11 +137,13 @@ pub(crate) mod tls_pins;
 #[cfg(test)]
 mod transport_parity_tests;
 pub(crate) mod users;
-mod write_revision;
+pub(crate) mod write_revision;
 
 #[cfg(test)]
 pub(crate) use persistence::LeaseConfig;
-pub(crate) use persistence::{CODE_STORE_WRITER_STANDBY, EmbeddedStorage};
+pub(crate) use persistence::{
+    CODE_STORE_WRITER_STANDBY, EmbeddedStorage, open_signing_key_and_storage,
+};
 pub(crate) use surfaces_operator::OperatorView;
 
 use std::collections::BTreeMap;
@@ -152,7 +154,7 @@ use jiff::Timestamp;
 use tokio::sync::{RwLock, broadcast};
 use uuid::Uuid;
 
-use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
+use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{CodedError, LiveEvent, Verdict};
 use grdr_ports::ProfileKind;
@@ -243,7 +245,8 @@ pub struct AppState {
     #[cfg(test)]
     pub(crate) fail_support_audit: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) operation_waits: Arc<operations::WaitSlots>,
-    pub(crate) write_gate: Arc<write_revision::WriteGate>,
+    pub(crate) console_writes: write_revision::WriteRealm,
+    pub(crate) operator_writes: write_revision::WriteRealm,
     /// Where machines reach this server and the roots its certificate chains to, written into
     /// the enrolment files and MDM scripts the console renders.
     pub(crate) device_endpoint: DeviceEndpoint,
@@ -296,69 +299,7 @@ impl AppState {
         let policy = backend.transport_policy()?;
 
         let now = Timestamp::now();
-        let signing_key = match &backend {
-            StorageBackend::Disk(dir) => load_or_create_keypair(
-                &dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
-            )
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed initializing server signing key: {e}"),
-                    "Verify write permissions in --data-dir.",
-                )
-            })?,
-            StorageBackend::Ha { state_dir, .. }
-            | StorageBackend::Distributed { state_dir, .. } => load_or_create_keypair(
-                &state_dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
-            )
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed initializing server signing key: {e}"),
-                    "Verify write permissions in state directory.",
-                )
-            })?,
-            StorageBackend::Memory => SigningKeypair::generate().map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed generating ephemeral signing key: {e}"),
-                    "Check OS entropy availability.",
-                )
-            })?,
-        };
-
-        let storage = match &backend {
-            StorageBackend::Disk(dir) => Some(Arc::new(EmbeddedStorage::open(dir)?)),
-            StorageBackend::Memory => None,
-            StorageBackend::Ha {
-                postgres_dsn,
-                operator_postgres_dsn,
-                object_store_dir,
-                state_dir,
-            } => Some(Arc::new(EmbeddedStorage::open_ha(
-                state_dir,
-                object_store_dir,
-                postgres_dsn,
-                operator_postgres_dsn,
-                policy,
-                trust,
-            )?)),
-            StorageBackend::Distributed {
-                postgres_dsn,
-                operator_postgres_dsn,
-                nats_url,
-                object_store_dir,
-                state_dir,
-            } => Some(Arc::new(EmbeddedStorage::open_distributed(
-                state_dir,
-                object_store_dir,
-                postgres_dsn,
-                operator_postgres_dsn,
-                nats_url,
-                policy,
-                trust,
-            )?)),
-        };
+        let (signing_key, storage) = open_signing_key_and_storage(&backend, policy, trust)?;
 
         let schema_version = storage
             .as_deref()
@@ -433,9 +374,12 @@ impl AppState {
         let role_cache = Arc::new(crate::access::RoleCache::from_limits(
             &limits.server.tenancy,
         ));
-        let write_gate = Arc::new(write_revision::WriteGate::new(
+        let console_writes =
+            write_revision::WriteRealm::new(kv.clone(), limits.server.rpc.write_lock_stripes);
+        let operator_writes = write_revision::WriteRealm::new(
+            operator_kv.clone(),
             limits.server.rpc.write_lock_stripes,
-        ));
+        );
         #[cfg(any(test, feature = "demo-seed"))]
         let demo_devices = if matches!(seed, SeedMode::Demo) {
             data.devices.clone()
@@ -461,7 +405,8 @@ impl AppState {
             #[cfg(test)]
             fail_support_audit: Arc::default(),
             operation_waits: Arc::default(),
-            write_gate,
+            console_writes,
+            operator_writes,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

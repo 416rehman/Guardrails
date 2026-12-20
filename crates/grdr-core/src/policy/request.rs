@@ -16,6 +16,7 @@ use super::PolicyError;
 use super::compiler::{CompiledRuleMeta, runtime_schema};
 use super::entities::{build_entities, entity_uid, req_err};
 use super::request_ctx::{build_context, populate_uncertainty};
+use super::request_effects::{EffectRequest, attempt_effects, build_effect_requests};
 use super::signals::extract_cedar_signals;
 use crate::analyze::pack_lists::default_signal_pattern_catalog;
 use crate::analyze::{classify_target, normalize_attempt_target};
@@ -144,10 +145,43 @@ pub struct CedarRequest {
     pub data_flow_request_without_grants: Option<Request>,
     pub lifted_grant_by_rule_id: BTreeMap<String, String>,
     pub data_flow_request: Option<Request>,
+    pub effect_requests: Vec<EffectRequest>,
     pub absent: BTreeSet<ContextField>,
     pub pending: BTreeSet<ContextField>,
     pub principal_is_process: bool,
     pub command_status: grdr_model::CommandParseStatus,
+}
+
+/// A request derived from the primary one, with the entities it is judged against.
+pub(crate) struct DerivedRef<'a> {
+    pub(crate) action_class: ActionClass,
+    pub(crate) request: &'a Request,
+    pub(crate) request_without_grants: Option<&'a Request>,
+    pub(crate) entities: &'a Entities,
+}
+
+impl CedarRequest {
+    /// The derived data flow request and one request per file effect.
+    pub(crate) fn derived(&self) -> impl Iterator<Item = DerivedRef<'_>> {
+        let data_flow = self.data_flow_request.as_ref().map(|request| DerivedRef {
+            action_class: ActionClass::DataFlow,
+            request,
+            request_without_grants: self.data_flow_request_without_grants.as_ref(),
+            entities: &self.entities,
+        });
+        data_flow
+            .into_iter()
+            .chain(self.effect_requests.iter().map(|effect| DerivedRef {
+                action_class: effect.action_class,
+                request: &effect.request,
+                request_without_grants: effect.request_without_grants.as_ref(),
+                entities: &effect.entities,
+            }))
+    }
+
+    pub(crate) fn derived_classes(&self) -> Vec<ActionClass> {
+        self.derived().map(|d| d.action_class).collect()
+    }
 }
 
 impl Default for RequestBuildOptions {
@@ -340,6 +374,17 @@ pub fn build_cedar_request_with_options(
         )
     };
 
+    let effects = attempt_effects(attempt, &analysis);
+    let effect_requests = build_effect_requests(
+        attempt,
+        &effects,
+        packs,
+        session_state,
+        &granted_rule_ids,
+        opts,
+        schema,
+    )?;
+
     let signal_cat =
         default_signal_pattern_catalog().map_err(|detail| PolicyError::RequestBuildFailed {
             detail: detail.to_owned(),
@@ -404,6 +449,7 @@ pub fn build_cedar_request_with_options(
         data_flow_request_without_grants,
         lifted_grant_by_rule_id,
         data_flow_request,
+        effect_requests,
         absent,
         pending,
         principal_is_process: graph.principal_is_process,

@@ -12,6 +12,7 @@ use grdr_server_config::BOOT_CONFIG_PATH_ENV;
 
 use crate::airgap::airgap_site_cmd::{SiteServerCommand, handle_site_server_command};
 use crate::egress::{EgressComponent, EgressEvalOptions, NetworkMode, run_egress_command};
+use crate::server_lake::{LakeCommand, handle_lake_command};
 use crate::server_migrate::schema::{SchemaCliOptions, SchemaMode, run_cli_schema_command};
 use crate::server_migrate::trust::TargetFlags;
 use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, MigrateOptions, run_migrate_command};
@@ -170,6 +171,11 @@ pub enum ServerCommand {
     /// Migrate an embedded installation to HA (PostgreSQL + object storage), or with --schema
     /// apply this release's relational schema migrations in place.
     Migrate(Box<ServerMigrateArgs>),
+    /// Repair an organisation's lake.
+    Lake {
+        #[command(subcommand)]
+        action: LakeCommand,
+    },
     #[command(flatten)]
     Site(Box<SiteServerCommand>),
 }
@@ -269,6 +275,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             nats_url: target.bus_url.as_deref(),
                             nats_credentials: target.bus_credentials.as_deref().map(String::as_str),
                             ca_pem: target.ca_pem.as_deref(),
+                            keys_config: target.keys_config.as_deref(),
                             outbox_key_file: target.outbox_key_file.as_deref(),
                             dry_run,
                             resume,
@@ -284,6 +291,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 }
             }
         }
+        ServerCommand::Lake { action } => handle_lake_command(action),
         ServerCommand::Site(site) => handle_site_server_command(*site),
     }
 }
