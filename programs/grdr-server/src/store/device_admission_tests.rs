@@ -108,7 +108,11 @@ impl Fleet {
         };
         let (status, body) = post(&self.app, device.request(path, &report, token)).await;
         let reply = (status == StatusCode::OK)
-            .then(|| decode_checkin_reply(&serde_json::to_vec(&body).expect("json")).ok())
+            .then(|| {
+                decode_checkin_reply(&serde_json::to_vec(&body).expect("json"))
+                    .ok()
+                    .map(|decoded| decoded.response)
+            })
             .flatten();
         (status, reply)
     }

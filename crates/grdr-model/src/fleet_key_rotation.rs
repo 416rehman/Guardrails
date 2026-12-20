@@ -33,6 +33,8 @@ pub struct FleetKeyRotation {
 pub enum RotationError {
     #[error("the statement names a key that is not trusted for check-in replies")]
     UnknownOldKey,
+    #[error("the statement's timestamps are invalid")]
+    BadTimestamp,
     #[error("the statement's validity is empty or longer than the limit")]
     BadValidity,
     #[error("the statement is not valid yet")]
@@ -107,6 +109,9 @@ impl FleetKeyRotation {
         if old_key.key_id != self.old_key_id || !old_key.allows(KeyPurpose::CheckinReply) {
             return Err(RotationError::UnknownOldKey);
         }
+        if self.not_before.subsec_nanosecond() != 0 || self.expires.subsec_nanosecond() != 0 {
+            return Err(RotationError::BadTimestamp);
+        }
         let validity_s = self
             .expires
             .as_second()
@@ -123,10 +128,11 @@ impl FleetKeyRotation {
             &self.signature_b64,
         )
         .map_err(|_| RotationError::BadSignature)?;
-        if now < self.not_before {
+        let now_s = now.as_second();
+        if now_s < self.not_before.as_second() {
             return Err(RotationError::NotYetValid);
         }
-        if now > self.expires {
+        if now_s > self.expires.as_second() {
             return Err(RotationError::Expired);
         }
         Ok(())
@@ -276,6 +282,46 @@ mod tests {
         assert_eq!(
             statement.verify(&f.old_info(), f.now, MAX_VALIDITY_S),
             Err(RotationError::BadPublicKey)
+        );
+    }
+
+    #[test]
+    fn subsecond_statement_timestamps_are_refused_and_now_compares_by_second() {
+        let f = Fixture::new();
+        let subsec = Timestamp::new(f.now.as_second(), 500_000_000).expect("subsec time");
+        let with_subsec_start = FleetKeyRotation::issue(
+            &f.old,
+            "dep-1",
+            f.new.key_id(),
+            f.new.public_key_b64(),
+            subsec,
+            f.at(600),
+        )
+        .expect("issue");
+        assert_eq!(
+            with_subsec_start.verify(&f.old_info(), f.now, MAX_VALIDITY_S),
+            Err(RotationError::BadTimestamp)
+        );
+        let with_subsec_end = FleetKeyRotation::issue(
+            &f.old,
+            "dep-1",
+            f.new.key_id(),
+            f.new.public_key_b64(),
+            f.at(-60),
+            Timestamp::new(f.at(600).as_second(), 1).expect("subsec time"),
+        )
+        .expect("issue");
+        assert_eq!(
+            with_subsec_end.verify(&f.old_info(), f.now, MAX_VALIDITY_S),
+            Err(RotationError::BadTimestamp)
+        );
+
+        let whole_second = f.statement(-60, 0);
+        let late_same_second =
+            Timestamp::new(f.now.as_second(), 999_999_999).expect("late same second");
+        assert_eq!(
+            whole_second.verify(&f.old_info(), late_same_second, MAX_VALIDITY_S),
+            Ok(())
         );
     }
 }

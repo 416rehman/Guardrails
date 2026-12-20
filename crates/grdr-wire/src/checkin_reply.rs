@@ -17,7 +17,8 @@ use grdr_model::proto_conv::{
     proto_to_spki_pins,
 };
 use grdr_model::{
-    DeviceCheckinResponse, DeviceEnrolment, FleetKeyRotation, KeyPurpose, TrustedKeyInfo,
+    DeviceCheckinResponse, DeviceEnrolment, FleetKeyRotation, KeyPurpose, RotationError,
+    TrustedKeyInfo,
 };
 use grdr_proto::api::inventory as pb;
 
@@ -28,6 +29,26 @@ use crate::fleet_response::{
 
 /// Domain of the response-key signature over the raw bytes of a check-in reply.
 pub const CHECKIN_SIGNATURE_DOMAIN: &str = "grdr.checkin.v1\0";
+
+/// A decoded check-in reply whose malformed rotation statement is isolated so the rest of the
+/// reply still applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedCheckinReply {
+    pub response: DeviceCheckinResponse,
+    rotation_error: Option<RotationError>,
+}
+
+impl DecodedCheckinReply {
+    /// The reply's rotation statement, its decode refusal, or `None` if absent.
+    #[must_use]
+    pub fn fleet_key_rotation(&self) -> Option<Result<&FleetKeyRotation, RotationError>> {
+        match (&self.response.fleet_key_rotation, self.rotation_error) {
+            (Some(statement), _) => Some(Ok(statement)),
+            (None, Some(err)) => Some(Err(err)),
+            (None, None) => None,
+        }
+    }
+}
 
 /// Sign the exact reply bytes that go on the wire with a certified response key.
 #[must_use]
@@ -77,15 +98,15 @@ pub fn open_checkin_reply(
     reply_bytes: &[u8],
     signature_b64: &str,
     response_cert: &ResponseKeyCertificate,
-) -> Result<DeviceCheckinResponse, WireError> {
+) -> Result<DecodedCheckinReply, WireError> {
     verify_checkin_reply(pinned_keys, reply_bytes, signature_b64, response_cert)?;
-    let reply = decode_checkin_reply(reply_bytes)?;
-    if !response_cert.covers(reply.server_time.as_second()) {
+    let decoded = decode_checkin_reply(reply_bytes)?;
+    if !response_cert.covers(decoded.response.server_time.as_second()) {
         return Err(refuse(
             "response key certificate does not cover the reply server time",
         ));
     }
-    Ok(reply)
+    Ok(decoded)
 }
 
 fn verify_certificate(
@@ -153,15 +174,17 @@ fn rotation_to_proto(rotation: &FleetKeyRotation) -> pb::FleetKeyRotation {
     }
 }
 
-fn decode_rotation(raw: pb::FleetKeyRotation) -> Result<FleetKeyRotation, WireError> {
-    let time = |name: &str, value: &str| {
-        value.parse().map_err(|e| {
-            WireError::Codec(format!("check-in reply key rotation {name} invalid: {e}"))
-        })
+fn decode_rotation(raw: pb::FleetKeyRotation) -> Result<FleetKeyRotation, RotationError> {
+    let whole_second = |value: &str| -> Result<jiff::Timestamp, RotationError> {
+        let ts: jiff::Timestamp = value.parse().map_err(|_| RotationError::BadTimestamp)?;
+        if ts.subsec_nanosecond() != 0 {
+            return Err(RotationError::BadTimestamp);
+        }
+        Ok(ts)
     };
     Ok(FleetKeyRotation {
-        not_before: time("not_before", &raw.not_before)?,
-        expires: time("expires", &raw.expires)?,
+        not_before: whole_second(&raw.not_before)?,
+        expires: whole_second(&raw.expires)?,
         deployment_id: raw.deployment_id,
         old_key_id: raw.old_key_id,
         new_key_id: raw.new_key_id,
@@ -201,7 +224,7 @@ fn decode_enrolment(raw: pb::DeviceEnrolment) -> Result<DeviceEnrolment, WireErr
 }
 
 /// Decode the Connect JSON bytes of a check-in reply into the device-side model.
-pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse, WireError> {
+pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DecodedCheckinReply, WireError> {
     let message: pb::DeviceCheckinResponse = serde_json::from_slice(reply_bytes)
         .map_err(|e| WireError::Codec(format!("check-in reply is not Connect JSON: {e}")))?;
     let codec = |e: String| WireError::Codec(format!("check-in reply field invalid: {e}"));
@@ -215,31 +238,37 @@ pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse,
         .server_time
         .parse()
         .map_err(|e| WireError::Codec(format!("check-in reply server_time invalid: {e}")))?;
-    Ok(DeviceCheckinResponse {
-        device: proto_to_device(device).map_err(codec)?,
-        packs: message
-            .packs
-            .into_iter()
-            .map(|p| proto_to_pack(p).map_err(codec))
-            .collect::<Result<_, _>>()?,
-        grants: message
-            .grants
-            .into_iter()
-            .map(|g| proto_to_grant(g).map_err(codec))
-            .collect::<Result<_, _>>()?,
-        kill_switch: proto_to_kill_switch(kill_switch).map_err(codec)?,
-        server_time,
-        trusted_keys: message
-            .trusted_keys
-            .into_iter()
-            .map(|k| proto_to_key(k).map_err(codec))
-            .collect::<Result<_, _>>()?,
-        tls_pins: proto_to_spki_pins(message.tls_pins).map_err(codec)?,
-        enrolment: message.enrolment.map(decode_enrolment).transpose()?,
-        fleet_key_rotation: message
-            .fleet_key_rotation
-            .map(decode_rotation)
-            .transpose()?,
+    let (fleet_key_rotation, rotation_error) = match message.fleet_key_rotation.map(decode_rotation)
+    {
+        None => (None, None),
+        Some(Ok(statement)) => (Some(statement), None),
+        Some(Err(err)) => (None, Some(err)),
+    };
+    Ok(DecodedCheckinReply {
+        response: DeviceCheckinResponse {
+            device: proto_to_device(device).map_err(codec)?,
+            packs: message
+                .packs
+                .into_iter()
+                .map(|p| proto_to_pack(p).map_err(codec))
+                .collect::<Result<_, _>>()?,
+            grants: message
+                .grants
+                .into_iter()
+                .map(|g| proto_to_grant(g).map_err(codec))
+                .collect::<Result<_, _>>()?,
+            kill_switch: proto_to_kill_switch(kill_switch).map_err(codec)?,
+            server_time,
+            trusted_keys: message
+                .trusted_keys
+                .into_iter()
+                .map(|k| proto_to_key(k).map_err(codec))
+                .collect::<Result<_, _>>()?,
+            tls_pins: proto_to_spki_pins(message.tls_pins).map_err(codec)?,
+            enrolment: message.enrolment.map(decode_enrolment).transpose()?,
+            fleet_key_rotation,
+        },
+        rotation_error,
     })
 }
 
@@ -318,10 +347,11 @@ mod tests {
         let reply = sample_reply(&fleet);
         let bytes = serde_json::to_vec(&checkin_reply_to_proto(&reply)).expect("encode");
         let decoded = decode_checkin_reply(&bytes).expect("decode");
-        assert_eq!(decoded, reply);
-        let pack = decoded.packs.first().expect("pack");
+        assert_eq!(decoded.response, reply);
+        assert!(matches!(decoded.fleet_key_rotation(), Some(Ok(_))));
+        let pack = decoded.response.packs.first().expect("pack");
         assert_eq!(
-            grdr_model::verify_pack(pack, &decoded.trusted_keys),
+            grdr_model::verify_pack(pack, &decoded.response.trusted_keys),
             grdr_model::SignatureStatus::Verified
         );
     }
@@ -350,18 +380,16 @@ b",
     }
 
     #[test]
-    fn a_reply_without_a_statement_decodes_to_none_and_a_bad_time_is_refused() {
+    fn a_reply_without_a_statement_decodes_to_none_and_a_bad_time_is_isolated() {
         let fleet = SigningKeypair::generate().expect("fleet");
-        let mut proto = checkin_reply_to_proto(&sample_reply(&fleet));
+        let sample = sample_reply(&fleet);
+        let mut proto = checkin_reply_to_proto(&sample);
         let statement = proto.fleet_key_rotation.clone().expect("statement");
         proto.fleet_key_rotation = None;
         let bytes = serde_json::to_vec(&proto).expect("encode");
-        assert_eq!(
-            decode_checkin_reply(&bytes)
-                .expect("decode")
-                .fleet_key_rotation,
-            None
-        );
+        let decoded = decode_checkin_reply(&bytes).expect("decode");
+        assert_eq!(decoded.fleet_key_rotation(), None);
+        assert_eq!(decoded.response.fleet_key_rotation, None);
         for bad in [
             pb::FleetKeyRotation {
                 expires: "tomorrow".into(),
@@ -369,12 +397,27 @@ b",
             },
             pb::FleetKeyRotation {
                 not_before: String::new(),
+                ..statement.clone()
+            },
+            pb::FleetKeyRotation {
+                not_before: "2025-10-09T08:53:20.5Z".into(),
+                ..statement.clone()
+            },
+            pb::FleetKeyRotation {
+                expires: "2025-10-10T08:53:20.123Z".into(),
                 ..statement
             },
         ] {
             proto.fleet_key_rotation = Some(bad);
             let bytes = serde_json::to_vec(&proto).expect("encode");
-            assert!(decode_checkin_reply(&bytes).is_err());
+            let decoded = decode_checkin_reply(&bytes).expect("reply still decodes");
+            assert_eq!(
+                decoded.fleet_key_rotation(),
+                Some(Err(RotationError::BadTimestamp))
+            );
+            assert_eq!(decoded.response.fleet_key_rotation, None);
+            assert_eq!(decoded.response.packs, sample.packs);
+            assert_eq!(decoded.response.kill_switch, sample.kill_switch);
         }
     }
 
@@ -386,9 +429,13 @@ b",
             reply.tls_pins = pins;
             serde_json::to_vec(&reply).expect("encode")
         };
-        let decoded = decode_checkin_reply(&encode(vec!["A".repeat(64), "a".repeat(64)]))
-            .expect("upper case pins are the same pin");
-        assert_eq!(decoded.tls_pins, vec!["a".repeat(64)]);
+        assert_eq!(
+            decode_checkin_reply(&encode(vec!["A".repeat(64), "a".repeat(64)]))
+                .expect("upper case pins are the same pin")
+                .response
+                .tls_pins,
+            vec!["a".repeat(64)]
+        );
         assert!(decode_checkin_reply(&encode(vec!["zz".repeat(32)])).is_err());
         assert!(decode_checkin_reply(&encode(vec!["ab".into()])).is_err());
         let too_many = (0..64).map(|i| format!("{i:064x}")).collect();
@@ -495,7 +542,9 @@ b",
             ResponseKeyCertificate::issue(&fleet, "dep-1", "cell-1", &response, at - 10, at + 10)
                 .expect("covering cert");
         assert_eq!(
-            open_checkin_reply(&pinned, &bytes, &sig, &covering).expect("open"),
+            open_checkin_reply(&pinned, &bytes, &sig, &covering)
+                .expect("open")
+                .response,
             reply
         );
 

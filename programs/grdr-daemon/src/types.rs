@@ -235,6 +235,7 @@ pub(crate) struct RuleStateBackup {
     pending_approvals: Vec<crate::approval_ops::PendingApproval>,
     kill_switch: KillSwitchState,
     trusted_keys: Vec<TrustedKeyInfo>,
+    operator_pinned_keys: Vec<TrustedKeyInfo>,
     last_checkin_server_s: Option<i64>,
     epoch: u64,
     prior_floor_rules: Vec<FloorRuleRecord>,
@@ -508,6 +509,7 @@ impl RuleStateBackup {
             pending_approvals: guard.pending_approvals.clone(),
             kill_switch: guard.kill_switch.clone(),
             trusted_keys: guard.trusted_keys.clone(),
+            operator_pinned_keys: guard.operator_pinned_keys.clone(),
             last_checkin_server_s: guard.last_checkin_server_s,
             epoch: guard.epoch,
             prior_floor_rules: guard.prior_floor_rules.clone(),
@@ -526,6 +528,7 @@ impl RuleStateBackup {
         guard.pending_approvals = self.pending_approvals;
         guard.kill_switch = self.kill_switch;
         guard.trusted_keys = self.trusted_keys;
+        guard.operator_pinned_keys = self.operator_pinned_keys;
         guard.last_checkin_server_s = self.last_checkin_server_s;
         guard.epoch = self.epoch;
         guard.prior_floor_rules = self.prior_floor_rules;

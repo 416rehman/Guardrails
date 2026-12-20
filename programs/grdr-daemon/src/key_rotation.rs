@@ -78,16 +78,18 @@ pub(crate) fn review(
 }
 
 /// The key to pin for check-in replies after this reply, if its statement holds. A statement that
-/// does not hold is logged under its code and ignored.
+/// does not hold or could not be decoded is logged under its code and ignored.
 pub(crate) fn successor_to_pin(
-    statement: Option<&FleetKeyRotation>,
+    statement: Option<Result<&FleetKeyRotation, RotationError>>,
     deployment_id: &str,
     held: &[TrustedKeyInfo],
     now: Timestamp,
     limits: &EmbeddedLimits,
 ) -> Option<TrustedKeyInfo> {
-    let statement = statement?;
-    match review(statement, deployment_id, held, now, limits) {
+    let result = statement?
+        .map_err(Refusal::Statement)
+        .and_then(|s| review(s, deployment_id, held, now, limits));
+    match result {
         Ok(Rotation::Pin(successor)) => Some(successor),
         Ok(Rotation::AlreadyPinned) => None,
         Err(refusal) => {
@@ -101,17 +103,36 @@ pub(crate) fn successor_to_pin(
     }
 }
 
-/// `keys` with `successor` in place of any key of the same id.
+/// `keys` with `successor` merged in by id, keeping every purpose an existing entry for the same
+/// public key already holds.
 pub(crate) fn with_successor(
     keys: &[TrustedKeyInfo],
     successor: Option<&TrustedKeyInfo>,
 ) -> Vec<TrustedKeyInfo> {
     let mut keys = keys.to_vec();
-    if let Some(successor) = successor {
-        keys.retain(|key| key.key_id != successor.key_id);
+    let Some(successor) = successor else {
+        return keys;
+    };
+    let mut matched = false;
+    for key in &mut keys {
+        if key.key_id != successor.key_id {
+            continue;
+        }
+        matched = true;
+        if key.public_key_b64 == successor.public_key_b64 {
+            merge_purposes(&mut key.purposes, &successor.purposes);
+        }
+    }
+    if !matched {
         keys.push(successor.clone());
     }
     keys
+}
+
+fn merge_purposes(target: &mut Vec<KeyPurpose>, added: &[KeyPurpose]) {
+    target.extend_from_slice(added);
+    target.sort();
+    target.dedup();
 }
 
 fn is_plain_key_id(id: &str, max_chars: usize) -> bool {
@@ -287,7 +308,7 @@ mod tests {
         assert_eq!(setup.review(&statement, &held), Ok(Rotation::AlreadyPinned));
         assert_eq!(
             successor_to_pin(
-                Some(&statement),
+                Some(Ok(&statement)),
                 DEPLOYMENT,
                 &held,
                 setup.now,
@@ -328,15 +349,57 @@ mod tests {
     fn a_successor_the_device_holds_for_other_purposes_gains_check_in_replies() {
         let setup = Setup::new();
         let mut held = setup.held();
-        held.push(setup.new.public_info_for(&[KeyPurpose::Grant]));
+        let prior = [
+            KeyPurpose::Grant,
+            KeyPurpose::KernelObject,
+            KeyPurpose::Envelope,
+        ];
+        held.push(setup.new.public_info_for(&prior));
         let successor = pinned(setup.review(&setup.statement(), &held));
         let merged = with_successor(&held, Some(&successor));
         assert_eq!(
             merged.len(),
             held.len(),
-            "the key is replaced, not added twice"
+            "the key is updated in place, not added twice"
         );
-        assert!(successor.allows(KeyPurpose::CheckinReply));
+        let entry = merged
+            .iter()
+            .find(|key| key.key_id == setup.new.key_id())
+            .expect("merged entry");
+        for purpose in prior {
+            assert!(
+                entry.allows(purpose),
+                "prior purpose `{}` must be kept",
+                purpose.name()
+            );
+        }
+        for purpose in &successor.purposes {
+            assert!(
+                entry.allows(*purpose),
+                "successor purpose `{}` must be added",
+                purpose.name()
+            );
+        }
+        let mut unique = entry.purposes.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(
+            entry.purposes, unique,
+            "purposes must stay sorted and unique"
+        );
+    }
+
+    #[test]
+    fn with_successor_does_not_overwrite_a_different_public_key_with_the_same_id() {
+        let setup = Setup::new();
+        let existing = TrustedKeyInfo::new(
+            setup.new.key_id(),
+            setup.old.public_key_b64(),
+            &[KeyPurpose::KernelObject],
+        );
+        let incoming = setup.new.public_info_for(&[KeyPurpose::CheckinReply]);
+        let merged = with_successor(std::slice::from_ref(&existing), Some(&incoming));
+        assert_eq!(merged, vec![existing]);
     }
 
     #[test]
@@ -363,7 +426,17 @@ mod tests {
         let expired = setup.signed_by(&setup.old, DEPLOYMENT, -600, -60);
         assert_eq!(
             successor_to_pin(
-                Some(&expired),
+                Some(Ok(&expired)),
+                DEPLOYMENT,
+                &setup.held(),
+                setup.now,
+                &setup.limits
+            ),
+            None
+        );
+        assert_eq!(
+            successor_to_pin(
+                Some(Err(RotationError::BadTimestamp)),
                 DEPLOYMENT,
                 &setup.held(),
                 setup.now,

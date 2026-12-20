@@ -8,11 +8,11 @@
 //! USERNAME leaves the device (P8). A device with no pinned key refuses every reply.
 
 use grdr_model::{
-    CheckinRefusal, DeviceCheckinRequest, DeviceCheckinResponse, KeyPurpose, SignatureStatus,
-    SigningKeypairExt as _, TrustedKeyInfo, verify_grant, verify_pack,
+    CheckinRefusal, DeviceCheckinRequest, KeyPurpose, SignatureStatus, SigningKeypairExt as _,
+    TrustedKeyInfo, verify_grant, verify_pack,
 };
 use grdr_wire::WireError;
-use grdr_wire::checkin_reply::open_checkin_reply;
+use grdr_wire::checkin_reply::{DecodedCheckinReply, open_checkin_reply};
 use grdr_wire::fleet_response::ResponseKeyCertificate;
 use grdr_wire::limits::embedded_limits;
 pub(crate) use grdr_wire::messages::CheckinIntent;
@@ -271,14 +271,14 @@ pub fn apply_verified_checkin(
     }
     let response_cert = ResponseKeyCertificate::from_header_b64(response_cert_b64)
         .map_err(|e| CheckinRejected::wire(&e))?;
-    let resp = open_checkin_reply(
+    let decoded = open_checkin_reply(
         pinned_keys,
         raw_response_json,
         signature_b64,
         &response_cert,
     )
     .map_err(|e| CheckinRejected::wire(&e))?;
-    apply_validated_checkin_response(data, resp, pinned_keys, &response_cert, now)
+    apply_validated_checkin_response(data, decoded, pinned_keys, &response_cert, now)
 }
 
 /// What the pinned key that vouched for a reply holds: the ceiling of what the reply can delegate.
@@ -347,11 +347,12 @@ fn signature_refusal(
 
 fn apply_validated_checkin_response(
     data: &mut DaemonData,
-    resp: DeviceCheckinResponse,
+    decoded: DecodedCheckinReply,
     pinned_keys: &[TrustedKeyInfo],
     response_cert: &ResponseKeyCertificate,
     now: Timestamp,
 ) -> Result<(), CheckinRejected> {
+    let resp = &decoded.response;
     if resp.device.id != data.device_id {
         return Err(CheckinRejected::local(
             "check-in response device_id mismatch",
@@ -377,12 +378,13 @@ fn apply_validated_checkin_response(
 
     let fleet_key_purposes = vouching_key_purposes(pinned_keys, response_cert);
     let successor = key_rotation::successor_to_pin(
-        resp.fleet_key_rotation.as_ref(),
+        decoded.fleet_key_rotation(),
         &response_cert.deployment_id,
         pinned_keys,
         now,
         &limits,
     );
+    let resp = decoded.response;
     let pinned_keys = key_rotation::with_successor(pinned_keys, successor.as_ref());
     let adopted = (!resp.trusted_keys.is_empty()).then(|| {
         let mut pins = data.operator_pinned_keys.clone();
@@ -493,7 +495,8 @@ mod tests {
     use crate::state::DaemonState;
     use grdr_crypto::SigningKeypair;
     use grdr_model::{
-        Device, FleetKeyRotation, Grant, InstallProfile, KillScope, KillSwitchState, PolicyPack,
+        Device, DeviceCheckinResponse, FleetKeyRotation, Grant, InstallProfile, KillScope,
+        KillSwitchState, PolicyPack,
     };
     use grdr_wire::checkin_reply::{checkin_reply_to_proto, sign_checkin_reply};
 
@@ -1132,6 +1135,141 @@ mod tests {
         );
         drop(guard);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rotation_keeps_existing_operator_pinned_purposes_across_key_adoption() {
+        let (state, base) = private_state("rotation-keep-pins");
+        let mut guard = state.inner.lock().expect("lock");
+        let now = Timestamp::from_second(NOW_S).expect("ts");
+        let chain = Chain::new(now);
+        let next = SigningKeypair::generate().expect("successor");
+        let prior = [
+            KeyPurpose::KernelObject,
+            KeyPurpose::Envelope,
+            KeyPurpose::Grant,
+        ];
+        let initial = vec![
+            chain.fleet.public_info_for(&[KeyPurpose::CheckinReply]),
+            next.public_info_for(&prior),
+        ];
+        guard.trusted_keys = initial.clone();
+        guard.operator_pinned_keys = initial.clone();
+        let mut resp = reply_for(&guard, now);
+        resp.fleet_key_rotation = Some(rotation_statement(
+            &chain.fleet,
+            &next,
+            "dep-test",
+            now,
+            (-60, 600),
+        ));
+        resp.trusted_keys = vec![chain.fleet.public_info_for(&KeyPurpose::fleet_delegable())];
+        let bytes = reply_json(&resp);
+        let sig = chain.sign(&bytes);
+        apply_verified_checkin(&mut guard, &bytes, &initial, &sig, &chain.cert_b64, now)
+            .expect("rotation accepted");
+        for keys in [&guard.operator_pinned_keys, &guard.trusted_keys] {
+            let entry = keys
+                .iter()
+                .find(|key| key.key_id == next.key_id())
+                .expect("successor stays pinned");
+            for purpose in prior {
+                assert!(entry.allows(purpose), "missing prior {}", purpose.name());
+            }
+            assert!(entry.allows(KeyPurpose::CheckinReply));
+        }
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn failed_bundle_prepare_rolls_back_operator_pinned_keys_after_rotation() {
+        let now = Timestamp::now();
+        let chain = Chain::new(now);
+        let (state, base) = pinned_state("rotation-rollback", &chain);
+        let before = {
+            let guard = state.inner.lock().expect("lock");
+            (
+                guard.operator_pinned_keys.clone(),
+                guard.trusted_keys.clone(),
+                guard.last_checkin_server_s,
+            )
+        };
+        let next = SigningKeypair::generate().expect("successor");
+        let (bytes, sig) = {
+            let guard = state.inner.lock().expect("lock");
+            let statement = rotation_statement(&chain.fleet, &next, "dep-test", now, (-60, 600));
+            reply_carrying(&guard, &chain, now, statement)
+        };
+        let snapshot = base.join("data").join("snapshot-store").join("state.json");
+        let _ = std::fs::remove_file(&snapshot);
+        std::fs::create_dir_all(&snapshot).expect("block snapshot persistence");
+
+        assert!(
+            apply_checkin_reply_coded(
+                &state,
+                "https://fleet.example.test",
+                &bytes,
+                &sig,
+                &chain.cert_b64,
+            )
+            .is_err()
+        );
+        let guard = state.inner.lock().expect("lock");
+        assert_eq!(guard.operator_pinned_keys, before.0);
+        assert_eq!(guard.trusted_keys, before.1);
+        assert_eq!(guard.last_checkin_server_s, before.2);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn malformed_rotation_timestamps_drop_only_the_statement_and_apply_the_reply() {
+        let now = Timestamp::from_second(NOW_S).expect("ts");
+        for (label, not_before, expires) in [
+            ("unparseable-expires", "2025-10-09T08:52:20Z", "tomorrow"),
+            ("empty-not-before", "", "2025-10-09T09:03:20Z"),
+            (
+                "subsecond-not-before",
+                "2025-10-09T08:52:20.5Z",
+                "2025-10-09T09:03:20Z",
+            ),
+        ] {
+            let (state, base) = private_state(label);
+            let mut guard = state.inner.lock().expect("lock");
+            let chain = Chain::new(now);
+            let full = [chain.fleet.public_info_for(&KeyPurpose::fleet_delegable())];
+            guard.trusted_keys = full.to_vec();
+            guard.operator_pinned_keys = full.to_vec();
+            let next = SigningKeypair::generate().expect("successor");
+            let mut resp = reply_for(&guard, now);
+            resp.packs = vec![signed_pack(&chain.fleet)];
+            resp.grants = vec![signed_grant(&chain.fleet, &guard.device_id, now)];
+            resp.kill_switch = killed(now);
+            resp.fleet_key_rotation = Some(rotation_statement(
+                &chain.fleet,
+                &next,
+                "dep-test",
+                now,
+                (-60, 600),
+            ));
+            let mut proto = checkin_reply_to_proto(&resp);
+            if let Some(rot) = proto.fleet_key_rotation.as_mut() {
+                rot.not_before = not_before.to_owned();
+                rot.expires = expires.to_owned();
+            }
+            let bytes = serde_json::to_vec(&proto).expect("encode");
+            let sig = chain.sign(&bytes);
+            apply_verified_checkin(&mut guard, &bytes, &full, &sig, &chain.cert_b64, now)
+                .expect("policy, grants and kill switch still apply");
+            assert_eq!(guard.trusted_keys, full, "{label}");
+            assert_eq!(guard.operator_pinned_keys, full, "{label}");
+            assert_eq!(guard.packs, resp.packs, "{label}");
+            assert_eq!(guard.grants, resp.grants, "{label}");
+            assert_eq!(guard.kill_switch, resp.kill_switch, "{label}");
+            drop(guard);
+            let _ = std::fs::remove_dir_all(&base);
+        }
     }
 
     #[test]

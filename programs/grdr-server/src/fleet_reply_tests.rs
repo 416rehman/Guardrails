@@ -287,6 +287,7 @@ fn daemon_opens(
         &event.checkin_signature_b64,
         &cert,
     )
+    .map(|decoded| decoded.response)
 }
 
 fn reply_opens(
@@ -300,6 +301,7 @@ fn reply_opens(
         reply.header(HEADER_CHECKIN_SIGNATURE),
         &cert,
     )
+    .map(|decoded| decoded.response)
 }
 
 #[test]
