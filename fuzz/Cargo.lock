@@ -1079,6 +1079,7 @@ version = "0.1.0"
 dependencies = [
  "grdr-schema",
  "grdr-wire",
+ "httpdate",
  "idna",
  "ipnet",
  "reqwest",
@@ -1338,6 +1339,7 @@ dependencies = [
  "grdr-os-clock",
  "grdr-os-service",
  "grdr-peer-os",
+ "grdr-ports",
  "grdr-schema",
  "grdr-strings",
  "grdr-wire",

@@ -7,6 +7,7 @@ use crate::http::HttpResponse;
 
 const REASON_SNIPPET_CHARS: usize = 240;
 const HTTP_REQUEST_TIMEOUT: u16 = 408;
+const HTTP_TOO_EARLY: u16 = 425;
 const HTTP_TOO_MANY_REQUESTS: u16 = 429;
 const HTTP_SERVER_ERROR_FLOOR: u16 = 500;
 
@@ -38,7 +39,7 @@ pub enum DeliveryOutcome {
 }
 
 impl DeliveryOutcome {
-    /// Classifies an HTTP answer: 2xx delivered, 408, 429 and 5xx retryable, the rest final.
+    /// Classifies an HTTP answer: 2xx delivered, 408, 425, 429 and 5xx retryable, the rest final.
     #[must_use]
     pub fn from_http(resp: &HttpResponse, bytes_sent: usize) -> Self {
         let status = resp.http_status;
@@ -54,6 +55,7 @@ impl DeliveryOutcome {
             .collect();
         let reason = format!("HTTP {status}: {snippet}");
         if status == HTTP_REQUEST_TIMEOUT
+            || status == HTTP_TOO_EARLY
             || status == HTTP_TOO_MANY_REQUESTS
             || status >= HTTP_SERVER_ERROR_FLOOR
         {

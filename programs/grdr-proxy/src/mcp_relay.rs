@@ -162,13 +162,21 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
         Err(err) => return denial_403(&err),
     };
 
-    let mut attempt = match build_mcp_relay_attempt(
+    let relay_facts = match state.mcp_relay.lock().await.route_facts(
+        &route_id,
+        parsed_req.as_ref().and_then(|r| r.tool_name.as_deref()),
+    ) {
+        Ok(facts) => facts,
+        Err(err) => return denial_403(&err),
+    };
+    let attempt = match build_mcp_relay_attempt(
         &reg.session_id,
         &reg.agent_name,
         &route_id,
         &method,
         &target_url,
         parsed_req.as_ref(),
+        &relay_facts,
     ) {
         Ok(a) => a,
         Err(err) => return denial_403(&err),
@@ -178,15 +186,24 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
         let ctrl = state.controls.lock().await;
         ctrl.is_production_target(&route.host) || body_targets_production(&ctrl, &inspected_body)
     };
-    if is_prod {
-        attempt.action_class = ActionClass::DataFlow;
-        attempt.summary = format!("production-target {}", attempt.summary);
-    }
 
-    let receipt = match state.decide_action(&attempt).await {
+    let mut receipt = match state.decide_action(&attempt).await {
         Ok(r) => r,
         Err(err) => return denial_403(&err),
     };
+    if is_prod && receipt.verdict != Verdict::Deny {
+        let mut df_attempt = attempt.clone();
+        df_attempt.id = format!("att_{}", uuid::Uuid::now_v7().simple());
+        df_attempt.action_class = ActionClass::DataFlow;
+        df_attempt.summary = format!("production-target {}", attempt.summary);
+        let df_receipt = match state.decide_action(&df_attempt).await {
+            Ok(r) => r,
+            Err(err) => return denial_403(&err),
+        };
+        if verdict_rank(df_receipt.verdict) > verdict_rank(receipt.verdict) {
+            receipt = df_receipt;
+        }
+    }
     let (mut final_verdict, sig_override) = resolve_sigv4_verdict(sigv4.as_ref(), receipt.verdict);
     let mut denial_reason = receipt.reason.clone();
     if let Some(rule) = sig_override {
@@ -475,4 +492,14 @@ async fn execute_mcp_relay_upstream<C: ProxyDecisionClient + 'static>(
         resp.headers_mut().insert("content-type", hv);
     }
     resp
+}
+
+const fn verdict_rank(verdict: Verdict) -> u8 {
+    match verdict {
+        Verdict::Allow => 0,
+        Verdict::Modify => 1,
+        Verdict::Defer => 2,
+        Verdict::StepUp => 3,
+        Verdict::Deny => 4,
+    }
 }
