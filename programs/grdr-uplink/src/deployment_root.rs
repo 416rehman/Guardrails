@@ -110,10 +110,7 @@ pub fn load_deployment_root_pin(
     root_path: Option<&Path>,
     protected: bool,
 ) -> Result<DeploymentRootPin, UplinkError> {
-    let expected = expected_fingerprint
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    let Some(expected_fingerprint) = expected else {
+    let Some(expected_fingerprint) = expected_fingerprint else {
         if root_path.is_some() {
             return Err(refused(
                 "--deployment-root-json requires --deployment-root-fingerprint",
@@ -159,7 +156,10 @@ fn read_deployment_root_metadata(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(format!("stat deployment root metadata: {err}")),
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > max_bytes {
+            if crate::staging_fs::is_symlink_or_reparse(&meta)
+                || !meta.is_file()
+                || meta.len() > max_bytes
+            {
                 return Err(
                     "deployment root metadata must be a regular file within the size limit"
                         .to_owned(),
@@ -539,6 +539,409 @@ mod tests {
                 DeploymentRootPin::Invalid { .. }
             ),
             "malformed fingerprint must fail closed"
+        );
+        for bad_fp in [
+            String::new(),
+            "   ".to_owned(),
+            format!(" {valid_fp}"),
+            format!("{valid_fp} "),
+            format!(" {valid_fp} "),
+        ] {
+            assert!(
+                matches!(
+                    load_deployment_root_pin(Some(bad_fp.clone()), None, false).expect("loaded"),
+                    DeploymentRootPin::Invalid { .. }
+                ),
+                "blank or padded fingerprint must fail closed instead of downgrading: {bad_fp:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn forged_future_created_s_does_not_evict_valid_cached_cert() {
+        let f = Fixture::new();
+        let root = f.signed_root(TufRootKind::Deployment, Some(&f.fleet_key), 100, None);
+        let fp = root_fingerprint(&root.signed).expect("fp");
+        let pin = DeploymentRootPin::Pinned {
+            expected_fingerprint: fp,
+            root: Some(Box::new(root)),
+        };
+        let mut verifier = ResponseVerifier::new(f.anchor(pin), f.now_s, 0);
+        f.verify(&mut verifier, true, 0, f.now_s)
+            .expect("initial cert cached");
+
+        let transport = SigningKeypair::generate().expect("transport key");
+        let tcert = TransportKeyCertificate::issue(
+            &f.device_key,
+            "dev-1",
+            DEPLOYMENT,
+            &transport,
+            f.now_s.saturating_sub(60),
+            3_600,
+        )
+        .expect("transport cert");
+        let signer = EphemeralTransportSigner::new_verified_against_device(
+            transport,
+            tcert,
+            &f.device_key.public_key_b64(),
+            f.now_s,
+        )
+        .expect("signer");
+        let body = br#"{"ok":true}"#;
+        let req = signer
+            .sign_request(
+                "POST",
+                "https://fleet.example/v1/check-in",
+                body,
+                RequestKind::CheckIn,
+                f.now_s,
+                Some("nonce-forged"),
+            )
+            .expect("sign request");
+        let forged_s = f.now_s.saturating_add(300);
+        let (digest, sig_input, mut sig) = sign_fleet_response(
+            &f.response_key,
+            Some(&f.cert),
+            &req.request_sig_digest_b64,
+            body,
+            forged_s,
+        )
+        .expect("sign response");
+        let flipped = if sig.starts_with("sig1=:A") {
+            "sig1=:B"
+        } else {
+            "sig1=:A"
+        };
+        sig.replace_range(..7, flipped);
+        let err = verifier
+            .verify_response(
+                &req,
+                &SignedResponse {
+                    content_digest: &digest,
+                    signature_input: &sig_input,
+                    signature: &sig,
+                    response_cert: None,
+                    server_time_unix_s: forged_s,
+                    body,
+                },
+                f.now_s,
+                0,
+            )
+            .expect_err("forged future response must fail");
+        assert_eq!(err.code(), "GRDR-UPLINK-0006", "{err}");
+
+        f.verify(&mut verifier, false, 1_000, f.now_s.saturating_add(1))
+            .expect("cached cert must remain intact after forged response");
+
+        let expired_server_s = f.now_s.saturating_add(150);
+        let (digest, sig_input, sig) = sign_fleet_response(
+            &f.response_key,
+            Some(&f.cert),
+            &req.request_sig_digest_b64,
+            body,
+            expired_server_s,
+        )
+        .expect("sign response");
+        let expired = verifier
+            .verify_response(
+                &req,
+                &SignedResponse {
+                    content_digest: &digest,
+                    signature_input: &sig_input,
+                    signature: &sig,
+                    response_cert: None,
+                    server_time_unix_s: expired_server_s,
+                    body,
+                },
+                f.now_s.saturating_add(50),
+                50_000,
+            )
+            .expect_err("verified response past root expiry must fail");
+        assert_eq!(expired.code(), "GRDR-UPLINK-0018", "{expired}");
+        let evicted = f
+            .verify(&mut verifier, false, 50_000, f.now_s.saturating_add(50))
+            .expect_err("cached cert should be evicted after post-signature root expiry");
+        assert_eq!(evicted.code(), "GRDR-UPLINK-0006", "{evicted}");
+    }
+
+    #[test]
+    fn duplicate_keyids_aliases_thresholds_weak_keys_and_unknown_fields_are_refused() {
+        let f = Fixture::new();
+        let valid_root = f.signed_root(TufRootKind::Deployment, Some(&f.fleet_key), 3_600, None);
+        let now = Timestamp::from_second(f.now_s).expect("now");
+
+        let mut dup_kids = valid_root.signed.clone();
+        dup_kids
+            .roles
+            .get_mut(&TufRole::Fleet)
+            .expect("fleet role")
+            .key_ids
+            .push(f.fleet_key.key_id().to_owned());
+        let dup_kids = sign_metadata(dup_kids, &[&f.root_key]).expect("sign");
+        let dup_fp = root_fingerprint(&dup_kids.signed).expect("fp");
+        assert!(
+            verify_deployment_fleet_key(
+                &dup_kids,
+                &dup_fp,
+                f.fleet_key.key_id(),
+                &f.fleet_key.public_key_b64(),
+                now
+            )
+            .is_err(),
+            "duplicate keyids must be rejected"
+        );
+
+        let mut aliased = valid_root.signed.clone();
+        let alias_id = "fleet-alias";
+        aliased.keys.insert(
+            alias_id.to_owned(),
+            TrustedKeyInfo::new(alias_id, f.fleet_key.public_key_b64(), &[]),
+        );
+        aliased
+            .roles
+            .get_mut(&TufRole::Fleet)
+            .expect("fleet role")
+            .key_ids
+            .push(alias_id.to_owned());
+        let aliased = sign_metadata(aliased, &[&f.root_key]).expect("sign");
+        let alias_fp = root_fingerprint(&aliased.signed).expect("fp");
+        assert!(
+            verify_deployment_fleet_key(
+                &aliased,
+                &alias_fp,
+                f.fleet_key.key_id(),
+                &f.fleet_key.public_key_b64(),
+                now
+            )
+            .is_err(),
+            "aliased public keys must be rejected"
+        );
+
+        let root_key_2 = SigningKeypair::generate().expect("root key 2");
+        let mut root_t2 = valid_root.signed.clone();
+        root_t2.keys.insert(
+            root_key_2.key_id().to_owned(),
+            TrustedKeyInfo::new(root_key_2.key_id(), root_key_2.public_key_b64(), &[]),
+        );
+        root_t2.roles.insert(
+            TufRole::Root,
+            RootKeyRole {
+                key_ids: vec![
+                    f.root_key.key_id().to_owned(),
+                    root_key_2.key_id().to_owned(),
+                ],
+                threshold: 2,
+            },
+        );
+        let root_t2_one_sig = sign_metadata(root_t2, &[&f.root_key]).expect("sign");
+        let root_t2_fp = root_fingerprint(&root_t2_one_sig.signed).expect("fp");
+        assert!(
+            verify_deployment_root(&root_t2_one_sig, &root_t2_fp, now).is_err(),
+            "Root threshold 2 with 1 signature must be rejected"
+        );
+
+        let mut fleet_t2 = valid_root.signed.clone();
+        fleet_t2.keys.insert(
+            f.other_fleet_key.key_id().to_owned(),
+            TrustedKeyInfo::new(
+                f.other_fleet_key.key_id(),
+                f.other_fleet_key.public_key_b64(),
+                &[],
+            ),
+        );
+        fleet_t2.roles.insert(
+            TufRole::Fleet,
+            RootKeyRole {
+                key_ids: vec![
+                    f.fleet_key.key_id().to_owned(),
+                    f.other_fleet_key.key_id().to_owned(),
+                ],
+                threshold: 2,
+            },
+        );
+        let fleet_t2 = sign_metadata(fleet_t2, &[&f.root_key]).expect("sign");
+        let fleet_t2_fp = root_fingerprint(&fleet_t2.signed).expect("fp");
+        assert!(
+            verify_deployment_fleet_key(
+                &fleet_t2,
+                &fleet_t2_fp,
+                f.fleet_key.key_id(),
+                &f.fleet_key.public_key_b64(),
+                now
+            )
+            .is_err(),
+            "Fleet threshold > 1 must be rejected"
+        );
+
+        let weak_b64 = "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        let mut weak_root = valid_root.signed.clone();
+        weak_root.keys.insert(
+            "weak-fleet".to_owned(),
+            TrustedKeyInfo::new("weak-fleet", weak_b64, &[]),
+        );
+        weak_root.roles.insert(
+            TufRole::Fleet,
+            RootKeyRole {
+                key_ids: vec!["weak-fleet".to_owned()],
+                threshold: 1,
+            },
+        );
+        let weak_root = sign_metadata(weak_root, &[&f.root_key]).expect("sign");
+        let weak_fp = root_fingerprint(&weak_root.signed).expect("fp");
+        assert!(
+            verify_deployment_fleet_key(&weak_root, &weak_fp, "weak-fleet", weak_b64, now).is_err(),
+            "weak small-order Ed25519 key must be rejected"
+        );
+
+        let mut root_val = serde_json::to_value(&valid_root).expect("value");
+        root_val["extra"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<SignedMetadata<RootMetadata>>(root_val).is_err());
+
+        let mut inner_val = serde_json::to_value(&valid_root).expect("value");
+        inner_val["signed"]["extra"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<SignedMetadata<RootMetadata>>(inner_val).is_err());
+
+        let mut sig_val = serde_json::to_value(&valid_root).expect("value");
+        sig_val["signatures"][0]["extra"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<SignedMetadata<RootMetadata>>(sig_val).is_err());
+
+        let mut role_val = serde_json::to_value(&valid_root).expect("value");
+        role_val["signed"]["roles"]["root"]["extra"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<SignedMetadata<RootMetadata>>(role_val).is_err());
+    }
+
+    #[test]
+    fn disk_root_loader_refuses_malformed_oversized_symlink_and_open_mode() {
+        let f = Fixture::new();
+        let valid_root = f.signed_root(TufRootKind::Deployment, Some(&f.fleet_key), 3_600, None);
+        let fp = root_fingerprint(&valid_root.signed).expect("fp");
+        let dir =
+            std::env::temp_dir().join(format!("grdr-root-disk-{}", uuid::Uuid::now_v7().simple()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        }
+
+        let bad_json = dir.join("bad.json");
+        std::fs::write(&bad_json, b"{not json").expect("write bad json");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&bad_json, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod");
+        }
+        assert!(matches!(
+            load_deployment_root_pin(Some(fp.clone()), Some(&bad_json), false).expect("loaded"),
+            DeploymentRootPin::Invalid { .. }
+        ));
+
+        let max_bytes = embedded_limits().expect("limits").max_root_metadata_bytes;
+        let big = dir.join("big.json");
+        let oversize = usize::try_from(max_bytes.saturating_add(1)).expect("usize");
+        std::fs::write(&big, vec![b' '; oversize]).expect("write oversize");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&big, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        }
+        assert!(matches!(
+            load_deployment_root_pin(Some(fp.clone()), Some(&big), false).expect("loaded"),
+            DeploymentRootPin::Invalid { .. }
+        ));
+
+        let target = dir.join("valid.json");
+        std::fs::write(&target, serde_json::to_vec(&valid_root).expect("encode")).expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o666))
+                .expect("chmod open");
+            assert!(
+                matches!(
+                    load_deployment_root_pin(Some(fp.clone()), Some(&target), false)
+                        .expect("loaded"),
+                    DeploymentRootPin::Invalid { .. }
+                ),
+                "world-writable root metadata must be rejected"
+            );
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod 600");
+        }
+
+        let link = dir.join("link.json");
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&target, &link).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&target, &link).is_ok();
+        if linked {
+            assert!(
+                matches!(
+                    load_deployment_root_pin(Some(fp), Some(&link), false).expect("loaded"),
+                    DeploymentRootPin::Invalid { .. }
+                ),
+                "symlinked root metadata must be rejected"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_checkin_blocks_without_connecting_or_sending_enroll_token() {
+        let f = Fixture::new();
+        let valid_root = f.signed_root(TufRootKind::Deployment, Some(&f.fleet_key), 3_600, None);
+        let fp = root_fingerprint(&valid_root.signed).expect("fp");
+        let pin = DeploymentRootPin::Pinned {
+            expected_fingerprint: fp,
+            root: None,
+        };
+        let anchor = f.anchor(pin);
+        let mut verifier = ResponseVerifier::new(anchor.clone(), f.now_s, 0);
+        let mut pool = crate::worker_pool::WorkerHttpPool::new().expect("pool");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let mut auth = crate::auth::OutboundAuth::default();
+        auth.enroll_token = Some("grdr_wk_must_not_leave".to_owned());
+        let mode = crate::dialer::NetworkMode::Standard;
+        let proxy = crate::dialer::ProxySelection::Direct;
+        let tls_pins = crate::tls_pin::TlsPinPolicy::default();
+        let tls_opts = crate::tls_pin::TlsTransportOptions::default();
+        let env = crate::worker_http::LiveEnv {
+            network_mode: &mode,
+            proxy: &proxy,
+            tls_pins: &tls_pins,
+            tls_options: &tls_opts,
+            pinned_anchor: Some(&anchor),
+            signer: None,
+            outbound_auth: &auth,
+            device_id: "dev-1",
+            now_wall_s: f.now_s,
+            now_mono_ms: 0,
+            protected: false,
+        };
+        let directive = crate::worker_verify::CheckInDirective {
+            server_url: format!("https://127.0.0.1:{}", addr.port()),
+            resolved_ips: vec![addr.ip()],
+            allow_enrol: true,
+            ..crate::worker_verify::CheckInDirective::default()
+        };
+        let mut seen = std::collections::VecDeque::new();
+        let err = crate::worker_http::execute_live_checkin(
+            &mut pool,
+            env,
+            Some(&mut verifier),
+            &mut seen,
+            &directive,
+            None,
+        )
+        .err()
+        .expect("missing root metadata must block egress before dial");
+        assert_eq!(err.code(), "GRDR-UPLINK-0018", "{err}");
+        assert!(
+            matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "no TCP connection or enroll_token may leave when deployment root is unverified"
         );
     }
 }

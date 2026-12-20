@@ -39,7 +39,6 @@ const MAX_CLOCK_SKEW_U64: u64 = 300;
 pub struct FleetTrustAnchor {
     pub deployment_id: String,
     pub fleet_public_keys: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "DeploymentRootPin::is_unpinned")]
     pub deployment_root: DeploymentRootPin,
 }
 
@@ -250,10 +249,11 @@ impl ResponseVerifier {
             });
         }
 
-        let effective_now_s = monotonic_now_s.max(created_s);
+        let pre_sig_root_now_s = monotonic_now_s.max(client_wall_unix_s);
         let validated_new_cert = match response.response_cert {
             Some(cert) => {
-                let checked = self.validate_cert_without_mutating(cert, effective_now_s)?;
+                let checked = self.validate_cert_without_mutating(cert, pre_sig_root_now_s)?;
+                let effective_now_s = monotonic_now_s.max(created_s);
                 if effective_now_s < checked.not_before_unix_s
                     || effective_now_s > checked.not_after_unix_s
                 {
@@ -286,10 +286,7 @@ impl ResponseVerifier {
                         .ok_or_else(|| UplinkError::AckUnverified {
                             reason: format!("unknown response signing key_id '{keyid}'"),
                         })?;
-                if let Err(err) = self.verify_cert_fleet_key_under_root(cached, effective_now_s) {
-                    self.cached_certs.remove(&keyid);
-                    return Err(err);
-                }
+                self.verify_cert_fleet_key_under_root(cached, pre_sig_root_now_s)?;
                 cached
             }
         };
@@ -326,9 +323,19 @@ impl ResponseVerifier {
         })?;
 
         let authenticated_now_s = monotonic_now_s.max(created_s);
-        if authenticated_now_s < signing_cert.not_before_unix_s
-            || authenticated_now_s > signing_cert.not_after_unix_s
-        {
+        let cert_not_before = signing_cert.not_before_unix_s;
+        let cert_not_after = signing_cert.not_after_unix_s;
+        let root_check = self.verify_cert_fleet_key_under_root(
+            signing_cert,
+            authenticated_now_s.max(client_wall_unix_s),
+        );
+        if let Err(err) = root_check {
+            if validated_new_cert.is_none() {
+                self.cached_certs.remove(&keyid);
+            }
+            return Err(err);
+        }
+        if authenticated_now_s < cert_not_before || authenticated_now_s > cert_not_after {
             if validated_new_cert.is_none() {
                 self.cached_certs.remove(&keyid);
             }

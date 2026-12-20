@@ -71,6 +71,14 @@ impl CheckinRejected {
         }
     }
 
+    fn enrolment_record(reason: String) -> Self {
+        Self {
+            code: crate::enrolment_record::CODE_ENROLMENT,
+            reason,
+            refusal_final: true,
+        }
+    }
+
     fn fleet_root(detail: impl std::fmt::Display) -> Self {
         Self {
             code: crate::fleet_root::CODE_DAEMON_FLEET_ROOT,
@@ -141,7 +149,7 @@ pub(crate) fn apply_checkin_reply_coded(
         let pinned = guard.trusted_keys.clone();
         let backup = crate::state::RuleStateBackup::capture(&guard);
         let res = match record_err {
-            Some(reason) => Err(CheckinRejected::fleet_root(reason)),
+            Some(reason) => Err(CheckinRejected::enrolment_record(reason)),
             None => apply_verified_checkin(
                 &mut guard,
                 response_json,
@@ -292,6 +300,15 @@ pub fn apply_verified_checkin(
         &response_cert,
     )
     .map_err(|e| CheckinRejected::wire(&e))?;
+    if resp.server_time > now {
+        crate::fleet_root::verify_fleet_key_for_data(
+            data,
+            pinned_keys,
+            &response_cert,
+            resp.server_time,
+        )
+        .map_err(CheckinRejected::fleet_root)?;
+    }
     let fleet_key_purposes = pinned_keys
         .iter()
         .find(|key| {

@@ -55,6 +55,7 @@ pub(crate) struct UplinkArgSpec<'a> {
     pub pinned_keys: &'a [String],
     pub deployment_root_fingerprint: Option<&'a str>,
     pub deployment_root_json: Option<&'a Path>,
+    pub server_time_floor_s: Option<i64>,
     pub spki_pins: &'a [String],
     pub tls_ca_file: Option<&'a Path>,
 }
@@ -438,6 +439,10 @@ pub(crate) fn build_uplink_args(spec: UplinkArgSpec<'_>) -> Vec<String> {
     if let Some(root_json) = spec.deployment_root_json {
         args.push("--deployment-root-json".to_string());
         args.push(root_json.display().to_string());
+    }
+    if let Some(floor_s) = spec.server_time_floor_s {
+        args.push("--server-time-floor-s".to_string());
+        args.push(floor_s.to_string());
     }
     for pin in spec.spki_pins {
         args.push("--spki-pin".to_string());

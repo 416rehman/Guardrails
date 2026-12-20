@@ -48,6 +48,7 @@ pub struct UplinkWorkerConfig {
     pub tls_options: TlsTransportOptions,
     pub transport_signer: Option<EphemeralTransportSigner>,
     pub outbound_auth: OutboundAuth,
+    pub server_time_floor_s: Option<i64>,
     pub protected: bool,
 }
 
@@ -112,6 +113,7 @@ impl Default for UplinkWorkerConfig {
             tls_options: TlsTransportOptions::default(),
             transport_signer: None,
             outbound_auth: OutboundAuth::default(),
+            server_time_floor_s: None,
             protected: false,
         }
     }
@@ -178,9 +180,12 @@ impl UplinkWorkerState {
         validate_worker_config(&config, now_wall_s)?;
         let verifier = if let Some(ref anchor) = config.pinned_anchor {
             anchor.validate()?;
+            let initial_server_time_s = config
+                .server_time_floor_s
+                .map_or(now_wall_s, |floor| floor.max(now_wall_s));
             Some(ResponseVerifier::new(
                 anchor.clone(),
-                now_wall_s,
+                initial_server_time_s,
                 now_mono_ms,
             ))
         } else {

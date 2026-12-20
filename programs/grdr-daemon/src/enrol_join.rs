@@ -268,6 +268,18 @@ fn write_joining_record(
             format!("this machine is joined to {server_url}; run `grdr leave` first"),
         ));
     }
+    if let Some(existing_fp) = previous
+        .as_ref()
+        .and_then(crate::fleet_root::record_deployment_root_fp)
+        && join.deployment_root_fingerprint.is_none()
+    {
+        return Err((
+            CODE_JOIN_CONFLICT,
+            format!(
+                "this machine pins deployment root {existing_fp}; run `grdr leave` before removing it"
+            ),
+        ));
+    }
     let record = DeviceLifecycleState::Enrolling {
         server_url: join.server_url.clone(),
         profile: reservation.profile,

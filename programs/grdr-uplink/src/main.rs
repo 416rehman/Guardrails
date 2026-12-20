@@ -84,6 +84,8 @@ struct DaemonWorkerArgs {
     deployment_root_fingerprint: Option<String>,
     #[arg(long)]
     deployment_root_json: Option<PathBuf>,
+    #[arg(long)]
+    server_time_floor_s: Option<i64>,
     #[arg(long = "spki-pin")]
     spki_pins: Vec<String>,
     #[arg(long)]
@@ -233,6 +235,7 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                 pinned_keys,
                 deployment_root_fingerprint,
                 deployment_root_json,
+                server_time_floor_s,
                 spki_pins,
                 tls_ca_file,
                 auth_file,
@@ -271,9 +274,11 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                     return Err("--pinned-key requires --deployment-id".to_string());
                 }
                 None if !deployment_root.is_unpinned() => {
-                    return Err(
-                        "--deployment-root-fingerprint requires --deployment-id".to_string()
-                    );
+                    return Err(grdr_uplink::error::UplinkError::DeploymentRootUnverified {
+                        reason: "--deployment-root-fingerprint requires --deployment-id"
+                            .to_string(),
+                    }
+                    .to_string());
                 }
                 None => None,
             };
@@ -360,6 +365,7 @@ fn run_cli(cli: Cli) -> Result<(), String> {
                 tls_options,
                 transport_signer: None,
                 outbound_auth,
+                server_time_floor_s,
                 protected,
             };
             run_stdio_daemon_worker_with_config(staging_root, config)
@@ -414,5 +420,25 @@ mod tests {
             run_cli(unpinned_srv).is_err(),
             "--protected with --server must reject missing pins and deployment anchor"
         );
+    }
+
+    #[test]
+    fn deployment_root_fingerprint_without_deployment_id_returns_coded_error() {
+        let fp = format!(
+            "{}{}",
+            grdr_wire::enrolment_file::ROOT_FINGERPRINT_PREFIX,
+            "0a".repeat(32)
+        );
+        let cli = Cli::try_parse_from([
+            "grdr-uplink",
+            "daemon-worker",
+            "--staging-root",
+            "stage",
+            "--deployment-root-fingerprint",
+            &fp,
+        ])
+        .expect("parse");
+        let err = run_cli(cli).expect_err("root pin without deployment id must fail");
+        assert!(err.contains("GRDR-UPLINK-0018"), "{err}");
     }
 }

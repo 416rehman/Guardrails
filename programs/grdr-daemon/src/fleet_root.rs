@@ -40,6 +40,16 @@ pub(crate) fn record_deployment_root_fp(record: &DeviceLifecycleState) -> Option
     }
 }
 
+/// Returns the record's own timestamp floor (`joined_at` or `started_at`) for clock anchoring.
+#[must_use]
+pub(crate) fn record_floor_timestamp(record: &DeviceLifecycleState) -> Option<Timestamp> {
+    match record {
+        DeviceLifecycleState::Standalone { .. } => None,
+        DeviceLifecycleState::Enrolling { started_at, .. } => Some(*started_at),
+        DeviceLifecycleState::Enrolled { joined_at, .. } => Some(*joined_at),
+    }
+}
+
 /// Checks `cert.fleet_key_id` against the pinned deployment root when the enrolment record pins
 /// `deployment_root_fingerprint`. Missing, unreadable, mismatched, expired, tampered, wrong-kind,
 /// or non-delegating roots fail closed with `GRDR-DAEM-0023`.
@@ -50,22 +60,26 @@ pub(crate) fn verify_fleet_key_for_data(
     now: Timestamp,
 ) -> Result<(), String> {
     let protected = data.dir_trust == DirTrust::PrivilegedOwned;
-    let owned_fp = match &data.verified_record {
-        VerifiedRecord::Held(Some(record)) => record_deployment_root_fp(record).map(str::to_owned),
+    let owned = match &data.verified_record {
+        VerifiedRecord::Held(Some(record)) => record_deployment_root_fp(record)
+            .map(|fp| (fp.to_owned(), record_floor_timestamp(record))),
         VerifiedRecord::Held(None) => None,
         VerifiedRecord::Unread => read_signed_record(&data.state_dir, &data.signing_key, protected)
             .map_err(|reason| format!("enrolment record could not be verified: {reason}"))?
             .as_ref()
-            .and_then(record_deployment_root_fp)
-            .map(str::to_owned),
+            .and_then(|record| {
+                record_deployment_root_fp(record)
+                    .map(|fp| (fp.to_owned(), record_floor_timestamp(record)))
+            }),
     };
-    let Some(expected_fp) = owned_fp else {
+    let Some((expected_fp, record_floor)) = owned else {
         return Ok(());
     };
-    let effective_now = data
+    let floor = data
         .last_checkin_server_s
         .and_then(|s| Timestamp::from_second(s).ok())
-        .map_or(now, |server_ts| server_ts.max(now));
+        .or(record_floor);
+    let effective_now = floor.map_or(now, |ts| ts.max(now));
     verify_fleet_key_from_dir(
         &data.data_dir,
         protected,
@@ -412,11 +426,13 @@ mod tests {
             pinned_keys: &[],
             deployment_root_fingerprint: Some(&fp),
             deployment_root_json: None,
+            server_time_floor_s: Some(h.now.as_second()),
             spki_pins: &[],
             tls_ca_file: None,
         });
         assert!(without_file.contains(&"--deployment-root-fingerprint".to_owned()));
         assert!(!without_file.contains(&"--deployment-root-json".to_owned()));
+        assert!(without_file.contains(&"--server-time-floor-s".to_owned()));
         let with_file = crate::child_loop::build_uplink_args(crate::child_loop::UplinkArgSpec {
             state_dir: &h.base.join("state"),
             device_id: "dev-1",
@@ -427,10 +443,137 @@ mod tests {
             pinned_keys: &[],
             deployment_root_fingerprint: Some(&fp),
             deployment_root_json: Some(&root_path),
+            server_time_floor_s: None,
             spki_pins: &[],
             tls_ca_file: None,
         });
         assert!(with_file.contains(&"--deployment-root-fingerprint".to_owned()));
         assert!(with_file.contains(&"--deployment-root-json".to_owned()));
+        assert!(!with_file.contains(&"--server-time-floor-s".to_owned()));
+    }
+
+    #[test]
+    fn wound_back_clock_and_post_reply_server_time_enforce_root_expiry() {
+        let h = Harness::new("clock");
+        let short_root = h.signed_root(Some(&h.fleet_key), 120);
+        let fp = root_fingerprint(&short_root.signed).expect("fp");
+        h.write_root(&short_root);
+        let cert = ResponseKeyCertificate::from_header_b64(&h.cert_b64).expect("cert");
+
+        let joined_past_expiry = h
+            .now
+            .checked_add(SignedDuration::from_secs(200))
+            .expect("future");
+        let record = DeviceLifecycleState::Enrolled {
+            server_url: "https://fleet.example.test".to_owned(),
+            profile: InstallProfile::User,
+            capture_level: CaptureLevel::Metadata,
+            local_org_alias: LOCAL_ORG_ID.to_owned(),
+            server_org_id: "org_test".to_owned(),
+            readers: Vec::new(),
+            locked_rules: Vec::new(),
+            admission: DeviceAdmission::Admitted,
+            backfill_audit: false,
+            history_preserved_entries: 0,
+            joined_at: joined_past_expiry,
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: Some(fp.clone()),
+            fleet_trust: Box::new(FleetTrust {
+                deployment_id: Some(DEPLOYMENT.to_owned()),
+                pinned_keys: vec![h.fleet_key.public_info_for(&KeyPurpose::fleet_delegable())],
+                ..FleetTrust::default()
+            }),
+        };
+        write_record(&h.state, &record).expect("write record");
+        let (pinned, err_joined) = {
+            let guard = h.state.inner.lock().expect("lock");
+            assert!(guard.last_checkin_server_s.is_none());
+            let pinned = guard.trusted_keys.clone();
+            let err = verify_fleet_key_for_data(&guard, &pinned, &cert, h.now)
+                .expect_err("joined_at > expiry must reject wound-back clock");
+            (pinned, err)
+        };
+        assert!(err_joined.contains("GRDR-UPD-0004"), "{err_joined}");
+
+        h.pin_fp(&fp);
+        {
+            let mut guard = h.state.inner.lock().expect("lock");
+            guard.last_checkin_server_s = Some(joined_past_expiry.as_second());
+            let err = verify_fleet_key_for_data(&guard, &pinned, &cert, h.now)
+                .expect_err("last_checkin_server_s > expiry must reject wound-back clock");
+            assert!(err.contains("GRDR-UPD-0004"), "{err}");
+            guard.last_checkin_server_s = None;
+        }
+
+        let future_server_time = h
+            .now
+            .checked_add(SignedDuration::from_secs(180))
+            .expect("future");
+        let device_id = h.state.inner.lock().expect("lock").device_id.clone();
+        let resp = DeviceCheckinResponse {
+            device: Device {
+                id: device_id,
+                hostname: "host-test".to_owned(),
+                os: std::env::consts::OS.to_owned(),
+                arch: std::env::consts::ARCH.to_owned(),
+                install_profile: InstallProfile::User,
+                daemon_version: "0.1.0".to_owned(),
+                online: true,
+                hook_effective: true,
+                agents: Vec::new(),
+                mcp_servers: Vec::new(),
+                artifacts: Vec::new(),
+                user_id: None,
+                user_display: None,
+                last_seen: future_server_time,
+                public_key: None,
+                last_refusal: None,
+            },
+            packs: Vec::new(),
+            grants: Vec::new(),
+            kill_switch: KillSwitchState::Inactive,
+            server_time: future_server_time,
+            trusted_keys: Vec::new(),
+            tls_pins: Vec::new(),
+            enrolment: None,
+            org_intel_packs: Vec::new(),
+        };
+        let bytes = serde_json::to_vec(&checkin_reply_to_proto(&resp)).expect("encode");
+        let sig = sign_checkin_reply(&h.response_key, &bytes);
+        let err = apply_checkin_reply_coded(
+            &h.state,
+            "https://fleet.example.test",
+            &bytes,
+            &sig,
+            &h.cert_b64,
+        )
+        .expect_err("reply with server_time past root expiry must be refused");
+        assert_eq!(err.code, CODE_DAEMON_FLEET_ROOT, "{}", err.reason);
+    }
+
+    #[test]
+    fn corrupt_enrolment_record_preserves_grdr_daem_0001() {
+        let h = Harness::new("corrupt-record");
+        let (bytes, sig) = h.reply_bytes_and_sig();
+        let record_path = h
+            .base
+            .join("state")
+            .join(grdr_model::enrolment::ENROLMENT_RECORD_FILE);
+        std::fs::write(&record_path, b"{corrupt").expect("write corrupt");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&record_path, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod");
+        }
+        let err = apply_checkin_reply_coded(
+            &h.state,
+            "https://fleet.example.test",
+            &bytes,
+            &sig,
+            &h.cert_b64,
+        )
+        .expect_err("corrupt record must fail");
+        assert_eq!(err.code, crate::enrolment_record::CODE_ENROLMENT);
     }
 }

@@ -308,8 +308,15 @@ pub fn verify_deployment_fleet_key(
     now: Timestamp,
 ) -> Result<(), UpdateError> {
     verify_deployment_root(deployment_root, expected_fingerprint, now)?;
-    let (fleet_keys, _threshold) = collect_role_keys(&deployment_root.signed, TufRole::Fleet)?;
+    let (fleet_keys, threshold) = collect_role_keys(&deployment_root.signed, TufRole::Fleet)?;
+    if threshold != 1 {
+        return Err(UpdateError::UnauthorizedRoot(format!(
+            "TufRole::Fleet threshold must be 1 for single-key delegation, got {threshold}"
+        )));
+    }
     let pinned_pk = decode_ed25519_pubkey(fleet_public_key_b64)?;
+    grdr_crypto::validate_ed25519_public_key(&pinned_pk)
+        .map_err(|e| UpdateError::InvalidSignature(e.to_string()))?;
     if let Some(root_role) = deployment_root.signed.roles.get(&TufRole::Root) {
         let reuses_root_key = root_role.key_ids.iter().any(|root_kid| {
             root_kid == fleet_key_id

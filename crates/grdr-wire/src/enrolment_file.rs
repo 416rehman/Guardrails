@@ -10,6 +10,7 @@
 
 use grdr_crypto::{SigningKeypair, sha256_digest, verify_bytes};
 use grdr_model::enrolment::{CaptureLevel, is_spki_pin, validate_server_fields};
+pub use grdr_model::enrolment::{ROOT_FINGERPRINT_PREFIX, is_root_fingerprint};
 use grdr_model::{KeyPurpose, TrustedKeyInfo};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
@@ -21,9 +22,6 @@ pub const ENROLMENT_CREDENTIAL_HEADER: &str = "x-guardrails-enroll-token";
 pub const ENROLMENT_FILE_VERSION: u32 = 2;
 /// The prefix of a fleet key fingerprint, the SHA-256 of its raw public key.
 pub const FINGERPRINT_PREFIX: &str = "sha256:";
-/// The prefix of a TUF root metadata fingerprint, the SHA-256 of its canonical root JSON.
-pub const ROOT_FINGERPRINT_PREFIX: &str = "fp_";
-const ROOT_FINGERPRINT_HEX_LEN: usize = 64;
 
 const FILE_SIGNATURE_DOMAIN: &str = "grdr.enrol.file.v2";
 const OFFER_SIGNATURE_DOMAIN: &str = "grdr.enrol.offer.v1";
@@ -203,19 +201,6 @@ impl SignedEnrolmentOffer {
             .map_err(|e| refused(&e.to_string()))?;
         Ok(offer)
     }
-}
-
-/// True when `value` is `fp_` followed by 64 lowercase hexadecimal digits.
-#[must_use]
-pub fn is_root_fingerprint(value: &str) -> bool {
-    value
-        .strip_prefix(ROOT_FINGERPRINT_PREFIX)
-        .is_some_and(|hex| {
-            hex.len() == ROOT_FINGERPRINT_HEX_LEN
-                && hex
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-        })
 }
 
 /// `sha256:<hex>` of a fleet key's raw public key, the form a person compares and pins.
