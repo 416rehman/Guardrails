@@ -44,6 +44,7 @@ const HANDLERS: RouteHandlerTable<AppState> = &[
 
 /// The receipt id a gateway reads when the server could not evaluate the call and denied it.
 const EVALUATION_FAILED_RECEIPT: &str = "evaluation-failed";
+const EVALUATION_FAILED_REASON: &str = "Policy evaluation failed; the action is denied.";
 
 pub(crate) fn handler_ids() -> impl Iterator<Item = &'static str> {
     ids_from_table(HANDLERS)
@@ -115,7 +116,7 @@ async fn serve(
                 Verdict::Deny,
                 GatewayOnFailure::Closed,
                 false,
-                &err.message,
+                EVALUATION_FAILED_REASON,
                 EVALUATION_FAILED_RECEIPT,
             )
         }

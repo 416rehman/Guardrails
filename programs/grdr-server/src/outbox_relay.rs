@@ -14,6 +14,7 @@ use grdr_ports::OrgId;
 use serde::{Deserialize, Serialize};
 
 use super::OutboxWorker;
+use super::deliver::DispatchError;
 use super::dispatch::OutboxDestinationSpec;
 use super::sink_manifest::Codec;
 use super::sink_spec::SinkSpec;
@@ -97,9 +98,22 @@ impl SinkSpec {
 }
 
 /// The collector URL for `signal`, per the OTLP/HTTP rule that a base endpoint gets
-/// `/v1/<signal>` appended.
-pub fn relay_url(base: &str, signal: OtlpSignal) -> String {
-    format!("{}/v1/{}", base.trim_end_matches('/'), signal.as_str())
+/// `/v1/<signal>` appended to its path while preserving any query string.
+pub fn relay_url(base: &str, signal: OtlpSignal) -> Result<String, DispatchError> {
+    let mut url = url::Url::parse(base)
+        .map_err(|_| DispatchError::Permanent("The collector endpoint URL is invalid.".into()))?;
+    if url.cannot_be_a_base() {
+        return Err(DispatchError::Permanent(
+            "The collector endpoint URL must be hierarchical.".into(),
+        ));
+    }
+    let path = format!(
+        "{}/v1/{}",
+        url.path().trim_end_matches('/'),
+        signal.as_str()
+    );
+    url.set_path(&path);
+    Ok(url.into())
 }
 
 impl OutboxWorker {
@@ -151,13 +165,23 @@ mod tests {
     #[test]
     fn relay_url_appends_the_signal_path_once() {
         assert_eq!(
-            relay_url("https://otel.example/", OtlpSignal::Traces),
+            relay_url("https://otel.example/", OtlpSignal::Traces).expect("url"),
             "https://otel.example/v1/traces"
         );
         assert_eq!(
-            relay_url("https://otel.example/team", OtlpSignal::Metrics),
+            relay_url("https://otel.example/team", OtlpSignal::Metrics).expect("url"),
             "https://otel.example/team/v1/metrics"
         );
+        assert_eq!(
+            relay_url(
+                "https://otel.example:4318/team?token=abc",
+                OtlpSignal::Traces
+            )
+            .expect("url"),
+            "https://otel.example:4318/team/v1/traces?token=abc"
+        );
+        assert!(relay_url("not a url", OtlpSignal::Logs).is_err());
+        assert!(relay_url("mailto:otel@example", OtlpSignal::Logs).is_err());
     }
 
     #[test]

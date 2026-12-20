@@ -29,6 +29,7 @@ pub(crate) const SESSION_METADATA_READ: &str = "session.metadata.read";
 pub(crate) const SETTING_WRITE: &str = "setting.write";
 pub(crate) const SUPPORT_ACCESS_READ: &str = "support_access.read";
 pub(crate) const SUPPORT_APPROVE: &str = "support.approve";
+pub(crate) const TELEMETRY_INGEST: &str = "telemetry.ingest";
 pub(crate) const VERDICT_EVALUATE: &str = "verdict.evaluate";
 
 #[cfg(test)]
@@ -55,5 +56,6 @@ pub(crate) const ALL: &[&str] = &[
     SETTING_WRITE,
     SUPPORT_ACCESS_READ,
     SUPPORT_APPROVE,
+    TELEMETRY_INGEST,
     VERDICT_EVALUATE,
 ];

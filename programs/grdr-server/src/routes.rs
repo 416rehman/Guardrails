@@ -381,8 +381,19 @@ pub(crate) fn try_build_console_router_with_federation(
             crate::federation::scim_error_envelope_middleware,
         ));
 
-    let gateway_routes = crate::gateway::try_routes()?
-        .merge(crate::otlp_relay::try_routes()?)
+    let gateway_routes = Router::new()
+        .merge(
+            crate::gateway::try_routes()?.route_layer(middleware::from_fn_with_state(
+                (state.clone(), rest::rate_limit::TrafficClass::Interactive),
+                rest::rate_limit::rate_limit_for_class,
+            )),
+        )
+        .merge(
+            crate::otlp_relay::try_routes()?.route_layer(middleware::from_fn_with_state(
+                (state.clone(), rest::rate_limit::TrafficClass::Ingest),
+                rest::rate_limit::rate_limit_for_class,
+            )),
+        )
         .route_layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_console_auth,

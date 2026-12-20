@@ -192,7 +192,7 @@ fn prepare(
                 DispatchError::Permanent("The queued OTLP batch is not valid base64.".into())
             })?;
             Ok(Prepared::Relay {
-                endpoint_url: relay_url(&delivery.dest.endpoint_url, batch.signal),
+                endpoint_url: relay_url(&delivery.dest.endpoint_url, batch.signal)?,
                 body: Body {
                     content_type: batch.encoding.content_type(),
                     bytes,

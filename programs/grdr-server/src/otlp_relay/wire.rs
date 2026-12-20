@@ -11,6 +11,7 @@ use serde::de::IgnoredAny;
 use crate::store::outbox::relay::{OtlpEncoding, OtlpSignal};
 
 const VARINT_MAX_BYTES: usize = 10;
+const VARINT_LAST_INDEX: usize = VARINT_MAX_BYTES - 1;
 const FIXED32_BYTES: usize = 4;
 const FIXED64_BYTES: usize = 8;
 
@@ -153,6 +154,9 @@ impl<'a> Fields<'a> {
     fn varint(&mut self) -> Result<u64, Malformed> {
         let mut value = 0_u64;
         for (index, byte) in self.rest.iter().take(VARINT_MAX_BYTES).enumerate() {
+            if index == VARINT_LAST_INDEX && (byte & 0x7f) > 1 {
+                return Err(Malformed("A varint overflows 64 bits."));
+            }
             let shift = u32::try_from(index.saturating_mul(7)).unwrap_or(u32::MAX);
             let payload = u64::from(byte & 0x7f);
             value |= payload.checked_shl(shift).unwrap_or(0);
@@ -316,6 +320,22 @@ mod tests {
         let mut body = varint((RESOURCE_SPANS_FIELD << 3) | WIRE_LEN);
         body.extend(varint(u64::MAX));
         assert!(count_spans(OtlpSignal::Traces, OtlpEncoding::Protobuf, &body).is_err());
+    }
+
+    #[test]
+    fn overflowing_varint_tenth_byte_is_refused() {
+        let mut overflow = vec![0x80; VARINT_MAX_BYTES - 1];
+        overflow.push(0x02);
+        assert_eq!(
+            count_spans(OtlpSignal::Traces, OtlpEncoding::Protobuf, &overflow),
+            Err(Malformed("A varint overflows 64 bits."))
+        );
+        let mut max_key = vec![0x48];
+        max_key.extend(varint(u64::MAX));
+        assert_eq!(
+            count_spans(OtlpSignal::Traces, OtlpEncoding::Protobuf, &max_key),
+            Ok(0)
+        );
     }
 
     #[test]

@@ -66,6 +66,7 @@ pub(super) fn prepare_request(
 
     let input = DecideInput {
         session_id: Some(scoped_session_id(
+            &auth.tenant_id,
             &auth.principal_id,
             &normalized.session_id,
         )),
@@ -75,6 +76,7 @@ pub(super) fn prepare_request(
         action_class: normalized.action_class,
         control_point: Some(ControlPoint::Gateway),
         target: normalized.target.clone(),
+        // DecideInput has no field for extracted texts yet; carry only the count until extended.
         summary: Some(sanitize_untrusted_text(&format!(
             "gateway adapter={} texts={}",
             normalized.adapter_id,
@@ -104,11 +106,10 @@ fn claimed_session_header(headers: &HeaderMap) -> Option<String> {
     })
 }
 
-/// A session id that belongs to one principal: the claimed name is hashed with the principal, so
-/// two principals can never share a session by choosing the same name, and the id stays bounded
-/// whatever the caller sent.
-fn scoped_session_id(principal_id: &str, claimed: &str) -> String {
-    let digest = sha256_hex(format!("{principal_id}\0{claimed}").as_bytes());
+/// A session id scoped to one tenant and principal so callers in distinct organisations or under
+/// distinct principals can never collide by choosing the same claimed name, and the id stays bounded.
+fn scoped_session_id(tenant_id: &str, principal_id: &str, claimed: &str) -> String {
+    let digest = sha256_hex(format!("{tenant_id}\0{principal_id}\0{claimed}").as_bytes());
     let short = digest.get(..SESSION_DIGEST_CHARS).unwrap_or(&digest);
     format!("{SESSION_PREFIX}{short}")
 }
@@ -136,4 +137,22 @@ fn refuse(err: GatewayError) -> Refusal {
             metadata: std::collections::BTreeMap::new(),
         }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scoped_session_id;
+
+    #[test]
+    fn scoped_session_id_separates_orgs_with_same_principal_and_session() {
+        let org_a = scoped_session_id("org-alpha", "svc-gw", "shared-session");
+        let org_b = scoped_session_id("org-beta", "svc-gw", "shared-session");
+        assert!(org_a.starts_with("gw-"));
+        assert!(org_b.starts_with("gw-"));
+        assert_ne!(org_a, org_b);
+        assert_eq!(
+            org_a,
+            scoped_session_id("org-alpha", "svc-gw", "shared-session")
+        );
+    }
 }

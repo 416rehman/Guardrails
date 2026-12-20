@@ -90,7 +90,7 @@ async fn accept(
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<OtlpEncoding, ApiError> {
-    crate::access::require(state, auth, crate::access::perm::VERDICT_EVALUATE)?;
+    crate::access::require(state, auth, crate::access::perm::TELEMETRY_INGEST)?;
     let org = resolve_org_id(&auth.tenant_id).map_err(ApiError::from_coded)?;
     if !state.telemetry_export_allowed().await {
         return Err(refused(

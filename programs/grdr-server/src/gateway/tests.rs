@@ -275,6 +275,22 @@ async fn an_organisation_kill_switch_stops_gateway_calls() {
     assert_eq!(body["decision"], false);
 }
 
+#[tokio::test]
+async fn gateway_routes_attach_rate_limit_headers() {
+    let (_state, router) = app();
+    let request = Request::post(KONG_PATH)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {GATEWAY_TOKEN}"))
+        .body(Body::from(
+            allowed_payload(KONG_PATH, "sess-rl").to_string(),
+        ))
+        .expect("request");
+    let response = router.oneshot(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().contains_key("ratelimit-policy"));
+    assert!(response.headers().contains_key("ratelimit"));
+}
+
 fn killed() -> grdr_model::KillSwitchState {
     grdr_model::KillSwitchState::Killed {
         scope: grdr_model::KillScope::Organisation,
