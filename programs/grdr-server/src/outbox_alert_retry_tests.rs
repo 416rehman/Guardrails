@@ -44,21 +44,30 @@ impl Stub {
     }
 }
 
+enum RetryHeader {
+    None,
+    Seconds(&'static str),
+    HttpDateDeltaSecs(i64),
+}
+
 /// One route per channel. Each answers `first` on its first call, then 202.
-async fn serve_stub(first: StatusCode, retry_after: Option<&'static str>) -> Stub {
+async fn serve_stub(first: StatusCode, retry_after: RetryHeader) -> Stub {
     let hits: Arc<BTreeMap<&'static str, AtomicU32>> = Arc::new(
         CHANNELS
             .iter()
             .map(|(name, _)| (*name, AtomicU32::new(0)))
             .collect(),
     );
+    let retry_after = Arc::new(retry_after);
     let mut app = Router::new();
     for (name, _) in CHANNELS {
         let hits = Arc::clone(&hits);
+        let retry_after = Arc::clone(&retry_after);
         app = app.route(
             &format!("/{name}"),
             post(move || {
                 let hits = Arc::clone(&hits);
+                let retry_after = Arc::clone(&retry_after);
                 async move {
                     let seen = hits
                         .get(name)
@@ -67,8 +76,24 @@ async fn serve_stub(first: StatusCode, retry_after: Option<&'static str>) -> Stu
                     if seen > 0 {
                         return (StatusCode::ACCEPTED, headers, "ok");
                     }
-                    if let Some(wait) = retry_after {
-                        headers.insert("retry-after", HeaderValue::from_static(wait));
+                    match *retry_after {
+                        RetryHeader::None => {}
+                        RetryHeader::Seconds(wait) => {
+                            headers.insert("retry-after", HeaderValue::from_static(wait));
+                        }
+                        RetryHeader::HttpDateDeltaSecs(delta) => {
+                            let now = Timestamp::now();
+                            let later = now
+                                .checked_add(jiff::SignedDuration::from_secs(delta))
+                                .expect("later");
+                            let date = now.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string();
+                            let retry = later.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string();
+                            headers.insert("date", HeaderValue::from_str(&date).expect("date"));
+                            headers.insert(
+                                "retry-after",
+                                HeaderValue::from_str(&retry).expect("retry-after"),
+                            );
+                        }
                     }
                     (first, headers, "answer")
                 }
@@ -152,7 +177,7 @@ fn worker_for(org_name: &str) -> (Arc<OutboxWorker>, OrgId) {
 
 #[tokio::test]
 async fn chat_and_paging_alerts_are_retried_after_a_rate_limit() {
-    let stub = serve_stub(StatusCode::TOO_MANY_REQUESTS, Some("1")).await;
+    let stub = serve_stub(StatusCode::TOO_MANY_REQUESTS, RetryHeader::Seconds("1")).await;
     let (worker, org) = worker_for("org_alert_429");
     register_alert_destinations(&worker, &org, &stub);
 
@@ -171,8 +196,28 @@ async fn chat_and_paging_alerts_are_retried_after_a_rate_limit() {
 }
 
 #[tokio::test]
+async fn chat_and_paging_alerts_are_retried_after_too_early() {
+    let stub = serve_stub(StatusCode::TOO_EARLY, RetryHeader::None).await;
+    let (worker, org) = worker_for("org_alert_425");
+    register_alert_destinations(&worker, &org, &stub);
+
+    let first = worker.drain_once().await.expect("drain 1");
+    assert_eq!((first.retried, first.dead_lettered), (4, 0), "{first:?}");
+    tokio::time::sleep(BACKOFF_SETTLE).await;
+    let second = worker.drain_once().await.expect("drain 2");
+    assert_eq!(
+        (second.delivered, second.dead_lettered),
+        (4, 0),
+        "{second:?}"
+    );
+    for (name, _) in CHANNELS {
+        assert_eq!(stub.hits(name), 2, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn chat_and_paging_alerts_are_retried_after_an_outage() {
-    let stub = serve_stub(StatusCode::SERVICE_UNAVAILABLE, None).await;
+    let stub = serve_stub(StatusCode::SERVICE_UNAVAILABLE, RetryHeader::None).await;
     let (worker, org) = worker_for("org_alert_503");
     register_alert_destinations(&worker, &org, &stub);
 
@@ -188,7 +233,7 @@ async fn chat_and_paging_alerts_are_retried_after_an_outage() {
 
 #[tokio::test]
 async fn a_bad_alert_request_goes_to_dead_letter_on_the_first_attempt() {
-    let stub = serve_stub(StatusCode::BAD_REQUEST, None).await;
+    let stub = serve_stub(StatusCode::BAD_REQUEST, RetryHeader::None).await;
     let (worker, org) = worker_for("org_alert_400");
     register_alert_destinations(&worker, &org, &stub);
 
@@ -202,8 +247,29 @@ async fn a_bad_alert_request_goes_to_dead_letter_on_the_first_attempt() {
 
 #[tokio::test]
 async fn retry_after_holds_the_alert_back_for_the_time_asked() {
-    let stub = serve_stub(StatusCode::TOO_MANY_REQUESTS, Some("2")).await;
+    let stub = serve_stub(StatusCode::TOO_MANY_REQUESTS, RetryHeader::Seconds("2")).await;
     let (worker, org) = worker_for("org_alert_retry_after");
+    register_alert_destinations(&worker, &org, &stub);
+
+    let first = worker.drain_once().await.expect("drain 1");
+    assert_eq!(first.retried, 4, "{first:?}");
+    tokio::time::sleep(BACKOFF_SETTLE).await;
+    let early = worker.drain_once().await.expect("drain early");
+    assert_eq!(early.processed, 0, "retried before Retry-After: {early:?}");
+    assert_eq!(stub.hits("slack"), 1);
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    let late = worker.drain_once().await.expect("drain late");
+    assert_eq!(late.delivered, 4, "{late:?}");
+}
+
+#[tokio::test]
+async fn retry_after_http_date_holds_the_alert_back_until_the_date() {
+    let stub = serve_stub(
+        StatusCode::TOO_MANY_REQUESTS,
+        RetryHeader::HttpDateDeltaSecs(2),
+    )
+    .await;
+    let (worker, org) = worker_for("org_alert_retry_after_date");
     register_alert_destinations(&worker, &org, &stub);
 
     let first = worker.drain_once().await.expect("drain 1");

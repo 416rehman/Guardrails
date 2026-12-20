@@ -11,7 +11,7 @@ use axum::routing::{get, post};
 use grdr_schema::limits::load_embedded_limits;
 
 use super::*;
-use crate::retry_after::parse_retry_after;
+use crate::retry_after::{parse_retry_after, retry_after_from_headers};
 
 fn allowing(ranges: &[&str]) -> EgressPolicy {
     EgressPolicy::for_org(&OrgEgressSettings {
@@ -669,11 +669,9 @@ fn pem_cert(der: &[u8]) -> String {
 
 #[test]
 fn retry_after_accepts_seconds_and_http_dates() {
-    use jiff::Timestamp;
-
-    let now: Timestamp = "1994-11-06T08:49:07Z".parse().expect("timestamp");
+    let now = httpdate::parse_http_date("Sun, 06 Nov 1994 08:49:07 GMT").expect("http date");
     assert_eq!(parse_retry_after("2", now), Some(2));
-    assert_eq!(parse_retry_after(" 120 ", now), Some(120));
+    assert_eq!(parse_retry_after(" \t120\t ", now), Some(120));
     assert_eq!(
         parse_retry_after("999999999999999999999999", now),
         Some(u64::MAX)
@@ -683,23 +681,69 @@ fn retry_after_accepts_seconds_and_http_dates() {
         Some(30)
     );
     assert_eq!(
+        parse_retry_after("Sunday, 06-Nov-94 08:49:37 GMT", now),
+        Some(30)
+    );
+    assert_eq!(parse_retry_after("Sun Nov  6 08:49:37 1994", now), Some(30));
+    assert_eq!(
         parse_retry_after("Sun, 06 Nov 1994 08:00:00 GMT", now),
         Some(0),
         "a date in the past means retry now"
     );
+    assert_eq!(
+        parse_retry_after("Sun, 06 Nov 1994 08:49:37 +0000", now),
+        None
+    );
+    assert_eq!(
+        parse_retry_after("Sun, 06 Nov 1994 08:49:37 GMT (comment)", now),
+        None
+    );
+    assert_eq!(parse_retry_after(&"9".repeat(129), now), None);
+    assert_eq!(parse_retry_after("\u{00a0}2", now), None);
     assert_eq!(parse_retry_after("soon", now), None);
     assert_eq!(parse_retry_after("+5", now), None);
     assert_eq!(parse_retry_after("-5", now), None);
     assert_eq!(parse_retry_after("", now), None);
 }
 
+#[test]
+fn retry_after_rejects_duplicates_and_uses_date_header() {
+    let fallback = httpdate::parse_http_date("Sun, 06 Nov 1994 08:00:00 GMT").expect("fallback");
+    let mut dup = HeaderMap::new();
+    dup.append(header::RETRY_AFTER, "2".parse().expect("header"));
+    dup.append(header::RETRY_AFTER, "5".parse().expect("header"));
+    assert_eq!(retry_after_from_headers(&dup, fallback), None);
+
+    let mut dated = HeaderMap::new();
+    dated.insert(
+        header::DATE,
+        "Sun, 06 Nov 1994 08:49:07 GMT".parse().expect("date"),
+    );
+    dated.insert(
+        header::RETRY_AFTER,
+        "Sun, 06 Nov 1994 08:49:37 GMT".parse().expect("retry"),
+    );
+    assert_eq!(retry_after_from_headers(&dated, fallback), Some(30));
+
+    let mut dup_date = dated;
+    dup_date.append(
+        header::DATE,
+        "Sun, 06 Nov 1994 08:49:07 GMT".parse().expect("date"),
+    );
+    assert_eq!(
+        retry_after_from_headers(&dup_date, fallback),
+        Some(2977),
+        "duplicate Date falls back to local now"
+    );
+}
+
 #[tokio::test]
 async fn send_reads_retry_after_from_a_date_header() {
-    let at = jiff::Timestamp::now()
-        .checked_add(jiff::SignedDuration::from_secs(90))
-        .expect("later")
-        .strftime("%a, %d %b %Y %H:%M:%S GMT")
-        .to_string();
+    let at = httpdate::fmt_http_date(
+        std::time::SystemTime::now()
+            .checked_add(Duration::from_secs(90))
+            .expect("later"),
+    );
     let app = Router::new().route(
         "/busy",
         post(move || {
