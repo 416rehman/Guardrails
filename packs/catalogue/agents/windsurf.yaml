@@ -46,8 +46,8 @@ hook:
   config_format: json
   root_key: hooks
   entry_style: command-item
-  events: [pre_run_command, pre_mcp_tool_use]
-  all_events: [pre_run_command, pre_write_code, pre_mcp_tool_use, post_run_command]
+  events: [pre_run_command, pre_mcp_tool_use, pre_read_code, pre_write_code]
+  all_events: [pre_run_command, pre_read_code, pre_write_code, pre_mcp_tool_use, post_run_command]
   payload_session_keys: [session_id]
   response_format: decision-reason
   observe_response:
@@ -55,7 +55,7 @@ hook:
     exit_code: 0
   modify_field: updatedInput
   default_event: pre_run_command
-  event_hints: [pre_run_command, pre_write_code, pre_mcp_tool_use, post_run_command]
+  event_hints: [pre_run_command, pre_read_code, pre_write_code, pre_mcp_tool_use, post_run_command]
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:

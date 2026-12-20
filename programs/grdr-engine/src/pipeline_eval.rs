@@ -88,6 +88,7 @@ impl StatelessEngine {
             parent_session_id: parent_session,
             ancestor_session_ids,
             state_scope_prefix: scope_prefix,
+            cwd: (!fwd.cwd.trim().is_empty()).then(|| fwd.cwd.trim().to_owned()),
             verification: VerificationHints {
                 llm_tenant_verified: attempt.control_point == ControlPoint::Proxy
                     && attempt.provenance == ProvenanceSource::Mediated

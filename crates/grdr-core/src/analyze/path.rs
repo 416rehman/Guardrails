@@ -13,7 +13,8 @@ use unicode_normalization::UnicodeNormalization as _;
 use crate::analyze::decode::decode_url_percent_once_bytes;
 use crate::analyze::path_rules::{
     contains_windows_short_name, has_unresolved_parent_escape, is_tilde_user_path,
-    is_windows_drive_head, is_windows_drive_relative, path_within_workspace,
+    is_windows_drive_head, is_windows_drive_relative, normalize_admin_share_or_wsl,
+    path_within_workspace,
 };
 use crate::analyze::types::{
     MalformedKind, MalformedReason, Resolution, Span, UnresolvedKind, UnresolvedReason,
@@ -364,6 +365,9 @@ fn canonicalize_clean_lex_pass(raw_slashed: &str, force_win_dots: bool) -> Strin
     }
     if !slashed.starts_with("//./") && !slashed.starts_with("//?/") && slashed.starts_with("///") {
         slashed = format!("/{}", slashed.trim_start_matches('/'));
+    }
+    if let Some(normalized) = normalize_admin_share_or_wsl(&slashed) {
+        slashed = normalized;
     }
 
     let strip_win_dots = force_win_dots

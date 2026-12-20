@@ -28,6 +28,7 @@ pub mod hook_codec;
 pub mod hook_dialects;
 pub mod importers;
 pub mod install;
+mod install_audit;
 mod install_entries;
 mod install_journal;
 mod json_edit;

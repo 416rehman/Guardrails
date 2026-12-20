@@ -13,12 +13,14 @@ pack_id: grdr.lists.argument-roles
 # `/s` a cmd.exe switch, any case, also as `/s/q`. `switches` lists the cmd.exe switches that are
 # never operands, besides those a role names.
 # `takes_value` lists global flags whose next argument is not an operand.
-# `operands` selects targets: first, last, all, after_first, urls (operands that name a URL, an
-# scp-style remote or a cloud storage URL) or hosts (urls plus bare host names). `value_flags`
-# adds the values of those flags and `keyed` the values of `name=` operands. `fixed_targets`
-# names a target the command always acts on. A network role with no readable destination still
-# yields an effect with an empty target. Effects: file-write, file-delete, file-read,
-# net-connect, data-flow. `recursive` marks a delete of a whole tree.
+# `operands` selects targets: first, last, before_last (all except last unless a value flag
+# gave the destination), all, after_first, urls (operands that name a URL, an scp-style remote
+# or a cloud storage URL) or hosts (urls plus bare host names). `value_flags` adds the values
+# of those flags and `keyed` the values of `name=` operands. `bundle_value_flags` names letters
+# inside a leading undashed flag bundle (such as `tar cf -`) whose next operand is the flag's
+# value. `fixed_targets` names a target the command always acts on. A network role with no
+# readable destination still yields an effect with an empty target. Effects: file-write,
+# file-delete, file-read, net-connect, data-flow. `recursive` marks a whole-tree operation.
 executable_suffixes: [".exe", ".cmd", ".bat", ".com", ".ps1"]
 redirect_operators: [">", ">>", ">|", "&>", "&>>"]
 switches: ["/a", "/c", "/d", "/e", "/f", "/h", "/i", "/k", "/l", "/o", "/p", "/q", "/r", "/s", "/y", "/z"]
@@ -28,6 +30,41 @@ programs:
       - effect: file-write
         operands: last
         value_flags: ["-t", "--target-directory", "-Destination"]
+      - effect: file-read
+        operands: before_last
+        value_flags: ["-Path", "-LiteralPath"]
+      - effect: file-read
+        operands: before_last
+        value_flags: ["-Path", "-LiteralPath"]
+        requires: ["-r|-R|--recursive|-Recurse|/s|/e"]
+        recursive: true
+  - names: ["cat", "tac", "head", "tail", "less", "more", "nl", "wc", "bat", "type", "get-content", "gc", "strings", "hexdump", "xxd", "od", "base64", "sha256sum", "md5sum", "cksum", "diff", "cmp", "jq", "yq"]
+    roles:
+      - effect: file-read
+        operands: all
+        value_flags: ["-Path", "-LiteralPath"]
+  - names: ["tar"]
+    takes_value: ["-f", "--file", "-C", "--directory", "-T", "--files-from", "-X", "--exclude-from"]
+    bundle_value_flags: ["f", "C", "T", "X"]
+    roles:
+      - effect: file-read
+        operands: all
+        recursive: true
+  - names: ["zip", "7z", "7za", "pax", "cpio", "jar", "gzip", "xz", "bzip2", "zstd"]
+    roles:
+      - effect: file-read
+        operands: after_first
+        recursive: true
+  - names: ["select-string", "sls"]
+    roles:
+      - effect: file-read
+        operands: all
+        value_flags: ["-Path", "-LiteralPath"]
+  - names: ["awk"]
+    roles:
+      - effect: file-read
+        operands: after_first
+        value_flags: ["-f", "--file"]
   - names: ["tee", "touch", "truncate"]
     roles:
       - effect: file-write
@@ -42,6 +79,9 @@ programs:
       - effect: file-write
         operands: after_first
         requires: ["-i|--in-place"]
+      - effect: file-read
+        operands: after_first
+        value_flags: ["-f", "--file"]
   - names: ["dd"]
     roles:
       - effect: file-write
@@ -96,6 +136,10 @@ programs:
         requires: ["--hard"]
         fixed_targets: ["."]
         recursive: true
+      - effect: file-read
+        subcommand: grep
+        operands: after_first
+        recursive: true
       - effect: data-flow
         subcommand: push
         operands: urls
@@ -141,6 +185,14 @@ programs:
     roles:
       - effect: data-flow
         operands: hosts
+  - names: ["scp", "rsync"]
+    roles:
+      - effect: file-read
+        operands: before_last
+      - effect: file-read
+        operands: before_last
+        requires: ["-r|-R|--recursive|-a|--archive"]
+        recursive: true
   - names: ["python*", "py", "pypy*"]
     inline_code:
       flags: ["-c"]
@@ -241,3 +293,204 @@ tool_calls:
       words: ["delete", "remove", "rm", "unlink", "rmdir", "trash", "erase", "clear"]
     - effect: file-read
       words: ["read", "get", "cat", "view", "open", "load", "show", "fetch"]
+# Programs that never read arbitrary file contents from path operands, so the generic path-argument
+# fallback skips them. Explicit roles and search profiles above still apply (for example git grep).
+non_reading_programs:
+  - "echo"
+  - "printf"
+  - "true"
+  - "false"
+  - "test"
+  - "["
+  - "[["
+  - "cd"
+  - "pushd"
+  - "popd"
+  - "pwd"
+  - "export"
+  - "unset"
+  - "readonly"
+  - "exit"
+  - "return"
+  - "sleep"
+  - "mkdir"
+  - "which"
+  - "where"
+  - "whereis"
+  - "command"
+  - "whoami"
+  - "id"
+  - "uname"
+  - "hostname"
+  - "date"
+  - "cal"
+  - "env"
+  - "printenv"
+  - "clear"
+  - "alias"
+  - "unalias"
+  - "kill"
+  - "pkill"
+  - "killall"
+  - "chmod"
+  - "chown"
+  - "chgrp"
+  - "ln"
+  - "touch"
+  - "cargo"
+  - "rustc"
+  - "rustup"
+  - "go"
+  - "npm"
+  - "pnpm"
+  - "yarn"
+  - "npx"
+  - "pytest"
+  - "git"
+  - "jj"
+  - "hg"
+  - "make"
+  - "cmake"
+  - "ninja"
+  - "docker"
+  - "podman"
+  - "kubectl"
+  - "helm"
+  - "terraform"
+  - "gh"
+  - "grdr"
+  - "seq"
+  - "expr"
+  - "basename"
+  - "dirname"
+  - "realpath"
+  - "readlink"
+  - "stat"
+  - "file"
+  - "du"
+  - "df"
+  - "lsblk"
+  - "mount"
+  - "umount"
+  - "ps"
+  - "top"
+  - "htop"
+  - "pgrep"
+  - "ss"
+  - "netstat"
+  - "ip"
+  - "ping"
+  - "traceroute"
+  - "dig"
+  - "nslookup"
+  - "host"
+# Environment variables that name credential stores expand to their standard path when unset.
+credential_env_vars:
+  KUBECONFIG: "~/.kube/config"
+  AWS_SHARED_CREDENTIALS_FILE: "~/.aws/credentials"
+  AWS_CONFIG_FILE: "~/.aws/config"
+  DOCKER_CONFIG: "~/.docker"
+  GH_CONFIG_DIR: "~/.config/gh"
+  NPM_CONFIG_USERCONFIG: "~/.npmrc"
+  NETRC: "~/.netrc"
+  GNUPGHOME: "~/.gnupg"
+  AZURE_CONFIG_DIR: "~/.azure"
+  CLOUDSDK_CONFIG: "~/.config/gcloud"
+  VAULT_TOKEN_FILE: "~/.vault-token"
+  GOOGLE_APPLICATION_CREDENTIALS: "~/.config/gcloud/application_default_credentials.json"
+# Recursive search tool profiles used to judge search reachability against protected paths.
+search_profiles:
+  - names: ["grep", "egrep", "fgrep"]
+    recursive_by_default: false
+    recursive_flags: ["-r", "-R", "--recursive", "--dereference-recursive"]
+    pattern_flags: ["-e", "--regexp", "-f", "--file"]
+    glob_flags: ["--include"]
+    exclude_flags: ["--exclude", "--exclude-dir"]
+    hidden_by_default: true
+    hidden_flags: []
+    skip_first_operand_if_no_pattern_flag: true
+    takes_value: ["-e", "--regexp", "-f", "--file", "-m", "--max-count", "-A", "-B", "-C", "--include", "--exclude", "--exclude-dir", "--exclude-from"]
+  - names: ["rg", "ripgrep"]
+    recursive_by_default: true
+    recursive_flags: []
+    pattern_flags: ["-e", "--regexp", "-f", "--file"]
+    glob_flags: ["-g", "--glob", "--iglob"]
+    exclude_flags: []
+    hidden_by_default: false
+    hidden_flags: ["-.", "--hidden", "-u", "--unrestricted"]
+    skip_first_operand_if_no_pattern_flag: true
+    takes_value: ["-e", "--regexp", "-f", "--file", "-g", "--glob", "--iglob", "-t", "--type", "-T", "--type-not", "-m", "--max-count", "-A", "-B", "-C", "--max-depth"]
+  - names: ["ack", "ag"]
+    recursive_by_default: true
+    recursive_flags: []
+    pattern_flags: ["-e", "-f"]
+    glob_flags: ["-G"]
+    exclude_flags: ["--ignore-dir", "--ignore-directory", "--ignore-file"]
+    hidden_by_default: true
+    hidden_flags: ["--hidden"]
+    skip_first_operand_if_no_pattern_flag: true
+    takes_value: ["-e", "-f", "-G", "--ignore-dir", "--ignore-directory", "--ignore-file", "-m", "-A", "-B", "-C"]
+  - names: ["ugrep", "ug"]
+    recursive_by_default: true
+    recursive_flags: ["-r", "-R", "--recursive"]
+    pattern_flags: ["-e", "--regexp", "-f", "--file"]
+    glob_flags: ["--include", "-g", "--glob"]
+    exclude_flags: ["--exclude", "--exclude-dir"]
+    hidden_by_default: true
+    hidden_flags: ["-.", "--hidden"]
+    skip_first_operand_if_no_pattern_flag: true
+    takes_value: ["-e", "--regexp", "-f", "--file", "-g", "--glob", "--include", "--exclude", "--exclude-dir", "-m", "-A", "-B", "-C"]
+  - names: ["fd", "fdfind"]
+    recursive_by_default: true
+    recursive_flags: []
+    pattern_flags: []
+    glob_flags: ["-g", "--glob", "-e", "--extension"]
+    exclude_flags: ["-E", "--exclude"]
+    hidden_by_default: false
+    hidden_flags: ["-H", "--hidden", "-u", "--unrestricted"]
+    skip_first_operand_if_no_pattern_flag: false
+    skip_first_when_two_or_more_operands: true
+    takes_value: ["-g", "--glob", "-e", "--extension", "-E", "--exclude", "-t", "--type", "-d", "--max-depth", "-x", "-X", "--exec", "--exec-batch"]
+  - names: ["find"]
+    recursive_by_default: true
+    recursive_flags: []
+    pattern_flags: []
+    glob_flags: ["-name", "-iname"]
+    exclude_flags: []
+    ignore_when_flags: ["-delete"]
+    hidden_by_default: true
+    hidden_flags: []
+    skip_first_operand_if_no_pattern_flag: false
+    takes_value: ["-name", "-iname", "-path", "-ipath", "-regex", "-type", "-maxdepth", "-mindepth", "-perm", "-user", "-group", "-size", "-mtime"]
+  - names: ["findstr"]
+    recursive_by_default: false
+    recursive_flags: ["/s"]
+    pattern_flags: ["/c", "/g"]
+    glob_flags: []
+    exclude_flags: []
+    hidden_by_default: true
+    hidden_flags: []
+    skip_first_operand_if_no_pattern_flag: true
+    takes_value: ["/c", "/g", "/f", "/d"]
+  - names: ["get-childitem", "gci", "dir", "ls"]
+    recursive_by_default: false
+    recursive_flags: ["-Recurse", "/s", "-R"]
+    pattern_flags: []
+    glob_flags: ["-Filter", "-Include"]
+    exclude_flags: ["-Exclude"]
+    root_flags: ["-Path", "-LiteralPath"]
+    hidden_by_default: false
+    hidden_flags: ["-Force", "/a"]
+    skip_first_operand_if_no_pattern_flag: false
+    takes_value: ["-Path", "-LiteralPath", "-Filter", "-Include", "-Exclude", "-Depth"]
+  - names: ["git"]
+    subcommand: "grep"
+    recursive_by_default: true
+    recursive_flags: []
+    pattern_flags: ["-e", "-f"]
+    glob_flags: []
+    exclude_flags: []
+    hidden_by_default: true
+    hidden_flags: []
+    skip_first_operand_if_no_pattern_flag: true
+    takes_value: ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "-e", "-f", "-A", "-B", "-m"]

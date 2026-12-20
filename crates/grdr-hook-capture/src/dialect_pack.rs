@@ -75,10 +75,14 @@ pub struct ActionClassificationSpec {
     pub write_exact: &'static [&'static str],
     pub write_substrings: &'static [&'static str],
     pub write_events: &'static [&'static str],
+    pub read_exact: &'static [&'static str],
     pub read_substrings: &'static [&'static str],
     pub read_events: &'static [&'static str],
     pub net_substrings: &'static [&'static str],
     pub mcp_substrings: &'static [&'static str],
+    pub spawn_exact: &'static [&'static str],
+    pub skill_exact: &'static [&'static str],
+    pub non_tool_events: &'static [&'static str],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

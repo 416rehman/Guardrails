@@ -377,7 +377,12 @@ fn classify_action(
         || has_exact("write_events", event_name)
     {
         ActionClass::FileWrite
-    } else if has_sub("read_substrings") || has_exact("read_events", event_name) {
+    } else if has_exact("spawn_exact", &lower) || has_exact("skill_exact", &lower) {
+        ActionClass::AgentSpawn
+    } else if has_exact("read_exact", &lower)
+        || has_sub("read_substrings")
+        || has_exact("read_events", event_name)
+    {
         ActionClass::FileRead
     } else if has_url || has_sub("net_substrings") {
         ActionClass::NetRequest

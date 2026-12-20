@@ -209,6 +209,7 @@ pub async fn evaluate_dialect_request<C: DecisionClient>(
                 action_class: ActionClass::Exec,
                 target: extract_str(raw, &["target"]).unwrap_or_else(|| "fail-closed".into()),
                 summary: err.to_string(),
+                cwd: None,
             };
             let attempt = build_attempt(&synthetic_call, now);
             let receipt = fail_closed_receipt(&attempt, &err.to_string(), now);
@@ -282,6 +283,7 @@ fn parse_owasp(raw: &Value) -> Result<NormalizedControlCall, AcpError> {
             req.hook_point.as_str(),
             req.metadata.is_some()
         ),
+        cwd: None,
     })
 }
 
@@ -308,6 +310,7 @@ fn parse_ms_hooks(raw: &Value) -> Result<NormalizedControlCall, AcpError> {
             req.tool_name,
             req.arguments.is_some()
         ),
+        cwd: None,
     })
 }
 
@@ -333,6 +336,7 @@ fn parse_conductor(raw: &Value) -> Result<NormalizedControlCall, AcpError> {
             req.capability,
             req.context.is_some()
         ),
+        cwd: None,
     })
 }
 

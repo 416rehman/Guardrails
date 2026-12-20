@@ -590,6 +590,7 @@ async fn peer_daemon_client_performs_peer_verified_ipc_and_signed_floor_fallback
             action_class: grdr_model::ActionClass::Exec,
             target: "rm -rf /tmp/bad".into(),
             summary: "test".into(),
+            cwd: None,
         },
         Timestamp::now(),
     );

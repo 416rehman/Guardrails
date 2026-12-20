@@ -486,13 +486,14 @@ fn covers_every_classification_entry_and_declared_dialect_event() {
                     "{}:{ev} targetless expected PromptSubmitted, got {res:?}",
                     spec.id
                 );
-            } else if spec.hook_events.contains(&ev)
-                || spec.default_event == ev
-                || cls.post_event_prefixes.iter().any(|p| ev.starts_with(p))
-                || cls.exec_events.contains(&ev)
-                || cls.write_events.contains(&ev)
-                || cls.read_events.contains(&ev)
-                || cls.mcp_events.contains(&ev)
+            } else if !cls.non_tool_events.contains(&ev)
+                && (spec.hook_events.contains(&ev)
+                    || spec.default_event == ev
+                    || cls.post_event_prefixes.iter().any(|p| ev.starts_with(p))
+                    || cls.exec_events.contains(&ev)
+                    || cls.write_events.contains(&ev)
+                    || cls.read_events.contains(&ev)
+                    || cls.mcp_events.contains(&ev))
             {
                 assert_eq!(
                     res,
@@ -770,4 +771,25 @@ fn prompt_text_never_becomes_a_tool_or_other_target() {
         mcp_arg_eq_tool.decision_target(),
         Some("mcp__sh__run".to_owned())
     );
+}
+
+#[test]
+fn search_edit_web_task_skill_and_unknown_tools_classify_consistently() {
+    for (tool, expected) in [
+        ("Grep", ActionClass::FileRead),
+        ("Glob", ActionClass::FileRead),
+        ("LS", ActionClass::FileRead),
+        ("NotebookEdit", ActionClass::FileWrite),
+        ("WebSearch", ActionClass::NetRequest),
+        ("Task", ActionClass::AgentSpawn),
+        ("Skill", ActionClass::AgentSpawn),
+        ("ToolsHelper", ActionClass::Exec),
+        ("UnknownCustomTool", ActionClass::Exec),
+    ] {
+        assert_eq!(
+            classify_action(tool, "PreToolUse", ""),
+            expected,
+            "tool `{tool}`"
+        );
+    }
 }

@@ -15,6 +15,7 @@ use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 use crate::canary::HookHealthState;
 use crate::catalogue::{AgentCatalogue, AgentManifest};
 use crate::hook_dialects::HookFormatState;
+use crate::install_audit::audit_installed_entries;
 use crate::install_entries::{
     HookTimeoutRounding, MAX_CONFIG_BYTES, MergeOutcome, compute_hook_preview,
     read_existing_regular_config, remove_grdr_entries, resolve_hook_manifest, safe_join_home,
@@ -44,6 +45,7 @@ pub enum InstallOutcome {
 #[serde(rename_all = "kebab-case")]
 pub enum HookInstallState {
     Effective,
+    Outdated,
     NotConfigured,
     NoHookFormat,
 }
@@ -55,6 +57,10 @@ pub struct HookStatusReport {
     pub health: HookHealthState,
     pub installed: bool,
     pub config_path: PathBuf,
+    #[serde(default)]
+    pub stale_matcher: bool,
+    #[serde(default)]
+    pub outdated_events: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,13 +200,23 @@ pub fn hook_status_with_catalogue(
     }
 
     let mut installed = false;
+    let mut stale_matcher = false;
+    let mut outdated_events = Vec::new();
     for path in &candidates {
         match fs.inspect_nofollow(path)? {
             RegularEntryKind::Missing => continue,
             RegularEntryKind::File => {
                 let val = read_json(path, fs).map_err(|e| format!("GRDR-AGENTS-0002: {e}"))?;
                 if json_contains_hook_command(&val, &manifest.hook.root_key, hook_command) {
+                    let audit = audit_installed_entries(
+                        &val,
+                        manifest,
+                        &manifest.hook.root_key,
+                        hook_command,
+                    );
                     installed = true;
+                    stale_matcher = audit.stale_matcher;
+                    outdated_events = audit.outdated_events;
                     break;
                 }
             }
@@ -213,15 +229,19 @@ pub fn hook_status_with_catalogue(
         }
     }
 
-    let (state, health) = match (HookFormatState::of(manifest), installed) {
-        (HookFormatState::Declared { .. }, true) => {
+    let outdated = stale_matcher || !outdated_events.is_empty();
+    let (state, health) = match (HookFormatState::of(manifest), installed, outdated) {
+        (HookFormatState::Declared { .. }, true, true) => {
+            (HookInstallState::Outdated, HookHealthState::Configured)
+        }
+        (HookFormatState::Declared { .. }, true, false) => {
             (HookInstallState::Effective, HookHealthState::Configured)
         }
-        (HookFormatState::Declared { .. }, false) => (
+        (HookFormatState::Declared { .. }, false, _) => (
             HookInstallState::NotConfigured,
             HookHealthState::NotConfigured,
         ),
-        (HookFormatState::NoHookFormat | HookFormatState::NoNativeHook, _) => (
+        (HookFormatState::NoHookFormat | HookFormatState::NoNativeHook, _, _) => (
             HookInstallState::NoHookFormat,
             HookHealthState::NoHookFormat,
         ),
@@ -233,6 +253,8 @@ pub fn hook_status_with_catalogue(
         health,
         installed,
         config_path,
+        stale_matcher,
+        outdated_events,
     })
 }
 

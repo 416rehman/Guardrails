@@ -16,7 +16,7 @@ pub mod observation;
 
 pub use classify::{
     AgentSelection, HookDialect, ToolPhase, classify_action, classify_tool_phase, infer_dialect,
-    infer_dialect_with_session_key, is_shell_tool, observe_response,
+    infer_dialect_with_session_key, is_shell_tool, is_skill_tool, observe_response,
 };
 pub use dialect_pack::{AUTO_AGENT, DialectRegistry, NativeResponse, ResponseEnvelope};
 pub use json_scan::{

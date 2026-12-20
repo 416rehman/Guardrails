@@ -145,21 +145,26 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
         prompt.to_owned()
     };
     let event = event_name.as_str();
+    let is_non_tool = rules.non_tool_events.contains(&event)
+        || rules.prompt_events.contains(&event)
+        || rules.session_start_events.contains(&event)
+        || rules.session_end_events.contains(&event);
     let is_tool_event = event.trim().is_empty()
-        || dialect.hook_events().contains(&event)
-        || dialect.default_event() == event
-        || rules.exec_events.contains(&event)
-        || rules.write_events.contains(&event)
-        || rules.read_events.contains(&event)
-        || rules.mcp_events.contains(&event)
-        || rules
-            .post_event_prefixes
-            .iter()
-            .any(|prefix| event.starts_with(*prefix));
+        || (!is_non_tool
+            && (dialect.hook_events().contains(&event)
+                || dialect.default_event() == event
+                || rules.exec_events.contains(&event)
+                || rules.write_events.contains(&event)
+                || rules.read_events.contains(&event)
+                || rules.mcp_events.contains(&event)
+                || rules
+                    .post_event_prefixes
+                    .iter()
+                    .any(|prefix| event.starts_with(*prefix))));
     let carries_target = [resolved_target.as_str(), &carried_prompt, &fields.tool_name]
         .iter()
         .any(|text| !text.trim().is_empty());
-    let is_declared_event = dialect.events().contains(&event);
+    let is_declared_event = !is_non_tool && dialect.events().contains(&event);
     if !is_tool_event && !(is_declared_event && carries_target) {
         return Ok(HookObservation::Other {
             dialect,

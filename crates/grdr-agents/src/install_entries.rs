@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::catalogue::{AgentCatalogue, AgentFlagMode, AgentManifest, HookEntryStyle, TimeoutUnit};
+use crate::install_audit::{entry_matcher_matches, expected_matcher_for};
 use crate::json_edit::insert_array_entries_preserving_spans;
 use crate::parse::{json_value_contains_hook_command, runs_hook_command};
 
@@ -27,7 +28,7 @@ pub(crate) enum MergeOutcome {
 enum EntryState {
     Current,
     Missing,
-    /// A Guardrails entry written by another version, such as one without `--event`.
+    /// A Guardrails entry written by another version, such as one without `--event` or with a stale matcher.
     Stale,
 }
 
@@ -167,6 +168,7 @@ fn plan_event_entries(
         None => None,
     };
 
+    let expected_matcher = expected_matcher_for(manifest);
     let mut plan = Vec::with_capacity(manifest.hook.events.len());
     for event_key in &manifest.hook.events {
         let items = match hooks_obj.and_then(|hooks| hooks.get(event_key.as_str())) {
@@ -183,7 +185,10 @@ fn plan_event_entries(
             .peekable();
         let state = if ours.peek().is_none() {
             EntryState::Missing
-        } else if ours.all(|item| our_commands_are(item, hook_command, &expected)) {
+        } else if ours.all(|item| {
+            our_commands_are(item, hook_command, &expected)
+                && entry_matcher_matches(item, expected_matcher)
+        }) {
             EntryState::Current
         } else {
             EntryState::Stale
@@ -261,11 +266,17 @@ fn rewrite_event_entries(
             continue;
         }
         let expected = format_hook_command(manifest, hook_command, event_key);
+        let expected_matcher = expected_matcher_for(manifest);
         for item in arr
             .iter_mut()
             .filter(|item| json_value_contains_hook_command(item, hook_command))
         {
             rewrite_our_commands(item, hook_command, &expected);
+            if let Some(matcher) = expected_matcher
+                && let Some(obj) = item.as_object_mut()
+            {
+                obj.insert("matcher".into(), Value::String(matcher.to_owned()));
+            }
         }
     }
     let serialized = serde_json::to_string_pretty(root)
@@ -434,12 +445,16 @@ mod tests {
         let (outcome, updated, added) =
             compute_hook_preview(&manifest, Some(installed_before), path, HOOK).unwrap();
         assert_eq!(outcome, MergeOutcome::Added);
-        assert_eq!(added, vec!["PreToolUse".to_owned()]);
+        assert_eq!(added, manifest.hook.events);
         let expected = format_hook_command(&manifest, HOOK, "PreToolUse");
         assert!(expected.ends_with("--event PreToolUse"), "{expected}");
         let root: Value = serde_json::from_str(&updated).unwrap();
         let entry = &root["hooks"]["PreToolUse"][0];
-        assert_eq!(entry["matcher"], "Bash", "the entry is rewritten in place");
+        let expected_matcher = manifest.hook.matcher.as_deref().unwrap_or(".*");
+        assert_eq!(
+            entry["matcher"], expected_matcher,
+            "the stale matcher is repaired in place"
+        );
         assert_eq!(entry["hooks"][0]["command"], expected.as_str());
         assert_eq!(entry["hooks"][1]["command"], "other-tool check");
         assert_eq!(root["hooks"]["Stop"][0]["hooks"][0]["command"], "keep-me");

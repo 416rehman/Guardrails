@@ -13,6 +13,7 @@ classification:
     - SessionStart
     - sessionStart
     - TaskStart
+    - SubagentStart
   session_end_events:
     - SessionEnd
     - sessionEnd
@@ -48,11 +49,26 @@ classification:
     - replace_file
   write_events:
     - afterFileEdit
+  read_exact:
+    - grep
+    - glob
+    - ls
+    - find_by_name
+    - grep_search
+    - list_dir
   read_substrings:
     - read
     - view
   read_events:
     - beforeReadFile
+  spawn_exact:
+    - task
+    - subagent
+    - agent
+  skill_exact:
+    - skill
+  non_tool_events:
+    - ConfigChange
   net_substrings:
     - fetch
     - web

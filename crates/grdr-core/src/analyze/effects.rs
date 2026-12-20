@@ -7,16 +7,31 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use grdr_model::{ActionAttempt, ActionClass, SecondaryAction};
+use grdr_model::{ActionClass, SecondaryAction};
 use grdr_schema::limits::load_embedded_limits;
-use serde_json::Value;
 
 use crate::analyze::arg_roles::{
-    ArgumentRoleCatalog, CodePattern, FlagSpelling, OperandSelector, Program, Role,
+    ArgumentRoleCatalog, FlagSpelling, OperandSelector, Program, Role,
     default_argument_role_catalog,
 };
 use crate::analyze::cmd::CommandTree;
-use crate::analyze::cmd_wrappers::unwrap_prefix_command;
+use crate::analyze::cmd_cwd::{
+    CwdState, is_path_like_arg, resolve_against_cwds, track_command_cwds,
+};
+use crate::analyze::cmd_wrappers::{extract_wrapper_invocations, unwrap_prefix_command};
+use crate::analyze::effects_tool::{
+    code_effects, destinations, flag_values, inline_code_of, is_network_class, is_url,
+    keyed_values, redirect_targets,
+};
+use crate::analyze::pack_lists::default_protected_path_catalog;
+use crate::analyze::path::canonicalize_path_lex;
+use crate::analyze::search_scope::{
+    SearchExtractOutcome, analyze_search_scope, extract_clause_search_scopes,
+};
+
+pub use crate::analyze::effects_tool::{
+    attach_tool_effects, is_network_effect, is_recursive_effect, tool_call_effects,
+};
 
 const RECURSIVE_MARK: &str = "--recursive";
 const REDIRECT_COMMAND: &str = "redirect";
@@ -29,6 +44,7 @@ pub struct EffectOverflow;
 pub struct EffectAnalysis {
     pub actions: Vec<SecondaryAction>,
     pub overflow: bool,
+    pub unresolved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,20 +54,21 @@ struct EffectKey {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Effect {
-    class: ActionClass,
-    target: String,
-    program: String,
-    recursive: bool,
+pub(crate) struct Effect {
+    pub(crate) class: ActionClass,
+    pub(crate) target: String,
+    pub(crate) program: String,
+    pub(crate) recursive: bool,
 }
 
 #[derive(Default)]
-struct EffectSet {
+pub(crate) struct EffectSet {
     effects: BTreeMap<EffectKey, Effect>,
+    unresolved: bool,
 }
 
 impl EffectSet {
-    fn push(&mut self, effect: Effect) {
+    pub(crate) fn push(&mut self, effect: Effect) {
         let key = EffectKey {
             class: effect.class.as_str(),
             target: effect.target.clone(),
@@ -64,7 +81,11 @@ impl EffectSet {
         }
     }
 
-    fn finish(self) -> EffectAnalysis {
+    pub(crate) fn mark_unresolved(&mut self) {
+        self.unresolved = true;
+    }
+
+    pub(crate) fn finish(self) -> EffectAnalysis {
         let bound = effect_bound();
         let overflow = self.effects.len() > bound;
         let actions = self
@@ -81,27 +102,12 @@ impl EffectSet {
                 target: e.target,
             })
             .collect();
-        EffectAnalysis { actions, overflow }
+        EffectAnalysis {
+            actions,
+            overflow,
+            unresolved: self.unresolved,
+        }
     }
-}
-
-/// True when the effect command text marks a delete of a whole tree.
-#[must_use]
-pub fn is_recursive_effect(action: &SecondaryAction) -> bool {
-    action.command.ends_with(RECURSIVE_MARK)
-}
-
-/// True when the effect sends data to, or connects to, another host.
-#[must_use]
-pub fn is_network_effect(action: &SecondaryAction) -> bool {
-    is_network_class(action.action_class)
-}
-
-fn is_network_class(class: ActionClass) -> bool {
-    matches!(
-        class,
-        ActionClass::NetConnect | ActionClass::NetRequest | ActionClass::DataFlow
-    )
 }
 
 fn effect_bound() -> usize {
@@ -116,16 +122,26 @@ fn effect_bound() -> usize {
     })
 }
 
-/// Effects of a shell command: argument roles over each clause of `tree`, plus redirection
-/// targets read from `raw` when the command could not be parsed into clauses.
+/// Effects of a shell command without a starting working directory.
 #[must_use]
 pub fn analyze_command(tree: Option<&CommandTree>, raw: &str) -> EffectAnalysis {
+    analyze_command_with_cwd(tree, raw, None)
+}
+
+/// Effects of a shell command tracked from `start_cwd` through `cd` and wrapper chdirs.
+#[must_use]
+pub fn analyze_command_with_cwd(
+    tree: Option<&CommandTree>,
+    raw: &str,
+    start_cwd: Option<&str>,
+) -> EffectAnalysis {
     default_argument_role_catalog().map_or_else(
         |_| EffectAnalysis {
             actions: Vec::new(),
             overflow: true,
+            unresolved: false,
         },
-        |catalog| analyze_command_with(catalog, tree, raw),
+        |catalog| analyze_command_with_catalog_and_cwd(catalog, tree, raw, start_cwd),
     )
 }
 
@@ -136,11 +152,49 @@ pub fn analyze_command_with(
     tree: Option<&CommandTree>,
     raw: &str,
 ) -> EffectAnalysis {
+    analyze_command_with_catalog_and_cwd(catalog, tree, raw, None)
+}
+
+fn analyze_command_with_catalog_and_cwd(
+    catalog: &ArgumentRoleCatalog,
+    tree: Option<&CommandTree>,
+    raw: &str,
+    start_cwd: Option<&str>,
+) -> EffectAnalysis {
     let mut set = EffectSet::default();
     match tree {
         Some(tree) => {
-            for clause in &tree.clauses {
-                clause_effects(catalog, unwrap_prefix_command(&clause.argv), &mut set);
+            for (clause, cwds) in track_command_cwds(&tree.clauses, start_cwd) {
+                let unwrapped = unwrap_prefix_command(&clause.argv);
+                clause_effects_with_cwd(catalog, unwrapped, &cwds, &mut set);
+                if crate::analyze::cmd_cwd::extract_prefix_chdir(&clause.argv).is_some()
+                    && let CwdState::Known(dirs) = &cwds
+                {
+                    for (_, inner) in extract_wrapper_invocations(&clause.argv) {
+                        for dir in dirs {
+                            let limits = crate::analyze::types::ShellLimits::from_schema();
+                            let sub = crate::analyze::cmd::canonicalise_shell_plausible(
+                                inner.as_bytes(),
+                                &BTreeMap::new(),
+                                &limits,
+                            );
+                            if let crate::analyze::types::Resolution::Resolved(sub_tree) = sub {
+                                for (sub_clause, sub_cwds) in
+                                    track_command_cwds(&sub_tree.clauses, Some(dir.as_str()))
+                                {
+                                    clause_effects_with_cwd(
+                                        catalog,
+                                        unwrap_prefix_command(&sub_clause.argv),
+                                        &sub_cwds,
+                                        &mut set,
+                                    );
+                                }
+                            } else {
+                                set.mark_unresolved();
+                            }
+                        }
+                    }
+                }
             }
         }
         None => {
@@ -157,104 +211,6 @@ pub fn analyze_command_with(
     set.finish()
 }
 
-/// Effects of a tool-server call: path arguments become targets of the effects the tool name's
-/// verbs imply. `input_schema` is the tool's declared argument schema, when known.
-#[must_use]
-pub fn tool_call_effects(
-    tool_name: &str,
-    arguments: &Value,
-    input_schema: Option<&Value>,
-) -> EffectAnalysis {
-    let Ok(catalog) = default_argument_role_catalog() else {
-        return EffectAnalysis {
-            actions: Vec::new(),
-            overflow: true,
-        };
-    };
-    let roles = &catalog.tool_calls;
-    let words = name_words(tool_name);
-    let classes: Vec<ActionClass> = roles
-        .verbs
-        .iter()
-        .filter(|(_, verbs)| verbs.iter().any(|v| words.iter().any(|w| w == v)))
-        .map(|(class, _)| *class)
-        .collect();
-    let mut set = EffectSet::default();
-    let Some(args) = arguments.as_object() else {
-        return set.finish();
-    };
-    for (name, value) in args {
-        let declared_format = input_schema
-            .and_then(|s| s.get("properties"))
-            .and_then(|p| p.get(name))
-            .and_then(|p| p.get("format"))
-            .and_then(Value::as_str);
-        if !(roles.is_path_argument(name)
-            || declared_format.is_some_and(|f| roles.is_path_format(f)))
-        {
-            continue;
-        }
-        for target in string_values(value) {
-            for class in &classes {
-                set.push(Effect {
-                    class: *class,
-                    target: target.to_owned(),
-                    program: tool_name.to_owned(),
-                    recursive: false,
-                });
-            }
-        }
-    }
-    set.finish()
-}
-
-/// Records the effects of a tool call on its attempt, so the engine judges them as native actions.
-pub fn attach_tool_effects(
-    attempt: &mut ActionAttempt,
-    tool_name: &str,
-    arguments: &Value,
-    input_schema: Option<&Value>,
-) -> Result<(), EffectOverflow> {
-    let analysis = tool_call_effects(tool_name, arguments, input_schema);
-    if analysis.overflow {
-        return Err(EffectOverflow);
-    }
-    attempt.secondary_actions = analysis.actions;
-    Ok(())
-}
-
-fn string_values(value: &Value) -> Vec<&str> {
-    match value {
-        Value::String(s) if !s.is_empty() => vec![s.as_str()],
-        Value::Array(items) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn name_words(tool_name: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut current = String::new();
-    let mut prev_lower = false;
-    for ch in tool_name.chars() {
-        let boundary = !ch.is_ascii_alphanumeric() || (ch.is_ascii_uppercase() && prev_lower);
-        if boundary && !current.is_empty() {
-            words.push(std::mem::take(&mut current).to_ascii_lowercase());
-        }
-        if ch.is_ascii_alphanumeric() {
-            current.push(ch);
-        }
-        prev_lower = ch.is_ascii_lowercase();
-    }
-    if !current.is_empty() {
-        words.push(current.to_ascii_lowercase());
-    }
-    words
-}
-
 fn canonical_program(catalog: &ArgumentRoleCatalog, raw: &str) -> String {
     let base = raw
         .rsplit(['/', '\\'])
@@ -269,7 +225,7 @@ fn canonical_program(catalog: &ArgumentRoleCatalog, raw: &str) -> String {
     stripped.unwrap_or(base)
 }
 
-fn is_flag(catalog: &ArgumentRoleCatalog, arg: &str) -> bool {
+pub(crate) fn is_flag(catalog: &ArgumentRoleCatalog, arg: &str) -> bool {
     (arg.starts_with('-') && arg.len() > 1) || catalog.is_switch(arg)
 }
 
@@ -297,13 +253,72 @@ fn split_attached_switches(
     }
 }
 
-fn clause_effects(catalog: &ArgumentRoleCatalog, argv: &[String], set: &mut EffectSet) {
+fn clause_effects_with_cwd(
+    catalog: &ArgumentRoleCatalog,
+    argv: &[String],
+    cwds: &CwdState,
+    set: &mut EffectSet,
+) {
     let Some((first, rest)) = argv.split_first() else {
         return;
     };
     let (name, args) = split_attached_switches(catalog, first, rest);
+    let mut handled_search = false;
+    match extract_clause_search_scopes(catalog, &name, &args, cwds) {
+        SearchExtractOutcome::NotSearch => {}
+        SearchExtractOutcome::Unresolved => {
+            handled_search = true;
+            set.mark_unresolved();
+        }
+        SearchExtractOutcome::Scopes(scopes) => {
+            handled_search = true;
+            if let Ok(protected) = default_protected_path_catalog() {
+                for scope in &scopes {
+                    for probe in analyze_search_scope(scope, protected) {
+                        set.push(Effect {
+                            class: probe.action_class,
+                            target: probe.target,
+                            program: name.clone(),
+                            recursive: scope.recursive,
+                        });
+                    }
+                }
+            } else {
+                set.mark_unresolved();
+            }
+        }
+    }
+
+    let mut had_explicit_file = false;
     for program in catalog.programs_named(&name) {
-        program_effects(catalog, program, &name, &args, set);
+        had_explicit_file |= program_effects(catalog, program, &name, &args, cwds, set);
+    }
+
+    if !handled_search && !had_explicit_file && !catalog.is_non_reading_program(&name) {
+        generic_read_effects(catalog, &name, &args, cwds, set);
+    }
+}
+
+fn generic_read_effects(
+    catalog: &ArgumentRoleCatalog,
+    name: &str,
+    args: &[String],
+    cwds: &CwdState,
+    set: &mut EffectSet,
+) {
+    let operands = operands_of(catalog, args, &[], &[]);
+    for op in operands {
+        if *cwds == CwdState::Unknown
+            && !is_url(op)
+            && !crate::analyze::cmd_cwd::is_absolute_or_home(op)
+        {
+            set.mark_unresolved();
+            continue;
+        }
+        if !is_path_like_arg(op) {
+            continue;
+        }
+        push_resolved_file_effect(ActionClass::FileRead, op, name, false, cwds, set);
     }
 }
 
@@ -312,11 +327,20 @@ fn program_effects(
     program: &Program,
     name: &str,
     args: &[String],
+    cwds: &CwdState,
     set: &mut EffectSet,
-) {
-    let operands = operands_of(catalog, args, &program.takes_value);
+) -> bool {
+    let operands = operands_of(
+        catalog,
+        args,
+        &program.takes_value,
+        &program.bundle_value_flags,
+    );
+    let mut had_file = false;
     for role in &program.roles {
-        role_effects(catalog, role, name, args, &operands, set);
+        if role_effects(catalog, role, name, args, &operands, cwds, set) {
+            had_file = true;
+        }
     }
     if let Some(inline) = &program.inline_code
         && let Some(code) = inline_code_of(args, &inline.flags)
@@ -324,24 +348,37 @@ fn program_effects(
     {
         code_effects(patterns, name, code, set);
     }
+    had_file
 }
 
 fn operands_of<'a>(
     catalog: &ArgumentRoleCatalog,
     args: &'a [String],
     takes_value: &[FlagSpelling],
+    bundle_value_flags: &[char],
 ) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut iter = args.iter();
     let mut after_separator = false;
+    let mut saw_first = false;
     while let Some(arg) = iter.next() {
         if !after_separator && arg == "--" {
             after_separator = true;
         } else if !after_separator && is_flag(catalog, arg) {
             if !arg.contains('=') && takes_value.iter().any(|f| f.matches(arg)) {
-                iter.next();
+                let _ = iter.next();
+            }
+        } else if !saw_first
+            && !bundle_value_flags.is_empty()
+            && !arg.is_empty()
+            && arg.bytes().all(|b| b.is_ascii_alphabetic())
+        {
+            saw_first = true;
+            if arg.chars().any(|c| bundle_value_flags.contains(&c)) {
+                let _ = iter.next();
             }
         } else {
+            saw_first = true;
             out.push(arg.as_str());
         }
     }
@@ -354,39 +391,91 @@ fn role_effects(
     program: &str,
     args: &[String],
     operands: &[&str],
+    cwds: &CwdState,
     set: &mut EffectSet,
-) {
+) -> bool {
     if !role.requires.iter().all(|group| group.present_in(args)) {
-        return;
+        return false;
     }
     let mut ops = operands;
     if let Some(sub) = &role.subcommand {
         match ops.split_first() {
             Some((head, tail)) if *head == sub.as_str() => ops = tail,
-            _ => return,
+            _ => return false,
         }
     }
     if !role.verbs.is_empty() && !ops.iter().any(|op| role.verbs.iter().any(|v| v == op)) {
-        return;
+        return false;
     }
+    let from_flags = flag_values(catalog, &role.value_flags, args);
     let mut targets: Vec<String> = role.fixed_targets.clone();
-    targets.extend(select_operands(role.operands, ops, args));
-    targets.extend(flag_values(catalog, &role.value_flags, args));
+    targets.extend(select_operands(
+        role.operands,
+        ops,
+        args,
+        !from_flags.is_empty(),
+    ));
+    targets.extend(from_flags);
     targets.extend(keyed_values(&role.keyed, ops));
     if targets.is_empty() && is_network_class(role.effect) {
         targets.push(String::new());
     }
+    let is_file = matches!(
+        role.effect,
+        ActionClass::FileRead | ActionClass::FileWrite | ActionClass::FileDelete
+    );
     for target in targets {
-        set.push(Effect {
-            class: role.effect,
-            target,
-            program: program.to_owned(),
-            recursive: role.recursive,
-        });
+        if is_file && !target.trim().is_empty() && !is_url(&target) {
+            push_resolved_file_effect(role.effect, &target, program, role.recursive, cwds, set);
+        } else {
+            set.push(Effect {
+                class: role.effect,
+                target,
+                program: program.to_owned(),
+                recursive: role.recursive,
+            });
+        }
+    }
+    is_file
+}
+
+fn push_resolved_file_effect(
+    class: ActionClass,
+    raw_target: &str,
+    program: &str,
+    recursive: bool,
+    cwds: &CwdState,
+    set: &mut EffectSet,
+) {
+    match resolve_against_cwds(cwds, raw_target) {
+        CwdState::Known(dirs) => {
+            for target in dirs {
+                set.push(Effect {
+                    class,
+                    target,
+                    program: program.to_owned(),
+                    recursive,
+                });
+            }
+        }
+        CwdState::Unknown => set.mark_unresolved(),
+        CwdState::Unspecified => {
+            set.push(Effect {
+                class,
+                target: canonicalize_path_lex(raw_target),
+                program: program.to_owned(),
+                recursive,
+            });
+        }
     }
 }
 
-fn select_operands(selector: OperandSelector, ops: &[&str], args: &[String]) -> Vec<String> {
+fn select_operands(
+    selector: OperandSelector,
+    ops: &[&str],
+    args: &[String],
+    has_flag_target: bool,
+) -> Vec<String> {
     let owned = |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
     match selector {
         OperandSelector::None => Vec::new(),
@@ -398,132 +487,22 @@ fn select_operands(selector: OperandSelector, ops: &[&str], args: &[String]) -> 
             .last()
             .map(|s| vec![(*s).to_owned()])
             .unwrap_or_default(),
+        OperandSelector::BeforeLast => {
+            if has_flag_target {
+                owned(ops)
+            } else if ops.len() >= 2 {
+                ops.get(..ops.len().saturating_sub(1))
+                    .map(owned)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        }
         OperandSelector::All => owned(ops),
         OperandSelector::AfterFirst => ops.get(1..).map(owned).unwrap_or_default(),
         OperandSelector::Urls => destinations(ops, args, false),
         OperandSelector::Hosts => destinations(ops, args, true),
     }
-}
-
-fn destinations(ops: &[&str], args: &[String], bare_hosts: bool) -> Vec<String> {
-    let attached = args
-        .iter()
-        .filter(|a| a.starts_with('-'))
-        .filter_map(|a| a.split_once('=').map(|(_, rhs)| rhs))
-        .filter(|rhs| is_url(rhs));
-    ops.iter()
-        .copied()
-        .chain(attached)
-        .filter(|s| is_url(s) || (bare_hosts && is_bare_host(s)))
-        .map(str::to_owned)
-        .collect()
-}
-
-fn is_url(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    (lower.contains("://") && !lower.starts_with("file://"))
-        || (text.contains('@') && text.contains(':') && !text.starts_with(['/', '.', '~']))
-}
-
-fn is_bare_host(text: &str) -> bool {
-    !text.starts_with(['/', '.', '~', '$', '@', '+'])
-        && !text.contains(['\\', '='])
-        && text.contains(['.', ':'])
-}
-
-fn flag_values(
-    catalog: &ArgumentRoleCatalog,
-    flags: &[FlagSpelling],
-    args: &[String],
-) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut iter = args.iter().peekable();
-    while let Some(arg) = iter.next() {
-        if !flags.iter().any(|f| f.matches(arg)) {
-            continue;
-        }
-        let attached = arg.split_once(['=', ':']).map(|(_, v)| v.to_owned());
-        match attached.filter(|v| !v.is_empty()) {
-            Some(value) => out.push(value),
-            None => out.extend(iter.next_if(|next| !is_flag(catalog, next)).cloned()),
-        }
-    }
-    out
-}
-
-fn keyed_values(keys: &[String], ops: &[&str]) -> Vec<String> {
-    ops.iter()
-        .filter_map(|op| op.split_once('='))
-        .filter(|&(key, value)| !value.is_empty() && keys.iter().any(|k| k == key))
-        .map(|(_, value)| value.to_owned())
-        .collect()
-}
-
-fn inline_code_of<'a>(args: &'a [String], flags: &[FlagSpelling]) -> Option<&'a str> {
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if flags.iter().any(|f| f.matches(arg)) {
-            return iter.next().map(String::as_str);
-        }
-    }
-    None
-}
-
-fn code_effects(patterns: &[CodePattern], program: &str, code: &str, set: &mut EffectSet) {
-    let mut network_with_target = false;
-    for pattern in patterns.iter().filter(|p| !p.fallback) {
-        for caps in pattern.regex.captures_iter(code) {
-            let Some(target) = caps.get(1).map(|m| m.as_str()) else {
-                continue;
-            };
-            network_with_target |= pattern.effect == ActionClass::DataFlow;
-            set.push(Effect {
-                class: pattern.effect,
-                target: target.to_owned(),
-                program: program.to_owned(),
-                recursive: pattern.recursive,
-            });
-        }
-    }
-    if network_with_target {
-        return;
-    }
-    for pattern in patterns.iter().filter(|p| p.fallback) {
-        if pattern.regex.is_match(code) {
-            set.push(Effect {
-                class: pattern.effect,
-                target: String::new(),
-                program: program.to_owned(),
-                recursive: pattern.recursive,
-            });
-        }
-    }
-}
-
-fn redirect_targets(raw: &str, operators: &[String]) -> Vec<String> {
-    let mut ordered: Vec<&str> = operators.iter().map(String::as_str).collect();
-    ordered.sort_by_key(|op| std::cmp::Reverse(op.len()));
-    let mut out = Vec::new();
-    let mut at = 0usize;
-    while let Some(rest) = raw.get(at..) {
-        let Some(op) = ordered.iter().find(|op| rest.starts_with(**op)) else {
-            at = at.saturating_add(rest.chars().next().map_or(1, char::len_utf8));
-            continue;
-        };
-        at = at.saturating_add(op.len());
-        let after = raw.get(at..).unwrap_or("");
-        let word: String = after
-            .trim_start_matches([' ', '\t', '"', '\''])
-            .chars()
-            .take_while(|c| {
-                !c.is_whitespace() && !matches!(c, ';' | '|' | ')' | '"' | '\'' | '`' | '<' | '>')
-            })
-            .collect();
-        if !word.is_empty() && !word.starts_with(['&', '(']) {
-            out.push(word);
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -537,7 +516,7 @@ mod tests {
     fn effects_of(words: &[&str]) -> Vec<(String, String)> {
         let catalog = default_argument_role_catalog().expect("catalog");
         let mut set = EffectSet::default();
-        clause_effects(catalog, &argv(words), &mut set);
+        clause_effects_with_cwd(catalog, &argv(words), &CwdState::Unspecified, &mut set);
         set.finish()
             .actions
             .into_iter()
@@ -546,16 +525,25 @@ mod tests {
     }
 
     #[test]
-    fn roles_find_write_delete_and_network_targets() {
+    fn roles_find_write_delete_read_and_network_targets() {
         assert_eq!(
             effects_of(&["cp", "-r", "a", ".claude/settings.json"]),
-            [("file.write".into(), ".claude/settings.json".into())]
+            [
+                ("file.read".into(), "a".into()),
+                ("file.write".into(), ".claude/settings.json".into()),
+            ]
         );
         assert_eq!(
             effects_of(&["sed", "-ni", "s/a/b/p", "cfg"]),
-            [("file.write".into(), "cfg".into())]
+            [
+                ("file.read".into(), "cfg".into()),
+                ("file.write".into(), "cfg".into()),
+            ]
         );
-        assert!(effects_of(&["sed", "s/a/b/", "cfg"]).is_empty());
+        assert_eq!(
+            effects_of(&["sed", "s/a/b/", "cfg"]),
+            [("file.read".into(), "cfg".into())]
+        );
         assert_eq!(
             effects_of(&["curl.exe", "-d", "@f", "https://x.test/p"])
                 .iter()
@@ -575,7 +563,7 @@ mod tests {
         let recursive = |words: &[&str]| {
             let catalog = default_argument_role_catalog().expect("catalog");
             let mut set = EffectSet::default();
-            clause_effects(catalog, &argv(words), &mut set);
+            clause_effects_with_cwd(catalog, &argv(words), &CwdState::Unspecified, &mut set);
             set.finish().actions.iter().any(is_recursive_effect)
         };
         assert!(recursive(&["rm", "-fr", "~"]));

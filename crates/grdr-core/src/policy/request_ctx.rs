@@ -15,7 +15,7 @@ use super::request::{
     ActorKind, AssuranceHints, ContextField, CredUseMode, RequestBuildOptions, SessionFreezeState,
 };
 use super::signals::CedarSignals;
-use crate::analyze::classify_target;
+use crate::analyze::classify_target_with_cwd;
 use crate::session::SessionRuleState;
 use crate::session::file_labels::is_enforcing_label;
 
@@ -119,7 +119,11 @@ pub(crate) fn build_context(
         );
     let (mut session_labels, state_epoch) = match (agent_context, session_state) {
         (true, Some(state)) => {
-            let analysis = classify_target(attempt.action_class, &attempt.target);
+            let analysis = classify_target_with_cwd(
+                attempt.action_class,
+                &attempt.target,
+                opts.cwd.as_deref(),
+            );
             let mut labels = state.enforcing_cedar_labels_for_attempt(
                 attempt,
                 &analysis,

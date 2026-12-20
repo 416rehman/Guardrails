@@ -133,6 +133,46 @@ pub(crate) fn has_unresolved_parent_escape(path: &str) -> bool {
 }
 
 #[must_use]
+pub(crate) fn normalize_admin_share_or_wsl(slashed: &str) -> Option<String> {
+    if let Some(after) = slashed.strip_prefix("//") {
+        let (srv, tail_raw) = after.split_once('/')?;
+        let tail = tail_raw.trim_start_matches('/');
+        if srv.eq_ignore_ascii_case("wsl$") || srv.eq_ignore_ascii_case("wsl.localhost") {
+            let (_distro, rest) = tail.split_once('/').unwrap_or((tail, ""));
+            return Some(if rest.is_empty() {
+                "/".to_owned()
+            } else {
+                format!("/{rest}")
+            });
+        }
+        let is_local_host = srv.eq_ignore_ascii_case("localhost")
+            || srv == "127.0.0.1"
+            || srv == "::1"
+            || srv == ".";
+        if is_local_host {
+            let (share, rest) = tail.split_once('/').unwrap_or((tail, ""));
+            let mut chars = share.chars();
+            if let (Some(drive), Some('$'), None) = (chars.next(), chars.next(), chars.next())
+                && drive.is_ascii_alphabetic()
+            {
+                return Some(format!("{drive}:/{rest}"));
+            }
+        }
+        return None;
+    }
+    if let Some(after_mnt) = slashed.strip_prefix("/mnt/") {
+        let (drive_seg, rest) = after_mnt.split_once('/').unwrap_or((after_mnt, ""));
+        let mut chars = drive_seg.chars();
+        if let (Some(drive), None) = (chars.next(), chars.next())
+            && drive.is_ascii_alphabetic()
+        {
+            return Some(format!("{drive}:/{rest}"));
+        }
+    }
+    None
+}
+
+#[must_use]
 pub(crate) fn path_within_workspace(path: &str, root: &str, volume_case: VolumeCase) -> bool {
     if is_tilde_user_path(path) || is_windows_drive_relative(path) {
         return false;

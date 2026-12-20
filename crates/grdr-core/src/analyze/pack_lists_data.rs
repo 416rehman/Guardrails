@@ -228,9 +228,9 @@ impl ProtectedPathCatalog {
                 continue;
             }
             if is_private_key_pattern(&norm) {
-                push_unique(&mut private_key.contains, norm);
+                private_key.push_path(&norm);
             } else {
-                push_unique(&mut cred_store.contains, norm);
+                cred_store.push_path(&norm);
             }
         }
 

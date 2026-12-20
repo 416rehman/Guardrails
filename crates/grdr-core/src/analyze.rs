@@ -6,6 +6,7 @@
 mod arg_roles;
 pub mod cmd;
 mod cmd_budget;
+mod cmd_cwd;
 pub mod cmd_dialects;
 pub mod cmd_posix;
 mod cmd_posix_ansi;
@@ -23,6 +24,7 @@ mod content_rules;
 pub mod decode;
 mod decode_pipe;
 pub mod effects;
+mod effects_tool;
 pub use grdr_model::deflate;
 pub(crate) mod exec_tokenize;
 mod limits_schema;
@@ -37,6 +39,9 @@ mod pack_lists_data;
 pub mod path;
 mod path_rules;
 mod risk;
+mod search_glob;
+mod search_profiles;
+pub mod search_scope;
 pub mod types;
 
 use std::borrow::Cow;
@@ -117,7 +122,7 @@ impl TargetAnalysis {
 }
 
 pub fn classify_attempt(attempt: &ActionAttempt) -> TargetAnalysis {
-    classify_target(attempt.action_class, &attempt.target)
+    classify_target_with_cwd(attempt.action_class, &attempt.target, None)
 }
 
 pub fn normalize_attempt_target(
@@ -250,6 +255,15 @@ pub fn normalize_command(raw: &str) -> NormalizedCommand {
 
 #[must_use]
 pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysis {
+    classify_target_with_cwd(action_class, target, None)
+}
+
+#[must_use]
+pub fn classify_target_with_cwd(
+    action_class: ActionClass,
+    target: &str,
+    cwd: Option<&str>,
+) -> TargetAnalysis {
     let input_max = usize::try_from(ShellLimits::from_schema().input_max).unwrap_or(usize::MAX);
     if target.len() > input_max {
         return TargetAnalysis {
@@ -298,8 +312,8 @@ pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysi
                 case_corpus.push_str(payload);
             }
         }
-        let effects = effects::analyze_command(exec_tree.as_ref(), target);
-        if effects.overflow {
+        let effects = effects::analyze_command_with_cwd(exec_tree.as_ref(), target, cwd);
+        if effects.overflow || effects.unresolved {
             command_status = worse_parse_status(command_status, CommandParseStatus::Unresolved);
         }
         apply_effect_risk(&effects.actions, &mut risk_tags, &mut risk_score);

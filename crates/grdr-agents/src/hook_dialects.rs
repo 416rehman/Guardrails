@@ -22,7 +22,7 @@ pub const HOOK_CLASSIFICATION_SCHEMA: &str = "grdr.hook-classification/v1alpha1"
 /// The `grdr-hook --agent` value that asks the shim to detect the format from the payload.
 pub const AUTO_DETECT_NAME: &str = "auto";
 
-pub const CLASSIFICATION_KEYS: [&str; 18] = [
+pub const CLASSIFICATION_KEYS: [&str; 22] = [
     "mcp_prefixes",
     "mcp_events",
     "prompt_events",
@@ -37,13 +37,17 @@ pub const CLASSIFICATION_KEYS: [&str; 18] = [
     "write_exact",
     "write_substrings",
     "write_events",
+    "read_exact",
     "read_substrings",
     "read_events",
     "net_substrings",
     "mcp_substrings",
+    "spawn_exact",
+    "skill_exact",
+    "non_tool_events",
 ];
 const REQUIRED_CLASSIFICATION_KEYS: [&str; 2] = ["session_start_events", "session_end_events"];
-const EVENT_CLASSIFICATION_KEYS: [&str; 7] = [
+const EVENT_CLASSIFICATION_KEYS: [&str; 8] = [
     "mcp_events",
     "prompt_events",
     "session_start_events",
@@ -51,6 +55,7 @@ const EVENT_CLASSIFICATION_KEYS: [&str; 7] = [
     "exec_events",
     "write_events",
     "read_events",
+    "non_tool_events",
 ];
 
 /// The facts a hook payload carries; `fields` in the classification document names the keys of each.

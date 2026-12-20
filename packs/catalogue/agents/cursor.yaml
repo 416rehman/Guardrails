@@ -50,8 +50,8 @@ hook:
   root_key: hooks
   version_field: 1
   entry_style: command-item
-  events: [beforeShellExecution, preToolUse]
-  all_events: [beforeShellExecution, preToolUse, afterShellExecution, stop]
+  events: [beforeShellExecution, preToolUse, beforeReadFile, beforeMCPExecution, beforeSubmitPrompt, afterFileEdit]
+  all_events: [beforeShellExecution, preToolUse, beforeReadFile, beforeMCPExecution, beforeSubmitPrompt, afterFileEdit, afterShellExecution, stop]
   payload_session_keys: [conversation_id]
   response_format: continue-permission
   observe_response:

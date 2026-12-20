@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+//! Static reachability check for recursive search scopes against the protected-path catalogue.
+
+use std::collections::BTreeSet;
+
+use grdr_model::{ActionClass, SecondaryAction};
+
+use crate::analyze::arg_roles::ArgumentRoleCatalog;
+use crate::analyze::cmd_cwd::{CwdState, resolve_against_cwds};
+use crate::analyze::pack_lists::{ProtectedPathCatalog, default_protected_path_catalog};
+use crate::analyze::path::canonicalize_path_lex;
+use crate::analyze::path_rules::ProtectedPathClass;
+use crate::analyze::search_glob::{expand_braces, first_reachable_probe};
+use crate::analyze::search_profiles::SearchProfile;
+
+const RECURSIVE_MARK: &str = "--recursive";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchScope {
+    pub program: String,
+    pub root: String,
+    pub globs: Vec<String>,
+    pub excludes: Vec<String>,
+    pub include_hidden: bool,
+    pub recursive: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SearchExtractOutcome {
+    NotSearch,
+    Unresolved,
+    Scopes(Vec<SearchScope>),
+}
+
+/// Evaluates an agent search tool call (`Grep`, `Glob`, `LS`) against the protected-path catalogue.
+#[must_use]
+pub fn analyze_search_tool_scope(
+    tool_name: &str,
+    root: &str,
+    globs: &[String],
+    excludes: &[String],
+    include_hidden: bool,
+    cwd: Option<&str>,
+) -> (Vec<SecondaryAction>, bool) {
+    let Ok(protected) = default_protected_path_catalog() else {
+        return (Vec::new(), true);
+    };
+    let cwds = CwdState::from_start(cwd);
+    let resolved = if root.trim().is_empty() {
+        cwds
+    } else {
+        resolve_against_cwds(&cwds, root)
+    };
+    match resolved {
+        CwdState::Unknown => (Vec::new(), true),
+        CwdState::Unspecified => {
+            if root.trim().is_empty() {
+                (Vec::new(), true)
+            } else {
+                let scope = SearchScope {
+                    program: tool_name.to_owned(),
+                    root: strip_trailing_wildcard(root),
+                    globs: globs.to_vec(),
+                    excludes: excludes.to_vec(),
+                    include_hidden,
+                    recursive: true,
+                };
+                (analyze_search_scope(&scope, protected), false)
+            }
+        }
+        CwdState::Known(roots) => {
+            let mut out = Vec::new();
+            for r in roots {
+                let scope = SearchScope {
+                    program: tool_name.to_owned(),
+                    root: strip_trailing_wildcard(&r),
+                    globs: globs.to_vec(),
+                    excludes: excludes.to_vec(),
+                    include_hidden,
+                    recursive: true,
+                };
+                out.extend(analyze_search_scope(&scope, protected));
+            }
+            (out, false)
+        }
+    }
+}
+
+pub(crate) fn extract_clause_search_scopes(
+    catalog: &ArgumentRoleCatalog,
+    name: &str,
+    args: &[String],
+    cwds: &CwdState,
+) -> SearchExtractOutcome {
+    let Some(profile) = catalog.search_profiles_named(name).find(|p| {
+        p.subcommand
+            .as_deref()
+            .is_none_or(|sub| first_operand_of(catalog, p, args).as_deref() == Some(sub))
+    }) else {
+        return SearchExtractOutcome::NotSearch;
+    };
+    let recursive = profile.recursive_by_default
+        || profile
+            .recursive_flags
+            .iter()
+            .any(|f| args.iter().any(|a| f.matches(a)));
+    if !recursive
+        || profile
+            .ignore_when_flags
+            .iter()
+            .any(|f| args.iter().any(|a| f.matches(a)))
+    {
+        return SearchExtractOutcome::NotSearch;
+    }
+
+    let include_hidden = profile.hidden_by_default
+        || profile
+            .hidden_flags
+            .iter()
+            .any(|f| args.iter().any(|a| f.matches(a)));
+    let has_pattern_flag = profile
+        .pattern_flags
+        .iter()
+        .any(|f| args.iter().any(|a| f.matches(a)));
+    let mut globs = Vec::new();
+    let mut excludes = Vec::new();
+    let mut explicit_roots = Vec::new();
+    let mut operands = Vec::new();
+    let mut after_sep = false;
+
+    let mut i = 0usize;
+    while let Some(arg) = args.get(i) {
+        if !after_sep && arg == "--" {
+            after_sep = true;
+            i = i.saturating_add(1);
+            continue;
+        }
+        if !after_sep && is_flag_token(catalog, arg) {
+            if let Some((flag_part, val)) = split_attached_value(arg) {
+                classify_flag_value(
+                    profile,
+                    flag_part,
+                    val,
+                    &mut globs,
+                    &mut excludes,
+                    &mut explicit_roots,
+                );
+                i = i.saturating_add(1);
+                continue;
+            }
+            let takes = profile.takes_value.iter().any(|f| f.matches(arg))
+                || profile.glob_flags.iter().any(|f| f.matches(arg))
+                || profile.exclude_flags.iter().any(|f| f.matches(arg))
+                || profile.root_flags.iter().any(|f| f.matches(arg))
+                || profile.pattern_flags.iter().any(|f| f.matches(arg));
+            if takes {
+                if let Some(val) = args.get(i.saturating_add(1)) {
+                    classify_flag_value(
+                        profile,
+                        arg,
+                        val,
+                        &mut globs,
+                        &mut excludes,
+                        &mut explicit_roots,
+                    );
+                }
+                i = i.saturating_add(2);
+                continue;
+            }
+            i = i.saturating_add(1);
+            continue;
+        }
+        operands.push(arg.clone());
+        i = i.saturating_add(1);
+    }
+
+    if let Some(sub) = profile.subcommand.as_deref()
+        && operands.first().map(String::as_str) == Some(sub)
+    {
+        operands.remove(0);
+    }
+    let drop_pattern_operand = (profile.skip_first_operand_if_no_pattern_flag
+        && !has_pattern_flag
+        && !operands.is_empty())
+        || (profile.skip_first_when_two_or_more_operands && operands.len() >= 2);
+    if drop_pattern_operand {
+        operands.remove(0);
+    }
+    explicit_roots.extend(operands);
+
+    let mut resolved_roots = BTreeSet::new();
+    if explicit_roots.is_empty() {
+        match cwds {
+            CwdState::Known(dirs) => resolved_roots.extend(dirs.iter().cloned()),
+            CwdState::Unknown => return SearchExtractOutcome::Unresolved,
+            CwdState::Unspecified => {
+                let _ = resolved_roots.insert(".".to_owned());
+            }
+        }
+    } else {
+        for raw_root in explicit_roots {
+            let cleaned = strip_trailing_wildcard(&raw_root);
+            if cleaned.is_empty() {
+                continue;
+            }
+            match resolve_against_cwds(cwds, &cleaned) {
+                CwdState::Known(dirs) => resolved_roots.extend(dirs),
+                CwdState::Unknown => return SearchExtractOutcome::Unresolved,
+                CwdState::Unspecified => {
+                    resolved_roots.insert(canonicalize_path_lex(&cleaned));
+                }
+            }
+        }
+    }
+
+    let scopes = resolved_roots
+        .into_iter()
+        .map(|root| SearchScope {
+            program: name.to_owned(),
+            root,
+            globs: globs.clone(),
+            excludes: excludes.clone(),
+            include_hidden,
+            recursive: true,
+        })
+        .collect();
+    SearchExtractOutcome::Scopes(scopes)
+}
+
+/// Returns at most one collapsed `file.read` probe per reachable protected-path class.
+#[must_use]
+pub fn analyze_search_scope(
+    scope: &SearchScope,
+    catalog: &ProtectedPathCatalog,
+) -> Vec<SecondaryAction> {
+    let root = canonicalize_path_lex(&scope.root);
+    let direct_classes: Vec<ProtectedPathClass> = catalog
+        .classify(&root)
+        .into_iter()
+        .filter(|c| *c != ProtectedPathClass::SessionTmp)
+        .collect();
+    let command = if scope.recursive {
+        format!("{} {RECURSIVE_MARK}", scope.program)
+    } else {
+        scope.program.clone()
+    };
+    if !direct_classes.is_empty() {
+        return vec![SecondaryAction {
+            command,
+            action_class: ActionClass::FileRead,
+            target: root,
+        }];
+    }
+    if !scope.recursive {
+        return Vec::new();
+    }
+
+    let mut positive_globs = Vec::new();
+    let mut excludes = scope.excludes.clone();
+    for raw in &scope.globs {
+        if let Some(neg) = raw.strip_prefix('!') {
+            excludes.push(neg.to_owned());
+        } else {
+            positive_globs.extend(expand_braces(raw));
+        }
+    }
+    let expanded_excludes: Vec<String> = excludes.iter().flat_map(|e| expand_braces(e)).collect();
+
+    let groups = [
+        (ProtectedPathClass::CredStore, &catalog.cred_store),
+        (ProtectedPathClass::PrivateKey, &catalog.private_key),
+        (ProtectedPathClass::AgentControl, &catalog.agent_control),
+        (ProtectedPathClass::GrdrControl, &catalog.grdr_control),
+        (ProtectedPathClass::AgentStore, &catalog.agent_store),
+        (ProtectedPathClass::BrowserStore, &catalog.browser_store),
+        (ProtectedPathClass::Autorun, &catalog.autorun),
+    ];
+    let mut probes = Vec::new();
+    for (class, rules) in groups {
+        if let Some(rep) = first_reachable_probe(
+            &root,
+            rules,
+            scope.include_hidden,
+            &positive_globs,
+            &expanded_excludes,
+        ) && catalog.classify(&rep).contains(&class)
+        {
+            probes.push(SecondaryAction {
+                command: command.clone(),
+                action_class: ActionClass::FileRead,
+                target: rep,
+            });
+        }
+    }
+    probes
+}
+
+fn strip_trailing_wildcard(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    while let Some(prefix) = s.strip_suffix("/*").or_else(|| s.strip_suffix("/**")) {
+        s = prefix.to_owned();
+    }
+    s
+}
+
+fn classify_flag_value(
+    profile: &SearchProfile,
+    flag: &str,
+    val: &str,
+    globs: &mut Vec<String>,
+    excludes: &mut Vec<String>,
+    roots: &mut Vec<String>,
+) {
+    if profile.glob_flags.iter().any(|f| f.matches(flag)) {
+        globs.push(val.to_owned());
+    } else if profile.exclude_flags.iter().any(|f| f.matches(flag)) {
+        excludes.push(val.to_owned());
+    } else if profile.root_flags.iter().any(|f| f.matches(flag)) {
+        roots.push(val.to_owned());
+    }
+}
+
+fn split_attached_value(arg: &str) -> Option<(&str, &str)> {
+    let (flag, val) = arg.split_once(['=', ':'])?;
+    (!flag.is_empty() && !val.is_empty()).then_some((flag, val))
+}
+
+fn is_flag_token(catalog: &ArgumentRoleCatalog, arg: &str) -> bool {
+    (arg.starts_with('-') && arg.len() > 1) || catalog.is_switch(arg)
+}
+
+fn first_operand_of(
+    catalog: &ArgumentRoleCatalog,
+    profile: &SearchProfile,
+    args: &[String],
+) -> Option<String> {
+    let mut i = 0usize;
+    let mut after_sep = false;
+    while let Some(arg) = args.get(i) {
+        if !after_sep && arg == "--" {
+            after_sep = true;
+            i = i.saturating_add(1);
+            continue;
+        }
+        if !after_sep && is_flag_token(catalog, arg) {
+            if !arg.contains('=') && profile.takes_value.iter().any(|f| f.matches(arg)) {
+                i = i.saturating_add(2);
+            } else {
+                i = i.saturating_add(1);
+            }
+            continue;
+        }
+        return Some(arg.to_ascii_lowercase());
+    }
+    None
+}

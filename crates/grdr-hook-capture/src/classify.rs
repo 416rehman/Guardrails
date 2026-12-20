@@ -132,6 +132,13 @@ pub fn is_shell_tool(tool_name: &str) -> bool {
 }
 
 #[must_use]
+pub fn is_skill_tool(tool_name: &str) -> bool {
+    let rules = DialectRegistry::embedded().classification;
+    let lower = tool_name.trim().to_ascii_lowercase();
+    rules.skill_exact.iter().any(|k| *k == lower)
+}
+
+#[must_use]
 pub fn classify_action(tool_name: &str, event_name: &str, url: &str) -> ActionClass {
     let rules = DialectRegistry::embedded().classification;
     let lower = tool_name.to_ascii_lowercase();
@@ -155,7 +162,12 @@ pub fn classify_action(tool_name: &str, event_name: &str, url: &str) -> ActionCl
         || rules.write_events.contains(&event_name)
     {
         ActionClass::FileWrite
-    } else if rules.read_substrings.iter().any(|s| lower.contains(*s))
+    } else if rules.spawn_exact.iter().any(|k| *k == lower)
+        || rules.skill_exact.iter().any(|k| *k == lower)
+    {
+        ActionClass::AgentSpawn
+    } else if rules.read_exact.iter().any(|k| *k == lower)
+        || rules.read_substrings.iter().any(|s| lower.contains(*s))
         || rules.read_events.contains(&event_name)
     {
         ActionClass::FileRead
