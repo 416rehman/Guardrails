@@ -32,6 +32,7 @@ pub(crate) const LOCAL_CMD_INTEL_PACKS_SYNC: &str = "intel_packs_sync";
 pub(crate) const LOCAL_CMD_SPAWN_QUARANTINED_CHILD: &str = "spawn_quarantined_child";
 pub(crate) const LOCAL_CMD_BIND_BASELINE: &str = "bind_workspace_baseline";
 pub(crate) const LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT: &str = "issue_declassification_grant";
+pub(crate) const LOCAL_CMD_RECORD_MCP_OBSERVATION: &str = "record_mcp_observation";
 
 pub(crate) const ERROR_CODE_INVALID_BUNDLE: &str = "GRDR-ENGINE-0003";
 
@@ -143,6 +144,16 @@ pub(crate) struct SpawnQuarantinedChildEnvelope {
     pub(crate) child_session_id: String,
     #[serde(default)]
     pub(crate) allowed_return_fields: BTreeMap<String, ReturnFieldSchema>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RecordMcpObservationEnvelope {
+    pub(crate) session_id: String,
+    #[serde(default)]
+    pub(crate) caller_principal: String,
+    #[serde(default)]
+    pub(crate) os_logon_session_id: Option<u32>,
+    pub(crate) labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

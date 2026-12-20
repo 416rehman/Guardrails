@@ -18,6 +18,7 @@ pub use crate::approval_frames::{AnswerApprovalFrame, ApprovalAnswer, GetApprova
 pub use crate::decision_target::{decision_target, resolved_decision_target};
 pub use crate::local_messages::{
     DaemonHealthSummary, LocalCommandKind, LocalRequestFrame, LocalResponseFrame,
+    MAX_MCP_OBS_ID_BYTES, MAX_MCP_OBS_ITEMS, MAX_MCP_OBS_METHOD_BYTES, McpObservationFrame,
     RuleModeAppliedFrame, SetRuleModeFrame, WireEnforcementMode,
 };
 pub use crate::uplink_frames::{
