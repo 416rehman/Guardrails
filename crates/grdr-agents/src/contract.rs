@@ -10,9 +10,8 @@
 use std::collections::BTreeMap;
 
 use grdr_crypto::{SigningKeypair, constant_time_eq, verify_bytes};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-
-use crate::canary::{HookHealthState, check_adapter_version_support};
 
 pub const AGENT_CONTRACT_FORMAT: &str = "grdr.agent-contract.v1";
 pub const AGENT_CONTRACT_DOMAIN: &str = "grdr.agent-contract.v1";
@@ -134,21 +133,27 @@ impl VerifiedAgentContract {
             && self.payload.checks.get("C2") == Some(&ContractCheckStatus::Passed)
     }
 
-    /// True when `observed_version` falls inside the signed contract's `min_version..=max_version`.
+    /// True when `observed_version` strictly parses as `major.minor[.patch]` inside `min_version..=max_version`.
     #[must_use]
     pub fn covers_version(&self, observed_version: Option<&str>) -> bool {
-        let (Ok(min_ver), Ok(max_ver)) = (
+        let Some(raw) = observed_version else {
+            return false;
+        };
+        let (Ok(min_ver), Ok(max_ver), Ok(cur_ver)) = (
             parse_major_minor(&self.payload.min_version),
             parse_major_minor(&self.payload.max_version),
+            parse_major_minor(raw),
         ) else {
             return false;
         };
-        check_adapter_version_support(observed_version, min_ver, Some(max_ver))
-            == HookHealthState::Configured
+        min_ver <= cur_ver && cur_ver <= max_ver
     }
 }
 
 /// Signs an agent contract payload using domain-separated Ed25519 over canonical JSON bytes.
+///
+/// External signers must emit compact UTF-8 JSON with fields in [`AgentContractPayload`]
+/// declaration order and `checks` keys sorted lexically (see `canonical_payload_bytes`).
 pub fn sign_agent_contract(
     payload: AgentContractPayload,
     key: &SigningKeypair,
@@ -179,8 +184,6 @@ pub fn verify_agent_contract_json(
             "{CODE_CONTRACT_INVALID}: contract JSON exceeds {MAX_CONTRACT_BYTES} bytes"
         ));
     }
-    grdr_core::detect::pack_sig::reject_duplicate_json_keys(contract_json)
-        .map_err(|err| format!("{CODE_CONTRACT_INVALID}: {err}"))?;
     let active_signers = grdr_core::detect::pack_sig::parse_trust_roots_toml(trust_roots_toml)
         .map_err(|err| format!("{CODE_CONTRACT_UNTRUSTED}: {err}"))?;
     verify_agent_contract_with_signers(contract_json, &active_signers, expected_agent_id)
@@ -197,6 +200,9 @@ pub fn verify_agent_contract_with_signers(
             "{CODE_CONTRACT_INVALID}: contract JSON exceeds {MAX_CONTRACT_BYTES} bytes"
         ));
     }
+    #[cfg(feature = "content-scan")]
+    grdr_core::detect::pack_sig::reject_duplicate_json_keys(contract_json)
+        .map_err(|err| format!("{CODE_CONTRACT_INVALID}: {err}"))?;
     let contract: AgentContract = serde_json::from_str(contract_json)
         .map_err(|err| format!("{CODE_CONTRACT_INVALID}: invalid contract JSON: {err}"))?;
     validate_contract_payload(&contract.payload, expected_agent_id)?;
@@ -209,10 +215,8 @@ pub fn verify_agent_contract_with_signers(
     let trusted_pub = active_signers
         .get(&contract.payload.signer_ref)
         .ok_or_else(|| {
-            format!(
-                "{CODE_CONTRACT_UNTRUSTED}: signer `{}` is not active in trust-roots.toml",
-                contract.payload.signer_ref
-            )
+            let safe_signer = sanitize_error_fragment(&contract.payload.signer_ref, 64);
+            format!("{CODE_CONTRACT_UNTRUSTED}: signer `{safe_signer}` is not active in trust-roots.toml")
         })?;
     if !constant_time_eq(
         trusted_pub.as_bytes(),
@@ -297,11 +301,11 @@ pub fn render_failure_mode_table(contracts: &[VerifiedAgentContract]) -> String 
             .join(", ");
         out.push_str(&format!(
             "| {} | {} | {} | {} to {} | {} | {} | {} |\n",
-            p.agent_id,
-            p.os,
-            p.install_route,
-            p.min_version,
-            p.max_version,
+            escape_md_cell(&p.agent_id),
+            escape_md_cell(&p.os),
+            escape_md_cell(&p.install_route),
+            escape_md_cell(&p.min_version),
+            escape_md_cell(&p.max_version),
             p.fail_mode.as_str(),
             if contract.deny_proven() { "yes" } else { "no" },
             checks,
@@ -330,7 +334,16 @@ fn validate_contract_payload(
         if val.trim().is_empty() {
             return Err(format!("{CODE_CONTRACT_INVALID}: `{name}` cannot be empty"));
         }
+        if val.chars().any(char::is_control) {
+            return Err(format!(
+                "{CODE_CONTRACT_INVALID}: `{name}` contains control characters"
+            ));
+        }
     }
+    payload
+        .generated_at
+        .parse::<Timestamp>()
+        .map_err(|_| format!("{CODE_CONTRACT_INVALID}: invalid `generated_at` timestamp"))?;
     if let Some(expected) = expected_agent_id
         && payload.agent_id != expected
     {
@@ -363,19 +376,62 @@ fn validate_contract_payload(
 }
 
 fn parse_major_minor(raw: &str) -> Result<(u32, u32), String> {
-    let mut parts = raw.trim().trim_start_matches('v').split('.');
-    let major = parts
+    let stripped = raw.strip_prefix('v').unwrap_or(raw);
+    let mut parts = stripped.split('.');
+    let major_s = parts
         .next()
-        .and_then(|s| s.parse::<u32>().ok())
-        .ok_or_else(|| format!("{CODE_CONTRACT_INVALID}: invalid version `{raw}`"))?;
-    let minor = parts
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| format!("{CODE_CONTRACT_INVALID}: invalid version"))?;
+    let minor_s = parts
         .next()
-        .and_then(|s| s.split(['-', '+']).next())
-        .and_then(|s| s.parse::<u32>().ok())
-        .ok_or_else(|| format!("{CODE_CONTRACT_INVALID}: invalid version `{raw}`"))?;
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| format!("{CODE_CONTRACT_INVALID}: invalid version"))?;
+    if let Some(patch_s) = parts.next() {
+        if patch_s.is_empty()
+            || !patch_s.bytes().all(|b| b.is_ascii_digit())
+            || parts.next().is_some()
+        {
+            return Err(format!("{CODE_CONTRACT_INVALID}: invalid version"));
+        }
+        let _patch = patch_s
+            .parse::<u32>()
+            .map_err(|_| format!("{CODE_CONTRACT_INVALID}: invalid version"))?;
+    }
+    let major = major_s
+        .parse::<u32>()
+        .map_err(|_| format!("{CODE_CONTRACT_INVALID}: invalid version"))?;
+    let minor = minor_s
+        .parse::<u32>()
+        .map_err(|_| format!("{CODE_CONTRACT_INVALID}: invalid version"))?;
     Ok((major, minor))
 }
 
+fn sanitize_error_fragment(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .take(max_chars)
+        .map(|c| if c.is_control() || c == '`' { '?' } else { c })
+        .collect()
+}
+
+fn escape_md_cell(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '|' => out.push_str("\\|"),
+            '`' => out.push_str("\\`"),
+            '\r' | '\n' => out.push(' '),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+// Canonical signature input: compact UTF-8 JSON emitted in `AgentContractPayload` field order
+// (`format`, `domain`, `agent_id`, `os`, `install_route`, `min_version`, `max_version`,
+// `fail_mode`, `layout`, `checks`, `generated_at`, `signer_ref`, `verifier_ed25519_b64`),
+// with `checks` keys sorted lexicographically by `BTreeMap` and standard JSON string escaping.
+// External non-Rust signers must serialize using this exact byte layout.
 fn canonical_payload_bytes(payload: &AgentContractPayload) -> Result<Vec<u8>, String> {
     serde_json::to_vec(payload)
         .map_err(|err| format!("{CODE_CONTRACT_INVALID}: failed serializing payload: {err}"))

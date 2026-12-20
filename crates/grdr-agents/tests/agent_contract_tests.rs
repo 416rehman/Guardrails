@@ -250,4 +250,131 @@ fn trust_roots_toml_rejects_revoked_signers_and_duplicate_keys() {
         grdr_agents::verify_agent_contract_json(&dup_json, &active_roots, Some("claude-code"))
             .unwrap_err();
     assert!(err.starts_with(CODE_CONTRACT_INVALID), "{err}");
+
+    let active_map = BTreeMap::from([("grdr-test-v1".to_owned(), kp.public_key_b64())]);
+    let err = verify_agent_contract_with_signers(&dup_json, &active_map, Some("claude-code"))
+        .unwrap_err();
+    assert!(err.starts_with(CODE_CONTRACT_INVALID), "{err}");
+}
+
+#[test]
+fn rejects_control_chars_bad_timestamps_strict_versions_and_escapes_table_and_errors() {
+    let kp = SigningKeypair::generate().unwrap();
+    let signers = BTreeMap::from([("test-signer-v1".to_owned(), kp.public_key_b64())]);
+
+    let mut ctrl_payload = sample_payload(
+        "claude\ncode",
+        "test-signer-v1",
+        &kp.public_key_b64(),
+        ContractFailMode::Closed,
+        ContractCheckStatus::Passed,
+    );
+    let err = sign_agent_contract(ctrl_payload.clone(), &kp).unwrap_err();
+    assert!(err.starts_with(CODE_CONTRACT_INVALID), "{err}");
+
+    ctrl_payload.agent_id = "claude-code".to_owned();
+    ctrl_payload.generated_at = "not-a-timestamp".to_owned();
+    let err = sign_agent_contract(ctrl_payload.clone(), &kp).unwrap_err();
+    assert!(err.starts_with(CODE_CONTRACT_INVALID), "{err}");
+
+    ctrl_payload.generated_at = "2026-12-20T00:00:00Z".to_owned();
+    for bad_version in [
+        "+1.2.0",
+        "-1.2.0",
+        "1_2.0",
+        "1.2_3",
+        "1.2.0-rc1",
+        "1.2.0+meta",
+        "1.2.3.4",
+        "vv1.2.0",
+        " 1.2.0",
+        "1.2.0\n",
+    ] {
+        let mut p = ctrl_payload.clone();
+        p.min_version = bad_version.to_owned();
+        let err = sign_agent_contract(p, &kp).unwrap_err();
+        assert!(
+            err.starts_with(CODE_CONTRACT_INVALID),
+            "{bad_version}: {err}"
+        );
+    }
+
+    let valid = sign_agent_contract(ctrl_payload.clone(), &kp).unwrap();
+    let verified = verify_agent_contract_with_signers(
+        &serde_json::to_string(&valid).unwrap(),
+        &signers,
+        Some("claude-code"),
+    )
+    .unwrap();
+    for bad_obs in [
+        "+1.5.0",
+        "1.5_0",
+        "1.5.0-pre",
+        "1.5.0+b",
+        "1.5.0.1",
+        " 1.5.0",
+    ] {
+        assert!(!verified.covers_version(Some(bad_obs)), "{bad_obs}");
+    }
+    assert!(verified.covers_version(Some("1.5")));
+    assert!(verified.covers_version(Some("v1.5.2")));
+
+    let long_signer = format!("signer-`bad`-{}", "x".repeat(80));
+    let mut bad_signer_payload = ctrl_payload;
+    bad_signer_payload.signer_ref = long_signer.clone();
+    let bad_signer = sign_agent_contract(bad_signer_payload, &kp).unwrap();
+    let err = verify_agent_contract_with_signers(
+        &serde_json::to_string(&bad_signer).unwrap(),
+        &signers,
+        Some("claude-code"),
+    )
+    .unwrap_err();
+    assert!(err.starts_with(CODE_CONTRACT_UNTRUSTED), "{err}");
+    assert!(!err.contains(&long_signer), "{err}");
+    assert!(!err.contains("`bad`"), "{err}");
+
+    let md_payload = sample_payload(
+        "agent|pipe`tick",
+        "test-signer-v1",
+        &kp.public_key_b64(),
+        ContractFailMode::Closed,
+        ContractCheckStatus::Passed,
+    );
+    let md_signed = sign_agent_contract(md_payload, &kp).unwrap();
+    let md_verified = verify_agent_contract_with_signers(
+        &serde_json::to_string(&md_signed).unwrap(),
+        &signers,
+        None,
+    )
+    .unwrap();
+    let table = render_failure_mode_table(&[md_verified]);
+    assert!(table.contains(r"agent\|pipe\`tick"), "{table}");
+}
+
+#[cfg(feature = "content-scan")]
+#[test]
+fn repo_catalogue_contracts_verify_against_trust_roots() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let contracts_dir = root.join("packs/catalogue/contracts");
+    if !contracts_dir.is_dir() {
+        return;
+    }
+    let trust_roots_toml =
+        std::fs::read_to_string(root.join("packs/trust-roots.toml")).expect("read trust-roots");
+    for entry in std::fs::read_dir(&contracts_dir).expect("read contracts dir") {
+        let path = entry.expect("contract dir entry").path();
+        assert_eq!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("json"),
+            "unexpected non-json file in packs/catalogue/contracts: {}",
+            path.display()
+        );
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .expect("utf-8 contract stem");
+        let raw = std::fs::read_to_string(&path).expect("read contract json");
+        grdr_agents::verify_agent_contract_json(&raw, &trust_roots_toml, Some(stem))
+            .unwrap_or_else(|err| panic!("contract {} failed verification: {err}", path.display()));
+    }
 }
