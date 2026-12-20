@@ -208,7 +208,7 @@ fn try_clone_into_blobs(
         return Ok(CloneAttempt::SourceChanged);
     }
     let tmp_path = blobs.dir().join(temp_name(BLOB_TEMP_PREFIX)?);
-    let mut tmp = super::blobs::create_new_private(&tmp_path)
+    let mut tmp = super::blobs::create_new_private_rw(&tmp_path)
         .map_err(|err| io_error("create", &tmp_path, &err))?;
     let mut guard = TempFileGuard::new(tmp_path.clone());
     if rustix::fs::ioctl_ficlone(&tmp, &src).is_err() {

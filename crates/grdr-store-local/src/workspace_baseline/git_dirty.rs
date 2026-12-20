@@ -17,13 +17,15 @@ use std::time::{Duration, Instant};
 
 use super::paths::{path_key, validate_baseline_rel_path};
 use super::scan::MAX_SCAN_DEPTH;
-use crate::fs_hardening::{is_symlink_or_reparse, read_bounded_nofollow};
+use crate::fs_hardening::{is_symlink_or_reparse, open_nofollow_read};
 
 const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 const GIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
-const MAX_GIT_CONFIG_BYTES: usize = 262_144;
+const MAX_GIT_CONFIG_BYTES: u64 = 262_144;
+const MAX_GIT_CONFIG_LIST_BYTES: u64 = 262_144;
 const STREAM_CHUNK_BYTES: usize = 8_192;
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+const SAFE_CONFIG_CWD: &str = if cfg!(windows) { r"C:\" } else { "/" };
 
 /// Result of inspecting `root` as a git work tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,20 +44,24 @@ enum GitMarker {
     Unsafe,
 }
 
-struct StreamParser {
-    keys: BTreeSet<String>,
+trait FieldSink: Send + 'static {
+    type Output: Send + 'static;
+    fn push_field(&mut self, field: &[u8]) -> bool;
+    fn finish(self) -> Option<Self::Output>;
+}
+
+struct StreamReader<S> {
+    sink: S,
     pending: Vec<u8>,
-    expecting_orig: bool,
     total_bytes: u64,
     max_bytes: u64,
 }
 
-impl StreamParser {
-    fn new(max_bytes: u64) -> Self {
+impl<S: FieldSink> StreamReader<S> {
+    fn new(sink: S, max_bytes: u64) -> Self {
         Self {
-            keys: BTreeSet::new(),
+            sink,
             pending: Vec::new(),
-            expecting_orig: false,
             total_bytes: 0,
             max_bytes,
         }
@@ -70,14 +76,18 @@ impl StreamParser {
         }
         let mut rest = chunk;
         while let Some(pos) = rest.iter().position(|&b| b == 0) {
-            if let Some(before) = rest.get(..pos) {
-                if self.pending.is_empty() {
-                    self.process_field(before);
-                } else {
-                    self.pending.extend_from_slice(before);
-                    let field = std::mem::take(&mut self.pending);
-                    self.process_field(&field);
-                }
+            let Some(before) = rest.get(..pos) else {
+                return false;
+            };
+            let ok = if self.pending.is_empty() {
+                self.sink.push_field(before)
+            } else {
+                self.pending.extend_from_slice(before);
+                let field = std::mem::take(&mut self.pending);
+                self.sink.push_field(&field)
+            };
+            if !ok {
+                return false;
             }
             rest = rest.get(pos.saturating_add(1)..).unwrap_or(&[]);
         }
@@ -87,55 +97,110 @@ impl StreamParser {
         true
     }
 
-    fn finish(mut self) -> BTreeSet<String> {
+    fn finish(mut self) -> Option<S::Output> {
         if !self.pending.is_empty() {
             let field = std::mem::take(&mut self.pending);
-            self.process_field(&field);
+            if !self.sink.push_field(&field) {
+                return None;
+            }
         }
-        self.keys
+        self.sink.finish()
     }
+}
 
-    fn process_field(&mut self, field: &[u8]) {
+struct PorcelainSink {
+    keys: BTreeSet<String>,
+    expecting_orig: bool,
+}
+
+impl PorcelainSink {
+    fn new() -> Self {
+        Self {
+            keys: BTreeSet::new(),
+            expecting_orig: false,
+        }
+    }
+}
+
+impl FieldSink for PorcelainSink {
+    type Output = BTreeSet<String>;
+
+    fn push_field(&mut self, field: &[u8]) -> bool {
         if self.expecting_orig {
             insert_valid_key(&mut self.keys, field);
             self.expecting_orig = false;
-            return;
+            return true;
         }
         if field.len() < 4 {
-            return;
+            return true;
         }
         let (Some(&x), Some(&y), Some(&sep)) = (field.first(), field.get(1), field.get(2)) else {
-            return;
+            return true;
         };
         if sep != b' ' {
-            return;
+            return true;
         }
         // Per git-status(1) porcelain v1 -z, only the X column marks rename/copy with a paired orig path.
         let is_rename_or_copy = matches!(x, b'R' | b'C');
         if (x == b'!' && y == b'!') || (x == b' ' && y == b' ') {
             self.expecting_orig = is_rename_or_copy;
-            return;
+            return true;
         }
         if let Some(path_bytes) = field.get(3..) {
             insert_valid_key(&mut self.keys, path_bytes);
         }
         self.expecting_orig = is_rename_or_copy;
+        true
+    }
+
+    fn finish(self) -> Option<Self::Output> {
+        Some(self.keys)
+    }
+}
+
+struct ConfigSafetySink {
+    unsafe_found: bool,
+}
+
+impl FieldSink for ConfigSafetySink {
+    type Output = bool;
+
+    fn push_field(&mut self, field: &[u8]) -> bool {
+        let key_bytes = field.split(|&b| b == b'\n').next().unwrap_or(field);
+        let Ok(key) = std::str::from_utf8(key_bytes) else {
+            self.unsafe_found = true;
+            return false;
+        };
+        let lower = key.to_ascii_lowercase();
+        if lower.starts_with("filter.")
+            || lower.starts_with("include.")
+            || lower.starts_with("includeif.")
+            || lower == "core.worktree"
+        {
+            self.unsafe_found = true;
+            return false;
+        }
+        true
+    }
+
+    fn finish(self) -> Option<Self::Output> {
+        Some(!self.unsafe_found)
     }
 }
 
 /// Inspects `root` and, when a safe git work tree is present, streams
 /// `git status --porcelain=v1 -z --untracked-files=all --no-optional-locks`.
 pub(crate) fn git_unrecoverable_keys(root: &Path, max_output_bytes: u64) -> GitStatusOutcome {
-    match inspect_git_marker(root) {
+    let git_bin = resolve_trusted_git();
+    match inspect_git_marker(root, git_bin.as_deref()) {
         GitMarker::None => return GitStatusOutcome::NotAGitRepo,
         GitMarker::Unsafe => return GitStatusOutcome::UnavailableOrUnsafe,
         GitMarker::Repo => {}
     }
-    let Some(git_bin) = resolve_trusted_git() else {
+    let Some(git_bin) = git_bin else {
         return GitStatusOutcome::UnavailableOrUnsafe;
     };
-    let mut cmd = Command::new(git_bin);
-    sanitize_git_env(&mut cmd);
+    let mut cmd = base_git_command(&git_bin);
     cmd.arg("-C")
         .arg(root)
         .arg("--no-optional-locks")
@@ -156,14 +221,22 @@ pub(crate) fn git_unrecoverable_keys(root: &Path, max_output_bytes: u64) -> GitS
             "-z",
             "--untracked-files=all",
         ]);
-    match run_bounded_command(cmd, max_output_bytes, GIT_STATUS_TIMEOUT) {
+    match run_bounded_command(
+        cmd,
+        None,
+        PorcelainSink::new(),
+        max_output_bytes,
+        GIT_STATUS_TIMEOUT,
+    ) {
         Some(keys) => GitStatusOutcome::GitWorkTree(keys),
         None => GitStatusOutcome::UnavailableOrUnsafe,
     }
 }
 
-fn sanitize_git_env(cmd: &mut Command) {
-    sanitize_git_env_from(cmd, std::env::vars_os());
+fn base_git_command(git_bin: &Path) -> Command {
+    let mut cmd = Command::new(git_bin);
+    sanitize_git_env_from(&mut cmd, std::env::vars_os());
+    cmd
 }
 
 fn sanitize_git_env_from(
@@ -189,18 +262,26 @@ fn sanitize_git_env_from(
 #[cfg(unix)]
 fn resolve_trusted_git() -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
-    for candidate in ["/usr/bin/git", "/bin/git", "/usr/local/bin/git"] {
+    for candidate in ["/usr/bin/git", "/bin/git"] {
         let path = Path::new(candidate);
-        let Ok(meta) = fs::symlink_metadata(path) else {
+        let Some(parent) = path.parent() else {
             continue;
         };
-        let mode = meta.mode();
-        if !is_symlink_or_reparse(&meta)
+        let (Ok(parent_meta), Ok(meta)) =
+            (fs::symlink_metadata(parent), fs::symlink_metadata(path))
+        else {
+            continue;
+        };
+        let parent_safe = !is_symlink_or_reparse(&parent_meta)
+            && parent_meta.is_dir()
+            && parent_meta.uid() == 0
+            && (parent_meta.mode() & 0o022) == 0;
+        let bin_safe = !is_symlink_or_reparse(&meta)
             && meta.is_file()
             && meta.uid() == 0
-            && (mode & 0o022) == 0
-            && (mode & 0o111) != 0
-        {
+            && (meta.mode() & 0o022) == 0
+            && (meta.mode() & 0o111) != 0;
+        if parent_safe && bin_safe {
             return Some(path.to_path_buf());
         }
     }
@@ -209,27 +290,24 @@ fn resolve_trusted_git() -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn resolve_trusted_git() -> Option<PathBuf> {
-    let drive = std::env::var("SystemDrive")
-        .ok()
-        .filter(|d| {
-            let b = d.as_bytes();
-            b.len() == 2
-                && b.first().is_some_and(u8::is_ascii_alphabetic)
-                && b.get(1) == Some(&b':')
-        })
-        .unwrap_or_else(|| "C:".to_owned());
+    use crate::fs_hardening::ensure_ancestors_safe;
+    // Do not read inherited SystemDrive/ProgramFiles env vars; probe only fixed system paths.
     let candidates = [
-        format!(r"{drive}\Program Files\Git\cmd\git.exe"),
-        format!(r"{drive}\Program Files\Git\mingw64\bin\git.exe"),
-        format!(r"{drive}\Program Files (x86)\Git\cmd\git.exe"),
+        r"C:\Program Files\Git\mingw64\bin\git.exe",
+        r"C:\Program Files\Git\cmd\git.exe",
+        r"C:\Program Files (x86)\Git\mingw64\bin\git.exe",
+        r"C:\Program Files (x86)\Git\cmd\git.exe",
     ];
     for candidate in candidates {
-        let path = PathBuf::from(candidate);
-        let Ok(meta) = fs::symlink_metadata(&path) else {
+        let path = Path::new(candidate);
+        if ensure_ancestors_safe(path).is_err() {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(path) else {
             continue;
         };
         if !is_symlink_or_reparse(&meta) && meta.is_file() {
-            return Some(path);
+            return Some(path.to_path_buf());
         }
     }
     None
@@ -240,7 +318,7 @@ fn resolve_trusted_git() -> Option<PathBuf> {
     None
 }
 
-fn inspect_git_marker(root: &Path) -> GitMarker {
+fn inspect_git_marker(root: &Path, git_bin: Option<&Path>) -> GitMarker {
     let mut current = Some(root);
     let mut steps: usize = 0;
     while let Some(dir) = current {
@@ -254,7 +332,7 @@ fn inspect_git_marker(root: &Path) -> GitMarker {
                 if is_symlink_or_reparse(&meta) || !meta.is_dir() {
                     return GitMarker::Unsafe;
                 }
-                return inspect_git_dir(&candidate);
+                return inspect_git_dir(&candidate, git_bin);
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 current = dir.parent();
@@ -265,7 +343,7 @@ fn inspect_git_marker(root: &Path) -> GitMarker {
     GitMarker::None
 }
 
-fn inspect_git_dir(git_dir: &Path) -> GitMarker {
+fn inspect_git_dir(git_dir: &Path, git_bin: Option<&Path>) -> GitMarker {
     match fs::symlink_metadata(git_dir.join("commondir")) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         _ => return GitMarker::Unsafe,
@@ -285,71 +363,62 @@ fn inspect_git_dir(git_dir: &Path) -> GitMarker {
     if !head_ok || !objects_ok {
         return GitMarker::None;
     }
+    let Some(git_bin) = git_bin else {
+        return GitMarker::Unsafe;
+    };
     for name in ["config", "config.worktree"] {
-        if !git_config_is_safe(&git_dir.join(name)) {
+        if !git_config_is_safe(git_bin, &git_dir.join(name)) {
             return GitMarker::Unsafe;
         }
     }
     GitMarker::Repo
 }
 
-fn git_config_is_safe(path: &Path) -> bool {
-    match fs::symlink_metadata(path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => true,
-        Err(_) => false,
-        Ok(meta) if is_symlink_or_reparse(&meta) || !meta.is_file() => false,
-        Ok(_) => {
-            let Ok(bytes) = read_bounded_nofollow(path, MAX_GIT_CONFIG_BYTES) else {
-                return false;
-            };
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                return false;
-            };
-            !has_unsafe_git_config(text)
-        }
+/// Validates a repo config file via `git config --file - --no-includes --list -z` reading from
+/// an `open_nofollow_read` descriptor so there is no path TOCTOU, no `\\?\` path issue on Windows,
+/// and no hand-rolled INI parser differential.
+fn git_config_is_safe(git_bin: &Path, path: &Path) -> bool {
+    let file = match open_nofollow_read(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if is_symlink_or_reparse(&meta) || !meta.is_file() || meta.len() > MAX_GIT_CONFIG_BYTES {
+        return false;
     }
+    let mut cmd = base_git_command(git_bin);
+    cmd.current_dir(SAFE_CONFIG_CWD)
+        .env("GIT_CEILING_DIRECTORIES", SAFE_CONFIG_CWD)
+        .args(["config", "--file", "-", "--no-includes", "--list", "-z"]);
+    run_bounded_command(
+        cmd,
+        Some(file),
+        ConfigSafetySink {
+            unsafe_found: false,
+        },
+        MAX_GIT_CONFIG_LIST_BYTES,
+        GIT_STATUS_TIMEOUT,
+    )
+    .unwrap_or(false)
 }
 
-/// Rejects git config files containing `filter`, `include`, `includeIf`, or `core.worktree`.
-fn has_unsafe_git_config(text: &str) -> bool {
-    let mut section = String::new();
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if let Some(after_open) = line.strip_prefix('[') {
-            let name_end = after_open
-                .find(|c: char| c.is_whitespace() || c == '"' || c == ']')
-                .unwrap_or(after_open.len());
-            let name = after_open
-                .get(..name_end)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if name.is_empty() || matches!(name.as_str(), "filter" | "include" | "includeif") {
-                return true;
-            }
-            section = name;
-            continue;
-        }
-        if section == "core"
-            && let Some((key, _)) = line.split_once('=')
-            && key.trim().eq_ignore_ascii_case("worktree")
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn run_bounded_command(
+fn run_bounded_command<S: FieldSink>(
     mut cmd: Command,
+    stdin_file: Option<fs::File>,
+    sink: S,
     max_output_bytes: u64,
     timeout: Duration,
-) -> Option<BTreeSet<String>> {
+) -> Option<S::Output> {
     let deadline = Instant::now().checked_add(timeout)?;
+    let stdin = match stdin_file {
+        Some(file) => Stdio::from(file),
+        None => Stdio::null(),
+    };
     let mut child = cmd
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -357,11 +426,11 @@ fn run_bounded_command(
     let stdout = child.stdout.take()?;
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
-        let parsed = read_porcelain_z_bounded(stdout, max_output_bytes);
+        let parsed = read_stream_bounded(stdout, sink, max_output_bytes);
         let _ = tx.send(parsed);
     });
-    let keys = match rx.recv_timeout(timeout) {
-        Ok(Some(keys)) => keys,
+    let output = match rx.recv_timeout(timeout) {
+        Ok(Some(output)) => output,
         Ok(None) | Err(_) => {
             let _ = child.kill();
             let _ = child.wait();
@@ -370,7 +439,7 @@ fn run_bounded_command(
     };
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success().then_some(keys),
+            Ok(Some(status)) => return status.success().then_some(output),
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
@@ -388,18 +457,19 @@ fn run_bounded_command(
     }
 }
 
-fn read_porcelain_z_bounded<R: Read>(
+fn read_stream_bounded<R: Read, S: FieldSink>(
     mut reader: R,
+    sink: S,
     max_output_bytes: u64,
-) -> Option<BTreeSet<String>> {
-    let mut parser = StreamParser::new(max_output_bytes);
+) -> Option<S::Output> {
+    let mut stream = StreamReader::new(sink, max_output_bytes);
     let mut buf = [0u8; STREAM_CHUNK_BYTES];
     loop {
         match reader.read(&mut buf) {
-            Ok(0) => return Some(parser.finish()),
+            Ok(0) => return stream.finish(),
             Ok(n) => {
                 let chunk = buf.get(..n)?;
-                if !parser.push_chunk(chunk) {
+                if !stream.push_chunk(chunk) {
                     drop(reader);
                     return None;
                 }
@@ -408,14 +478,6 @@ fn read_porcelain_z_bounded<R: Read>(
             Err(_) => return None,
         }
     }
-}
-
-/// Parses `git status --porcelain=v1 -z` output into validated, case-normalized path keys.
-#[cfg(test)]
-pub(crate) fn parse_porcelain_z(bytes: &[u8]) -> BTreeSet<String> {
-    let mut parser = StreamParser::new(u64::MAX);
-    let _ = parser.push_chunk(bytes);
-    parser.finish()
 }
 
 fn insert_valid_key(keys: &mut BTreeSet<String>, path_bytes: &[u8]) {
@@ -430,6 +492,12 @@ fn insert_valid_key(keys: &mut BTreeSet<String>, path_bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_porcelain_z(bytes: &[u8]) -> BTreeSet<String> {
+        let mut reader = StreamReader::new(PorcelainSink::new(), u64::MAX);
+        assert!(reader.push_chunk(bytes));
+        reader.finish().unwrap_or_default()
+    }
 
     #[test]
     fn porcelain_z_extracts_modified_staged_untracked_and_renames_only() {
@@ -455,16 +523,34 @@ mod tests {
     }
 
     #[test]
-    fn unsafe_git_config_is_rejected() {
-        assert!(has_unsafe_git_config("[filter \"lfs\"]\n\tclean = evil\n"));
-        assert!(has_unsafe_git_config("[INCLUDE]\n\tpath = /tmp/x\n"));
-        assert!(has_unsafe_git_config(
-            "[includeIf \"gitdir:x\"]\n\tpath = y\n"
-        ));
-        assert!(has_unsafe_git_config("[core]\n\tworktree = /tmp/outside\n"));
-        assert!(!has_unsafe_git_config(
-            "[core]\n\trepositoryformatversion = 0\n"
-        ));
+    fn git_config_parser_rejects_all_bypass_payloads() {
+        let Some(git_bin) = resolve_trusted_git() else {
+            return;
+        };
+        let base = std::env::temp_dir().join(format!("grdr-wb-cfg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        assert!(fs::create_dir_all(&base).is_ok());
+
+        let payloads = [
+            "\u{feff}[filter \"x\"]\n\tclean = evil\n",
+            "[filter.x]\n\tclean = evil\n",
+            "[foo][filter \"x\"]\n\tclean = evil\n",
+            "[core] worktree = /tmp/outside\n",
+            "[INCLUDE]\n\tpath = /tmp/x\n",
+            "[includeIf \"gitdir:x\"]\n\tpath = y\n",
+        ];
+        for (idx, body) in payloads.iter().enumerate() {
+            let cfg_path = base.join(format!("bad-{idx}.cfg"));
+            assert!(fs::write(&cfg_path, body).is_ok());
+            assert!(
+                !git_config_is_safe(&git_bin, &cfg_path),
+                "case {idx}: {body:?}"
+            );
+        }
+        let ok_path = base.join("ok.cfg");
+        assert!(fs::write(&ok_path, "[core]\n\trepositoryformatversion = 0\n").is_ok());
+        assert!(git_config_is_safe(&git_bin, &ok_path));
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -503,7 +589,7 @@ mod tests {
         let mut cmd = Command::new(git_bin);
         cmd.arg("--help");
         let start = Instant::now();
-        let out = run_bounded_command(cmd, 64, Duration::from_secs(5));
+        let out = run_bounded_command(cmd, None, PorcelainSink::new(), 64, Duration::from_secs(5));
         assert!(out.is_none());
         assert!(start.elapsed() < Duration::from_secs(3));
     }

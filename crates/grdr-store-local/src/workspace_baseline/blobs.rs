@@ -66,8 +66,20 @@ pub(super) fn temp_name(prefix: &str) -> Result<String, BaselineError> {
 }
 
 pub(super) fn create_new_private(path: &Path) -> io::Result<File> {
+    create_new_private_with_read(path, false)
+}
+
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "sparc", target_arch = "sparc64"))
+))]
+pub(super) fn create_new_private_rw(path: &Path) -> io::Result<File> {
+    create_new_private_with_read(path, true)
+}
+
+fn create_new_private_with_read(path: &Path, read: bool) -> io::Result<File> {
     let mut opts = OpenOptions::new();
-    opts.create_new(true).write(true);
+    opts.create_new(true).read(read).write(true);
     #[cfg(unix)]
     {
         opts.mode(0o600);
