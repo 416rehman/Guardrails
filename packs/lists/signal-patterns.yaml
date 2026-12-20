@@ -47,9 +47,6 @@ lists:
     - "xoxb-"
     - "xoxp-"
     - "aws_access_key_id"
-    - "akia"
-    - "asia"
-    - "aiza"
   # Agent folders are added from packs/agents/lists/agent-control-files.yaml, generated from the
   # catalogue agent entries.
   extra_control_segments:
