@@ -1,0 +1,21 @@
+# Generated from dist.toml by deploy/release/release_tools.py render-default-install-config.
+# Do not edit by hand; change dist.toml and regenerate.
+
+[endpoints]
+docs_origin = "https://416rehman.github.io/Guardrails"
+status_origin = ""
+enrol_origin = ""
+telemetry_origin = ""
+
+[updates]
+channel = "stable"
+sources = [
+  "https://416rehman.github.io/Guardrails/tuf",
+  "https://github.com/416rehman/Guardrails/releases/download",
+  "https://cdn.jsdelivr.net/gh/416rehman/Guardrails@tuf",
+]
+
+[trust]
+initial_root_path = "deploy/release/tuf/1.root.json"
+trusted_root_path = "deploy/release/sigstore/trusted_root.json"
+linux_pgp_keyring_path = ""

@@ -175,14 +175,12 @@ pub fn resolve_update_origins(
     let dist = load_embedded_dist_manifest().map_err(|e| UplinkError::InvalidEndpoint {
         detail: format!("load embedded dist.toml update sources: {e}"),
     })?;
-    let mut vendor_sources = dist.update_sources;
-    vendor_sources.sort_by_key(|s| s.priority);
-    for src in vendor_sources {
+    for src in dist.update_sources_by_priority() {
         let role_base = src.uri.trim_end_matches('/');
         if !out.iter().any(|existing| existing.uri == role_base) {
             out.push(UpdateOriginSpec {
                 kind: UpdateOriginKind::Vendor,
-                id: src.id,
+                id: src.id.clone(),
                 uri: role_base.to_owned(),
                 resolved_ips: Vec::new(),
             });

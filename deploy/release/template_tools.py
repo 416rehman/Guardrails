@@ -23,6 +23,7 @@ from component_tools import (
     ROOT,
     bundle_tag_for_version,
     confine_repo_path as _confine_repo_path,
+    dist_targets_origin,
     load_components_config,
     sha256_file,
     support_triple_map,
@@ -108,9 +109,7 @@ def render_user_install(
     if not namespace or not display_name or not unit_prefix:
         raise ValueError("brand contract must define namespace, display name, and linux_systemd_unit_prefix")
 
-    release_origin = str(dist.get("endpoints", {}).get("release_origin", "")).strip().rstrip("/")
-    if not release_origin:
-        raise ValueError("distribution config missing [endpoints].release_origin")
+    release_origin = dist_targets_origin(dist)
     oidc = _extract_dist_oidc(dist, root=None if dist_path is not None else root)
     parsed_origin = urlsplit(release_origin)
     origin_base = (
@@ -312,9 +311,9 @@ def render_homebrew_formula(
 
     tap_slug = str(dist.get("registries", {}).get("homebrew_tap", "")).strip()
     homebrew_tap_github_repo(tap_slug)
-    release_origin = str(dist.get("endpoints", {}).get("release_origin", "")).strip()
+    release_origin = dist_targets_origin(dist)
     if not release_origin.startswith("https://"):
-        raise ValueError(f"dist.toml endpoints.release_origin must use https://: {release_origin!r}")
+        raise ValueError(f"dist.toml targets update source must use https://: {release_origin!r}")
 
     identity = brand.get("identity", {})
     links = brand.get("links", {})
@@ -372,6 +371,72 @@ def render_homebrew_formula(
     if unresolved:
         raise ValueError(f"unsubstituted template placeholders in Homebrew formula: {unresolved}")
 
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, "utf-8", newline="\n")
+    return rendered
+
+
+def render_default_install_config(
+    dist_path: Path = DEFAULT_DIST_TOML,
+    out_path: Path | None = None,
+) -> str:
+    dist = tomllib.loads(dist_path.read_text("utf-8"))
+    if dist.get("schema") != "grdr.dist.v1alpha1":
+        raise ValueError(f"unsupported dist.toml schema: {dist.get('schema')!r}")
+    if dist.get("phone_home") is not False:
+        raise ValueError("dist.toml violates P16 invariant: phone_home must remain false")
+    channel = str(dist.get("channel_default", "")).strip()
+    if not channel:
+        raise ValueError("dist.toml channel_default must be non-empty")
+
+    dist_targets_origin(dist)
+    endpoints = dist.get("endpoints", {})
+    raw_sources = dist.get("updates", {}).get("sources", [])
+    ordered = sorted(raw_sources, key=lambda s: int(s.get("priority", 100)))
+    seen_origins: set[str] = set()
+    source_uris: list[str] = []
+    for src in ordered:
+        uri = str(src.get("uri", "")).strip()
+        if not uri:
+            raise ValueError("dist.toml updates.sources entry missing uri")
+        key = uri.rstrip("/").lower()
+        if key in seen_origins:
+            raise ValueError(f"dist.toml origin appears twice: {uri}")
+        seen_origins.add(key)
+        source_uris.append(uri)
+
+    endpoint_fields = ("docs_origin", "status_origin", "enrol_origin", "telemetry_origin")
+    endpoint_values: list[tuple[str, str]] = []
+    for field in endpoint_fields:
+        val = str(endpoints.get(field, "")).strip()
+        if val:
+            key = val.rstrip("/").lower()
+            if key in seen_origins:
+                raise ValueError(f"dist.toml origin appears twice: {val}")
+            seen_origins.add(key)
+        endpoint_values.append((field, val))
+
+    trust = dist.get("trust", {})
+    trust_fields = ("initial_root_path", "trusted_root_path", "linux_pgp_keyring_path")
+    lines = [
+        "# Generated from dist.toml by deploy/release/release_tools.py render-default-install-config.",
+        "# Do not edit by hand; change dist.toml and regenerate.",
+        "",
+        "[endpoints]",
+        *(f"{field} = {json.dumps(val)}" for field, val in endpoint_values),
+        "",
+        "[updates]",
+        f"channel = {json.dumps(channel)}",
+        "sources = [",
+        *(f"  {json.dumps(uri)}," for uri in source_uris),
+        "]",
+        "",
+        "[trust]",
+        *(f"{field} = {json.dumps(str(trust.get(field, '')).strip())}" for field in trust_fields),
+        "",
+    ]
+    rendered = "\n".join(lines)
     if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(rendered, "utf-8", newline="\n")

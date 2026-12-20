@@ -55,6 +55,7 @@ const REQUIRED_FILES = [
   "deploy/helm/grdr-node-sensor/Chart.yaml",
   "deploy/helm/grdr-node-sensor/values.yaml",
   "deploy/helm/grdr-node-sensor/values.schema.json",
+  "deploy/packaging/install.toml",
   "deploy/packaging/systemd/sysusers.d/grdr.conf",
   "deploy/packaging/systemd/sysusers.d/grdr-server.conf",
   "deploy/packaging/systemd/grdr-daemon.service",
@@ -230,10 +231,17 @@ for sec in ["endpoint", "packs", "uplink", "retry", "server"]:
 dist = tomls["deploy/release/dist.toml"]
 assert dist["phone_home"] is False
 assert len(dist["updates"]["sources"]) >= 2
+dup_endpoint_keys = {"release_origin", "tuf_metadata_origin", "mirror_cdn_origin"} & set(dist.get("endpoints", {}))
+assert not dup_endpoint_keys, f"dist.toml [endpoints] duplicates update origins: {sorted(dup_endpoint_keys)}"
 for trust_key in ("initial_root_path", "trusted_root_path"):
     trust_file = Path(dist["trust"][trust_key])
     assert trust_file.is_file(), f"dist.toml trust.{trust_key} names {trust_file}, which does not exist"
     json.loads(trust_file.read_text("utf-8"))
+sys.path.insert(0, str(Path("deploy/release").resolve()))
+from template_tools import render_default_install_config
+expected_install = render_default_install_config(Path("deploy/release/dist.toml"))
+actual_install = Path("deploy/packaging/install.toml").read_text("utf-8").replace("\\r\\n", "\\n")
+assert actual_install == expected_install, "deploy/packaging/install.toml is stale; run release_tools.py render-default-install-config --out deploy/packaging/install.toml"
 
 support = tomls["contracts/support.toml"]
 assert support["platform"]["databases"]["postgresql_major"] == 18

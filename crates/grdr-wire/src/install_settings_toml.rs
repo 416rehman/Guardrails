@@ -16,7 +16,8 @@ use crate::install_settings::{InstallNetworkMode, InstallSettings};
 pub fn parse_install_toml(raw: &str) -> InstallSettings {
     let mut cfg = InstallSettings::default();
     let mut section = String::new();
-    for raw_line in raw.lines() {
+    let mut lines = raw.lines();
+    while let Some(raw_line) = lines.next() {
         let line = strip_toml_comment(raw_line).trim();
         if line.is_empty() {
             continue;
@@ -29,8 +30,21 @@ pub fn parse_install_toml(raw: &str) -> InstallSettings {
             continue;
         };
         let key = lhs.trim().to_ascii_lowercase();
-        let val = rhs.trim();
-        apply_install_kv(&mut cfg, &section, &key, val);
+        let mut val = rhs.trim().to_owned();
+        if val.starts_with('[') && array_bracket_depth(&val) > 0 {
+            for next_raw in lines.by_ref() {
+                let next_clean = strip_toml_comment(next_raw).trim();
+                if next_clean.is_empty() {
+                    continue;
+                }
+                val.push(' ');
+                val.push_str(next_clean);
+                if array_bracket_depth(&val) == 0 {
+                    break;
+                }
+            }
+        }
+        apply_install_kv(&mut cfg, &section, &key, &val);
     }
     cfg
 }
@@ -144,15 +158,27 @@ fn apply_install_kv(cfg: &mut InstallSettings, section: &str, key: &str, val: &s
                 cfg.update_sources = items;
             }
         }
-        ("updates", "project_root") | ("updates", "project_root_path") => {
-            if let Some(s) = unquote_toml(val)
-                && !s.trim().is_empty()
-            {
-                cfg.project_root_path = Some(PathBuf::from(s.trim()));
+        ("updates", "project_root")
+        | ("updates", "project_root_path")
+        | ("trust", "initial_root_path") => {
+            if let Some(s) = unquote_toml(val) {
+                let trimmed = s.trim();
+                if is_safe_path_str(trimmed) {
+                    cfg.project_root_path = Some(PathBuf::from(trimmed));
+                }
+            }
+        }
+        ("trust", "trusted_root_path") => {
+            if let Some(s) = unquote_toml(val) {
+                let trimmed = s.trim();
+                if is_safe_path_str(trimmed) {
+                    cfg.trusted_root_path = Some(PathBuf::from(trimmed));
+                }
             }
         }
         ("updates", "pgp_keyring")
         | ("updates", "pgp_keyring_path")
+        | ("trust", "linux_pgp_keyring_path")
         | ("" | "install", "pgp_keyring")
         | ("" | "install", "pgp_keyring_path")
         | ("" | "install", "updates.pgp_keyring")
@@ -163,6 +189,18 @@ fn apply_install_kv(cfg: &mut InstallSettings, section: &str, key: &str, val: &s
                     cfg.pgp_keyring_path = Some(PathBuf::from(trimmed));
                 }
             }
+        }
+        ("endpoints", "docs_origin") => {
+            cfg.endpoints.docs_origin = non_empty_unquoted(val);
+        }
+        ("endpoints", "status_origin") => {
+            cfg.endpoints.status_origin = non_empty_unquoted(val);
+        }
+        ("endpoints", "enrol_origin") => {
+            cfg.endpoints.enrol_origin = non_empty_unquoted(val);
+        }
+        ("endpoints", "telemetry_origin") => {
+            cfg.endpoints.telemetry_origin = non_empty_unquoted(val);
         }
         ("network", "mode") | ("" | "install", "network.mode") => {
             if let Some(s) = unquote_toml(val) {
@@ -213,15 +251,83 @@ fn unquote_toml(val: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn non_empty_unquoted(val: &str) -> Option<String> {
+    unquote_toml(val)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn array_bracket_depth(raw: &str) -> usize {
+    let mut depth: usize = 0;
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for ch in raw.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else if ch == '"' {
+            in_double = true;
+        } else if ch == '\'' {
+            in_single = true;
+        } else if ch == '[' {
+            depth = depth.saturating_add(1);
+        } else if ch == ']' {
+            depth = depth.saturating_sub(1);
+        }
+    }
+    depth
+}
+
 fn parse_toml_string_array(val: &str) -> Vec<String> {
     let trimmed = val.trim();
     let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
         return Vec::new();
     };
-    inner
-        .split(',')
-        .filter_map(unquote_toml)
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .collect()
+    let mut out = Vec::new();
+    let mut start: usize = 0;
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in inner.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else if ch == '"' {
+            in_double = true;
+        } else if ch == '\'' {
+            in_single = true;
+        } else if ch == ',' {
+            if let Some(part) = inner.get(start..idx).and_then(non_empty_unquoted) {
+                out.push(part);
+            }
+            start = idx.saturating_add(1);
+        }
+    }
+    if let Some(tail) = inner.get(start..).and_then(non_empty_unquoted) {
+        out.push(tail);
+    }
+    out
 }

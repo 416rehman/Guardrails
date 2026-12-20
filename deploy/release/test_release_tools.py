@@ -683,8 +683,8 @@ class ReleaseToolsTests(unittest.TestCase):
                 ct.load_dist_contract(root=fake_root)
 
             custom_dist = orig_dist.replace(
-                'release_origin = "https://github.com/416rehman/Guardrails/releases/download"',
-                'release_origin = "https://downloads.shield.example/releases"',
+                'uri = "https://github.com/416rehman/Guardrails/releases/download"',
+                'uri = "https://downloads.shield.example/releases"',
                 1,
             ).replace(
                 'workflow_repository = "416rehman/Guardrails"',
@@ -976,10 +976,14 @@ class ReleaseToolsTests(unittest.TestCase):
             alt_dist.write_text(
                 "\n".join(
                     [
-                        "[endpoints]",
-                        'release_origin = "https://downloads.acme-shield.example/releases"',
                         "[registries]",
                         'homebrew_tap = "acme/tools"',
+                        "[[updates.sources]]",
+                        'id = "acme-releases"',
+                        'role = "targets"',
+                        'uri = "https://downloads.acme-shield.example/releases"',
+                        "priority = 10",
+                        "immutable_cache = true",
                     ]
                 )
                 + "\n",
@@ -1104,8 +1108,8 @@ class ReleaseToolsTests(unittest.TestCase):
             dist_copy = tmp_path / "dist.toml"
             dist_text = (rt.ROOT / "deploy" / "release" / "dist.toml").read_text("utf-8")
             dist_text = dist_text.replace(
-                'release_origin = "https://github.com/416rehman/Guardrails/releases/download"',
-                'release_origin = "https://downloads.shield.example/releases"',
+                'uri = "https://github.com/416rehman/Guardrails/releases/download"',
+                'uri = "https://downloads.shield.example/releases"',
                 1,
             )
             dist_text = dist_text.replace('workflow_repository = "416rehman/Guardrails"', 'workflow_repository = "acme/Shield"', 1)
@@ -1138,6 +1142,55 @@ class ReleaseToolsTests(unittest.TestCase):
             self.assertNotIn("grdr-daemon.service", script_text)
             self.assertIn("Description=Shield ADR User-Profile Endpoint Daemon", unit_text)
             self.assertIn("ExecStart=/usr/bin/env %h/.local/share/shield/bin/shield-daemon --profile user", unit_text)
+
+    def test_default_install_config_matches_shipped_and_partner_dist(self) -> None:
+        shipped_rendered = rt.render_default_install_config(rt.ROOT / "deploy" / "release" / "dist.toml")
+        committed = (rt.ROOT / "deploy" / "packaging" / "install.toml").read_text("utf-8").replace("\r\n", "\n")
+        self.assertEqual(committed, shipped_rendered)
+        shipped_doc = tomllib.loads(shipped_rendered)
+        self.assertEqual(shipped_doc["updates"]["channel"], "stable")
+        self.assertEqual(len(shipped_doc["updates"]["sources"]), 3)
+        self.assertEqual(shipped_doc["trust"]["initial_root_path"], "deploy/release/tuf/1.root.json")
+
+        partner_dist = rt.ROOT / "tests" / "fixtures" / "partner-dist.toml"
+        partner_rendered = rt.render_default_install_config(partner_dist)
+        partner_doc = tomllib.loads(partner_rendered)
+        self.assertEqual(partner_doc["updates"]["channel"], "beta")
+        self.assertEqual(
+            partner_doc["updates"]["sources"],
+            [
+                "https://updates.partner.example/tuf",
+                "https://downloads.partner.example/releases/download",
+                "https://mirror.partner.example/updates",
+            ],
+        )
+        self.assertEqual(partner_doc["endpoints"]["docs_origin"], "https://docs.partner.example")
+        self.assertEqual(partner_doc["endpoints"]["status_origin"], "https://status.partner.example")
+        self.assertEqual(partner_doc["endpoints"]["enrol_origin"], "https://enrol.partner.example")
+        self.assertEqual(partner_doc["endpoints"]["telemetry_origin"], "https://telemetry.partner.example")
+        self.assertEqual(partner_doc["trust"]["initial_root_path"], "partner/tuf/1.root.json")
+        self.assertEqual(partner_doc["trust"]["trusted_root_path"], "partner/sigstore/trusted_root.json")
+        self.assertEqual(
+            partner_doc["trust"]["linux_pgp_keyring_path"],
+            "/etc/partner-shield/release-signing.asc",
+        )
+        for forbidden in ("416rehman", "guardrailshq", "jsdelivr.net", "github.com"):
+            self.assertNotIn(forbidden, partner_rendered)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dup_dist = Path(tmp) / "dist.toml"
+            dup_dist.write_text(
+                (rt.ROOT / "deploy" / "release" / "dist.toml")
+                .read_text("utf-8")
+                .replace(
+                    'docs_origin = "https://416rehman.github.io/Guardrails"',
+                    'release_origin = "https://dup.example"\ndocs_origin = "https://416rehman.github.io/Guardrails"',
+                    1,
+                ),
+                "utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "must not duplicate update origin"):
+                rt.render_default_install_config(dup_dist)
 
     def test_user_install_bundle_completeness_requires_install_script_and_sig(self) -> None:
         fixture = rt.ROOT / "deploy" / "release" / "testdata" / "user-install-manifest.json"

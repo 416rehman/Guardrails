@@ -49,6 +49,15 @@ impl InstallNetworkMode {
     }
 }
 
+/// Non-update service origins from `[endpoints]` in `install.toml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallEndpoints {
+    pub docs_origin: Option<String>,
+    pub status_origin: Option<String>,
+    pub enrol_origin: Option<String>,
+    pub telemetry_origin: Option<String>,
+}
+
 /// Parsed endpoint `install.toml` settings (`docs/design/24` section 4).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InstallSettings {
@@ -60,9 +69,11 @@ pub struct InstallSettings {
     pub paused: Option<bool>,
     pub consistent_snapshots: Option<bool>,
     pub update_sources: Vec<String>,
+    pub endpoints: InstallEndpoints,
     pub network_mode: Option<InstallNetworkMode>,
     pub network_allow: Vec<String>,
     pub project_root_path: Option<PathBuf>,
+    pub trusted_root_path: Option<PathBuf>,
     pub pgp_keyring_path: Option<PathBuf>,
     pub config_path: Option<PathBuf>,
 }
@@ -84,9 +95,25 @@ impl InstallSettings {
             paused: higher.paused.or(self.paused),
             consistent_snapshots: higher.consistent_snapshots.or(self.consistent_snapshots),
             update_sources: list(self.update_sources, higher.update_sources),
+            endpoints: InstallEndpoints {
+                docs_origin: higher.endpoints.docs_origin.or(self.endpoints.docs_origin),
+                status_origin: higher
+                    .endpoints
+                    .status_origin
+                    .or(self.endpoints.status_origin),
+                enrol_origin: higher
+                    .endpoints
+                    .enrol_origin
+                    .or(self.endpoints.enrol_origin),
+                telemetry_origin: higher
+                    .endpoints
+                    .telemetry_origin
+                    .or(self.endpoints.telemetry_origin),
+            },
             network_mode: higher.network_mode.or(self.network_mode),
             network_allow: list(self.network_allow, higher.network_allow),
             project_root_path: higher.project_root_path.or(self.project_root_path),
+            trusted_root_path: higher.trusted_root_path.or(self.trusted_root_path),
             pgp_keyring_path: higher.pgp_keyring_path.or(self.pgp_keyring_path),
             config_path: self.config_path.or(higher.config_path),
         }
@@ -629,5 +656,29 @@ mod tests {
         assert_eq!(dist_resolved.pgp_keyring_path, Some(dist_rel));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parses_generated_default_install_toml_with_multiline_sources_endpoints_and_trust() {
+        let raw = include_str!("../../../deploy/packaging/install.toml");
+        let parsed = parse_install_toml(raw);
+        assert_eq!(parsed.channel.as_deref(), Some("stable"));
+        assert_eq!(parsed.update_sources.len(), 3);
+        assert_eq!(
+            parsed.endpoints.docs_origin.as_deref(),
+            Some("https://416rehman.github.io/Guardrails")
+        );
+        assert!(parsed.endpoints.status_origin.is_none());
+        assert!(parsed.endpoints.enrol_origin.is_none());
+        assert!(parsed.endpoints.telemetry_origin.is_none());
+        assert_eq!(
+            parsed.project_root_path.as_deref(),
+            Some(Path::new("deploy/release/tuf/1.root.json"))
+        );
+        assert_eq!(
+            parsed.trusted_root_path.as_deref(),
+            Some(Path::new("deploy/release/sigstore/trusted_root.json"))
+        );
+        assert!(parsed.pgp_keyring_path.is_none());
     }
 }

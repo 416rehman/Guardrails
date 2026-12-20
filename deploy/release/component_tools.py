@@ -16,6 +16,8 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 import xml.etree.ElementTree as ET
 
+from dist_tools import dist_targets_origin as dist_targets_origin
+
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENTS_REL = "deploy/release/components.toml"
 WINDOWS_SERVICES_REL = "deploy/packaging/windows/grdr-services.json"
@@ -98,9 +100,9 @@ def load_dist_contract(
         raise ValueError(
             f"dist.toml brand_manifest ({dist.get('brand_manifest')!r}) != components.toml ({brand_rel!r})"
         )
-    release_origin = str(dist.get("endpoints", {}).get("release_origin", "")).strip()
-    if not release_origin.startswith("https://"):
-        raise ValueError(f"dist.toml missing https:// endpoints.release_origin: {release_origin!r}")
+    targets_origin = dist_targets_origin(dist)
+    if not targets_origin.startswith("https://"):
+        raise ValueError(f"dist.toml missing https:// targets update source: {targets_origin!r}")
     workflow_repo = str(dist.get("signing", {}).get("workflow_repository", "")).strip()
     if not REPO_SLUG_RE.match(workflow_repo):
         raise ValueError(f"dist.toml signing.workflow_repository invalid: {workflow_repo!r}")
@@ -129,11 +131,11 @@ def release_uri_for_asset(
     cfg = components_cfg or load_components_config(root)
     dist = load_dist_contract(root, cfg)
     dist_repo = str(dist["signing"]["workflow_repository"]).strip()
-    release_origin = str(dist["endpoints"]["release_origin"]).strip().rstrip("/")
+    release_origin = dist_targets_origin(dist)
     if repo != dist_repo:
         parsed = urlsplit(release_origin)
         if f"/{dist_repo}/" not in f"{parsed.path}/":
-            raise ValueError(f"cannot substitute repo {repo!r} in endpoints.release_origin {release_origin!r}")
+            raise ValueError(f"cannot substitute repo {repo!r} in targets update source {release_origin!r}")
         new_path = parsed.path.replace(dist_repo, repo, 1)
         release_origin = urlunsplit((parsed.scheme, parsed.netloc, new_path, parsed.query, parsed.fragment)).rstrip("/")
     tag = bundle_tag_for_version(bundle_version, root=root, components_cfg=cfg)

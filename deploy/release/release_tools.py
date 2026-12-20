@@ -93,6 +93,7 @@ from template_tools import (
     _sh_single_quote as _sh_single_quote,
     _sh_write_file_body as _sh_write_file_body,
     homebrew_tap_github_repo as homebrew_tap_github_repo,
+    render_default_install_config as render_default_install_config,
     render_homebrew_formula as render_homebrew_formula,
     render_user_install as render_user_install,
 )
@@ -222,6 +223,10 @@ def _build_parser() -> argparse.ArgumentParser:
     ru.add_argument("--out", type=Path, required=True)
     ru.add_argument("--brand", type=Path)
     ru.add_argument("--dist", type=Path)
+
+    rdc = sub.add_parser("render-default-install-config")
+    rdc.add_argument("--dist", type=Path, default=DEFAULT_DIST_TOML)
+    rdc.add_argument("--out", type=Path)
 
     fp = sub.add_parser("check-fuzz-parity")
     fp.add_argument("--targets", type=Path, default=ROOT / "security" / "fuzz-targets.toml")
@@ -443,6 +448,13 @@ def _dispatch(args: argparse.Namespace) -> int:
             dist_path=args.dist,
         )
         print(f"render-user-install PASS ({script_out}, {unit_out})")
+        return 0
+    if args.cmd == "render-default-install-config":
+        rendered = render_default_install_config(dist_path=args.dist, out_path=args.out)
+        if args.out is None:
+            sys.stdout.write(rendered)
+        else:
+            print(f"render-default-install-config PASS ({args.out})")
         return 0
     return 2
 
