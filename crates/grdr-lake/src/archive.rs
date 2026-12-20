@@ -17,8 +17,10 @@ use parquet::schema::types::ColumnPath;
 
 use grdr_crypto::sha256_digest;
 use grdr_model::CodedError;
+use grdr_ports::LakeRecord;
 
 use crate::errors::{arrow_err, parquet_err, segment_err};
+use crate::flush::json_io_err;
 use crate::segment_bounds::SegmentBounds;
 use crate::segment_crypto::ObjectKeys;
 
@@ -26,16 +28,19 @@ const COL_BUS_OFFSET: &str = "bus_offset";
 const COL_SESSIONS: &str = "root_session_ids";
 const COL_DIGEST: &str = "payload_sha256";
 const COL_PAYLOAD: &str = "payload";
+const COL_RECORDS: &str = "records";
 const DIGEST_BYTES: usize = 32;
 
 /// One received batch exactly as the bus delivered it. `payload` is `None` once reduction has
-/// stripped the bytes; the digest stays so the reduced batch still verifies.
+/// stripped the bytes; the digest stays so the reduced batch still verifies. `records_json` holds
+/// the parsed records so a missing or damaged segment blob can be rebuilt from the archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ArchiveEntry {
     pub(crate) bus_offset: u64,
     pub(crate) root_session_ids: Vec<String>,
     pub(crate) payload_sha256: [u8; DIGEST_BYTES],
     pub(crate) payload: Option<Vec<u8>>,
+    pub(crate) records_json: Option<Vec<u8>>,
 }
 
 impl ArchiveEntry {
@@ -43,12 +48,14 @@ impl ArchiveEntry {
         bus_offset: u64,
         root_session_ids: Vec<String>,
         payload: Vec<u8>,
+        records_json: Vec<u8>,
     ) -> Self {
         Self {
             bus_offset,
             root_session_ids,
             payload_sha256: sha256_digest(&payload),
             payload: Some(payload),
+            records_json: Some(records_json),
         }
     }
 
@@ -56,10 +63,20 @@ impl ArchiveEntry {
         self.root_session_ids.iter().any(|id| id == root_session_id)
     }
 
-    /// Strips the bytes of this batch, keeping its digest.
-    pub(crate) fn reduced(mut self) -> Self {
+    /// Strips the raw batch bytes and clears content fields for the erased session while keeping
+    /// the digest and non-content metadata of other records in the batch.
+    pub(crate) fn reduced_for_session(mut self, root_session_id: &str) -> Result<Self, CodedError> {
         self.payload = None;
-        self
+        if let Some(raw) = self.records_json.take() {
+            let mut records: Vec<LakeRecord> = serde_json::from_slice(&raw).map_err(json_io_err)?;
+            for rec in &mut records {
+                if rec.root_session_id == root_session_id {
+                    rec.content_fields.clear();
+                }
+            }
+            self.records_json = Some(serde_json::to_vec(&records).map_err(json_io_err)?);
+        }
+        Ok(self)
     }
 }
 
@@ -77,6 +94,7 @@ pub(crate) fn encode_archive(
     }
     let digests = entries.iter().map(|e| e.payload_sha256.as_slice());
     let payloads = entries.iter().map(|e| e.payload.as_deref());
+    let records = entries.iter().map(|e| e.records_json.as_deref());
     let arrays: Vec<ArrayRef> = vec![
         Arc::new(UInt64Array::from_iter_values(
             entries.iter().map(|e| e.bus_offset),
@@ -84,12 +102,14 @@ pub(crate) fn encode_archive(
         Arc::new(sessions.finish()),
         Arc::new(BinaryArray::from_iter_values(digests)),
         Arc::new(payloads.collect::<BinaryArray>()),
+        Arc::new(records.collect::<BinaryArray>()),
     ];
     let batch = RecordBatch::try_new(archive_schema(), arrays).map_err(arrow_err)?;
     let level = ZstdLevel::try_new(bounds.zstd_level()).map_err(parquet_err)?;
     let props = WriterProperties::builder()
         .set_compression(Compression::ZSTD(level))
         .set_column_dictionary_enabled(ColumnPath::from(COL_PAYLOAD), false)
+        .set_column_dictionary_enabled(ColumnPath::from(COL_RECORDS), false)
         .with_file_encryption_properties(keys.encryption()?)
         .build();
     let mut out = Vec::new();
@@ -122,6 +142,7 @@ fn entries_of(batch: &RecordBatch) -> Result<Vec<ArchiveEntry>, CodedError> {
     let sessions = column::<ListArray>(batch, COL_SESSIONS)?;
     let digests = column::<BinaryArray>(batch, COL_DIGEST)?;
     let payloads = column::<BinaryArray>(batch, COL_PAYLOAD)?;
+    let records = column::<BinaryArray>(batch, COL_RECORDS)?;
     let mut out = Vec::with_capacity(batch.num_rows());
     for row in 0..batch.num_rows() {
         let ids = sessions.value(row);
@@ -137,6 +158,7 @@ fn entries_of(batch: &RecordBatch) -> Result<Vec<ArchiveEntry>, CodedError> {
                 .try_into()
                 .map_err(|_| segment_err("archive digest has the wrong length"))?,
             payload: payloads.is_valid(row).then(|| payloads.value(row).to_vec()),
+            records_json: records.is_valid(row).then(|| records.value(row).to_vec()),
         });
     }
     Ok(out)
@@ -159,5 +181,6 @@ fn archive_schema() -> Arc<Schema> {
         ),
         Field::new(COL_DIGEST, DataType::Binary, false),
         Field::new(COL_PAYLOAD, DataType::Binary, true),
+        Field::new(COL_RECORDS, DataType::Binary, true),
     ]))
 }

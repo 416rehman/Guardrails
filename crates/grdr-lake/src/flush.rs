@@ -90,6 +90,12 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
             Some(committed_through.map_or(batch.bus_offset, |cur| cur.max(batch.bus_offset)));
         let mut session_ids = BTreeSet::new();
         let mut archive_day = day_from_ms(flush_ctx.now_ms)?;
+        let keep_archive = !batch.archive_bytes.is_empty();
+        let mut batch_records = if keep_archive {
+            Vec::with_capacity(batch.records.len())
+        } else {
+            Vec::new()
+        };
         for source in &batch.records {
             let mut rec = source.clone();
             rec.observed_time_ms = clamp_observed_ms(rec.observed_time_ms, rec.received_at_ms);
@@ -97,12 +103,16 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
             archive_day = day.clone();
             session_ids.insert(rec.root_session_id.clone());
             rows_flushed = rows_flushed.saturating_add(1);
+            if keep_archive {
+                batch_records.push(rec.clone());
+            }
             grouped
                 .entry((rec.retention_class, day))
                 .or_default()
                 .push(rec);
         }
-        if !batch.archive_bytes.is_empty() {
+        if keep_archive {
+            let records_json = serde_json::to_vec(&batch_records).map_err(json_io_err)?;
             let group = archive_groups
                 .entry((batch.lane.clone(), archive_day))
                 .or_default();
@@ -111,6 +121,7 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
                 batch.bus_offset,
                 session_ids.into_iter().collect(),
                 batch.archive_bytes.clone(),
+                records_json,
             ));
         }
     }

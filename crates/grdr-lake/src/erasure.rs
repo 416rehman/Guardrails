@@ -449,16 +449,16 @@ fn reduce_archive_blob<B: BlobPort>(
         rel_key: object_key,
         day_dek: &arch_dek,
     };
-    let reduced: Vec<_> = decode_archive(&keys, obj.bytes)?
+    let reduced = decode_archive(&keys, obj.bytes)?
         .into_iter()
         .map(|entry| {
             if entry.covers_session(root_session_id) {
-                entry.reduced()
+                entry.reduced_for_session(root_session_id)
             } else {
-                entry
+                Ok(entry)
             }
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
     let sealed = encode_archive(&keys, bounds, &reduced)?;
     blobs.put(ctx, &path, &sealed)?;
     Ok(sha256_hex(&sealed))

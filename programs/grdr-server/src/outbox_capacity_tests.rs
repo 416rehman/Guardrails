@@ -13,9 +13,10 @@ use grdr_ports::{JobEnqueueOutcome, JobEnqueueRequest, OrgId, SingleCtx};
 use tokio::net::TcpListener;
 
 use super::dispatch::{
-    OutboxDestinationSpec, OutboxDispatchPayload, OutboxDrainSummary, OutboxSinkKind,
-    StoredJobEnvelope, StoredOutboxJob, ensure_dest_queue,
+    OutboxDestinationSpec, OutboxDispatchPayload, OutboxDrainSummary, StoredJobEnvelope,
+    StoredOutboxJob, ensure_dest_queue,
 };
+use super::sink_spec::SinkSpec;
 use super::tuning::tuning;
 use super::{OUTBOX_JOB_KIND, OutboxWorker};
 use crate::store::{AppState, StorageBackend};
@@ -34,7 +35,7 @@ fn webhook(url: String, paused: bool) -> OutboxDestinationSpec {
         destination_id: "hook".to_owned(),
         endpoint_url: url,
         host_constraints: Vec::new(),
-        sink_kind: OutboxSinkKind::WebhookEd25519,
+        sink_kind: SinkSpec::webhook_ed25519(),
         paused,
         feed: Default::default(),
     }

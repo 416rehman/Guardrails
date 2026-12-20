@@ -323,6 +323,10 @@ mod tests {
         assert_eq!(after.len(), 1);
         assert!(after[0].payload.is_none());
         assert_eq!(after[0].payload_sha256, before[0].payload_sha256);
+        let reduced_records: Vec<LakeRecord> =
+            serde_json::from_slice(after[0].records_json.as_deref().unwrap()).unwrap();
+        assert_eq!(reduced_records.len(), 1);
+        assert!(reduced_records[0].content_fields.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

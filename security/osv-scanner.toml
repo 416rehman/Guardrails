@@ -11,3 +11,9 @@ reason = "Informational unmaintained notice for chrono; transitive dep of cedar-
 id = "RUSTSEC-2024-0436"
 ignoreUntil = 2027-06-01
 reason = "Informational unmaintained notice for paste; build-time proc-macro dependency of wdk-build (windows-drivers-rs) in the optional driver crate, with no upstream replacement yet."
+
+# Informational unmaintained notice in Cargo.lock; no CVSS and no fix.
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0555"
+ignoreUntil = 2027-06-01
+reason = "Informational unmaintained notice for chrono-tz; transitive dep of arrow-array for time zone parsing; the lake stores UTC milliseconds only and upstream has no replacement yet."
