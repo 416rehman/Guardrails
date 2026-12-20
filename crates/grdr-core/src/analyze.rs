@@ -21,6 +21,9 @@ pub(crate) mod cmd_wrappers_cmd;
 mod cmd_wrappers_extract;
 pub mod content;
 mod content_rules;
+pub mod content_sources;
+mod content_sources_parse;
+mod content_sources_url;
 pub mod decode;
 mod decode_pipe;
 pub mod effects;
@@ -28,6 +31,7 @@ mod effects_tool;
 pub use grdr_model::deflate;
 pub(crate) mod exec_tokenize;
 mod limits_schema;
+pub mod mcp_content;
 pub mod mcp_diff;
 mod mcp_schema;
 pub mod net;
@@ -399,9 +403,9 @@ pub fn classify_target_with_cwd(
         }
         apply_effect_risk(&effects.actions, &mut risk_tags, &mut risk_score);
         secondary_actions = effects.actions;
-        if let Some(tree) = exec_tree {
+        if let Some(ref tree) = exec_tree {
             apply_tree_risk(
-                &tree,
+                tree,
                 &mut inspect_corpus,
                 &mut case_corpus,
                 &mut risk_tags,
@@ -467,6 +471,13 @@ pub fn classify_target_with_cwd(
         &raw_lower,
         &corpus_slashed,
         action_class,
+        &mut risk_tags,
+        &mut risk_score,
+    );
+    content_sources::apply_content_source_risk(
+        action_class,
+        target,
+        exec_tree.as_ref(),
         &mut risk_tags,
         &mut risk_score,
     );

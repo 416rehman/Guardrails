@@ -7,6 +7,12 @@ name: sdk
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "sdk/**"
+      - "rust-toolchain.toml"
+      - ".github/actions/tree-paths/**"
+      - ".github/workflows/sdk.yml"
   push:
     branches: [main]
   workflow_dispatch:
@@ -20,6 +26,7 @@ concurrency:
 jobs:
   sdk:
     name: SDK generation and tests
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:

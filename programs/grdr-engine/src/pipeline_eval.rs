@@ -175,6 +175,9 @@ impl StatelessEngine {
         let det = self
             .detector
             .inspect_attempt(&attempt, fwd, unsigned_receipt.verdict, now_wall);
+        for adv_label in &det.advisory_labels {
+            self.policy.record_advisory_label(&state_key, adv_label);
+        }
         let policy_step_up = unsigned_receipt.verdict == Verdict::StepUp
             && required_grade.is_some()
             && det.escalated_verdict.is_none();

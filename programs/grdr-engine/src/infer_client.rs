@@ -180,6 +180,7 @@ pub(crate) fn run_advisory_infer_check(
     now_wall: Timestamp,
     device_name: &str,
     findings: &mut Vec<Finding>,
+    advisory_labels: &mut Vec<String>,
 ) {
     if let Err(err) = verify_infer_binary_trust(infer_bin, install_profile) {
         report_infer_unavailable(&err.to_string());
@@ -254,28 +255,44 @@ pub(crate) fn run_advisory_infer_check(
         }
     };
 
-    if let ModelAdvisorySignal::Advisory(advisory) = signal
-        && advisory.risk_score > 0
-    {
-        findings.push(Finding {
-            id: format!("fnd_infer_{}", attempt.id),
-            session_id: attempt.session_id.clone(),
-            device_id: attempt.device_id.clone(),
-            device_name: device_name.to_owned(),
-            agent_name: attempt.agent_name.clone(),
-            class: FindingClass::Threat,
-            finding_class_other: None,
-            severity: FindingSeverity::Medium,
-            lifecycle: FindingLifecycle::Open,
-            rule_id: Some("grdr.infer.advisory".to_owned()),
-            title: "Advisory model risk signal".to_owned(),
-            summary: format!(
-                "Advisory risk_score={} (restrict-only)",
-                advisory.risk_score
-            ),
-            target: redact_advisory_target(&attempt.target),
-            detected_at: now_wall,
-        });
+    if let ModelAdvisorySignal::Advisory(advisory) = signal {
+        for lbl in &advisory.labels {
+            let key = advisory_label_name(*lbl);
+            if !advisory_labels.iter().any(|existing| existing == key) {
+                advisory_labels.push(key.to_owned());
+            }
+        }
+        if advisory.risk_score > 0 {
+            findings.push(Finding {
+                id: format!("fnd_infer_{}", attempt.id),
+                session_id: attempt.session_id.clone(),
+                device_id: attempt.device_id.clone(),
+                device_name: device_name.to_owned(),
+                agent_name: attempt.agent_name.clone(),
+                class: FindingClass::Threat,
+                finding_class_other: None,
+                severity: FindingSeverity::Medium,
+                lifecycle: FindingLifecycle::Open,
+                rule_id: Some("grdr.infer.advisory".to_owned()),
+                title: "Advisory model risk signal".to_owned(),
+                summary: format!(
+                    "Advisory risk_score={} (restrict-only)",
+                    advisory.risk_score
+                ),
+                target: redact_advisory_target(&attempt.target),
+                detected_at: now_wall,
+            });
+        }
+    }
+}
+
+const fn advisory_label_name(label: AdvisoryLabel) -> &'static str {
+    match label {
+        AdvisoryLabel::PromptInjectionSuspected => "advisory.prompt-injection-suspected",
+        AdvisoryLabel::SecretExposureSuspected => "advisory.secret-exposure-suspected",
+        AdvisoryLabel::PolicyEvasionSuspected => "advisory.policy-evasion-suspected",
+        AdvisoryLabel::AnomalousToolSequence => "advisory.anomalous-tool-sequence",
+        AdvisoryLabel::SemanticIntentDrift => "advisory.semantic-intent-drift",
     }
 }
 

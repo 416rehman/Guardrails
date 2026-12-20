@@ -10,6 +10,7 @@ use tokio::io::BufReader;
 use tokio::sync::Mutex;
 use tracing_subscriber::EnvFilter;
 
+use grdr_core::analyze::content_sources::OrgContentPolicy;
 use grdr_mcp::decision::{DEFAULT_DECIDE_TIMEOUT_MS, IpcDaemonDecisionSource};
 use grdr_mcp::http_upstream::HttpUpstreamConfig;
 use grdr_mcp::transport::{McpBrokerService, build_http_router, mediate_stdio_lines};
@@ -48,6 +49,12 @@ struct Cli {
     /// Expose built-in progressive read-only inspection tools cleanly.
     #[arg(long)]
     progressive_tools: bool,
+    /// Organisation-owned MCP server name exempted from default `untrusted-mcp` labelling when clean.
+    #[arg(long = "org-mcp-server")]
+    org_mcp_servers: Vec<String>,
+    /// Organisation-owned repository or HTTP remote prefix for content-source classification.
+    #[arg(long = "org-remote")]
+    org_remotes: Vec<String>,
     #[command(subcommand)]
     mode: BrokerMode,
 }
@@ -92,9 +99,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None,
         cli.timeout_ms,
     )?;
+    let mut org_policy = OrgContentPolicy::from_embedded_catalog();
+    if !cli.org_mcp_servers.is_empty() {
+        org_policy.org_mcp_servers = cli.org_mcp_servers;
+    }
+    if !cli.org_remotes.is_empty() {
+        org_policy.org_remotes = cli.org_remotes;
+    }
     let mut service =
         McpBrokerService::try_new(source, cli.server_name, cli.agent_name, cli.session_id)?
-            .with_progressive_tools(cli.progressive_tools);
+            .with_progressive_tools(cli.progressive_tools)
+            .with_org_content_policy(org_policy);
 
     match cli.mode {
         BrokerMode::Stdio { command } => {
