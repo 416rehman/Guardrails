@@ -133,6 +133,18 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
     ),
     rpc!(
         VERDICT_SVC,
+        "EvaluateDryRun",
+        "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
+        IdempotencyLevel::NoSideEffects,
+        "verdict.evaluate",
+        AuditClass::Read,
+        RateClass::Interactive,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    rpc!(
+        VERDICT_SVC,
         "EvaluateBrowser",
         "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
         IdempotencyLevel::Unknown,

@@ -63,7 +63,9 @@ use grdr_proto::api::tenancy::{
     CreateRoleRequest, DeleteRoleRequest, GetPrivacyConfigRequest, GetUserRequest,
     ListRolesRequest, ListUsersRequest, UpdatePrivacyConfigRequest, UpdateRoleRequest,
 };
-use grdr_proto::api::verdict::{EvaluateBrowserRequest, EvaluateRequest, IngestBatchRequest};
+use grdr_proto::api::verdict::{
+    EvaluateBrowserRequest, EvaluateDryRunRequest, EvaluateRequest, IngestBatchRequest,
+};
 use grdr_proto::canonical::fleet::{PendingCommandsRequest, ReportUpdateRequest};
 use grdr_proto::canonical::operator::ListOperatorAuditRequest;
 use grdr_proto::common::{ConfirmClass, KillAction, MethodDescriptor};
@@ -255,6 +257,7 @@ impl_non_typed_confirm_target!(
     DeleteRoleRequest,
     // Verdict
     EvaluateRequest,
+    EvaluateDryRunRequest,
     EvaluateBrowserRequest,
     IngestBatchRequest,
 );

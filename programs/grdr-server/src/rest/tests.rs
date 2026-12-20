@@ -139,6 +139,8 @@ async fn openapi_etag_conditional_get_guard_and_idempotency() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     serde_json::to_vec(&json!({
+                        "session_id": "sess-rest-guard",
+                        "device_id": "dev-rest-guard",
                         "agent_name": "claude-code",
                         "action_class": "file.write",
                         "control_point": "gateway",

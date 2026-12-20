@@ -3234,6 +3234,14 @@
     },
     {
       "service": "grdr.api.verdict.v1alpha1.VerdictService",
+      "method": "EvaluateDryRun",
+      "connectPath": "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
+      "permission": "verdict.evaluate",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.verdict.v1alpha1.VerdictService",
       "method": "EvaluateBrowser",
       "connectPath": "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
       "permission": "verdict.evaluate",

@@ -82,6 +82,110 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.verdict.v1alpha1.EvaluateBrowserResponse'
+  /grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun:
+    get:
+      tags:
+        - grdr.api.verdict.v1alpha1.VerdictService
+      summary: EvaluateDryRun
+      description: Answers what the live policy, or a draft PolicyChange, would decide for an action. Records nothing and spends no grant.
+      operationId: grdr.api.verdict.v1alpha1.VerdictService.EvaluateDryRun.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.verdict.v1alpha1.EvaluateDryRunRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.verdict.v1alpha1.EvaluateDryRunResponse'
+    post:
+      tags:
+        - grdr.api.verdict.v1alpha1.VerdictService
+      summary: EvaluateDryRun
+      description: Answers what the live policy, or a draft PolicyChange, would decide for an action. Records nothing and spends no grant.
+      operationId: grdr.api.verdict.v1alpha1.VerdictService.EvaluateDryRun
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.verdict.v1alpha1.EvaluateDryRunRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.verdict.v1alpha1.EvaluateDryRunResponse'
   /grdr.api.verdict.v1alpha1.VerdictService/IngestBatch:
     post:
       tags:
@@ -123,6 +227,28 @@ paths:
                 $ref: '#/components/schemas/grdr.api.verdict.v1alpha1.IngestBatchResponse'
 components:
   schemas:
+    base64:
+      type: boolean
+      examples:
+        - false
+      title: base64
+      description: Specifies if the message query param is base64 encoded, which may be required for binary data
+    compression:
+      examples:
+        - gzip
+      title: compression
+      enum:
+        - identity
+        - gzip
+        - br
+      description: Which compression algorithm to use for this request
+    connect:
+      examples:
+        - v1
+      title: connect
+      enum:
+        - v1
+      description: Define the version of the Connect protocol
     connect-protocol-version:
       type: number
       examples:
@@ -189,6 +315,14 @@ components:
           description: Deserialized error detail payload. The 'type' field indicates the schema. This field is for easier debugging and should not be relied upon for application logic.
       additionalProperties: true
       description: Contains an arbitrary serialized message along with a @type that describes the type of the serialized message, with an additional debug field for ConnectRPC error details.
+    encoding:
+      examples:
+        - json
+      title: encoding
+      enum:
+        - proto
+        - json
+      description: Define which encoding or 'Message-Codec' to use
     grdr.api.verdict.v1alpha1.EvaluateBrowserRequest:
       type: object
       properties:
@@ -249,6 +383,96 @@ components:
       title: EvaluateBrowserResponse
       additionalProperties: false
       description: Response for EvaluateBrowser.
+    grdr.api.verdict.v1alpha1.EvaluateDryRunRequest:
+      type: object
+      properties:
+        sessionId:
+          type:
+            - string
+            - "null"
+          title: session_id
+          description: Optional existing session identifier whose rule state the test continues from on a copy.
+        deviceId:
+          type:
+            - string
+            - "null"
+          title: device_id
+          description: Optional enrolled device identifier, used to match grants issued for that device.
+        agentName:
+          type: string
+          title: agent_name
+          description: Agent harness name the action is tested as.
+        actionClass:
+          title: action_class
+          description: Classified action category.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.ActionClass'
+        controlPoint:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.ControlPoint'
+            - type: "null"
+          title: control_point
+          description: Enforcement control point the action is tested at.
+        target:
+          type: string
+          title: target
+          description: Target path, host, URL, or MCP tool identifier.
+        policyChangeId:
+          type:
+            - string
+            - "null"
+          title: policy_change_id
+          description: PolicyChange whose draft rules are tested on top of the live policy; absent tests the live policy.
+      title: EvaluateDryRunRequest
+      additionalProperties: false
+      description: Request for EvaluateDryRun.
+    grdr.api.verdict.v1alpha1.EvaluateDryRunResponse:
+      type: object
+      properties:
+        verdict:
+          title: verdict
+          description: Verdict the action would receive.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
+        wouldBe:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.Verdict'
+            - type: "null"
+          title: would_be
+          description: Counterfactual verdict if Watch mode were promoted.
+        ruleId:
+          type:
+            - string
+            - "null"
+          title: rule_id
+          description: Rule that decided the verdict.
+        packId:
+          type:
+            - string
+            - "null"
+          title: pack_id
+          description: Pack that holds the deciding rule.
+        modeApplied:
+          oneOf:
+            - $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+            - type: "null"
+          title: mode_applied
+          description: Mode the deciding rule applied.
+        grantId:
+          type:
+            - string
+            - "null"
+          title: grant_id
+          description: Grant that would apply; the grant stays unspent.
+        reason:
+          type: string
+          title: reason
+          description: Human-readable reason explaining the verdict.
+        nextStep:
+          type: string
+          title: next_step
+          description: Actionable next step for the operator or agent.
+      title: EvaluateDryRunResponse
+      additionalProperties: false
+      description: Response for EvaluateDryRun.
     grdr.api.verdict.v1alpha1.EvaluateRequest:
       type: object
       properties:

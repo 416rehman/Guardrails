@@ -22,3 +22,4 @@ export {
 } from "./client-roles";
 export type * from "./client-support";
 export type { AgentKindCount, InventorySummary } from "./client-inventory";
+export type { DraftPolicyChange, DryRunRequest, DryRunVerdict } from "./client-tester";
