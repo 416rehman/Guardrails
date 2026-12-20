@@ -15,6 +15,20 @@ use uuid::Uuid;
 use super::surfaces_comply_helpers::build_retention_summary;
 use super::{MAX_RETAINED_EVENTS, StoreData};
 
+/// Hard ceiling on retained review items in memory so adversarial Deny/StepUp/Watch floods stay
+/// bounded without displacing review items during routine Allow traffic.
+const EMERGENCY_RETAINED_RECEIPTS_MAX: usize = MAX_RETAINED_EVENTS.saturating_mul(4);
+
+fn drop_priority(receipt: &DecisionReceipt) -> u8 {
+    match (receipt.verdict, receipt.mode_applied) {
+        (Verdict::Allow, Some(Mode::Watch)) => 0,
+        (Verdict::Modify | Verdict::Defer, _) => 1,
+        (Verdict::StepUp, _) => 2,
+        (Verdict::Deny, _) => 3,
+        (Verdict::Allow, _) => 0,
+    }
+}
+
 pub(crate) fn record_attempt_and_receipt(
     guard: &mut StoreData,
     attempt: ActionAttempt,
@@ -131,6 +145,33 @@ pub(crate) fn trim_retained(guard: &mut StoreData) {
                 });
             guard.receipts = current;
             dropped.extend(aged);
+        }
+        if guard.receipts.len() > EMERGENCY_RETAINED_RECEIPTS_MAX {
+            let overflow = guard
+                .receipts
+                .len()
+                .saturating_sub(EMERGENCY_RETAINED_RECEIPTS_MAX);
+            let mut order: Vec<(usize, u8, Timestamp)> = guard
+                .receipts
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (i, drop_priority(r), r.decided_at))
+                .collect();
+            order.sort_by_key(|(_, prio, at)| (*prio, *at));
+            let evict: HashSet<usize> = order
+                .into_iter()
+                .take(overflow)
+                .map(|(i, _, _)| i)
+                .collect();
+            let mut kept = Vec::with_capacity(EMERGENCY_RETAINED_RECEIPTS_MAX);
+            for (i, receipt) in std::mem::take(&mut guard.receipts).into_iter().enumerate() {
+                if evict.contains(&i) {
+                    dropped.push(receipt);
+                } else {
+                    kept.push(receipt);
+                }
+            }
+            guard.receipts = kept;
         }
         for receipt in &dropped {
             let owner = guard
@@ -295,5 +336,33 @@ mod tests {
         let attempts: Vec<&str> = data.attempts.iter().map(|a| a.id.as_str()).collect();
         assert!(attempts.contains(&"att_0") && attempts.contains(&"att_1"));
         assert_eq!(data.attempts.len(), MAX_RETAINED_EVENTS);
+    }
+
+    #[test]
+    fn emergency_ceiling_caps_review_item_flood_and_prefers_keeping_denies() {
+        let mut data = StoreData::default();
+        let total = EMERGENCY_RETAINED_RECEIPTS_MAX + 50;
+        for n in 0..total {
+            let (verdict, mode) = if n < 100 {
+                (Verdict::Allow, Some(Mode::Watch))
+            } else {
+                (Verdict::Deny, Some(Mode::Block))
+            };
+            let (attempt, receipt) = pair(n, verdict, mode);
+            data.attempts.push(attempt);
+            data.receipts.push(receipt);
+        }
+
+        trim_retained(&mut data);
+
+        assert_eq!(data.receipts.len(), EMERGENCY_RETAINED_RECEIPTS_MAX);
+        assert!(
+            data.receipts
+                .iter()
+                .filter(|r| r.verdict == Verdict::Deny)
+                .count()
+                == total - 100
+        );
+        assert_eq!(data.retained.unassigned.dropped_receipts, 50);
     }
 }

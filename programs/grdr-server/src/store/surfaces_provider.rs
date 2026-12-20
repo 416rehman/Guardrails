@@ -150,18 +150,14 @@ impl AppState {
                 },
             );
 
-            guard.audit.insert(
-                0,
-                AuditActor::from_auth(auth)?.acting_as(target_id).entry(
-                    now,
-                    "provider.acting_as.entered",
-                    target_id,
-                    auth.with_confirm_note(format!(
-                        "Entered delegated acting-as scope for {org_name}"
-                    )),
-                    Some(auth.tenant_id.clone()),
-                ),
+            let entry = AuditActor::from_auth(auth)?.acting_as(target_id).entry(
+                now,
+                "provider.acting_as.entered",
+                target_id,
+                auth.with_confirm_note(format!("Entered delegated acting-as scope for {org_name}")),
+                Some(auth.tenant_id.clone()),
             );
+            self.append_endpoint_audit(&mut guard, &[entry])?;
             self.persist_store(&guard)?;
             auth.mark_confirm_audit_recorded();
             return Ok(SwitchProviderOrgResponse {
@@ -172,16 +168,14 @@ impl AppState {
         }
 
         prov.acting_sessions.remove(&actor_label);
-        guard.audit.insert(
-            0,
-            AuditActor::from_auth(auth)?.entry(
-                now,
-                "provider.acting_as.exited",
-                "provider-workbench",
-                auth.with_confirm_note("Cleared acting-as delegation scope"),
-                Some(auth.tenant_id.clone()),
-            ),
+        let entry = AuditActor::from_auth(auth)?.entry(
+            now,
+            "provider.acting_as.exited",
+            "provider-workbench",
+            auth.with_confirm_note("Cleared acting-as delegation scope"),
+            Some(auth.tenant_id.clone()),
         );
+        self.append_endpoint_audit(&mut guard, &[entry])?;
         self.persist_store(&guard)?;
         auth.mark_confirm_audit_recorded();
         Ok(SwitchProviderOrgResponse {
@@ -295,18 +289,16 @@ impl AppState {
             }
         }
 
-        guard.audit.insert(
-            0,
-            AuditActor::from_auth(auth)?.entry(
-                now,
-                "provider.ring.promoted".to_owned(),
-                ring_norm.clone(),
-                auth.with_confirm_note(format!(
-                    "Promoted {ring_norm} rollout ring to floor v{ver_clean}"
-                )),
-                Some(auth.tenant_id.clone()),
-            ),
+        let entry = AuditActor::from_auth(auth)?.entry(
+            now,
+            "provider.ring.promoted".to_owned(),
+            ring_norm.clone(),
+            auth.with_confirm_note(format!(
+                "Promoted {ring_norm} rollout ring to floor v{ver_clean}"
+            )),
+            Some(auth.tenant_id.clone()),
         );
+        self.append_endpoint_audit(&mut guard, &[entry])?;
         self.persist_store(&guard)?;
         auth.mark_confirm_audit_recorded();
 

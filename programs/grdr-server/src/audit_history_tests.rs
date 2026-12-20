@@ -189,7 +189,95 @@ async fn a_period_export_returns_only_its_entries_and_resumes_from_a_cursor() {
 
 #[test]
 fn a_page_token_that_is_not_ours_is_refused() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     assert!(ExportCursor::decode("not a cursor").is_err());
+    assert!(ExportCursor::decode(&"a".repeat(513)).is_err());
+    let ctrl = URL_SAFE_NO_PAD.encode("1700000000000000000:bad\nid");
+    assert!(ExportCursor::decode(&ctrl).is_err());
+    let empty_id = URL_SAFE_NO_PAD.encode("1700000000000000000:");
+    assert!(ExportCursor::decode(&empty_id).is_err());
+    let long_id = URL_SAFE_NO_PAD.encode(format!("1700000000000000000:{}", "x".repeat(257)));
+    assert!(ExportCursor::decode(&long_id).is_err());
+}
+
+#[tokio::test]
+async fn routine_limiting_isolates_orgs_and_reanchors_missing_entry() {
+    let state = state();
+    let actor = AuditActor::device("dev_shared");
+    state
+        .audit_org_endpoint(
+            DEFAULT_TENANT,
+            "device.token_denied",
+            &actor,
+            "dev_shared",
+            "GRDR-AUTH-0001",
+        )
+        .await
+        .expect("org a first");
+    state
+        .audit_org_endpoint(
+            "org_other",
+            "device.token_denied",
+            &actor,
+            "dev_shared",
+            "GRDR-AUTH-0001",
+        )
+        .await
+        .expect("org b first");
+    state
+        .audit_org_endpoint(
+            DEFAULT_TENANT,
+            "device.token_denied",
+            &actor,
+            "dev_shared",
+            "GRDR-AUTH-0001",
+        )
+        .await
+        .expect("org a repeat");
+
+    let (a_count, a_repeat, b_count, b_repeat) = {
+        let data = state.inner.read().await;
+        let a = state
+            .audit_snapshot_for(&data, DEFAULT_TENANT)
+            .expect("org a");
+        let b = state.audit_snapshot_for(&data, "org_other").expect("org b");
+        (
+            a.len(),
+            a.first().and_then(|e| e.repeat_count),
+            b.len(),
+            b.first().and_then(|e| e.repeat_count),
+        )
+    };
+    assert_eq!(a_count, 1);
+    assert_eq!(a_repeat, Some(2));
+    assert_eq!(b_count, 1);
+    assert_eq!(b_repeat, None);
+
+    state.inner.write().await.audit.clear();
+    state
+        .audit_org_endpoint(
+            DEFAULT_TENANT,
+            "device.token_denied",
+            &actor,
+            "dev_shared",
+            "GRDR-AUTH-0001",
+        )
+        .await
+        .expect("reanchor");
+    state
+        .audit_org_endpoint(
+            DEFAULT_TENANT,
+            "device.token_denied",
+            &actor,
+            "dev_shared",
+            "GRDR-AUTH-0001",
+        )
+        .await
+        .expect("repeat after reanchor");
+    let after = listed(&state).await;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].repeat_count, Some(2));
 }
 
 #[tokio::test]

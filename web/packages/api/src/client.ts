@@ -468,6 +468,8 @@ export const api = {
 
   /** Downloads the audit history of a period, following the server's page tokens to the end. */
   exportAuditJsonl: async (period: AuditExportPeriod = {}): Promise<void> => {
+    const maxPages = 1000;
+    const seenTokens = new Set<string>();
     let pageToken = "";
     let filename = "guardrails-audit.jsonl";
     let contentType = "application/x-ndjson";
@@ -481,7 +483,17 @@ export const api = {
       filename = str(res.filename, filename);
       contentType = str(res.contentType, contentType);
       pages.push(str(res.payload));
-      pageToken = str(res.nextPageToken ?? res.next_page_token);
+      const nextToken = str(res.nextPageToken ?? res.next_page_token);
+      if (nextToken) {
+        if (nextToken === pageToken || seenTokens.has(nextToken)) {
+          throw new Error("Audit export stopped: server returned a repeated page token.");
+        }
+        if (pages.length >= maxPages) {
+          throw new Error("Audit export stopped: exceeded maximum page count.");
+        }
+        seenTokens.add(nextToken);
+      }
+      pageToken = nextToken;
     } while (pageToken);
     triggerDownload(filename, contentType, pages.join(""));
   },

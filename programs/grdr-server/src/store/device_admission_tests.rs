@@ -1462,7 +1462,7 @@ async fn revoked_or_reenrolment_allowed_pending_devices_leave_waiting_queue_and_
 }
 
 #[tokio::test]
-async fn a_thousand_enrolments_under_one_key_are_one_counted_entry_and_displace_nothing() {
+async fn a_thousand_enrolments_under_one_key_are_all_retained_and_displace_nothing() {
     let fleet = Fleet::new();
     let token = fleet.key(DEFAULT_TENANT, false, 1_000).await;
     fleet
@@ -1488,8 +1488,12 @@ async fn a_thousand_enrolments_under_one_key_are_one_counted_entry_and_displace_
         .iter()
         .filter(|entry| entry.kind == "device.enrolled")
         .collect();
-    assert_eq!(enrolled.len(), 1, "one entry stands for the burst");
-    assert_eq!(enrolled.first().and_then(|e| e.repeat_count), Some(1_000));
+    assert_eq!(
+        enrolled.len(),
+        1_000,
+        "every security enrolment is retained"
+    );
+    assert!(enrolled.iter().all(|e| e.repeat_count.is_none()));
     assert!(
         audit
             .iter()

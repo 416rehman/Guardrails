@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use grdr_model::{AuditActorKind, AuditEntry, CodedError};
 use grdr_proto::common::CollectionKind;
-use grdr_schema::audit_kinds::{AuditLimitSubject, audit_kind_spec};
+use grdr_schema::audit_kinds::{AuditLimitSubject, AuditRetentionClass, audit_kind_spec};
 use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
@@ -35,6 +35,21 @@ fn is_anonymous_server_wide(entry: &AuditEntry) -> bool {
 struct Limited {
     record: Vec<AuditEntry>,
     anchors: Vec<AuditEntry>,
+}
+
+fn apply_anchor_counts(audit: &mut [AuditEntry], anchors: &[AuditEntry]) {
+    for anchor in anchors {
+        if let Some(held) = audit
+            .iter_mut()
+            .find(|e| e.id == anchor.id && e.org_id == anchor.org_id)
+        {
+            held.repeat_count = Some(
+                held.repeat_count
+                    .unwrap_or(1)
+                    .max(anchor.repeat_count.unwrap_or(1)),
+            );
+        }
+    }
 }
 
 fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
@@ -109,6 +124,20 @@ impl EmbeddedStorage {
         }
     }
 
+    /// Merges `entries`, raises `anchors` repeat counts, and trims in one conditional write.
+    pub(super) fn merge_audit_limited(
+        &self,
+        entries: &[AuditEntry],
+        anchors: &[AuditEntry],
+        trim: impl Fn(&mut Vec<AuditEntry>),
+    ) -> Result<Vec<AuditEntry>, CodedError> {
+        self.mutate_audit(|audit| {
+            add_entries(audit, entries);
+            apply_anchor_counts(audit, anchors);
+            trim(audit);
+        })
+    }
+
     /// Merges `entries`, then lets `trim` drop records from the merged log, in one conditional
     /// write.
     pub(super) fn merge_audit_trimmed(
@@ -116,10 +145,7 @@ impl EmbeddedStorage {
         entries: &[AuditEntry],
         trim: impl Fn(&mut Vec<AuditEntry>),
     ) -> Result<Vec<AuditEntry>, CodedError> {
-        self.mutate_audit(|audit| {
-            add_entries(audit, entries);
-            trim(audit);
-        })
+        self.merge_audit_limited(entries, &[], trim)
     }
 
     pub(super) fn merge_audit(
@@ -308,19 +334,12 @@ impl AppState {
         let expiry = self.audit_expiry(data, Timestamp::now());
         let trim = |audit: &mut Vec<AuditEntry>| expiry.retain(audit);
         if let Some(storage) = &self.storage {
-            let merged = storage.merge_audit_trimmed(&limited.record, trim)?;
-            for anchor in &limited.anchors {
-                storage.upsert_audit_entry(anchor)?;
-            }
+            let merged = storage.merge_audit_limited(&limited.record, &limited.anchors, trim)?;
             add_entries(&mut data.audit, &merged);
         } else {
             add_entries(&mut data.audit, &limited.record);
         }
-        for anchor in &limited.anchors {
-            if let Some(held) = data.audit.iter_mut().find(|e| e.id == anchor.id) {
-                held.repeat_count = anchor.repeat_count;
-            }
-        }
+        apply_anchor_counts(&mut data.audit, &limited.anchors);
         trim(&mut data.audit);
         self.bump_revision(CollectionKind::AuditEvents);
         Ok(())
@@ -343,15 +362,24 @@ impl AppState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for entry in entries {
-            let Some(subject) = audit_kind_spec(&entry.kind)
-                .limit_by
+            let spec = audit_kind_spec(&entry.kind);
+            let Some(subject) = (spec.class == AuditRetentionClass::Routine)
+                .then_some(spec.limit_by)
+                .flatten()
                 .map(|by| self.limit_subject(by, entry))
             else {
                 limited.record.push(entry.clone());
                 continue;
             };
-            let admission =
-                limiter.admit(&entry.kind, &subject, &entry.id, entry.timestamp, bounds);
+            let org_id = entry.org_id.as_deref();
+            let admission = limiter.admit(
+                org_id,
+                &entry.kind,
+                &subject,
+                &entry.id,
+                entry.timestamp,
+                bounds,
+            );
             let Admission::Merged {
                 anchor_id,
                 repeat_count,
@@ -360,14 +388,25 @@ impl AppState {
                 limited.record.push(entry.clone());
                 continue;
             };
-            if let Some(held) = limited.record.iter_mut().find(|e| e.id == anchor_id) {
-                held.repeat_count = Some(repeat_count);
-            } else if let Some(held) = data.audit.iter().find(|e| e.id == anchor_id) {
+            if let Some(held) = limited
+                .record
+                .iter_mut()
+                .find(|e| e.id == anchor_id && e.org_id == entry.org_id)
+            {
+                held.repeat_count = Some(held.repeat_count.unwrap_or(1).max(repeat_count));
+            } else if let Some(held) = data
+                .audit
+                .iter()
+                .find(|e| e.id == anchor_id && e.org_id == entry.org_id)
+            {
                 let mut updated = held.clone();
-                updated.repeat_count = Some(repeat_count);
-                limited.anchors.retain(|a| a.id != updated.id);
+                updated.repeat_count = Some(updated.repeat_count.unwrap_or(1).max(repeat_count));
+                limited
+                    .anchors
+                    .retain(|a| a.id != updated.id || a.org_id != updated.org_id);
                 limited.anchors.push(updated);
             } else {
+                limiter.replace_anchor(org_id, &entry.kind, &subject, &entry.id);
                 limited.record.push(entry.clone());
             }
         }

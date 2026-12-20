@@ -17,6 +17,8 @@ use crate::exports::{attempt_key, receipt_attempt_key};
 use crate::store::StoreData;
 
 const CURSOR_SEPARATOR: char = ':';
+const MAX_CURSOR_TOKEN_BYTES: usize = 512;
+const MAX_CURSOR_ID_BYTES: usize = 256;
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "record_type", rename_all = "snake_case")]
@@ -49,9 +51,18 @@ impl ExportCursor {
                 "Start the export again without a page token.",
             )
         };
+        if token.len() > MAX_CURSOR_TOKEN_BYTES {
+            return Err(invalid());
+        }
         let raw = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid())?;
         let text = String::from_utf8(raw).map_err(|_| invalid())?;
         let (nanos, id) = text.split_once(CURSOR_SEPARATOR).ok_or_else(invalid)?;
+        if id.is_empty()
+            || id.len() > MAX_CURSOR_ID_BYTES
+            || id.bytes().any(|b| b.is_ascii_control())
+        {
+            return Err(invalid());
+        }
         let nanos = nanos.parse::<i128>().map_err(|_| invalid())?;
         let at = Timestamp::from_nanosecond(nanos).map_err(|_| invalid())?;
         Ok(Self {
@@ -82,10 +93,10 @@ pub(crate) struct ExportPage {
     pub(crate) next: Option<ExportCursor>,
 }
 
-struct Line {
+struct Candidate<'a> {
     at: Timestamp,
-    id: String,
-    json: String,
+    id: &'a str,
+    record: AuditJsonlRecord<'a>,
 }
 
 /// The records of the window as JSON lines, with the cursor of the next page when more follow.
@@ -100,56 +111,60 @@ pub(crate) fn build_audit_jsonl(
         .iter()
         .map(|attempt| (attempt_key(attempt), attempt.summary.as_str()))
         .collect();
-    let mut lines: Vec<Line> = Vec::new();
-    let mut push = |at: Timestamp, id: &str, record: &AuditJsonlRecord<'_>| {
-        if let Ok(json) = serde_json::to_string(record) {
-            lines.push(Line {
-                at,
-                id: id.to_owned(),
-                json,
-            });
-        }
-    };
+    let mut candidates: Vec<Candidate<'_>> = Vec::new();
     for receipt in &data.receipts {
-        let record = AuditJsonlRecord::DecisionReceipt {
-            receipt,
-            attempt_summary: summary_by_attempt
-                .get(&receipt_attempt_key(receipt))
-                .copied(),
-        };
-        push(receipt.decided_at, &receipt.receipt_id, &record);
+        if !window.contains(receipt.decided_at, &receipt.receipt_id) {
+            continue;
+        }
+        candidates.push(Candidate {
+            at: receipt.decided_at,
+            id: &receipt.receipt_id,
+            record: AuditJsonlRecord::DecisionReceipt {
+                receipt,
+                attempt_summary: summary_by_attempt
+                    .get(&receipt_attempt_key(receipt))
+                    .copied(),
+            },
+        });
     }
     for incident in incidents {
-        push(
-            incident.first_seen,
-            &incident.id,
-            &AuditJsonlRecord::Incident { incident },
-        );
+        if !window.contains(incident.first_seen, &incident.id) {
+            continue;
+        }
+        candidates.push(Candidate {
+            at: incident.first_seen,
+            id: &incident.id,
+            record: AuditJsonlRecord::Incident { incident },
+        });
     }
     for entry in audit {
-        push(
-            entry.timestamp,
-            &entry.id,
-            &AuditJsonlRecord::AuditEntry { entry },
-        );
+        if !window.contains(entry.timestamp, &entry.id) {
+            continue;
+        }
+        candidates.push(Candidate {
+            at: entry.timestamp,
+            id: &entry.id,
+            record: AuditJsonlRecord::AuditEntry { entry },
+        });
     }
-    lines.retain(|line| window.contains(line));
-    lines.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
-    let more = lines.len() > window.limit;
-    lines.truncate(window.limit);
+    candidates.sort_by(|a, b| (a.at, a.id).cmp(&(b.at, b.id)));
+    let more = candidates.len() > window.limit;
+    candidates.truncate(window.limit);
     let next = more
         .then(|| {
-            lines.last().map(|line| ExportCursor {
-                at: line.at,
-                id: line.id.clone(),
+            candidates.last().map(|item| ExportCursor {
+                at: item.at,
+                id: item.id.to_owned(),
             })
         })
         .flatten();
-    let mut payload = lines
-        .iter()
-        .map(|line| line.json.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut lines = Vec::with_capacity(candidates.len());
+    for item in candidates {
+        if let Ok(json) = serde_json::to_string(&item.record) {
+            lines.push(json);
+        }
+    }
+    let mut payload = lines.join("\n");
     if !payload.is_empty() {
         payload.push('\n');
     }
@@ -157,12 +172,12 @@ pub(crate) fn build_audit_jsonl(
 }
 
 impl ExportWindow {
-    fn contains(&self, line: &Line) -> bool {
-        self.from.is_none_or(|from| line.at >= from)
-            && self.until.is_none_or(|until| line.at < until)
+    fn contains(&self, at: Timestamp, id: &str) -> bool {
+        self.from.is_none_or(|from| at >= from)
+            && self.until.is_none_or(|until| at < until)
             && self
                 .after
                 .as_ref()
-                .is_none_or(|after| (line.at, &line.id) > (after.at, &after.id))
+                .is_none_or(|after| (at, id) > (after.at, after.id.as_str()))
     }
 }

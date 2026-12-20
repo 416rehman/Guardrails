@@ -39,69 +39,112 @@ pub(crate) struct WindowBounds {
 
 #[derive(Default)]
 pub(crate) struct AuditLimiter {
-    windows: BTreeMap<(String, String), Window>,
+    anonymous: BTreeMap<(String, String), Window>,
+    tenants: BTreeMap<(String, String, String), Window>,
 }
 
 impl AuditLimiter {
     pub(crate) fn admit(
         &mut self,
+        org_id: Option<&str>,
         kind: &str,
         subject: &str,
         entry_id: &str,
         at: Timestamp,
         bounds: WindowBounds,
     ) -> Admission {
-        let key = (kind.to_owned(), subject.to_owned());
-        let open = self
-            .windows
-            .get(&key)
-            .is_some_and(|w| !has_expired(w, at, bounds.window));
-        if !open {
-            self.make_room(at, bounds);
-            self.windows.insert(
-                key,
-                Window {
-                    opened: at,
-                    recorded: 1,
-                    merged: 0,
-                    anchor_id: entry_id.to_owned(),
-                },
-            );
-            return Admission::Record;
-        }
-        let Some(window) = self.windows.get_mut(&key) else {
-            return Admission::Record;
-        };
-        if window.recorded < bounds.budget {
-            window.recorded = window.recorded.saturating_add(1);
-            window.anchor_id = entry_id.to_owned();
-            return Admission::Record;
-        }
-        window.merged = window.merged.saturating_add(1);
-        Admission::Merged {
-            anchor_id: window.anchor_id.clone(),
-            repeat_count: window.merged.saturating_add(1),
+        match org_id {
+            Some(org) => {
+                let key = (org.to_owned(), kind.to_owned(), subject.to_owned());
+                admit_in(&mut self.tenants, key, entry_id, at, bounds)
+            }
+            None => {
+                let key = (kind.to_owned(), subject.to_owned());
+                admit_in(&mut self.anonymous, key, entry_id, at, bounds)
+            }
         }
     }
 
-    /// Drops expired windows, then the oldest ones, until a new window fits.
-    fn make_room(&mut self, now: Timestamp, bounds: WindowBounds) {
-        if self.windows.len() < bounds.max_windows {
+    pub(crate) fn replace_anchor(
+        &mut self,
+        org_id: Option<&str>,
+        kind: &str,
+        subject: &str,
+        anchor_id: &str,
+    ) {
+        let window = match org_id {
+            Some(org) => {
+                self.tenants
+                    .get_mut(&(org.to_owned(), kind.to_owned(), subject.to_owned()))
+            }
+            None => self
+                .anonymous
+                .get_mut(&(kind.to_owned(), subject.to_owned())),
+        };
+        if let Some(window) = window {
+            window.anchor_id = anchor_id.to_owned();
+            window.merged = 0;
+        }
+    }
+}
+
+fn admit_in<K: Ord + Clone>(
+    windows: &mut BTreeMap<K, Window>,
+    key: K,
+    entry_id: &str,
+    at: Timestamp,
+    bounds: WindowBounds,
+) -> Admission {
+    let open = windows
+        .get(&key)
+        .is_some_and(|w| !has_expired(w, at, bounds.window));
+    if !open {
+        make_room(windows, at, bounds);
+        windows.insert(
+            key,
+            Window {
+                opened: at,
+                recorded: 1,
+                merged: 0,
+                anchor_id: entry_id.to_owned(),
+            },
+        );
+        return Admission::Record;
+    }
+    let Some(window) = windows.get_mut(&key) else {
+        return Admission::Record;
+    };
+    if window.recorded < bounds.budget {
+        window.recorded = window.recorded.saturating_add(1);
+        window.anchor_id = entry_id.to_owned();
+        return Admission::Record;
+    }
+    window.merged = window.merged.saturating_add(1);
+    Admission::Merged {
+        anchor_id: window.anchor_id.clone(),
+        repeat_count: window.merged.saturating_add(1),
+    }
+}
+
+/// Drops expired windows, then the oldest ones, until a new window fits.
+fn make_room<K: Ord + Clone>(
+    windows: &mut BTreeMap<K, Window>,
+    now: Timestamp,
+    bounds: WindowBounds,
+) {
+    if windows.len() < bounds.max_windows {
+        return;
+    }
+    windows.retain(|_, w| !has_expired(w, now, bounds.window));
+    while windows.len() >= bounds.max_windows {
+        let Some(oldest) = windows
+            .iter()
+            .min_by_key(|(_, w)| w.opened)
+            .map(|(key, _)| key.clone())
+        else {
             return;
-        }
-        self.windows
-            .retain(|_, w| !has_expired(w, now, bounds.window));
-        while self.windows.len() >= bounds.max_windows {
-            let Some(oldest) = self
-                .windows
-                .iter()
-                .min_by_key(|(_, w)| w.opened)
-                .map(|(key, _)| key.clone())
-            else {
-                return;
-            };
-            self.windows.remove(&oldest);
-        }
+        };
+        windows.remove(&oldest);
     }
 }
 
@@ -131,8 +174,9 @@ mod tests {
         let outcomes: Vec<Admission> = (0..4)
             .map(|n| {
                 limiter.admit(
-                    "device.enrolled",
-                    "key_1",
+                    Some("org_a"),
+                    "device.token_denied",
+                    "dev_1",
                     &format!("aud_{n}"),
                     at,
                     bounds(2, 10),
@@ -164,11 +208,11 @@ mod tests {
             .checked_add(SignedDuration::from_secs(61))
             .expect("later");
         assert_eq!(
-            limiter.admit("k", "s", "aud_0", at, bounds(1, 10)),
+            limiter.admit(Some("org_a"), "k", "s", "aud_0", at, bounds(1, 10)),
             Admission::Record
         );
         assert_eq!(
-            limiter.admit("k", "s", "aud_1", later, bounds(1, 10)),
+            limiter.admit(Some("org_a"), "k", "s", "aud_1", later, bounds(1, 10)),
             Admission::Record
         );
     }
@@ -178,8 +222,83 @@ mod tests {
         let mut limiter = AuditLimiter::default();
         let at = Timestamp::UNIX_EPOCH;
         for n in 0..50 {
-            limiter.admit("k", &format!("s{n}"), &format!("aud_{n}"), at, bounds(1, 5));
+            limiter.admit(
+                Some("org_a"),
+                "k",
+                &format!("s{n}"),
+                &format!("aud_{n}"),
+                at,
+                bounds(1, 5),
+            );
         }
-        assert!(limiter.windows.len() <= 5);
+        assert!(limiter.tenants.len() <= 5);
+    }
+
+    #[test]
+    fn anonymous_flood_never_evicts_tenant_windows_and_tenants_stay_isolated() {
+        let mut limiter = AuditLimiter::default();
+        let at = Timestamp::UNIX_EPOCH;
+        assert_eq!(
+            limiter.admit(
+                Some("org_a"),
+                "device.token_denied",
+                "shared_sub",
+                "aud_a0",
+                at,
+                bounds(1, 3),
+            ),
+            Admission::Record
+        );
+        assert_eq!(
+            limiter.admit(
+                Some("org_b"),
+                "device.token_denied",
+                "shared_sub",
+                "aud_b0",
+                at,
+                bounds(1, 3),
+            ),
+            Admission::Record
+        );
+        for n in 0..50 {
+            limiter.admit(
+                None,
+                "device.token_denied",
+                &format!("anon_{n}"),
+                &format!("aud_anon_{n}"),
+                at,
+                bounds(1, 3),
+            );
+        }
+        assert!(limiter.anonymous.len() <= 3);
+        assert_eq!(
+            limiter.admit(
+                Some("org_a"),
+                "device.token_denied",
+                "shared_sub",
+                "aud_a1",
+                at,
+                bounds(1, 3),
+            ),
+            Admission::Merged {
+                anchor_id: "aud_a0".into(),
+                repeat_count: 2,
+            }
+        );
+        limiter.replace_anchor(Some("org_a"), "device.token_denied", "shared_sub", "aud_a2");
+        assert_eq!(
+            limiter.admit(
+                Some("org_a"),
+                "device.token_denied",
+                "shared_sub",
+                "aud_a3",
+                at,
+                bounds(1, 3),
+            ),
+            Admission::Merged {
+                anchor_id: "aud_a2".into(),
+                repeat_count: 2,
+            }
+        );
     }
 }

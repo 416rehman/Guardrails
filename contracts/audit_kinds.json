@@ -7,7 +7,7 @@
     { "kind": "policy.rule.updated", "class": "security", "target": "rule" },
     { "kind": "policy.rule.mode_updated", "class": "security", "target": "rule" },
     { "kind": "policy.rule.deleted", "class": "security", "target": "rule" },
-    { "kind": "device.enrolled", "class": "security", "target": "device", "limit_by": "credential" },
+    { "kind": "device.enrolled", "class": "security", "target": "device" },
     { "kind": "device.reenrolled", "class": "security", "target": "device" },
     { "kind": "device.revoked", "class": "security", "target": "device" },
     { "kind": "device.left", "class": "security", "target": "device" },

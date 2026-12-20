@@ -89,6 +89,11 @@ pub fn parse_audit_kinds(json: &str) -> Result<AuditKindManifest, AuditKindsErro
         if !seen.insert(name.clone()) {
             return Err(AuditKindsError(format!("{name} is declared twice")));
         }
+        if row.class == AuditRetentionClass::Security && row.limit_by.is_some() {
+            return Err(AuditKindsError(format!(
+                "{name} is a security kind and cannot set limit_by"
+            )));
+        }
     }
     Ok(manifest)
 }
@@ -130,10 +135,7 @@ mod tests {
     #[test]
     fn exact_rows_beat_prefix_rows_and_undeclared_kinds_are_security() {
         let manifest = audit_kinds_manifest().expect("embedded manifest parses");
-        assert_eq!(
-            manifest.spec_for("device.enrolled").limit_by,
-            Some(AuditLimitSubject::Credential)
-        );
+        assert_eq!(manifest.spec_for("device.enrolled").limit_by, None);
         assert_eq!(
             manifest.spec_for("device.token_denied").class,
             AuditRetentionClass::Routine
@@ -157,6 +159,7 @@ mod tests {
             r#"{"kinds":[{"kind":"a","prefix":"b","class":"security"}]}"#,
             r#"{"kinds":[{"kind":"a","class":"security"},{"kind":"a","class":"routine"}]}"#,
             r#"{"kinds":[{"kind":"a","class":"security","extra":1}]}"#,
+            r#"{"kinds":[{"kind":"a","class":"security","limit_by":"device"}]}"#,
         ] {
             assert!(parse_audit_kinds(bad).is_err(), "{bad}");
         }
