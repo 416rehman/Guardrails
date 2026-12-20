@@ -9,6 +9,7 @@ pub mod enrichment;
 pub mod extender_sdk;
 pub mod grc;
 pub mod importers;
+pub mod judge;
 pub mod mailer;
 pub(crate) mod mailer_wire;
 pub mod manifest;
